@@ -1,4 +1,4 @@
-<div class="mj-cal-root" role="region" [attr.aria-label]="AriaLabel" data-testid="mj-calendar">
+<div class="mj-cal-root" [class.is-dragging]="IsDragging" role="region" [attr.aria-label]="AriaLabel" data-testid="mj-calendar">
   <span class="mj-cal-sr-only" aria-live="polite" aria-atomic="true" data-testid="cal-live-region">
     {{ LiveAnnouncement }}
   </span>
@@ -148,6 +148,7 @@
                           [attr.data-event-key]="GetEventKey(seg.Item)"
                           data-testid="cal-event-pill"
                           (dragstart)="OnEventDragStart($event, seg.Item)"
+                          (dragend)="OnEventDragEnd()"
                           (click)="SelectEvent(GetEventKey(seg.Item))"
                           (keydown)="OnEventKeyDown($event, seg.Item)">
                           @if (EventTemplate) {
@@ -269,6 +270,7 @@
                         [attr.data-event-key]="GetEventKey(item)"
                         data-testid="cal-event-pill"
                         (dragstart)="OnEventDragStart($event, item)"
+                        (dragend)="OnEventDragEnd()"
                         (click)="SelectEvent(GetEventKey(item))"
                         (keydown)="OnEventKeyDown($event, item)">
                         {{ GetEventTitle(item) }}

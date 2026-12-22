@@ -202,4 +202,59 @@ describe('MJCalendarComponent (L1A)', () => {
     expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).not.toBe(startDate);
     expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
   });
+
+  it('F-19: makes multi-day span pills pointer-events: none during drag so drops on later days hit the hovered day cell', () => {
+    const fixture = TestBed.createComponent(MJCalendarComponent);
+    const comp = fixture.componentInstance;
+    comp.Schema = SCHEMA;
+    comp.StartField = 'StartDate';
+    comp.EndField = 'EndDate';
+    comp.TitleField = 'Title';
+    comp.AnchorDate = new Date(2026, 11, 1);
+    comp.Records = [
+      { ID: 'span', Title: 'Multi-Day Conference', StartDate: '2026-12-08', EndDate: '2026-12-10', Category: 'Meeting' },
+      { ID: 'single', Title: 'Task', StartDate: '2026-12-12', EndDate: '2026-12-12', Category: 'Milestone' },
+    ];
+    fixture.detectChanges();
+
+    const root = fixture.nativeElement.querySelector('[data-testid="mj-calendar"]') as HTMLElement;
+    const spanPill = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
+    const singlePill = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
+    const dec10Cell = fixture.nativeElement.querySelector('[role="gridcell"][data-date="2026-12-10"]') as HTMLElement;
+
+    expect(root.classList.contains('is-dragging')).toBe(false);
+    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
+
+    // Start dragging `single` over the later-day portion (Dec 10) of `span`
+    singlePill.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    fixture.detectChanges();
+
+    expect(root.classList.contains('is-dragging')).toBe(true);
+    expect(getComputedStyle(spanPill).pointerEvents).toBe('none');
+
+    // With span pill transparent to pointer hit-testing, the drop lands on Dec 10 cell (not Dec 8)
+    dec10Cell.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(dec10Cell.classList.contains('is-drop-target')).toBe(true);
+
+    dec10Cell.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+
+    expect(comp.Records.find((r) => r['ID'] === 'single')?.['StartDate']).toBe('2026-12-10');
+    expect(root.classList.contains('is-dragging')).toBe(false);
+    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
+
+    // Canceled drag (dragend without drop) also restores pointer-events
+    const updatedSingle = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
+    const updatedSpan = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
+    updatedSingle.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    fixture.detectChanges();
+    expect(root.classList.contains('is-dragging')).toBe(true);
+    expect(getComputedStyle(updatedSpan).pointerEvents).toBe('none');
+
+    updatedSingle.dispatchEvent(new Event('dragend', { bubbles: true }));
+    fixture.detectChanges();
+    expect(root.classList.contains('is-dragging')).toBe(false);
+    expect(getComputedStyle(updatedSpan).pointerEvents).toBe('auto');
+  });
 });

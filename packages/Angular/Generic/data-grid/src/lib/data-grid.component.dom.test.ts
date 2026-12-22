@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { Component, Input, TemplateRef, ViewChild } from '@angular/core';
+import { Component, Input, TemplateRef, ViewChild, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MJCancellableEventArgs, type DisplayRecord, type IDatasetSchema } from '@memberjunction/display-core';
 import { AgGridAngular } from 'ag-grid-angular';
@@ -68,6 +68,30 @@ class AgGridStubComponent {
 class DetailHostComponent {
   @ViewChild('detailTpl', { static: true }) DetailTpl!: TemplateRef<DataGridDetailRowContext>;
   @ViewChild(MJDataGridDetailCellRendererComponent, { static: true }) Renderer!: MJDataGridDetailCellRendererComponent;
+}
+
+@Component({
+  standalone: true,
+  imports: [MJDataGridComponent],
+  template: `
+    <ng-template #detailTpl let-row>
+      <div class="live-detail">
+        <span data-testid="live-detail-name">{{ row['Name'] }}</span>
+        <input type="text" data-testid="live-detail-input" />
+      </div>
+    </ng-template>
+    <mj-data-grid
+      [Schema]="Schema"
+      [Rows]="Rows()"
+      [RowExpandable]="true"
+      [DetailRowTemplate]="detailTpl"
+      [DetailRowHeight]="120" />
+  `,
+})
+class LiveGridDetailHostComponent {
+  public Schema: IDatasetSchema = SAMPLE_SCHEMA;
+  public readonly Rows = signal<DisplayRecord[]>(SAMPLE_ROWS.map((r) => ({ ...r })));
+  @ViewChild(MJDataGridComponent, { static: true }) Grid!: MJDataGridComponent;
 }
 
 const SAMPLE_ROWS: DisplayRecord[] = [
@@ -628,6 +652,253 @@ describe('MJDataGridComponent (L1A)', () => {
       ];
       fixture.detectChanges();
       expect(comp.ColumnDefs.map((c) => c.field)).toEqual(['ID', 'Title', 'Score']);
+    });
+  });
+
+  describe('Cycle 3 regression tests (real AgGridAngular: F-3, F-17, F-18)', () => {
+    async function flushGridTimers(steps = 3): Promise<void> {
+      for (let i = 0; i < steps; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+
+    it('F-3 (real AgGridAngular): restoration events never re-emit Before*/After*/SelectionChanged/StateChanged and ClearSelection/SelectRows emit once', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = SAMPLE_ROWS.map((r) => ({ ...r }));
+      comp.SelectionMode = 'single';
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      const gridApi = api!;
+      await flushGridTimers();
+
+      // Track counts
+      let beforeSort = 0;
+      let afterSort = 0;
+      let beforeResize = 0;
+      let afterResize = 0;
+      let beforeMove = 0;
+      let afterMove = 0;
+      let stateChanged = 0;
+      const beforeSelects: string[] = [];
+      const afterSelects: string[] = [];
+      const selectionChangedEvents: string[][] = [];
+
+      comp.BeforeSortChange.subscribe((args) => {
+        beforeSort++;
+        if (args.NextSortState.some((s) => s.field === 'Name' && s.direction === 'asc')) {
+          args.Cancel = true;
+        }
+      });
+      comp.AfterSortChange.subscribe(() => afterSort++);
+      comp.BeforeColumnResize.subscribe((args) => {
+        beforeResize++;
+        if (args.Field === 'Name') {
+          args.Cancel = true;
+        }
+      });
+      comp.AfterColumnResize.subscribe(() => afterResize++);
+      comp.BeforeColumnMove.subscribe((args) => {
+        beforeMove++;
+        if (args.Field === 'Amount') {
+          args.Cancel = true;
+        }
+      });
+      comp.AfterColumnMove.subscribe(() => afterMove++);
+      comp.BeforeRowSelect.subscribe((args) => {
+        beforeSelects.push(args.RowKey);
+        if (args.RowKey === '2') {
+          args.Cancel = true;
+        }
+      });
+      comp.AfterRowSelect.subscribe((args) => afterSelects.push(args.RowKey));
+      comp.SelectionChanged.subscribe((keys) => selectionChangedEvents.push([...keys]));
+      comp.StateChanged.subscribe(() => stateChanged++);
+
+      // 1) Canceled sort must emit BeforeSortChange once and restore sort to null without re-emitting
+      gridApi.applyColumnState({ state: [{ colId: 'Name', sort: 'asc' }], defaultState: { sort: null } });
+      await flushGridTimers();
+      expect(beforeSort).toBe(1);
+      expect(afterSort).toBe(0);
+      expect(stateChanged).toBe(0);
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Name')?.sort ?? null).toBeNull();
+
+      // 2) Canceled resize must emit BeforeColumnResize once and restore width without re-emitting
+      const initialWidth = gridApi.getColumn('Name')!.getActualWidth();
+      gridApi.setColumnWidths([{ key: 'Name', newWidth: initialWidth + 120 }], true);
+      await flushGridTimers();
+      expect(beforeResize).toBe(1);
+      expect(afterResize).toBe(0);
+      expect(stateChanged).toBe(0);
+      expect(gridApi.getColumn('Name')!.getActualWidth()).toBe(initialWidth);
+
+      // 3) Canceled move must emit BeforeColumnMove once and restore order without re-emitting
+      const initialOrder = gridApi.getColumnState().map((c) => c.colId);
+      const amountIdx = initialOrder.indexOf('Amount');
+      const targetIdx = amountIdx === 0 ? 1 : 0;
+      gridApi.moveColumns(['Amount'], targetIdx);
+      await flushGridTimers();
+      expect(beforeMove).toBe(1);
+      expect(afterMove).toBe(0);
+      expect(stateChanged).toBe(0);
+      expect(gridApi.getColumnState().map((c) => c.colId)).toEqual(initialOrder);
+
+      // 4) Select row 1 (accepted), then try to select row 2 (canceled) — row 1 stays selected with no re-emission
+      gridApi.getRowNode('1')!.setSelected(true);
+      await flushGridTimers();
+      expect(beforeSelects).toEqual(['1']);
+      expect(afterSelects).toEqual(['1']);
+      expect(selectionChangedEvents).toEqual([['1']]);
+      expect(stateChanged).toBe(1);
+
+      gridApi.getRowNode('2')!.setSelected(true);
+      await flushGridTimers();
+      expect(beforeSelects).toEqual(['1', '2']);
+      expect(afterSelects).toEqual(['1']);
+      expect(selectionChangedEvents).toEqual([['1']]);
+      expect(stateChanged).toBe(1);
+      expect(comp.SelectedRowKeys).toEqual(['1']);
+      expect(gridApi.getRowNode('1')!.isSelected()).toBe(true);
+      expect(gridApi.getRowNode('2')!.isSelected()).toBe(false);
+
+      // 5) SelectRows and ClearSelection must each emit SelectionChanged & StateChanged exactly once
+      comp.SelectRows(['3']);
+      await flushGridTimers();
+      expect(selectionChangedEvents).toEqual([['1'], ['3']]);
+      expect(stateChanged).toBe(2);
+      expect(comp.SelectedRowKeys).toEqual(['3']);
+
+      comp.ClearSelection();
+      await flushGridTimers();
+      expect(selectionChangedEvents).toEqual([['1'], ['3'], []]);
+      expect(stateChanged).toBe(3);
+      expect(comp.SelectedRowKeys).toEqual([]);
+      expect(gridApi.getSelectedNodes()).toHaveLength(0);
+    });
+
+    it('F-17 (real AgGridAngular): toggles aria-expanded on expander buttons across ExpandRow, single-expand replacement, CollapseRow, ExpandedRowKeys, and ApplyState', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = SAMPLE_ROWS.map((r) => ({ ...r }));
+      comp.RowExpandable = true;
+      comp.AllowMultipleExpanded = false;
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+          expect(fixture.nativeElement.querySelectorAll('[data-testid="dg-expander-btn"]').length).toBe(3);
+        },
+        { timeout: 2000 },
+      );
+
+      const getExpanderAria = (rowId: string): string | null => {
+        const btn = fixture.nativeElement.querySelector(
+          `[row-id="${rowId}"] [data-testid="dg-expander-btn"]`,
+        ) as HTMLButtonElement | null;
+        return btn?.getAttribute('aria-expanded') ?? null;
+      };
+
+      expect(getExpanderAria('1')).toBe('false');
+      expect(getExpanderAria('2')).toBe('false');
+
+      comp.ExpandRow('1');
+      fixture.detectChanges();
+      expect(getExpanderAria('1')).toBe('true');
+      expect(getExpanderAria('2')).toBe('false');
+
+      // Single-expand replacement flips row 1 back to false and row 2 to true
+      comp.ExpandRow('2');
+      fixture.detectChanges();
+      expect(getExpanderAria('1')).toBe('false');
+      expect(getExpanderAria('2')).toBe('true');
+
+      comp.CollapseRow('2');
+      fixture.detectChanges();
+      expect(getExpanderAria('2')).toBe('false');
+
+      comp.ExpandedRowKeys = ['1'];
+      fixture.detectChanges();
+      expect(getExpanderAria('1')).toBe('true');
+      expect(getExpanderAria('2')).toBe('false');
+
+      comp.ApplyState({ ...comp.GetState(), ExpandedRowKeys: ['2'] });
+      fixture.detectChanges();
+      expect(getExpanderAria('1')).toBe('false');
+      expect(getExpanderAria('2')).toBe('true');
+    });
+
+    it('F-18 (real AgGridAngular): updates expanded detail template when Rows changes while preserving typed input DOM state', async () => {
+      const refreshSpy = vi.spyOn(MJDataGridDetailCellRendererComponent.prototype, 'refresh');
+      const fixture = TestBed.createComponent(LiveGridDetailHostComponent);
+      const host = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = host.Grid.OnGridReady.bind(host.Grid);
+      vi.spyOn(host.Grid, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+
+      host.Grid.ExpandRow('1');
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(fixture.nativeElement.querySelector('[data-testid="live-detail-name"]')?.textContent?.trim()).toBe('Alpha');
+        },
+        { timeout: 2000 },
+      );
+
+      const inputEl = fixture.nativeElement.querySelector('[data-testid="live-detail-input"]') as HTMLInputElement;
+      expect(inputEl).not.toBeNull();
+      inputEl.value = 'typed user note';
+
+      // Update Rows with new value for expanded row 1
+      host.Rows.set(host.Rows().map((row) => (row['ID'] === '1' ? { ...row, Name: 'Alpha Updated' } : { ...row })));
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(refreshSpy).toHaveBeenCalled();
+          expect(fixture.nativeElement.querySelector('[data-testid="live-detail-name"]')?.textContent?.trim()).toBe('Alpha Updated');
+        },
+        { timeout: 2000 },
+      );
+
+      const inputElAfter = fixture.nativeElement.querySelector('[data-testid="live-detail-input"]') as HTMLInputElement;
+      expect(inputElAfter).toBe(inputEl);
+      expect(inputElAfter.value).toBe('typed user note');
     });
   });
 });

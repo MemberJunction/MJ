@@ -257,6 +257,10 @@ export class MJCalendarComponent implements OnInit {
     return !this.ReadOnly && this.StartFieldMeta !== null;
   }
 
+  public get IsDragging(): boolean {
+    return this.draggingEventKey !== null;
+  }
+
   public get Title(): string {
     return new Intl.DateTimeFormat('en-US', {
       month: 'long',
@@ -454,17 +458,29 @@ export class MJCalendarComponent implements OnInit {
     const key = this.GetEventKey(item);
     this.draggingEventKey = key;
     event.dataTransfer?.setData('text/plain', key);
+    this.cdr.markForCheck();
+  }
+
+  public OnEventDragEnd(): void {
+    this.draggingEventKey = null;
+    this.DragOverDayKey = null;
+    this.cdr.markForCheck();
   }
 
   public OnDayDragOver(event: DragEvent, day: Date): void {
     if (!this.draggingEventKey) return;
     event.preventDefault();
-    this.DragOverDayKey = DayKey(day);
+    const nextKey = DayKey(day);
+    if (this.DragOverDayKey !== nextKey) {
+      this.DragOverDayKey = nextKey;
+      this.cdr.markForCheck();
+    }
   }
 
   public OnDayDragLeave(day: Date): void {
     if (this.DragOverDayKey === DayKey(day)) {
       this.DragOverDayKey = null;
+      this.cdr.markForCheck();
     }
   }
 
@@ -473,6 +489,7 @@ export class MJCalendarComponent implements OnInit {
     this.DragOverDayKey = null;
     const key = this.draggingEventKey ?? event.dataTransfer?.getData('text/plain') ?? '';
     this.draggingEventKey = null;
+    this.cdr.markForCheck();
     if (!key) return;
     const item = this.findItemByKey(key);
     if (item) {

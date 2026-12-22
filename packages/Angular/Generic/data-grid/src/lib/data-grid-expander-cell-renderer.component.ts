@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, inject } from '@angular/core';
 import type { ICellRendererAngularComp } from 'ag-grid-angular';
 import type { ICellRendererParams } from 'ag-grid-community';
 import {
@@ -80,17 +80,20 @@ export class MJDataGridExpanderCellRendererComponent implements ICellRendererAng
   public ControlsId = '';
   public AriaLabel = 'Toggle row details';
 
+  private readonly cdr = inject(ChangeDetectorRef);
   private rowKey = '';
   private onToggle: ((key: string) => void) | null = null;
 
   // case-violation-ok-legacy-back-compat: AG Grid ICellRendererAngularComp interface contract
   public agInit(params: ICellRendererParams<DataGridInternalRow> & DataGridExpanderRendererParams): void {
     this.applyParams(params);
+    this.cdr.markForCheck();
   }
 
   // case-violation-ok-legacy-back-compat: AG Grid ICellRendererAngularComp interface contract
   public refresh(params: ICellRendererParams<DataGridInternalRow> & DataGridExpanderRendererParams): boolean {
     this.applyParams(params);
+    this.cdr.detectChanges();
     return true;
   }
 

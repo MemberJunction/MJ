@@ -291,6 +291,10 @@ mj-calendar {
   cursor: pointer;
 }
 
+.mj-cal-root.is-dragging .mj-cal-event-pill {
+  pointer-events: none;
+}
+
 .mj-cal-event-pill.is-selected {
   box-shadow: 0 0 0 2px var(--mj-brand-primary);
 }

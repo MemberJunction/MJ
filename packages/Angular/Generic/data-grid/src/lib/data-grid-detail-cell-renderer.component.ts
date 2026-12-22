@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, TemplateRef } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, TemplateRef, inject } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import type { ICellRendererAngularComp } from 'ag-grid-angular';
 import type { ICellRendererParams } from 'ag-grid-community';
@@ -87,6 +87,8 @@ import {
   `],
 })
 export class MJDataGridDetailCellRendererComponent implements ICellRendererAngularComp {
+  private readonly cdr = inject(ChangeDetectorRef);
+
   public DetailTemplate: TemplateRef<DataGridDetailRowContext> | null = null;
   public DetailContext: DataGridDetailRowContext | null = null;
   public DetailRegionId = '';
@@ -95,11 +97,13 @@ export class MJDataGridDetailCellRendererComponent implements ICellRendererAngul
   // case-violation-ok-legacy-back-compat: AG Grid ICellRendererAngularComp interface contract
   public agInit(params: ICellRendererParams<DataGridInternalRow> & DataGridDetailRendererParams): void {
     this.applyParams(params);
+    this.cdr.markForCheck();
   }
 
   // case-violation-ok-legacy-back-compat: AG Grid ICellRendererAngularComp interface contract
   public refresh(params: ICellRendererParams<DataGridInternalRow> & DataGridDetailRendererParams): boolean {
     this.applyParams(params);
+    this.cdr.detectChanges();
     return true;
   }
 
