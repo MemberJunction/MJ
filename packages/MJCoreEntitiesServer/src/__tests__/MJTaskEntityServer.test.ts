@@ -25,6 +25,7 @@ const SOMEONE_ELSE = { ID: '88888888-8888-4888-8888-888888888888' };
 /** Stored task rows the task lookups read, by ID. */
 const storedTasks = new Map<string, Record<string, unknown>>();
 let workflowTypeExists = true;
+let typeReadFails = false;
 /** The parameters of every task type lookup. */
 const typeLookups: Record<string, unknown>[] = [];
 
@@ -34,6 +35,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         public async RunView(params: { EntityName: string; ExtraFilter: string }) {
             if (params.EntityName === 'MJ: Task Types') {
                 typeLookups.push(params);
+                if (typeReadFails) return { Success: false, Results: [] };
                 return { Success: true, Results: workflowTypeExists ? [{ ID: WORKFLOW_TYPE }] : [] };
             }
             const id = /ID='([^']+)'/.exec(params.ExtraFilter)?.[1] ?? '';
@@ -142,6 +144,7 @@ function asTaskGraph<T>(work: () => Promise<T>): Promise<T> {
 
 beforeEach(() => {
     workflowTypeExists = true;
+    typeReadFails = false;
     typeLookups.length = 0;
     storedTasks.clear();
     storedTasks.set(WORKFLOW, { ParentID: null, TypeID: WORKFLOW_TYPE, AgentID: null, AgentRunID: null });
@@ -489,8 +492,25 @@ describe('MJTaskEntityServer.Delete', () => {
         expect(await row.Delete()).toBe(false);
     });
 
+    /** Deletes `row`, expecting it refused as unreadable. */
+    async function refusedUnread(row: MJTaskEntityServer): Promise<void> {
+        expect(await row.Delete()).toBe(false);
+        expect((row as unknown as { Deleted: boolean }).Deleted).toBe(false);
+        expect(JSON.stringify((row as unknown as Stub).Results)).toContain('Could not read the task');
+    }
+
     it('refuses deleting a task it cannot read', async () => {
-        expect(await deleting('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb').Delete()).toBe(false);
+        await refusedUnread(deleting('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'));
+    });
+
+    it('refuses deleting a task whose parent it cannot read', async () => {
+        storedTasks.set(PLAIN_ID, { ParentID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', TypeID: OTHER_TYPE, StepType: null });
+        await refusedUnread(deleting(PLAIN_ID));
+    });
+
+    it('refuses deleting a task when the workflow type cannot be read', async () => {
+        typeReadFails = true;
+        await refusedUnread(deleting(PLAIN_ID));
     });
 
     it('lets the task graph delete them', async () => {

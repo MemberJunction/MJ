@@ -46,6 +46,12 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     return { ...actual, MJAIAgentRequestEntity: MockMJAIAgentRequestEntity };
 });
 
+// The bound-approval rules are tested on their own; held off here so each case shows the workflow-request rule alone.
+vi.mock('../BoundApprovalRequestGuard', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../BoundApprovalRequestGuard')>();
+    return { ...actual, ValidateBoundApprovalIntegrity: () => undefined };
+});
+
 import { TASK_GRAPH_WRITE_SCOPE_STORE_KEY } from '@memberjunction/ai-core-plus';
 import { MJAIAgentRequestEntityServer } from '../MJAIAgentRequestEntityServer';
 
@@ -116,6 +122,12 @@ describe('MJAIAgentRequestEntityServer — requests for a workflow step', () => 
     it('refuses changing an answer once given', () => {
         expect(refusedFields(request(answered, { Response: 'no' }))).toEqual(['Response']);
         expect(refusedFields(request(answered, { Status: 'Rejected' }))).toEqual(['Status']);
+    });
+
+    it('keeps the status of an answered request', () => {
+        for (const status of ['Requested', 'Rejected', 'Canceled', 'Expired']) {
+            expect(refusedFields(request(answered, { Status: status }))).toEqual(['Status']);
+        }
     });
 
     it('lets the task graph cancel or expire an open request', () => {
