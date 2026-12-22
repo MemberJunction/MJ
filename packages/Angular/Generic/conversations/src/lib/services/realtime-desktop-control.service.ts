@@ -17,8 +17,8 @@ export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ' +
   'Always invoke ContextTool with action "ControlDesktop" (no target field) and params.operation (required, never pass empty {}): ' +
   'use the live Desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) pushed on transitions instead of redundant pre-speech { operation: "status" } calls; ' +
-  'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." } ONLY when the user explicitly asked for a specific action in the current conversation. ' +
-  'STRICT RULE — NO MEMORY-DRIVEN RUN_GOAL: NEVER invoke run_goal based on past-session memories, saved preferences, or assumptions. After control is approved, if the user has not yet stated a specific action in this conversation, ask what they would like you to do instead of guessing! ' +
+  'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." } when the user has asked for a specific desktop action. ' +
+  'Do NOT guess unrequested actions: after control is approved, if the user has not yet specified what they want to change, confirm control is ready and ask what they would like to do (and respect it if the user asks to start fresh). ' +
   'run_goal starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") and do NOT claim success yet — wait for the completion notification + fresh screen frame, visually verify the screen, and if it does not yet match the goal or reports failure/needs_user, call run_goal again with visualGuidance describing exactly what you see on screen and what was off. ' +
   'Calling ControlDesktop { operation: "run_goal", goal: "<new goal>" } automatically cancels any in-flight desktop task and starts the new one immediately — NEVER say "let me wait for the previous command to finish"; if the user changes direction, corrects you, or asks for a new task while a prior task is still running, immediately call run_goal with the new goal (or call cancel_goal if the user simply says to stop). ' +
   'ALWAYS favor what is visibly live on the shared screen RIGHT NOW as your primary source of truth — never narrate a step as "clicking now" or "in progress" if the live screen already shows the result, and never recite stale tool-step plans that contradict the current screen. ' +
@@ -86,7 +86,7 @@ const INPUT_OPERATIONS: ReadonlySet<string> = new Set([
 const TOOL_DESCRIPTION =
   'Inspect and, only after explicit user consent via the Desktop Control modal, operate the user’s desktop OS while running inside the MemberJunction Desktop app. ' +
   'REQUIRED: Always pass params.operation (never call with empty {}!), e.g. {"operation":"request_accessibility"}, {"operation":"request_control","level":"ActSupervised","reason":"..."}, {"operation":"run_goal","goal":"..."}, {"operation":"cancel_goal"}, or {"operation":"status"}. Never set target, and rely on live desktop state updates when already provided. ' +
-  'NEVER invoke operation "run_goal" based on past-session memories, saved preferences, or assumptions — ONLY invoke run_goal for an explicit action the user requested in the current conversation. After control is approved, if the user has not yet asked for a specific action, ask what they would like you to do instead of guessing! ' +
+  'When control is approved, if the user has already asked for a specific desktop action, proceed with "run_goal"; if they have not yet specified what they want to change, confirm control is ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh). ' +
   'If accessibilityGranted is false, call operation "request_accessibility" inside ControlDesktop (not as a separate ContextTool action). ' +
   'When the user wants you to make changes directly, call operation "request_control" with level "ActSupervised" (ActWithApproval has no per-click prompt). ' +
   'Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) guesses across multi-monitor setups. ' +
@@ -427,7 +427,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
       this.lastNotifiedApprovedLeaseId = leaseKey;
       this.notifyLiveSession(
         `The user approved desktop control. ${this.formatDesktopStateSummary()} ` +
-          'No need to call status. ONLY call ContextTool action "ControlDesktop" with operation "run_goal" if the user explicitly requested a specific desktop action in THIS conversation — NEVER start a task from past-session memories, saved preferences, or assumptions. If the user has not yet asked for a specific action, briefly confirm control is active and ask what they would like you to do.',
+          'No need to call status. If the user has already asked for a specific desktop action, proceed with ContextTool action "ControlDesktop" and operation "run_goal" and acknowledge briefly right away; if they have not yet specified what they want to change, confirm control is ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh).',
         'desktop-control-consent'
       );
       return;
@@ -467,7 +467,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     const nextStep = !accessibilityGranted
       ? 'Call ControlDesktop { operation: "request_accessibility" } directly (no status call needed).'
       : leaseStatus === 'active'
-        ? 'Only call ControlDesktop { operation: "run_goal", goal: "..." } if the user explicitly asked for a specific desktop action in THIS conversation (never launch tasks from past-session memory). Otherwise briefly acknowledge screen sharing and control are ready and ask how to help.'
+        ? 'If the user has already asked for a specific desktop action, proceed with ControlDesktop { operation: "run_goal", goal: "..." } (no status or request_control call needed); if they have not yet specified what they want to change, briefly confirm screen sharing and control are ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh).'
         : 'Call ControlDesktop { operation: "request_control", level: "ActSupervised", reason: "..." } directly if the user wants you to act on their desktop (no status call needed).';
     this.notifyLiveSession(
       `Screen sharing is now active and you can see the user's screen. ${this.formatDesktopStateSummary()} ${nextStep}`,

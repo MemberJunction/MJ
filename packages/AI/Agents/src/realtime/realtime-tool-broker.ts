@@ -64,7 +64,7 @@ export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
     `and rely on pushed live desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) instead of redundant pre-speech { operation: "status" } calls (only call status when state is unknown). ` +
     `Open channel 'ScreenShare' if needed, call { operation: "request_accessibility" } inside ControlDesktop if not granted, ` +
     `and call { operation: "request_control", level: "ActSupervised" } only when ActiveLease.Status is not already "active". ` +
-    `NEVER invoke { operation: "run_goal" } based on past-session memories, saved preferences, or assumptions — ONLY invoke run_goal for an explicit action the user requested in the current conversation. After control is approved, if the user has not yet stated a specific action in this conversation, ask what they would like you to do instead of guessing. ` +
+    `NEVER invoke { operation: "run_goal" } to guess unrequested actions — if the user has already asked for a specific desktop action, proceed with run_goal; if they have not yet specified what they want to change after control is approved, confirm control is ready and ask what they would like to do (and respect it if the user asks to start fresh). ` +
     `Once control is active and the user has requested an action, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
     `acknowledge briefly right away ("On it.") with no dead air, do NOT claim completion yet, and wait for the completion notification plus fresh screen frame to visually verify the outcome before confirming or retrying with visualGuidance. `;
 

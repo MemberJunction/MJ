@@ -667,7 +667,7 @@ describe('RealtimeDesktopControlService', () => {
     }
   });
 
-  it('forwards set_element_value, rejects empty {}, and forbids memory-driven run_goal in approval/share wakeups', async () => {
+  it('forwards set_element_value, rejects empty {}, and prompts cleanly without guessing unrequested actions on approval', async () => {
     const stateHolder: { listener: ((snapshot: Record<string, unknown>) => void) | null } = { listener: null };
     const bridge = {
       ...createFakeBridge(),
@@ -692,10 +692,11 @@ describe('RealtimeDesktopControlService', () => {
     expect(empty['Success']).toBe(false);
     expect(empty['ErrorMessage']).toBe('operation is required.');
 
-    // Approval wakeup explicitly forbids memory-driven run_goal
+    // Approval wakeup confirms control is ready and avoids guessing unrequested actions without blocking normal memory
     await call({ operation: 'request_control', level: 'ActSupervised', reason: 'Ready to help' });
     stateHolder.listener?.({ ActiveLease: { LeaseId: 'lease-mem-1', Status: 'active' } });
-    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('NEVER start a task from past-session memories'));
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('rather than guessing unrequested actions'));
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalledWith(expect.stringContaining('NEVER start a task from past-session memories'));
 
     // Direct set_element_value forwards cleanly through bridge
     bridge.ExecuteAction.mockResolvedValueOnce({ Allowed: true, Executed: true, AuditId: 'audit-slider', ValueUpdated: true, AppliedValue: 0.25 });
