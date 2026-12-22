@@ -24,6 +24,7 @@ import { MJ_PHONE_VIEWPORT_QUERY } from './phone-presentation';
       [Open]="Kind() !== null"
       [Kind]="Kind() ?? 'dialog'"
       [Anchor]="'#trigger'"
+      [Closeable]="Closeable()"
       Label="Layer"
       (AfterClose)="AfterCloseReasons.push($event.Reason)"
     >
@@ -79,6 +80,7 @@ import { MJ_PHONE_VIEWPORT_QUERY } from './phone-presentation';
 class FocusHostComponent {
   public readonly Kind = signal<string | null>(null);
   public readonly Content = signal<'stops' | 'text' | 'marked-hidden' | 'menu' | 'radios' | 'close'>('stops');
+  public readonly Closeable = signal(true);
   public readonly NestedKind = signal<string | null>(null);
   public readonly NestedAnchor = signal<string | null>('#middle');
   public readonly DialogVisible = signal(false);
@@ -104,6 +106,15 @@ const guardAfter = (el: HTMLElement): HTMLElement => {
     throw new Error('nothing focusable follows this layer: Tab would leave it for the page');
   }
   return next;
+};
+
+/** Where the browser lands on a Shift+Tab past the first control of the layer holding `el`. */
+const guardBefore = (el: HTMLElement): HTMLElement => {
+  const previous = el.closest('.cdk-overlay-pane')?.previousElementSibling;
+  if (!(previous instanceof HTMLElement)) {
+    throw new Error('nothing focusable precedes this layer: Shift+Tab would leave it for the page');
+  }
+  return previous;
 };
 
 async function settle(fixture: HostFixture): Promise<void> {
@@ -195,7 +206,7 @@ describe('MJLayerComponent focus', () => {
       expect(document.activeElement).toBe(byId('radio-checked'));
     });
 
-    it('returns Tab from a popover opened inside a modal to its anchor, not to the page behind', async () => {
+    it('carries Tab on from the anchor of a popover opened inside a modal, not to the page behind', async () => {
       const fixture = create();
       await setKind(fixture, 'sheet');
       byId('middle').focus();
@@ -204,8 +215,10 @@ describe('MJLayerComponent focus', () => {
       expect(document.activeElement).toBe(byId('nested-stop'));
 
       guardAfter(byId('nested-stop')).focus();
+      await settle(fixture);
 
-      expect(document.activeElement).toBe(byId('middle'));
+      expect(document.activeElement).toBe(byId('last'));
+      expect(fixture.componentInstance.NestedKind()).toBeNull();
     });
 
     it('returns Tab from an unanchored layer over a modal to the modal', async () => {
@@ -236,16 +249,80 @@ describe('MJLayerComponent focus', () => {
       expect(document.activeElement?.closest('.mj-dialog-container')).not.toBeNull();
     });
 
-    it('does not trap a non-modal popover, and removes its guards when a modal closes', async () => {
+    it('removes its guards when the layer closes', async () => {
       const fixture = create();
-      await setKind(fixture, 'popover');
-      expect(guards()).toHaveLength(0);
-      await setKind(fixture, null);
-
       await setKind(fixture, 'dialog');
       expect(guards()).toHaveLength(2);
       await setKind(fixture, null);
       expect(guards()).toHaveLength(0);
+    });
+  });
+
+  // The layer is drawn at the end of the document, but it belongs right after its anchor.
+  describe('Tab out of a popover or menu', () => {
+    async function openFromTrigger(fixture: HostFixture, kind: string): Promise<void> {
+      byId('trigger').focus();
+      await setKind(fixture, kind);
+    }
+
+    it('closes a popover on Tab past its last control and moves on from the anchor', async () => {
+      const fixture = create();
+      await openFromTrigger(fixture, 'popover');
+
+      guardAfter(byId('last')).focus();
+      await settle(fixture);
+
+      expect(document.activeElement).toBe(byId('page-field'));
+      expect(fixture.componentInstance.AfterCloseReasons).toEqual(['programmatic']);
+    });
+
+    it('closes a popover on Shift+Tab past its first control and returns to the anchor', async () => {
+      const fixture = create();
+      await openFromTrigger(fixture, 'popover');
+
+      guardBefore(byId('first')).focus();
+      await settle(fixture);
+
+      expect(document.activeElement).toBe(byId('trigger'));
+      expect(fixture.componentInstance.AfterCloseReasons).toEqual(['programmatic']);
+    });
+
+    it('still moves focus on, but stays open, when the popover is not Closeable', async () => {
+      const fixture = create();
+      fixture.componentInstance.Closeable.set(false);
+      await openFromTrigger(fixture, 'popover');
+
+      guardAfter(byId('last')).focus();
+      await settle(fixture);
+
+      expect(document.activeElement).toBe(byId('page-field'));
+      expect(fixture.componentInstance.AfterCloseReasons).toEqual([]);
+    });
+
+    it('closes a menu on Tab from any item and moves on from the anchor', async () => {
+      const fixture = create();
+      fixture.componentInstance.Content.set('menu');
+      await openFromTrigger(fixture, 'menu');
+      expect(document.activeElement).toBe(byId('checkbox-item'));
+
+      const event = pressTab();
+      await settle(fixture);
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(byId('page-field'));
+      expect(fixture.componentInstance.AfterCloseReasons).toEqual(['programmatic']);
+    });
+
+    it('closes a menu on Shift+Tab and returns to the anchor', async () => {
+      const fixture = create();
+      fixture.componentInstance.Content.set('menu');
+      await openFromTrigger(fixture, 'menu');
+
+      pressTab(true);
+      await settle(fixture);
+
+      expect(document.activeElement).toBe(byId('trigger'));
+      expect(fixture.componentInstance.AfterCloseReasons).toEqual(['programmatic']);
     });
   });
 

@@ -331,7 +331,7 @@ Overlay primitive for sheets, popovers and menus, and for overlays that open ove
 </mj-layer>
 ```
 
-Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab stays inside a modal layer. On close, focus returns to whatever had it at open, or to `Anchor`, unless the user has already moved it elsewhere.
+Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab out of an anchored popover or menu closes it and carries on from its anchor; in a menu, Tab leaves from any item, since arrow keys move between items. Tab stays inside a modal layer. On close, focus returns to whatever had it at open, or to `Anchor`, unless the user has already moved it elsewhere.
 
 Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself when the user navigates, and emits `AfterClose`.
 

@@ -226,6 +226,19 @@ describe('MJLayerComponent lifecycle', () => {
       expect(close).not.toBeNull();
       expect(close?.tabIndex).toBe(0);
     });
+
+    it('leaves Tab to the focus trap in a menu opened as a phone sheet', async () => {
+      mockPhoneViewport();
+      const fixture = create();
+      await openA(fixture, 'menu');
+      const event = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+
+      byId('a-first').dispatchEvent(event);
+      await settle(fixture);
+
+      expect(event.defaultPrevented).toBe(false);
+      expect(fixture.componentInstance.Events).toEqual([]);
+    });
   });
 
   describe('names and anchors', () => {
