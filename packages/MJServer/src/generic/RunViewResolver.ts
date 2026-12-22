@@ -3,7 +3,7 @@ import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resol
 import { AppContext } from '../types.js';
 import { ResolverBase, type RunViewResultWithResolvedView } from './ResolverBase.js';
 import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
-import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewParameters, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues, CanonicalFieldsKey } from '@memberjunction/core';
+import { LogError, LogStatus, EntityInfo, FieldSecurityError, IsFieldSecurityRefusal, RunViewParameters, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues, CanonicalFieldsKey } from '@memberjunction/core';
 import { GraphQLJSONObject } from 'graphql-type-json';
 
 import { ReplaceByteArraysWithBase64, UUIDsEqual } from '@memberjunction/global';
@@ -1751,7 +1751,7 @@ export class RunViewResolver extends ResolverBase {
     }
   }
 
-  /** Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
+  /** Replaces provider error text, other than a field-security refusal, with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
   private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse): RunViewsWithCacheCheckResponse {
     const safe = (message: string | undefined): string | undefined => {
       if (!message || message === VIEW_QUERY_FAILED_MESSAGE) return message;
@@ -1761,7 +1761,7 @@ export class RunViewResolver extends ResolverBase {
     return {
       ...response,
       errorMessage: safe(response.errorMessage),
-      results: response.results?.map((r) => (r.errorMessage ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
+      results: response.results?.map((r) => (r.errorMessage && !IsFieldSecurityRefusal(r) ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
     };
   }
 

@@ -9,6 +9,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
   LogError: logError,
 }));
 
+import { FieldSecurityError, MarkFieldSecurityRefusal } from '@memberjunction/core';
 import type { DatabaseProviderBase, EntityInfo, RunViewResult, UserInfo } from '@memberjunction/core';
 import { RunViewResolver } from '../generic/RunViewResolver.js';
 import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
@@ -107,5 +108,49 @@ describe.each<FailureMode>(['returned', 'thrown'])('RunViewResolver — failed v
     );
     const message = mode === 'returned' ? output.results[0].errorMessage : output.errorMessage;
     expectDetailLoggedOnly(output, message);
+  });
+});
+
+describe('RunViewResolver — a field-security refusal keeps its own message', () => {
+  const REFUSAL = new FieldSecurityError('Secret', 'Items').message;
+
+  function refusingContext(): AppContext {
+    const provider = {
+      Entities: [ENTITY],
+      EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
+      RunView: async () => { throw new FieldSecurityError('Secret', 'Items'); },
+      RunViews: async (params: unknown[]) => params.map(() => MarkFieldSecurityRefusal<RunViewResult>({ ...FAILED, ErrorMessage: REFUSAL })),
+      RunViewsWithCacheCheck: async () => ({
+        success: true,
+        results: [MarkFieldSecurityRefusal({ viewIndex: 0, status: 'error' as const, errorMessage: REFUSAL })],
+      }),
+    };
+    const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
+    return { providers: [{ type: 'Read-Only', provider }], userPayload } as unknown as AppContext;
+  }
+
+  it('RunDynamicView does not replace a thrown refusal', async () => {
+    await expect(new RunViewResolver().RunDynamicView(
+      { EntityName: 'Items', ExtraFilter: `Secret = 'a'` } as never,
+      refusingContext(),
+      undefined as unknown as PubSubEngine,
+    )).rejects.toThrow(REFUSAL);
+  });
+
+  it('RunViews returns a returned refusal unchanged', async () => {
+    const results = await new RunViewResolver().RunViews(
+      [{ EntityName: 'Items', ExtraFilter: `Secret = 'a'` }] as never,
+      refusingContext(),
+      undefined as unknown as PubSubEngine,
+    );
+    expect(results[0].ErrorMessage).toBe(REFUSAL);
+  });
+
+  it('RunViewsWithCacheCheck returns a returned refusal unchanged', async () => {
+    const output = await new RunViewResolver().RunViewsWithCacheCheck(
+      [{ params: { EntityName: 'Items', ExtraFilter: `Secret = 'a'` } }] as never,
+      refusingContext(),
+    );
+    expect(output.results[0].errorMessage).toBe(REFUSAL);
   });
 });
