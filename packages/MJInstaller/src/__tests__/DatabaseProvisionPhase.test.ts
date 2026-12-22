@@ -1160,6 +1160,9 @@ describe('DatabaseProvisionPhase', () => {
       expect(joined).toContain('GRANT SELECT, DELETE ON [__mj].[CompanyIntegrationRunDetail] TO [MJ_Connect]');
       expect(joined).toContain('GRANT SELECT, INSERT, UPDATE ON [__mj].[LiveKitRoomRegistry] TO [MJ_Connect]');
       expect(joined).toContain('GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [MJ_Connect]');
+      expect(joined).toContain("c.name = N'__mj_integration_SyncStatus'");
+      expect(joined).toContain("c.name = N'__mj_integration_LastSyncedAt'");
+      expect(joined).toContain("N' TO [cdp_Integration];'");
 
       expect(mockSql.QueryRoleMemberships).toHaveBeenCalledWith(target, 'MJ_Connect');
     });

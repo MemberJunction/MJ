@@ -233,6 +233,29 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     }
   });
 
+  it('backfills SELECT, UPDATE, DELETE on existing integration-owned tables to [cdp_Integration] in setup and post-migrate scripts (#4708)', async () => {
+    const ctx = makeContext();
+    ctx.Config.CodeGenUser = 'MJ_CodeGen';
+    ctx.Config.APIUser = 'CustomAPI';
+
+    await phase.Run(ctx);
+
+    const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
+    const postMigrateScript = phase.GeneratePostMigrateApiGrantsScript(ctx.Config);
+
+    for (const script of [setupScript, postMigrateScript]) {
+      expect(script).toContain("IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL");
+      expect(script).toContain("N'GRANT SELECT, UPDATE, DELETE ON '");
+      expect(script).toContain("N' TO [cdp_Integration];'");
+      expect(script).toContain("c.name = N'__mj_integration_SyncStatus'");
+      expect(script).toContain("c.name = N'__mj_integration_LastSyncedAt'");
+      expect(script).toContain('EXEC sys.sp_executesql @intGrantSql;');
+      // Must NOT restore db_datawriter or grant arbitrary tables
+      expect(script).not.toMatch(/^(?!\s*--).*ALTER ROLE db_datawriter ADD MEMBER \[CustomAPI\]/m);
+      expect(script).not.toMatch(/GRANT .* ON \[__mj\]\.\[Task\] TO /);
+    }
+  });
+
   it('emits cdp_* membership checks and db_datareader/db_datawriter absence checks in mj-db-validate.sql', async () => {
     const ctx = makeContext();
     ctx.Config.CodeGenUser = 'MJ_CodeGen';
@@ -261,6 +284,7 @@ describe('DatabaseProvisionPhase SQL Server setup script runtime roles (#4708)',
     expect(setupScript).not.toMatch(/ALTER ROLE db_datareader ADD MEMBER \[sa\]/);
     expect(setupScript).not.toMatch(/ALTER ROLE db_datawriter ADD MEMBER \[sa\]/);
     expect(setupScript).not.toMatch(/GRANT EXECUTE TO \[sa\]/);
+    expect(setupScript).toContain('-- Skipping integration target table backfill grants for [sa]');
   });
 
   it('executes the cdp_* runtime-role batches in --yes mode when admin credentials are provided', async () => {

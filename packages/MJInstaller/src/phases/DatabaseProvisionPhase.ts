@@ -896,6 +896,8 @@ ${this.dropBroadRoleBlock(apiUser, 'db_datawriter')}
 ${this.grantViewDefinitionBlock(apiUser)}
 
 ${this.grantRuntimeSystemObjectsBlock(apiUser)}
+
+${this.grantIntegrationTargetTablesBlock(apiUser)}
 `;
   }
 
@@ -1282,6 +1284,50 @@ GO`;
   }
 
   /**
+   * Backfill minimal `SELECT, UPDATE, DELETE` on existing integration-owned target
+   * tables (identified by the standard `__mj_integration_SyncStatus` and
+   * `__mj_integration_LastSyncedAt` columns) to `[cdp_Integration]`.
+   *
+   * Grants go to `[cdp_Integration]` rather than the API login directly so they
+   * match the inline grants emitted by `@memberjunction/integration-schema-builder`
+   * for newly created/evolved tables and work for any `cdp_*`-only login running
+   * `IntegrationEngine.touchLastReconciledAt` (`UPDATE`) or
+   * `ClearRekeyedObjectData` (`DELETE`) without `db_datawriter`.
+   */
+  private grantIntegrationTargetTablesBlock(user: string): string {
+    if (this.isBuiltInSysadmin(user)) {
+      return `-- Skipping integration target table backfill grants for [${user}] — sa is sysadmin.
+GO`;
+    }
+    return `-- Backfill minimal SELECT, UPDATE, DELETE on existing integration-owned tables to [cdp_Integration]
+-- (tables carrying __mj_integration_SyncStatus and __mj_integration_LastSyncedAt; never touches core MJ tables)
+IF DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL
+BEGIN
+    DECLARE @intGrantSql NVARCHAR(MAX);
+    SELECT @intGrantSql = (
+        SELECT N'GRANT SELECT, UPDATE, DELETE ON '
+            + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
+            + N' TO [cdp_Integration];' + CHAR(10)
+        FROM sys.tables t
+        INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+        WHERE EXISTS (
+            SELECT 1 FROM sys.columns c
+            WHERE c.object_id = t.object_id AND c.name = N'__mj_integration_SyncStatus'
+        )
+        AND EXISTS (
+            SELECT 1 FROM sys.columns c
+            WHERE c.object_id = t.object_id AND c.name = N'__mj_integration_LastSyncedAt'
+        )
+        ORDER BY s.name, t.name
+        FOR XML PATH(''), TYPE
+    ).value('.', 'NVARCHAR(MAX)');
+    IF @intGrantSql IS NOT NULL AND LEN(@intGrantSql) > 0
+        EXEC sys.sp_executesql @intGrantSql;
+END
+GO`;
+  }
+
+  /**
    * SQL asserting that `user` exists in the database, or a self-reporting
    * pass-comment for a built-in sysadmin.
    *
@@ -1397,6 +1443,8 @@ ${this.dropBroadRoleBlock(apiUser, 'db_datawriter')}
 ${this.grantViewDefinitionBlock(apiUser)}
 
 ${this.grantRuntimeSystemObjectsBlock(apiUser)}
+
+${this.grantIntegrationTargetTablesBlock(apiUser)}
 
 PRINT '';
 PRINT '=== MemberJunction database setup complete ===';

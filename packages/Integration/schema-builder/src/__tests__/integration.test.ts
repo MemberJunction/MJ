@@ -125,6 +125,24 @@ describe('SchemaBuilder (integration)', () => {
             expect(migration.Content).toContain('[Amount]');
         });
 
+        it('should grant SELECT, UPDATE, DELETE to [cdp_Integration] on newly created SQL Server integration tables (#4708)', () => {
+            const output = builder.BuildSchema(MakeInput());
+            expect(output.Errors).toHaveLength(0);
+            const sql = output.MigrationFiles[0].Content;
+
+            expect(sql).toContain(
+                "IF OBJECT_ID(N'[hubspot].[Contact]', N'U') IS NOT NULL AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL GRANT SELECT, UPDATE, DELETE ON [hubspot].[Contact] TO [cdp_Integration];"
+            );
+            expect(sql).toContain(
+                "IF OBJECT_ID(N'[hubspot].[Deal]', N'U') IS NOT NULL AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL GRANT SELECT, UPDATE, DELETE ON [hubspot].[Deal] TO [cdp_Integration];"
+            );
+
+            // Must NOT emit SQL Server GRANT guard on PostgreSQL
+            const pgOutput = builder.BuildSchema(MakeInput({ Platform: 'postgresql' }));
+            expect(pgOutput.MigrationFiles[0].Content).not.toContain('DATABASE_PRINCIPAL_ID');
+            expect(pgOutput.MigrationFiles[0].Content).not.toContain('GRANT SELECT, UPDATE, DELETE ON');
+        });
+
         it('should produce soft FK entries from source relationships', () => {
             const output = builder.BuildSchema(MakeInput());
 
@@ -233,6 +251,10 @@ describe('SchemaBuilder (integration)', () => {
             const alterMigration = output.MigrationFiles.find(f => f.Content.includes('ALTER TABLE'));
             expect(alterMigration).toBeDefined();
             expect(alterMigration!.Content).toContain('FirstName');
+            // Evolved SQL Server integration tables also receive the idempotent [cdp_Integration] DML grant (#4708)
+            expect(alterMigration!.Content).toContain(
+                "IF OBJECT_ID(N'[hubspot].[Contact]', N'U') IS NOT NULL AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL GRANT SELECT, UPDATE, DELETE ON [hubspot].[Contact] TO [cdp_Integration];"
+            );
         });
 
         it('should skip evolution migration if no columns changed', () => {
