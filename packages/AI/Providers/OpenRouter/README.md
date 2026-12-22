@@ -64,7 +64,8 @@ console.log(result.data.choices[0].message.content);
 (`POST https://openrouter.ai/api/alpha/decisions`), which serves TypeSafe's Jev decision model.
 It answers Likelihood, Choice and Score questions with typed probabilities, so nothing is parsed
 from prose. Most callers reach it through `AIDecisionRunner` (`@memberjunction/ai-prompts`) and the
-`Default Decision` prompt, where the `Jev` model is the first choice.
+`Default Decision` prompt, where the `Jev` model is the second choice, after `Gemini Decision 2` on Google, and the first
+choice on `Calibrated Decision`.
 
 ```typescript
 import { OpenRouterDecision } from '@memberjunction/ai-openrouter';
@@ -88,7 +89,7 @@ the legacy environment variable. The legacy variable is keyed by driver class, s
 AI_VENDOR_API_KEY__OPENROUTERDECISION=sk-or-...   # the same OpenRouter key as AI_VENDOR_API_KEY__OPENROUTERLLM
 ```
 
-Without a key the runner skips Jev and falls back to the next decision model (`LLM Decision`), and
+Without a key the runner skips Jev and moves to the next decision model (`LLM Decision`), and
 logs that once per process.
 
 A bound AI Credential reaches the driver as its values in JSON (`{"apiKey":"…"}`). The driver sends
@@ -100,7 +101,7 @@ SiliconFlow) through the same Decisions API, so the `Kev-4B` model's OpenRouter 
 `OpenRouterDecision` and the same key. Its other route, a self-hosted Kev server, uses
 `SystemOneDecision` in [`@memberjunction/ai-systemone`](../SystemOne/README.md).
 `Default Decision` does not bind Kev-4B, but as an active Decision model it is one of the
-power-matched fallbacks, after Jev and `LLM Decision`, for any host that has this key.
+power-matched fallbacks, after Gemini Decision 2, Jev and `LLM Decision`, for any host that has this key.
 
 **Mercury Decide.** OpenRouter also serves it through the same Decisions API, in the System One format,
 so the model's OpenRouter row uses `OpenRouterDecision` and the same key, with a pinned slug:
@@ -118,7 +119,7 @@ pinned dated slug: `google/gemini-decision-1-20261111` (262,144-token context, u
 Choice options and 255 Score levels per call, $0.10 per million input tokens, $0 output). Google's direct
 route, `GeminiDecision` in [`@memberjunction/ai-gemini`](../Gemini/readme.md), has the higher priority.
 As an active `Decision` model (`PowerRank` 61), its OpenRouter row joins `Default Decision`'s
-power-matched fallbacks (behind `Jev` and `LLM Decision`, after the Google route) on any host with an
+power-matched fallbacks (behind `Gemini Decision 2`, `Jev` and `LLM Decision`, after the Google route) on any host with an
 OpenRouter decision key or vendor credential; set `Status = 'Inactive'` on that model-vendor row to keep
 `Default Decision` off it.
 

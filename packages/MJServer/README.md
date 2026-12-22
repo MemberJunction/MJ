@@ -1257,6 +1257,8 @@ module.exports = {
 
 Each decision runs as the requesting user, through the `Default Decision` prompt.
 
+The `RunDecision` mutation asks `Default Decision` (Gemini Decision 2 first) when the caller names no prompt. The chat client's conversation routing names `Calibrated Decision` (Jev, then LLM Decision), because it acts on a fitted calibration.
+
 ## API Reference
 
 ### Core Exports

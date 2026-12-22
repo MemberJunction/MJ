@@ -23,6 +23,12 @@ export interface TourFocusManagerCallbacks {
   IsModal: () => boolean;
   GetDialogElement: () => HTMLElement | null;
   GetAnchorElement: () => HTMLElement | null;
+  /**
+   * Optional predicate returning true when focus sits inside an allowed secondary overlay
+   * (such as an expanded Sage voice/chat overlay) so modal Tab cycling does not trap or
+   * yank keyboard focus out of that overlay (WCAG 2.1.2).
+   */
+  IsAllowedExternalFocus?: (element: Element | null) => boolean;
 }
 
 export class TourFocusManager {
@@ -151,6 +157,10 @@ export class TourFocusManager {
 
     // Modal focus trap for Tab / Shift+Tab
     if (event.key === 'Tab' && callbacks.IsModal()) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (callbacks.IsAllowedExternalFocus?.(active)) {
+        return;
+      }
       const dialog = callbacks.GetDialogElement();
       if (!dialog) {
         return;
@@ -163,7 +173,6 @@ export class TourFocusManager {
       }
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
-      const active = typeof document !== 'undefined' ? document.activeElement : null;
 
       if (event.shiftKey && (active === first || !dialog.contains(active))) {
         event.preventDefault();
