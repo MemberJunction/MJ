@@ -1148,7 +1148,8 @@ async function settleSSCompileMs(f: TxPerfFixture, probe: RepeatableMetric): Ret
     const samples: string[] = [];
     /** Each sample has its own limit, so samples are compared as a share of it. */
     const shareOfLimit = async (ms: number): Promise<number> => {
-        const limitMs = ms < MAX_SS_COLD_COMPILE_MS ? MAX_SS_COLD_COMPILE_MS : await currentCompileLimitMs(f);
+        // A missing reading (NaN) is not over the limit, so it needs no reference compile; SettleTiming rejects it.
+        const limitMs = ms >= MAX_SS_COLD_COMPILE_MS ? await currentCompileLimitMs(f) : MAX_SS_COLD_COMPILE_MS;
         samples.push(`${ms.toFixed(1)}ms (limit ${limitMs.toFixed(0)}ms)`);
         return ms / limitMs;
     };
