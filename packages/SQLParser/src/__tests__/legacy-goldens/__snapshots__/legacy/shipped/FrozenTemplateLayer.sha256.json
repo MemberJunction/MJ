@@ -23,6 +23,7 @@
   "shipped/SQL/demos/recent-entity-changes.sql": "31a8d5f85eaef869cdff9ba8963fd977f18690f45560d6268745dc64be512fcf",
   "shipped/SQL/demos/user-activity-summary.pg.sql": "7e49bd7ab9e8fa89cc85768df8574811baa15db4fcd088ab58631e30c49dad05",
   "shipped/SQL/demos/user-activity-summary.sql": "f08a07818c0293b398ce6599db6afbc979029a7a890cf9f54d5898e95188c47a",
+  "shipped/SQL/entity-records-by-tag.pg.sql": "1c52cf5180b052b2513424c8f11e886122bf745d35edf4ab8d8cdfc9a594f13f",
   "shipped/SQL/entity-records-by-tag.sql": "bce6ec7eda80f5128efc79d3d23a4bce71c19dff79c67f93df23f352ec61e47a",
   "shipped/SQL/external-change-detection/detect-creations.pg.sql": "e4e987d24502d39791a53c4691a2160046d7cfb3fbc416fbde2f3709f70ca7fe",
   "shipped/SQL/external-change-detection/detect-creations.sql": "74d3d93f759454e8e402e2d3d21c9115a436273371b15af6b77a027b6fa9fbb9",
@@ -82,6 +83,8 @@
   "shipped/SQL/server-installed-version-history.sql": "30118a4f79b48f0600de2b3a9065ff8d8c1e20ee100f48a72be7efed035316cf",
   "shipped/SQL/tag-aggregates.pg.sql": "64c813e532cfff3bd970886cf7f94c5d6703a841a3d5e3ae73db5c612df48d75",
   "shipped/SQL/tag-aggregates.sql": "91ac4a450b25775de4b4e5f07b67bb1a9f90644b4079d9ff9af3f6026b3a8b7d",
+  "shipped/SQL/tag-distribution-for-entity.pg.sql": "24a51df782cbed125212c9a8dd3f9e22d0aa9ae9ee83ce334608011d8a6b087c",
   "shipped/SQL/tag-distribution-for-entity.sql": "37cb8f6d97225729be75560d42499b3a7b8a7752d79b256f0658f4b1678d2799",
+  "shipped/SQL/tags-for-entity-record.pg.sql": "4e2b631a007ac8988688b27423d68615b66ffe3204707150d604a8220afd1320",
   "shipped/SQL/tags-for-entity-record.sql": "03b7490a211996e959fde7ad6fa5cd7b3f8a2024864b8f3993e22edf74772b37"
 }

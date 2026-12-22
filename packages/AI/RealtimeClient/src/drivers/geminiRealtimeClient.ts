@@ -160,6 +160,7 @@ interface GeminiParsedSessionConfig {
     idleSignal: RealtimeIdleSignal;
     supportsScheduling: boolean;
     supportsBlocking: boolean;
+    toolsNonBlocking?: boolean;
     userOnlyHistory: boolean;
     supportsInboundVideo?: boolean;
     maxInboundVideoRate?: number;
@@ -494,17 +495,22 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
     private idleSignal: RealtimeIdleSignal = 'turnComplete';
     private supportsScheduling = true;
     private supportsBlocking = true;
+    private toolsNonBlocking: boolean | undefined = undefined;
     private userOnlyHistory = false;
     private interactionInProgress = false;
     private toolBatchBarrier = new RealtimeToolBatchBarrier();
     private assistantSafetyBackstopTimer: ReturnType<typeof setTimeout> | null = null;
+    private playbackDrainTimer: ReturnType<typeof setTimeout> | null = null;
+    private static readonly PLAYBACK_DRAIN_POLL_MS = 50; // Poll interval while deferring queued sends until buffered playout finishes
 
     /**
-     * Whether the active model session enforces asynchronous non-blocking tool execution.
-     * Derived from model tooling capability (!supportsBlocking), separated from the idle signal (Reviewer Item 19).
+     * Whether the active model session runs tools asynchronously (`Behavior.NON_BLOCKING`).
+     * Honors the server-minted `toolsNonBlocking` wire flag when present (e.g. `gemini-live-1` at
+     * minimal thinking allows blocking in its profile yet declares tools `NON_BLOCKING` on the wire),
+     * falling back to `!this.supportsBlocking` for older server mints.
      */
     private get isNonBlocking(): boolean {
-        return !this.supportsBlocking;
+        return this.toolsNonBlocking ?? !this.supportsBlocking;
     }
 
     /**
@@ -600,6 +606,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.idleSignal = session.idleSignal;
         this.supportsScheduling = session.supportsScheduling;
         this.supportsBlocking = session.supportsBlocking;
+        this.toolsNonBlocking = session.toolsNonBlocking;
         this.userOnlyHistory = session.userOnlyHistory;
         const hasContextCompression =
             session.contextWindowCompression ??
@@ -1031,9 +1038,13 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             return false;
         }
         const name = this.pendingToolCallNames.get(callID) ?? '';
-        // Non-blocking results go out while the model talks; blocking ones wait for the turn in flight, except the later
-        // results of a blocking batch (see tracksBlockingBatch). All wait while the session moves to a new connection.
-        const waitsForTurn = !this.isNonBlocking && !this.skipsTurnWaitInBatch(callID);
+        // Non-blocking results with scheduling support go out immediately (defaulted to WHEN_IDLE in sendToolResponseTurn).
+        // Non-blocking results WITHOUT scheduling support (DeepThinking) wait behind active generation/playout unless the
+        // tool explicitly requested 'interrupt'. Blocking results wait for the turn in flight, except the later results
+        // of a blocking batch (see tracksBlockingBatch). All wait while the session moves to a new connection.
+        const waitsForTurn = this.isNonBlocking
+            ? !this.supportsScheduling && !this.isExplicitInterruptHint(outputJson)
+            : !this.skipsTurnWaitInBatch(callID);
         this.enqueueOrRun(() => this.sendToolResponseTurn(callID, name, outputJson), waitsForTurn, callID);
     }
 
@@ -1176,6 +1187,8 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             rawIdle === 'interactionStatus' ? 'interactionStatus' : 'turnComplete';
         const supportsScheduling = sessionConfig['supportsScheduling'] !== false;
         const supportsBlocking = sessionConfig['supportsBlocking'] !== false;
+        const toolsNonBlocking =
+            typeof sessionConfig['toolsNonBlocking'] === 'boolean' ? sessionConfig['toolsNonBlocking'] : undefined;
         // Per-model video legality, minted from the provider's profile table. Left undefined by a
         // mint that predates these fields — see LEGACY_VIDEO_MODEL_PREFIX at the call site.
         const supportsInboundVideo =
@@ -1196,7 +1209,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
                 ? sessionConfig['contextWindowCompression']
                 : undefined;
         return {
-            model, liveConfig, idleSignal, supportsScheduling, supportsBlocking, supportsInboundVideo, maxInboundVideoRate,
+            model, liveConfig, idleSignal, supportsScheduling, supportsBlocking, toolsNonBlocking, supportsInboundVideo, maxInboundVideoRate,
             userOnlyHistory: sessionConfig['userOnlyHistory'] === true,
             maxInboundVideoStreams,
             uncompressedVideoConnectionMaxSeconds,
@@ -1227,7 +1240,9 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             return;
         }
         if (!this.connectionReady) {
-            this.holdMicChunk(base64Pcm16);
+            if (this.IsReconnecting) {
+                this.holdMicChunk(base64Pcm16);
+            }
             return;
         }
         if (this.isUserSpeaking()) {
@@ -2079,7 +2094,11 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             this.endTurnUnlessToolCallPending();
             this.responseActive = false;
             this.activeResponseKind = 'normal';
+            if (this.openClientTurn && this.toolResponseAwaitsCommit) {
+                this.session?.sendClientContent({ turnComplete: true });
+            }
             this.openClientTurn = false; // the completed generation consumed any open client content
+            this.toolResponseAwaitsCommit = false;
             this.blockingBatchCommitHeld = false;
             this.flushQueuedSends();
             if (this.currentState === 'speaking') {
@@ -2252,8 +2271,11 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
      * @param toolCallID The call a tool-result send answers, so {@link drainBlockingBatchResults} can find it.
      */
     private enqueueOrRun(send: () => void, waitsForTurn = true, toolCallID?: string): void {
-        if (!this.connectionReady || (waitsForTurn && this.responseActive)) {
+        if (!this.connectionReady || (waitsForTurn && (this.responseActive || this.IsAudioPlaying))) {
             this.queuedSends.push({ Run: send, ToolCallID: toolCallID });
+            if (waitsForTurn && !this.responseActive && this.IsAudioPlaying) {
+                this.schedulePlaybackDrainCheck();
+            }
             return;
         }
         send();
@@ -2261,14 +2283,54 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
 
     /**
      * Drains queued sends in order on a turn boundary, stopping as soon as one starts a new
-     * turn (sets {@link responseActive}) — the rest wait for that turn's completion. Nothing
-     * drains while no connection is ready: {@link handleResumed} drains onto the new one.
+     * turn (sets {@link responseActive}) or while buffered audio playout is still audible —
+     * sending client content mid-playout interrupts Gemini Live. Nothing drains while no
+     * connection is ready: {@link handleResumed} drains onto the new one.
      */
     private flushQueuedSends(): void {
-        while (!this.responseActive && this.connectionReady && this.queuedSends.length > 0) {
+        if (!this.connectionReady || this.queuedSends.length === 0) {
+            this.clearPlaybackDrainTimer();
+            return;
+        }
+        if (this.responseActive) {
+            return;
+        }
+        if (this.IsAudioPlaying) {
+            this.schedulePlaybackDrainCheck();
+            return;
+        }
+        this.clearPlaybackDrainTimer();
+        while (!this.responseActive && !this.IsAudioPlaying && this.connectionReady && this.queuedSends.length > 0) {
             const send = this.queuedSends.shift();
             send?.Run();
         }
+    }
+
+    private schedulePlaybackDrainCheck(): void {
+        if (this.playbackDrainTimer || this.queuedSends.length === 0 || !this.connectionReady) {
+            return;
+        }
+        this.playbackDrainTimer = setTimeout(() => {
+            this.playbackDrainTimer = null;
+            this.flushQueuedSends();
+        }, GeminiRealtimeClient.PLAYBACK_DRAIN_POLL_MS);
+    }
+
+    private clearPlaybackDrainTimer(): void {
+        if (this.playbackDrainTimer) {
+            clearTimeout(this.playbackDrainTimer);
+            this.playbackDrainTimer = null;
+        }
+    }
+
+    private isExplicitInterruptHint(outputJson: string): boolean {
+        const parsed = this.parseToolOutput(outputJson);
+        const raw = parsed['__mj_scheduling'] ?? parsed['scheduling'];
+        if (typeof raw !== 'string') {
+            return false;
+        }
+        const normalized = raw.trim().toUpperCase();
+        return normalized === 'INTERRUPT' || normalized === 'INTERRUPTED';
     }
 
     // ── Blocking tool-call batch (see tracksBlockingBatch) ─────────────────────
@@ -2462,7 +2524,12 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
             return;
         }
         const parsed = this.parseToolOutput(outputJson);
-        const sched = this.resolveFunctionScheduling(parsed as Record<string, unknown>, name);
+        const resolvedSched = this.resolveFunctionScheduling(parsed as Record<string, unknown>, name);
+        // Gemini Live defaults omitted scheduling on non-blocking tool responses to INTERRUPT, which
+        // cuts off active speech mid-sentence. Default to WHEN_IDLE unless the tool explicitly opts into interrupt.
+        const sched =
+            resolvedSched ??
+            (this.isNonBlocking && this.supportsScheduling ? FunctionResponseScheduling.WHEN_IDLE : undefined);
         const functionResponse: FunctionResponse = {
             id: callID,
             name,
@@ -2475,8 +2542,18 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         });
 
         if (this.isNonBlocking) {
-            // The commit that releases this response's continuation waits for true IDLE (see above).
-            this.toolResponseAwaitsCommit = this.toolResponseAwaitsCommit || this.openClientTurn;
+            // If an open clientContent turn is holding generation and nothing is currently speaking/generating,
+            // commit it now so Gemini replies to the tool response immediately; otherwise defer until IDLE / turnComplete
+            // so we never cut off in-flight speech.
+            if (this.openClientTurn) {
+                if (!this.responseActive && !this.interactionInProgress) {
+                    session.sendClientContent({ turnComplete: true });
+                    this.openClientTurn = false;
+                    this.toolResponseAwaitsCommit = false;
+                } else {
+                    this.toolResponseAwaitsCommit = true;
+                }
+            }
         } else {
             // Committing while the batch still owes results, or before its queued results go out, would tell Gemini to
             // answer early: commit after the last one.
@@ -2618,6 +2695,7 @@ export class GeminiRealtimeClient extends BaseRealtimeClient {
         this.toolBatchBarrier.Clear();
         this.closeBlockingBatch();
         this.clearSafetyBackstop();
+        this.clearPlaybackDrainTimer();
     }
 
     /** Updates the client's own state view and emits the change to the host. */
