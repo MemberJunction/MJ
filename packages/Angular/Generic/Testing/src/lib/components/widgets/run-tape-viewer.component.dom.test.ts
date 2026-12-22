@@ -6,6 +6,7 @@ import {
   RUN_TAPE_VIEWER_PREFS_KEY,
   RunTapeViewerComponent,
 } from './run-tape-viewer.component';
+import { TestingInspectEvidenceOperation } from '@memberjunction/testing-engine-base';
 
 function makeTape(): RunTape {
   return {
@@ -192,5 +193,132 @@ describe('RunTapeViewerComponent (DOM)', () => {
     expect(fixture.componentInstance.Prefs.SelectedFidelity).toBe('InspectOnly');
     expect(fixture.componentInstance.Prefs.SplitPct).toBe(40);
     expect(fixture.componentInstance.Prefs.ViewMode).toBe('raw');
+  });
+
+  it('does not fabricate digestVerified, replaySource, phantom diffs, or unconditional 0 Side Effects without a ComparisonTape', () => {
+    TestBed.configureTestingModule({
+      imports: [RunTapeViewerComponent],
+    });
+    const fixture = TestBed.createComponent(RunTapeViewerComponent);
+    const comp = fixture.componentInstance;
+    const tape = makeTape();
+    tape.Fidelity = 'SubstrateSandbox';
+    comp.Tape = tape;
+    fixture.detectChanges();
+
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).not.toContain('digestVerified');
+    expect(text).not.toContain('replaySource');
+    expect(text).not.toContain('0 Side Effects');
+    expect(text).toContain('No comparison tape loaded');
+    expect(comp.ComparisonLines).toEqual([]);
+    expect(comp.BaseLines.every((l) => l.Kind === 'same')).toBe(true);
+  });
+
+  it('drives execution guarantee banner from ActiveTape.Fidelity, never from saved Prefs.SelectedFidelity', () => {
+    getSettingSpy.mockReturnValue(
+      JSON.stringify({
+        ProofMode: true,
+        SelectedFidelity: 'RecordedReplay',
+        SplitPct: 32,
+        ViewMode: 'diff',
+      }),
+    );
+    TestBed.configureTestingModule({
+      imports: [RunTapeViewerComponent],
+    });
+    const fixture = TestBed.createComponent(RunTapeViewerComponent);
+    const comp = fixture.componentInstance;
+    const forkTape = makeTape();
+    forkTape.Fidelity = 'SubstrateSandbox';
+    comp.Tape = forkTape;
+    fixture.detectChanges();
+
+    expect(comp.Prefs.SelectedFidelity).toBe('RecordedReplay');
+    expect(comp.FidelityBannerText).toContain('SubstrateSandbox');
+    expect(comp.FidelityBannerText).not.toContain('RecordedReplay');
+    expect(comp.FidelityAlertVariant).toBe('info');
+    expect(fixture.nativeElement.textContent as string).toContain('Tape: SubstrateSandbox');
+  });
+
+  it('shows real diffs when ComparisonTape is provided and clears stale state on input changes', async () => {
+    TestBed.configureTestingModule({
+      imports: [RunTapeViewerComponent],
+    });
+    const fixture = TestBed.createComponent(RunTapeViewerComponent);
+    const comp = fixture.componentInstance;
+
+    const base = makeTape();
+    const comparison = makeTape();
+    comparison.Steps[0].Output = { next: 'support' };
+    comparison.Steps[0].Fidelity = 'DecisionFork';
+
+    comp.Tape = base;
+    comp.ComparisonTape = comparison;
+    fixture.detectChanges();
+
+    expect(comp.ComparisonLines.some((l) => l.Kind === 'added')).toBe(true);
+    expect(fixture.nativeElement.textContent as string).toContain('DecisionFork');
+    expect(fixture.nativeElement.textContent as string).not.toContain('0 Side Effects');
+
+    // Switching Tape clears previous FLS state and ErrorMessage
+    comp.ErrorMessage = 'previous error';
+    comp.Truncated = true;
+    const cleanTape = makeTape();
+    cleanTape.SourceRunId = '22222222-2222-4222-8222-222222222222';
+    cleanTape.Redaction.FlsRedactedFields = [];
+    comp.Tape = cleanTape;
+    fixture.detectChanges();
+
+    expect(comp.ErrorMessage).toBeNull();
+    expect(comp.Truncated).toBe(false);
+    expect(comp.FlsRedactedFields).toEqual([]);
+    expect(comp.EntityFlsApplied).toBe(false);
+
+    // Clearing Tape to null clears ActiveTape, SelectedStep, and derived buffers
+    comp.Tape = null;
+    fixture.detectChanges();
+
+    expect(comp.ActiveTape).toBeNull();
+    expect(comp.SelectedStep).toBeNull();
+    expect(comp.BaseLines).toEqual([]);
+    expect(comp.ComparisonLines).toEqual([]);
+    expect(comp.RawStepJson).toBe('');
+
+    // Stale in-flight LoadEvidence response must not overwrite a newly supplied Tape input
+    let resolvePending!: (val: { Success: boolean; Output: { Tape: RunTape; RedactedFieldNames: string[]; EntityFlsApplied: boolean; Truncated: boolean; TotalStepCount: number } }) => void;
+    const execSpy = vi.spyOn(TestingInspectEvidenceOperation.prototype, 'Execute').mockReturnValue(
+      new Promise((resolve) => {
+        resolvePending = resolve;
+      }) as ReturnType<TestingInspectEvidenceOperation['Execute']>,
+    );
+
+    comp.SourceEntity = 'MJ: AI Agent Runs';
+    comp.SourceRunId = '33333333-3333-4333-8333-333333333333';
+    const pendingPromise = comp.LoadEvidence();
+
+    const winningTape = makeTape();
+    winningTape.SourceRunId = '44444444-4444-4444-8444-444444444444';
+    comp.Tape = winningTape;
+
+    const staleTape = makeTape();
+    staleTape.SourceRunId = '55555555-5555-4555-8555-555555555555';
+    resolvePending({
+      Success: true,
+      Output: {
+        Tape: staleTape,
+        RedactedFieldNames: ['StaleField'],
+        EntityFlsApplied: true,
+        Truncated: true,
+        TotalStepCount: 99,
+      },
+    });
+    await pendingPromise;
+    execSpy.mockRestore();
+
+    expect(comp.ActiveTape?.SourceRunId).toBe('44444444-4444-4444-8444-444444444444');
+    expect(comp.FlsRedactedFields).not.toContain('StaleField');
+    expect(comp.Truncated).toBe(false);
+    expect(comp.IsLoading).toBe(false);
   });
 });

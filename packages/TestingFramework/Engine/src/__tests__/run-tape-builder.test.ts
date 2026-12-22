@@ -137,4 +137,97 @@ describe('run-tape-builder', () => {
         expect(loaded?.Tape.Steps).toHaveLength(1);
         expect(runViewFn).toHaveBeenCalledWith(expect.anything(), user);
     });
+
+    it('scrubs PII and secrets inside StepName and records the redacted path', () => {
+        const fakeKey = ['sk', 'stepnamekey0123456789abcdefgh'].join('-');
+        const tape = BuildAgentRunTape({
+            Run: { ID: RUN_ID, Status: 'Completed', Success: true },
+            Steps: [
+                {
+                    ID: STEP_1_ID,
+                    StepNumber: 1,
+                    StepName: `Email alice@example.com SSN 123-45-6789 key ${fakeKey}`,
+                    StepType: 'Prompt',
+                    Status: 'Completed',
+                    Success: true,
+                },
+            ],
+        });
+
+        expect(tape.Steps[0].StepName).not.toContain('alice@example.com');
+        expect(tape.Steps[0].StepName).not.toContain('123-45-6789');
+        expect(tape.Steps[0].StepName).not.toContain(fakeKey);
+        expect(tape.Redaction.VerifiedClean).toBe(true);
+        expect(tape.Redaction.Hits.Emails).toBe(1);
+        expect(tape.Redaction.Hits.Ssns).toBe(1);
+        expect(tape.Redaction.Hits.ApiKeys).toBe(1);
+        expect(tape.Redaction.RedactedPaths).toContain('steps[1].stepName');
+    });
+
+    it('LoadAndBuildRunTape paginates beyond 1000 agent steps via AfterKey without silent truncation', async () => {
+        const total = 1200;
+        const allSteps = Array.from({ length: total }, (_, idx) => {
+            const num = total - idx; // Intentionally reverse order to verify sort-before-slice
+            const hex = (idx + 1).toString(16).padStart(12, '0');
+            return {
+                ID: `00000000-0000-4000-8000-${hex}`,
+                StepNumber: num,
+                StepName: `Step ${num}`,
+                StepType: 'Prompt' as const,
+                Status: 'Completed' as const,
+            };
+        });
+
+        const runViewFn = vi.fn().mockImplementation(async (params: {
+            EntityName: string;
+            AfterKey?: { GetValueByIndex?: (i: number) => unknown; Values?: () => string };
+            MaxRows?: number;
+        }) => {
+            if (params.EntityName === 'MJ: AI Agent Runs') {
+                return {
+                    Success: true,
+                    Results: [{ ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}' }],
+                };
+            }
+            const pageSize = params.MaxRows ?? 1000;
+            const afterVal = params.AfterKey ? String(params.AfterKey.GetValueByIndex?.(0) ?? '') : '';
+            const startIdx = afterVal ? allSteps.findIndex((s) => s.ID === afterVal) + 1 : 0;
+            return {
+                Success: true,
+                Results: allSteps.slice(startIdx, startIdx + pageSize),
+            };
+        });
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewFn,
+        } as unknown as RunView);
+        const provider = {
+            EntityByName: () => ({ FieldLevelSecurityApplies: false }),
+        } as unknown as IMetadataProvider;
+        const user = { ID: 'u1', UserRoles: [] } as unknown as UserInfo;
+
+        const full = await LoadAndBuildRunTape({
+            SourceEntity: 'MJ: AI Agent Runs',
+            SourceRunId: RUN_ID,
+            Provider: provider,
+            ContextUser: user,
+        });
+        const capped = await LoadAndBuildRunTape({
+            SourceEntity: 'MJ: AI Agent Runs',
+            SourceRunId: RUN_ID,
+            Provider: provider,
+            ContextUser: user,
+            MaxSteps: 5,
+        });
+        spy.mockRestore();
+
+        expect(full?.Truncated).toBe(false);
+        expect(full?.TotalStepCount).toBe(total);
+        expect(full?.Tape.Steps).toHaveLength(total);
+        expect(full?.Tape.Steps[0].StepNumber).toBe(1);
+        expect(full?.Tape.Steps[total - 1].StepNumber).toBe(total);
+
+        expect(capped?.Truncated).toBe(true);
+        expect(capped?.TotalStepCount).toBe(total);
+        expect(capped?.Tape.Steps.map((s) => s.StepNumber)).toEqual([1, 2, 3, 4, 5]);
+    });
 });

@@ -26,9 +26,9 @@ function buildContext(config: Record<string, unknown>, oracleRegistry = new Map<
 }
 
 describe('RecordedReplayDriver', () => {
-    it('replays an inline tape with zero cost, zero side effects, and emits a Tape output', async () => {
+    it('replays an inline tape with zero cost, zero side effects, and emits a Data output tagged artifactKind=Tape', async () => {
         const tape = BuildAgentRunTape({
-            Run: { ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}' },
+            Run: { ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}', FinalPayload: '{"ok":true}' },
             Steps: [
                 {
                     ID: '22222222-2222-4222-8222-222222222221',
@@ -73,8 +73,57 @@ describe('RecordedReplayDriver', () => {
         expect(result.replay?.fellBackToLlm).toBe(false);
         expect(result.targetLogEntityId).toBe('entity-agent-runs');
         expect(result.outputs).toHaveLength(1);
-        expect(result.outputs?.[0].outputTypeName).toBe('Tape');
+        expect(result.outputs?.[0].outputTypeName).toBe('Data');
+        expect(result.outputs?.[0].metadata?.artifactKind).toBe('Tape');
         expect(oracleEvaluate).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses to invoke side-effecting or non-allowlisted oracles in Execute() and Validate()', async () => {
+        const tape = BuildAgentRunTape({
+            Run: { ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}' },
+            Steps: [],
+        });
+        const driver = new RecordedReplayDriver();
+        driver.Provider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+
+        const forbiddenTypes = [
+            'llm-judge',
+            'decision-judge',
+            'rubric',
+            'sql-validate',
+            'trace-no-errors',
+            'trace-validate-sub-agents',
+            'custom-side-effect-oracle',
+        ];
+        const spyMap = new Map<string, ReturnType<typeof vi.fn>>();
+        const registry = new Map<string, IOracle>();
+        for (const oracleType of forbiddenTypes) {
+            const spy = vi.fn();
+            spyMap.set(oracleType, spy);
+            registry.set(oracleType, { type: oracleType, evaluate: spy } as IOracle);
+        }
+
+        const oracleConfigs = forbiddenTypes.map((type) => ({ type, advisory: true }));
+        const result = await driver.Execute(
+            buildContext({ tape, oracles: oracleConfigs }, registry),
+        );
+
+        expect(result.status).toBe('Failed');
+        for (const [oracleType, spy] of spyMap.entries()) {
+            expect(spy, `${oracleType} must never run during RecordedReplay`).not.toHaveBeenCalled();
+            const entry = result.oracleResults.find((r) => r.oracleType === oracleType);
+            expect(entry?.passed).toBe(false);
+            expect(entry?.advisory).toBe(false);
+            expect(entry?.message).toMatch(/forbidden during zero-side-effect RecordedReplay/i);
+        }
+
+        const validation = await driver.Validate({
+            InputDefinition: '{}',
+            ExpectedOutcomes: '{}',
+            Configuration: JSON.stringify({ tape, oracles: oracleConfigs }),
+        } as MJTestEntity);
+        expect(validation.valid).toBe(false);
+        expect(validation.errors.filter((e) => e.field === 'Configuration.oracles')).toHaveLength(forbiddenTypes.length);
     });
 
     it('fails deterministically when pinned sourceDigestSha256 does not match', async () => {

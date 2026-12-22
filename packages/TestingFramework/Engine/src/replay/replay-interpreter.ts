@@ -159,8 +159,13 @@ export class ReplayInterpreter {
             });
         }
 
+        const stoppedEarly = options?.StopAtStep !== undefined && replayedSteps.length < ordered.length;
         const lastStep = replayedSteps[replayedSteps.length - 1];
-        const finalOutput: RunTapeValue = lastStep ? lastStep.Output : tape.OutputSummary;
+        const finalOutput: RunTapeValue = stoppedEarly
+            ? (lastStep ? lastStep.Output : null)
+            : (tape.OutputSummary !== null && tape.OutputSummary !== undefined
+                ? tape.OutputSummary
+                : (lastStep ? lastStep.Output : null));
 
         return {
             Success: divergedSteps.length === 0,

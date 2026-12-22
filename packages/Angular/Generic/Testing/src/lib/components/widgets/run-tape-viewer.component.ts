@@ -165,10 +165,13 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   set Tape(value: RunTape | null) {
     if (value !== this._tape) {
       this._tape = value;
+      this.activeLoadToken++;
+      this.IsLoading = false;
+      this.resetState();
       if (value) {
         this.applyLoadedTape(value);
-      } else {
-        this.SelectedStep = null;
+      } else if (this.isInitialized && this._sourceEntity && this._sourceRunId) {
+        void this.LoadEvidence();
       }
       this.cdr.markForCheck();
     }
@@ -196,7 +199,13 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     if (value !== this._sourceEntity) {
       this._sourceEntity = value;
       if (this.isInitialized && !this._tape) {
-        void this.LoadEvidence();
+        this.activeLoadToken++;
+        this.IsLoading = false;
+        this.resetState();
+        if (this._sourceEntity && this._sourceRunId) {
+          void this.LoadEvidence();
+        }
+        this.cdr.markForCheck();
       }
     }
   }
@@ -210,7 +219,13 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     if (value !== this._sourceRunId) {
       this._sourceRunId = value;
       if (this.isInitialized && !this._tape) {
-        void this.LoadEvidence();
+        this.activeLoadToken++;
+        this.IsLoading = false;
+        this.resetState();
+        if (this._sourceEntity && this._sourceRunId) {
+          void this.LoadEvidence();
+        }
+        this.cdr.markForCheck();
       }
     }
   }
@@ -304,6 +319,11 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     this.stopSplitterDrag();
   }
 
+  /** Returns `true` when an explicit comparison/fork tape was provided via `[ComparisonTape]`. */
+  public get HasComparisonTape(): boolean {
+    return this._comparisonTape !== null;
+  }
+
   /** Returns the current active step's comparison counterpart, if `ComparisonTape` is supplied. */
   public get ActiveComparisonStep(): RunTapeStep | null {
     if (!this._comparisonTape || !this.SelectedStep) {
@@ -312,10 +332,16 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     return this._comparisonTape.Steps.find((s) => s.StepNumber === this.SelectedStep?.StepNumber) ?? null;
   }
 
-  /** Returns the human-readable side-effect guarantee banner copy for the active fidelity. */
+  /**
+   * Returns the human-readable execution guarantee banner copy derived strictly from the
+   * **loaded tape's own recorded fidelity** (`ActiveTape.Fidelity`) — never from saved UI preferences.
+   */
   public get FidelityBannerText(): string {
+    if (!this.ActiveTape) {
+      return '';
+    }
     const forkStep = this._forkAtStep ?? this.SelectedStep?.StepNumber ?? 1;
-    switch (this.Prefs.SelectedFidelity) {
+    switch (this.ActiveTape.Fidelity) {
       case 'InspectOnly':
         return 'InspectOnly · Zero execution, zero external side effects (read-only trace view).';
       case 'RecordedReplay':
@@ -325,13 +351,13 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
       case 'SubstrateSandbox':
         return "SubstrateSandbox · Isolated container execution with NetworkPolicy: 'none' and zero host mounts.";
       default:
-        return 'RecordedReplay · Deterministic tape playback with zero external side effects.';
+        return `Tape fidelity: ${String(this.ActiveTape.Fidelity)}`;
     }
   }
 
-  /** Returns the `<mj-alert>` variant matching the active fidelity mode. */
+  /** Returns the `<mj-alert>` variant matching the loaded tape's recorded fidelity mode. */
   public get FidelityAlertVariant(): 'info' | 'success' | 'warning' {
-    switch (this.Prefs.SelectedFidelity) {
+    switch (this.ActiveTape?.Fidelity) {
       case 'RecordedReplay':
         return 'success';
       case 'DecisionFork':
@@ -348,16 +374,18 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     if (!this._sourceEntity || !this._sourceRunId) {
       return;
     }
+    const token = ++this.activeLoadToken;
+    this.resetState();
+
     if (!isInspectableEntity(this._sourceEntity)) {
+      this.IsLoading = false;
       this.ErrorMessage = `Cannot inspect '${this._sourceEntity}' remotely. Supply a pre-loaded Tape input.`;
       this.LoadError.emit(this.ErrorMessage);
       this.cdr.markForCheck();
       return;
     }
 
-    const token = ++this.activeLoadToken;
     this.IsLoading = true;
-    this.ErrorMessage = null;
     this.cdr.markForCheck();
 
     try {
@@ -378,23 +406,21 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
         return;
       }
       if (!result.Success || !result.Output) {
-        this.ActiveTape = null;
-        this.SelectedStep = null;
+        this.resetState();
         this.ErrorMessage = result.ErrorMessage ?? 'Unable to load Run Tape evidence.';
         this.LoadError.emit(this.ErrorMessage);
         return;
       }
-      this.FlsRedactedFields = result.Output.RedactedFieldNames;
+      this.FlsRedactedFields = [...result.Output.RedactedFieldNames];
       this.EntityFlsApplied = result.Output.EntityFlsApplied;
       this.Truncated = result.Output.Truncated;
-      this.applyLoadedTape(result.Output.Tape);
+      this.applyLoadedTape(result.Output.Tape, true);
       this.TapeLoaded.emit(result.Output.Tape);
     } catch (error) {
       if (token !== this.activeLoadToken) {
         return;
       }
-      this.ActiveTape = null;
-      this.SelectedStep = null;
+      this.resetState();
       this.ErrorMessage = error instanceof Error ? error.message : String(error);
       this.LoadError.emit(this.ErrorMessage);
     } finally {
@@ -509,13 +535,25 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     this.cdr.markForCheck();
   }
 
-  private applyLoadedTape(tape: RunTape): void {
+  private resetState(): void {
+    this.ActiveTape = null;
+    this.SelectedStep = null;
+    this.BaseLines = [];
+    this.ComparisonLines = [];
+    this.RawStepJson = '';
+    this.ErrorMessage = null;
+    this.FlsRedactedFields = [];
+    this.EntityFlsApplied = false;
+    this.Truncated = false;
+  }
+
+  private applyLoadedTape(tape: RunTape, preserveFlsMetadata: boolean = false): void {
     this.ActiveTape = tape;
-    if (!this._tape) {
-      this.ErrorMessage = null;
-    }
-    if (this.FlsRedactedFields.length === 0 && tape.Redaction.FlsRedactedFields.length > 0) {
+    this.ErrorMessage = null;
+    if (!preserveFlsMetadata) {
       this.FlsRedactedFields = [...tape.Redaction.FlsRedactedFields];
+      this.EntityFlsApplied = tape.Redaction.FlsRedactedFields.length > 0;
+      this.Truncated = false;
     }
     const preferredStep = this._forkAtStep !== null
       ? tape.Steps.find((s) => s.StepNumber === this._forkAtStep)
@@ -542,21 +580,27 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     const baseText = formatJsonBlock(basePayload);
     this.RawStepJson = baseText;
 
+    if (!this._comparisonTape) {
+      this.BaseLines = baseText.split('\n').map((Text) => ({ Text, Kind: 'same' as const }));
+      this.ComparisonLines = [];
+      return;
+    }
+
     const compStep = this.ActiveComparisonStep;
-    const compPayload = compStep
-      ? {
-          stepNumber: compStep.StepNumber,
-          stepType: compStep.StepType,
-          status: compStep.Status,
-          input: compStep.Input,
-          output: compStep.Output,
-          errorMessage: compStep.ErrorMessage,
-        }
-      : {
-          ...basePayload,
-          replaySource: 'RecordedTape (0 external calls)',
-          digestVerified: true,
-        };
+    if (!compStep) {
+      this.BaseLines = baseText.split('\n').map((Text) => ({ Text, Kind: 'removed' as const }));
+      this.ComparisonLines = [];
+      return;
+    }
+
+    const compPayload = {
+      stepNumber: compStep.StepNumber,
+      stepType: compStep.StepType,
+      status: compStep.Status,
+      input: compStep.Input,
+      output: compStep.Output,
+      errorMessage: compStep.ErrorMessage,
+    };
     const compText = formatJsonBlock(compPayload);
     const diff = buildDiffLines(baseText, compText);
     this.BaseLines = diff.BaseLines;

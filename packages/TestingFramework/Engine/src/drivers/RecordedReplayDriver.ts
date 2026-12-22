@@ -46,6 +46,26 @@ const SUPPORTED_LIVE_SOURCE_ENTITIES: ReadonlySet<string> = new Set([
     'MJ: AI Prompt Runs',
 ]);
 
+/**
+ * Strict allowlist of pure, deterministic, zero-side-effect in-memory oracles permitted
+ * during `RecordedReplayDriver` execution. Oracles that call live models (`llm-judge`,
+ * `decision-judge`, `rubric`), run SQL (`sql-validate`), or query the database
+ * (`trace-no-errors`, `trace-validate-sub-agents`) are refused to preserve the
+ * zero-side-effect replay guarantee.
+ */
+export const RECORDED_REPLAY_ALLOWED_ORACLES: ReadonlySet<string> = new Set([
+    'exact-match',
+    'schema-validate',
+    'agent-decision-match',
+    'response-well-formed',
+    'decision-label-match',
+    'discovery-label-match',
+]);
+
+function isAllowedReplayOracle(oracleType: string): boolean {
+    return RECORDED_REPLAY_ALLOWED_ORACLES.has(oracleType);
+}
+
 function isInspectableEntity(value: string | undefined): value is InspectableRunEntity {
     return typeof value === 'string' && SUPPORTED_LIVE_SOURCE_ENTITIES.has(value);
 }
@@ -57,7 +77,9 @@ function isInspectableEntity(value: string | undefined): value is InspectableRun
  * - Never calls `AIPromptRunner`, `AgentRunner`, `ActionEngine`, or any external tool.
  * - Verifies SHA-256 tape/step digests and `Redaction.VerifiedClean === true` before
  *   reporting success.
- * - Emits the redacted tape payload as a structured `TestRunOutputItem` (`outputTypeName: 'Tape'`).
+ * - Emits the redacted tape payload as a structured `TestRunOutputItem` (`outputTypeName: 'Data'`,
+ *   with `metadata.artifactKind: 'Tape'`) so `TestEngine.persistOutputs()` saves it against the
+ *   seeded `MJ: Test Run Output Types` lookup row without dropping it.
  */
 @RegisterClass(BaseTestDriver, 'RecordedReplayDriver')
 export class RecordedReplayDriver extends BaseTestDriver {
@@ -166,6 +188,17 @@ export class RecordedReplayDriver extends BaseTestDriver {
     }
 
     private validateReplaySource(config: RecordedReplayConfig, errors: ValidationError[]): void {
+        if (config.oracles?.length) {
+            for (const oracleCfg of config.oracles) {
+                if (!isAllowedReplayOracle(oracleCfg.type)) {
+                    errors.push({
+                        category: 'configuration',
+                        message: `Oracle '${oracleCfg.type}' is forbidden during zero-side-effect RecordedReplay. Allowed pure oracles: ${Array.from(RECORDED_REPLAY_ALLOWED_ORACLES).join(', ')}`,
+                        field: 'Configuration.oracles',
+                    });
+                }
+            }
+        }
         if (config.tape) {
             if (!config.tape.SourceDigestSha256) {
                 errors.push({
@@ -283,6 +316,16 @@ export class RecordedReplayDriver extends BaseTestDriver {
         }
 
         for (const oracleCfg of config.oracles) {
+            if (!isAllowedReplayOracle(oracleCfg.type)) {
+                results.push({
+                    oracleType: oracleCfg.type,
+                    passed: false,
+                    score: 0,
+                    advisory: false,
+                    message: `Oracle '${oracleCfg.type}' is forbidden during zero-side-effect RecordedReplay (only pure deterministic oracles are allowed: ${Array.from(RECORDED_REPLAY_ALLOWED_ORACLES).join(', ')})`,
+                });
+                continue;
+            }
             const oracle = context.oracleRegistry.get(oracleCfg.type);
             if (!oracle) {
                 results.push({
@@ -334,7 +377,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
         });
         return [
             {
-                outputTypeName: 'Tape',
+                outputTypeName: 'Data',
                 sequence: 1,
                 name: `Replay Tape (${tape.SourceRunId})`,
                 description: `Deterministic redacted playback of ${tape.SourceEntity} ${tape.SourceRunId}`,

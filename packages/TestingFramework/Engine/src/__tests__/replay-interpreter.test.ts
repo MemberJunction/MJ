@@ -54,7 +54,57 @@ describe('ReplayInterpreter', () => {
         expect(result.LiveModelCallsCount).toBe(0);
         expect(result.WriteToolCallsCount).toBe(0);
         expect(result.ReplayedSteps).toHaveLength(2);
-        expect(result.FinalOutput).toEqual({ answer: 'green' });
+        expect(result.FinalOutput).toEqual({
+            finalPayload: { answer: 'green' },
+            message: null,
+            errorMessage: null,
+        });
+    });
+
+    it('uses the agent run OutputSummary instead of the last step output on full replay, and step output on StopAtStep', () => {
+        const tape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{"q":"report"}',
+                FinalPayload: '{"summary":"final-agent-result"}',
+                Message: 'All done',
+            },
+            Steps: [
+                {
+                    ID: '22222222-2222-4222-8222-222222222221',
+                    StepNumber: 1,
+                    StepName: 'Analyze',
+                    StepType: 'Prompt',
+                    Status: 'Completed',
+                    Success: true,
+                    OutputData: '{"intermediate":"step-1"}',
+                },
+                {
+                    ID: '22222222-2222-4222-8222-222222222222',
+                    StepNumber: 2,
+                    StepName: 'Cleanup',
+                    StepType: 'Actions',
+                    Status: 'Completed',
+                    Success: true,
+                    OutputData: '{"cleanup":true}',
+                },
+            ],
+        });
+
+        const full = interpreter.Replay(tape);
+        expect(full.Success).toBe(true);
+        expect(full.FinalOutput).toEqual({
+            finalPayload: { summary: 'final-agent-result' },
+            message: 'All done',
+            errorMessage: null,
+        });
+
+        const partial = interpreter.Replay(tape, { StopAtStep: 1 });
+        expect(partial.Success).toBe(true);
+        expect(partial.ReplayedSteps).toHaveLength(1);
+        expect(partial.FinalOutput).toEqual({ intermediate: 'step-1' });
     });
 
     it('rejects tampered step outputs whose digest no longer matches', () => {

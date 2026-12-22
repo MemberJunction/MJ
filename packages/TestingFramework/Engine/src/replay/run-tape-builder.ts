@@ -7,6 +7,7 @@
 
 import { createHash } from 'crypto';
 import {
+    CompositeKey,
     type IMetadataProvider,
     ProjectEntityValueRowsForUser,
     ProjectEntityValuesForUser,
@@ -33,6 +34,8 @@ import {
 
 /** Current schema version emitted on newly constructed Run Tapes. */
 export const RUN_TAPE_SCHEMA_VERSION = 1; // Initial v1 canonical Run Tape schema
+
+const AGENT_STEP_PAGE_SIZE = 500; // Keyset batch size below entity UserViewMaxRows (1000) to avoid silent truncation
 
 const DEFAULT_AGENT_RUN_FIELDS: readonly (keyof AgentRunTapeRow)[] = [
     'ID',
@@ -296,6 +299,8 @@ function buildAgentStep(
     const resolvedStart = row.PayloadAtStart ?? resolvePayloadRef(row.PayloadAtStartSourceStepID, byId, new Set());
     const resolvedEnd = row.PayloadAtEnd ?? resolvePayloadRef(row.PayloadAtEndSourceStepID, byId, new Set());
 
+    const rawStepName = row.StepName ?? `Step ${row.StepNumber}`;
+    const stepName = scrubber.ScrubString(rawStepName, `${prefix}.stepName`);
     const input = scrubber.ScrubJsonValue(parseMaybeJSON(row.InputData), `${prefix}.input`);
     const output = scrubber.ScrubJsonValue(parseMaybeJSON(row.OutputData), `${prefix}.output`);
     const payloadAtStart = scrubber.ScrubJsonValue(parseMaybeJSON(resolvedStart), `${prefix}.payloadAtStart`);
@@ -306,7 +311,7 @@ function buildAgentStep(
         StepNumber: row.StepNumber,
         SourceStepId: row.ID,
         StepType: row.StepType ?? 'Custom',
-        StepName: row.StepName ?? `Step ${row.StepNumber}`,
+        StepName: stepName,
         Status: row.Status ?? 'Completed',
         Success: row.Success ?? null,
         DurationMS: computeDurationMS(row.StartedAt, row.CompletedAt),
@@ -354,7 +359,8 @@ export function BuildAgentRunTape(source: AgentRunTapeSource, options?: RunTapeB
     const verifiedClean = scrubber.VerifyClean(inputSummary)
         && scrubber.VerifyClean(outputSummary)
         && steps.every((s) =>
-            scrubber.VerifyClean(s.Input)
+            scrubber.VerifyClean(s.StepName)
+            && scrubber.VerifyClean(s.Input)
             && scrubber.VerifyClean(s.Output)
             && scrubber.VerifyClean(s.PayloadAtStart)
             && scrubber.VerifyClean(s.PayloadAtEnd)
@@ -418,6 +424,10 @@ export function BuildPromptRunTape(run: PromptRunTapeRow, options?: RunTapeBuild
     const inputSummary = scrubber.ScrubJsonValue(parseMaybeJSON(run.Messages), 'inputSummary');
     const outputSummary = scrubber.ScrubJsonValue(parseMaybeJSON(run.Result), 'outputSummary');
     const errorMessage = run.ErrorMessage ? scrubber.ScrubString(run.ErrorMessage, 'steps[1].errorMessage') : null;
+    const stepName = scrubber.ScrubString(
+        run.RunType ? `Prompt (${run.RunType})` : 'Prompt Execution',
+        'steps[1].stepName',
+    );
     const durationMS = run.ExecutionTimeMS ?? computeDurationMS(run.RunAt, run.CompletedAt);
     const status = run.Success === true ? 'Completed' : run.Success === false ? 'Failed' : 'Completed';
 
@@ -425,7 +435,7 @@ export function BuildPromptRunTape(run: PromptRunTapeRow, options?: RunTapeBuild
         StepNumber: 1,
         SourceStepId: run.ID,
         StepType: 'Prompt',
-        StepName: run.RunType ? `Prompt (${run.RunType})` : 'Prompt Execution',
+        StepName: stepName,
         Status: status,
         Success: run.Success ?? null,
         DurationMS: Math.max(0, Math.round(durationMS)),
@@ -447,6 +457,7 @@ export function BuildPromptRunTape(run: PromptRunTapeRow, options?: RunTapeBuild
     };
     const verifiedClean = scrubber.VerifyClean(inputSummary)
         && scrubber.VerifyClean(outputSummary)
+        && scrubber.VerifyClean(step.StepName)
         && scrubber.VerifyClean(errorMessage);
     const sourceDigest = ComputeTapeDigest(
         'MJ: AI Prompt Runs',
@@ -526,6 +537,50 @@ export async function LoadAndBuildRunTape(params: LoadAndBuildRunTapeParams): Pr
     return loadPromptRunTape(rv, escapedId, runId, params);
 }
 
+async function loadAllAgentSteps(
+    rv: RunView,
+    escapedId: string,
+    runId: string,
+    contextUser: UserInfo,
+): Promise<AgentRunStepTapeRow[]> {
+    const collected: AgentRunStepTapeRow[] = [];
+    let lastKey: CompositeKey | undefined;
+    let previousLastId: string | undefined;
+
+    while (true) {
+        const stepResult = await rv.RunView<AgentRunStepTapeRow>(
+            {
+                EntityName: 'MJ: AI Agent Run Steps',
+                ExtraFilter: `AgentRunID='${escapedId}'`,
+                Fields: [...DEFAULT_AGENT_RUN_STEP_FIELDS],
+                AfterKey: lastKey,
+                MaxRows: AGENT_STEP_PAGE_SIZE,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!stepResult.Success) {
+            throw new Error(`Failed to load MJ: AI Agent Run Steps for '${runId}': ${stepResult.ErrorMessage ?? 'unknown error'}`);
+        }
+        const batch = stepResult.Results ?? [];
+        if (batch.length === 0) {
+            break;
+        }
+        collected.push(...batch);
+        if (batch.length < AGENT_STEP_PAGE_SIZE) {
+            break;
+        }
+        const lastId = batch[batch.length - 1]?.ID;
+        if (!lastId || (previousLastId && UUIDsEqual(lastId, previousLastId))) {
+            break;
+        }
+        previousLastId = lastId;
+        lastKey = CompositeKey.FromID(lastId); // first-pk-ok: literal MJ core entity 'MJ: AI Agent Run Steps'
+    }
+
+    return sortAgentSteps(collected);
+}
+
 async function loadAgentRunTape(
     rv: RunView,
     escapedId: string,
@@ -567,20 +622,7 @@ async function loadAgentRunTape(
     let totalStepCount = 0;
     let truncated = false;
     if (includeSteps) {
-        const stepResult = await rv.RunView<AgentRunStepTapeRow>(
-            {
-                EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `AgentRunID='${escapedId}'`,
-                Fields: [...DEFAULT_AGENT_RUN_STEP_FIELDS],
-                OrderBy: 'StepNumber ASC',
-                ResultType: 'simple',
-            },
-            params.ContextUser,
-        );
-        if (!stepResult.Success) {
-            throw new Error(`Failed to load MJ: AI Agent Run Steps for '${runId}': ${stepResult.ErrorMessage ?? 'unknown error'}`);
-        }
-        const rawSteps = stepResult.Results ?? [];
+        const rawSteps = await loadAllAgentSteps(rv, escapedId, runId, params.ContextUser);
         const projectedSteps = ProjectEntityValueRowsForUser(
             params.Provider,
             stepEntityInfo,

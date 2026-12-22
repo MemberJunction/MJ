@@ -97,6 +97,24 @@ export const DEFAULT_SENSITIVE_KEYS: ReadonlySet<string> = new Set([
 const PLACEHOLDER_REGEX = /^__[A-Z_]+_\d+__$/;
 const DEFAULT_MAX_DEPTH = 64; // Maximum JSON recursion depth to guard against pathological payloads
 
+function parseJsonContainer(raw: string): Record<string, unknown> | unknown[] | undefined {
+    const trimmed = raw.trim();
+    const isObject = trimmed.startsWith('{') && trimmed.endsWith('}');
+    const isArray = trimmed.startsWith('[') && trimmed.endsWith(']');
+    if (!isObject && !isArray) {
+        return undefined;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        if (parsed !== null && typeof parsed === 'object') {
+            return parsed as Record<string, unknown> | unknown[];
+        }
+    } catch {
+        return undefined;
+    }
+    return undefined;
+}
+
 function passesLuhnCheck(raw: string): boolean {
     const digits = raw.replace(/\D/g, '');
     if (digits.length < 13 || digits.length > 19) {
@@ -348,7 +366,7 @@ export class PIIScrubber {
             return null;
         }
         if (typeof value === 'string') {
-            return this.ScrubString(value, path);
+            return this.scrubStringOrJson(value, path, seen, depth);
         }
         if (typeof value === 'number') {
             return Number.isFinite(value) ? value : null;
@@ -373,12 +391,14 @@ export class PIIScrubber {
             const out: { [key: string]: RunTapeValue } = {};
             const keys = Object.keys(value as Record<string, unknown>).sort();
             for (const key of keys) {
-                const childPath = `${path}.${key}`;
+                const isSensitive = this.isSensitiveKey(key);
+                const scrubbedKey = this.scrubObjectKey(key, `${path}.$key`, out);
+                const childPath = `${path}.${scrubbedKey}`;
                 const rawChild = (value as Record<string, unknown>)[key];
-                if (this.isSensitiveKey(key) && rawChild !== null && rawChild !== undefined && rawChild !== '') {
-                    out[key] = this.redactSecretField(key, rawChild, childPath);
+                if (isSensitive && rawChild !== null && rawChild !== undefined && rawChild !== '') {
+                    out[scrubbedKey] = this.redactSecretField(key, rawChild, childPath);
                 } else {
-                    out[key] = this.scrubRecursive(rawChild, childPath, seen, depth + 1);
+                    out[scrubbedKey] = this.scrubRecursive(rawChild, childPath, seen, depth + 1);
                 }
             }
             return out;
@@ -407,12 +427,59 @@ export class PIIScrubber {
         return this.profile.SensitiveKeys.has(key.trim().toLowerCase());
     }
 
+    private scrubStringOrJson(
+        text: string,
+        path: string,
+        seen: WeakSet<object>,
+        depth: number,
+    ): string {
+        if (!text || PLACEHOLDER_REGEX.test(text)) {
+            return text;
+        }
+        if (depth < this.maxDepth) {
+            const parsed = parseJsonContainer(text);
+            if (parsed !== undefined) {
+                const hitsBefore = this.hits.Total;
+                const scrubbed = this.scrubRecursive(parsed, `${path}.$json`, seen, depth + 1);
+                if (this.hits.Total > hitsBefore) {
+                    return JSON.stringify(scrubbed);
+                }
+            }
+        }
+        return this.ScrubString(text, path);
+    }
+
+    private scrubObjectKey(
+        rawKey: string,
+        keyPath: string,
+        target: { [key: string]: RunTapeValue },
+    ): string {
+        const scrubbed = this.ScrubString(rawKey, keyPath);
+        if (scrubbed === rawKey || !Object.prototype.hasOwnProperty.call(target, scrubbed)) {
+            return scrubbed;
+        }
+        let suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(target, `${scrubbed}#${suffix}`)) {
+            suffix++;
+        }
+        return `${scrubbed}#${suffix}`;
+    }
+
     private verifyRecursive(value: RunTapeValue, seen: WeakSet<object>, depth: number): boolean {
         if (value === null || typeof value === 'boolean' || typeof value === 'number') {
             return true;
         }
         if (typeof value === 'string') {
-            return this.isStringClean(value);
+            if (!this.isStringClean(value)) {
+                return false;
+            }
+            if (depth < this.maxDepth) {
+                const parsed = parseJsonContainer(value);
+                if (parsed !== undefined) {
+                    return this.verifyRecursive(parsed as RunTapeValue, seen, depth + 1);
+                }
+            }
+            return true;
         }
         if (depth >= this.maxDepth || seen.has(value)) {
             return true;
@@ -423,6 +490,9 @@ export class PIIScrubber {
                 return value.every((item) => this.verifyRecursive(item, seen, depth + 1));
             }
             for (const [key, child] of Object.entries(value)) {
+                if (!this.isStringClean(key)) {
+                    return false;
+                }
                 if (this.isSensitiveKey(key) && child !== null && child !== '') {
                     if (typeof child !== 'string' || !PLACEHOLDER_REGEX.test(child)) {
                         return false;

@@ -5,32 +5,33 @@ import { TestingInspectEvidenceServerOperation } from '../operations/TestingInsp
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 
-function mockProvider(permissions: Record<string, boolean>, flsFields: Array<{ Name: string; RoleAllowed: boolean }> = []): IMetadataProvider {
+function mockProvider(
+    permissions: Record<string, boolean>,
+    flsDeniedByEntity: Record<string, string[]> = {},
+): IMetadataProvider {
     return {
         EntityByName: (name: string) => {
             if (!(name in permissions)) {
                 return undefined;
             }
-            const fieldSecurityApplies = flsFields.length > 0 && name === 'MJ: AI Prompt Runs';
+            const deniedFields = flsDeniedByEntity[name] ?? [];
+            const fieldSecurityApplies = deniedFields.length > 0;
+            const deniedSet = new Set(deniedFields.map((f) => f.trim().toLowerCase()));
             return {
                 Name: name,
                 ID: `id-${name}`,
                 FieldLevelSecurityApplies: fieldSecurityApplies,
                 EnableFieldLevelSecurity: fieldSecurityApplies,
-                Fields: flsFields.map((f) => ({
-                    Name: f.Name,
+                EncryptedFields: [],
+                ParentChain: [],
+                Fields: deniedFields.map((fieldName) => ({
+                    Name: fieldName,
+                    CodeName: fieldName,
+                    Encrypt: false,
                     EnableFieldLevelSecurity: true,
-                    IsPrimaryKey: f.Name === 'ID',
-                    UserCanRead: () => f.RoleAllowed,
-                    FieldSecurityRules: [
-                        {
-                            RoleID: 'role-1',
-                            CanRead: f.RoleAllowed,
-                            CanUpdate: false,
-                            ReadAccessType: f.RoleAllowed ? 'Allow' : 'Deny',
-                        },
-                    ],
+                    IsPrimaryKey: false,
                 })),
+                GetDeniedReadFields: (u: UserInfo) => (u.ID === 'restricted-user' ? deniedSet : new Set<string>()),
                 GetUserPermisions: () => ({
                     CanRead: permissions[name],
                     CanCreate: false,
@@ -149,5 +150,105 @@ describe('TestingInspectEvidenceServerOperation', () => {
         expect(result.Success).toBe(true);
         expect(result.Output?.Tape.Redaction.VerifiedClean).toBe(true);
         expect(JSON.stringify(result.Output?.Tape)).not.toContain('alice@example.com');
+    });
+
+    it('projects out FLS-denied fields on MJ: AI Prompt Runs for restricted users while preserving allowed fields', async () => {
+        const restrictedUser = { ID: 'restricted-user', UserRoles: [{ RoleID: 'role-restricted' }] } as unknown as UserInfo;
+        const unrestrictedUser = { ID: 'admin-user', UserRoles: [{ RoleID: 'role-admin' }] } as unknown as UserInfo;
+        const provider = mockProvider({ 'MJ: AI Prompt Runs': true }, { 'MJ: AI Prompt Runs': ['Result'] });
+
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockResolvedValue({
+                Success: true,
+                Results: [
+                    {
+                        ID: RUN_ID,
+                        Messages: JSON.stringify([{ role: 'user', content: 'ping bob@example.com' }]),
+                        Result: JSON.stringify({ secretPayload: 'RESTRICTED_RESULT_PAYLOAD_XYZ' }),
+                        Success: true,
+                        ExecutionTimeMS: 95,
+                    },
+                ],
+            }),
+        } as unknown as RunView);
+
+        const restrictedResult = await op.ExecuteServer(
+            { SourceEntity: 'MJ: AI Prompt Runs', SourceRunId: RUN_ID },
+            { provider, user: restrictedUser },
+        );
+        const unrestrictedResult = await op.ExecuteServer(
+            { SourceEntity: 'MJ: AI Prompt Runs', SourceRunId: RUN_ID },
+            { provider, user: unrestrictedUser },
+        );
+        spy.mockRestore();
+
+        expect(restrictedResult.Success).toBe(true);
+        expect(restrictedResult.Output?.EntityFlsApplied).toBe(true);
+        expect(restrictedResult.Output?.RedactedFieldNames).toContain('Result');
+        expect(restrictedResult.Output?.Tape.Redaction.FlsRedactedFields).toContain('Result');
+        expect(JSON.stringify(restrictedResult.Output)).not.toContain('RESTRICTED_RESULT_PAYLOAD_XYZ');
+        expect(JSON.stringify(restrictedResult.Output?.Tape.InputSummary)).toContain('__EMAIL_1__');
+
+        expect(unrestrictedResult.Success).toBe(true);
+        expect(unrestrictedResult.Output?.RedactedFieldNames).not.toContain('Result');
+        expect(JSON.stringify(unrestrictedResult.Output?.Tape.OutputSummary)).toContain('RESTRICTED_RESULT_PAYLOAD_XYZ');
+    });
+
+    it('projects out FLS-denied fields on both MJ: AI Agent Runs and MJ: AI Agent Run Steps', async () => {
+        const restrictedUser = { ID: 'restricted-user', UserRoles: [{ RoleID: 'role-restricted' }] } as unknown as UserInfo;
+        const provider = mockProvider(
+            { 'MJ: AI Agent Runs': true, 'MJ: AI Agent Run Steps': true },
+            { 'MJ: AI Agent Runs': ['FinalPayload'], 'MJ: AI Agent Run Steps': ['InputData'] },
+        );
+
+        const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: RUN_ID,
+                                Status: 'Completed',
+                                Success: true,
+                                StartingPayload: JSON.stringify({ q: 'hello' }),
+                                FinalPayload: JSON.stringify({ classified: 'DENIED_AGENT_FINAL_PAYLOAD' }),
+                            },
+                        ],
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: '22222222-2222-4222-8222-222222222221',
+                            AgentRunID: RUN_ID,
+                            StepNumber: 1,
+                            StepName: 'Secret Lookup',
+                            StepType: 'Actions',
+                            Status: 'Completed',
+                            InputData: JSON.stringify({ tokenHint: 'DENIED_STEP_INPUT_DATA' }),
+                            OutputData: JSON.stringify({ status: 'ok' }),
+                        },
+                    ],
+                };
+            }),
+        } as unknown as RunView);
+
+        const result = await op.ExecuteServer(
+            { SourceEntity: 'MJ: AI Agent Runs', SourceRunId: RUN_ID, IncludeSteps: true },
+            { provider, user: restrictedUser },
+        );
+        spy.mockRestore();
+
+        expect(result.Success).toBe(true);
+        expect(result.Output?.EntityFlsApplied).toBe(true);
+        expect(result.Output?.RedactedFieldNames).toContain('FinalPayload');
+        expect(result.Output?.RedactedFieldNames).toContain('Step.InputData');
+        expect(result.Output?.Tape.Redaction.FlsRedactedFields).toContain('FinalPayload');
+        expect(result.Output?.Tape.Redaction.FlsRedactedFields).toContain('Step.InputData');
+        const serialized = JSON.stringify(result.Output);
+        expect(serialized).not.toContain('DENIED_AGENT_FINAL_PAYLOAD');
+        expect(serialized).not.toContain('DENIED_STEP_INPUT_DATA');
     });
 });

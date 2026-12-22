@@ -100,6 +100,30 @@
   gap: 6px;
 }
 
+.rtv-fork-mode-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.rtv-diff-note,
+.rtv-diff-empty {
+  padding: 8px 10px;
+  border-top: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-card);
+}
+
+.rtv-diff-empty {
+  border-top: none;
+  padding: 18px 12px;
+}
+
 .rtv-proof-banner {
   display: flex;
   flex-wrap: wrap;

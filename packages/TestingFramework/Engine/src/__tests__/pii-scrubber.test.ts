@@ -81,4 +81,51 @@ describe('PIIScrubber', () => {
         expect(scrubber.VerifyClean({ apiKey: 'plain-raw-value' })).toBe(false);
         expect(scrubber.VerifyClean({ apiKey: '__SECRET_1__', note: '__EMAIL_1__' })).toBe(true);
     });
+
+    it('scrubs and verifies secrets inside stringified JSON and nested JSON strings', () => {
+        const scrubber = new PIIScrubber();
+        const payload = {
+            blob: JSON.stringify({
+                apiKey: 'plain-json-secret',
+                nested: JSON.stringify({
+                    password: 'nested-password-value',
+                    contact: 'inside@example.com',
+                }),
+                ok: true,
+            }),
+        };
+
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain('plain-json-secret');
+        expect(serialized).not.toContain('nested-password-value');
+        expect(serialized).not.toContain('inside@example.com');
+        expect(result.Hits.SecretFields).toBe(2);
+        expect(result.Hits.Emails).toBe(1);
+    });
+
+    it('scrubs and verifies PII contained in object keys', () => {
+        const scrubber = new PIIScrubber();
+        const payload = {
+            'alice@example.com': 'customer record',
+            '123-45-6789': 'ssn key record',
+        };
+
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain('alice@example.com');
+        expect(serialized).not.toContain('123-45-6789');
+        expect(result.Hits.Emails).toBe(1);
+        expect(result.Hits.Ssns).toBe(1);
+        expect(result.Value).toEqual({
+            __SSN_1__: 'ssn key record',
+            __EMAIL_1__: 'customer record',
+        });
+    });
 });

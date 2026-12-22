@@ -73,7 +73,14 @@
     <mj-alert [Variant]="FidelityAlertVariant" Size="sm" Icon="fa-solid fa-shield-halved">
       <div class="rtv-fidelity-bar">
         <span class="rtv-fidelity-text">{{ FidelityBannerText }}</span>
-        <div class="rtv-fidelity-pills" role="group" aria-label="Replay fidelity mode">
+        <span class="rtv-chip rtv-chip--mono">Tape: {{ ActiveTape.Fidelity }}</span>
+      </div>
+    </mj-alert>
+
+    @if (ShowActions) {
+      <div class="rtv-fork-mode-row">
+        <span class="rtv-muted">Next fork target mode:</span>
+        <div class="rtv-fidelity-pills" role="group" aria-label="Next fork target fidelity mode">
           @for (mode of FidelityModes; track mode) {
             <button
               mjButton
@@ -86,7 +93,7 @@
           }
         </div>
       </div>
-    </mj-alert>
+    }
 
     @if (Prefs.ProofMode) {
       <mj-alert
@@ -193,28 +200,56 @@
 
           <div class="rtv-card-body">
             @if (Prefs.ViewMode === 'diff') {
-              <div class="rtv-diff-grid">
-                <div class="rtv-diff-pane">
-                  <div class="rtv-diff-head">
-                    <span><i class="fa-solid fa-circle-dot"></i> Base Tape</span>
-                    <span class="rtv-chip rtv-chip--mono">{{ SelectedStep.StepDigestSha256 | slice:0:18 }}</span>
-                  </div>
-                  <pre class="rtv-code">@for (line of BaseLines; track $index) {<span class="rtv-line" [class.rtv-line--removed]="line.Kind === 'removed'">{{ line.Text }}
+              @if (HasComparisonTape) {
+                <div class="rtv-diff-grid">
+                  <div class="rtv-diff-pane">
+                    <div class="rtv-diff-head">
+                      <span><i class="fa-solid fa-circle-dot"></i> Base Tape</span>
+                      <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
+                        {{ SelectedStep.StepDigestSha256 | slice:0:18 }}
+                      </span>
+                    </div>
+                    <pre class="rtv-code">@for (line of BaseLines; track $index) {<span class="rtv-line" [class.rtv-line--removed]="line.Kind === 'removed'">{{ line.Text }}
 </span>}</pre>
-                </div>
+                  </div>
 
+                  <div class="rtv-diff-pane">
+                    <div class="rtv-diff-head">
+                      <span><i class="fa-solid fa-code-compare"></i> Comparison / Fork</span>
+                      @if (ActiveComparisonStep) {
+                        <span
+                          class="rtv-chip"
+                          [class.rtv-chip--success]="ActiveComparisonStep.Fidelity === 'InspectOnly' || ActiveComparisonStep.Fidelity === 'RecordedReplay'">
+                          {{ ActiveComparisonStep.Fidelity }}
+                        </span>
+                      } @else {
+                        <span class="rtv-chip rtv-chip--warning">Missing in comparison</span>
+                      }
+                    </div>
+                    @if (ActiveComparisonStep) {
+                      <pre class="rtv-code">@for (line of ComparisonLines; track $index) {<span class="rtv-line" [class.rtv-line--added]="line.Kind === 'added'">{{ line.Text }}
+</span>}</pre>
+                    } @else {
+                      <div class="rtv-diff-empty">
+                        <span class="rtv-muted">Step {{ SelectedStep.StepNumber }} is not present in the comparison tape.</span>
+                      </div>
+                    }
+                  </div>
+                </div>
+              } @else {
                 <div class="rtv-diff-pane">
                   <div class="rtv-diff-head">
-                    <span>
-                      <i class="fa-solid fa-circle-check"></i>
-                      {{ ActiveComparisonStep ? 'Comparison / Fork' : 'Recorded Replay' }}
+                    <span><i class="fa-solid fa-circle-dot"></i> Recorded Step Payload</span>
+                    <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
+                      {{ SelectedStep.StepDigestSha256 | slice:0:18 }}
                     </span>
-                    <span class="rtv-chip rtv-chip--success">0 Side Effects</span>
                   </div>
-                  <pre class="rtv-code">@for (line of ComparisonLines; track $index) {<span class="rtv-line" [class.rtv-line--added]="line.Kind === 'added'">{{ line.Text }}
-</span>}</pre>
+                  <pre class="rtv-code rtv-code--raw">{{ RawStepJson }}</pre>
+                  <div class="rtv-diff-note">
+                    <span class="rtv-muted">No comparison tape loaded &mdash; showing recorded step payload.</span>
+                  </div>
                 </div>
-              </div>
+              }
             } @else {
               <pre class="rtv-code rtv-code--raw">{{ RawStepJson }}</pre>
             }
