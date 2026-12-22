@@ -197,6 +197,22 @@ function readJsonFile(filePath, label) {
     }
 }
 
+/**
+ * Refuses a report in which a repeat measurement cleared a metric in PB18. The first timing was a stall, and
+ * the report keeps it next to ratios taken from the repeat, so a baseline built from it would mix the two.
+ * A metric that stayed slow on every repeat is fine: its values all come from the first measurement, and
+ * refreshing the baseline is how an accepted slowdown is recorded.
+ */
+function assertNoClearedRepeats(report, sourcePath) {
+    const metrics = (report.Remeasurements ?? []).filter((m) => m.ClearedByRepeat).map((m) => m.Metric);
+    if (metrics.length > 0) {
+        throw new Error(
+            `${sourcePath} holds a stalled first timing for ${metrics.join(', ')}, which PB18 cleared by measuring again. ` +
+                'Use a report from another run as the baseline.'
+        );
+    }
+}
+
 function main() {
     const opts = parseArgs(process.argv);
     const sourcePath = opts.ghRun
@@ -204,6 +220,7 @@ function main() {
         : path.resolve(opts.from || DEFAULT_LATEST_PATH);
 
     const report = readJsonFile(sourcePath, 'Source benchmark report');
+    assertNoClearedRepeats(report, sourcePath);
     const baselineDoc = readJsonFile(BASELINE_PATH, 'Baseline file');
     const commitSha = resolveCommitSha(opts.commit);
     const platform =

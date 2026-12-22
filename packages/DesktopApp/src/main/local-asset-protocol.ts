@@ -57,7 +57,7 @@ export const DEFAULT_LIBS_CONTENT_SECURITY_POLICY = "default-src 'none'; sandbox
  */
 export const DEFAULT_SHELL_CONTENT_SECURITY_POLICY = [
     "default-src 'self' app://mj-shell app://mj-libs",
-    "script-src 'self' app://mj-shell app://mj-libs",
+    "script-src 'self' blob: app://mj-shell app://mj-libs",
     "style-src 'self' 'unsafe-inline' app://mj-shell app://mj-libs",
     "img-src 'self' app://mj-shell app://mj-libs data: blob: https: http://localhost:* http://127.0.0.1:*",
     "font-src 'self' app://mj-shell app://mj-libs data:",

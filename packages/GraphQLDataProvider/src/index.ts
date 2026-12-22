@@ -179,7 +179,32 @@ export type {
     MapProgressInfo,
     OperationProgressResult,
     ActiveOperationInfo,
-    ActiveOperationsResult
+    MutationResult,
+    IntegrationStatusResult,
+    ConnectorCapabilitiesResult,
+    DeactivateConnectionResult,
+    IntegrationSyncConfigInput,
+    IntegrationSyncConfigResult,
+    ConnectorSettingDefResult,
+    ConnectorSettingsSchemaResult,
+    CustomColumnCandidateResult,
+    CustomColumnCandidatesResult,
+    PromoteCustomColumnsResult,
+    IntegrationScheduleSummaryResult,
+    ListSchedulesResult,
+    ActiveOperationItem,
+    ActiveOperationsResult,
+    IntegrationGenerateActionItem,
+    IntegrationGenerateActionResultOutput,
+    StartSchemaRefreshResult,
+    SchemaEvolutionResult,
+    SyncRunEntityDetailItem,
+    SyncRunHistoryItem,
+    SyncHistoryPageResult,
+    IntegrationRunArtifactSummary,
+    IntegrationListRunsResult,
+    IntegrationRunEventItem,
+    IntegrationTailRunEventsResult
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
 export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';

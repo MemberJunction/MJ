@@ -153,7 +153,7 @@ export function ResolvePreloadPlatform(explicitPlatform?: DesktopPlatform): Desk
 
 /**
  * Resolves the trusted origin allowlist for the preload runtime, combining the baseline
- * `app://mj-shell` / `app://mj-libs` origins with any validated `--mj-allowed-origins=...`
+ * `app://mj-shell` origin with any validated `--mj-allowed-origins=...`
  * arguments supplied by the Electron main process.
  */
 export function ResolvePreloadAllowedOrigins(options: {

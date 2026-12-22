@@ -1,14 +1,25 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ElectronUpdateHostAdapter } from '../adapters/electron-update-host-adapter.js';
 import { KeychainAuthAdapter } from '../adapters/keychain-auth-adapter.js';
-import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
+import {
+    InMemoryDesktopStateStore,
+    type ElectronApplicationMenuItem,
+    type ElectronBrowserWindowOptions,
+    type ElectronTitleBarOverlayOptions,
+} from '../contracts/electron-host.js';
 import { DesktopAppShell, DesktopShortcutManager } from '../main/desktop-app-shell.js';
 import { LocalAssetProtocolHandler } from '../main/local-asset-protocol.js';
 import { DesktopDeepLinkRouter, DesktopNotificationManager } from '../main/notifications-and-deeplinks.js';
 import { DesktopTrayController, PinnedDesktopWidgetsManager } from '../main/tray-and-pinned-widgets.js';
+import { ComputeWorkspacePartitionId, WorkspaceRegistry, type SavedWorkspaceEntry } from '../main/workspace-registry.js';
+import {
+    DESKTOP_IPC_CHANNELS,
+    DesktopSecurityError,
+    PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX,
+} from '../preload/desktop-preload-bridge.js';
 import {
     CreateDesktopShellHostConfig,
     DESKTOP_SHELL_CUSTOM_ELEMENT_TAG,
@@ -49,6 +60,96 @@ function collectTextFiles(dirPath: string): string[] {
         }
     }
     return out;
+}
+
+function findMenuItemById(
+    items: readonly ElectronApplicationMenuItem[],
+    id: string
+): ElectronApplicationMenuItem | undefined {
+    for (const item of items) {
+        if (item.Id === id) {
+            return item;
+        }
+        if (item.Submenu) {
+            const nested = findMenuItemById(item.Submenu, id);
+            if (nested) {
+                return nested;
+            }
+        }
+    }
+    return undefined;
+}
+
+class OverlayTrackingBrowserWindow extends FakeBrowserWindow {
+    public readonly OverlayCalls: ElectronTitleBarOverlayOptions[] = [];
+    public readonly ButtonVisibilityCalls: boolean[] = [];
+
+    public SetTitleBarOverlay(overlay: ElectronTitleBarOverlayOptions): void {
+        this.OverlayCalls.push(overlay);
+    }
+
+    public SetWindowButtonVisibility(visible: boolean): void {
+        this.ButtonVisibilityCalls.push(visible);
+    }
+}
+
+class OverlayTrackingWindowFactory extends FakeBrowserWindowFactory {
+    public readonly TrackedWindows: OverlayTrackingBrowserWindow[] = [];
+    private trackedNextId = 1;
+
+    public override CreateWindow(options: ElectronBrowserWindowOptions): OverlayTrackingBrowserWindow {
+        const win = new OverlayTrackingBrowserWindow(this.trackedNextId++, options);
+        this.CreatedWindows.push(win);
+        this.TrackedWindows.push(win);
+        return win;
+    }
+}
+
+afterEach(() => {
+    vi.useRealTimers();
+});
+
+/** Window factory whose page loads settle only when a test resolves or rejects them. */
+class ControlledLoadWindowFactory extends FakeBrowserWindowFactory {
+    public readonly Loads: Array<{ Window: FakeBrowserWindow; Resolve: () => void; Reject: (error: Error) => void }> = [];
+
+    public override CreateWindow(options: ElectronBrowserWindowOptions): FakeBrowserWindow {
+        const win = super.CreateWindow(options);
+        win.LoadURL = (url: string) => {
+            win.LoadedUrls.push(url);
+            return new Promise<void>((resolveLoad, rejectLoad) => {
+                this.Loads.push({ Window: win, Resolve: resolveLoad, Reject: rejectLoad });
+            });
+        };
+        return win;
+    }
+
+    /** Waits until `count` loads have started, and returns the last of them. */
+    public async WaitForLoad(count: number): Promise<{ Window: FakeBrowserWindow; Resolve: () => void; Reject: (error: Error) => void }> {
+        await vi.waitFor(() => expect(this.Loads.length).toBeGreaterThanOrEqual(count));
+        return this.Loads[count - 1]!;
+    }
+}
+
+async function createTwoWorkspaceShell(): Promise<{
+    Shell: DesktopAppShell;
+    Factory: ControlledLoadWindowFactory;
+    WorkspaceA: SavedWorkspaceEntry;
+    WorkspaceB: SavedWorkspaceEntry;
+}> {
+    const registry = new WorkspaceRegistry({ StateStore: new InMemoryDesktopStateStore() });
+    const workspaceA = await registry.Upsert({ Name: 'Workspace A', ExplorerUrl: 'https://ws-a.example.com', SetActive: true });
+    const workspaceB = await registry.Upsert({ Name: 'Workspace B', ExplorerUrl: 'https://ws-b.example.com', SetActive: false });
+    const factory = new ControlledLoadWindowFactory();
+    const shell = new DesktopAppShell({
+        AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+        WindowFactory: factory,
+        ScreenHost: new FakeScreenHost(),
+        ProtocolHost: new FakeProtocolHost(),
+        AssetProtocol: new LocalAssetProtocolHandler(),
+        WorkspaceRegistry: registry,
+    });
+    return { Shell: shell, Factory: factory, WorkspaceA: workspaceA, WorkspaceB: workspaceB };
 }
 
 describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compliance', () => {
@@ -373,5 +474,381 @@ describe('DesktopAppShell orchestration, shortcuts, tear-offs & repository compl
             expect(win.IsDestroyed()).toBe(true);
             expect(win.IsVisible()).toBe(false);
         }
+    });
+
+    it('handles Explorer Handshake() cancellation vs 1500ms fallback titlebar timeout and platform chrome', async () => {
+        vi.useFakeTimers();
+        const stateStore = new InMemoryDesktopStateStore();
+        const registry = new WorkspaceRegistry({ StateStore: stateStore });
+        const ws = await registry.Upsert({
+            Name: 'Acme Explorer',
+            ExplorerUrl: 'https://explorer.acme.example',
+            SetActive: true,
+        });
+
+        // 1. Windows/Linux connected Explorer without Handshake -> triggers 1500ms fallback titlebar
+        const winAppHost = new FakeElectronAppHost('win32', '6.3.0');
+        const winFactory = new OverlayTrackingWindowFactory();
+        const fallbackEvents: string[] = [];
+        const winShell = new DesktopAppShell({
+            AppHost: winAppHost,
+            WindowFactory: winFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+            OnHandshakeTimeoutFallback: (_win, activeWs) => {
+                fallbackEvents.push(activeWs?.Id ?? 'none');
+            },
+        });
+
+        await winShell.Start();
+        const mainWin = winFactory.TrackedWindows[0]!;
+        expect(mainWin.Options.Partition).toBe(ws.PartitionId);
+        expect(mainWin.Options.WebPreferences.AdditionalArguments).toEqual([
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}https://explorer.acme.example`,
+        ]);
+        expect(mainWin.Options.TitleBarOverlay).toMatchObject({
+            height: DesktopAppShell.DEFAULT_OVERLAY_TITLEBAR_HEIGHT_PX,
+        });
+        expect(winShell.HandshakeReceived).toBe(false);
+        expect(winShell.HasFallbackTitlebar).toBe(false);
+
+        vi.advanceTimersByTime(DesktopAppShell.HANDSHAKE_FALLBACK_TIMEOUT_MS - 1);
+        expect(winShell.HasFallbackTitlebar).toBe(false);
+
+        vi.advanceTimersByTime(1);
+        expect(winShell.HasFallbackTitlebar).toBe(true);
+        expect(mainWin.OverlayCalls).toHaveLength(1);
+        expect(fallbackEvents).toEqual([ws.Id]);
+
+        // SetTitleBarOverlayTheme updates main + secondary (60px) and preserves tear-off height (40px) on win32 (M2)
+        expect(await winShell.TearOffUrl('/app/crm/accounts?tab=overview', 'Accounts')).toBe(true);
+        const tearOffWin = winFactory.TrackedWindows[1]!;
+        expect(tearOffWin.Options.Partition).toBe(ws.PartitionId);
+        expect(tearOffWin.Options.TitleBarOverlay).toMatchObject({
+            height: DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX,
+        });
+        expect(tearOffWin.LoadedUrls[0]).toBe('https://explorer.acme.example/app/crm/accounts?tab=overview&mjWindowMode=tearoff');
+        const secondaryWin = (await winShell.OpenAdditionalWindow()) as OverlayTrackingBrowserWindow;
+        expect(winShell.SetTitleBarOverlayTheme({ Color: '#111827', SymbolColor: '#f8fafc', Height: 60 }, mainWin.Id)).toBe(true);
+        expect(mainWin.OverlayCalls.at(-1)).toEqual({ color: '#111827', symbolColor: '#f8fafc', height: 60 });
+        expect(secondaryWin.OverlayCalls.at(-1)).toEqual({ color: '#111827', symbolColor: '#f8fafc', height: 60 });
+        expect(tearOffWin.OverlayCalls.at(-1)).toEqual({
+            color: '#111827',
+            symbolColor: '#f8fafc',
+            height: DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX,
+        });
+
+        // MEDIUM-1: A tear-off window sending Height: 40 must NOT shrink MainWindow or future secondary windows below 60px
+        expect(
+            winShell.SetTitleBarOverlayTheme({ Color: '#0f172a', SymbolColor: '#e2e8f0', Height: 40 }, tearOffWin.Id)
+        ).toBe(true);
+        expect(mainWin.OverlayCalls.at(-1)).toEqual({ color: '#0f172a', symbolColor: '#e2e8f0', height: 60 });
+        expect(secondaryWin.OverlayCalls.at(-1)).toEqual({ color: '#0f172a', symbolColor: '#e2e8f0', height: 60 });
+        expect(tearOffWin.OverlayCalls.at(-1)).toEqual({
+            color: '#0f172a',
+            symbolColor: '#e2e8f0',
+            height: DesktopAppShell.TEAR_OFF_OVERLAY_TITLEBAR_HEIGHT_PX,
+        });
+        const futureSecondaryWin = (await winShell.OpenAdditionalWindow()) as OverlayTrackingBrowserWindow;
+        expect(futureSecondaryWin.Options.TitleBarOverlay).toEqual({
+            color: '#0f172a',
+            symbolColor: '#e2e8f0',
+            height: 60,
+        });
+        winShell.Dispose();
+
+        // 2. macOS connected Explorer WITH timely Handshake() -> cancels fallback timer cleanly & returns full M3 fields
+        const macFactory = new OverlayTrackingWindowFactory();
+        const macFallbacks: string[] = [];
+        const macShell = new DesktopAppShell({
+            AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            WindowFactory: macFactory,
+            ScreenHost: new FakeScreenHost(),
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            WorkspaceRegistry: registry,
+            OnHandshakeTimeoutFallback: () => macFallbacks.push('triggered'),
+        });
+
+        await macShell.Start();
+        const macWin = macFactory.TrackedWindows[0]!;
+        expect(macWin.Options.TitleBarStyle).toBe('hiddenInset');
+        expect(macWin.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_EXPLORER_TRAFFIC_LIGHT_POSITION);
+
+        // macOS tear-off centers traffic lights in 40px tear-off header (M2)
+        expect(await macShell.TearOffUrl('/app/crm/accounts', 'Accounts')).toBe(true);
+        const macTearOffWin = macFactory.TrackedWindows[1]!;
+        expect(macTearOffWin.Options.TrafficLightPosition).toEqual(DesktopAppShell.MACOS_TEAR_OFF_TRAFFIC_LIGHT_POSITION);
+        expect(macTearOffWin.Options.TrafficLightPosition).toEqual({ X: 14, Y: 13 });
+
+        const handshakeResp = macShell.RecordHandshake({ ExplorerVersion: '6.3.0' });
+        expect(handshakeResp).toMatchObject({
+            Accepted: true,
+            DesktopVersion: '6.3.0',
+            Platform: 'darwin',
+            WorkspaceId: ws.Id,
+            WorkspaceName: ws.Name,
+            ExplorerUrl: ws.ExplorerUrl,
+            SupportsTitleBarOverlay: false,
+            SupportsTearOffUrl: true,
+            TitleBarOverlayEnabled: false,
+        });
+        expect(typeof handshakeResp.HandshakeAt).toBe('string');
+        expect(macShell.HandshakeReceived).toBe(true);
+
+        vi.advanceTimersByTime(DesktopAppShell.HANDSHAKE_FALLBACK_TIMEOUT_MS * 3);
+        expect(macShell.HasFallbackTitlebar).toBe(false);
+        expect(macFallbacks).toHaveLength(0);
+        expect(macShell.SetTitleBarOverlayTheme({ Color: '#ffffff', SymbolColor: '#111111' })).toBe(false);
+        macShell.Dispose();
+    });
+
+    it('supports TearOffUrl same-partition sharing & traversal rejection, clamped bounds restore, workspace switch/remove, menu actions, and mj://open deep links', async () => {
+        const stateStore = new InMemoryDesktopStateStore();
+        const registry = new WorkspaceRegistry({ StateStore: stateStore });
+        const wsA = await registry.Upsert({
+            Name: 'Workspace A',
+            ExplorerUrl: 'https://ws-a.example.com',
+            WindowBounds: { X: 9000, Y: 9000, Width: 1200, Height: 800 }, // Off-screen (disconnected external monitor)
+            SetActive: true,
+        });
+        const wsB = await registry.Upsert({
+            Name: 'Workspace B',
+            ExplorerUrl: 'https://ws-b.example.com',
+            SetActive: false,
+        });
+
+        const clearedPartitions: string[] = [];
+        const clearedKeychains: string[] = [];
+        const workspaceChanges: Array<string | null> = [];
+        const windowFactory = new OverlayTrackingWindowFactory();
+        const menuHost = new FakeApplicationMenuHost();
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0');
+        const screenHost = new FakeScreenHost([
+            {
+                Id: 'primary-1',
+                Bounds: { X: 0, Y: 0, Width: 1920, Height: 1080 },
+                WorkArea: { X: 0, Y: 25, Width: 1920, Height: 1055 },
+                ScaleFactor: 2,
+            },
+        ]);
+
+        let shellRef: DesktopAppShell | null = null;
+        const deepLinkRouter = new DesktopDeepLinkRouter({
+            AppHost: appHost,
+            OnRoute: (link) => shellRef?.HandleDeepLink(link),
+        });
+
+        const shell = new DesktopAppShell({
+            AppHost: appHost,
+            WindowFactory: windowFactory,
+            ScreenHost: screenHost,
+            ProtocolHost: new FakeProtocolHost(),
+            AssetProtocol: new LocalAssetProtocolHandler(),
+            DeepLinkRouter: deepLinkRouter,
+            MenuHost: menuHost,
+            WorkspaceRegistry: registry,
+            OnWorkspaceChanged: (ws) => workspaceChanges.push(ws?.Id ?? null),
+            OnClearPartitionStorage: (partitionId) => {
+                clearedPartitions.push(partitionId);
+            },
+            OnClearKeychainForPartition: (partitionId) => {
+                clearedKeychains.push(partitionId);
+            },
+        });
+        shellRef = shell;
+
+        await shell.Start();
+        const winA = windowFactory.TrackedWindows[0]!;
+        // Off-screen saved bounds were clamped back onto the primary display work area
+        expect(winA.Options.X).toBeGreaterThanOrEqual(0);
+        expect(winA.Options.X!).toBeLessThan(1920);
+        expect(winA.Options.Y).toBeGreaterThanOrEqual(25);
+        expect(winA.Options.Y!).toBeLessThan(1080);
+
+        // Bounds persist on move/resize
+        winA.SetBounds({ X: 120, Y: 90, Width: 1320, Height: 840 });
+        await Promise.resolve();
+        expect(registry.GetById(wsA.Id)?.WindowBounds).toMatchObject({ X: 120, Y: 90, Width: 1320, Height: 840 });
+
+        // TearOffUrl shares active partition & deduplicates existing tear-off
+        expect(await shell.TearOffUrl('/records/Accounts/42', 'Account 42')).toBe(true);
+        expect(await shell.TearOffUrl('/records/Accounts/42')).toBe(true);
+        expect(shell.OpenTearOffUrlWindows.size).toBe(1);
+        const tearOffWin = shell.OpenTearOffUrlWindows.get('/records/Accounts/42')!;
+        expect((tearOffWin as FakeBrowserWindow).Options.Partition).toBe(ComputeWorkspacePartitionId('https://ws-a.example.com'));
+        expect((tearOffWin as FakeBrowserWindow).LoadedUrls[0]).toBe(
+            'https://ws-a.example.com/records/Accounts/42?mjWindowMode=tearoff'
+        );
+
+        // TearOffUrl rejects traversal & external/scheme injection
+        await expect(shell.TearOffUrl('/../etc/passwd')).rejects.toThrow(DesktopSecurityError);
+        await expect(shell.TearOffUrl('//evil.example.com/phish')).rejects.toThrow(DesktopSecurityError);
+        await expect(shell.TearOffUrl('https://evil.example.com/phish')).rejects.toThrow(DesktopSecurityError);
+        await expect(shell.TearOffUrl('javascript:alert(1)')).rejects.toThrow(DesktopSecurityError);
+
+        // Native menu callbacks dispatch ShellMenuAction over IPC to MainWindow
+        findMenuItemById(menuHost.InstalledTemplate, 'file-close-tab')?.OnClick?.();
+        findMenuItemById(menuHost.InstalledTemplate, 'file-reopen-tab')?.OnClick?.();
+        findMenuItemById(menuHost.InstalledTemplate, 'view-omnibar')?.OnClick?.();
+        findMenuItemById(menuHost.InstalledTemplate, 'view-nav-back')?.OnClick?.();
+        findMenuItemById(menuHost.InstalledTemplate, 'view-nav-forward')?.OnClick?.();
+        findMenuItemById(menuHost.InstalledTemplate, 'window-tearoff-tab')?.OnClick?.();
+        const menuActions = winA.SentMessages.filter((m) => m.Channel === DESKTOP_IPC_CHANNELS.ShellMenuAction).map(
+            (m) => m.Payload
+        );
+        expect(menuActions).toEqual([
+            'close-tab',
+            'reopen-tab',
+            'omnibar',
+            'back',
+            'forward',
+            'tear-off-active-tab',
+        ]);
+
+        // mj://open/... deep link delivers validated WebPath on ShellNavigateEvent without reloading
+        const handledOpen = await deepLinkRouter.HandleIncomingUrl('mj://open/app/crm/contacts?view=grid');
+        expect(handledOpen).toBe(true);
+        expect(shell.CurrentNavigation).toMatchObject({
+            Route: 'explorer',
+            WebPath: '/app/crm/contacts?view=grid',
+        });
+        const navMsgs = winA.SentMessages.filter((m) => m.Channel === DESKTOP_IPC_CHANNELS.ShellNavigateEvent);
+        expect(navMsgs.at(-1)?.Payload).toMatchObject({
+            Route: 'explorer',
+            WebPath: '/app/crm/contacts?view=grid',
+        });
+
+        // H5: TearOffDashboard routes via TearOffUrl when connected to a remote Explorer workspace
+        const tornDashWin = (await shell.TearOffDashboard('dash-exec', { Title: 'Exec Board' })) as FakeBrowserWindow;
+        expect(tornDashWin.LoadedUrls[0]).toBe(
+            'https://ws-a.example.com/resource/dashboard/dash-exec?mjWindowMode=tearoff'
+        );
+        expect(tornDashWin.Options.Partition).toBe(wsA.PartitionId);
+        expect(shell.OpenTearOffUrlWindows.has('/resource/dashboard/dash-exec')).toBe(true);
+
+        // H5: Secondary windows are also closed on workspace switch
+        const secondaryWinA = await shell.OpenAdditionalWindow();
+        expect(shell.SecondaryWindows.size).toBe(1);
+
+        // SwitchWorkspace to workspace B closes wsA tear-off + secondary windows & rebinds partition/origin
+        expect(await shell.SwitchWorkspace(wsB.Id)).toBe(true);
+        expect(shell.ActiveWorkspaceId).toBe(wsB.Id);
+        expect(shell.ActiveWorkspaceOrigin).toBe('https://ws-b.example.com');
+        expect(shell.OpenTearOffUrlWindows.size).toBe(0);
+        expect(shell.SecondaryWindows.size).toBe(0);
+        expect(tearOffWin.IsDestroyed()).toBe(true);
+        expect(tornDashWin.IsDestroyed()).toBe(true);
+        expect(secondaryWinA.IsDestroyed()).toBe(true);
+        const winB = shell.MainWindow as FakeBrowserWindow;
+        expect(winB.Options.Partition).toBe(wsB.PartitionId);
+        expect(winB.Options.WebPreferences.AdditionalArguments).toEqual([
+            `${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}https://ws-b.example.com`,
+        ]);
+
+        // ListWorkspaces marks wsB active
+        const listed = shell.ListWorkspaces();
+        expect(listed).toHaveLength(2);
+        expect(listed.find((item) => item.Id === wsB.Id)?.IsActive).toBe(true);
+        expect(listed.find((item) => item.Id === wsA.Id)?.IsActive).toBe(false);
+
+        // C2: RemoveWorkspace clears BOTH partition storage and scoped keychain, then falls back to wsA
+        expect(await shell.RemoveWorkspace(wsB.Id)).toBe(true);
+        expect(clearedPartitions).toEqual([wsB.PartitionId]);
+        expect(clearedKeychains).toEqual([wsB.PartitionId]);
+        expect(shell.ActiveWorkspaceId).toBe(wsA.Id);
+        expect(workspaceChanges).toContain(wsB.Id);
+        expect(workspaceChanges).toContain(wsA.Id);
+
+        // H5: ManageWorkspaces opens local workspace manager route and closes secondary windows
+        const secondaryBeforeManage = await shell.OpenAdditionalWindow();
+        expect(await shell.ManageWorkspaces()).toBe(true);
+        expect(shell.ActiveWorkspaceId).toBeNull();
+        expect(shell.SecondaryWindows.size).toBe(0);
+        expect(secondaryBeforeManage.IsDestroyed()).toBe(true);
+        expect((shell.MainWindow as FakeBrowserWindow).LoadedUrls.at(-1)).toBe(
+            'app://mj-shell/index.html#/workspaces?mode=manage'
+        );
+
+        shell.Dispose();
+    });
+});
+
+describe('DesktopAppShell windows whose page is still loading', () => {
+    it('gives a caller that waited for a replaced main window the window of the new workspace', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceB: workspaceB } = await createTwoWorkspaceShell();
+        const waiting = shell.EnsureMainWindow();
+        const loadA = await factory.WaitForLoad(1);
+        const switched = shell.ConnectToWorkspace(workspaceB);
+        const loadB = await factory.WaitForLoad(2);
+
+        loadA.Reject(new Error("ERR_FAILED (-2) loading 'https://ws-a.example.com/'"));
+        loadB.Resolve();
+        const [win] = await Promise.all([waiting, switched]);
+
+        expect(win).toBe(loadB.Window);
+        expect(shell.MainWindow).toBe(loadB.Window);
+        expect(loadA.Window.IsDestroyed()).toBe(true);
+        expect(loadA.Window.IsVisible()).toBe(false);
+        shell.Dispose();
+    });
+
+    it('starts with its window open when the connected Explorer cannot be reached', async () => {
+        const { Shell: shell, Factory: factory } = await createTwoWorkspaceShell();
+        const started = shell.Start();
+        (await factory.WaitForLoad(1)).Reject(new Error("ERR_CONNECTION_REFUSED (-102) loading 'https://ws-a.example.com/'"));
+        await started;
+
+        expect(shell.MainWindow).toBe(factory.Loads[0]!.Window);
+        expect(factory.Loads[0]!.Window.IsVisible()).toBe(true);
+        shell.Dispose();
+    });
+
+    it('hands out the main window only after its workspace has reloaded', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceA: workspaceA } = await createTwoWorkspaceShell();
+        const opened = shell.EnsureMainWindow();
+        (await factory.WaitForLoad(1)).Resolve();
+        await opened;
+
+        const reconnected = shell.ConnectToWorkspace(workspaceA);
+        const reload = await factory.WaitForLoad(2);
+        const order: string[] = [];
+        const waiting = shell.EnsureMainWindow().then(() => order.push('window handed out'));
+        await new Promise((resolveTurn) => setTimeout(resolveTurn, 0));
+        order.push('page loaded');
+        reload.Resolve();
+        await Promise.all([reconnected, waiting]);
+
+        expect(order).toEqual(['page loaded', 'window handed out']);
+        shell.Dispose();
+    });
+
+    it('closes an additional window that is still loading when the workspace changes', async () => {
+        const { Shell: shell, Factory: factory, WorkspaceB: workspaceB } = await createTwoWorkspaceShell();
+        const additional = shell.OpenAdditionalWindow();
+        const loadA = await factory.WaitForLoad(1);
+        const switched = shell.ConnectToWorkspace(workspaceB);
+        (await factory.WaitForLoad(2)).Resolve();
+        await switched;
+        loadA.Resolve();
+        await additional;
+
+        expect(loadA.Window.IsDestroyed()).toBe(true);
+        expect(loadA.Window.IsVisible()).toBe(false);
+        expect(shell.SecondaryWindows.size).toBe(0);
+        shell.Dispose();
+    });
+
+    it('reports a torn-off tab as not opened when the shell closes while it loads', async () => {
+        const { Shell: shell, Factory: factory } = await createTwoWorkspaceShell();
+        const opened = shell.TearOffUrl('/records/Accounts/42');
+        const load = await factory.WaitForLoad(1);
+        shell.Dispose();
+        load.Resolve();
+
+        expect(await opened).toBe(false);
+        expect(load.Window.IsVisible()).toBe(false);
     });
 });
