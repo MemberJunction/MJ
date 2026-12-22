@@ -185,6 +185,7 @@ import { DocumentStructureChecks } from '../checks/document-structure.checks';
 import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.checks';
 import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-calibration.checks';
 import { EvalArchitectChecks } from '../checks/eval-architect.checks';
+import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -436,6 +437,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['credential-usage-stamps', CredentialUsageStampChecks, 5], // CUS1-CUS5 a UI-only caller advances LastUsedAt/LastValidatedAt with no logged refusal, a stamp never reverts a rotated key, the caller still cannot edit credentials, the audit row names the caller (IT243)
         ['eval-trials-pareto-calibration', EvalTrialsParetoCalibrationChecks, 6], // TPC1-TPC6 bounded TrialScheduler, budget/abort guard, ParallelParent cost projection, 2D/3D Pareto frontier, DecisionJudge calibration, and TestRun ConfigurationObject round-trip (IT247)
         ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
+        ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -625,6 +627,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'graph-runtime': 9,
         'guided-tours': 6,
         'ai-canary-scoring': 4,
+        'harbor-substrate-driver': 6,
         'integration-schema-pipeline': 5,
         'jsontype-live-sync': 9,
         'jsontype-live-sync-client': 9,
@@ -873,7 +876,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(359);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(360);
     });
 });
 

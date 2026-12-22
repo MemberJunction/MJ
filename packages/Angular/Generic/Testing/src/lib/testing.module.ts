@@ -15,6 +15,7 @@ import { EvalProposalReviewComponent } from './components/widgets/eval-proposal-
 import { EvalArchitectQueueWidgetComponent } from './components/widgets/eval-architect-queue-widget.component';
 import { CanaryHealthWidgetComponent } from './components/widgets/canary-health-widget.component';
 import { AICanaryPanelComponent } from './components/widgets/ai-canary-panel.component';
+import { HarborImportPreviewComponent } from './components/widgets/harbor-import-preview.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -57,7 +58,8 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvalProposalReviewComponent,
     EvalArchitectQueueWidgetComponent,
     CanaryHealthWidgetComponent,
-    AICanaryPanelComponent
+    AICanaryPanelComponent,
+    HarborImportPreviewComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -76,7 +78,8 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvalProposalReviewComponent,
     EvalArchitectQueueWidgetComponent,
     CanaryHealthWidgetComponent,
-    AICanaryPanelComponent
+    AICanaryPanelComponent,
+    HarborImportPreviewComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

@@ -32,6 +32,8 @@ export * from './lib/components/widgets/replay-diff-timeline.component';
 export * from './lib/components/testing-rubric-result.component';
 export * from './lib/components/widgets/canary-health-widget.component';
 export * from './lib/components/widgets/ai-canary-panel.component';
+export * from './lib/components/widgets/harbor-import-preview.component';
+export * from './lib/components/widgets/harbor-import-preview.adapter';
 
 // Services
 export * from './lib/services/testing-dialog.service';

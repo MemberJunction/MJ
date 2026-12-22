@@ -104,6 +104,7 @@
     "@memberjunction/templates-base-types": "6.3.0-edge.6",
     "@memberjunction/testing-engine": "6.3.0-edge.6",
     "@memberjunction/testing-engine-base": "6.3.0-edge.6",
+    "@memberjunction/testing-harbor": "6.3.0-edge.6",
     "@memberjunction/testing-integration": "6.3.0-edge.6",
     "@memberjunction/tours-runtime": "6.3.0-edge.6",
     "@memberjunction/tours-server": "6.3.0-edge.6",

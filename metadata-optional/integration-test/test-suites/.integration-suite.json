@@ -3213,6 +3213,17 @@
           "primaryKey": {
             "ID": "1B6E2831-6939-4B2A-8AA5-795DBB41EE38"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT249 - HarborTaskDriver Substrate Isolation",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FCE16B57-9D52-463D-8D90-D7AD1BBEBE44"
+          }
         }
       ]
     },

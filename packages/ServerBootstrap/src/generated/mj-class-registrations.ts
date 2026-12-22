@@ -2048,9 +2048,11 @@ import {
 } from '@memberjunction/scheduling-actions';
 
 // @memberjunction/testing-engine (9 classes)
+// @memberjunction/testing-engine (5 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -4068,6 +4070,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -4229,6 +4232,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GenerateImageAction,
     GenerateIntegrationActionAction,
     GenerateVideoAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GeocodeAddressAction,
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
@@ -4434,6 +4441,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsVerifySendingDomainServerOperation,
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
@@ -4492,7 +4503,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1922;
+export const CLASS_REGISTRATIONS_COUNT = 1923;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

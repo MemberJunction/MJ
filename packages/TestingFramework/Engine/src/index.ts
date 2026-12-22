@@ -19,6 +19,7 @@ export * from './drivers/DecisionEvalDriver';
 export * from './drivers/PinnedDecisionRunner';
 export * from './drivers/RubricCalibrationTestDriver';
 export * from './drivers/RecordedReplayDriver';
+export * from './drivers/HarborTaskDriver';
 export * from './drivers/calibration';
 
 // Replay & Run Tape

@@ -371,5 +371,6 @@ export * from './checks/credential-usage-stamps.checks';
 export * from './checks/eval-trials-pareto-calibration.checks';
 export * from './checks/eval-architect.checks';
 export * from './checks/eval-promotion-fork.checks';
+export * from './checks/harbor-substrate-driver.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

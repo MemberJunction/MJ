@@ -16,6 +16,12 @@ export { CompareCommand } from './commands/compare';
 export { ScriptsCommand } from './commands/scripts';
 export { PromoteCriteriaCommand } from './commands/promote-criteria';
 export { RubricCommands } from './commands/rubric-commands';
+export {
+    HarborCommand,
+    type HarborCliInspectOptions,
+    type HarborCliExportOptions,
+    type HarborCliRewardOptions,
+} from './commands/harbor';
 export { BenchmarkCommand } from './commands/benchmark';
 export {
     DEFAULT_BENCHMARK_BASELINE_FILE,
