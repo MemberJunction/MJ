@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderComponentFixture, text, query } from '@memberjunction/ng-test-utils';
-import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
+import type {
+  IMetadataProvider,
+  IRemoteOperationProvider,
+  RemoteOpInvokeOptions,
+  RemoteOpResult,
+} from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { CanaryHealthWidgetComponent } from './canary-health-widget.component';
 import {
@@ -181,6 +186,30 @@ function makeSampleReport(overrides?: Partial<CanaryReportDTO>): CanaryReportDTO
   };
 }
 
+type RouteOpHandler = (
+  operationKey: string,
+  input: unknown,
+  options?: RemoteOpInvokeOptions,
+) => Promise<RemoteOpResult<CanaryReportDTO>>;
+
+function createMockRemoteProvider(handler: RouteOpHandler): {
+  routeOperation: ReturnType<typeof vi.fn<RouteOpHandler>>;
+  mockProvider: Pick<IRemoteOperationProvider, 'RouteOperation'>;
+} {
+  const routeOperation = vi.fn<RouteOpHandler>(handler);
+  const mockProvider: Pick<IRemoteOperationProvider, 'RouteOperation'> = {
+    RouteOperation: async <TInput = unknown, TOutput = unknown>(
+      operationKey: string,
+      input: TInput,
+      options?: RemoteOpInvokeOptions,
+    ): Promise<RemoteOpResult<TOutput>> => {
+      const result = await routeOperation(operationKey, input, options);
+      return result as RemoteOpResult<TOutput>;
+    },
+  };
+  return { routeOperation, mockProvider };
+}
+
 describe('CanaryHealthWidgetComponent (DOM)', () => {
   beforeEach(() => {
     vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
@@ -218,12 +247,11 @@ describe('CanaryHealthWidgetComponent (DOM)', () => {
 
   it('loads report once from ngOnInit using bound ProviderToUse when SplitTestId is set', async () => {
     const sample = makeSampleReport();
-    const routeOperation = vi.fn(async () => ({
+    const { routeOperation, mockProvider } = createMockRemoteProvider(async () => ({
       Success: true,
       ResultCode: 'OK',
       Output: sample,
     }));
-    const mockProvider = { RouteOperation: routeOperation } satisfies Pick<IRemoteOperationProvider, 'RouteOperation'>;
     const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
       inputs: {
         SplitTestId: sample.SplitTestID,
@@ -254,19 +282,22 @@ describe('CanaryHealthWidgetComponent (DOM)', () => {
       Name: 'Canary B',
       Slug: 'canary-b',
     });
-    let resolveA!: (value: { Success: boolean; ResultCode: string; Output: CanaryReportDTO }) => void;
-    let resolveB!: (value: { Success: boolean; ResultCode: string; Output: CanaryReportDTO }) => void;
-    const routeOperation = vi.fn((_op: string, input: { SplitTestID: string }) => {
-      if (input.SplitTestID === reportA.SplitTestID) {
-        return new Promise<{ Success: boolean; ResultCode: string; Output: CanaryReportDTO }>((resolve) => {
+    let resolveA!: (value: RemoteOpResult<CanaryReportDTO>) => void;
+    let resolveB!: (value: RemoteOpResult<CanaryReportDTO>) => void;
+    const { routeOperation, mockProvider } = createMockRemoteProvider((_op, input) => {
+      const splitTestId =
+        typeof input === 'object' && input !== null && 'SplitTestID' in input
+          ? input.SplitTestID
+          : undefined;
+      if (splitTestId === reportA.SplitTestID) {
+        return new Promise<RemoteOpResult<CanaryReportDTO>>((resolve) => {
           resolveA = resolve;
         });
       }
-      return new Promise<{ Success: boolean; ResultCode: string; Output: CanaryReportDTO }>((resolve) => {
+      return new Promise<RemoteOpResult<CanaryReportDTO>>((resolve) => {
         resolveB = resolve;
       });
     });
-    const mockProvider = { RouteOperation: routeOperation } satisfies Pick<IRemoteOperationProvider, 'RouteOperation'>;
     const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
       inputs: {
         SplitTestId: reportA.SplitTestID,
