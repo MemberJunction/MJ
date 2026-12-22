@@ -725,7 +725,14 @@ export class InstallerEngine {
       VersionTag: this.effectiveTag(plan),
     });
 
-    return { Warnings: [] };
+    const reconciled = await this.databaseProvision.ReconcilePostMigrateApiGrants({
+      Dir: plan.Dir,
+      Config: this.resolvedConfig,
+      Yes: true,
+      Emitter: this.emitter,
+    });
+
+    return { Warnings: reconciled.Warnings };
   }
 
   /** Patch npm scripts for OS compatibility (e.g. `cross-env` on Windows). */

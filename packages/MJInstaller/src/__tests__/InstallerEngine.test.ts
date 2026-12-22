@@ -51,9 +51,10 @@ vi.mock('../phases/ConfigurePhase.js', () => ({
 }));
 
 const mockDatabaseRun = vi.fn();
+const mockDatabaseReconcile = vi.fn();
 vi.mock('../phases/DatabaseProvisionPhase.js', () => ({
   DatabaseProvisionPhase: vi.fn(function () {
-    return { Run: mockDatabaseRun };
+    return { Run: mockDatabaseRun, ReconcilePostMigrateApiGrants: mockDatabaseReconcile };
   }),
 }));
 
@@ -225,6 +226,13 @@ function defaultPhaseResults() {
   });
   mockConfigureRun.mockResolvedValue({ Config: {} });
   mockDatabaseRun.mockResolvedValue({ ValidationPassed: true });
+  mockDatabaseReconcile.mockResolvedValue({
+    Reconciled: true,
+    VerifiedRoles: ['cdp_Developer', 'cdp_Integration', 'cdp_UI'],
+    MissingRuntimeRoles: [],
+    UnexpectedBroadRoles: [],
+    Warnings: [],
+  });
   mockMigrateRun.mockResolvedValue({ Success: true });
   mockPlatformRun.mockResolvedValue({ CrossEnvNeeded: false });
   mockDependencyRun.mockResolvedValue({ Warnings: [] });

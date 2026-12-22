@@ -139,6 +139,10 @@ describe('DDLGenerator', () => {
             // The guard must precede CREATE TABLE so it governs it (single-statement IF).
             expect(sql.indexOf("IF OBJECT_ID")).toBeGreaterThanOrEqual(0);
             expect(sql.indexOf("IF OBJECT_ID")).toBeLessThan(sql.indexOf('CREATE TABLE'));
+            // Emits guarded SELECT, UPDATE, DELETE grant to [cdp_Integration] (#4708)
+            expect(sql).toContain(
+                "IF OBJECT_ID(N'[hubspot].[Contact]', N'U') IS NOT NULL AND DATABASE_PRINCIPAL_ID(N'cdp_Integration') IS NOT NULL GRANT SELECT, UPDATE, DELETE ON [hubspot].[Contact] TO [cdp_Integration];"
+            );
         });
 
         it('should be idempotent on PostgreSQL via native CREATE TABLE IF NOT EXISTS (NOT the SQL Server guard)', () => {

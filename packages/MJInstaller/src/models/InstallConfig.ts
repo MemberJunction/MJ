@@ -61,10 +61,16 @@ export interface InstallConfig {
   // ── MJAPI credentials ────────────────────────────────────────────────
 
   /**
-   * SQL login used by MJAPI at runtime for read/write data access.
-   * Granted least-privilege runtime access (`cdp_UI`, read/write/execute, and
-   * `VIEW DEFINITION ON SCHEMA::[__mj]` on SQL Server; schema DML/EXECUTE on PostgreSQL),
-   * never `db_owner` and never `mj_rls_bypass` (common value: `"MJ_Connect"`; no auto-applied default).
+   * SQL login used by MJAPI at runtime for least-privilege data access.
+   * On SQL Server, `mj-db-setup.sql` grants the MJ runtime roles (`cdp_UI`,
+   * `cdp_Developer`, `cdp_Integration`), `VIEW DEFINITION ON SCHEMA::[__mj]`,
+   * and explicit `OBJECT_ID`-guarded grants for UEP, System-only objects,
+   * base tables read by shipped queries, and runtime `ExecuteSQL` base tables,
+   * while removing `db_datareader` and
+   * `db_datawriter` (note: the v5.46 baseline migration adds those two roles to
+   * `MJ_Connect` during `mj migrate`, so the installer reconciles and verifies
+   * the API login's grants immediately after migrating). Never granted
+   * `db_owner` or `mj_rls_bypass` (common value: `"MJ_Connect"`; no auto-applied default).
    */
   APIUser: string;
 
