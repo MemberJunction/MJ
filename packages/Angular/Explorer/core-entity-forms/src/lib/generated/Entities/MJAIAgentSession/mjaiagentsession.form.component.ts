@@ -29,6 +29,7 @@ export class MJAIAgentSessionFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInteractions', sectionName: 'Interactions', isExpanded: false },
             { sectionKey: 'mJAIAgentSessionRecordingShards', sectionName: 'AI Agent Session Recording Shards', isExpanded: false },
             { sectionKey: 'mJAIAgentContextItems', sectionName: 'AI Agent Context Items', isExpanded: false },
+            { sectionKey: 'mJTourRuns', sectionName: 'Tour Runs', isExpanded: false },
             { sectionKey: 'mJNotetakerSessions', sectionName: 'Notetaker Sessions', isExpanded: false }
         ]);
     }

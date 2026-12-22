@@ -91,6 +91,7 @@ const MJ_CORE_ENTITIES_STUB_PATTERNS = [
   /\/packages\/MJCoreEntities\/dist\/engines\/SearchEngineBase\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/UserRoutineEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/interactive-forms\.js$/,
+  /\/packages\/MJCoreEntities\/dist\/engines\/tours\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/ResourceTypeEngine\.js$/,
   /\/packages\/MJCoreEntities\/dist\/engines\/TypeTablesCache\.js$/,
   /\/packages\/MJCoreEntities\/dist\/generated\/queries\//,
@@ -265,6 +266,9 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
     return AI_VECTORS_MEMORY_STUB;
   }
   if (moduleName === '@memberjunction/actions-base' || moduleName.startsWith('@memberjunction/actions-base/')) {
+    return EMPTY_MODULE_STUB;
+  }
+  if (moduleName === '@memberjunction/tours-runtime' || moduleName.startsWith('@memberjunction/tours-runtime/')) {
     return EMPTY_MODULE_STUB;
   }
 
