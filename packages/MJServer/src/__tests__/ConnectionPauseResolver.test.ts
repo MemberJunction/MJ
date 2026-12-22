@@ -77,10 +77,8 @@ describe('IntegrationReactivateConnection — restore exactly what pause took', 
     expect(b).not.toMatch(/jobs\.map\([^)]*'Active'/s);
   });
 
-  it('consumes the record so the NEXT pause is not treated as a re-pause', () => {
-    // DecidePauseWrite refuses to write when a record is stored. Leaving a consumed record
-    // behind would make every future pause a silent no-op.
-    expect(body()).toMatch(/WritePausedSchedules\(ci\.Configuration, \[\]\)/);
+  it('writes back only the recorded schedules that would not save', () => {
+    expect(body()).toMatch(/WritePausedSchedules\(ci\.Configuration, unresumed\)/);
   });
 
   it('still does not rescan the source by default', () => {
@@ -116,7 +114,7 @@ describe('a Save() that returns false is never mistaken for one that worked', ()
 
   it('resume says so on every reply when the record will not clear', () => {
     const b = methodBody('IntegrationReactivateConnection');
-    expect(b).toMatch(/scheduleNote = ' The record of paused schedules could not be cleared/);
+    expect(b).toMatch(/scheduleNote \+= ' The record of paused schedules could not be cleared/);
     const carried = (b.match(/\+ scheduleNote/g) ?? []).length + (b.match(/\$\{scheduleNote\}/g) ?? []).length;
     expect(carried).toBe(4);
   });

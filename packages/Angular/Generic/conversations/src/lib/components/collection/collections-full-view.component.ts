@@ -2203,6 +2203,8 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   private destroy$ = new Subject<void>();
   private programmaticNavigationDepth = 0;
   private navigationGeneration = 0;
+  /** The collection a navigation is loading before the view moves to it; null when there is none. */
+  private navigationTargetId: string | null = null;
   private isDestroyed = false;
 
   constructor(
@@ -2254,6 +2256,12 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     return !this.isDestroyed && generation === this.navigationGeneration;
   }
 
+  /** Starts a navigation, which makes every earlier one stale. @returns its generation. */
+  private beginNavigation(targetId: string | null = null): number {
+    this.navigationTargetId = targetId;
+    return ++this.navigationGeneration;
+  }
+
   private setActiveCollectionQuietly(collectionId: string | null): void {
     this.programmaticNavigationDepth++;
     try {
@@ -2276,9 +2284,9 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
           return;
         }
 
-        // Only navigate if the state is different from our current state
+        // Only navigate if the state is different from where the view is, or is going
         // This prevents double-loading during initialization
-        if (collectionId !== this.CurrentCollectionId) {
+        if (collectionId !== (this.navigationTargetId ?? this.CurrentCollectionId)) {
           if (collectionId) {
             console.log('📁 Collection state changed externally, navigating to:', collectionId);
             this.NavigateToCollectionById(collectionId);
@@ -2303,7 +2311,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   async loadData(expectedGeneration?: number): Promise<void> {
-    const generation = expectedGeneration ?? ++this.navigationGeneration;
+    const generation = expectedGeneration ?? this.beginNavigation();
     // Only show loading spinner if we don't have data yet
     // This prevents flash of loading when navigating between collections
     const hasData = this.Collections.length > 0 || this.UnifiedItems.length > 0;
@@ -2411,16 +2419,13 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
 
       if (result.Success) {
         const loadedCollections = result.Results || [];
+        this.Collections = loadedCollections;
+        this.FilteredCollections = [...loadedCollections];
         await Promise.all([
           this.loadUserPermissions(loadedCollections, generation),
           this.loadItemCounts(loadedCollections, bypassCache, generation),
           this.loadOwnerNames(loadedCollections, generation)
         ]);
-        if (!this.isNavigationCurrent(generation)) {
-          return;
-        }
-        this.Collections = loadedCollections;
-        this.FilteredCollections = [...loadedCollections];
       }
     } catch (error) {
       console.error('Failed to load collections:', error);
@@ -2646,8 +2651,8 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   async OpenCollection(collection: MJCollectionEntity): Promise<void> {
-    const generation = ++this.navigationGeneration;
-    this.Breadcrumbs.push({ id: collection.ID, name: collection.Name });
+    const generation = this.beginNavigation();
+    this.Breadcrumbs = [...this.trailToParent(collection), { id: collection.ID, name: collection.Name }];
     this.CurrentCollectionId = collection.ID;
     this.CurrentCollection = collection;
     this.ActiveArtifactId = null; // Clear active artifact when switching collections
@@ -2666,6 +2671,15 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     });
   }
 
+  /** The breadcrumbs down to the parent of `collection`; all of them when the parent is not in the trail. */
+  private trailToParent(collection: MJCollectionEntity): Array<{ id: string; name: string }> {
+    if (!collection.ParentID) {
+      return [];
+    }
+    const parentIndex = this.Breadcrumbs.findIndex(b => UUIDsEqual(b.id, collection.ParentID));
+    return parentIndex === -1 ? this.Breadcrumbs : this.Breadcrumbs.slice(0, parentIndex + 1);
+  }
+
   /** @deprecated Use {@link OpenCollection}. */
   async openCollection(collection: MJCollectionEntity): Promise<void> {
     return this.OpenCollection(collection);
@@ -2676,24 +2690,22 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     if (index === -1) {
       return;
     }
-    const generation = ++this.navigationGeneration;
-    this.Breadcrumbs = this.Breadcrumbs.slice(0, index + 1);
-    this.CurrentCollectionId = crumb.id;
+    const generation = this.beginNavigation(crumb.id);
 
-    // Load the collection entity
-    const md = this.ProviderToUse;
-    const targetCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
+    const targetCollection = await this.loadCollectionEntity(crumb.id);
     if (!this.isNavigationCurrent(generation)) {
       return;
     }
-    await targetCollection.Load(crumb.id);
-    if (!this.isNavigationCurrent(generation)) {
-      return;
+    this.navigationTargetId = null;
+    if (targetCollection) {
+      this.Breadcrumbs = this.Breadcrumbs.slice(0, index + 1);
+      this.CurrentCollectionId = crumb.id;
+      this.CurrentCollection = targetCollection;
     }
-    this.CurrentCollection = targetCollection;
 
+    // Without a target the current collection loads again, in case its load was replaced.
     await this.loadData(generation);
-    if (!this.isNavigationCurrent(generation)) {
+    if (!this.isNavigationCurrent(generation) || !targetCollection) {
       return;
     }
 
@@ -2713,7 +2725,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
   }
 
   async NavigateToRoot(): Promise<void> {
-    const generation = ++this.navigationGeneration;
+    const generation = this.beginNavigation();
     this.Breadcrumbs = [];
     this.CurrentCollectionId = null;
     this.CurrentCollection = null;
@@ -2752,84 +2764,80 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
    * Used for deep linking from search results or URL parameters
    */
   async NavigateToCollectionById(collectionId: string): Promise<void> {
-    const generation = ++this.navigationGeneration;
+    const generation = this.beginNavigation(collectionId);
     try {
       console.log('📁 Navigating to collection by ID:', collectionId);
-
-      // Load the target collection
-      const md = this.ProviderToUse;
-      const targetCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
+      const found = await this.loadCollectionWithTrail(collectionId, generation);
       if (!this.isNavigationCurrent(generation)) {
         return;
       }
-      await targetCollection.Load(collectionId);
-      if (!this.isNavigationCurrent(generation)) {
-        return;
+      this.navigationTargetId = null;
+      if (found) {
+        this.Breadcrumbs = found.Trail;
+        this.CurrentCollectionId = found.Collection.ID;
+        this.CurrentCollection = found.Collection;
       }
 
-      if (!targetCollection || !targetCollection.ID) {
-        console.error('❌ Failed to load collection:', collectionId);
-        return;
-      }
-
-      // Build breadcrumb trail by traversing parent hierarchy
-      // Note: breadcrumbs includes ALL collections in the path including the current one
-      const trail: Array<{ id: string; name: string }> = [];
-      let currentId: string | null = targetCollection.ParentID;
-
-      while (currentId) {
-        const parentCollection = await md.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
-        if (!this.isNavigationCurrent(generation)) {
-          return;
-        }
-        await parentCollection.Load(currentId);
-        if (!this.isNavigationCurrent(generation)) {
-          return;
-        }
-
-        if (parentCollection && parentCollection.ID) {
-          // Add to front of trail (we're working backwards)
-          trail.unshift({
-            id: parentCollection.ID,
-            name: parentCollection.Name
-          });
-          currentId = parentCollection.ParentID;
-        } else {
-          break;
-        }
-      }
-
-      // Add the target collection to the trail (breadcrumbs includes current collection)
-      trail.push({
-        id: targetCollection.ID,
-        name: targetCollection.Name
-      });
-
-      // Update component state
-      this.Breadcrumbs = trail;
-      this.CurrentCollectionId = targetCollection.ID;
-      this.CurrentCollection = targetCollection;
-
-      // Load collections and artifacts for this collection
+      // Without a target the current collection loads again, in case its load was replaced.
       await this.loadData(generation);
-      if (!this.isNavigationCurrent(generation)) {
+      if (!this.isNavigationCurrent(generation) || !found) {
         return;
       }
 
       // Update state service
-      this.setActiveCollectionQuietly(targetCollection.ID);
+      this.setActiveCollectionQuietly(found.Collection.ID);
 
       // Emit navigation event
       // NOTE: We don't emit artifactId here because this is for deep linking/programmatic navigation
       // Artifact state is managed separately by the artifact state service
       this.CollectionNavigated.emit({
-        collectionId: targetCollection.ID
+        collectionId: found.Collection.ID
       });
 
-      console.log('✅ Successfully navigated to collection with breadcrumb trail:', trail);
+      console.log('✅ Successfully navigated to collection with breadcrumb trail:', found.Trail);
     } catch (error) {
       console.error('❌ Error navigating to collection:', error);
     }
+  }
+
+  /**
+   * Loads a collection and the breadcrumb trail from its root down to it, itself included.
+   * @returns null when the collection cannot be loaded or a newer navigation started.
+   */
+  private async loadCollectionWithTrail(
+    collectionId: string,
+    generation: number
+  ): Promise<{ Collection: MJCollectionEntity; Trail: Array<{ id: string; name: string }> } | null> {
+    const target = await this.loadCollectionEntity(collectionId);
+    if (!target) {
+      return null;
+    }
+
+    const trail = [{ id: target.ID, name: target.Name }];
+    let parentId = target.ParentID;
+    while (parentId && this.isNavigationCurrent(generation)) {
+      const parent = await this.loadCollectionEntity(parentId);
+      if (!parent) {
+        break;
+      }
+      trail.unshift({ id: parent.ID, name: parent.Name });
+      parentId = parent.ParentID;
+    }
+    return this.isNavigationCurrent(generation) ? { Collection: target, Trail: trail } : null;
+  }
+
+  /** Loads one collection; null when it does not exist or the read fails. */
+  private async loadCollectionEntity(collectionId: string): Promise<MJCollectionEntity | null> {
+    try {
+      const collection = await this.ProviderToUse.GetEntityObject<MJCollectionEntity>('MJ: Collections', this.CurrentUser);
+      if (await collection.Load(collectionId)) {
+        return collection;
+      }
+      console.error('❌ Failed to load collection:', collectionId);
+    } catch (error) {
+      console.error('❌ Failed to load collection:', collectionId, error);
+    }
+    return null;
   }
 
   /** @deprecated Use {@link NavigateToCollectionById}. */
@@ -2967,7 +2975,7 @@ export class CollectionsFullViewComponent extends BaseAngularComponent implement
     this.editingCollection = undefined;
     await this.loadCollections(true);
     await this.LoadAllCollections(true);
-    // Reload current collection permission (it was cleared by loadUserPermissions)
+    // Reload current collection permission
     await this.loadCurrentCollectionPermission();
 
     // Update breadcrumb and currentCollection if the saved collection is in the trail

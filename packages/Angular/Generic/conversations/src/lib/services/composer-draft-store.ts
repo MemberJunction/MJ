@@ -20,9 +20,11 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
  *  - Empty/whitespace drafts are treated as clears; drafts are capped at
  *    {@link MAX_DRAFT_LENGTH}; the map keeps at most {@link MAX_DRAFTS} entries
  *    (least-recently-updated evicted).
- *  - The setting is read ONCE per session (UserInfoEngine's cache makes this a
- *    sync hit anyway); the in-memory map is authoritative afterwards. Multi-tab
- *    is last-write-wins by design.
+ *  - Drafts are served from the in-memory map after the first read. Every write reads
+ *    the current setting again and applies only the drafts this instance changed, so
+ *    surfaces open in the same tab keep each other's drafts. Between browser tabs the
+ *    last write wins.
+ *  - A change stays pending until a save confirms it; {@link Flush} writes pending changes.
  */
 export class ComposerDraftStore {
     /** The single User Setting key holding all drafts. */
@@ -36,7 +38,10 @@ export class ComposerDraftStore {
 
     private drafts = new Map<string, string>(); // insertion order = LRU order
     private loaded = false;
-    private dirty = false;
+    /** Drafts changed here and not yet confirmed as saved; null marks a deleted draft. */
+    private pendingChanges = new Map<string, string | null>();
+    /** The value of the immediate save in flight; null when none runs. */
+    private savingValue: string | null = null;
 
     /** Normalizes a conversation id (null = the new-conversation composer) to its map key. */
     public static KeyFor(conversationId: string | null | undefined): string {
@@ -60,18 +65,15 @@ export class ComposerDraftStore {
             ? ''
             : serializedText.substring(0, ComposerDraftStore.MAX_DRAFT_LENGTH);
         if (text.length === 0) {
-            if (!this.drafts.delete(key)) {
+            if (!this.drafts.has(key)) {
                 return; // nothing stored and nothing to store — no write needed
             }
         } else {
             if (this.drafts.get(key) === text) {
                 return; // unchanged — skip the write
             }
-            this.drafts.delete(key); // re-insert to refresh LRU position
-            this.drafts.set(key, text);
-            this.evictBeyondCap();
         }
-        this.dirty = true;
+        this.recordChange(key, text.length === 0 ? null : text);
         // verboseOnly: this runs on EVERY character typed into the composer, so it is the single
         // largest source of console noise in the app. Still available with verbose logging on.
         LogStatusEx({ message: `[Drafts] SetDraft('${key}'): ${text.length} chars → debounced persist (${this.drafts.size} draft(s))`, verboseOnly: true });
@@ -81,22 +83,77 @@ export class ComposerDraftStore {
     /** Deletes a conversation's draft (message sent / draft abandoned) and persists immediately. */
     public ClearDraft(conversationId: string | null | undefined): void {
         this.ensureLoaded();
-        if (this.drafts.delete(ComposerDraftStore.KeyFor(conversationId))) {
-            this.dirty = false;
-            void UserInfoEngine.Instance.SetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, this.serialize());
+        const key = ComposerDraftStore.KeyFor(conversationId);
+        if (this.drafts.has(key)) {
+            this.recordChange(key, null);
+            this.persistNow();
         }
     }
 
-    /** Persists the current map immediately when local draft mutations are pending. */
+    /** Persists the pending draft changes immediately (blur / conversation switch / teardown). */
     public Flush(): void {
-        if (!this.loaded || !this.dirty) {
+        if (this.pendingChanges.size === 0) {
             return;
         }
-        this.dirty = false;
-        LogStatusEx({ message: `[Drafts] Flush: persisting ${this.drafts.size} draft(s) immediately`, verboseOnly: true });
-        void UserInfoEngine.Instance.SetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, this.serialize())
-            .then((ok) => { if (!ok) console.warn('[Drafts] Flush: SetSetting reported failure'); })
-            .catch((e) => console.warn('[Drafts] Flush: SetSetting threw', e));
+        LogStatusEx({ message: `[Drafts] Flush: persisting ${this.pendingChanges.size} changed draft(s) immediately`, verboseOnly: true });
+        this.persistNow();
+    }
+
+    /** Notes a change as the most recent one and applies it to the in-memory map. */
+    private recordChange(key: string, text: string | null): void {
+        this.pendingChanges.delete(key);
+        this.pendingChanges.set(key, text);
+        this.mergeWithStored();
+    }
+
+    /** Rebuilds the in-memory map from the current setting plus the pending changes. */
+    private mergeWithStored(): void {
+        this.drafts = this.readStored() ?? this.drafts;
+        for (const [key, text] of this.pendingChanges) {
+            this.drafts.delete(key); // re-insert to refresh LRU position
+            if (text !== null) {
+                this.drafts.set(key, text);
+            }
+        }
+        this.evictBeyondCap();
+    }
+
+    /**
+     * Saves now. The same value also replaces the one queued in UserInfoEngine, so an older
+     * queued value cannot land after this save.
+     */
+    private persistNow(): void {
+        this.mergeWithStored();
+        const value = this.serialize();
+        if (value === this.savingValue) {
+            return;
+        }
+        this.savingValue = value;
+        const changes = new Map(this.pendingChanges);
+        UserInfoEngine.Instance.SetSettingDebounced(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, value);
+        void UserInfoEngine.Instance.SetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, value)
+            .then((ok) => {
+                if (ok) {
+                    this.confirmSaved(changes);
+                } else {
+                    console.warn('[Drafts] SetSetting reported failure');
+                }
+            })
+            .catch((e) => console.warn('[Drafts] SetSetting threw', e))
+            .finally(() => {
+                if (this.savingValue === value) {
+                    this.savingValue = null;
+                }
+            });
+    }
+
+    /** Drops the saved changes from the pending set, except drafts edited again since. */
+    private confirmSaved(changes: ReadonlyMap<string, string | null>): void {
+        for (const [key, text] of changes) {
+            if (this.pendingChanges.get(key) === text) {
+                this.pendingChanges.delete(key);
+            }
+        }
     }
 
     private ensureLoaded(): void {
@@ -104,19 +161,20 @@ export class ComposerDraftStore {
             return;
         }
         this.loaded = true;
+        this.drafts = this.readStored() ?? this.drafts;
+    }
+
+    /** The drafts in the current setting (a queued value included); null when it is unset or unreadable. */
+    private readStored(): Map<string, string> | null {
         try {
             const raw = UserInfoEngine.Instance.GetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING);
-            if (raw) {
-                const parsed = JSON.parse(raw) as Record<string, string>;
-                for (const [key, value] of Object.entries(parsed)) {
-                    if (typeof value === 'string' && value.trim().length > 0) {
-                        this.drafts.set(key, value);
-                    }
-                }
+            if (!raw) {
+                return null;
             }
+            const parsed = JSON.parse(raw) as Record<string, string>;
+            return new Map(Object.entries(parsed).filter(([, value]) => typeof value === 'string' && value.trim().length > 0));
         } catch {
-            // Corrupt/legacy payload — start clean; the next write repairs the row.
-            this.drafts.clear();
+            return null; // corrupt payload — the next write repairs the row
         }
     }
 
@@ -127,6 +185,7 @@ export class ComposerDraftStore {
                 break;
             }
             this.drafts.delete(oldest);
+            this.pendingChanges.delete(oldest);
         }
     }
 

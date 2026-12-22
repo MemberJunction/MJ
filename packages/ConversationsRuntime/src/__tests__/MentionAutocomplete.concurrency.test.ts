@@ -163,16 +163,16 @@ describe('MentionAutocomplete concurrency and generation guards', () => {
         const refresh2 = engine.Refresh(USER_2);
         await Promise.resolve();
 
-        // Older initialize() resolves first while Refresh(USER_2) is still in flight
+        // Older initialize() finishes its own load first while Refresh(USER_2) is still in flight
         user1Gate.resolve();
-        await init1;
+        await new Promise((r) => setTimeout(r, 0));
 
         expect(engine.IsInitialized).toBe(false);
         const priv = engine as unknown as { initializationPromise: Promise<void> | null };
         expect(priv.initializationPromise).not.toBeNull();
 
         user2Gate.resolve();
-        await refresh2;
+        await Promise.all([init1, refresh2]);
 
         expect(engine.IsInitialized).toBe(true);
         expect(engine.GetAvailableAgents().map((a) => a.Name)).toEqual(['Agent B']);
@@ -331,5 +331,33 @@ describe('MentionAutocomplete concurrency and generation guards', () => {
         autoSyncGate.resolve();
         await autoSync;
         expect(engine.GetAvailableAgents().map((a) => a.Name)).toEqual(['Agent B']);
+    });
+
+    it('initialize() resolves only once agents are loaded when Refresh() supersedes it', async () => {
+        const firstGate = createDeferred<void>();
+        const refreshGate = createDeferred<void>();
+        let gate = firstGate;
+        hoisted.hasAgentPermission.mockImplementation(async () => {
+            await gate.promise;
+            return true;
+        });
+        hoisted.getAccessibleSkills.mockResolvedValue([SKILL_A]);
+
+        const agentCounts: number[] = [];
+        const recordAgentCount = () => agentCounts.push(engine.GetAvailableAgents().length);
+        const first = engine.initialize(USER_1).then(recordAgentCount);
+        const joined = engine.initialize(USER_1).then(recordAgentCount);
+        await new Promise((r) => setTimeout(r, 0));
+
+        gate = refreshGate;
+        const refresh = engine.Refresh(USER_1);
+        await new Promise((r) => setTimeout(r, 0));
+
+        firstGate.resolve();
+        await new Promise((r) => setTimeout(r, 0));
+        refreshGate.resolve();
+        await Promise.all([first, joined, refresh]);
+
+        expect(agentCounts).toEqual([2, 2]);
     });
 });

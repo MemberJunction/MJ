@@ -437,4 +437,125 @@ describe('ArtifactCollaborationServer lifecycle & dirty-flag race fixes', () => 
         // Replacement room MUST still be registered in _rooms
         expect(roomsMap.get(oldRoom!.RoomKey)).toBe(replacementRoom);
     });
+
+    it('Shutdown persists an edit that arrives while its own flush is saving', async () => {
+        const artifactId = 'aaaaaaaa-0011-0011-0011-000000000011';
+        const saveEntered = createDeferred();
+        const releaseSave = createDeferred<boolean>();
+        let saves = 0;
+        const { provider, workingStates } = createMockCollabProvider({
+            onWorkingStateSave: async () => {
+                if (++saves === 1) {
+                    saveEntered.resolve();
+                    return await releaseSave.promise;
+                }
+                return true;
+            }
+        });
+        const server = ArtifactCollaborationServer.Instance;
+        Reflect.set(server, '_providerOverride', provider);
+        const room = await server.GetOrCreateRoom(artifactId, user, provider);
+        room!.Connections.add({ Socket: { close: vi.fn(), send: vi.fn(), readyState: 1 } } as never);
+        room!.Doc.getText('content').insert(0, 'v1');
+        room!.DirtyWorkingState = true;
+        room!.LastModifiedByUser = user;
+
+        const shutdown = server.Shutdown();
+        await saveEntered.promise;
+        room!.Doc.getText('content').insert(2, '-v2');
+        room!.DirtyWorkingState = true;
+        releaseSave.resolve(true);
+        await shutdown;
+
+        const verifyDoc = new Y.Doc();
+        Y.applyUpdate(verifyDoc, Base64ToBytes(workingStates.get(artifactId)!.YjsState));
+        expect(verifyDoc.getText('content').toString()).toBe('v1-v2');
+    });
+
+    it('quota eviction does not destroy a hydrating room that a server-side mutation is waiting for', async () => {
+        const { provider, versions } = createMockCollabProvider();
+        const server = ArtifactCollaborationServer.Instance;
+        Reflect.set(server, '_providerOverride', provider);
+        const target = 'aaaaaaaa-0012-0012-0012-000000000050';
+        const gate = createDeferred();
+        const reached = createDeferred();
+        const base = new InMemoryYjsRoomRelay(new InMemoryYjsRelayBus());
+        let gated = true;
+        const relay: IYjsRoomRelay = {
+            SubscribeRoom: (key, handler) => base.SubscribeRoom(key, handler),
+            PublishToRoom: async (msg: YjsRelayMessage) => {
+                if (gated && msg.ArtifactID === target && msg.MessageType === 'sync-request') {
+                    gated = false;
+                    reached.resolve();
+                    await gate.promise;
+                }
+                await base.PublishToRoom(msg);
+            },
+            Shutdown: () => base.Shutdown()
+        };
+        server.SetRoomRelay(relay);
+        for (let i = 0; i < 49; i++) {
+            const r = await server.GetOrCreateRoom(`aaaaaaaa-0012-0012-0012-${String(i).padStart(12, '0')}`, user, provider);
+            r!.Connections.add({ Socket: { close: vi.fn() } } as never);
+        }
+        const mutation = server.ApplyServerContentMutation(target, 'agent edit', user, true, undefined, { provider });
+        await reached.promise;
+        await server.GetOrCreateRoom('aaaaaaaa-0012-0012-0012-000000000051', user, provider).catch(() => null);
+        gate.resolve();
+        const result = await mutation;
+        expect(result.Success).toBe(true);
+        expect((versions.get(target) ?? []).map((v) => v.Content)).toEqual(['agent edit']);
+    });
+
+    it('pruneExcessIdleRooms keeps a room that is still hydrating', async () => {
+        const { provider } = createMockCollabProvider();
+        const server = ArtifactCollaborationServer.Instance;
+        Reflect.set(server, '_providerOverride', provider);
+        const gate = createDeferred();
+        const reached = createDeferred();
+        const base = new InMemoryYjsRoomRelay(new InMemoryYjsRelayBus());
+        const relay: IYjsRoomRelay = {
+            SubscribeRoom: (key, handler) => base.SubscribeRoom(key, handler),
+            PublishToRoom: async (msg: YjsRelayMessage) => {
+                if (msg.MessageType === 'sync-request') {
+                    reached.resolve();
+                    await gate.promise;
+                }
+                await base.PublishToRoom(msg);
+            },
+            Shutdown: () => base.Shutdown()
+        };
+        server.SetRoomRelay(relay);
+
+        const pending = server.GetOrCreateRoom('aaaaaaaa-0013-0013-0013-000000000013', user, provider);
+        await reached.promise;
+        const pruneExcessIdleRooms = Reflect.get(server, 'pruneExcessIdleRooms') as () => void;
+        pruneExcessIdleRooms.call(server);
+        gate.resolve();
+        const room = await pending;
+
+        const rooms = Reflect.get(server, '_rooms') as Map<string, CollaborationRoom>;
+        expect(rooms.get(room!.RoomKey)).toBe(room);
+    });
+
+    it('ApplyServerContentMutation fails without saving when its room is evicted before the change is applied', async () => {
+        const artifactId = 'aaaaaaaa-0014-0014-0014-000000000014';
+        const { provider, versions } = createMockCollabProvider();
+        const server = ArtifactCollaborationServer.Instance;
+        Reflect.set(server, '_providerOverride', provider);
+        const room = await server.GetOrCreateRoom(artifactId, user, provider);
+        const queueGate = createDeferred();
+        room!.ReconcileQueue = queueGate.promise;
+
+        const mutation = server.ApplyServerContentMutation(artifactId, 'agent edit', user, true, undefined, { provider });
+        await vi.waitFor(() => expect(room!.PendingReconcileCount).toBe(1));
+        const pruneExcessIdleRooms = Reflect.get(server, 'pruneExcessIdleRooms') as () => void;
+        pruneExcessIdleRooms.call(server);
+        queueGate.resolve();
+        const result = await mutation;
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('try again');
+        expect(versions.get(artifactId) ?? []).toEqual([]);
+    });
 });

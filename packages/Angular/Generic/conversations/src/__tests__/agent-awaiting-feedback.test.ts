@@ -69,8 +69,8 @@ function fakeProvider(rows: MJAIAgentRunEntity[]): ProviderProbe {
 async function pollOnce(service: AgentStateService, probe: ProviderProbe): Promise<void> {
     service.Provider = probe.provider;
     service.startPolling({ ID: 'user-1' } as unknown as UserInfo, CONVERSATION_ID);
-    service.stopPolling(); // kill the 30s interval; the initial load already fired
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0)); // the initial load settles
+    service.stopPolling(); // ends the 30s interval
 }
 
 describe('AgentStateService — a finished chat turn is not an active agent', () => {

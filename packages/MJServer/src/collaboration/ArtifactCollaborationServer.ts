@@ -161,6 +161,7 @@ const CLIENT_FRAME_RATE_WINDOW_MS = 10_000;
 const MAX_CLIENT_FRAMES_PER_WINDOW = 500; // Per-connection flood guard (50 frames/sec sustained over 10s window)
 const MAX_VERSION_SAVE_ATTEMPTS = 3; // Optimistic-concurrency retry attempts when persisting MJ: Artifact Versions
 const MAX_IDLE_FLUSH_RETRIES = 3; // Retry attempts for transient DB errors during idle room working-state flush
+const MAX_SHUTDOWN_FLUSHES_PER_ROOM = 5; // Edits can arrive during a save; the cap lets shutdown end while a client keeps typing (its edits also stay in its own Y.Doc)
 const COLLABORATION_ALLOWED_ORIGINS_ENV = 'MJ_COLLABORATION_ALLOWED_ORIGINS';
 const REALTIME_ALLOWED_ORIGINS_ENV = 'MJ_REALTIME_PROXY_ALLOWED_ORIGINS';
 const MAX_LOGGED_ORIGIN_CHARS = 200; // Truncation length when logging untrusted Origin headers to prevent log bloat
@@ -2482,7 +2483,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         let mutationMergeResult: ConcurrentDocumentMergeResult | null = null;
         let isStructuredSlideOrSheet = false;
-        let lockFailureReason: string | undefined;
+        let rejectionReason: string | undefined;
         let mergedContent = '';
 
         await this.enqueueRoomReconcile(room, async () => {
@@ -2520,6 +2521,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }
                 }
             }
+            if (this._rooms.get(room.RoomKey) !== room) {
+                rejectionReason = 'The document was closed before the change could be applied. Please try again.';
+                return;
+            }
             const authoritativeExisting = this.extractRoomSerializedContent(room.Doc);
             if (!isRestore) {
                 const lockValidation = ValidateArtifactContentMutationAgainstLocks(
@@ -2530,7 +2535,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     preParsedMap.size > 0 ? { preParsedWorkbooks: preParsedMap } : undefined
                 );
                 if (!lockValidation.Allowed) {
-                    lockFailureReason = lockValidation.Reason;
+                    rejectionReason = lockValidation.Reason;
                     return;
                 }
             }
@@ -2612,10 +2617,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             mergedContent = this.extractRoomSerializedContent(room.Doc);
         });
 
-        if (lockFailureReason !== undefined) {
+        if (rejectionReason !== undefined) {
             return {
                 Success: false,
-                ErrorMessage: lockFailureReason
+                ErrorMessage: rejectionReason
             };
         }
         const resolvedMerge = mutationMergeResult as ConcurrentDocumentMergeResult | null;
@@ -2953,12 +2958,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 clearTimeout(room.WorkingStateTimer);
                 room.WorkingStateTimer = null;
             }
-            if (room.DirtyWorkingState) {
-                const flushActor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
-                if (flushActor) {
-                    await this.FlushWorkingState(room.ArtifactID, flushActor, { provider: room.Provider });
-                }
-            }
+            await this.flushRoomForShutdown(room);
             for (const conn of room.Connections) {
                 try {
                     conn.Socket.close(1001, 'Server shutting down');
@@ -3021,6 +3021,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         this._agentPresenceTtlMs = DEFAULT_AGENT_PRESENCE_TTL_MS;
         this._agentPresenceExitGraceMs = DEFAULT_AGENT_PRESENCE_EXIT_GRACE_MS;
         await this._relay.Shutdown();
+    }
+
+    /** Saves the room's working state, again while edits arrive during the save. Stops when a save fails. */
+    private async flushRoomForShutdown(room: CollaborationRoom): Promise<void> {
+        for (let flush = 0; room.DirtyWorkingState && flush < MAX_SHUTDOWN_FLUSHES_PER_ROOM; flush++) {
+            const flushActor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
+            if (!flushActor) {
+                return;
+            }
+            const saved = await this.FlushWorkingState(room.ArtifactID, flushActor, { provider: room.Provider });
+            if (!saved) {
+                return;
+            }
+        }
     }
 
     /** Clears `_shuttingDown` after `Shutdown()` in isolated unit tests reusing the process singleton. */
@@ -5975,6 +5989,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         r.CreatedByUserID === normalizedCreatorId &&
                         r.Connections.size === 0 &&
                         (this._pendingUpgradesByArtifact.get(rKey) ?? 0) === 0 &&
+                        !this._roomInitPromises.has(rKey) &&
                         !r.DirtyWorkingState &&
                         !r.DirtyVersion
                     ) {
@@ -7627,7 +7642,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     private pruneExcessIdleRooms(): void {
         const nowMs = Date.now();
         for (const [roomKey, room] of Array.from(this._rooms.entries())) {
-            if (room.Connections.size > 0 || (this._pendingUpgradesByArtifact.get(roomKey) ?? 0) > 0) {
+            if (
+                room.Connections.size > 0 ||
+                (this._pendingUpgradesByArtifact.get(roomKey) ?? 0) > 0 ||
+                this._roomInitPromises.has(roomKey)
+            ) {
                 continue;
             }
             const isClean = !room.DirtyWorkingState && !room.DirtyVersion;

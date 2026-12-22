@@ -51,8 +51,8 @@ export class ConversationBridge {
     /** Whether the full workspace surface is currently active (visible). */
     public WorkspaceActive$ = new BehaviorSubject<boolean>(false);
 
-    private overlayActiveCount = 0;
-    private workspaceActiveCount = 0;
+    /** Workspace surfaces that are mounted now. A surface is added on mount and removed on destroy. */
+    private mountedWorkspaceSurfaces = new Set<object>();
 
     /** Events emitted when switching between overlay and workspace. */
     public SwitchEvent$ = new Subject<ConversationSwitchEvent>();
@@ -120,25 +120,31 @@ export class ConversationBridge {
         this.DeepLinkRequest$.next(deepLink);
     }
 
-    /** Notify that an overlay surface is active or inactive (reference-counted). */
+    /** Report whether the overlay is active. The last report wins. */
     public NotifyOverlayActive(active: boolean): void {
-        this.overlayActiveCount = active
-            ? this.overlayActiveCount + 1
-            : Math.max(0, this.overlayActiveCount - 1);
-        const isActive = this.overlayActiveCount > 0;
-        if (this.OverlayActive$.value !== isActive) {
-            this.OverlayActive$.next(isActive);
+        if (this.OverlayActive$.value !== active) {
+            this.OverlayActive$.next(active);
         }
     }
 
-    /** Notify that a workspace surface is active or inactive (reference-counted). */
-    public NotifyWorkspaceActive(active: boolean): void {
-        this.workspaceActiveCount = active
-            ? this.workspaceActiveCount + 1
-            : Math.max(0, this.workspaceActiveCount - 1);
-        const isActive = this.workspaceActiveCount > 0;
-        if (this.WorkspaceActive$.value !== isActive) {
-            this.WorkspaceActive$.next(isActive);
+    /**
+     * Report whether the workspace is active.
+     *
+     * Without `surface` this is a plain state report, and the last report wins. With `surface` it
+     * reports that the surface was mounted (`true`) or destroyed (`false`). Destroying a surface
+     * makes the workspace inactive only when no other surface is mounted.
+     */
+    public NotifyWorkspaceActive(active: boolean, surface?: object): void {
+        if (surface && active) {
+            this.mountedWorkspaceSurfaces.add(surface);
+        } else if (surface) {
+            this.mountedWorkspaceSurfaces.delete(surface);
+            if (this.mountedWorkspaceSurfaces.size > 0) {
+                return;
+            }
+        }
+        if (this.WorkspaceActive$.value !== active) {
+            this.WorkspaceActive$.next(active);
         }
     }
 

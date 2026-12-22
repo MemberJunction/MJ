@@ -63,13 +63,13 @@ function connection(configuration: string | null): Record<string, unknown> {
     return ci;
 }
 
-function resolverWith(jobs: Job[]) {
+function resolverWith(jobs: Job[], unsavableJobIDs: string[] = []) {
     return {
         getAuthenticatedUser: () => ({ ID: 'user-1' }),
         findScheduledJobsForConnection: async () => jobs,
         setScheduledJobStatus: async (id: string, status: string) => {
             state.events.push(`job:${id}:${status}`);
-            return true;
+            return !unsavableJobIDs.includes(id);
         },
         formatError: (e: unknown) => String(e),
         startSchemaRefreshPipelineDetached: () => undefined,
@@ -139,6 +139,20 @@ describe('IntegrationReactivateConnection with a failing Save()', () => {
         const out = await IntegrationDiscoveryResolver.prototype.IntegrationReactivateConnection.call(resolverWith(paused), 'ci-1', false, false, ctx);
         expect(out.Success).toBe(true);
         expect(out.Message).toContain('could not be cleared');
+    });
+
+    it('keeps a schedule that would not save in the record and names it in the reply', async () => {
+        const jobs: Job[] = [...paused, { ID: 'job-disc', Status: 'Paused', Kind: 'discovery' }];
+        state.ci = connection(WritePausedSchedules(null, [
+            { ID: 'job-sync', Kind: 'sync' },
+            { ID: 'job-disc', Kind: 'discovery' },
+            { ID: 'job-deleted', Kind: 'sync' },
+        ]));
+        const out = await IntegrationDiscoveryResolver.prototype.IntegrationReactivateConnection.call(resolverWith(jobs, ['job-disc']), 'ci-1', false, false, ctx);
+        expect(out.Success).toBe(true);
+        expect(ReadPausedSchedules(state.ci.Configuration as string)).toEqual([{ ID: 'job-disc', Kind: 'discovery' }]);
+        expect(out.Message).toContain('schema refresh schedule (job-disc)');
+        expect(out.Message).not.toContain('job-sync');
     });
 });
 

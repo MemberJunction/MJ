@@ -122,7 +122,8 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Initialize the service by loading agents and users
-   * Prevents concurrent initialization with promise lock
+   * Prevents concurrent initialization with promise lock.
+   * When a newer load replaces this one, resolves after the newer load ends.
    */
   async initialize(currentUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
     if (this.isInitialized) {
@@ -130,7 +131,7 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
     }
 
     if (this.initializationPromise) {
-      return this.initializationPromise;
+      return this.waitForCurrentInitialization();
     }
 
     const initGen = ++this.initGeneration;
@@ -145,6 +146,16 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       if (this.initializationPromise === promise) {
         this.initializationPromise = null;
       }
+    }
+    await this.waitForCurrentInitialization();
+  }
+
+  /** Waits for the load in flight, and for any load that replaces it while waiting. */
+  private async waitForCurrentInitialization(): Promise<void> {
+    let awaited: Promise<void> | null = null;
+    while (this.initializationPromise && this.initializationPromise !== awaited) {
+      awaited = this.initializationPromise;
+      await awaited;
     }
   }
 

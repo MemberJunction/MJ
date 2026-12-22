@@ -91,7 +91,8 @@ export interface ConversationDetailWindowSnapshot extends ConversationDetailWind
  * Contracts:
  *  - {@link Reset} bumps a generation counter; every in-flight load checks it after each
  *    await and discards its result if the conversation changed underneath.
- *  - {@link LoadOlder} is a no-op while a load is in flight or when nothing is above.
+ *  - {@link LoadOlder} is a no-op while an older page loads or when nothing is above. It waits
+ *    for a running refresh first.
  *  - A window loaded with an `upToSequence` ({@link LoadLatest}) holds only rows at or below it;
  *    every later read keeps that bound.
  *  - Merges dedupe by normalized ID and re-sort by `Sequence` — session expansion can
@@ -285,17 +286,24 @@ export class ConversationDetailWindowStore {
     }
 
     /**
-     * Prepends the next older page. No-op when nothing is above or a load is running.
+     * Prepends the next older page. No-op when nothing is above or an older page is loading.
+     * Waits for a running refresh, then pages from the window the refresh leaves.
      *
      * `isLoadingOlder` is cleared in `finally` for the same reason as {@link LoadLatest} —
      * and it matters more here, because a stuck flag makes {@link CanLoadOlder} false
      * forever, which silently kills the transcript's "earlier messages" sentinel.
      */
     public async LoadOlder(contextUser: UserInfo): Promise<void> {
+        const generation = this.generation;
+        while (this.activeLoadLatest && this.cursor.HasMoreAbove) {
+            await this.activeLoadLatest.catch(() => {});
+            if (generation !== this.generation) {
+                return;
+            }
+        }
         if (!this.CanLoadOlder()) {
             return;
         }
-        const generation = this.generation;
         const epoch = this.windowEpoch;
         const conversationId = this.conversationId as string;
         const before = this.cursor.OldestSequence as number;

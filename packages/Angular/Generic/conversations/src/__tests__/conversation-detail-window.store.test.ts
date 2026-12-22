@@ -939,4 +939,23 @@ describe('ConversationDetailWindowStore — concurrent load and empty-floor refr
         expect(snapshot.Cursor.NewestSequence).toBe(2);
         expect(snapshot.Cursor.HasMoreAbove).toBe(true);
     });
+
+    it('loads the older page asked for during a refresh once the refresh ends', async () => {
+        const load: Mock<LoadDetailWindowFn> = vi.fn();
+        const store = new ConversationDetailWindowStore({ LoadDetailWindow: load });
+        load.mockResolvedValueOnce(pageOf([20, 21], true));
+        await store.LoadLatest('conv-a', user);
+
+        const tail = deferred<DetailWindowLoadResult>();
+        load.mockReturnValueOnce(tail.promise).mockResolvedValueOnce(pageOf([18, 19], false));
+        const refresh = store.RefreshLatest(user);
+        const older = Promise.all([store.LoadOlder(user), store.LoadOlder(user)]);
+
+        tail.resolve(pageOf([20, 21, 22], true));
+        await Promise.all([refresh, older]);
+
+        expect(sequencesOf(store.GetSnapshot().Details)).toEqual([18, 19, 20, 21, 22]);
+        expect(store.HasMoreAbove).toBe(false);
+        expect(load).toHaveBeenCalledTimes(3);
+    });
 });

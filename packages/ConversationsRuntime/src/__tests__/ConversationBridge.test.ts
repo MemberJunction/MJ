@@ -110,28 +110,58 @@ describe('ConversationBridge', () => {
             expect(bridge.WorkspaceActive$.value).toBe(true);
         });
 
-        it('keeps WorkspaceActive$ true during overlapping workspace mount and old workspace destroy', () => {
+        it('OverlayActive$ follows the last report', () => {
+            bridge.NotifyOverlayActive(true); // expand
+            bridge.NotifyOverlayActive(true); // maximize
+            bridge.NotifyOverlayActive(false); // collapse
+            expect(bridge.OverlayActive$.value).toBe(false);
+        });
+
+        it('WorkspaceActive$ follows the last report when no surface is given', () => {
             bridge.NotifyWorkspaceActive(true);
             bridge.NotifyWorkspaceActive(true);
-            bridge.NotifyWorkspaceActive(false);
-
-            expect(bridge.WorkspaceActive$.value).toBe(true);
-
             bridge.NotifyWorkspaceActive(false);
             expect(bridge.WorkspaceActive$.value).toBe(false);
         });
 
-        it('reference-counts OverlayActive$ and clamps extra false notifications at 0', () => {
-            bridge.NotifyOverlayActive(false);
-            expect(bridge.OverlayActive$.value).toBe(false);
+        it('stays active when a new workspace surface mounts before the old one is destroyed', () => {
+            const oldSurface = {};
+            const newSurface = {};
+            bridge.NotifyWorkspaceActive(true, oldSurface);
+            bridge.NotifyWorkspaceActive(true, newSurface);
+            bridge.NotifyWorkspaceActive(false, oldSurface);
+            expect(bridge.WorkspaceActive$.value).toBe(true);
 
-            bridge.NotifyOverlayActive(true);
-            bridge.NotifyOverlayActive(true);
-            bridge.NotifyOverlayActive(false);
-            expect(bridge.OverlayActive$.value).toBe(true);
+            bridge.NotifyWorkspaceActive(false, newSurface);
+            expect(bridge.WorkspaceActive$.value).toBe(false);
+        });
 
-            bridge.NotifyOverlayActive(false);
-            expect(bridge.OverlayActive$.value).toBe(false);
+        it('is inactive when the user opens another app while the workspace surface stays mounted', () => {
+            const oldSurface = {};
+            const newSurface = {};
+            bridge.NotifyWorkspaceActive(true, oldSurface);
+            bridge.NotifyWorkspaceActive(true, newSurface);
+            bridge.NotifyWorkspaceActive(true);
+            bridge.NotifyWorkspaceActive(false);
+            expect(bridge.WorkspaceActive$.value).toBe(false);
+
+            bridge.NotifyWorkspaceActive(false, oldSurface);
+            expect(bridge.WorkspaceActive$.value).toBe(false);
+        });
+
+        it('reports the workspace inactive before the shared conversation is cleared', () => {
+            const whileActive: Array<string | null> = [];
+            bridge.ActiveConversationID$.subscribe((id) => {
+                if (bridge.WorkspaceActive$.value) {
+                    whileActive.push(id);
+                }
+            });
+            bridge.NotifyWorkspaceActive(true, {});
+            bridge.NotifyWorkspaceActive(true);
+            bridge.SetActiveFromWorkspace('conv-1');
+            bridge.NotifyWorkspaceActive(false);
+            bridge.SetActiveFromWorkspace(null);
+            expect(whileActive).toEqual(['conv-1']);
         });
     });
 

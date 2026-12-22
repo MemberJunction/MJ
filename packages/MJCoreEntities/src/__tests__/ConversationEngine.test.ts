@@ -338,6 +338,28 @@ function createMockAgentRun(overrides: Record<string, unknown> = {}) {
     };
 }
 
+/** Stands in for a loaded run entity: only Hydrate can change its ID and creation date. */
+class RunEntityStub {
+    [field: string]: unknown;
+
+    constructor(data: Record<string, unknown>) {
+        Object.assign(this, data);
+    }
+    public SetMany(data: Record<string, unknown>): void {
+        Object.assign(this, data, { ID: this['ID'], __mj_CreatedAt: this['__mj_CreatedAt'] });
+    }
+    public async LoadFromData(data: Record<string, unknown>): Promise<boolean> {
+        this.SetMany(data);
+        return true;
+    }
+    public Hydrate(data: Record<string, unknown>): void {
+        for (const field of Object.keys(this)) {
+            delete this[field];
+        }
+        Object.assign(this, data);
+    }
+}
+
 /**
  * Helper: enqueue results for LoadConversationDetails, which uses RunQuery
  * to load conversation details via GetConversationComplete stored query.
@@ -4270,8 +4292,77 @@ describe('ConversationEngine', () => {
 
             expect(engine.GetCachedDetails('conv-stale')).toBeUndefined();
         });
+
+        interface RemoteEventDispatcher {
+            HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+        }
+        const dispatchRemoteSave = (entityName: string, row: Record<string, unknown>): Promise<boolean> =>
+            (engine as unknown as RemoteEventDispatcher).HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName,
+                payload: {
+                    action: 'save',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: row['ID'] }]),
+                    recordData: JSON.stringify(row),
+                },
+            });
+
+        it.each([
+            ['a plain object', (data: Record<string, unknown>) => createMockAgentRun(data)],
+            ['an entity', (data: Record<string, unknown>) => new RunEntityStub(data)],
+        ])('shows a remote retry run in place of the earlier root run when the cached run is %s', async (_kind, createRun) => {
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = createRun({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+            const retryRun = {
+                ID: 'run-new', ConversationDetailID: 'd-1', ParentRunID: null, ContinuationDepth: 0,
+                Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            };
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', retryRun);
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.ID).toBe('run-new');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Running');
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', { ...retryRun, Status: 'Completed' });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Completed');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+        });
+
+        it('a refresh shows a retry run, with its own ID, in place of the earlier run entity', async () => {
+            const detail = createMockDetail({ ID: 'd-1', LoadFromData: vi.fn() });
+            enqueueDetailsResults([detail]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = new RunEntityStub({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+
+            enqueueDetailsResults([detail], [{
+                ID: 'run-new', ConversationDetailID: 'd-1', Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            }]);
+            await engine.RefreshConversationDetails('conv-1', contextUser);
+
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+            expect(cachedRun['ID']).toBe('run-new');
+            expect(cachedRun['Status']).toBe('Running');
+        });
+
+        it('does not cache a load that was in flight when a remote message was saved', async () => {
+            let releaseQuery!: () => void;
+            runQueryHook.before = () => new Promise<void>((r) => { releaseQuery = r; });
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+
+            const load = engine.LoadConversationDetails('conv-1', contextUser);
+            await Promise.resolve();
+            await dispatchRemoteSave('MJ: Conversation Details', { ID: 'd-2', ConversationID: 'conv-1' });
+            releaseQuery();
+            await load;
+
+            expect(engine.GetCachedDetails('conv-1')).toBeUndefined();
+        });
     });
 });
-
-
-

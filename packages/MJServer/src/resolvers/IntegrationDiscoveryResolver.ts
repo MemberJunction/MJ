@@ -64,7 +64,7 @@ import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnProm
 import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled, type FieldMapRekeySync } from "../integration/EntityMapLifecycle.js";
 import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, ClassifyLegacySiblingMaps, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
-import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
+import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, DescribeUnresumedSchedules, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
 import type { CancelScope, ScheduleJobState } from "../integration/ConnectionPause.js";
 import { ReadResourcePressure, EvaluatePressure } from "@memberjunction/integration-engine";
 import { FieldsForBuild, LoadScopedFieldsForBuild, type ScopedBuildFields } from "../integration/ScopedFieldsForBuild.js";
@@ -3889,18 +3889,20 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     const stored = ReadPausedSchedules(ci.Configuration);
                     if (stored.length > 0) {
                         const jobs = await this.findScheduledJobsForConnection(companyIntegrationID, user);
+                        const unresumedIDs = new Set<string>();
                         for (const id of DecideSchedulesToResume(stored, jobs)) {
                             if (await this.setScheduledJobStatus(id, 'Active', user, md)) schedulesResumed++;
+                            else unresumedIDs.add(id);
                         }
-                        // Consume the record whether or not every job came back: a job that was
-                        // deleted while paused is never coming back, and keeping the record would make
-                        // the next pause a no-op via DecidePauseWrite's already-paused guard. That is
-                        // also why a record that will not clear is said out loud rather than logged.
-                        ci.Configuration = WritePausedSchedules(ci.Configuration, []);
+                        // The record keeps only the jobs that would not save, so the next resume tries
+                        // them again. A job that was deleted or moved while paused is dropped from it.
+                        const unresumed = stored.filter(r => unresumedIDs.has(r.ID));
+                        if (unresumed.length > 0) scheduleNote = ` ${DescribeUnresumedSchedules(unresumed)}`;
+                        ci.Configuration = WritePausedSchedules(ci.Configuration, unresumed);
                         if (schedulesResumed > 0) ci.ScheduleEnabled = true;
                         if (!await ci.Save()) {
                             LogError(`IntegrationReactivateConnection: clearing the paused-schedule record failed — ${ci.LatestResult?.Message ?? 'unknown error'}`);
-                            scheduleNote = ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
+                            scheduleNote += ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
                         }
                     }
                 } catch (resumeErr) {

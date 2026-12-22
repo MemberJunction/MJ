@@ -1362,6 +1362,12 @@ function idInFilter(ids: string[]): string {
     return `ID IN (${quoteIdList(ids)})`;
 }
 
+interface InFlightDetailLoad {
+    /** Normalized conversation ID. */
+    Key: string;
+    Invalidated: boolean;
+}
+
 interface DetailAgentRunCandidate {
     ID?: string | null;
     ParentRunID?: string | null;
@@ -1804,6 +1810,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     private _selfMutationDepth = 0;
     /** Monotonic cache epoch incremented on ClearCache() to discard stale in-flight loads. */
     private _cacheEpoch = 0;
+    /** Detail loads in flight. A load marked `Invalidated` does not write its result to the cache. */
+    private detailLoadsInFlight = new Set<InFlightDetailLoad>();
     private _conversationTypes: MJConversationTypeEntity[] = [];
     private _commentTypes: MJCommentTypeEntity[] = [];
     private _conversationDetailSourceTypes: MJConversationDetailSourceTypeEntity[] = [];
@@ -3021,7 +3029,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // handler runs BEFORE the explicit prepend below, finds nothing in the list, and
         // adds the conversation — then the prepend adds it a SECOND time, producing a
         // duplicate row in the sidebar (cleared on refresh, since LoadConversations
-        // Wrapping in _selfMutationDepth makes the handler skip our own local save event.
+        // re-fetches clean). Wrapping in _selfMutationDepth makes the handler skip our own local save event.
         this._selfMutationDepth++;
         try {
             const saved = await conversation.Save();
@@ -4172,6 +4180,24 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             }
         }
 
+        const load: InFlightDetailLoad = { Key: key, Invalidated: false };
+        this.detailLoadsInFlight.add(load);
+        try {
+            return ConversationEngine.scopedEntry(await this.fetchDetailEntry(conversationId, contextUser, load), scope);
+        } finally {
+            this.detailLoadsInFlight.delete(load);
+        }
+    }
+
+    /**
+     * Queries a conversation's details and caches them, unless the cache was cleared or the load
+     * was invalidated in the meantime. A failed query gives an empty entry that is not cached.
+     */
+    private async fetchDetailEntry(
+        conversationId: string,
+        contextUser: UserInfo,
+        load: InFlightDetailLoad
+    ): Promise<ConversationDetailCache> {
         const cacheEpoch = this._cacheEpoch;
 
         // Use GetConversationComplete for one-round-trip loading of all data
@@ -4186,7 +4212,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         if (!result.Success || !result.Results) {
             console.error('[ConversationEngine] Failed to load conversation details:', result.ErrorMessage);
             // Return empty cache entry
-            const empty: ConversationDetailCache = {
+            return {
                 Details: [],
                 RawData: [],
                 AgentRunsByDetailId: new Map(),
@@ -4196,18 +4222,17 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 LoadedAt: new Date(),
                 PeripheralDataStale: false
             };
-            return ConversationEngine.scopedEntry(empty, scope);
         }
 
         const rawData = result.Results as ConversationDetailComplete[];
 
         // Build the cache entry from the rich query result
         const cacheEntry = await this.buildDetailCacheFromRawData(rawData, contextUser);
-        if (this._cacheEpoch === cacheEpoch) {
-            this._detailCache.set(key, cacheEntry);
+        if (this._cacheEpoch === cacheEpoch && !load.Invalidated) {
+            this._detailCache.set(load.Key, cacheEntry);
         }
 
-        return ConversationEngine.scopedEntry(cacheEntry, scope);
+        return cacheEntry;
     }
 
     /**
@@ -4856,7 +4881,11 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                     const existingRunIsEntity = !!existingRun && typeof (existingRun as { LoadFromData?: unknown }).LoadFromData === 'function';
 
                     if (existingRunIsEntity) {
-                        existingRun!.LoadFromData(mergeFields);
+                        if (UUIDsEqual(existingRun!.ID, agentRunData.ID)) {
+                            existingRun!.LoadFromData(mergeFields);
+                        } else {
+                            existingRun!.Hydrate(mergeFields); // LoadFromData keeps the ID of the run already loaded
+                        }
                     } else {
                         // Either no existing run, or existing value is plain JSON — hydrate fresh.
                         const newRun = await md.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', contextUser);
@@ -6722,7 +6751,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         const key = NormalizeUUID(conversationId);
         const cached = this._detailCache.get(key);
-        if (!cached) return true;
+        if (!cached) {
+            if (!entity) {
+                this.removeDetailCache(conversationId); // a load in flight may lack this change
+            }
+            return true;
+        }
 
         const detailKey = NormalizeUUID(id);
         if (action === 'save') {
@@ -6916,6 +6950,19 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
+     * Writes run `runId` onto a cached run object. The object stays the same because the chat views hold it.
+     * An entity that holds another run is reset first, since a loaded entity does not accept a new ID.
+     */
+    private applyRunDataInPlace(cachedRun: MJAIAgentRunEntity, runId: string, data: Record<string, unknown>): void {
+        const isEntity = typeof (cachedRun as { Hydrate?: unknown }).Hydrate === 'function';
+        if (isEntity && cachedRun.ID && !UUIDsEqual(cachedRun.ID, runId)) {
+            cachedRun.Hydrate(data);
+        } else {
+            this.mergeDataOntoRecord(cachedRun, data);
+        }
+    }
+
+    /**
      * Handles save/delete events on AI Agent Run entities from local or remote code.
      * Updates the AgentRunsByDetailId map so timers and status reflect reality.
      */
@@ -6953,8 +7000,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                         if (ShouldReplaceDetailAgentRun(existing, runEntity)) {
                             cached.AgentRunsByDetailId.set(targetDetailKey, runEntity);
                         }
-                    } else if (data && existing && (!existing.ID || UUIDsEqual(existing.ID, id))) {
-                        this.mergeDataOntoRecord(existing, data);
+                    } else if (data && existing && (!existing.ID || ShouldReplaceDetailAgentRun(existing, data as DetailAgentRunCandidate))) {
+                        this.applyRunDataInPlace(existing, id, data);
                     }
                 } else if (action === 'delete') {
                     if (existing && (!existing.ID || UUIDsEqual(existing.ID, id))) {
@@ -7044,11 +7091,16 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
-     * Removes the detail cache entry for a conversation.
+     * Removes the detail cache entry for a conversation, and keeps loads in flight from caching theirs.
      */
     private removeDetailCache(conversationId: string): void {
         const key = NormalizeUUID(conversationId);
         this._detailCache.delete(key);
+        for (const load of this.detailLoadsInFlight) {
+            if (load.Key === key) {
+                load.Invalidated = true;
+            }
+        }
     }
 
     /**
