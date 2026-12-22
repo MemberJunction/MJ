@@ -88,27 +88,19 @@ export class AgentGuardrailsPayloadPanel extends BaseFormPanel<MJAIAgentEntity> 
     }
 
     public get PayloadDownstreamPathsText(): string {
-        const cfgPaths = ReadAgentConfig(this.Record).payload?.downstreamPaths;
-        if (cfgPaths) return FormatStringList(cfgPaths);
-        return this.parseLegacyJsonPaths(this.Record?.PayloadDownstreamPaths);
+        return this.formatPayloadPaths('downstreamPaths', this.Record?.PayloadDownstreamPaths);
     }
 
     public get PayloadUpstreamPathsText(): string {
-        const cfgPaths = ReadAgentConfig(this.Record).payload?.upstreamPaths;
-        if (cfgPaths) return FormatStringList(cfgPaths);
-        return this.parseLegacyJsonPaths(this.Record?.PayloadUpstreamPaths);
+        return this.formatPayloadPaths('upstreamPaths', this.Record?.PayloadUpstreamPaths);
     }
 
     public get PayloadSelfReadPathsText(): string {
-        const cfgPaths = ReadAgentConfig(this.Record).payload?.selfReadPaths;
-        if (cfgPaths) return FormatStringList(cfgPaths);
-        return this.parseLegacyJsonPaths(this.Record?.PayloadSelfReadPaths);
+        return this.formatPayloadPaths('selfReadPaths', this.Record?.PayloadSelfReadPaths);
     }
 
     public get PayloadSelfWritePathsText(): string {
-        const cfgPaths = ReadAgentConfig(this.Record).payload?.selfWritePaths;
-        if (cfgPaths) return FormatStringList(cfgPaths);
-        return this.parseLegacyJsonPaths(this.Record?.PayloadSelfWritePaths);
+        return this.formatPayloadPaths('selfWritePaths', this.Record?.PayloadSelfWritePaths);
     }
 
     public get StartingValidationMode(): MJAIAgentEntity['StartingPayloadValidationMode'] {
@@ -205,17 +197,13 @@ export class AgentGuardrailsPayloadPanel extends BaseFormPanel<MJAIAgentEntity> 
         return (event.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null)?.value ?? '';
     }
 
-    private parseLegacyJsonPaths(raw: string | null | undefined): string {
-        if (!raw) return '';
-        try {
-            const parsed: unknown = JSON.parse(raw);
-            if (Array.isArray(parsed)) {
-                return FormatStringList(parsed.filter((v): v is string => typeof v === 'string'));
-            }
-        } catch {
-            // Fall back to raw text
-        }
-        return raw;
+    private formatPayloadPaths(
+        field: 'downstreamPaths' | 'upstreamPaths' | 'selfReadPaths' | 'selfWritePaths',
+        legacyValue: string | null | undefined,
+    ): string {
+        const cfgPaths = ReadAgentConfig(this.Record).payload?.[field];
+        if (cfgPaths) return FormatStringList(cfgPaths);
+        return FormatStringList(legacyValue);
     }
 
     private async loadTelemetry(): Promise<void> {

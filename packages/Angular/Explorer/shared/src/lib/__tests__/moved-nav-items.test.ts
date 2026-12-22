@@ -700,4 +700,27 @@ describe('Admin redesign moved nav items and retargetTab resource updates', () =
     expect(setActiveApp).not.toHaveBeenCalled();
     expect(manager.GetConfiguration()?.tabs).toEqual([]);
   });
+
+  it('redirects legacy Integrations Connector analytics nav item to Activity with view=telemetry', async () => {
+    const integrationsApp = application('76207764-B53D-4847-B3A9-498D9C12947E', 'Integrations', [
+      navItem('Overview', 'IntegrationOverviewDashboard', true),
+      navItem('Integrations', 'IntegrationConnections'),
+      navItem('Activity', 'IntegrationActivity'),
+      navItem('Schedules', 'IntegrationSchedules'),
+    ]);
+
+    const found = FindMovedNavItem('Integrations', 'Connector analytics');
+    expect(found).toEqual({
+      FromApplication: 'Integrations',
+      FromNavItem: 'Connector analytics',
+      ToApplication: 'Integrations',
+      ToNavItem: 'Activity',
+      ToQueryParams: { view: 'telemetry' },
+    });
+
+    const resolved = await ResolveMovedNavItem('Integrations', 'Connector analytics', [integrationsApp]);
+    expect(resolved?.App).toBe(integrationsApp);
+    expect(resolved?.Move.ToNavItem).toBe('Activity');
+    expect(resolved?.Move.ToQueryParams).toEqual({ view: 'telemetry' });
+  });
 });

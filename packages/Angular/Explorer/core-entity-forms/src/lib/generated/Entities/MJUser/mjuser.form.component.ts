@@ -160,9 +160,12 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationSuppressionsRevokedByUserID', sectionName: 'Communication Suppressions (Revoked By User ID)', isExpanded: false },
             { sectionKey: 'mJCommunicationSuppressionsCreatedByUserID', sectionName: 'Communication Suppressions (Created By User ID)', isExpanded: false },
             { sectionKey: 'mJRecordArtifacts', sectionName: 'Record Artifacts', isExpanded: false },
+            { sectionKey: 'mJTourOverrides', sectionName: 'Tour Overrides', isExpanded: false },
             { sectionKey: 'mJAIAgentNotesCanonApprovedByUserID', sectionName: 'AI Agent Notes (Canon Approved By User)', isExpanded: false },
             { sectionKey: 'mJQueriesOwnerUserID', sectionName: 'Queries (Owner)', isExpanded: false },
+            { sectionKey: 'mJTourVersions', sectionName: 'Tour Versions', isExpanded: false },
             { sectionKey: 'mJGraphConcepts', sectionName: 'Graph Concepts', isExpanded: false },
+            { sectionKey: 'mJTourRuns', sectionName: 'Tour Runs', isExpanded: false },
             { sectionKey: 'mJAISkillsCanonApprovedByUserID', sectionName: 'AI Skills (Canon Approved By User ID)', isExpanded: false },
             { sectionKey: 'mJGraphEdges', sectionName: 'Graph Edges', isExpanded: false },
             { sectionKey: 'mJGraphPermissions', sectionName: 'Graph Permissions', isExpanded: false },
@@ -195,7 +198,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJPageVersions', sectionName: 'Page Versions', isExpanded: false },
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
             { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false },
-            { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false }
+            { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
         ]);
     }
 }

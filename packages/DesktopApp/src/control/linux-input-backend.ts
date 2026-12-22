@@ -279,10 +279,12 @@ export class LinuxDesktopInputBackend implements INativeDesktopInputBackend {
         }
         const clicks = Math.max(1, Math.min(20, Math.round(Math.abs(deltaY) / 100) || 1));
         if (tool === 'xdotool') {
-            const btn = deltaY >= 0 ? '5' : '4';
+            // X11 convention: button 5 scrolls DOWN, button 4 scrolls UP (matches negative deltaY = down).
+            const btn = deltaY < 0 ? '5' : '4';
             await this.execChecked('xdotool', ['click', '--repeat', String(clicks), btn]);
         } else {
-            const wheel = deltaY >= 0 ? `-${clicks}` : String(clicks);
+            // ydotool --wheel -y: negative scrolls DOWN, positive scrolls UP (matches negative deltaY = down).
+            const wheel = deltaY < 0 ? `-${clicks}` : String(clicks);
             await this.execChecked('ydotool', ['mousemove', '--wheel', '-y', wheel]);
         }
     }
@@ -460,14 +462,34 @@ print("null")
 
 const LINUX_ATSPI_TREE_PY = `
 import json, sys
-max_depth = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+max_depth = min(12, max(1, int(sys.argv[1]) if len(sys.argv) > 1 else 4))
+budget = [240]
 try:
     import pyatspi
     def walk(node, depth):
         role = node.getRoleName()
-        item = {"Role": role, "Name": node.name or "", "IsPasswordField": role == "password text"}
-        if depth < max_depth:
-            children = [walk(node[i], depth + 1) for i in range(min(node.childCount, 32))]
+        st = node.getState()
+        item = {
+            "Role": role,
+            "Name": node.name or "",
+            "IsPasswordField": role == "password text",
+            "Enabled": bool(st.contains(pyatspi.STATE_ENABLED)),
+            "Focused": bool(st.contains(pyatspi.STATE_FOCUSED)),
+            "Selected": bool(st.contains(pyatspi.STATE_SELECTED) or st.contains(pyatspi.STATE_CHECKED)),
+        }
+        try:
+            ext = node.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            if ext.width > 0 and ext.height > 0:
+                item["Bounds"] = {"X": int(ext.x), "Y": int(ext.y), "Width": int(ext.width), "Height": int(ext.height)}
+        except Exception:
+            pass
+        if depth < max_depth and budget[0] > 0:
+            children = []
+            for i in range(min(node.childCount, 48)):
+                if budget[0] <= 0:
+                    break
+                budget[0] -= 1
+                children.append(walk(node[i], depth + 1))
             if children:
                 item["Children"] = children
         return item

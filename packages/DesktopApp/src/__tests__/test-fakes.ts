@@ -173,7 +173,16 @@ export class FakeBrowserWindow implements ElectronBrowserWindow {
         this.LoadedUrls.push(url);
     }
 
+    public ShowCalls = 0;
+    public ShowInactiveCalls = 0;
+
     public Show(): void {
+        this.ShowCalls += 1;
+        this.Visible = true;
+    }
+
+    public ShowInactive(): void {
+        this.ShowInactiveCalls += 1;
         this.Visible = true;
     }
 
@@ -278,6 +287,9 @@ export class FakeBrowserWindowFactory implements ElectronBrowserWindowFactory {
 export class FakeScreenHost implements ElectronScreenHost {
     public Displays: ElectronDisplay[];
     public CursorPoint: { X: number; Y: number } = { X: 0, Y: 0 };
+    private readonly displayMetricsListeners = new Set<
+        (display: ElectronDisplay, changedMetrics: readonly string[]) => void
+    >();
 
     constructor(displays?: ElectronDisplay[]) {
         this.Displays = displays ?? [
@@ -317,6 +329,19 @@ export class FakeScreenHost implements ElectronScreenHost {
 
     public GetCursorScreenPoint(): { readonly X: number; readonly Y: number } {
         return { X: this.CursorPoint.X, Y: this.CursorPoint.Y };
+    }
+
+    public OnDisplayMetricsChanged(
+        listener: (display: ElectronDisplay, changedMetrics: readonly string[]) => void
+    ): () => void {
+        this.displayMetricsListeners.add(listener);
+        return () => this.displayMetricsListeners.delete(listener);
+    }
+
+    public EmitDisplayMetricsChanged(display: ElectronDisplay, changedMetrics: readonly string[] = ['bounds']): void {
+        for (const listener of Array.from(this.displayMetricsListeners)) {
+            listener(display, changedMetrics);
+        }
     }
 }
 

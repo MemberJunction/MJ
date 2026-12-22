@@ -16,11 +16,11 @@
  */
 
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pkgRoot = resolve(here, '..', '..', '..');
@@ -137,15 +137,115 @@ function startLocalDevOriginServer() {
     });
 }
 
+function createSilentLauncher(mainEntry, userDataDir) {
+    const launcherDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-launcher-'));
+    const launcherPath = join(launcherDir, 'silent-main.mjs');
+    const mainEntryUrl = pathToFileURL(mainEntry).href;
+    const launcherSource = `import { createRequire } from 'node:module';
+import { StartDesktopElectronApp } from ${JSON.stringify(mainEntryUrl)};
+
+const req = createRequire(import.meta.url);
+const electron = req('electron');
+
+if (process.platform === 'darwin' && electron.app?.dock?.hide) {
+    electron.app.dock.hide();
+}
+
+class SilentBrowserWindow extends electron.BrowserWindow {
+    constructor(options = {}) {
+        super({
+            ...options,
+            show: false,
+            alwaysOnTop: false,
+        });
+        this.#makeNonIntrusive();
+    }
+
+    #makeNonIntrusive() {
+        try {
+            if (typeof this.setOpacity === 'function') {
+                this.setOpacity(0);
+            }
+            if (typeof this.setIgnoreMouseEvents === 'function') {
+                this.setIgnoreMouseEvents(true);
+            }
+        } catch {
+            // Ignore if window already closing
+        }
+    }
+
+    show() {
+        if (this.isDestroyed()) {
+            return;
+        }
+        this.#makeNonIntrusive();
+        if (typeof this.showInactive === 'function') {
+            this.showInactive();
+            return;
+        }
+        super.show();
+    }
+
+    focus() {
+        // Intentional no-op in E2E harness to avoid stealing OS focus.
+    }
+
+    setAlwaysOnTop() {
+        // Intentional no-op in E2E harness so invisible overlays never block the desktop.
+    }
+}
+
+const silentElectronModule = {
+    App: electron.app,
+    BrowserWindow: SilentBrowserWindow,
+    Screen: electron.screen,
+    Protocol: electron.protocol,
+    SafeStorage: electron.safeStorage,
+    GlobalShortcut: electron.globalShortcut,
+    Tray: electron.Tray,
+    Menu: electron.Menu,
+    NativeImage: electron.nativeImage,
+    Notification: electron.Notification,
+    IpcMain: electron.ipcMain,
+    Shell: electron.shell,
+    DesktopCapturer: electron.desktopCapturer,
+    SystemPreferences: electron.systemPreferences,
+    Session: electron.session,
+};
+
+StartDesktopElectronApp({
+    Argv: process.argv.slice(1),
+    ElectronModule: silentElectronModule,
+    UserDataDir: ${JSON.stringify(userDataDir)},
+}).catch((err) => {
+    console.error('[DesktopApp] Fatal E2E Electron startup error:', err);
+    process.exit(1);
+});
+`;
+    writeFileSync(launcherPath, launcherSource, 'utf8');
+    return {
+        launcherPath,
+        cleanup: () => {
+            try {
+                rmSync(launcherDir, { recursive: true, force: true });
+            } catch {
+                // Best-effort temp cleanup
+            }
+        },
+    };
+}
+
 async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs, onAppReady }) {
     const { _electron: electron } = require('@playwright/test');
     const stderrChunks = [];
     const consoleMessages = [];
     const pageErrors = [];
+    const userDataDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-userdata-'));
+    const launcher = createSilentLauncher(mainEntry, userDataDir);
 
     const electronApp = await electron.launch({
         executablePath,
-        args: [mainEntry, ...launchArgs],
+        args: [launcher.launcherPath, `--user-data-dir=${userDataDir}`, ...launchArgs],
         timeout: LAUNCH_TIMEOUT_MS,
     });
 
@@ -207,6 +307,12 @@ async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs,
         };
     } finally {
         await electronApp.close();
+        launcher.cleanup();
+        try {
+            rmSync(userDataDir, { recursive: true, force: true });
+        } catch {
+            // Best-effort temp cleanup
+        }
     }
 }
 
@@ -328,6 +434,8 @@ async function runVerification() {
         onAppReady: async (electronApp, page) => {
             await page.waitForSelector('[data-testid="desktop-shell-root"]', { timeout: LAUNCH_TIMEOUT_MS });
             await page.waitForSelector('[data-testid="desktop-titlebar"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.waitForSelector('[data-testid="desktop-connect-shell"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await page.waitForSelector('[data-testid="desktop-connect-screen"]', { timeout: LAUNCH_TIMEOUT_MS });
 
             const bridgeProbe = await probeBridgeInPage(page);
             assertBridgeProbe(bridgeProbe, 'app://mj-shell', 'angular-shell');
@@ -373,7 +481,10 @@ async function runVerification() {
             await page.evaluate(() => window.mjDesktopBridge.Shell.TearOffDashboard('ops-overview'));
             const tearOffPage = await tearOffWindowPromise;
             await tearOffPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
-            await tearOffPage.waitForSelector('[data-testid="desktop-tearoff-view"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await tearOffPage.waitForSelector('[data-testid="desktop-shell-root"][data-tearoff="true"]', {
+                timeout: LAUNCH_TIMEOUT_MS,
+            });
+            await tearOffPage.waitForSelector('[data-testid="desktop-connect-shell"]', { timeout: LAUNCH_TIMEOUT_MS });
             await tearOffPage.waitForTimeout(300);
             const tearOffUrl = tearOffPage.url();
             if (!tearOffUrl.includes('#/tearoff/dashboard/ops-overview')) {

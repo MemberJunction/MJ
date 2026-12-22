@@ -1,334 +1,527 @@
 <mj-page-layout>
   <mj-page-header
-    Title="Integration Activity"
+    Title="Activity & Telemetry"
     Icon="fa-solid fa-clock-rotate-left"
-    Subtitle="Sync run history and outcomes">
-    <!-- [meta] retains the succeeded/failed status pills (genuine variant
-         signal — error rate at a glance) and the records aggregate
-         (non-trivially derived: count of records across all runs).
-         "Total runs" dropped per chrome slot discipline audit Task B —
-         that count equals the visible list's row count. -->
+    Subtitle="Sync run history, HTTP telemetry, P95 latency, schema drift, live tail, and run control">
     @if (!IsLoading && AllRuns.length > 0) {
       <div meta>
         <mj-stat-badge [Count]="SuccessfulRuns" Label="succeeded" Variant="success"></mj-stat-badge>
         <mj-stat-badge [Count]="FailedRuns" Label="failed" Variant="error"></mj-stat-badge>
         <mj-stat-badge [Count]="TotalRecordsProcessed | number" Label="records"></mj-stat-badge>
+        @if (HasTelemetryAccess && AnalyticsSummary.AnalyzedRunCount > 0) {
+          <mj-stat-badge [Count]="TelemetrySuccessRateLabel" Label="connector success"></mj-stat-badge>
+          <mj-stat-badge [Count]="AnalyticsSummary.HTTPCallCount | number" Label="HTTP calls"></mj-stat-badge>
+        }
       </div>
     }
-    <div actions>
+    <div actions class="act-header-actions">
+      @if (HasTelemetryAccess) {
+        <div class="act-seg-group act-mode-switch" role="group" aria-label="Activity view mode">
+          <button
+            type="button"
+            class="act-seg-btn"
+            data-mode="runs"
+            [class.active]="ViewMode === 'runs'"
+            (click)="SetViewMode('runs')">
+            <i class="fa-solid fa-list" aria-hidden="true"></i>
+            All Runs
+          </button>
+          <button
+            type="button"
+            class="act-seg-btn"
+            data-mode="telemetry"
+            [class.active]="ViewMode === 'telemetry'"
+            (click)="SetViewMode('telemetry')">
+            <i class="fa-solid fa-chart-column" aria-hidden="true"></i>
+            Connector Telemetry
+          </button>
+        </div>
+        <button
+          type="button"
+          mjButton
+          variant="secondary"
+          size="sm"
+          data-action="share-preview"
+          (click)="OpenSharePreview()">
+          <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
+          Share Preview
+        </button>
+      }
+      <button type="button" mjButton variant="outline" size="sm" (click)="ToggleInspector()">
+        <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
+        {{ (InspectorOpen || IsSharePreviewOpen) ? 'Hide Inspector' : 'Show Inspector' }}
+      </button>
       <mj-refresh-button [Loading]="IsLoading" (Clicked)="Refresh()"></mj-refresh-button>
-    </div>
-    <div toolbar>
-      <mj-page-search
-        Placeholder="Search integrations..."
-        [Value]="SearchQuery"
-        (ValueChange)="OnSearchValueChange($event)">
-      </mj-page-search>
-      <mj-filter-popover
-        [ActiveCount]="ActiveFilterCount"
-        [ShowClearAll]="ActiveFilterCount > 0"
-        (ClearAllRequested)="ResetIntegrationFilter()">
-        <mj-filter-panel
-          [Fields]="ActivityFilterFields"
-          [Values]="ActivityFilterValues"
-          (ValuesChange)="OnFilterValuesChange($event)"
-          (Reset)="ResetIntegrationFilter()">
-        </mj-filter-panel>
-      </mj-filter-popover>
     </div>
   </mj-page-header>
 
   <mj-page-body [Flex]="true">
-<div class="activity-container">
+    <mj-integration-toast-host></mj-integration-toast-host>
 
-  <!-- Loading state -->
-  @if (IsLoading) {
-    <div class="loading-area">
-      <mj-loading text="Loading activity..." size="medium"></mj-loading>
-    </div>
-  }
+    <div class="activity-container">
+      <mj-integration-error-banner
+        Title="Unable to Load Sync Activity"
+        [Message]="LoadError"
+        [ShowRetry]="true"
+        (Retry)="Refresh()">
+      </mj-integration-error-banner>
 
-  <!-- Empty state -->
-  @if (!IsLoading && FilteredRuns.length === 0) {
-    <mj-empty-state Variant="no-results" Icon="fa-solid fa-inbox"
-      Title="No runs found for the selected filters." />
-  }
-
-  <!-- Split View: Run List + Detail Panel -->
-  @if (!IsLoading && FilteredRuns.length > 0) {
-    <mj-split-pane
-      class="split-view"
-      Direction="horizontal"
-      PrimaryPane="second"
-      [PrimarySize]="DetailPanelWidth"
-      [DefaultSize]="400"
-      [MinSize]="280"
-      [MaxSize]="640"
-      [Collapsed]="!(SelectedRunID && GetSelectedRun())"
-      [Collapsible]="true"
-      AriaLabel="Resize activity run detail panel"
-      (ResizeEnd)="OnDetailResizeEnd($event)">
-
-      <!-- Left panel: Run list -->
-      <div paneFirst class="run-list-panel">
-        @for (run of FilteredRuns; track run.ID) {
-          <!-- Run row → accordion panel. The title slot carries the run's status +
-               integration + meta columns; the accordion toggle reveals the entity
-               breakdown (formerly the chevron's ToggleExpand). SelectRun (the
-               right-hand detail panel) moves to the header actions slot, since the
-               accordion header click now owns expand/collapse.
-               Side-effecting handler (ToggleExpand async-loads the breakdown) +
-               Default CD → [Expanded] + (ExpandedChange). -->
-          <mj-accordion-panel class="run-panel"
-                              [class.selected]="IsSelectedRun(run.ID)"
-                              Size="sm" [FlushBody]="true"
-                              [Expanded]="IsExpanded(run.ID)"
-                              (ExpandedChange)="ToggleExpand(run.ID)">
-            <ng-template mjAccordionTitle>
-              <!-- Status indicator -->
-              <span [class]="GetStatusDotClass(run.Status)"></span>
-              <i [class]="GetStatusIcon(run.Status)"
-                 [class.icon-green]="run.Status === 'Success'"
-                 [class.icon-red]="run.Status === 'Failed'"
-                 [class.icon-amber]="run.Status === 'In Progress'"
-                 [class.icon-gray]="run.Status === 'Pending'"
-                 class="status-icon"></i>
-
-              <!-- Integration info -->
-              <div class="run-info">
-                <span class="run-integration">{{ run.Integration }}</span>
-                <span class="run-company">{{ run.Company }}</span>
-              </div>
-
-              <!-- Started time -->
-              <div class="run-meta" [title]="FormatAbsoluteDate(run.StartedAt)">
-                {{ GetRelativeTime(run.StartedAt) }}
-              </div>
-
-              <!-- Duration -->
-              <div class="run-meta run-duration">
-                {{ FormatDuration(run.StartedAt, run.EndedAt) }}
-              </div>
-
-              <!-- Records -->
-              <div class="run-meta run-records">
-                {{ run.TotalRecords | number }}
-              </div>
-
-              <!-- Errors -->
-              <div class="run-meta run-errors" [class.has-errors]="run.ErrorLog">
-                @if (run.ErrorLog) {
-                  <i class="fa-solid fa-triangle-exclamation"></i>
-                }
-              </div>
-
-              <!-- Triggered by -->
-              <div class="run-meta run-user">
-                {{ run.RunByUser || 'Scheduled' }}
-              </div>
-            </ng-template>
-
-            <!-- Open/close the right-hand detail panel (entity breakdown +
-                 watermarks). Lives in the actions slot because the accordion
-                 header click is now the expand/collapse toggle. -->
-            <ng-template mjAccordionActions>
-              <button type="button" class="detail-toggle-btn"
-                      [class.active]="IsSelectedRun(run.ID)"
-                      (click)="SelectRun(run.ID)"
-                      title="Show run detail panel">
-                <i class="fa-solid fa-table-columns"></i>
-              </button>
-            </ng-template>
-
-            <!-- Expanded section: entity breakdown (lazy body) -->
-            <ng-template mjAccordionBody>
-              <div class="expanded-section">
-                @if (IsLoadingExpandedDetails()) {
-                  <div class="expanded-loading">
-                    <mj-loading text="Loading breakdown..." size="small"></mj-loading>
-                  </div>
-                } @else if (GetExpandedDetails().length === 0) {
-                  <mj-empty-state class="expanded-empty" Size="compact" Icon="fa-solid fa-circle-info"
-                    Title="No entity details for this run." />
-                } @else {
-                  <table class="entity-table">
-                    <thead>
-                      <tr>
-                        <th>Entity</th>
-                        <th class="num-col">Processed</th>
-                        <th class="num-col">Created</th>
-                        <th class="num-col">Updated</th>
-                        <th class="num-col">Deleted</th>
-                        <th class="num-col">Errored</th>
-                        <th class="num-col">Skipped</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      @for (detail of GetExpandedDetails(); track detail.EntityID) {
-                        <tr [class.error-row]="detail.RecordsErrored > 0">
-                          <td>{{ detail.Entity }}</td>
-                          <td class="num-col">{{ detail.RecordsProcessed | number }}</td>
-                          <td class="num-col created-col">{{ detail.RecordsCreated | number }}</td>
-                          <td class="num-col updated-col">{{ detail.RecordsUpdated | number }}</td>
-                          <td class="num-col">{{ detail.RecordsDeleted | number }}</td>
-                          <td class="num-col error-col">{{ detail.RecordsErrored | number }}</td>
-                          <td class="num-col">{{ detail.RecordsSkipped | number }}</td>
-                        </tr>
-                      }
-                    </tbody>
-                  </table>
-                }
-
-                <!-- Error log in expanded view -->
-                @if (run.ErrorLog) {
-                  <div class="error-log-block">
-                    <div class="error-log-label">
-                      <i class="fa-solid fa-triangle-exclamation"></i> Error Log
-                    </div>
-                    <pre class="error-log-content">{{ run.ErrorLog }}</pre>
-                  </div>
-                }
-              </div>
-            </ng-template>
-          </mj-accordion-panel>
-        }
-      </div>
-
-      <!-- Right panel: Detail -->
-      <div paneSecond class="detail-pane-host">
-      @if (SelectedRunID && GetSelectedRun()) {
-        <div class="detail-panel">
-          <div class="detail-header">
-            <div class="detail-header-info">
-              <h3>{{ GetSelectedRun()!.Integration }}</h3>
-              <span [class]="StatusChipClass(GetSelectedRun()!.Status)">
-                <i [class]="GetStatusIcon(GetSelectedRun()!.Status)"></i>
-                {{ GetSelectedRun()!.Status }}
-              </span>
-              <span class="detail-time">{{ FormatDate(GetSelectedRun()!.StartedAt) }}</span>
+      <!-- 4-Card Telemetry KPI Strip (Connector Telemetry view) -->
+      @if (HasTelemetryAccess && ViewMode === 'telemetry' && !IsLoading) {
+        <section class="act-kpi-strip" aria-label="Connector telemetry summary">
+          <div class="act-kpi-card">
+            <div class="act-kpi-top">
+              <span>Connector Success</span>
+              <i class="fa-solid fa-circle-check act-ico-ok" aria-hidden="true"></i>
             </div>
-            <button class="close-detail-btn" (click)="SelectRun(SelectedRunID!)" title="Close">
-              <i class="fa-solid fa-xmark"></i>
-            </button>
+            <div class="act-kpi-val">
+              {{ TelemetrySuccessRateLabel }}
+              @if (AnalyticsSummary.ConnectorFailureCount > 0) {
+                <span class="act-kpi-err">{{ AnalyticsSummary.ConnectorFailureCount }} failed</span>
+              }
+            </div>
+            <div class="act-kpi-sub">{{ AnalyticsSummary.AnalyzedRunCount }} analyzed runs</div>
           </div>
 
-          <!-- Duration bar -->
-          @if (GetSelectedRun()!.StartedAt && GetSelectedRun()!.EndedAt) {
-            <div class="duration-bar-container">
-              <div class="duration-bar-track">
-                <div class="duration-bar-fill"
-                     [style.width.%]="GetDurationBarWidth(GetSelectedRun()!)"></div>
-              </div>
-              <div class="duration-bar-labels">
-                <span>{{ FormatDate(GetSelectedRun()!.StartedAt) }}</span>
-                <span class="duration-bar-value">{{ GetDurationBarLabel(GetSelectedRun()!) }}</span>
-                <span>{{ FormatDate(GetSelectedRun()!.EndedAt) }}</span>
-              </div>
+          <div class="act-kpi-card">
+            <div class="act-kpi-top">
+              <span>HTTP Calls</span>
+              <i class="fa-solid fa-wave-square" aria-hidden="true"></i>
+            </div>
+            <div class="act-kpi-val">{{ AnalyticsSummary.HTTPCallCount | number }}</div>
+            <div class="act-kpi-sub">
+              @if (TelemetryMaxP95Ms !== null) {
+                Max P95 latency: <strong>{{ TelemetryMaxP95Ms }}ms</strong>
+              } @else {
+                Across {{ FilteredAnalyticsRows.length }} runs
+              }
+            </div>
+          </div>
+
+          <div class="act-kpi-card">
+            <div class="act-kpi-top">
+              <span>Rate Limits (429s)</span>
+              <i class="fa-solid fa-gauge-high" [class.act-ico-warn]="TelemetryRateLimitHits > 0" aria-hidden="true"></i>
+            </div>
+            <div class="act-kpi-val">{{ TelemetryRateLimitHits | number }}</div>
+            <div class="act-kpi-sub">
+              {{ TelemetryRateLimitHits > 0 ? 'Adaptive backoff engaged' : 'No vendor throttling' }}
+            </div>
+          </div>
+
+          <div class="act-kpi-card">
+            <div class="act-kpi-top">
+              <span>Schema Drift &amp; Errors</span>
+              <i
+                class="fa-solid fa-triangle-exclamation"
+                [class.act-ico-err]="TelemetryErroredRecords > 0"
+                [class.act-ico-warn]="TelemetryErroredRecords === 0 && TelemetryDriftCount > 0"
+                aria-hidden="true"></i>
+            </div>
+            <div class="act-kpi-val">{{ TelemetryDriftCount }} drift</div>
+            <div class="act-kpi-sub">{{ TelemetryErroredRecords | number }} errored records</div>
+          </div>
+        </section>
+      }
+
+      <!-- Inline Filter Bar -->
+      <div class="act-filter-bar">
+        <div class="act-filter-left">
+          <div class="act-search-wrap">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+            <input
+              type="text"
+              class="act-search-input"
+              placeholder="Search runs..."
+              [ngModel]="SearchQuery"
+              (ngModelChange)="OnSearchValueChange($event)" />
+          </div>
+
+          @if (ViewMode === 'telemetry' && HasTelemetryAccess) {
+            <div class="act-seg-group" role="group" aria-label="Filter by date range">
+              @for (d of DateOptions; track d.Value) {
+                <button
+                  type="button"
+                  class="act-seg-btn"
+                  [class.active]="DateFilter === d.Value"
+                  (click)="SetDateFilter(d.Value)">
+                  {{ d.Label }}
+                </button>
+              }
+            </div>
+          } @else {
+            <div class="act-seg-group" role="group" aria-label="Filter by status">
+              @for (st of ['All', 'Success', 'Failed', 'In Progress', 'Queued', 'Cancelled']; track st) {
+                <button
+                  type="button"
+                  class="act-seg-btn"
+                  [class.active]="StatusFilter === st"
+                  (click)="SetStatusFilter($any(st))">
+                  {{ st }}
+                </button>
+              }
             </div>
           }
 
-          <!-- Tabs -->
-          <div class="detail-tabs">
-            <button class="tab-btn" [class.active]="ActiveDetailTab === 'entities'"
-                    (click)="SetDetailTab('entities')">
-              <i class="fa-solid fa-table"></i> Entity Breakdown
-            </button>
-            <button class="tab-btn" [class.active]="ActiveDetailTab === 'watermarks'"
-                    (click)="SetDetailTab('watermarks')">
-              <i class="fa-solid fa-droplet"></i> Watermarks
-            </button>
-          </div>
-
-          <div class="detail-content">
-            <!-- Entity breakdown tab -->
-            @if (ActiveDetailTab === 'entities') {
-              @if (IsLoadingDetail) {
-                <div class="detail-loading">
-                  <mj-loading text="Loading details..." size="small"></mj-loading>
-                </div>
-              } @else if (SelectedRunDetails.length === 0) {
-                <mj-empty-state class="detail-empty" Size="compact" Icon="fa-solid fa-circle-info"
-                  Title="No entity detail records for this run." />
-              } @else {
-                <table class="detail-table">
-                  <thead>
-                    <tr>
-                      <th>Entity</th>
-                      <th class="num-col">Processed</th>
-                      <th class="num-col">Created</th>
-                      <th class="num-col">Updated</th>
-                      <th class="num-col">Deleted</th>
-                      <th class="num-col">Errors</th>
-                      <th class="num-col">Skipped</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (detail of SelectedRunDetails; track detail.EntityID) {
-                      <tr [class.error-row]="detail.RecordsErrored > 0">
-                        <td>{{ detail.Entity }}</td>
-                        <td class="num-col">{{ detail.RecordsProcessed | number }}</td>
-                        <td class="num-col created-col">{{ detail.RecordsCreated | number }}</td>
-                        <td class="num-col updated-col">{{ detail.RecordsUpdated | number }}</td>
-                        <td class="num-col">{{ detail.RecordsDeleted | number }}</td>
-                        <td class="num-col error-col">{{ detail.RecordsErrored | number }}</td>
-                        <td class="num-col">{{ detail.RecordsSkipped | number }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
-              }
-
-              <!-- Error log -->
-              @if (GetSelectedRun()?.ErrorLog) {
-                <div class="error-log-block detail-error-log">
-                  <div class="error-log-label">
-                    <i class="fa-solid fa-triangle-exclamation"></i> Error Log
-                  </div>
-                  <pre class="error-log-content">{{ GetSelectedRun()!.ErrorLog }}</pre>
-                </div>
-              }
+          <select
+            class="act-select"
+            aria-label="Filter by integration"
+            [ngModel]="IntegrationFilter ?? ''"
+            (ngModelChange)="SetIntegrationFilter($event || null)">
+            <option value="">All integrations</option>
+            @for (opt of Integrations; track opt.ID) {
+              <option [value]="opt.ID">{{ opt.Name }}</option>
             }
+          </select>
 
-            <!-- Watermarks tab -->
-            @if (ActiveDetailTab === 'watermarks') {
-              @if (IsLoadingWatermarks) {
-                <div class="detail-loading">
-                  <mj-loading text="Loading watermarks..." size="small"></mj-loading>
-                </div>
-              } @else if (WatermarkData.length === 0) {
-                <mj-empty-state class="detail-empty" Size="compact" Icon="fa-solid fa-droplet-slash"
-                  Title="No watermarks recorded for this integration." />
-              } @else {
-                <table class="detail-table">
-                  <thead>
-                    <tr>
-                      <th>Entity Map</th>
-                      <th>Type</th>
-                      <th>Current Value</th>
-                      <th>Last Applied</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    @for (wm of WatermarkData; track wm.ID) {
-                      <tr>
-                        <td>{{ wm.EntityMap }}</td>
-                        <td><span class="type-badge">{{ wm.WatermarkType }}</span></td>
-                        <td class="mono-cell watermark-value">{{ FormatWatermark(wm.WatermarkValue) }}</td>
-                        <td>{{ FormatDate(wm.LastSyncAt) }}</td>
-                      </tr>
-                    }
-                  </tbody>
-                </table>
+          @if (ViewMode === 'runs') {
+            <select
+              class="act-select"
+              aria-label="Filter by time range"
+              [ngModel]="DateFilter"
+              (ngModelChange)="SetDateFilter($event)">
+              @for (d of DateOptions; track d.Value) {
+                <option [value]="d.Value">{{ d.Label }}</option>
               }
-            }
-          </div>
+            </select>
+          } @else {
+            <select
+              class="act-select"
+              aria-label="Filter by status"
+              [ngModel]="StatusFilter"
+              (ngModelChange)="SetStatusFilter($event)">
+              @for (st of StatusOptions; track st) {
+                <option [value]="st">{{ st === 'All' ? 'All statuses' : st }}</option>
+              }
+            </select>
+          }
         </div>
-      }
+
+        <div class="act-filter-right">
+          @if (ViewMode === 'telemetry' && HasTelemetryAccess) {
+            Showing {{ FilteredAnalyticsRows.length }} instrumented run{{ FilteredAnalyticsRows.length === 1 ? '' : 's' }}
+          } @else {
+            Showing {{ FilteredRuns.length }} of {{ AllRuns.length }} runs
+          }
+        </div>
       </div>
 
-    </mj-split-pane>
-  }
+      @if (IsLoading) {
+        <div class="loading-area">
+          <mj-loading text="Loading activity..." size="medium"></mj-loading>
+        </div>
+      } @else if ((ViewMode === 'telemetry' && HasTelemetryAccess ? FilteredAnalyticsRows.length === 0 : FilteredRuns.length === 0) && !IsSharePreviewOpen) {
+        <mj-empty-state Variant="no-results" Icon="fa-solid fa-inbox"
+          Title="No runs found for the selected filters." />
+      } @else {
+        <mj-split-pane
+          class="split-view"
+          Direction="horizontal"
+          PrimaryPane="second"
+          [PrimarySize]="DetailPanelWidth"
+          [DefaultSize]="440"
+          [MinSize]="300"
+          [MaxSize]="680"
+          [Collapsed]="!(IsSharePreviewOpen || (InspectorOpen && SelectedRunID && GetSelectedRun()))"
+          [Collapsible]="true"
+          AriaLabel="Resize activity run inspector"
+          (ResizeEnd)="OnDetailResizeEnd($event)">
 
-</div>
+          <!-- Left Pane: All Runs or Connector Telemetry Table -->
+          <div paneFirst class="act-table-pane">
+            @if (ViewMode === 'telemetry' && HasTelemetryAccess) {
+              @if (FilteredAnalyticsRows.length > 0) {
+                <div class="act-table-scroll">
+                  <mj-connector-run-table
+                    [Rows]="FilteredAnalyticsRows"
+                    [SelectedRunID]="SelectedRunID"
+                    (RunSelected)="OnAnalyticsRunSelected($event)">
+                  </mj-connector-run-table>
+                </div>
+              } @else {
+                <div class="act-empty-pane">
+                  <mj-empty-state Variant="no-results" Icon="fa-solid fa-chart-column"
+                    Title="No connector telemetry recorded for the selected filters." />
+                </div>
+              }
+            } @else {
+              <div class="act-table-scroll">
+                <table class="act-table">
+                  <thead>
+                    <tr>
+                      <th>Status</th>
+                      <th>Integration</th>
+                      <th>Records</th>
+                      <th>Duration</th>
+                      <th>Started</th>
+                      <th class="col-right">Control</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (run of FilteredRuns; track run.ID) {
+                      <tr
+                        [class.is-selected]="IsSelectedRun(run.ID)"
+                        (click)="SelectRun(run.ID, true)">
+                        <td>
+                          <span class="act-pill" [class]="'act-pill act-pill--' + GetStatusColor(run.Status)">
+                            <i [class]="GetStatusIcon(run.Status)" aria-hidden="true"></i>
+                            {{ run.Status }}
+                          </span>
+                        </td>
+                        <td>
+                          <div class="act-conn-name">{{ run.Integration }}</div>
+                          <div class="act-conn-sub">
+                            <span>{{ run.Company }}</span>
+                            @if (HasTelemetryAccess) {
+                              @if (GetRunAnalytics(run.ID); as telemetryRow) {
+                                <span class="act-conn-telemetry">
+                                  &middot; {{ telemetryRow.HTTPCalls ?? 0 }} HTTP
+                                </span>
+                                @if (GetRunDriftCount(run.ID) > 0) {
+                                  <span class="act-conn-drift">
+                                    &middot; {{ GetRunDriftCount(run.ID) }} drift
+                                  </span>
+                                }
+                              }
+                            }
+                          </div>
+                        </td>
+                        <td>
+                          <strong class="act-num">{{ run.TotalRecords | number }}</strong>
+                        </td>
+                        <td class="act-dur-cell">
+                          <div class="act-dur-text">{{ FormatDuration(run.StartedAt, run.EndedAt) }}</div>
+                          @if (GetDurationBarWidth(run) > 0) {
+                            <div class="act-dur-track">
+                              <div class="act-dur-fill" [style.width.%]="GetDurationBarWidth(run)"></div>
+                            </div>
+                          }
+                        </td>
+                        <td class="act-muted" [title]="FormatAbsoluteDate(run.StartedAt)">
+                          {{ GetRelativeTime(run.StartedAt) }}
+                        </td>
+                        <td class="col-right" (click)="$event.stopPropagation()">
+                          @if (run.Status === 'In Progress' || run.Status === 'Queued' || run.Status === 'Pending') {
+                            <button type="button" mjButton variant="danger" size="sm" (click)="CancelRun(run, $event)">
+                              <i class="fa-solid fa-stop" aria-hidden="true"></i>
+                              Cancel
+                            </button>
+                          } @else {
+                            <span class="act-trigger">{{ run.RunByUser || 'Scheduled' }}</span>
+                          }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </div>
+
+          <!-- Right Pane: Share Preview OR Unified 4-Tab Run Inspector -->
+          <aside paneSecond class="act-inspector">
+            @if (IsSharePreviewOpen) {
+              <div class="act-share-wrap">
+                @if (SharePreviewError) {
+                  <div class="act-share-error" role="alert">
+                    <span>
+                      <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                      The preview could not be built: {{ SharePreviewError }}
+                    </span>
+                    <button
+                      type="button"
+                      class="act-close-btn"
+                      data-action="close-share-preview"
+                      aria-label="Close share preview"
+                      title="Close"
+                      (click)="CloseSharePreview()">
+                      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                } @else {
+                  <mj-connector-share-preview
+                    [PayloadJson]="SharePreviewJson"
+                    [IsLoading]="IsSharePreviewLoading"
+                    (CloseRequested)="CloseSharePreview()">
+                  </mj-connector-share-preview>
+                }
+              </div>
+            } @else if (GetSelectedRun(); as selectedRun) {
+              <div class="act-inspector__header">
+                <div class="act-inspector__title-block">
+                  <div class="act-inspector__title">
+                    {{ selectedRun.Integration }}
+                    <span class="act-mono-id">{{ ShortRunID(selectedRun.ID) }}</span>
+                  </div>
+                  <div class="act-inspector__sub">
+                    {{ selectedRun.Company }} &middot; {{ FormatAbsoluteDate(selectedRun.StartedAt) }}
+                  </div>
+                </div>
+                <div class="act-inspector__header-right">
+                  <span class="act-pill" [class]="'act-pill act-pill--' + GetStatusColor(selectedRun.Status)">
+                    {{ selectedRun.Status }}
+                  </span>
+                  <button type="button" class="act-close-btn" (click)="CloseInspector()" title="Close inspector" aria-label="Close inspector">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                  </button>
+                </div>
+              </div>
+
+              <div class="act-inspector__body">
+                @if (selectedRun.ErrorLog) {
+                  <div class="act-diag-box" role="alert">
+                    <div class="act-diag-head">
+                      <span>
+                        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                        Run Diagnostic
+                      </span>
+                      <button type="button" class="act-copy-btn" (click)="CopyRunError(selectedRun.ErrorLog)">
+                        <i class="fa-solid" [class.fa-check]="CopiedError" [class.fa-copy]="!CopiedError" aria-hidden="true"></i>
+                        {{ CopiedError ? 'Copied' : 'Copy' }}
+                      </button>
+                    </div>
+                    <pre class="act-diag-msg">{{ selectedRun.ErrorLog }}</pre>
+                  </div>
+                }
+
+                <div class="act-inspector-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="act-tab-btn"
+                    [class.active]="ActiveDetailTab === 'entities'"
+                    (click)="SetDetailTab('entities')">
+                    Entities ({{ SelectedRunDetails.length }})
+                  </button>
+                  @if (HasTelemetryAccess) {
+                    <button
+                      type="button"
+                      role="tab"
+                      class="act-tab-btn"
+                      data-detail-tab="telemetry"
+                      [class.active]="ActiveDetailTab === 'telemetry'"
+                      (click)="SetDetailTab('telemetry')">
+                      Telemetry
+                    </button>
+                  }
+                  <button
+                    type="button"
+                    role="tab"
+                    class="act-tab-btn"
+                    [class.active]="ActiveDetailTab === 'api'"
+                    (click)="SetDetailTab('api')">
+                    API Logs ({{ SelectedRunAPILogs.length }})
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="act-tab-btn"
+                    [class.active]="ActiveDetailTab === 'events'"
+                    (click)="SetDetailTab('events')">
+                    Live Tail
+                  </button>
+                </div>
+
+                @if (ActiveDetailTab === 'entities') {
+                  @if (IsLoadingDetail) {
+                    <div class="act-pane-loading"><mj-loading text="Loading entities..." size="small"></mj-loading></div>
+                  } @else if (SelectedRunDetails.length === 0) {
+                    <div class="act-pane-empty">No per-entity breakdown recorded for this run.</div>
+                  } @else {
+                    <div class="act-card-list">
+                      @for (detail of SelectedRunDetails; track detail.EntityID) {
+                        <div class="act-detail-card">
+                          <div class="act-detail-card__main">
+                            <strong>{{ detail.Entity }}</strong>
+                            <span class="act-detail-card__sub">
+                              {{ detail.RecordsProcessed | number }} processed &middot;
+                              +{{ detail.RecordsCreated }} created &middot;
+                              {{ detail.RecordsUpdated }} updated &middot;
+                              {{ detail.RecordsSkipped }} skipped
+                            </span>
+                          </div>
+                          <span class="act-pill" [class.act-pill--green]="detail.RecordsErrored === 0" [class.act-pill--red]="detail.RecordsErrored > 0">
+                            {{ detail.RecordsErrored > 0 ? (detail.RecordsErrored + ' error' + (detail.RecordsErrored === 1 ? '' : 's')) : 'Clean' }}
+                          </span>
+                        </div>
+                      }
+                    </div>
+                  }
+
+                  @if (WatermarkData.length > 0) {
+                    <div class="act-wm-section">
+                      <div class="act-wm-title">Sync Watermarks</div>
+                      @for (wm of WatermarkData; track wm.ID) {
+                        <div class="act-detail-card">
+                          <div class="act-detail-card__main">
+                            <strong>{{ wm.EntityMap }}</strong>
+                            <span class="act-detail-card__sub act-mono">{{ FormatWatermark(wm.WatermarkValue) }}</span>
+                          </div>
+                          <span class="act-trigger">{{ wm.WatermarkType }}</span>
+                        </div>
+                      }
+                    </div>
+                  }
+                } @else if (ActiveDetailTab === 'telemetry' && HasTelemetryAccess) {
+                  @if (SelectedAnalyticsRow; as analyticsRow) {
+                    <div class="act-telemetry-host">
+                      <mj-connector-run-detail
+                        [Row]="analyticsRow"
+                        [ShowHeader]="false"
+                        (CloseRequested)="CloseInspector()">
+                      </mj-connector-run-detail>
+                    </div>
+                  } @else {
+                    <div class="act-pane-empty">
+                      No connector HTTP telemetry payload was recorded for this run.
+                    </div>
+                  }
+                } @else if (ActiveDetailTab === 'api') {
+                  @if (IsLoadingAPILogs) {
+                    <div class="act-pane-loading"><mj-loading text="Loading API logs..." size="small"></mj-loading></div>
+                  } @else if (SelectedRunAPILogs.length === 0) {
+                    <div class="act-pane-empty">No HTTP API logs recorded for this run.</div>
+                  } @else {
+                    <div class="act-card-list">
+                      @for (log of SelectedRunAPILogs; track log.ID) {
+                        <div class="act-api-card">
+                          <div class="act-api-card__top">
+                            <span class="act-api-url">
+                              <strong>{{ log.RequestMethod }}</strong> {{ log.URL }}
+                            </span>
+                            <span class="act-pill" [class.act-pill--green]="log.IsSuccess" [class.act-pill--red]="!log.IsSuccess">
+                              {{ log.IsSuccess ? 'OK' : 'ERR' }}
+                            </span>
+                          </div>
+                          <div class="act-detail-card__sub">{{ FormatDate(log.ExecutedAt) }}</div>
+                        </div>
+                      }
+                    </div>
+                  }
+                } @else {
+                  <div class="act-tail-head">
+                    <span class="act-detail-card__sub">Structured progress events</span>
+                    <button type="button" mjButton variant="outline" size="sm" [disabled]="IsLoadingEvents" (click)="LoadRunEvents()">
+                      <i class="fa-solid fa-rotate-right" [class.fa-spin]="IsLoadingEvents" aria-hidden="true"></i>
+                      Refresh Tail
+                    </button>
+                  </div>
+                  @if (IsLoadingEvents && SelectedRunEvents.length === 0) {
+                    <div class="act-pane-loading"><mj-loading text="Loading event tail..." size="small"></mj-loading></div>
+                  } @else if (EventsError) {
+                    <div class="act-pane-empty">{{ EventsError }}</div>
+                  } @else if (SelectedRunEvents.length === 0) {
+                    <div class="act-pane-empty">No JSONL progress events persisted for this run.</div>
+                  } @else {
+                    <pre class="act-tail-pre">@for (ev of SelectedRunEvents; track ev.Seq) {{{ FormatEventLine(ev) }}
+}</pre>
+                  }
+                }
+              </div>
+            }
+          </aside>
+        </mj-split-pane>
+      }
+    </div>
   </mj-page-body>
 </mj-page-layout>
