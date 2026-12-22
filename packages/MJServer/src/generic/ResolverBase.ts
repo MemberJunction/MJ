@@ -92,6 +92,9 @@ import { Subscription } from 'rxjs';
  *
  * `mj: user routines` is refused a save by anyone but an Owner-type user unless both the stored and the new
  * `UserID` are the caller, a rule that reads the stored owner, so the baseline must be the stored row.
+ *
+ * `mj: tasks`, `mj: task dependencies`, `mj: task types` and `mj: ai agent requests` have task-graph rules that
+ * decide on `Dirty` and stored values, so the baseline must be the stored row.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -109,6 +112,9 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: resource permissions',
   'mj: user routines',
   'mj: tasks',
+  'mj: task dependencies',
+  'mj: task types',
+  'mj: ai agent requests',
 ]);
 
 /** One field's values in a concurrency-conflict diagnostic. */
