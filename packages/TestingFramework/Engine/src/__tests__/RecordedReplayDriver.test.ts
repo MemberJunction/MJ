@@ -162,4 +162,60 @@ describe('RecordedReplayDriver', () => {
         expect(validation.valid).toBe(false);
         expect(validation.errors.some((e) => e.message.includes('SubstrateSandbox'))).toBe(true);
     });
+
+    it('rejects DecisionFork mode in both Validate() and Execute() including with inline tape', async () => {
+        const tape = BuildAgentRunTape({
+            Run: { ID: RUN_ID, Status: 'Completed', Success: true, StartingPayload: '{}' },
+            Steps: [
+                {
+                    ID: '22222222-2222-4222-8222-222222222221',
+                    StepNumber: 1,
+                    StepName: 'Step 1',
+                    StepType: 'Prompt',
+                    Status: 'Completed',
+                    Success: true,
+                },
+            ],
+        });
+        const driver = new RecordedReplayDriver();
+        driver.Provider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+
+        const refValidation = await driver.Validate({
+            InputDefinition: '{}',
+            ExpectedOutcomes: '{}',
+            Configuration: JSON.stringify({
+                replay: {
+                    mode: 'DecisionFork',
+                    sourceEntity: 'MJ: AI Agent Runs',
+                    sourceRunId: RUN_ID,
+                    forkAtStep: 1,
+                },
+            }),
+        } as MJTestEntity);
+        expect(refValidation.valid).toBe(false);
+        expect(refValidation.errors.some((e) => e.field === 'Configuration.replay.mode' && e.message.includes('DecisionFork'))).toBe(true);
+
+        const inlineValidation = await driver.Validate({
+            InputDefinition: '{}',
+            ExpectedOutcomes: '{}',
+            Configuration: JSON.stringify({
+                tape,
+                replay: {
+                    mode: 'DecisionFork',
+                    forkAtStep: 1,
+                },
+            }),
+        } as MJTestEntity);
+        expect(inlineValidation.valid).toBe(false);
+        expect(inlineValidation.errors.some((e) => e.field === 'Configuration.replay.mode' && e.message.includes('DecisionFork'))).toBe(true);
+
+        await expect(
+            driver.Execute(
+                buildContext({
+                    tape,
+                    replay: { mode: 'DecisionFork', forkAtStep: 1 },
+                }),
+            ),
+        ).rejects.toThrow(/DecisionFork/i);
+    });
 });

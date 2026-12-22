@@ -27,7 +27,13 @@
           <span class="rtv-dot">&middot;</span>
           <span>Profile: <code>{{ ActiveTape.RedactionProfileId }}</code></span>
           <span class="rtv-dot">&middot;</span>
-          <span class="rtv-tabular">{{ ActiveTape.Steps.length }} steps &middot; {{ ActiveTape.TotalDurationMS }} ms</span>
+          <span class="rtv-tabular">
+            {{ ActiveTape.Steps.length }} steps
+            @if (AddedStepCount > 0) {
+              (+{{ AddedStepCount }} added)
+            }
+            &middot; {{ ActiveTape.TotalDurationMS }} ms
+          </span>
         </div>
       </div>
 
@@ -125,34 +131,53 @@
       </mj-alert>
     }
 
-    <div class="rtv-split" [style.--rtv-split-pct]="Prefs.SplitPct + '%'">
-      <div class="rtv-card rtv-timeline-pane">
+    <mj-split-pane
+      class="rtv-split-pane"
+      Direction="horizontal"
+      Unit="percent"
+      PrimaryPane="first"
+      [PrimarySize]="Prefs.SplitPct"
+      [DefaultSize]="DefaultSplitPct"
+      [MinSize]="MinSplitPct"
+      [MaxSize]="MaxSplitPct"
+      [Collapsible]="false"
+      AriaLabel="Resize tape timeline pane"
+      (PrimarySizeChange)="OnSplitSizeChange($event)"
+      (ResizeEnd)="OnSplitSizeSaved($event)">
+      <div paneFirst class="rtv-card rtv-timeline-pane">
         <div class="rtv-card-header">
-          <h4><i class="fa-solid fa-timeline"></i> Execution Tape ({{ ActiveTape.Steps.length }})</h4>
+          <h4><i class="fa-solid fa-timeline"></i> Execution Tape ({{ TimelineEntries.length }})</h4>
           @if (ForkAtStep !== null) {
             <span class="rtv-chip rtv-chip--warning">Fork @ Step {{ ForkAtStep }}</span>
           }
         </div>
         <div class="rtv-step-list" role="listbox" aria-label="Execution tape steps">
-          @for (step of ActiveTape.Steps; track step.StepNumber) {
+          @for (entry of TimelineEntries; track entry.StepNumber) {
             <button
               type="button"
               class="rtv-step-item"
               role="option"
-              [attr.aria-selected]="SelectedStep?.StepNumber === step.StepNumber"
-              [class.rtv-step-item--active]="SelectedStep?.StepNumber === step.StepNumber"
-              [class.rtv-step-item--diverged]="step.Diverged"
-              (click)="SelectStep(step)">
-              <span class="rtv-step-num">{{ step.StepNumber }}</span>
+              [attr.aria-selected]="SelectedEntry?.StepNumber === entry.StepNumber"
+              [class.rtv-step-item--active]="SelectedEntry?.StepNumber === entry.StepNumber"
+              [class.rtv-step-item--diverged]="entry.Diverged"
+              [class.rtv-step-item--added]="entry.DiffStatus === 'added'"
+              (click)="SelectTimelineEntry(entry)">
+              <span class="rtv-step-num">{{ entry.StepNumber }}</span>
               <span class="rtv-step-body">
-                <span class="rtv-step-title">{{ step.StepName }}</span>
+                <span class="rtv-step-title">{{ entry.StepName }}</span>
                 <span class="rtv-step-meta">
-                  <span
-                    class="rtv-chip"
-                    [class.rtv-chip--warning]="step.Diverged">
-                    {{ step.Diverged ? 'Diverged' : step.StepType }}
-                  </span>
-                  <span class="rtv-tabular">{{ step.DurationMS }} ms</span>
+                  @if (entry.DiffStatus === 'added') {
+                    <span class="rtv-chip rtv-chip--success">Added</span>
+                  } @else if (entry.DiffStatus === 'removed') {
+                    <span class="rtv-chip rtv-chip--warning">Removed</span>
+                  } @else if (entry.DiffStatus === 'modified') {
+                    <span class="rtv-chip rtv-chip--warning">Modified</span>
+                  } @else if (entry.Diverged) {
+                    <span class="rtv-chip rtv-chip--warning">Diverged</span>
+                  } @else {
+                    <span class="rtv-chip">{{ entry.StepType }}</span>
+                  }
+                  <span class="rtv-tabular">{{ entry.DurationMS }} ms</span>
                 </span>
               </span>
             </button>
@@ -160,23 +185,12 @@
         </div>
       </div>
 
-      <div
-        class="rtv-splitter"
-        role="separator"
-        tabindex="0"
-        aria-orientation="vertical"
-        aria-label="Resize tape timeline pane"
-        [attr.aria-valuenow]="Prefs.SplitPct"
-        (mousedown)="StartSplitterDrag($event)"
-        (keydown)="OnSplitterKeydown($event)">
-      </div>
-
-      <div class="rtv-card rtv-detail-pane">
-        @if (SelectedStep) {
+      <div paneSecond class="rtv-card rtv-detail-pane">
+        @if (SelectedEntry) {
           <div class="rtv-card-header">
             <h4>
               <i class="fa-solid fa-code-compare"></i>
-              Step {{ SelectedStep.StepNumber }} &mdash; {{ SelectedStep.StepName }}
+              Step {{ SelectedEntry.StepNumber }} &mdash; {{ SelectedEntry.StepName }}
             </h4>
             <div class="rtv-mode-switch" role="group" aria-label="Step inspection view mode">
               <button
@@ -205,12 +219,22 @@
                   <div class="rtv-diff-pane">
                     <div class="rtv-diff-head">
                       <span><i class="fa-solid fa-circle-dot"></i> Base Tape</span>
-                      <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
-                        {{ SelectedStep.StepDigestSha256 | slice:0:18 }}
-                      </span>
+                      @if (ActiveBaseStep) {
+                        <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
+                          {{ ActiveBaseStep.StepDigestSha256 | slice:0:18 }}
+                        </span>
+                      } @else {
+                        <span class="rtv-chip rtv-chip--success">Added in comparison</span>
+                      }
                     </div>
-                    <pre class="rtv-code">@for (line of BaseLines; track $index) {<span class="rtv-line" [class.rtv-line--removed]="line.Kind === 'removed'">{{ line.Text }}
+                    @if (ActiveBaseStep) {
+                      <pre class="rtv-code">@for (line of BaseLines; track $index) {<span class="rtv-line" [class.rtv-line--removed]="line.Kind === 'removed'">{{ line.Text }}
 </span>}</pre>
+                    } @else {
+                      <div class="rtv-diff-empty">
+                        <span class="rtv-muted">Step {{ SelectedEntry.StepNumber }} is not present in the base tape.</span>
+                      </div>
+                    }
                   </div>
 
                   <div class="rtv-diff-pane">
@@ -231,17 +255,17 @@
 </span>}</pre>
                     } @else {
                       <div class="rtv-diff-empty">
-                        <span class="rtv-muted">Step {{ SelectedStep.StepNumber }} is not present in the comparison tape.</span>
+                        <span class="rtv-muted">Step {{ SelectedEntry.StepNumber }} is not present in the comparison tape.</span>
                       </div>
                     }
                   </div>
                 </div>
-              } @else {
+              } @else if (ActiveBaseStep) {
                 <div class="rtv-diff-pane">
                   <div class="rtv-diff-head">
                     <span><i class="fa-solid fa-circle-dot"></i> Recorded Step Payload</span>
                     <span class="rtv-chip rtv-chip--mono" title="Recorded step SHA-256 digest">
-                      {{ SelectedStep.StepDigestSha256 | slice:0:18 }}
+                      {{ ActiveBaseStep.StepDigestSha256 | slice:0:18 }}
                     </span>
                   </div>
                   <pre class="rtv-code rtv-code--raw">{{ RawStepJson }}</pre>
@@ -263,7 +287,7 @@
           </mj-empty-state>
         }
       </div>
-    </div>
+    </mj-split-pane>
 
     <div class="rtv-footer">
       <div class="rtv-footer-left">

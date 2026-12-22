@@ -152,6 +152,12 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
         },
         {
+            Id: 'mj-api-key',
+            Category: 'api_key',
+            PlaceholderPrefix: 'APIKEY',
+            Pattern: /(?<![A-Za-z0-9])mj_sk_[A-Za-z0-9_-]{6,}(?![A-Za-z0-9_-])/g,
+        },
+        {
             Id: 'provider-api-key',
             Category: 'api_key',
             PlaceholderPrefix: 'APIKEY',
@@ -369,7 +375,12 @@ export class PIIScrubber {
             return this.scrubStringOrJson(value, path, seen, depth);
         }
         if (typeof value === 'number') {
-            return Number.isFinite(value) ? value : null;
+            if (!Number.isFinite(value)) {
+                return null;
+            }
+            const asText = String(value);
+            const scrubbed = this.ScrubString(asText, path);
+            return scrubbed !== asText ? scrubbed : value;
         }
         if (typeof value === 'boolean') {
             return value;
@@ -466,8 +477,11 @@ export class PIIScrubber {
     }
 
     private verifyRecursive(value: RunTapeValue, seen: WeakSet<object>, depth: number): boolean {
-        if (value === null || typeof value === 'boolean' || typeof value === 'number') {
+        if (value === null || typeof value === 'boolean') {
             return true;
+        }
+        if (typeof value === 'number') {
+            return !Number.isFinite(value) || this.isStringClean(String(value));
         }
         if (typeof value === 'string') {
             if (!this.isStringClean(value)) {

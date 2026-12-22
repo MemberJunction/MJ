@@ -321,4 +321,88 @@ describe('RunTapeViewerComponent (DOM)', () => {
     expect(comp.Truncated).toBe(false);
     expect(comp.IsLoading).toBe(false);
   });
+
+  it('surfaces payloadAtStart/payloadAtEnd diffs and comparison-only added steps in the timeline', () => {
+    TestBed.configureTestingModule({
+      imports: [RunTapeViewerComponent],
+    });
+    const fixture = TestBed.createComponent(RunTapeViewerComponent);
+    const comp = fixture.componentInstance;
+
+    const base = makeTape();
+    base.Steps[0].PayloadAtStart = { stage: 'initial' };
+    base.Steps[0].PayloadAtEnd = { stage: 'v1' };
+
+    const comparison = makeTape();
+    comparison.Steps[0].PayloadAtStart = { stage: 'initial' };
+    comparison.Steps[0].PayloadAtEnd = { stage: 'v2-changed' };
+    comparison.Steps.push({
+      StepNumber: 3,
+      SourceStepId: 'step-3',
+      StepType: 'Actions',
+      StepName: 'Added Escalation',
+      Status: 'Completed',
+      Success: true,
+      DurationMS: 95,
+      TargetId: null,
+      TargetLogId: null,
+      Input: { reason: 'escalation' },
+      Output: { ticketId: 'T-42' },
+      PayloadAtStart: { stage: 'v2-changed' },
+      PayloadAtEnd: { stage: 'escalated' },
+      ErrorMessage: null,
+      ToolCallingMode: null,
+      NativeToolCallCount: null,
+      Fidelity: 'DecisionFork',
+      StepDigestSha256: 'sha256:step3digest',
+      Diverged: true,
+    });
+
+    comp.Tape = base;
+    comp.ComparisonTape = comparison;
+    fixture.detectChanges();
+
+    expect(comp.TimelineEntries.map((e) => [e.StepNumber, e.DiffStatus])).toEqual([
+      [1, 'modified'],
+      [2, 'same'],
+      [3, 'added'],
+    ]);
+    expect(comp.AddedStepCount).toBe(1);
+    expect(comp.ComparisonLines.some((l) => l.Kind === 'added' && l.Text.includes('v2-changed'))).toBe(true);
+    expect(comp.BaseLines.some((l) => l.Kind === 'removed' && l.Text.includes('v1'))).toBe(true);
+    expect(fixture.nativeElement.querySelectorAll('.rtv-step-item').length).toBe(3);
+
+    const steps = fixture.nativeElement.querySelectorAll('.rtv-step-item') as NodeListOf<HTMLButtonElement>;
+    steps[2].click();
+    fixture.detectChanges();
+
+    expect(comp.SelectedEntry?.StepNumber).toBe(3);
+    expect(comp.ActiveBaseStep).toBeNull();
+    expect(comp.ActiveComparisonStep?.StepName).toBe('Added Escalation');
+    expect(comp.ComparisonLines.every((l) => l.Kind === 'added')).toBe(true);
+    expect(fixture.nativeElement.textContent as string).toContain('Added Escalation');
+    expect(fixture.nativeElement.textContent as string).toContain('not present in the base tape');
+  });
+
+  it('uses shared <mj-split-pane> instead of a hand-rolled splitter and persists SplitPct via UserInfoEngine', () => {
+    TestBed.configureTestingModule({
+      imports: [RunTapeViewerComponent],
+    });
+    const fixture = TestBed.createComponent(RunTapeViewerComponent);
+    const comp = fixture.componentInstance;
+    comp.Tape = makeTape();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('mj-split-pane')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.rtv-splitter')).toBeNull();
+
+    comp.OnSplitSizeSaved(45);
+    fixture.detectChanges();
+
+    expect(comp.Prefs.SplitPct).toBe(45);
+    expect(setSettingDebouncedSpy).toHaveBeenCalledWith(
+      RUN_TAPE_VIEWER_PREFS_KEY,
+      expect.stringContaining('"SplitPct":45'),
+    );
+  });
 });

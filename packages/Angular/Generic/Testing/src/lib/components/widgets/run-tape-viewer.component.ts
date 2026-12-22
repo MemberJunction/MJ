@@ -15,7 +15,6 @@ import {
   Component,
   EventEmitter,
   Input,
-  OnDestroy,
   OnInit,
   Output,
   inject,
@@ -24,7 +23,12 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UserInfoEngine } from '@memberjunction/core-entities';
-import { MJAlertComponent, MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
+import {
+  MJAlertComponent,
+  MJButtonDirective,
+  MJEmptyStateComponent,
+  MJSplitPaneComponent,
+} from '@memberjunction/ng-ui-components';
 import {
   TestingInspectEvidenceOperation,
   type InspectableRunEntity,
@@ -68,6 +72,18 @@ export interface RunTapeDiffLine {
   Kind: 'same' | 'removed' | 'added';
 }
 
+/** One merged timeline row representing a step in the base tape, comparison tape, or both. */
+export interface RunTapeTimelineEntry {
+  StepNumber: number;
+  StepName: string;
+  StepType: RunTapeStep['StepType'];
+  DurationMS: number;
+  BaseStep: RunTapeStep | null;
+  ComparisonStep: RunTapeStep | null;
+  DiffStatus: 'base-only' | 'same' | 'modified' | 'added' | 'removed';
+  Diverged: boolean;
+}
+
 const DEFAULT_SPLIT_PCT = 32; // Default left timeline pane width percentage
 const MIN_SPLIT_PCT = 20; // Minimum draggable timeline width percentage
 const MAX_SPLIT_PCT = 60; // Maximum draggable timeline width percentage
@@ -95,6 +111,21 @@ function clampSplitPct(pct: number): number {
     return DEFAULT_SPLIT_PCT;
   }
   return Math.min(MAX_SPLIT_PCT, Math.max(MIN_SPLIT_PCT, Math.round(pct)));
+}
+
+function buildStepDiffPayload(step: RunTapeStep): Record<string, unknown> {
+  return {
+    stepNumber: step.StepNumber,
+    stepName: step.StepName,
+    stepType: step.StepType,
+    status: step.Status,
+    success: step.Success,
+    input: step.Input,
+    output: step.Output,
+    payloadAtStart: step.PayloadAtStart,
+    payloadAtEnd: step.PayloadAtEnd,
+    errorMessage: step.ErrorMessage,
+  };
 }
 
 function formatJsonBlock(value: unknown): string {
@@ -136,12 +167,12 @@ function buildDiffLines(baseText: string, comparisonText: string): {
 @Component({
   standalone: true,
   selector: 'mj-run-tape-viewer',
-  imports: [CommonModule, FormsModule, MJButtonDirective, MJEmptyStateComponent, MJAlertComponent],
+  imports: [CommonModule, FormsModule, MJButtonDirective, MJEmptyStateComponent, MJAlertComponent, MJSplitPaneComponent],
   templateUrl: './run-tape-viewer.component.html',
   styleUrls: ['./run-tape-viewer.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class RunTapeViewerComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+export class RunTapeViewerComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
 
   private _tape: RunTape | null = null;
@@ -153,12 +184,6 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   private _proofModeOverride: boolean | null = null;
   private isInitialized = false;
   private activeLoadToken = 0;
-  private dragging = false;
-  private splitContainerLeft = 0;
-  private splitContainerWidth = 0;
-
-  private readonly onPointerMoveBound = (event: MouseEvent): void => this.handleSplitterMove(event);
-  private readonly onPointerUpBound = (): void => this.stopSplitterDrag();
 
   /** Pre-loaded Run Tape. When provided, no remote `Testing.InspectEvidence` request is issued. */
   @Input()
@@ -185,6 +210,8 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   set ComparisonTape(value: RunTape | null) {
     if (value !== this._comparisonTape) {
       this._comparisonTape = value;
+      this.recomputeTimeline();
+      this.reconcileSelectedEntry();
       this.recomputeDiffLines();
       this.cdr.markForCheck();
     }
@@ -246,11 +273,10 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   @Input()
   set ForkAtStep(value: number | null) {
     this._forkAtStep = value;
-    if (value !== null && this.ActiveTape) {
-      const match = this.ActiveTape.Steps.find((s) => s.StepNumber === value);
+    if (value !== null && this.TimelineEntries.length > 0) {
+      const match = this.TimelineEntries.find((e) => e.StepNumber === value);
       if (match) {
-        this.SelectedStep = match;
-        this.recomputeDiffLines();
+        this.applySelectedEntry(match);
       }
     }
     this.cdr.markForCheck();
@@ -291,7 +317,12 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
   @Output() LoadError = new EventEmitter<string>();
 
   public readonly FidelityModes = FIDELITY_MODES;
+  public readonly DefaultSplitPct = DEFAULT_SPLIT_PCT;
+  public readonly MinSplitPct = MIN_SPLIT_PCT;
+  public readonly MaxSplitPct = MAX_SPLIT_PCT;
   public ActiveTape: RunTape | null = null;
+  public TimelineEntries: RunTapeTimelineEntry[] = [];
+  public SelectedEntry: RunTapeTimelineEntry | null = null;
   public SelectedStep: RunTapeStep | null = null;
   public BaseLines: RunTapeDiffLine[] = [];
   public ComparisonLines: RunTapeDiffLine[] = [];
@@ -315,21 +346,27 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     this.cdr.markForCheck();
   }
 
-  public ngOnDestroy(): void {
-    this.stopSplitterDrag();
-  }
-
   /** Returns `true` when an explicit comparison/fork tape was provided via `[ComparisonTape]`. */
   public get HasComparisonTape(): boolean {
     return this._comparisonTape !== null;
   }
 
-  /** Returns the current active step's comparison counterpart, if `ComparisonTape` is supplied. */
+  /** Returns count of steps present in `ComparisonTape` but missing from `ActiveTape`. */
+  public get AddedStepCount(): number {
+    return this.TimelineEntries.filter((e) => e.DiffStatus === 'added').length;
+  }
+
+  /** Returns the current selected entry's base step, if present in `ActiveTape`. */
+  public get ActiveBaseStep(): RunTapeStep | null {
+    return this.SelectedEntry?.BaseStep ?? null;
+  }
+
+  /** Returns the current selected entry's comparison counterpart, if `ComparisonTape` is supplied. */
   public get ActiveComparisonStep(): RunTapeStep | null {
-    if (!this._comparisonTape || !this.SelectedStep) {
+    if (!this._comparisonTape) {
       return null;
     }
-    return this._comparisonTape.Steps.find((s) => s.StepNumber === this.SelectedStep?.StepNumber) ?? null;
+    return this.SelectedEntry?.ComparisonStep ?? null;
   }
 
   /**
@@ -431,10 +468,35 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     }
   }
 
+  /** Selects a merged timeline entry (base, modified, removed, or comparison-added step). */
+  public SelectTimelineEntry(entry: RunTapeTimelineEntry): void {
+    this.applySelectedEntry(entry);
+    const emitted = entry.BaseStep ?? entry.ComparisonStep;
+    if (emitted) {
+      this.StepSelected.emit(emitted);
+    }
+    this.cdr.markForCheck();
+  }
+
   /** Selects a step from the left timeline pane and refreshes diff/raw views. */
   public SelectStep(step: RunTapeStep): void {
-    this.SelectedStep = step;
-    this.recomputeDiffLines();
+    const entry = this.TimelineEntries.find((e) => e.StepNumber === step.StepNumber);
+    if (entry) {
+      this.applySelectedEntry(entry);
+    } else {
+      this.SelectedStep = step;
+      this.SelectedEntry = {
+        StepNumber: step.StepNumber,
+        StepName: step.StepName,
+        StepType: step.StepType,
+        DurationMS: step.DurationMS,
+        BaseStep: step,
+        ComparisonStep: null,
+        DiffStatus: 'base-only',
+        Diverged: step.Diverged,
+      };
+      this.recomputeDiffLines();
+    }
     this.StepSelected.emit(step);
     this.cdr.markForCheck();
   }
@@ -485,58 +547,21 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
     });
   }
 
-  /** Begins horizontal pointer drag resizing for the split timeline/diff layout. */
-  public StartSplitterDrag(event: MouseEvent): void {
-    const target = event.currentTarget as HTMLElement | null;
-    const container = target?.parentElement;
-    if (!container) {
-      return;
-    }
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0) {
-      return;
-    }
-    event.preventDefault();
-    this.dragging = true;
-    this.splitContainerLeft = rect.left;
-    this.splitContainerWidth = rect.width;
-    window.addEventListener('mousemove', this.onPointerMoveBound);
-    window.addEventListener('mouseup', this.onPointerUpBound);
-  }
-
-  /** Handles keyboard left/right adjustments on the accessible splitter separator. */
-  public OnSplitterKeydown(event: KeyboardEvent): void {
-    if (event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.updatePreferences({ SplitPct: clampSplitPct(this.Prefs.SplitPct - 2) });
-    } else if (event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.updatePreferences({ SplitPct: clampSplitPct(this.Prefs.SplitPct + 2) });
-    }
-  }
-
-  private handleSplitterMove(event: MouseEvent): void {
-    if (!this.dragging || this.splitContainerWidth <= 0) {
-      return;
-    }
-    const rawPct = ((event.clientX - this.splitContainerLeft) / this.splitContainerWidth) * 100;
-    this.Prefs = { ...this.Prefs, SplitPct: clampSplitPct(rawPct) };
+  /** Handles live split size changes emitted by `<mj-split-pane>`. */
+  public OnSplitSizeChange(size: number): void {
+    this.Prefs = { ...this.Prefs, SplitPct: clampSplitPct(size) };
     this.cdr.markForCheck();
   }
 
-  private stopSplitterDrag(): void {
-    if (!this.dragging) {
-      return;
-    }
-    this.dragging = false;
-    window.removeEventListener('mousemove', this.onPointerMoveBound);
-    window.removeEventListener('mouseup', this.onPointerUpBound);
-    this.persistPreferences();
-    this.cdr.markForCheck();
+  /** Persists split size emitted by `<mj-split-pane>` on drag end, keyboard resize, or reset. */
+  public OnSplitSizeSaved(size: number): void {
+    this.updatePreferences({ SplitPct: clampSplitPct(size) });
   }
 
   private resetState(): void {
     this.ActiveTape = null;
+    this.TimelineEntries = [];
+    this.SelectedEntry = null;
     this.SelectedStep = null;
     this.BaseLines = [];
     this.ComparisonLines = [];
@@ -555,53 +580,156 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
       this.EntityFlsApplied = tape.Redaction.FlsRedactedFields.length > 0;
       this.Truncated = false;
     }
-    const preferredStep = this._forkAtStep !== null
-      ? tape.Steps.find((s) => s.StepNumber === this._forkAtStep)
-      : tape.Steps[0];
-    this.SelectedStep = preferredStep ?? tape.Steps[0] ?? null;
+    this.recomputeTimeline();
+    const preferredEntry = this._forkAtStep !== null
+      ? this.TimelineEntries.find((e) => e.StepNumber === this._forkAtStep)
+      : this.TimelineEntries[0];
+    this.applySelectedEntry(preferredEntry ?? this.TimelineEntries[0] ?? null);
+  }
+
+  private applySelectedEntry(entry: RunTapeTimelineEntry | null): void {
+    this.SelectedEntry = entry;
+    this.SelectedStep = entry ? (entry.BaseStep ?? entry.ComparisonStep) : null;
     this.recomputeDiffLines();
   }
 
+  private reconcileSelectedEntry(): void {
+    if (this.TimelineEntries.length === 0) {
+      this.SelectedEntry = null;
+      this.SelectedStep = null;
+      return;
+    }
+    if (this.SelectedEntry) {
+      const match = this.TimelineEntries.find((e) => e.StepNumber === this.SelectedEntry?.StepNumber);
+      if (match) {
+        this.SelectedEntry = match;
+        this.SelectedStep = match.BaseStep ?? match.ComparisonStep;
+        return;
+      }
+    }
+    this.SelectedEntry = this.TimelineEntries[0];
+    this.SelectedStep = this.SelectedEntry.BaseStep ?? this.SelectedEntry.ComparisonStep;
+  }
+
+  private recomputeTimeline(): void {
+    if (!this.ActiveTape) {
+      this.TimelineEntries = [];
+      return;
+    }
+    const baseByNum = new Map<number, RunTapeStep>();
+    const stepNums = new Set<number>();
+    for (const step of this.ActiveTape.Steps) {
+      baseByNum.set(step.StepNumber, step);
+      stepNums.add(step.StepNumber);
+    }
+
+    const compByNum = new Map<number, RunTapeStep>();
+    if (this._comparisonTape) {
+      for (const step of this._comparisonTape.Steps) {
+        compByNum.set(step.StepNumber, step);
+        stepNums.add(step.StepNumber);
+      }
+    }
+
+    const sortedNums = Array.from(stepNums).sort((a, b) => a - b);
+    this.TimelineEntries = sortedNums.map((num): RunTapeTimelineEntry => {
+      const base = baseByNum.get(num) ?? null;
+      const comp = compByNum.get(num) ?? null;
+      if (!this._comparisonTape && base) {
+        return {
+          StepNumber: num,
+          StepName: base.StepName,
+          StepType: base.StepType,
+          DurationMS: base.DurationMS,
+          BaseStep: base,
+          ComparisonStep: null,
+          DiffStatus: 'base-only',
+          Diverged: base.Diverged,
+        };
+      }
+      if (base && comp) {
+        const baseText = formatJsonBlock(buildStepDiffPayload(base));
+        const compText = formatJsonBlock(buildStepDiffPayload(comp));
+        const modified = baseText !== compText;
+        return {
+          StepNumber: num,
+          StepName: comp.StepName || base.StepName,
+          StepType: comp.StepType,
+          DurationMS: comp.DurationMS,
+          BaseStep: base,
+          ComparisonStep: comp,
+          DiffStatus: modified ? 'modified' : 'same',
+          Diverged: modified || base.Diverged || comp.Diverged,
+        };
+      }
+      if (base && !comp) {
+        return {
+          StepNumber: num,
+          StepName: base.StepName,
+          StepType: base.StepType,
+          DurationMS: base.DurationMS,
+          BaseStep: base,
+          ComparisonStep: null,
+          DiffStatus: 'removed',
+          Diverged: true,
+        };
+      }
+      const added = comp as RunTapeStep;
+      return {
+        StepNumber: num,
+        StepName: added.StepName,
+        StepType: added.StepType,
+        DurationMS: added.DurationMS,
+        BaseStep: null,
+        ComparisonStep: added,
+        DiffStatus: 'added',
+        Diverged: true,
+      };
+    });
+  }
+
   private recomputeDiffLines(): void {
-    if (!this.SelectedStep) {
+    const entry = this.SelectedEntry;
+    if (!entry) {
       this.BaseLines = [];
       this.ComparisonLines = [];
       this.RawStepJson = '';
       return;
     }
-    const basePayload = {
-      stepNumber: this.SelectedStep.StepNumber,
-      stepType: this.SelectedStep.StepType,
-      status: this.SelectedStep.Status,
-      input: this.SelectedStep.Input,
-      output: this.SelectedStep.Output,
-      errorMessage: this.SelectedStep.ErrorMessage,
-    };
-    const baseText = formatJsonBlock(basePayload);
-    this.RawStepJson = baseText;
+
+    const baseStep = entry.BaseStep;
+    const compStep = this._comparisonTape ? entry.ComparisonStep : null;
+    const primaryStep = baseStep ?? compStep;
+    this.RawStepJson = primaryStep ? formatJsonBlock(buildStepDiffPayload(primaryStep)) : '';
 
     if (!this._comparisonTape) {
-      this.BaseLines = baseText.split('\n').map((Text) => ({ Text, Kind: 'same' as const }));
+      this.BaseLines = this.RawStepJson.split('\n').map((Text) => ({ Text, Kind: 'same' as const }));
       this.ComparisonLines = [];
       return;
     }
 
-    const compStep = this.ActiveComparisonStep;
-    if (!compStep) {
+    if (baseStep && !compStep) {
+      const baseText = formatJsonBlock(buildStepDiffPayload(baseStep));
       this.BaseLines = baseText.split('\n').map((Text) => ({ Text, Kind: 'removed' as const }));
       this.ComparisonLines = [];
       return;
     }
 
-    const compPayload = {
-      stepNumber: compStep.StepNumber,
-      stepType: compStep.StepType,
-      status: compStep.Status,
-      input: compStep.Input,
-      output: compStep.Output,
-      errorMessage: compStep.ErrorMessage,
-    };
-    const compText = formatJsonBlock(compPayload);
+    if (!baseStep && compStep) {
+      const compText = formatJsonBlock(buildStepDiffPayload(compStep));
+      this.BaseLines = [];
+      this.ComparisonLines = compText.split('\n').map((Text) => ({ Text, Kind: 'added' as const }));
+      return;
+    }
+
+    if (!baseStep || !compStep) {
+      this.BaseLines = [];
+      this.ComparisonLines = [];
+      return;
+    }
+
+    const baseText = formatJsonBlock(buildStepDiffPayload(baseStep));
+    const compText = formatJsonBlock(buildStepDiffPayload(compStep));
     const diff = buildDiffLines(baseText, compText);
     this.BaseLines = diff.BaseLines;
     this.ComparisonLines = diff.ComparisonLines;

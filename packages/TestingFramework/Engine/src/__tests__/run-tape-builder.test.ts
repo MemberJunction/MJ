@@ -229,5 +229,8 @@ describe('run-tape-builder', () => {
         expect(capped?.Truncated).toBe(true);
         expect(capped?.TotalStepCount).toBe(total);
         expect(capped?.Tape.Steps.map((s) => s.StepNumber)).toEqual([1, 2, 3, 4, 5]);
+        expect(capped?.Tape.SourceDigestSha256).toBe(full?.Tape.SourceDigestSha256);
+        expect(capped?.Tape.Metadata.truncated).toBe(true);
+        expect(capped?.Tape.Metadata.totalStepCount).toBe(total);
     });
 });

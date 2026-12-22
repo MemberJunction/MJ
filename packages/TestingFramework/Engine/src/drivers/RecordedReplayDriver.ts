@@ -98,11 +98,12 @@ export class RecordedReplayDriver extends BaseTestDriver {
         this.logToTestRun(context, 'info', 'Starting deterministic recorded replay (0 external side effects)');
 
         const config = this.parseConfig<RecordedReplayConfig>(context.test);
+        this.validateReplayMode(config.replay?.mode);
         const expected = this.tryParseExpectedOutcomes(context.test);
         const tape = await this.resolveTape(config, context);
         const replayResult = this.interpreter.Replay(tape, {
             ExpectedSourceDigestSha256: config.replay?.sourceDigestSha256,
-            StopAtStep: config.stopAtStep ?? config.replay?.forkAtStep,
+            StopAtStep: config.stopAtStep,
             RequireVerifiedClean: true,
         });
 
@@ -187,7 +188,28 @@ export class RecordedReplayDriver extends BaseTestDriver {
         }
     }
 
+    private validateReplayMode(mode: string | undefined, errors?: ValidationError[]): void {
+        if (mode === undefined || mode === 'RecordedReplay') {
+            return;
+        }
+        const message = mode === 'DecisionFork'
+            ? 'DecisionFork mode is not executed by RecordedReplayDriver (use A/S-2 DecisionForkRunner)'
+            : mode === 'SubstrateSandbox'
+                ? 'SubstrateSandbox mode is not executed by RecordedReplayDriver (use Contract C HarborTaskDriver)'
+                : `Unsupported replay.mode '${mode}' for RecordedReplayDriver (expected 'RecordedReplay')`;
+        if (errors) {
+            errors.push({
+                category: 'configuration',
+                message,
+                field: 'Configuration.replay.mode',
+            });
+        } else {
+            throw new Error(message);
+        }
+    }
+
     private validateReplaySource(config: RecordedReplayConfig, errors: ValidationError[]): void {
+        this.validateReplayMode(config.replay?.mode, errors);
         if (config.oracles?.length) {
             for (const oracleCfg of config.oracles) {
                 if (!isAllowedReplayOracle(oracleCfg.type)) {
@@ -224,13 +246,6 @@ export class RecordedReplayDriver extends BaseTestDriver {
             });
             return;
         }
-        if (config.replay.mode === 'SubstrateSandbox') {
-            errors.push({
-                category: 'configuration',
-                message: 'SubstrateSandbox mode is not executed by RecordedReplayDriver (use Contract C HarborTaskDriver)',
-                field: 'Configuration.replay.mode',
-            });
-        }
         if (!isInspectableEntity(config.replay.sourceEntity)) {
             errors.push({
                 category: 'configuration',
@@ -257,9 +272,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 'RecordedReplayDriver requires either Configuration.tape or Configuration.replay with sourceEntity and sourceRunId',
             );
         }
-        if (replayCfg.mode === 'SubstrateSandbox') {
-            throw new Error('RecordedReplayDriver refuses SubstrateSandbox execution; use HarborTaskDriver');
-        }
+        this.validateReplayMode(replayCfg.mode);
         const loaded = await LoadAndBuildRunTape({
             SourceEntity: replayCfg.sourceEntity,
             SourceRunId: replayCfg.sourceRunId,

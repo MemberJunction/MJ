@@ -618,7 +618,7 @@ async function loadAgentRunTape(
         collectOmittedFieldNames(DEFAULT_AGENT_RUN_FIELDS, projectedRun as Record<string, unknown>),
     );
 
-    let steps: AgentRunStepTapeRow[] = [];
+    let allSteps: AgentRunStepTapeRow[] = [];
     let totalStepCount = 0;
     let truncated = false;
     if (includeSteps) {
@@ -634,23 +634,32 @@ async function loadAgentRunTape(
                 flsFields.add(`Step.${f}`);
             }
         }
+        allSteps = projectedSteps;
         totalStepCount = projectedSteps.length;
-        if (params.MaxSteps && params.MaxSteps > 0 && projectedSteps.length > params.MaxSteps) {
-            steps = projectedSteps.slice(0, params.MaxSteps);
-            truncated = true;
-        } else {
-            steps = projectedSteps;
-        }
+        truncated = Boolean(params.MaxSteps && params.MaxSteps > 0 && projectedSteps.length > params.MaxSteps);
     }
 
     const flsRedactedFields = Array.from(flsFields).sort();
-    const tape = BuildAgentRunTape(
-        { Run: projectedRun, Steps: steps },
+    // Always build the full tape first so SourceDigestSha256 and payload source-step references
+    // remain invariant regardless of MaxSteps truncation.
+    const fullTape = BuildAgentRunTape(
+        { Run: projectedRun, Steps: allSteps },
         {
             RedactionProfileId: params.RedactionProfileId,
             FlsRedactedFields: flsRedactedFields,
         },
     );
+    const tape: RunTape = truncated && params.MaxSteps && params.MaxSteps > 0
+        ? {
+            ...fullTape,
+            Steps: fullTape.Steps.slice(0, params.MaxSteps),
+            Metadata: {
+                ...fullTape.Metadata,
+                truncated: true,
+                totalStepCount,
+            },
+        }
+        : fullTape;
     const entityFlsApplied = Boolean(
         runEntityInfo?.FieldLevelSecurityApplies || (includeSteps && stepEntityInfo?.FieldLevelSecurityApplies),
     );

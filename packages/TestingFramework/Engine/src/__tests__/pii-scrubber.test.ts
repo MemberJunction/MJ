@@ -128,4 +128,60 @@ describe('PIIScrubber', () => {
             __EMAIL_1__: 'customer record',
         });
     });
+
+    it('redacts MemberJunction mj_sk_* API keys and fails VerifyClean when unredacted', () => {
+        const scrubber = new PIIScrubber();
+        const hexKey = ['mj', 'sk', 'a1b2c3d4'.repeat(8)].join('_');
+        const shortKey = ['mj', 'sk', 'user_key_123'].join('_');
+        const payload = {
+            header: `X-API-Key: ${hexKey}`,
+            nested: JSON.stringify({ fallback: shortKey }),
+            [shortKey]: 'keyed-by-mj-api-key',
+        };
+
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+        expect(scrubber.VerifyClean({ note: hexKey })).toBe(false);
+
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain(hexKey);
+        expect(serialized).not.toContain(shortKey);
+        expect(result.Hits.ApiKeys).toBe(3);
+    });
+
+    it('scrubs and verifies sensitive numeric JSON values identically whether raw or stringified', () => {
+        const scrubber = new PIIScrubber();
+        const testCardNumber = Number(['4111', '1111', '1111', '1111'].join(''));
+        const payload = {
+            rawCard: testCardNumber,
+            count: 42,
+            cost: 0.0125,
+            blob: JSON.stringify({
+                nestedCard: testCardNumber,
+                email: 'payer@example.com',
+                items: 3,
+            }),
+        };
+
+        expect(scrubber.VerifyClean({ rawCard: testCardNumber })).toBe(false);
+        expect(scrubber.VerifyClean({ blob: JSON.stringify({ nestedCard: testCardNumber }) })).toBe(false);
+
+        const result = scrubber.ScrubValue(payload);
+        const value = result.Value as Record<string, unknown>;
+        const serialized = JSON.stringify(result.Value);
+
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain(String(testCardNumber));
+        expect(value.count).toBe(42);
+        expect(value.cost).toBe(0.0125);
+        expect(value.rawCard).toBe('__CARD_1__');
+
+        const parsedBlob = JSON.parse(String(value.blob)) as Record<string, unknown>;
+        expect(parsedBlob.nestedCard).toBe('__CARD_1__');
+        expect(parsedBlob.email).toBe('__EMAIL_1__');
+        expect(parsedBlob.items).toBe(3);
+        expect(result.Hits.CreditCards).toBe(2);
+        expect(result.Hits.Emails).toBe(1);
+    });
 });
