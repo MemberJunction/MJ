@@ -1373,9 +1373,14 @@ export class RealtimeSessionRuntime {
   private lastDelegationNarrationAt = 0;
   /** When the current delegation burst began (first in-flight call); anchors the first update delay. */
   private delegationBurstStartedAt = 0;
-  /** Whether the assistant emitted audio/speech in the current turn prior to a tool call. */
-  private assistantSpokeInCurrentTurn = false;
-  /** Snapshot of {@link assistantSpokeInCurrentTurn} when the active delegation burst opened. */
+  /**
+   * True after a user utterance starts/finalizes until the assistant emits speech (audio or
+   * transcript) in response. When a slow server tool (`invoke-target-agent`) fires while this is
+   * still `true` and no audio is playing, the first narration delay drops from 5,000ms to 400ms so
+   * the user never sits in 5 seconds of dead air waiting for an unacknowledged tool call.
+   */
+  private userTurnPendingAssistantSpeech = false;
+  /** Snapshot of whether the active delegation burst was preceded by assistant speech (or not tied to an unacknowledged user turn). */
   private delegationBurstHadPreSpeech = true;
   /** Spoken updates so far in this burst (1-based numbering for the instructions). */
   private narrationCount = 0;
@@ -2854,7 +2859,7 @@ export class RealtimeSessionRuntime {
     if (!this.SupportsTextInput || client.SendText(trimmed) === false) {
       return;
     }
-    this.assistantSpokeInCurrentTurn = false;
+    this.userTurnPendingAssistantSpeech = true;
     if (this._connectionState$.value === 'listening') {
       this.setConnectionState('thinking');
     }
@@ -5377,7 +5382,7 @@ export class RealtimeSessionRuntime {
     const mapped = this.mapClientState(state);
     if (mapped) {
       if (mapped === 'speaking') {
-        this.assistantSpokeInCurrentTurn = true;
+        this.userTurnPendingAssistantSpeech = false;
       }
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
@@ -5444,13 +5449,14 @@ export class RealtimeSessionRuntime {
       // turn's end. Narration interims are ephemeral and excluded (Kind guard inside).
       this.markTurnAudioStart(transcript.Kind);
       if (transcript.Role === 'Assistant') {
-        this.assistantSpokeInCurrentTurn = true;
+        this.userTurnPendingAssistantSpeech = false;
       }
       if (transcript.Role === 'User') {
         if (!this.hasActiveInterimUserCaption) {
           if (transcript.Text.trim().length === 0) {
             return;
           }
+          this.userTurnPendingAssistantSpeech = true;
           this.hasActiveInterimUserCaption = true;
           this.pendingUserCaption = transcript.Text;
           this.appendCaption({ Role: 'User', Text: this.pendingUserCaption });
@@ -5467,7 +5473,7 @@ export class RealtimeSessionRuntime {
       this.releaseUserSpeechStart(transcript.ItemId);
     }
     if (transcript.Role === 'Assistant') {
-      this.assistantSpokeInCurrentTurn = true;
+      this.userTurnPendingAssistantSpeech = false;
       this.hasActiveInterimUserCaption = false;
       this.pendingUserCaption = '';
       if (transcript.Kind === 'narration') {
@@ -5563,7 +5569,7 @@ export class RealtimeSessionRuntime {
    * fallback (keeping the first onset unless {@link userSpeechStartSuperseded} is set).
    */
   private markUserSpeechStart(itemId?: string): void {
-    this.assistantSpokeInCurrentTurn = false;
+    this.userTurnPendingAssistantSpeech = true;
     if (itemId !== undefined && itemId.length > 0) {
       if (this.userSpeechStartByItemId.has(itemId)) {
         return;
@@ -5665,7 +5671,7 @@ export class RealtimeSessionRuntime {
     if (transcript.trim().length === 0) {
       return;
     }
-    this.assistantSpokeInCurrentTurn = false;
+    this.userTurnPendingAssistantSpeech = true;
     if (this.firstUserTranscript === null) {
       // First spoken user utterance — the naming seed for a session-created conversation.
       this.firstUserTranscript = transcript;
@@ -5723,8 +5729,8 @@ export class RealtimeSessionRuntime {
       // faster first-update path, which read as "no debounce") and spokenNarrations
       // (so the story never repeats across closely-spaced calls).
       this.delegationBurstStartedAt = Date.now();
-      this.delegationBurstHadPreSpeech = this.assistantSpokeInCurrentTurn || (this.client?.IsAudioPlaying ?? false);
-      this.assistantSpokeInCurrentTurn = false;
+      this.delegationBurstHadPreSpeech = !this.userTurnPendingAssistantSpeech || (this.client?.IsAudioPlaying ?? false);
+      this.userTurnPendingAssistantSpeech = false;
       this.narrationCount = 0;
       this.pendingNarrationMessages = [];
       this.lastNarratedTail = '';
@@ -6761,7 +6767,7 @@ export class RealtimeSessionRuntime {
   private resetState(): void {
     this.clearPendingEndCall();
     this.desktopControlNoteFoldedAtMint = false;
-    this.assistantSpokeInCurrentTurn = false;
+    this.userTurnPendingAssistantSpeech = false;
     this.delegationBurstHadPreSpeech = true;
     this._captions$.next([]);
     this.pendingUserCaption = '';
