@@ -112,6 +112,7 @@ import type { FormPanelRegistrationMetadata } from '../panel-slot/base-form-pane
 import {
   ContributionDrawsInSection,
   ContributionHiddenSectionKeys,
+  CreateRelatedEntitySectionKeyResolver,
   IsWildcardPlaceClaim,
   PlacedInSectionKey,
   ReplacedSectionKeys,
@@ -2282,7 +2283,32 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     );
     for (const key of claimed) hidden.add(key);
     for (const key of this.railTabSectionKeys()) hidden.add(key);
+    for (const key of this.unreadableRelatedSectionKeys(entity)) hidden.add(key);
     return hidden;
+  }
+
+  /**
+   * Section keys of DisplayInForm related entities that the current user cannot read.
+   * Failing open when user context or `GetUserPermisions` is unavailable avoids hiding
+   * sections in partial/offline metadata environments.
+   */
+  private unreadableRelatedSectionKeys(entity: EntityInfo): string[] {
+    const provider = this.ProviderToUse;
+    const currentUser = provider?.CurrentUser;
+    if (!currentUser || !Array.isArray(currentUser.UserRoles)) return [];
+    const displayInForm = (entity.RelatedEntities ?? []).filter((rel) => rel.DisplayInForm);
+    if (displayInForm.length === 0) return [];
+    const sectionKeyOf = CreateRelatedEntitySectionKeyResolver(displayInForm);
+    const hiddenKeys: string[] = [];
+    for (const rel of displayInForm) {
+      const related = provider.EntityByID(rel.RelatedEntityID)
+        ?? (rel.RelatedEntity ? provider.EntityByName(rel.RelatedEntity) : undefined);
+      if (!related || typeof related.GetUserPermisions !== 'function') continue;
+      if (related.GetUserPermisions(currentUser)?.CanRead === false) {
+        hiddenKeys.push(sectionKeyOf(rel));
+      }
+    }
+    return hiddenKeys;
   }
 
   /**
