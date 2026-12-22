@@ -2,7 +2,7 @@
  * Unit tests for AICLI config
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 const mockSearch = vi.fn();
 
@@ -73,7 +73,14 @@ describe('LoadAIConfig', () => {
         'CODEGEN_DB_USERNAME',
         'CODEGEN_DB_PASSWORD',
         'MJ_CORE_SCHEMA',
+        'DB_ENCRYPT',
+        'DB_TRUST_SERVER_CERTIFICATE',
     ];
+
+    // The first import loads the database provider package, which takes longer than a test's own timeout allows.
+    beforeAll(async () => {
+        await import('../config');
+    }, 120_000);
 
     beforeEach(() => {
         mockSearch.mockReset();
@@ -137,5 +144,32 @@ describe('LoadAIConfig', () => {
         const fallbackCfg = await LoadAIConfig();
         expect(fallbackCfg.dbUsername).toBe('cfg_codegen_user');
         expect(fallbackCfg.dbPassword).toBe('cfg_codegen_pass');
+    });
+
+    it('does not pair DB_PASSWORD with the CodeGen username', async () => {
+        process.env.DB_PASSWORD = 'runtime_pw';
+        process.env.CODEGEN_DB_USERNAME = 'codegen_user';
+        process.env.CODEGEN_DB_PASSWORD = 'codegen_pw';
+        mockSearch.mockResolvedValue({ config: {}, filepath: '/tmp/mj.config.cjs' });
+
+        const { LoadAIConfig } = await import('../config');
+        const cfg = await LoadAIConfig();
+
+        expect(cfg.dbUsername).toBe('');
+        expect(cfg.dbPassword).toBe('runtime_pw');
+    });
+
+    it.each([
+        { name: 'config strings', config: { dbEncrypt: 'N', dbTrustServerCertificate: 'N' }, env: {} },
+        { name: 'environment variables', config: {}, env: { DB_ENCRYPT: 'false', DB_TRUST_SERVER_CERTIFICATE: 'false' } },
+    ])('reads the SQL Server TLS settings from $name as booleans', async ({ config, env }) => {
+        Object.assign(process.env, env);
+        mockSearch.mockResolvedValue({ config, filepath: '/tmp/mj.config.cjs' });
+
+        const { LoadAIConfig } = await import('../config');
+        const cfg = await LoadAIConfig();
+
+        expect(cfg.dbEncrypt).toBe(false);
+        expect(cfg.dbTrustServerCertificate).toBe(false);
     });
 });

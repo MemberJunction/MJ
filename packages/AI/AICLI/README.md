@@ -179,7 +179,8 @@ module.exports = {
 ```
 
 Required environment variables:
-- `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` -- Database connection
+- `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` -- Database connection (`DB_USER` is an alias for `DB_USERNAME`). When neither the username nor the password is set, `CODEGEN_DB_USERNAME` and `CODEGEN_DB_PASSWORD` are used
+- `DB_ENCRYPT`, `DB_TRUST_SERVER_CERTIFICATE` -- SQL Server TLS settings, also read from `dbEncrypt` and `dbTrustServerCertificate` in `mj.config.cjs`. Both default to `true`. Set `DB_TRUST_SERVER_CERTIFICATE=false` to verify the certificate
 - `AI_VENDOR_API_KEY__OPENAILLM` -- OpenAI API key (or other provider keys)
 
 ## Dependencies

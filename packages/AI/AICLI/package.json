@@ -64,6 +64,7 @@
     "@memberjunction/ai-mistral": "6.3.0-edge.6",
     "@memberjunction/ai-openai": "6.3.0-edge.6",
     "@memberjunction/ai-prompts": "6.3.0-edge.6",
+    "@memberjunction/config": "6.3.0-edge.6",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/dynamic-packages": "6.3.0-edge.6",
     "@memberjunction/core-actions": "6.3.0-edge.6",

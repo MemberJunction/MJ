@@ -14,10 +14,10 @@ import { IsInteractiveRun } from '../lib/interactive-guard.js';
 import { input, confirm, select, password } from '@inquirer/prompts';
 import { createRequire } from 'node:module';
 import { BaseEngineSweeper, UserInfo, type DatabaseProviderBase } from '@memberjunction/core';
-import { GetServerPrincipal, UserCache } from '@memberjunction/generic-database-provider';
+import { GetServerPrincipal, ResolveRLSEnforcementRolloutConfig, UserCache } from '@memberjunction/generic-database-provider';
 import { initializeProvider, cleanupProvider } from '@memberjunction/metadata-sync';
 import type { GitHubClientOptions, GitHubTokenSource } from '@memberjunction/open-app-engine';
-import { GetOptionalConfig, GetValidatedConfig, ResolvePostgresMigrationSecurity, type CredentialMode } from '../config.js';
+import { GetOptionalConfig, GetRawConfig, GetValidatedConfig, ResolvePostgresMigrationSecurity, type CredentialMode } from '../config.js';
 
 type ResolvedConfig = ReturnType<typeof GetValidatedConfig>;
 
@@ -71,6 +71,8 @@ function toMJConfig(config: ResolvedConfig, credentialMode: CredentialMode) {
     // Pass the startup section through so initializeProvider's mode resolution
     // (CLI default 'task') can honor an explicit mj.config.cjs startup.mode.
     startup: config.startup,
+    // The runtime login has no policy bypass, so its sessions must carry the user identity.
+    ...(credentialMode === 'runtime' ? { RLSEnforcementRolloutConfig: ResolveRLSEnforcementRolloutConfig(GetRawConfig().config) } : {}),
   };
 }
 

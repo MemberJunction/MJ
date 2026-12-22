@@ -1,17 +1,13 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 
 const mockInitializeProvider = vi.fn(async () => ({ PlatformKey: 'postgresql' }));
 const mockCleanupProvider = vi.fn(async () => undefined);
 const mockGetServerPrincipal = vi.fn(() => ({ ID: 'sys-user-id', Name: 'System' }));
 
-vi.mock('@memberjunction/metadata-sync', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@memberjunction/metadata-sync')>();
-  return {
-    ...actual,
-    initializeProvider: (...args: unknown[]) => mockInitializeProvider(...args),
-    cleanupProvider: (...args: unknown[]) => mockCleanupProvider(...args),
-  };
-});
+vi.mock('@memberjunction/metadata-sync', () => ({
+  initializeProvider: (...args: unknown[]) => mockInitializeProvider(...args),
+  cleanupProvider: (...args: unknown[]) => mockCleanupProvider(...args),
+}));
 
 vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@memberjunction/generic-database-provider')>();
@@ -28,12 +24,18 @@ describe('MJCLI runtime vs codegen credentials (Ticket #9)', () => {
     'DB_PORT',
     'DB_DATABASE',
     'DB_USERNAME',
+    'DB_USER',
     'DB_PASSWORD',
     'CODEGEN_DB_USERNAME',
     'CODEGEN_DB_PASSWORD',
     'MJ_CORE_SCHEMA',
   ];
   const savedEnv: Record<string, string | undefined> = {};
+
+  // The first import loads the database provider packages, which takes longer than a test's own timeout allows.
+  beforeAll(async () => {
+    await import('../lib/work-queue/queue-session.js');
+  }, 120_000);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,6 +116,20 @@ describe('MJCLI runtime vs codegen credentials (Ticket #9)', () => {
     expect(() => GetValidatedConfig({ CredentialMode: 'runtime' })).toThrow(/DB_PASSWORD/);
   });
 
+  it('GetValidatedConfig({ CredentialMode: "runtime" }) accepts DB_USER as the runtime username', async () => {
+    process.env.DB_DATABASE = 'mj_runtime_test';
+    process.env.DB_USER = 'app_user';
+    process.env.DB_PASSWORD = 'app_pw';
+    process.env.CODEGEN_DB_USERNAME = 'mj_codegen';
+    process.env.CODEGEN_DB_PASSWORD = 'codegen-password';
+
+    const { GetValidatedConfig } = await import('../config.js');
+    const cfg = GetValidatedConfig({ CredentialMode: 'runtime' });
+
+    expect(cfg.dbUsername).toBe('app_user');
+    expect(cfg.dbPassword).toBe('app_pw');
+  });
+
   it('GetValidatedConfig() default (codegen mode) still strictly requires CODEGEN_DB_USERNAME and CODEGEN_DB_PASSWORD even when DB_USERNAME/DB_PASSWORD are set', async () => {
     process.env.DB_HOST = '127.0.0.1';
     process.env.DB_PORT = '15453';
@@ -146,6 +162,7 @@ describe('MJCLI runtime vs codegen credentials (Ticket #9)', () => {
         dbDatabase: 'mj_queue_test',
         dbUsername: 'mj_runtime',
         dbPassword: 'runtime-password',
+        RLSEnforcementRolloutConfig: expect.objectContaining({ Mode: 'sensitive' }),
       })
     );
   });

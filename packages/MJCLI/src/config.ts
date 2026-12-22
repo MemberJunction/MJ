@@ -266,7 +266,7 @@ export const getRawConfig = GetRawConfig;
  * Get validated config for commands that require database connection.
  *
  * Defaults to `'codegen'` mode (requires `CODEGEN_DB_USERNAME` / `CODEGEN_DB_PASSWORD` for DDL).
- * Pass `{ CredentialMode: 'runtime' }` for operational commands that prefer `DB_USERNAME` / `DB_PASSWORD`
+ * Pass `{ CredentialMode: 'runtime' }` for operational commands that prefer `DB_USERNAME` (or its alias `DB_USER`) / `DB_PASSWORD`
  * and fall back to `CODEGEN_DB_USERNAME` / `CODEGEN_DB_PASSWORD` when runtime credentials are unset.
  */
 export const GetValidatedConfig = (options?: GetValidatedConfigOptions): MJConfig => {
@@ -296,7 +296,7 @@ export const GetValidatedConfig = (options?: GetValidatedConfigOptions): MJConfi
 
     const data = parsedConfig.data;
     const isPgTokenAuth = data.dbPlatform === 'postgresql' && ResolvePgAuthMode() !== 'password';
-    const runtimeUser = data.dbUsername?.trim() || '';
+    const runtimeUser = data.dbUsername?.trim() || process.env.DB_USER?.trim() || '';
     const runtimePass = data.dbPassword || '';
     const codegenUser = data.codeGenLogin?.trim() || '';
     const codegenPass = data.codeGenPassword || '';

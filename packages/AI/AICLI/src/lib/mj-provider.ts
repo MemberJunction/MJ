@@ -1,5 +1,5 @@
-import { DatabaseProviderBase, IMetadataProvider, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
-import { ClientClauseScreen, GetServerPrincipal, RenderPipeline, UserCache } from '@memberjunction/generic-database-provider';
+import { DatabaseProviderBase, IMetadataProvider, ResolveStartupMode, SetProvider, StartupManager, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
+import { ClientClauseScreen, GetServerPrincipal, RenderPipeline, ResolveRLSEnforcementRolloutConfig, UserCache } from '@memberjunction/generic-database-provider';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 import { ActionEngineServer } from '@memberjunction/actions';
 import sql from 'mssql';
@@ -59,13 +59,18 @@ function resolvePort(port: number | string | undefined, fallback: number): numbe
   return fallback;
 }
 
-function buildMissingCredentialsError(platformLabel: string, requirePassword: boolean): Error {
+function buildMissingCredentialsError(platformLabel: string, config: AICliConfig, requirePassword: boolean): Error {
+  const missing = [
+    ...(config.dbUsername ? [] : ['dbUsername (env: DB_USERNAME)']),
+    ...(requirePassword && !config.dbPassword ? ['dbPassword (env: DB_PASSWORD)'] : []),
+  ];
   const requirement = requirePassword
     ? 'Both dbUsername and dbPassword must be set'
     : 'dbUsername must be set';
   return new Error(`❌ Database credentials missing
 
 Problem: Database username${requirePassword ? ' or password' : ''} not configured
+Missing: ${missing.join(', ')}
 Required: ${requirement}
 
 Next steps:
@@ -78,9 +83,9 @@ For security, consider using environment variables:
   dbPassword: process.env.DB_PASSWORD`);
 }
 
-async function initializeSqlServerProvider(config: AICliConfig): Promise<DatabaseProviderBase> {
+async function initializeSqlServerProvider(config: AICliConfig, rlsRollout: RLSEnforcementRolloutConfig): Promise<DatabaseProviderBase> {
   if (!config.dbUsername || !config.dbPassword) {
-    throw buildMissingCredentialsError('SQL Server', true);
+    throw buildMissingCredentialsError('SQL Server', config, true);
   }
 
   const sqlConfig: sql.config = {
@@ -90,8 +95,8 @@ async function initializeSqlServerProvider(config: AICliConfig): Promise<Databas
     user: config.dbUsername,
     password: config.dbPassword,
     options: {
-      encrypt: true,
-      trustServerCertificate: true,
+      encrypt: config.dbEncrypt !== false,
+      trustServerCertificate: config.dbTrustServerCertificate !== false,
       enableArithAbort: true,
     },
     pool: {
@@ -110,11 +115,13 @@ async function initializeSqlServerProvider(config: AICliConfig): Promise<Databas
     DEFAULT_METADATA_REFRESH_INTERVAL_MS
   );
 
+  providerConfig.RLSEnforcementRolloutConfig = rlsRollout;
+
   const sqlProvider = await setupSQLServerClient(providerConfig);
   return sqlProvider as unknown as DatabaseProviderBase;
 }
 
-async function initializePostgreSQLProvider(config: AICliConfig): Promise<DatabaseProviderBase> {
+async function initializePostgreSQLProvider(config: AICliConfig, rlsRollout: RLSEnforcementRolloutConfig): Promise<DatabaseProviderBase> {
   const pg = (await import('pg')).default;
   const {
     PostgreSQLDataProvider,
@@ -132,7 +139,7 @@ async function initializePostgreSQLProvider(config: AICliConfig): Promise<Databa
   const ssl = BuildPgSslConfig(host);
 
   if (!config.dbUsername || (authMode === 'password' && !config.dbPassword)) {
-    throw buildMissingCredentialsError('PostgreSQL', authMode === 'password');
+    throw buildMissingCredentialsError('PostgreSQL', config, authMode === 'password');
   }
 
   const passwordSource = BuildPgPasswordSource(authMode, {
@@ -154,6 +161,8 @@ async function initializePostgreSQLProvider(config: AICliConfig): Promise<Databa
     idleTimeoutMillis: DEFAULT_POOL_IDLE_TIMEOUT_MS,
     types: MJPostgresTypes,
   });
+  // Node exits on an unhandled pool 'error' event, which pg emits when the server drops an idle connection.
+  pool.on('error', (err) => console.error('[PostgreSQL pool] Idle connection error (connection evicted):', err.message));
 
   try {
     const testClient = await pool.connect();
@@ -179,6 +188,7 @@ async function initializePostgreSQLProvider(config: AICliConfig): Promise<Databa
       coreSchema,
       DEFAULT_METADATA_REFRESH_INTERVAL_MS
     );
+    pgConfigData.RLSEnforcementRolloutConfig = rlsRollout;
 
     const pgProvider = new PostgreSQLDataProvider();
     const configured = await pgProvider.ConfigWithSharedPool(pgConfigData, pool);
@@ -243,9 +253,10 @@ Example configuration:
   dbDatabase: 'MemberJunction_Dev'`);
     }
 
+    const rlsRollout = ResolveRLSEnforcementRolloutConfig(raw.config);
     const dbProvider = isPostgreSQL
-      ? await initializePostgreSQLProvider(config)
-      : await initializeSqlServerProvider(config);
+      ? await initializePostgreSQLProvider(config, rlsRollout)
+      : await initializeSqlServerProvider(config, rlsRollout);
 
     cliProvider = dbProvider as unknown as IMetadataProvider;
 

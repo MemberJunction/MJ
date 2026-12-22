@@ -308,6 +308,9 @@ importers:
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.6
         version: link:../Prompts
+      '@memberjunction/config':
+        specifier: 6.3.0-edge.6
+        version: link:../../Config
       '@memberjunction/core':
         specifier: 6.3.0-edge.6
         version: link:../../MJCore

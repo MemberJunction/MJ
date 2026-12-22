@@ -32,13 +32,17 @@ const mockBuildPgPasswordSource = vi.fn(() => undefined);
 const mockPgConfigWithSharedPool = vi.fn(async () => true);
 const mockPgProviderDispose = vi.fn(async () => undefined);
 const mockPgProviderConfigCtor = vi.fn();
+const mockPgPoolOn = vi.fn();
+const mockDiscoverMJConfig = vi.fn(() => ({ config: {}, configFilePath: '/tmp/mj.config.cjs' }));
+const rolloutConfig = { Mode: 'sensitive' as const, AllowBootstrapEntities: false };
+const mockResolveRLSEnforcementRolloutConfig = vi.fn(() => rolloutConfig);
 
 vi.mock('../config', () => ({
   LoadAIConfig: () => mockLoadAIConfig(),
 }));
 
 vi.mock('@memberjunction/dynamic-packages', () => ({
-  DiscoverMJConfig: vi.fn(() => ({ config: {}, configFilePath: '/tmp/mj.config.cjs' })),
+  DiscoverMJConfig: () => mockDiscoverMJConfig(),
   EffectiveProcessId: vi.fn(() => 'ai-cli'),
   LoadDynamicPackages: vi.fn(async () => undefined),
   StderrDynamicPackagesLogger: {},
@@ -69,6 +73,7 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
     },
   },
   GetServerPrincipal: () => mockGetServerPrincipal(),
+  ResolveRLSEnforcementRolloutConfig: (...args: unknown[]) => mockResolveRLSEnforcementRolloutConfig(...args),
 }));
 
 vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
@@ -124,6 +129,7 @@ vi.mock('pg', () => ({
       }
       connect = mockPgPoolConnect;
       end = mockPgPoolEnd;
+      on = mockPgPoolOn;
     },
   },
 }));
@@ -274,5 +280,67 @@ describe('InitializeMJProvider', () => {
 
     await CloseMJProvider();
     expect(mockSqlClose).toHaveBeenCalledTimes(1);
+  });
+
+  describe('with a login that row-level security applies to', () => {
+    const rlsEnforcement = { mode: 'all' };
+
+    beforeEach(() => {
+      mockDiscoverMJConfig.mockReturnValue({ config: { rlsEnforcement }, configFilePath: '/tmp/mj.config.cjs' });
+    });
+
+    it('gives the PostgreSQL provider the configured RLS rollout', async () => {
+      mockLoadAIConfig.mockResolvedValue({ dbPlatform: 'postgresql', dbDatabase: 'mj_pg', dbUsername: 'mj_runtime', dbPassword: 'pw' });
+
+      await InitializeMJProvider();
+
+      expect(mockResolveRLSEnforcementRolloutConfig).toHaveBeenCalledWith({ rlsEnforcement });
+      expect(mockPgConfigWithSharedPool).toHaveBeenCalledWith(
+        expect.objectContaining({ RLSEnforcementRolloutConfig: rolloutConfig }),
+        expect.anything()
+      );
+    });
+
+    it('gives the SQL Server provider the configured RLS rollout', async () => {
+      mockLoadAIConfig.mockResolvedValue({ dbDatabase: 'mj_sql', dbUsername: 'mj_runtime', dbPassword: 'pw' });
+
+      await InitializeMJProvider();
+
+      expect(mockResolveRLSEnforcementRolloutConfig).toHaveBeenCalledWith({ rlsEnforcement });
+      expect(mockSetupSQLServerClient).toHaveBeenCalledWith(
+        expect.objectContaining({ RLSEnforcementRolloutConfig: rolloutConfig })
+      );
+    });
+  });
+
+  it('handles an error on an idle PostgreSQL connection', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockLoadAIConfig.mockResolvedValue({ dbPlatform: 'postgresql', dbDatabase: 'mj_pg', dbUsername: 'mj_runtime', dbPassword: 'pw' });
+
+    await InitializeMJProvider();
+
+    const listener = mockPgPoolOn.mock.calls.find(([event]) => event === 'error')?.[1] as ((err: Error) => void) | undefined;
+    expect(listener).toBeTypeOf('function');
+    listener!(new Error('terminating connection'));
+    expect(consoleError).toHaveBeenCalledWith(expect.any(String), 'terminating connection');
+    consoleError.mockRestore();
+  });
+
+  it('names the missing half of a credential pair', async () => {
+    mockLoadAIConfig.mockResolvedValue({ dbPlatform: 'postgresql', dbDatabase: 'mj_pg', dbUsername: '', dbPassword: 'pw' });
+
+    await expect(InitializeMJProvider()).rejects.toThrow('Missing: dbUsername (env: DB_USERNAME)');
+  });
+
+  it('applies dbEncrypt and dbTrustServerCertificate to the SQL Server connection', async () => {
+    mockLoadAIConfig.mockResolvedValue({
+      dbDatabase: 'mj_sql', dbUsername: 'mj_runtime', dbPassword: 'pw', dbEncrypt: false, dbTrustServerCertificate: false,
+    });
+
+    await InitializeMJProvider();
+
+    expect(mockSqlPoolCtor).toHaveBeenCalledWith(
+      expect.objectContaining({ options: expect.objectContaining({ encrypt: false, trustServerCertificate: false }) })
+    );
   });
 });

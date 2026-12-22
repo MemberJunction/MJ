@@ -1,6 +1,7 @@
 import { cosmiconfig } from 'cosmiconfig';
 import dotenv from 'dotenv';
 import path from 'node:path';
+import { ParseBooleanEnv } from '@memberjunction/config';
 import { resolveDbPlatformFromEnv } from '@memberjunction/generic-database-provider';
 
 // Load environment variables
@@ -54,6 +55,31 @@ function resolvePlatform(rawPlatform?: string): 'sqlserver' | 'postgresql' {
   return resolveDbPlatformFromEnv() ?? 'sqlserver';
 }
 
+/**
+ * Picks one complete login source: the runtime login when any part of it is set, else the CodeGen
+ * login. The two are never mixed, so a half-set runtime login comes back with its other half empty.
+ */
+function resolveCredentials(raw: AICliConfig): Required<Pick<AICliConfig, 'dbUsername' | 'dbPassword'>> {
+  const runtimeUser = raw.dbUsername?.trim() || process.env.DB_USERNAME?.trim() || process.env.DB_USER?.trim() || '';
+  const runtimePassword = raw.dbPassword || process.env.DB_PASSWORD || '';
+  if (runtimeUser || runtimePassword) {
+    return { dbUsername: runtimeUser, dbPassword: runtimePassword };
+  }
+  return {
+    dbUsername: raw.codeGenLogin || process.env.CODEGEN_DB_USERNAME || '',
+    dbPassword: raw.codeGenPassword || process.env.CODEGEN_DB_PASSWORD || '',
+  };
+}
+
+/** Reads a yes/no setting from the config value, else the environment. Undefined when neither is set. */
+function resolveBoolean(configValue: boolean | string | undefined, envValue: string | undefined): boolean | undefined {
+  const value = configValue ?? envValue;
+  if (value === undefined || value === '') {
+    return undefined;
+  }
+  return typeof value === 'boolean' ? value : ParseBooleanEnv(value);
+}
+
 export async function LoadAIConfig(): Promise<AICliConfig> {
   const explorer = cosmiconfig('mj');
   const result = await explorer.search();
@@ -81,21 +107,15 @@ For help configuring MJ, see: https://docs.memberjunction.org`);
   const defaultPort = dbPlatform === 'postgresql' ? DEFAULT_POSTGRESQL_PORT : DEFAULT_SQLSERVER_PORT;
   const envPort = process.env.DB_PORT ? parseInt(process.env.DB_PORT, 10) : undefined;
 
-  const runtimeUser = raw.dbUsername || process.env.DB_USERNAME || process.env.DB_USER || '';
-  const runtimePass = raw.dbPassword || process.env.DB_PASSWORD || '';
-  const dbUsername = runtimeUser || raw.codeGenLogin || process.env.CODEGEN_DB_USERNAME || '';
-  const dbPassword = runtimeUser
-    ? runtimePass
-    : (runtimePass || raw.codeGenPassword || process.env.CODEGEN_DB_PASSWORD || '');
-
   return {
     ...raw,
     dbPlatform,
     dbHost: raw.dbHost || raw.settings?.host || process.env.DB_HOST || 'localhost',
     dbDatabase: raw.dbDatabase || raw.settings?.database || process.env.DB_DATABASE || '',
     dbPort: raw.dbPort || raw.settings?.port || (Number.isFinite(envPort) ? envPort : defaultPort),
-    dbUsername,
-    dbPassword,
+    ...resolveCredentials(raw),
+    dbEncrypt: resolveBoolean(raw.dbEncrypt, process.env.DB_ENCRYPT),
+    dbTrustServerCertificate: resolveBoolean(raw.dbTrustServerCertificate, process.env.DB_TRUST_SERVER_CERTIFICATE),
     coreSchema: raw.coreSchema || raw.settings?.mjCoreSchema || process.env.MJ_CORE_SCHEMA || '__mj',
   };
 }
