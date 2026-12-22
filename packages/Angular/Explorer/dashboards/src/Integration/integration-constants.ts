@@ -1,0 +1,28 @@
+/**
+ * Canonical identifiers and ClassFactory driver names for the Integrations application
+ * and its composable dashboard widgets.
+ */
+export const INTEGRATION_APPLICATION_ID = '1AE7EDAE-A057-497A-87CD-5DF72D0877CC';
+
+export const INTEGRATION_OVERVIEW_DASHBOARD_ID = 'B02D9226-F6E2-4ABC-B473-BDFBB79D4C1E';
+export const INTEGRATION_OVERVIEW_DASHBOARD_NAME = 'Integrations Overview';
+
+export const INTEGRATION_KPI_SUMMARY_WIDGET_CLASS = 'IntegrationKpiSummaryWidget';
+export const INTEGRATION_HEALTH_GRID_WIDGET_CLASS = 'IntegrationHealthGridWidget';
+export const INTEGRATION_RECENT_ACTIVITY_WIDGET_CLASS = 'IntegrationRecentActivityWidget';
+export const INTEGRATION_SYNC_VOLUME_WIDGET_CLASS = 'IntegrationSyncVolumeWidget';
+export const INTEGRATION_SCHEDULE_TIMELINE_WIDGET_CLASS = 'IntegrationScheduleTimelineWidget';
+export const INTEGRATION_DRIFT_ALERTS_WIDGET_CLASS = 'IntegrationDriftAlertsWidget';
+export const INTEGRATION_CONNECTOR_HEALTH_WIDGET_CLASS = 'IntegrationConnectorHealthWidget';
+export const INTEGRATION_ACTIVE_OPS_WIDGET_CLASS = 'IntegrationActiveOpsWidget';
+
+export const INTEGRATION_WIDGET_CLASSES: ReadonlyArray<string> = [
+  INTEGRATION_KPI_SUMMARY_WIDGET_CLASS,
+  INTEGRATION_HEALTH_GRID_WIDGET_CLASS,
+  INTEGRATION_RECENT_ACTIVITY_WIDGET_CLASS,
+  INTEGRATION_SYNC_VOLUME_WIDGET_CLASS,
+  INTEGRATION_SCHEDULE_TIMELINE_WIDGET_CLASS,
+  INTEGRATION_DRIFT_ALERTS_WIDGET_CLASS,
+  INTEGRATION_CONNECTOR_HEALTH_WIDGET_CLASS,
+  INTEGRATION_ACTIVE_OPS_WIDGET_CLASS,
+];
