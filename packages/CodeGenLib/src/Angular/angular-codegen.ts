@@ -1,4 +1,4 @@
-import { EntityInfo, EntityFieldInfo, GeneratedFormSectionType, EntityFieldTSType, EntityFieldValueListType, Metadata, UserInfo, EntityRelationshipInfo, EntityOrganicKeyInfo, EntityOrganicKeyRelatedEntityInfo, FieldCategoryInfo } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, GeneratedFormSectionType, EntityFieldTSType, EntityFieldValueListType, Metadata, UserInfo, EntityRelationshipInfo, EntityOrganicKeyInfo, EntityOrganicKeyRelatedEntityInfo, FieldCategoryInfo, RecordNameTemplate } from '@memberjunction/core';
 import { logError, logStatus, LogWarning } from '../Misc/status_logging';
 import { UUIDsEqual, ordinalCompare } from '@memberjunction/global';
 import fs from 'fs';
@@ -815,6 +815,21 @@ ${indentedFormHTML}
        * @param section The section to generate HTML for
        * @returns HTML string for the form section
        */
+      /**
+       * A field alone in its section hides its label: the panel title names it. The record-name template
+       * column is the exception, because it has no Category and lands alone in the generic "Details"
+       * panel, whose title says nothing about the value under it.
+       */
+      private showFieldLabel(entity: EntityInfo, sectionFieldCount: number, field: EntityFieldInfo): boolean {
+          return sectionFieldCount > 1 || this.isRecordNameTemplateField(entity, field);
+      }
+
+      /** True when `field` is the virtual column CodeGen builds from the entity's RecordNameTemplate. */
+      private isRecordNameTemplateField(entity: EntityInfo, field: EntityFieldInfo): boolean {
+          return entity.HasRecordNameTemplate && field.IsVirtual
+              && field.Name.trim().toLowerCase() === RecordNameTemplate.ColumnNameFor(entity).toLowerCase();
+      }
+
       protected generateSectionHTMLForAngular(entity: EntityInfo, section: AngularFormSectionInfo): string {
           let html: string = ''
       
@@ -896,7 +911,7 @@ ${indentedFormHTML}
             // next, generate HTML for the field, use fillContainer if we have just one field
             html += `        <mj-form-field ${section.Fields.length === 1 ? '' : ''}
             [Record]="record"
-            [ShowLabel]="${ section.Fields.length > 1 ? 'true' : 'false'}"
+            [ShowLabel]="${ this.showFieldLabel(entity, section.Fields.length, field) ? 'true' : 'false'}"
             FieldName="${field.CodeName}"
             Type="${editControl}"
             [EditMode]="EditMode"
