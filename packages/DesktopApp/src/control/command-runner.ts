@@ -132,11 +132,46 @@ export function ParseVisibleWindowsJson(stdout: string): DesktopActiveWindowInfo
 /** Parses a JSON-encoded {@link DesktopAccessibilityNode} tree emitted by a platform helper script. */
 export function ParseAccessibilityNodeJson(stdout: string): DesktopAccessibilityNode | null {
     try {
-        const parsed = JSON.parse(stdout.trim()) as DesktopAccessibilityNode;
-        return parsed && typeof parsed === 'object' && typeof parsed.Role === 'string' ? parsed : null;
+        const parsed = JSON.parse(stdout.trim()) as RuntimeValue;
+        return mapAccessibilityNodeRecord(parsed);
     } catch {
         return null;
     }
+}
+
+function mapAccessibilityNodeRecord(raw: RuntimeValue): DesktopAccessibilityNode | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const rec = raw as Record<string, RuntimeValue>;
+    const role = rec['Role'];
+    if (typeof role !== 'string' || !role) {
+        return null;
+    }
+    const bounds = parseOptionalBounds(rec['Bounds']);
+    const rawChildren = rec['Children'];
+    const children: DesktopAccessibilityNode[] = [];
+    if (Array.isArray(rawChildren)) {
+        for (const child of rawChildren) {
+            const mapped = mapAccessibilityNodeRecord(child);
+            if (mapped) {
+                children.push(mapped);
+            }
+        }
+    }
+    return {
+        Role: role,
+        ...(typeof rec['Subrole'] === 'string' && rec['Subrole'] ? { Subrole: rec['Subrole'] } : {}),
+        ...(typeof rec['Name'] === 'string' && rec['Name'] ? { Name: rec['Name'] } : {}),
+        ...(typeof rec['Description'] === 'string' && rec['Description'] ? { Description: rec['Description'] } : {}),
+        ...(typeof rec['Value'] === 'string' && rec['Value'] ? { Value: rec['Value'] } : {}),
+        ...(typeof rec['Enabled'] === 'boolean' ? { Enabled: rec['Enabled'] } : {}),
+        ...(typeof rec['Focused'] === 'boolean' ? { Focused: rec['Focused'] } : {}),
+        ...(typeof rec['Selected'] === 'boolean' ? { Selected: rec['Selected'] } : {}),
+        ...(typeof rec['IsPasswordField'] === 'boolean' ? { IsPasswordField: rec['IsPasswordField'] } : {}),
+        ...(bounds ? { Bounds: bounds } : {}),
+        ...(children.length > 0 ? { Children: children } : {}),
+    };
 }
 
 /** Parses a JSON-encoded `{ X, Y }` cursor point emitted by a platform helper script. */

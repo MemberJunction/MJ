@@ -145,11 +145,52 @@ tools are authorized under the `agent:manage` scope; catalog/spec reads under
 |---|---|
 | `Run_<Prompt>_Prompt` | Execute a configured AI prompt with template data |
 
+### File Tools
+
+Off by default. Set `mcpServerSettings.fileTools.enabled = true` to register them.
+
+| Tool | Description |
+|---|---|
+| `List_Record_Files` | List the files attached to one record (`entityName`, `recordID`) |
+| `Get_File_Text` | Return the text of one file (`fileID`, optional `offset`): PDF, Word, Excel or plain text |
+
+```javascript
+mcpServerSettings: {
+    fileTools: {
+        enabled: true,
+        allowedCategories: ['Executed Agreement'], // MJ: File Categories by name; leave out to allow every readable file
+        maxCharactersPerCall: 50000,               // default; longer text is read in parts through nextOffset
+        maxFileBytes: 26214400,                    // default, 25 MB
+    }
+}
+```
+
+- Both tools run as the signed-in user under the `entity:read` scope. Entity permissions, row filters and read
+  hooks on `MJ: Files` decide which files exist for that user, and the storage access check runs before any
+  bytes are read. A file the user may not read, one outside `allowedCategories` and one that does not exist
+  all get the same answer.
+- With an API key, `List_Record_Files` needs `entity:read` on both `MJ: Files` and the record's entity;
+  `Get_File_Text` needs it on `MJ: Files`.
+- Old binary `.xls` and password-protected workbooks are refused; old `.doc` files are read.
+- They return text, never a storage key or a download URL.
+- Storage account permissions are read through the server's query cache, so a change made in MJAPI may not apply
+  here until this server restarts. Role, row-filter and file changes apply at once.
+- A scanned document has no text layer: `Get_File_Text` returns empty text and a `warning`.
+- Turning the tools on sends file content to whichever MCP client the user connected. Use
+  `allowedCategories` to limit that to the files you mean to share.
+
 ### Metadata Tool
 
 | Tool | Description |
 |---|---|
 | `Get_All_Entity_Metadata` | Retrieve all entity metadata including fields, relationships, and field types |
+
+## Native Row-Level Security
+
+The server reads the same `rlsEnforcement` block of `mj.config.cjs` as MJAPI, with the same default
+(`mode: 'sensitive'`), and tells the database which user each statement runs for. If the database has row
+security policies and `mode` is `'off'` here, protected tables such as `MJ: Files` return no rows and no error.
+MJAPI's startup check that the policies match the configuration does not run in this server.
 
 ## Configuration
 
