@@ -1,6 +1,7 @@
 import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resolver } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { ResolverBase, type RunViewResultWithResolvedView } from './ResolverBase.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
 import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey, ViewPropertyValues } from '@memberjunction/core';
 import { GraphQLJSONObject } from 'graphql-type-json';
 
@@ -1375,7 +1376,9 @@ export class RunViewResolver extends ResolverBase {
         } : undefined,
       }));
 
-      const response = await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord);
+      const response = this.clientSafeCacheCheckResponse(
+        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord)
+      );
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
       const protectRawRows = async (
@@ -1492,6 +1495,20 @@ export class RunViewResolver extends ResolverBase {
       });
     }
     return returnResult;
+  }
+
+  /** Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
+  private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse): RunViewsWithCacheCheckResponse {
+    const safe = (message: string | undefined): string | undefined => {
+      if (!message) return message;
+      LogError(`RunViewsWithCacheCheck failed: ${message}`);
+      return VIEW_QUERY_FAILED_MESSAGE;
+    };
+    return {
+      ...response,
+      errorMessage: safe(response.errorMessage),
+      results: response.results?.map((r) => (r.errorMessage ? { ...r, errorMessage: safe(r.errorMessage) } : r)),
+    };
   }
 
   /**

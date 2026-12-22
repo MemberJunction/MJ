@@ -108,6 +108,12 @@ describe('GraphQL view resolvers and view properties', () => {
 
     it('RunViewByID returns the provider refusal, naming the property', async () => {
         const { provider } = recordingProvider();
+        // ProviderBase.PreRunView throws this refusal before any query runs.
+        const answerView = provider.RunView.bind(provider);
+        (provider as { RunView: unknown }).RunView = async (params: RunViewParams) => {
+            if (params.Properties) throw new Error(REFUSAL);
+            return answerView(params);
+        };
         const result = await new RunViewResolver().RunViewByID(smuggled({ ViewID: VIEW_ID } as RunViewByIDInput), appContext(provider), undefined as never);
         expect(result).toMatchObject({ Success: false, ErrorMessage: REFUSAL });
     });
