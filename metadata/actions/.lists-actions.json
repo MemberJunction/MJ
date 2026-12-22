@@ -2969,8 +2969,8 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Communication provider (e.g. SendGrid).",
-            "IsRequired": true
+            "Description": "Communication provider (e.g. SendGrid). Required for direct provider sends; optional when SenderID or envelope parameters are provided.",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "B60010BA-7FA4-4A03-8BBC-8FE864841DEF"
@@ -2987,8 +2987,8 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Provider message type (e.g. SingleEmail).",
-            "IsRequired": true
+            "Description": "Provider message type (e.g. SingleEmail). Required for direct provider sends; optional when ChannelID or envelope parameters are provided.",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "CABC8869-C3FA-4A8A-BADA-228B47F2FFA9"
@@ -3005,8 +3005,8 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "Sender address.",
-            "IsRequired": true
+            "Description": "Sender address. Required for direct provider sends; optional when SenderID is provided.",
+            "IsRequired": false
           },
           "primaryKey": {
             "ID": "5A2C5B6A-2179-4CA1-BCAC-94E7A9392BD4"
@@ -3196,6 +3196,301 @@
           "sync": {
             "lastModified": "2026-11-10T23:41:37.192Z",
             "checksum": "72aa4f2bbeb46ebe88d9488889b4fb08b43649d6e441427d82bb95ddf9b0d6ef"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SenderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Communication Senders ID for compliance-pipeline dispatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B1F9072-E20C-43EF-9856-901A6134F237"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PreferenceID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Communication Preferences ID for consent gate evaluation.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DBF149D9-7441-44EC-A9D3-1AF2AC3F886F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageClass",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Message classification: Marketing, Operational, or Transactional.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F1D2F1C8-BBFF-4496-BE5B-B84ABE1BD369"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChannelID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Communication Base Message Types ID for compliance-pipeline dispatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A7B792C4-85E5-40CA-8DA0-583EBC2843BF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProviderID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Communication Providers ID override for compliance-pipeline dispatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E0CB9479-6B28-4D19-9083-375B36CEC39F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TemplateID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Templates ID whose active contents populate the MessagePayload.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1378BB37-F09C-453C-B31B-154815F90F3E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExcludeSources",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON array of AudienceSource holdout/suppression lists or views to exclude before dispatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1B570261-78B4-4B8B-84D7-496E64402C76"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ScheduledAt",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional ISO-8601 timestamp to schedule dispatch.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6B43DF57-45C5-4271-9E22-3380A0D9F31A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IsDryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, runs the full compliance gate and logs IsDryRun=1 without calling the downstream provider.",
+            "IsRequired": false,
+            "DefaultValue": "false"
+          },
+          "primaryKey": {
+            "ID": "4408A6BA-2CFE-418D-B9FB-7B97E19DABF6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeliveryGuarantee",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional delivery guarantee override: At Least Once or At Most Once.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FA651C3D-5B41-4994-B98C-94A3CE6157EC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "HTMLBody",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional HTML message body. Sent on both the compliance pipeline (MessagePayload.HTMLBody) and the direct provider path (Message.HTMLBody).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C89D6C4C-D0BA-4DB8-9499-7F554B1A78BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AdditionalFields",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional JSON array of extra field names to load from each audience record and pass to the provider as per-recipient context data.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3279E977-15F9-435E-AAC9-C93DD48BCAFE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TrackOpens",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional. When true or false, overrides open tracking for this send. Selects the compliance pipeline.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8C1C4796-B040-4A6E-B3F7-D4113CBEA71C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TrackClicks",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional. When true or false, overrides click tracking for this send. Selects the compliance pipeline.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C1E02183-CBBC-457A-97A2-28AC339A98EF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ExcludedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of audience records excluded by ExcludeSources.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5BB6D73A-B4FC-4B17-AE22-7576F45D0583"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PreviewRecipients",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "JSON array (capped and masked) of resolved preview recipients when PreviewOnly=true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B1B8D470-AD0C-4AF2-8FF8-F16191023182"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BlockedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recipients blocked by the compliance gate.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "BE08C712-FEB3-4FE1-9702-4251C80B740F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DeferredCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recipients deferred by quiet-hours or scheduling rules.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "251309D2-D185-45C3-826F-2F8C694D7D51"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRunCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recipients simulated when IsDryRun=true.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F27CA042-F38E-472F-8A01-92D772F1C556"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "QueuedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recipients queued or dispatched by the compliance pipeline.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D756F98B-7B3B-4BF6-8AFD-E6F4DB0C40EE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CommunicationRunID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "MJ: Communication Runs ID created for the dispatch, when applicable.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "27989BC8-6FFF-4DA9-805F-6A005E8D3EE4"
           }
         }
       ],
