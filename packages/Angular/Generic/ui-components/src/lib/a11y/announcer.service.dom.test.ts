@@ -232,6 +232,23 @@ describe('MJAnnouncerService (DOM)', () => {
       expect(shown).toEqual(['Moved Alpha to position 9 of 10']);
     });
 
+    it('moves an assertive message ahead of waiting polite ones when it replaces a polite one', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Loading');
+      await vi.advanceTimersByTimeAsync(100);
+      void service.Announce('12 results');
+      void service.Announce('Sorted by name');
+      const replaced = service.AnnounceLatest('save', 'Saving');
+      void service.AnnounceLatest('save', 'Save failed', 'assertive');
+      await expect(replaced).resolves.toBeUndefined();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Loading', 'Save failed', '12 results', 'Sorted by name']);
+    });
+
     it('replaces the waiting message of the same key in place, and settles the one it replaced', async () => {
       vi.useFakeTimers();
       const service = TestBed.inject(MJAnnouncerService);

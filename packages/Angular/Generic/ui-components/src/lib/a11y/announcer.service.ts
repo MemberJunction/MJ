@@ -123,11 +123,20 @@ export class MJAnnouncerService implements OnDestroy {
     return item.Shown;
   }
 
-  /** Puts `item` where an unwritten message with its key is, and settles that message. */
+  /**
+   * Puts `item` where an unwritten message with its key is, and settles that message. Returns
+   * false when `item` still has to be queued.
+   */
   private replaceSameKey(item: QueuedAnnouncement): boolean {
     const index = this.waiting.findIndex((waiting) => waiting.Key === item.Key);
     const replaced = index !== -1 ? this.waiting[index] : this.unwrittenCurrent();
     if (replaced?.Key !== item.Key) {
+      return false;
+    }
+    if (index !== -1 && item.Politeness === 'assertive' && replaced.Politeness !== 'assertive') {
+      // Taking the polite message's place would hold an assertive one behind the polite ones ahead.
+      this.waiting.splice(index, 1);
+      replaced.MarkShown();
       return false;
     }
     if (index !== -1) {
