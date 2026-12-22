@@ -46,13 +46,19 @@ const FAILED: RunViewResult = {
   ErrorMessage: PROVIDER_DETAIL,
 };
 
-function makeProvider(): DatabaseProviderBase {
+type FailureMode = 'returned' | 'thrown';
+
+function makeProvider(mode: FailureMode): DatabaseProviderBase {
+  const fail = <T>(value: T): T => {
+    if (mode === 'thrown') throw new Error(PROVIDER_DETAIL);
+    return value;
+  };
   const provider = {
     Entities: [ENTITY],
     EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
-    RunView: async () => ({ ...FAILED }),
-    RunViews: async (params: unknown[]) => params.map(() => ({ ...FAILED })),
-    RunViewsWithCacheCheck: async () => ({
+    RunView: async () => fail({ ...FAILED }),
+    RunViews: async (params: unknown[]) => fail(params.map(() => ({ ...FAILED }))),
+    RunViewsWithCacheCheck: async () => fail({
       success: true,
       results: [{ viewIndex: 0, status: 'error' as const, errorMessage: PROVIDER_DETAIL }],
     }),
@@ -60,23 +66,24 @@ function makeProvider(): DatabaseProviderBase {
   return provider as unknown as DatabaseProviderBase;
 }
 
-function makeContext(): AppContext {
+function makeContext(mode: FailureMode): AppContext {
   const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
-  return { providers: [{ type: 'Read-Only', provider: makeProvider() }], userPayload } as unknown as AppContext;
+  return { providers: [{ type: 'Read-Only', provider: makeProvider(mode) }], userPayload } as unknown as AppContext;
 }
 
-function expectDetailLoggedOnly(clientMessage: string | undefined | null): void {
+function expectDetailLoggedOnly(output: unknown, clientMessage: string | undefined | null): void {
   expect(clientMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+  expect(JSON.stringify(output)).not.toContain(PROVIDER_DETAIL);
   expect(logError.mock.calls.some((call) => String(call[0]).includes(PROVIDER_DETAIL))).toBe(true);
 }
 
-describe('RunViewResolver — failed view query message', () => {
+describe.each<FailureMode>(['returned', 'thrown'])('RunViewResolver — failed view query message (%s by the provider)', (mode) => {
   beforeEach(() => logError.mockClear());
 
   it('RunDynamicView does not return the provider message and logs it', async () => {
     const result = await new RunViewResolver().RunDynamicView(
       { EntityName: 'Items', ExtraFilter: `ID = 'a'` } as never,
-      makeContext(),
+      makeContext(mode),
       undefined as unknown as PubSubEngine,
     );
     expect(result.Success).toBe(false);
@@ -87,19 +94,19 @@ describe('RunViewResolver — failed view query message', () => {
   it('RunViews returns the fixed message and logs the provider message', async () => {
     const results = await new RunViewResolver().RunViews(
       [{ EntityName: 'Items', ExtraFilter: `ID = 'a'` }] as never,
-      makeContext(),
+      makeContext(mode),
       undefined as unknown as PubSubEngine,
     );
     expect(results[0].Success).toBe(false);
-    expectDetailLoggedOnly(results[0].ErrorMessage);
+    expectDetailLoggedOnly(results, results[0].ErrorMessage);
   });
 
   it('RunViewsWithCacheCheck returns the fixed message and logs the provider message', async () => {
     const output = await new RunViewResolver().RunViewsWithCacheCheck(
       [{ params: { EntityName: 'Items', ExtraFilter: `ID = 'a'` } }] as never,
-      makeContext(),
+      makeContext(mode),
     );
-    expect(output.results[0].status).toBe('error');
-    expectDetailLoggedOnly(output.results[0].errorMessage);
+    const message = mode === 'returned' ? output.results[0].errorMessage : output.errorMessage;
+    expectDetailLoggedOnly(output, message);
   });
 });

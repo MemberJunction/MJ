@@ -2,7 +2,7 @@ import { Arg, Ctx, Field, InputType, Int, ObjectType, PubSubEngine, Query, Resol
 import { AppContext } from '../types.js';
 import { ResolverBase } from './ResolverBase.js';
 import { LogError, LogStatus, EntityInfo, FieldSecurityError, RunViewWithCacheCheckResult, RunViewsWithCacheCheckResponse, RunViewWithCacheCheckParams, AggregateResult, CompositeKey } from '@memberjunction/core';
-import { VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
+import { ClientSafeViewFailure, VIEW_QUERY_FAILED_MESSAGE } from './viewQueryFailure.js';
 
 import { UUIDsEqual } from '@memberjunction/global';
 import { RequireSystemUser } from '../directives/RequireSystemUser.js';
@@ -1255,7 +1255,11 @@ export class RunViewResolver extends ResolverBase {
       });
 
       const response = this.clientSafeCacheCheckResponse(
-        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord)
+        await sqlProvider.RunViewsWithCacheCheck(coreParams, userPayload.userRecord).catch((err: unknown) => ({
+          success: false,
+          results: [],
+          errorMessage: ClientSafeViewFailure(err).ErrorMessage,
+        }))
       );
 
       // Transform results to include processed data rows (applying API encryption policy on copies)
@@ -1373,7 +1377,7 @@ export class RunViewResolver extends ResolverBase {
   /** Replaces provider error text with {@link VIEW_QUERY_FAILED_MESSAGE} after logging it. */
   private clientSafeCacheCheckResponse(response: RunViewsWithCacheCheckResponse): RunViewsWithCacheCheckResponse {
     const safe = (message: string | undefined): string | undefined => {
-      if (!message) return message;
+      if (!message || message === VIEW_QUERY_FAILED_MESSAGE) return message;
       LogError(`RunViewsWithCacheCheck failed: ${message}`);
       return VIEW_QUERY_FAILED_MESSAGE;
     };
