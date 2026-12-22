@@ -1,0 +1,107 @@
+<div class="mj-dg-root" role="region" [attr.aria-label]="AriaLabel" data-testid="mj-data-grid">
+  <span class="mj-dg-sr-only" aria-live="polite" aria-atomic="true" data-testid="dg-live-region">
+    {{ LiveAnnouncement }}
+  </span>
+
+  @if (ShowToolbar) {
+    <div class="mj-dg-toolbar" role="toolbar" [attr.aria-label]="AriaLabel + ' toolbar'" data-testid="dg-toolbar">
+      <div class="mj-dg-toolbar-left">
+        @if (ShowSearch) {
+          <input
+            type="search"
+            class="mj-dg-search"
+            [value]="SearchText"
+            placeholder="Search rows…"
+            [attr.aria-label]="'Search ' + AriaLabel"
+            data-testid="dg-search-input"
+            (input)="OnSearchEvent($event)" />
+        }
+        <span class="mj-dg-row-count" data-testid="dg-row-count">
+          {{ MasterRowCount }} row{{ MasterRowCount === 1 ? '' : 's' }}
+        </span>
+      </div>
+
+      <div class="mj-dg-toolbar-right">
+        @if (RowExpandable && AllowMultipleExpanded) {
+          <button
+            type="button"
+            class="mj-dg-tool-btn"
+            data-testid="dg-expand-all-btn"
+            (click)="ExpandAll()">
+            Expand all
+          </button>
+          <button
+            type="button"
+            class="mj-dg-tool-btn"
+            data-testid="dg-collapse-all-btn"
+            (click)="CollapseAll()">
+            Collapse all
+          </button>
+        }
+        <button
+          type="button"
+          class="mj-dg-tool-btn"
+          data-testid="dg-export-tsv-btn"
+          (click)="ExportTsv()">
+          Export TSV
+        </button>
+        @if (ToolbarTemplate) {
+          <ng-container [ngTemplateOutlet]="ToolbarTemplate" />
+        }
+      </div>
+    </div>
+  }
+
+  <div class="mj-dg-body">
+    @if (Loading) {
+      <div class="mj-dg-overlay" role="status" aria-live="polite" data-testid="dg-loading">
+        Loading…
+      </div>
+    }
+
+    @if (!Loading && MasterRowCount === 0) {
+      <div class="mj-dg-empty" role="status" data-testid="dg-empty">
+        @if (EmptyStateTemplate) {
+          <ng-container [ngTemplateOutlet]="EmptyStateTemplate" />
+        } @else {
+          <span>{{ EmptyMessage }}</span>
+        }
+      </div>
+    } @else {
+      <ag-grid-angular
+        class="mj-dg-ag-grid"
+        [theme]="GridTheme"
+        [columnDefs]="ColumnDefs"
+        [defaultColDef]="DefaultColDef"
+        [rowData]="DisplayedRows"
+        [headerHeight]="HeaderHeight"
+        [rowSelection]="RowSelectionConfig"
+        [getRowId]="GetRowId"
+        [getRowHeight]="GetRowHeight"
+        [isFullWidthRow]="IsFullWidthRow"
+        [fullWidthCellRenderer]="DetailCellRenderer"
+        [fullWidthCellRendererParams]="FullWidthCellRendererParams"
+        [suppressCellFocus]="!KeyboardNavigation"
+        (gridReady)="OnGridReady($event)"
+        (rowClicked)="OnRowClicked($event)"
+        (cellClicked)="OnCellClicked($event)"
+        (rowDoubleClicked)="OnRowDoubleClicked($event)"
+        (cellValueChanged)="OnCellValueChanged($event)"
+        (cellKeyDown)="OnCellKeyDown($event)"
+        (sortChanged)="OnSortChanged($event)"
+        (columnResized)="OnColumnResized($event)"
+        (columnMoved)="OnColumnMoved($event)"
+        (selectionChanged)="OnSelectionChanged($event)" />
+    }
+  </div>
+
+  @if (ShowFooterTotals && FooterSummaries.length > 0) {
+    <div class="mj-dg-footer" role="region" aria-label="Column summaries" data-testid="dg-footer-totals">
+      @for (summary of FooterSummaries; track summary.Field) {
+        <span class="mj-dg-footer-chip" [attr.data-field]="summary.Field">
+          <strong>{{ summary.Field }}:</strong> {{ summary.FormattedValue }}
+        </span>
+      }
+    </div>
+  }
+</div>

@@ -1,0 +1,137 @@
+<div class="mj-cg-root" role="region" [attr.aria-label]="AriaLabel" data-testid="mj-card-gallery">
+  <span class="mj-cg-sr-only" aria-live="polite" aria-atomic="true" data-testid="cg-live-region">
+    {{ LiveAnnouncement }}
+  </span>
+
+  @if (ShowToolbar) {
+    <div class="mj-cg-toolbar" role="toolbar" [attr.aria-label]="AriaLabel + ' toolbar'" data-testid="cg-toolbar">
+      <span class="mj-cg-count" data-testid="cg-count">
+        {{ FlatItems.length }} card{{ FlatItems.length === 1 ? '' : 's' }}
+      </span>
+      <div class="mj-cg-toolbar-actions">
+        @if (IsSelectable && SelectedKeys.length > 0) {
+          <button type="button" class="mj-cg-btn" data-testid="cg-clear-selection" (click)="ClearSelection()">
+            Clear selection ({{ SelectedKeys.length }})
+          </button>
+        }
+        @if (ToolbarTemplate) {
+          <ng-container [ngTemplateOutlet]="ToolbarTemplate" />
+        }
+      </div>
+    </div>
+  }
+
+  @if (Loading) {
+    <div class="mj-cg-state" role="status">Loading…</div>
+  } @else if (FlatItems.length === 0) {
+    <div class="mj-cg-state" role="status" data-testid="cg-empty">
+      @if (EmptyStateTemplate) {
+        <ng-container [ngTemplateOutlet]="EmptyStateTemplate" />
+      } @else {
+        <span>{{ EmptyMessage }}</span>
+      }
+    </div>
+  } @else {
+    <div class="mj-cg-groups">
+      @for (group of Groups; track group.Key) {
+        <section class="mj-cg-group" [attr.data-group-key]="group.Key">
+          @if (GroupByField) {
+            <h3 class="mj-cg-group-heading" data-testid="cg-group-heading">
+              {{ group.Label }} <span class="mj-cg-group-count">({{ group.Items.length }})</span>
+            </h3>
+          }
+          <div
+            class="mj-cg-grid"
+            [class.layout-magazine]="Layout === 'magazine'"
+            [class.layout-masonry]="Layout === 'masonry'"
+            [class.layout-compact]="Layout === 'compact'"
+            [attr.role]="IsSelectable ? 'listbox' : 'list'"
+            [attr.aria-multiselectable]="IsMultiSelect ? 'true' : null"
+            [attr.aria-label]="GroupByField ? group.Label : AriaLabel">
+            @for (item of group.Items; track item.Key) {
+              <article
+                class="mj-cg-card"
+                [class.is-selected]="item.Selected"
+                [attr.role]="IsSelectable ? 'option' : 'listitem'"
+                [attr.aria-selected]="IsSelectable ? item.Selected : null"
+                [attr.tabindex]="GetTabIndex(item)"
+                [attr.data-card-key]="item.Key"
+                data-testid="cg-card"
+                (click)="OnCardClick($event, item)"
+                (dblclick)="OpenCard(item.Key)"
+                (keydown)="OnCardKeyDown($event, item)">
+                @if (CardHeaderTemplate) {
+                  <ng-container
+                    [ngTemplateOutlet]="CardHeaderTemplate"
+                    [ngTemplateOutletContext]="BuildTemplateContext(item)" />
+                } @else {
+                  <header class="mj-cg-card-header">
+                    @if (ShowAvatar) {
+                      @if (item.ThumbnailUrl) {
+                        <img class="mj-cg-thumb" [src]="item.ThumbnailUrl" [alt]="item.Title" />
+                      } @else {
+                        <span
+                          class="mj-cg-avatar"
+                          aria-hidden="true"
+                          [style.background]="item.AvatarColor">
+                          {{ item.Initials }}
+                        </span>
+                      }
+                    }
+                    <div class="mj-cg-title-block">
+                      <div class="mj-cg-title">{{ item.Title }}</div>
+                      @if (item.Subtitle) {
+                        <div class="mj-cg-subtitle">{{ item.Subtitle }}</div>
+                      }
+                    </div>
+                    @if (item.MetricFormatted) {
+                      <span class="mj-cg-metric">{{ item.MetricFormatted }}</span>
+                    }
+                  </header>
+                }
+
+                @if (CardBodyTemplate) {
+                  <ng-container
+                    [ngTemplateOutlet]="CardBodyTemplate"
+                    [ngTemplateOutletContext]="BuildTemplateContext(item)" />
+                } @else {
+                  <div class="mj-cg-card-body">
+                    @if (item.Description) {
+                      <p class="mj-cg-description">{{ item.Description }}</p>
+                    }
+                    @if (item.Fields.length > 0) {
+                      <dl class="mj-cg-fields">
+                        @for (f of item.Fields; track f.Field.Name) {
+                          <div class="mj-cg-field-row">
+                            <dt class="mj-cg-field-label">{{ f.Field.Label }}</dt>
+                            <dd class="mj-cg-field-value">{{ f.FormattedValue }}</dd>
+                          </div>
+                        }
+                      </dl>
+                    }
+                  </div>
+                }
+
+                @if (CardFooterTemplate) {
+                  <ng-container
+                    [ngTemplateOutlet]="CardFooterTemplate"
+                    [ngTemplateOutletContext]="BuildTemplateContext(item)" />
+                } @else if (item.Badge || CardBadgeTemplate) {
+                  <footer class="mj-cg-card-footer">
+                    @if (CardBadgeTemplate) {
+                      <ng-container
+                        [ngTemplateOutlet]="CardBadgeTemplate"
+                        [ngTemplateOutletContext]="BuildTemplateContext(item)" />
+                    } @else if (item.Badge) {
+                      <span class="mj-cg-badge">{{ item.Badge }}</span>
+                    }
+                  </footer>
+                }
+              </article>
+            }
+          </div>
+        </section>
+      }
+    </div>
+  }
+</div>
