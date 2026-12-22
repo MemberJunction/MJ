@@ -135,6 +135,100 @@ describe("PendingApprovalStore (Phase 0B)", () => {
         expect(g3).toBeGreaterThan(g2);
     });
 
+    it("increments Generation when SetManagedPolicy clamps an active lease so PendingApprovalStore revokes stale approvals", () => {
+        let now = 20_000;
+        const mgr = new ControlLeaseManager({ Clock: () => now });
+        const store = new PendingApprovalStore({ Clock: () => now });
+
+        const pending = mgr.RequestLease({
+            RequestId: "req-clamp-1",
+            SessionId: "sess-a",
+            RequesterName: "Assistant",
+            RequesterKind: "agent",
+            RequestedLevel: "ActWithApproval",
+            RequestedDurationMs: 20 * 60 * 1000,
+        });
+        const active = mgr.ApproveLease("req-clamp-1", { ExpectedLeaseId: pending.LeaseId });
+        const genAtApproval = mgr.Generation;
+
+        const binding = makeBinding({
+            PrincipalID: "user-a",
+            WorkspaceID: "ws-a",
+            CallID: "call-a",
+            LeaseID: active.LeaseId,
+            Generation: genAtApproval,
+            OperationFingerprint: "fp-item-1",
+        });
+        const rec = store.CreatePendingApproval(binding, { TtlMs: 30_000 });
+
+        // Tighten permission ceiling to SeeOnly
+        mgr.SetManagedPolicy({ LockedSupportPermissionCeiling: "SeeOnly" });
+        expect(mgr.GetActiveLease()?.EffectiveLevel).toBe("SeeOnly");
+        const genAfterLevelClamp = mgr.Generation;
+        expect(genAfterLevelClamp).toBeGreaterThan(genAtApproval);
+
+        const revokedCount = store.InvalidateByGeneration(active.LeaseId, genAfterLevelClamp);
+        expect(revokedCount).toBe(1);
+        const decision = store.DecideApproval(rec.ApprovalID, "approved", {
+            PrincipalID: binding.PrincipalID,
+            WorkspaceID: binding.WorkspaceID,
+            CallID: binding.CallID,
+            LeaseID: binding.LeaseID,
+            Generation: binding.Generation,
+        });
+        expect(decision.Accepted).toBe(false);
+        expect(decision.Reason).toBe("revoked");
+
+        // Tighten max duration on active lease
+        mgr.SetManagedPolicy({
+            LockedSupportPermissionCeiling: "SeeOnly",
+            MaxDesktopLeaseDurationMs: 5 * 60 * 1000,
+        });
+        expect(mgr.Generation).toBeGreaterThan(genAfterLevelClamp);
+    });
+
+    it("increments Generation on pending lease policy clamping, pending policy denial, and ApproveLease policy denial", () => {
+        const now = 30_000;
+        const mgr = new ControlLeaseManager({ Clock: () => now });
+        mgr.RequestLease({
+            RequestId: "req-pend-1",
+            SessionId: "sess-a",
+            RequesterName: "Assistant",
+            RequesterKind: "agent",
+            RequestedLevel: "ActSupervised",
+            RequestedDurationMs: 20 * 60 * 1000,
+        });
+        const g0 = mgr.Generation;
+
+        mgr.SetManagedPolicy({
+            LockedSupportPermissionCeiling: "SeeOnly",
+            MaxDesktopLeaseDurationMs: 5 * 60 * 1000,
+        });
+        const g1 = mgr.Generation;
+        expect(g1).toBeGreaterThan(g0);
+
+        mgr.SetManagedPolicy({ AllowDesktopControl: false });
+        const g2 = mgr.Generation;
+        expect(g2).toBeGreaterThan(g1);
+        expect(mgr.LastEndedLease?.Status).toBe("denied");
+
+        const mgr2 = new ControlLeaseManager({ Clock: () => now });
+        const pending2 = mgr2.RequestLease({
+            RequestId: "req-pend-2",
+            SessionId: "sess-b",
+            RequesterName: "Assistant",
+            RequesterKind: "agent",
+            RequestedLevel: "ActWithApproval",
+        });
+        const gBeforeDeny = mgr2.Generation;
+        const deniedOnApprove = mgr2.ApproveLease("req-pend-2", {
+            ExpectedLeaseId: pending2.LeaseId,
+            ApprovedLevel: "Disabled",
+        });
+        expect(deniedOnApprove.Status).toBe("denied");
+        expect(mgr2.Generation).toBeGreaterThan(gBeforeDeny);
+    });
+
     it("ControlAuditSanitizer strips base64 media payloads and query token secrets", () => {
         const entry = CreateSanitizedControlAuditEntry({
             AuditId: "a1",

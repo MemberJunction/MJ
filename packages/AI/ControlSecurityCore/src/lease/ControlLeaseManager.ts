@@ -62,6 +62,7 @@ export class ControlLeaseManager {
     private readonly generateLeaseId: () => string;
     private sequence = 0;
     private generation = 0;
+    private readonly usedRequestIds = new Set<string>();
 
     private pendingLease: ControlLease | null = null;
     private activeLease: ControlLease | null = null;
@@ -144,6 +145,18 @@ export class ControlLeaseManager {
      * forbids desktop control or clamps the effective tier to `'Disabled'`.
      */
     public RequestLease(request: ControlLeaseRequest): ControlLease {
+        if (this.pendingLease !== null) {
+            throw new Error(
+                `A desktop control lease request is already pending (RequestId "${this.pendingLease.RequestId}", LeaseId "${this.pendingLease.LeaseId}").`
+            );
+        }
+        if (this.usedRequestIds.has(request.RequestId)) {
+            throw new Error(
+                `Desktop control RequestId "${request.RequestId}" has already been used.`
+            );
+        }
+        this.usedRequestIds.add(request.RequestId);
+
         const now = this.clock();
         const requestedLevel = SupportPermissionLadder.NormalizeLevel(request.RequestedLevel, 'Disabled');
         const policy = this.resolvePolicyForLevel(requestedLevel);
@@ -176,6 +189,7 @@ export class ControlLeaseManager {
                 LastTransitionReason: 'mdm-blocked',
                 Reason: request.Reason,
             };
+            this.generation += 1;
             this.lastEndedLease = denied;
             return { ...denied };
         }
@@ -236,8 +250,21 @@ export class ControlLeaseManager {
                 EndedAtEpochMs: now,
                 LastTransitionReason: 'mdm-blocked',
             };
+            this.generation += 1;
             this.lastEndedLease = denied;
             return { ...denied };
+        }
+
+        const priorActive = this.GetActiveLease(now);
+        if (priorActive) {
+            this.lastEndedLease = {
+                ...priorActive,
+                Status: 'revoked',
+                EndedAtEpochMs: now,
+                LastTransitionReason: 'session-ended',
+            };
+            this.generation += 1;
+            this.activeLease = null;
         }
 
         const active: ControlLease = {
@@ -440,6 +467,7 @@ export class ControlLeaseManager {
                 EndedAtEpochMs: now,
                 LastTransitionReason: 'mdm-blocked',
             };
+            this.generation += 1;
             this.pendingLease = null;
             return;
         }
@@ -453,6 +481,7 @@ export class ControlLeaseManager {
                 RequestedDurationMs: clampedDuration,
                 ClampedByMdm: true,
             };
+            this.generation += 1;
         }
     }
 
@@ -481,6 +510,7 @@ export class ControlLeaseManager {
                 ...(nextExpiresAt !== undefined ? { ExpiresAtEpochMs: nextExpiresAt } : {}),
                 ClampedByMdm: true,
             };
+            this.generation += 1;
         }
     }
 

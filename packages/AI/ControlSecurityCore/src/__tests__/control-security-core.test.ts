@@ -272,6 +272,97 @@ describe('@memberjunction/ai-control-security-core', () => {
             const approved = mgr.ApproveLease('req-lease-check', { ExpectedLeaseId: pending.LeaseId });
             expect(approved.Status).toBe('active');
         });
+
+        it('rejects a new RequestLease while another lease request is still pending', () => {
+            const mgr = new ControlLeaseManager({ Clock: () => 4_000_000 });
+            const first = mgr.RequestLease({
+                RequestId: 'req-open-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-open-1',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActSupervised',
+                })
+            ).toThrow(/already pending/i);
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-open-2',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActWithApproval',
+                })
+            ).toThrow(/already pending/i);
+
+            expect(mgr.PendingLease?.LeaseId).toBe(first.LeaseId);
+            expect(mgr.PendingLease?.EffectiveLevel).toBe('SeeOnly');
+
+            const approved = mgr.ApproveLease('req-open-1');
+            expect(approved.LeaseId).toBe(first.LeaseId);
+            expect(approved.EffectiveLevel).toBe('SeeOnly');
+        });
+
+        it('enforces RequestId uniqueness across the manager lifecycle', () => {
+            const mgr = new ControlLeaseManager({ Clock: () => 5_000_000 });
+            mgr.RequestLease({
+                RequestId: 'req-unique-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            mgr.DenyLease('req-unique-1');
+
+            expect(() =>
+                mgr.RequestLease({
+                    RequestId: 'req-unique-1',
+                    SessionId: 'sess-a',
+                    RequesterName: 'Assistant',
+                    RequesterKind: 'agent',
+                    RequestedLevel: 'ActSupervised',
+                })
+            ).toThrow(/already been used/i);
+        });
+
+        it('records the prior active lease as revoked in LastEndedLease when approving a replacement lease', () => {
+            let now = 6_000_000;
+            const mgr = new ControlLeaseManager({ Clock: () => now });
+
+            const firstPending = mgr.RequestLease({
+                RequestId: 'req-active-1',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'SeeOnly',
+            });
+            const firstActive = mgr.ApproveLease('req-active-1', { ExpectedLeaseId: firstPending.LeaseId });
+            const genAfterFirst = mgr.Generation;
+
+            now += 10_000;
+            const secondPending = mgr.RequestLease({
+                RequestId: 'req-active-2',
+                SessionId: 'sess-a',
+                RequesterName: 'Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActWithApproval',
+            });
+            const secondActive = mgr.ApproveLease('req-active-2', { ExpectedLeaseId: secondPending.LeaseId });
+
+            expect(mgr.GetActiveLease()?.LeaseId).toBe(secondActive.LeaseId);
+            expect(mgr.LastEndedLease?.LeaseId).toBe(firstActive.LeaseId);
+            expect(mgr.LastEndedLease?.Status).toBe('revoked');
+            expect(mgr.LastEndedLease?.EndedAtEpochMs).toBe(now);
+            expect(mgr.Generation).toBeGreaterThan(genAfterFirst + 1);
+        });
     });
 
     describe('SensitiveTargetGuard', () => {
