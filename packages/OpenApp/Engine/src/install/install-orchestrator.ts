@@ -18,7 +18,7 @@ import type { GitHubClientOptions, ManifestFetchResult, MigrationDownloadResult 
 import { ResolveAppSource, SubpathFromLocator, type OpenAppSource, type SourceContext } from '../source/open-app-source.js';
 import { IsLocalAppLocator } from '../source/local-app-source.js';
 import semver from 'semver';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
@@ -46,6 +46,7 @@ import {
   CheckSchemaSharedByOtherApps,
   type SchemaShareCheck,
   FindDependentApps,
+  FindDependentAppRanges,
   ListInstalledApps,
   UpdateAppRecord,
   SetAppStep,
@@ -1141,6 +1142,51 @@ export async function DropSchemaAndReport(
 // UPGRADE FLOW
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** True when a declared dependency version range places no constraint on the version. */
+function IsUnconstrainedVersionRange(range: string | null | undefined): boolean {
+  const trimmed = (range ?? '').trim();
+  return trimmed === '' || trimmed === '*' || trimmed.toLowerCase() === 'latest';
+}
+
+/**
+ * Checks whether already-installed dependent apps still accept the target upgrade version.
+ * Returns a failure message when any dependent's recorded version range would be violated
+ * and `force` is false; emits a warning via `OnWarn` and returns undefined when `force` is true.
+ */
+async function CheckDependentAppCompatibility(
+  appName: string,
+  targetVersion: string,
+  force: boolean | undefined,
+  context: OrchestratorContext,
+): Promise<string | undefined> {
+  const dependents = (await FindDependentAppRanges(context.ContextUser, appName)) ?? [];
+  const incompatible: Array<{ AppName: string; VersionRange: string }> = [];
+
+  for (const dep of dependents) {
+    if (dep.AppName === appName || IsUnconstrainedVersionRange(dep.VersionRange)) {
+      continue;
+    }
+    const compat = CheckDependencyVersionCompatibility(targetVersion, dep.VersionRange);
+    if (!compat.Compatible) {
+      incompatible.push(dep);
+    }
+  }
+
+  if (incompatible.length === 0) {
+    return undefined;
+  }
+
+  const details = incompatible.map((d) => `${d.AppName} (requires '${d.VersionRange}')`).join(', ');
+  const message =
+    `Upgrading '${appName}' to v${targetVersion} violates version requirements of dependent app(s): ${details}.`;
+
+  if (force) {
+    context.Callbacks?.OnWarn?.('Validate', `${message} Continuing because --force was specified.`);
+    return undefined;
+  }
+  return `${message} Use --force to override.`;
+}
+
 /**
  * Executes the upgrade flow for an installed Open App.
  */
@@ -1259,6 +1305,13 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     const effectiveUpgradeVersion = explicitUpgradeVersion ? targetVersion.replace(/^v/, '') : manifest.version;
     const effectiveUpgradeStrategy: VersionStrategy | undefined = appSource.PackageVersionStrategy ?? (explicitUpgradeVersion ? 'exact' : context.VersionStrategy);
 
+    // Reverse dependency check: verify already-installed dependent apps still accept the target version
+    // before touching npm, dependencies, the database, or host files (#6329).
+    const dependentError = await CheckDependentAppCompatibility(options.AppName, effectiveUpgradeVersion, options.Force, context);
+    if (dependentError) {
+      return BuildFailureResult('Upgrade', options.AppName, targetVersion, 'Schema', startTime, dependentError);
+    }
+
     // Before migrations, dependency installs or any file change: an expired npm token found here
     // leaves the host untouched instead of half-upgraded (#5517).
     const workspaceCheck = await CheckSourceWorkspacePackages(manifest, context, appSource);
@@ -1349,6 +1402,12 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 
     // Step 4: Run migrations (Skyway applies only new ones — always safe to re-run)
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'MigrationsApplied') && manifest.migrations && manifest.schema) {
+      // The app already runs without these grants, so a failure is reported and does not block the upgrade.
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(manifest.schema.name, context.DatabaseProvider);
+      const grantIssue = grantResult.Success ? grantResult.Warning : grantResult.ErrorMessage;
+      if (grantIssue) {
+        context.Callbacks?.OnWarn?.('Schema', grantIssue);
+      }
       const migrationResult = await HandleMigrations(manifest, context, appSource);
       if (!migrationResult.Success) {
         // OpenApp migrations are forward-only — there is no automatic down/rollback, so the
@@ -2842,6 +2901,13 @@ async function HandleSchemaCreation(manifest: MJAppManifest, context: Orchestrat
         if (!migratable.Success) {
           return { Success: false, ErrorMessage: migratable.ErrorMessage, Created: false };
         }
+      }
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(canonicalSchemaName, context.DatabaseProvider);
+      if (!grantResult.Success) {
+        return { Success: false, ErrorMessage: grantResult.ErrorMessage, Created: false };
+      }
+      if (grantResult.Warning) {
+        context.Callbacks?.OnWarn?.('Schema', grantResult.Warning);
       }
       return { Success: true, Created: false };
     }
