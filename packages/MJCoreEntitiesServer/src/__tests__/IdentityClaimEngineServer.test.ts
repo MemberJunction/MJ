@@ -519,7 +519,7 @@ describe('IdentityClaimEngineServer', () => {
     it('should NOT invoke driver OnRevoke when the revocation save fails', async () => {
         const engine = IdentityClaimEngineServer.Instance;
         const mockClaim = createMockClaim({ Status: 'Pending' });
-        mockClaim.Save = vi.fn().mockResolvedValue(false);
+        (testProvider as unknown as { ExecuteSQL: ReturnType<typeof vi.fn> }).ExecuteSQL = vi.fn().mockResolvedValue([]);
 
         vi.spyOn(Metadata.prototype, 'GetEntityObject').mockResolvedValue(mockClaim as unknown as MJIdentityClaimEntity);
 

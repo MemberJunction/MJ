@@ -460,10 +460,13 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
             return { Success: false, ErrorMessage: `Claim is no longer pending (current status: ${claim.Status})` };
         }
 
-        if (new Date(claim.ExpiresAt).getTime() < Date.now()) {
-            claim.Status = 'Expired';
-            await claim.Save();
-            return { Success: false, ErrorMessage: 'Claim has expired' };
+        if (claim.ExpiresAt && new Date(claim.ExpiresAt).getTime() < Date.now()) {
+            const expired = await this.expireClaimAtomic(claim.ID, md, contextUser);
+            if (expired) {
+                claim.Status = 'Expired';
+                return { Success: false, ErrorMessage: 'Claim has expired' };
+            }
+            return { Success: false, ErrorMessage: 'Claim is no longer pending or has expired' };
         }
 
         // Claim type is resolved BEFORE the authorization gate so IsActive and the type's
@@ -605,29 +608,54 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
 
 
     /**
+     * Resolves an ExecuteSQL-capable provider from the metadata provider.
+     */
+    private resolveSqlProvider(
+        md: IMetadataProvider,
+        allowMetadataUnwrap: boolean
+    ): { PlatformKey?: string; ExecuteSQL: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | null {
+        const direct = md as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined;
+        if (direct && typeof direct.ExecuteSQL === 'function') {
+            return direct as { PlatformKey?: string; ExecuteSQL: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> };
+        }
+        if (allowMetadataUnwrap && md instanceof Metadata) {
+            const underlying = Metadata.Provider as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined; // global-provider-ok: unwraps default Metadata wrapper when caller omitted provider
+            if (underlying && typeof underlying.ExecuteSQL === 'function') {
+                return underlying as { PlatformKey?: string; ExecuteSQL: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves the schema-qualified IdentityClaim table identifier and dialect flag.
+     */
+    private resolveClaimTableInfo(
+        md: IMetadataProvider,
+        provider: { PlatformKey?: string }
+    ): { isPg: boolean; table: string } {
+        const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
+        const schemaName = entityInfo?.SchemaName ?? '__mj';
+        const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
+        const isPg = provider.PlatformKey === 'postgresql';
+        const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
+        return { isPg, table };
+    }
+
+    /**
      * Executes atomic single-use Compare-And-Swap (CAS) state transition on the IdentityClaim record
      * from 'Pending' to 'Claimed'. Returns true iff this execution successfully transitioned the record.
      */
     private async consumeClaimAtomic(claimID: string, userID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
         try {
-            // Metadata (schema/table names) and SQL execution MUST come from the same provider.
-            // Previously the schema was resolved off `md` while ExecuteSQL was taken from the
-            // process global — identical objects in a single-provider process, but the moment a
-            // caller threads a provider the statement would be built for one database and run
-            // against another.
-            const provider = md as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined;
-            if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            const provider = this.resolveSqlProvider(md, false);
+            if (!provider) {
                 LogError('consumeClaimAtomic: provider or ExecuteSQL not available for atomic CAS');
                 return false;
             }
 
-            const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
-            const schemaName = entityInfo?.SchemaName ?? '__mj';
-            const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
 
-            const isPg = provider.PlatformKey === 'postgresql';
-            const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
-            
             const sql = isPg
                 ? `UPDATE ${table} SET "Status" = 'Claimed', "ClaimedAt" = (now() AT TIME ZONE 'utc'), "ClaimedByUserID" = $2 WHERE "ID" = $1 AND "Status" = 'Pending' AND ("ExpiresAt" IS NULL OR "ExpiresAt" > (now() AT TIME ZONE 'utc')) RETURNING "ID";`
                 : `DECLARE @consumed TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET [Status] = 'Claimed', [ClaimedAt] = SYSUTCDATETIME(), [ClaimedByUserID] = @p1 OUTPUT INSERTED.ID INTO @consumed WHERE [ID] = @p0 AND [Status] = 'Pending' AND ([ExpiresAt] IS NULL OR [ExpiresAt] > SYSUTCDATETIME()); SELECT ID FROM @consumed;`;
@@ -640,22 +668,68 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
     }
 
     /**
+     * Atomically transitions a 'Pending' expired claim to 'Expired'.
+     */
+    private async expireClaimAtomic(claimID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
+        try {
+            const provider = this.resolveSqlProvider(md, false);
+            if (!provider) {
+                LogError('expireClaimAtomic: provider or ExecuteSQL not available for atomic CAS');
+                return false;
+            }
+
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
+
+            const sql = isPg
+                ? `UPDATE ${table} SET "Status" = 'Expired' WHERE "ID" = $1 AND "Status" = 'Pending' AND "ExpiresAt" IS NOT NULL AND "ExpiresAt" <= (now() AT TIME ZONE 'utc') RETURNING "ID";`
+                : `DECLARE @expired TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET [Status] = 'Expired' OUTPUT INSERTED.ID INTO @expired WHERE [ID] = @p0 AND [Status] = 'Pending' AND [ExpiresAt] IS NOT NULL AND [ExpiresAt] <= SYSUTCDATETIME(); SELECT ID FROM @expired;`;
+
+            const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [claimID], { isMutation: true }, contextUser);
+            return Array.isArray(rows) && rows.length === 1;
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`[IdentityClaimEngineServer] expireClaimAtomic failed for claim ${claimID}: ${msg}`);
+            return false;
+        }
+    }
+
+    /**
+     * Atomically transitions a 'Pending' claim to 'Revoked'.
+     */
+    private async revokeClaimAtomic(claimID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
+        try {
+            const provider = this.resolveSqlProvider(md, true);
+            if (!provider) {
+                LogError('revokeClaimAtomic: provider or ExecuteSQL not available for atomic CAS');
+                return false;
+            }
+
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
+
+            const sql = isPg
+                ? `UPDATE ${table} SET "Status" = 'Revoked' WHERE "ID" = $1 AND "Status" = 'Pending' RETURNING "ID";`
+                : `DECLARE @revoked TABLE (ID UNIQUEIDENTIFIER); UPDATE ${table} SET [Status] = 'Revoked' OUTPUT INSERTED.ID INTO @revoked WHERE [ID] = @p0 AND [Status] = 'Pending'; SELECT ID FROM @revoked;`;
+
+            const rows = await provider.ExecuteSQL<{ ID: string }>(sql, [claimID], { isMutation: true }, contextUser);
+            return Array.isArray(rows) && rows.length === 1;
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`[IdentityClaimEngineServer] revokeClaimAtomic failed for claim ${claimID}: ${msg}`);
+            return false;
+        }
+    }
+
+    /**
      * Reverts an atomically consumed claim from 'Claimed' back to 'Pending' if driver execution fails.
      */
     private async revertClaimAtomic(claimID: string, md: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
         try {
-            // Same single-provider requirement as consumeClaimAtomic above.
-            const provider = md as unknown as { PlatformKey?: string; ExecuteSQL?: <T>(sql: string, params: unknown[], options?: unknown, user?: unknown) => Promise<T[]> } | undefined;
-            if (!provider || typeof provider.ExecuteSQL !== 'function') {
+            const provider = this.resolveSqlProvider(md, false);
+            if (!provider) {
                 return false;
             }
 
-            const entityInfo = md.Entities?.find(e => e.Name === 'MJ: Identity Claims');
-            const schemaName = entityInfo?.SchemaName ?? '__mj';
-            const tableName = entityInfo?.BaseTable ?? 'IdentityClaim';
-
-            const isPg = provider.PlatformKey === 'postgresql';
-            const table = isPg ? `${schemaName}.${tableName}` : `[${schemaName}].[${tableName}]`;
+            const { isPg, table } = this.resolveClaimTableInfo(md, provider);
 
             const sql = isPg
                 ? `UPDATE ${table} SET "Status" = 'Pending', "ClaimedAt" = NULL, "ClaimedByUserID" = NULL WHERE "ID" = $1 AND "Status" = 'Claimed' RETURNING "ID";`
@@ -679,14 +753,15 @@ export class IdentityClaimEngineServer extends BaseSingleton<IdentityClaimEngine
         const md = provider ?? this.Provider;
         const claim = await md.GetEntityObject<MJIdentityClaimEntity>('MJ: Identity Claims', contextUser);
         const loaded = await claim.Load(claimID);
-        if (!loaded || claim.Status === 'Revoked') return;
+        if (!loaded || claim.Status !== 'Pending') return;
+
+        const revoked = await this.revokeClaimAtomic(claim.ID, md, contextUser);
+        if (!revoked) {
+            LogError(`[IdentityClaimEngineServer] RevokeClaim failed to transition claim ${claimID} from Pending to Revoked`);
+            return;
+        }
 
         claim.Status = 'Revoked';
-        const saved = await claim.Save();
-        if (!saved) {
-            LogError(`[IdentityClaimEngineServer] RevokeClaim failed to save claim ${claimID}: ${claim.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            return; // do not run the driver's OnRevoke against a claim that is still live
-        }
 
         const claimType = this.GetClaimTypeByID(claim.ClaimTypeID);
         if (claimType) {
