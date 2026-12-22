@@ -772,4 +772,193 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-02');
     expect(savedEntities).toHaveLength(3);
   });
+
+  it('S7A F-1: driving the real <mj-gantt-chart> via keyboard on datetime fields saves accurate move and end-resize patches', async () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-s7a-f1',
+      Name: 'Windows',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'f2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'f3', Name: 'StartAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'f4', Name: 'EndAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-s7a-f1', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    const savedEntities: FakeTimelineEntity[] = [];
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const fake = new FakeTimelineEntity(entity, true);
+      savedEntities.push(fake);
+      return fake as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          {
+            ID: 'win-1',
+            Title: 'Deploy Window',
+            StartAt: '2026-06-01T09:30:00.000Z',
+            EndAt: '2026-06-03T10:15:00.000Z',
+          },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartAt',
+          endDateFieldName: 'EndAt',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const getRow = (): HTMLElement => query(fixture, '.mj-gantt-grid-row') as HTMLElement;
+    const flushAsync = async (): Promise<void> => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+    };
+
+    const toIso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+    const fieldVal = (idx: number, name: string): string => toIso(savedEntities[idx].Fields.find((f) => f.Name === name)?.Value);
+
+    // 1. Keyboard move +1 day (Shift+ArrowRight) on Jun 1 09:30 -> Jun 3 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(1);
+    expect(fieldVal(0, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(0, 'EndAt')).toBe('2026-06-04T10:15:00.000Z');
+
+    // 2. Keyboard end-resize +1 day (Alt+ArrowRight) on Jun 2 09:30 -> Jun 4 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(2);
+    expect(fieldVal(1, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(1, 'EndAt')).toBe('2026-06-05T10:15:00.000Z');
+
+    // 3. Keyboard end-resize +1 day again (Alt+ArrowRight) -> total +2 from moved end = Jun 6 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(3);
+    expect(fieldVal(2, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(2, 'EndAt')).toBe('2026-06-06T10:15:00.000Z');
+  });
+
+  it('S7A N-1: hides quick-add controls when CanDragReschedule is true and cancels progress nudges without unsaved state', () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-s7a-n1',
+      Name: 'Initiatives',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'n1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'n2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'n3', Name: 'StartDate', Type: 'date', SQLFullType: 'date', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'n4', Name: 'EndDate', Type: 'date', SQLFullType: 'date', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'n5', Name: 'PercentComplete', Type: 'int', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-s7a-n1', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    const getEntitySpy = vi.fn();
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = getEntitySpy;
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          {
+            ID: 'init-1',
+            Title: 'Roadmap Item',
+            StartDate: '2026-06-01',
+            EndDate: '2026-06-05',
+            PercentComplete: 40,
+          },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartDate',
+          endDateFieldName: 'EndDate',
+          progressField: 'PercentComplete',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const chart = fixture.debugElement.query(By.directive(MjGanttChartComponent)).componentInstance as MjGanttChartComponent;
+    expect(comp.CanDragReschedule).toBe(true);
+    expect(chart.ReadOnly).toBe(false);
+    expect(chart.EnableQuickAdd).toBe(false);
+
+    // No quick-add or subtask-add controls rendered
+    expect(query(fixture, '[data-testid="mj-gantt-quick-add-input"]')).toBeNull();
+    expect(query(fixture, '[data-testid="mj-gantt-quick-add-btn"]')).toBeNull();
+    expect(query(fixture, '.mj-gantt-add-subtask-btn')).toBeNull();
+
+    // Progress nudges via ] and [ must be canceled with zero phantom state and zero saves
+    const afterProgress = capture(chart.AfterProgressChange);
+    const rowEl = query(fixture, '.mj-gantt-grid-row') as HTMLElement;
+    rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+    fixture.detectChanges();
+    rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+    fixture.detectChanges();
+
+    expect(afterProgress).toHaveLength(0);
+    expect(getEntitySpy).not.toHaveBeenCalled();
+    expect(chart.Items[0].Progress).toBe(40);
+    expect(chart.VisibleRows[0].ProgressPct).toBe(40);
+    expect(comp.records[0]['PercentComplete']).toBe(40);
+    expect(query(fixture, '[data-testid="mj-gantt-live-region"]')?.textContent).toContain('Progress editing is not enabled');
+  });
+
+  it('S7A N-4: cancels BeforeLinkCreate so users cannot create unsaved dependency links in the renderer', () => {
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.entity = makeGanttEntity();
+        c.records = [
+          { ID: 'P1', Title: 'Design', StartDate: '2026-06-01', EndDate: '2026-06-05' },
+          { ID: 'P2', Title: 'Build', StartDate: '2026-06-08', EndDate: '2026-06-12' },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartDate',
+          endDateFieldName: 'EndDate',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const chart = fixture.debugElement.query(By.directive(MjGanttChartComponent)).componentInstance as MjGanttChartComponent;
+    const afterLinkCreate = capture(chart.AfterLinkCreate);
+    const created = chart.CreateLink('P1', 'P2', 'FS', 0, 'pointer');
+    expect(created).toBeNull();
+    expect(chart.Links).toHaveLength(0);
+    expect(afterLinkCreate).toHaveLength(0);
+    expect(chart.LiveAnnouncement).toContain('Dependency link creation is not enabled');
+  });
 });

@@ -1,476 +1,655 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { SimpleChange } from '@angular/core';
-import { describe, it, expect, vi } from 'vitest';
-import { renderComponentFixture, capture } from '@memberjunction/ng-test-utils';
-import type { GanttStatic, Task as DHTask } from 'dhtmlx-gantt';
+import { describe, expect, it, vi } from 'vitest';
+import { CountWorkingDays, MJCancellableEventArgs } from '@memberjunction/display-core';
+import { capture, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
-import { ComputeGanttDisplayDurationDays, GANTT_GRID_CELL_TOOLTIP_SELECTOR, type GanttItemData } from '../models/gantt.models';
+import {
+    ComputeGanttDisplayDurationDays,
+    NormalizeGanttProgressPct,
+    type GanttItemData,
+    type GanttLinkData,
+} from '../models/gantt.models';
+import { ResolveItemDates } from '../models/gantt-view-model.helper';
 
-interface AngularCmpDef {
-  outputs: Record<string, string>;
-}
-
-interface AngularCmpInputs {
-  inputs: Record<string, [string, number, unknown]>;
-}
-
-interface FakeGanttHarness {
-  gantt: GanttStatic;
-  handlers: Map<string, (...args: unknown[]) => unknown>;
-  listeners: Map<string, { eventName: string; cb: (...args: unknown[]) => unknown }>;
-  callEvent: (eventName: string, ...args: unknown[]) => boolean;
-  detachEventSpy: ReturnType<typeof vi.fn>;
-  tooltipDetachSpy: ReturnType<typeof vi.fn>;
-  parsedData: Partial<DHTask>[];
-  renderSpy: ReturnType<typeof vi.fn>;
-  setSizesSpy: ReturnType<typeof vi.fn>;
-  tasksById: Map<string, Partial<DHTask>>;
-}
-
-function createFakeGantt(): FakeGanttHarness {
-  const handlers = new Map<string, (...args: unknown[]) => unknown>();
-  const listeners = new Map<string, { eventName: string; cb: (...args: unknown[]) => unknown }>();
-  const parsedData: Partial<DHTask>[] = [];
-  const tasksById = new Map<string, Partial<DHTask>>();
-  const renderSpy = vi.fn();
-  const setSizesSpy = vi.fn();
-  const tooltipDetachSpy = vi.fn();
-  let nextListenerId = 1;
-
-  const detachEventSpy = vi.fn((id: string) => {
-    listeners.delete(id);
-  });
-
-  const callEvent = (eventName: string, ...args: unknown[]): boolean => {
-    let result = true;
-    for (const entry of listeners.values()) {
-      if (entry.eventName === eventName) {
-        const ret = entry.cb(...args);
-        if (ret === false) {
-          result = false;
-        }
-      }
-    }
-    return result;
-  };
-
-  const fake = {
-    config: {} as Record<string, unknown>,
-    templates: {} as Record<string, unknown>,
-    ext: {
-      zoom: { init: vi.fn(), setLevel: vi.fn() },
-      tooltips: { detach: tooltipDetachSpy, tooltipFor: vi.fn() },
-    },
-    plugins: vi.fn(),
-    clearAll: vi.fn(() => {
-      parsedData.length = 0;
-      tasksById.clear();
-    }),
-    init: vi.fn(),
-    render: renderSpy,
-    setSizes: setSizesSpy,
-    locate: vi.fn(),
-    isTaskExists: vi.fn((id: string | number) => tasksById.has(String(id))),
-    getTask: vi.fn((id: string | number) => tasksById.get(String(id))),
-    attachEvent: vi.fn((eventName: string, cb: (...args: unknown[]) => unknown) => {
-      const id = `ev-${nextListenerId++}`;
-      listeners.set(id, { eventName, cb });
-      handlers.set(eventName, cb);
-      return id;
-    }),
-    detachEvent: detachEventSpy,
-    parse: vi.fn((payload: { data: Partial<DHTask>[] }) => {
-      parsedData.length = 0;
-      for (const task of payload.data) {
-        parsedData.push(task);
-        tasksById.set(String(task.id), task);
-      }
-    }),
-  } as unknown as GanttStatic;
-
-  return {
-    gantt: fake,
-    handlers,
-    listeners,
-    callEvent,
-    detachEventSpy,
-    tooltipDetachSpy,
-    parsedData,
-    renderSpy,
-    setSizesSpy,
-    tasksById,
-  };
-}
-
-function attachFakeGantt(component: MjGanttChartComponent, harness: FakeGanttHarness): void {
-  const internal = component as unknown as {
-    gantt: GanttStatic | null;
-    initGantt: () => void;
-  };
-  internal.gantt = harness.gantt;
-  internal.initGantt();
-}
-
-describe('MjGanttChartComponent', () => {
-  it('exposes ItemDoubleClicked as a public output', () => {
-    const cmp = (MjGanttChartComponent as unknown as { ɵcmp: AngularCmpDef }).ɵcmp;
-    expect(cmp.outputs['ItemDoubleClicked']).toBe('ItemDoubleClicked');
-  });
-
-  it('exposes BeforeZoomChange and AfterZoomChange as public outputs', () => {
-    const cmp = (MjGanttChartComponent as unknown as { ɵcmp: AngularCmpDef }).ɵcmp;
-    expect(cmp.outputs['BeforeZoomChange']).toBe('BeforeZoomChange');
-    expect(cmp.outputs['AfterZoomChange']).toBe('AfterZoomChange');
-  });
-
-  it('exposes EnableTooltips as a public input', () => {
-    const cmp = (MjGanttChartComponent as unknown as { ɵcmp: AngularCmpInputs }).ɵcmp;
-    expect(cmp.inputs['EnableTooltips'][0]).toBe('EnableTooltips');
-  });
-
-  it('maps Type, Color, ReadOnly, and milestone duration=0 cleanly in updateData()', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-    const component = fixture.componentInstance;
-    const harness = createFakeGantt();
-
-    component.Items = [
-      {
-        ID: '__lane__Shipped',
-        Name: 'Shipped',
-        StartDate: new Date(2026, 5, 1),
-        EndDate: new Date(2026, 5, 10),
-        Type: 'project',
-        ReadOnly: true,
-        Open: true,
-      },
-      {
-        ID: 'ORD-1',
-        Name: 'Order 1',
-        StartDate: new Date(2026, 5, 1),
-        EndDate: new Date(2026, 5, 5),
-        ParentID: '__lane__Shipped',
-        Progress: 75,
-        Type: 'task',
-        Color: 'var(--mj-status-success)',
-      },
-      {
-        ID: 'ORD-2',
-        Name: 'Launch Milestone',
-        StartDate: new Date(2026, 5, 10),
-        ParentID: '__lane__Shipped',
-        Type: 'milestone',
-        Color: 'var(--mj-brand-primary)',
-      },
-    ];
-
-    attachFakeGantt(component, harness);
-
-    expect(harness.parsedData).toHaveLength(3);
-    expect(harness.parsedData[0]).toMatchObject({
-      id: '__lane__Shipped',
-      text: 'Shipped',
-      type: 'project',
-      readonly: true,
-      open: true,
-    });
-    expect(harness.parsedData[1]).toMatchObject({
-      id: 'ORD-1',
-      text: 'Order 1',
-      duration: 4,
-      progress: 0.75,
-      parent: '__lane__Shipped',
-      type: 'task',
-      color: 'var(--mj-status-success)',
-    });
-    expect(harness.parsedData[2]).toMatchObject({
-      id: 'ORD-2',
-      text: 'Launch Milestone',
-      duration: 0,
-      parent: '__lane__Shipped',
-      type: 'milestone',
-      color: 'var(--mj-brand-primary)',
-    });
-  });
-
-  it('updates gantt.config.readonly on ReadOnly ngOnChanges and guards onAfterTaskDrag dynamically', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-    const component = fixture.componentInstance;
-    const harness = createFakeGantt();
-
+function buildSampleProject(): { items: GanttItemData[]; links: GanttLinkData[] } {
     const items: GanttItemData[] = [
-      {
-        ID: '__lane__Eng',
-        Name: 'Eng',
-        StartDate: new Date(2026, 5, 1),
-        EndDate: new Date(2026, 5, 10),
-        Type: 'project',
-        ReadOnly: true,
-      },
-      {
-        ID: 'TASK-LOCKED',
-        Name: 'Locked Task',
-        StartDate: new Date(2026, 5, 2),
-        EndDate: new Date(2026, 5, 4),
-        Type: 'task',
-        ReadOnly: true,
-      },
-      {
-        ID: 'TASK-EDIT',
-        Name: 'Editable Task',
-        StartDate: new Date(2026, 5, 3),
-        EndDate: new Date(2026, 5, 6),
-        Type: 'task',
-      },
+        {
+            ID: 'phase-1',
+            Name: 'Phase 1: Core Engine',
+            StartDate: new Date(2026, 5, 1),
+            EndDate: new Date(2026, 5, 15),
+            Type: 'project',
+            Open: true,
+        },
+        {
+            ID: 'task-design',
+            Name: 'Architecture & Spec',
+            ParentID: 'phase-1',
+            StartDate: new Date(2026, 5, 1),
+            EndDate: new Date(2026, 5, 6),
+            BaselineStartDate: new Date(2026, 5, 1),
+            BaselineEndDate: new Date(2026, 5, 4),
+            Progress: 100,
+            ProgressScale: 'percent',
+            EffortHours: 32,
+            Assignee: 'Ada Lovelace',
+            Status: 'Done',
+            StatusTone: 'success',
+        },
+        {
+            ID: 'task-build',
+            Name: 'SVG Canvas Engine',
+            ParentID: 'phase-1',
+            StartDate: new Date(2026, 5, 6),
+            EndDate: new Date(2026, 5, 14),
+            BaselineStartDate: new Date(2026, 5, 5),
+            BaselineEndDate: new Date(2026, 5, 11),
+            Progress: 60,
+            ProgressScale: 'percent',
+            EffortHours: 56,
+            Assignee: 'Ada Lovelace',
+            Status: 'In Progress',
+            StatusTone: 'info',
+        },
+        {
+            ID: 'task-docs',
+            Name: 'Quickstart Docs',
+            ParentID: 'phase-1',
+            StartDate: new Date(2026, 5, 6),
+            EndDate: new Date(2026, 5, 9),
+            Progress: 25,
+            ProgressScale: 'percent',
+            EffortHours: 16,
+            Assignee: 'Grace Hopper',
+            Status: 'Planned',
+            StatusTone: 'neutral',
+        },
+        {
+            ID: 'ms-launch',
+            Name: 'GA Release',
+            ParentID: 'phase-1',
+            StartDate: new Date(2026, 5, 14),
+            Type: 'milestone',
+            Assignee: 'Grace Hopper',
+        },
     ];
-    component.ReadOnly = true;
-    component.Items = items;
-    attachFakeGantt(component, harness);
+    const links: GanttLinkData[] = [
+        { ID: 'l1', SourceID: 'task-design', TargetID: 'task-build', Type: 'FS' },
+        { ID: 'l2', SourceID: 'task-build', TargetID: 'ms-launch', Type: 'FS' },
+        { ID: 'l3', SourceID: 'task-design', TargetID: 'task-docs', Type: 'SS', LagDays: 1 },
+    ];
+    return { items, links };
+}
 
-    const changedEvents = capture(component.ItemChanged);
-    const afterDrag = harness.handlers.get('onAfterTaskDrag');
-    const beforeDrag = harness.handlers.get('onBeforeTaskDrag');
-    expect(afterDrag).toBeDefined();
-    expect(beforeDrag).toBeDefined();
+describe('MjGanttChartComponent (Pure L1A Engine)', () => {
+    it('ships zero dhtmlx references in source, styles, or package.json', () => {
+        const pkg = readFileSync(resolve(__dirname, '../../../package.json'), 'utf8');
+        const src = readFileSync(resolve(__dirname, './gantt-chart.component.ts'), 'utf8');
+        const css = readFileSync(resolve(__dirname, './gantt-chart.component.css'), 'utf8');
+        const theme = readFileSync(resolve(__dirname, './gantt-theme.css'), 'utf8');
 
-    // Chart starts ReadOnly=true -> drag is ignored
-    harness.tasksById.set('TASK-EDIT', {
-      id: 'TASK-EDIT',
-      start_date: new Date(2026, 5, 5),
-      end_date: new Date(2026, 5, 8),
-      duration: 3,
+        expect(pkg).not.toMatch(/dhtmlx/i);
+        expect(pkg).toContain('"mjUILayer": "L1A"');
+        expect(src).not.toMatch(/dhtmlx/i);
+        expect(css).not.toMatch(/dhtmlx/i);
+        expect(theme).not.toMatch(/dhtmlx/i);
+        expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+        expect(theme).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     });
-    expect(beforeDrag?.('TASK-EDIT', 'move', {})).toBe(false);
-    afterDrag?.('TASK-EDIT', 'move', {});
-    expect(changedEvents).toHaveLength(0);
 
-    // Flip ReadOnly -> false via ngOnChanges
-    component.ReadOnly = false;
-    component.ngOnChanges({ ReadOnly: new SimpleChange(true, false, false) });
-    expect(harness.gantt.config.readonly).toBe(false);
-    expect(harness.renderSpy).toHaveBeenCalledTimes(1);
+    it('computes CPM critical path, float, WBS rollups, and baseline variance badges via display-core', () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ShowToolbar: true, ShowBaselines: true, ShowCriticalPath: true },
+        });
+        const comp = fixture.componentInstance;
 
-    // Project and ReadOnly items stay blocked
-    expect(beforeDrag?.('__lane__Eng', 'move', {})).toBe(false);
-    expect(beforeDrag?.('TASK-LOCKED', 'move', {})).toBe(false);
-    afterDrag?.('__lane__Eng', 'move', {});
-    afterDrag?.('TASK-LOCKED', 'move', {});
-    expect(changedEvents).toHaveLength(0);
+        expect(comp.Summary.TotalTasks).toBe(5);
+        expect(comp.Summary.SummaryCount).toBe(1);
+        expect(comp.Summary.MilestoneCount).toBe(1);
+        expect(comp.Summary.CriticalTaskCount).toBeGreaterThanOrEqual(2);
+        expect(comp.Summary.HasCycle).toBe(false);
 
-    // Editable task emits ItemChanged
-    expect(beforeDrag?.('TASK-EDIT', 'move', {})).toBe(true);
-    afterDrag?.('TASK-EDIT', 'move', {});
-    expect(changedEvents).toHaveLength(1);
-    expect(changedEvents[0].Item.ID).toBe('TASK-EDIT');
-    expect(changedEvents[0].NewDuration).toBe(3);
-  });
+        const design = comp.VisibleRows.find((r) => r.ID === 'task-design')!;
+        const build = comp.VisibleRows.find((r) => r.ID === 'task-build')!;
+        const docs = comp.VisibleRows.find((r) => r.ID === 'task-docs')!;
+        const summary = comp.VisibleRows.find((r) => r.ID === 'phase-1')!;
 
-  it('matches non-UUID IDs (including case-sensitive keys) and case-insensitive UUIDs on click/dblclick', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-    const component = fixture.componentInstance;
-    const harness = createFakeGantt();
-
-    component.Items = [
-      { ID: '__lane__Shipped', Name: 'Shipped', StartDate: new Date(2026, 5, 1), Type: 'project' },
-      { ID: 'ORD-1', Name: 'Order 1', StartDate: new Date(2026, 5, 2) },
-      { ID: 'A', Name: 'Upper A', StartDate: new Date(2026, 5, 3) },
-      { ID: 'a', Name: 'Lower a', StartDate: new Date(2026, 5, 4) },
-      { ID: '550E8400-E29B-41D4-A716-446655440000', Name: 'UUID Row', StartDate: new Date(2026, 5, 5) },
-    ];
-    attachFakeGantt(component, harness);
-
-    const clicked = capture(component.ItemClicked);
-    const dblClicked = capture(component.ItemDoubleClicked);
-    const onClick = harness.handlers.get('onTaskClick')!;
-    const onDblClick = harness.handlers.get('onTaskDblClick')!;
-
-    onClick('__lane__Shipped');
-    onClick('ORD-1');
-    onClick('a');
-    onClick('550e8400-e29b-41d4-a716-446655440000');
-    onDblClick('ORD-1');
-
-    expect(clicked.map((e) => e.Item.Name)).toEqual(['Shipped', 'Order 1', 'Lower a', 'UUID Row']);
-    expect(dblClicked.map((e) => e.Item.Name)).toEqual(['Order 1']);
-  });
-
-  it('styles hover cursors as pointer on bars/rows and ew-resize on resize handles without hardcoded colors', () => {
-    const css = readFileSync(resolve(__dirname, './gantt-theme.css'), 'utf8');
-    expect(css).toContain('.gantt_task_line');
-    expect(css).toContain('.gantt_row_project');
-    expect(css).toContain('cursor: pointer;');
-    expect(css).toContain('.gantt_task_line .gantt_task_drag');
-    expect(css).toContain('cursor: ew-resize;');
-    expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-  });
-
-  it('P1-7: detaches all DHTMLX singleton event handlers and tooltips on ngOnDestroy and before re-init', () => {
-    // Shared DHTMLX singleton across Chart A -> destroy -> Chart B
-    const sharedHarness = createFakeGantt();
-
-    // Mount Chart A (editable)
-    const fixtureA = renderComponentFixture(MjGanttChartComponent);
-    const chartA = fixtureA.componentInstance;
-    chartA.ReadOnly = false;
-    chartA.Items = [
-      { ID: 'TASK-A', Name: 'Task A', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 3), Type: 'task' },
-    ];
-    attachFakeGantt(chartA, sharedHarness);
-    const changedA = capture(chartA.ItemChanged);
-    expect(sharedHarness.listeners.size).toBe(8);
-
-    // Destroy Chart A -> every attached listener & grid-cell tooltip MUST be detached
-    chartA.ngOnDestroy();
-    expect(sharedHarness.listeners.size).toBe(0);
-    expect(sharedHarness.detachEventSpy).toHaveBeenCalledTimes(8);
-    expect(sharedHarness.tooltipDetachSpy).toHaveBeenCalledWith(GANTT_GRID_CELL_TOOLTIP_SELECTOR);
-
-    // Mount Chart B (editable) on the SAME DHTMLX singleton
-    const fixtureB = renderComponentFixture(MjGanttChartComponent);
-    const chartB = fixtureB.componentInstance;
-    chartB.ReadOnly = false;
-    chartB.Items = [
-      { ID: 'TASK-B', Name: 'Task B', StartDate: new Date(2026, 5, 4), EndDate: new Date(2026, 5, 7), Type: 'task' },
-    ];
-    attachFakeGantt(chartB, sharedHarness);
-    const changedB = capture(chartB.ItemChanged);
-    expect(sharedHarness.listeners.size).toBe(8);
-
-    // onBeforeTaskDrag('TASK-B') MUST return true (no leaked Chart A handler returning false!)
-    expect(sharedHarness.callEvent('onBeforeTaskDrag', 'TASK-B', 'move', {})).toBe(true);
-
-    // Dragging TASK-B emits ItemChanged on Chart B exactly once, and never on Chart A
-    sharedHarness.tasksById.set('TASK-B', {
-      id: 'TASK-B',
-      start_date: new Date(2026, 5, 5),
-      end_date: new Date(2026, 5, 8),
-      duration: 3,
+        expect(design.IsCritical).toBe(true);
+        expect(design.Variance?.Label).toBe('+2d slip');
+        expect(build.IsCritical).toBe(true);
+        expect(build.Variance?.Label).toBe('+3d slip');
+        expect(docs.IsCritical).toBe(false);
+        expect(docs.TotalFloat).toBeGreaterThan(0);
+        expect(summary.IsSummary).toBe(true);
+        expect(summary.EffortHours).toBe(104);
     });
-    sharedHarness.callEvent('onAfterTaskDrag', 'TASK-B', 'move', {});
-    expect(changedB).toHaveLength(1);
-    expect(changedB[0].Item.ID).toBe('TASK-B');
-    expect(changedA).toHaveLength(0);
 
-    // Re-running initGantt() on Chart B detaches previous handlers first -> zero duplicate events
-    attachFakeGantt(chartB, sharedHarness);
-    expect(sharedHarness.listeners.size).toBe(8);
-    sharedHarness.tasksById.set('TASK-B', {
-      id: 'TASK-B',
-      start_date: new Date(2026, 5, 6),
-      end_date: new Date(2026, 5, 9),
-      duration: 3,
+    it('detects dependency cycles cleanly without crashing', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                Items: [
+                    { ID: 'A', Name: 'Task A', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 3) },
+                    { ID: 'B', Name: 'Task B', StartDate: new Date(2026, 5, 4), EndDate: new Date(2026, 5, 6) },
+                ],
+                Links: [
+                    { ID: 'l1', SourceID: 'A', TargetID: 'B', Type: 'FS' },
+                    { ID: 'l2', SourceID: 'B', TargetID: 'A', Type: 'FS' },
+                ],
+            },
+        });
+
+        expect(fixture.componentInstance.Summary.HasCycle).toBe(true);
+        expect(fixture.componentInstance.Summary.CycleError).toContain('cycle');
     });
-    sharedHarness.callEvent('onAfterTaskDrag', 'TASK-B', 'move', {});
-    expect(changedB).toHaveLength(2);
-  });
 
-  it('P1-8: computes inclusive calendar-day duration for datetime end timestamps while preserving exclusive midnight spans', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-    const component = fixture.componentInstance;
-    const harness = createFakeGantt();
+    it('supports synchronous cancellation across Before* events extending L0 MJCancellableEventArgs', () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ReadOnly: false },
+        });
+        const comp = fixture.componentInstance;
 
-    component.Items = [
-      {
-        ID: 'SAME-DAY-TIME',
-        Name: 'Same Day Timed',
-        StartDate: new Date(2026, 5, 1, 9, 30),
-        EndDate: new Date(2026, 5, 1, 10, 15),
-        Type: 'task',
-      },
-      {
-        ID: 'CROSS-DAY-SHORT',
-        Name: 'Cross Day 24h45m',
-        StartDate: new Date(2026, 5, 1, 9, 30),
-        EndDate: new Date(2026, 5, 2, 10, 15),
-        Type: 'task',
-      },
-      {
-        ID: 'CROSS-DAY-WORK',
-        Name: 'Two Workdays',
-        StartDate: new Date(2026, 5, 1, 9, 0),
-        EndDate: new Date(2026, 5, 2, 17, 0),
-        Type: 'task',
-      },
-      {
-        ID: 'MIDNIGHT-1D',
-        Name: 'Midnight 1 Day',
-        StartDate: new Date(2026, 5, 1, 0, 0),
-        EndDate: new Date(2026, 5, 2, 0, 0),
-        Type: 'task',
-      },
-      {
-        ID: 'MIDNIGHT-7D',
-        Name: 'Midnight 7 Days',
-        StartDate: new Date(2026, 5, 1, 0, 0),
-        EndDate: new Date(2026, 5, 8, 0, 0),
-        Type: 'task',
-      },
-    ];
+        const afterSelect = capture(comp.AfterTaskSelect);
+        comp.BeforeTaskSelect.subscribe((args) => {
+            expect(args instanceof MJCancellableEventArgs).toBe(true);
+            args.Cancel = true;
+            args.CancelReason = 'Policy locked';
+        });
+        expect(comp.SelectTask('task-design', 'api')).toBe(false);
+        expect(comp.SelectedTaskID).toBeNull();
+        expect(afterSelect).toHaveLength(0);
+        expect(comp.LiveAnnouncement).toContain('Policy locked');
 
-    attachFakeGantt(component, harness);
+        const afterLinkCreate = capture(comp.AfterLinkCreate);
+        comp.BeforeLinkCreate.subscribe((args) => {
+            expect(args instanceof MJCancellableEventArgs).toBe(true);
+            args.Cancel = true;
+        });
+        expect(comp.CreateLink('task-docs', 'ms-launch', 'FF', 0, 'api')).toBeNull();
+        expect(afterLinkCreate).toHaveLength(0);
+        expect(comp.Links).toHaveLength(3);
 
-    const byId = new Map(harness.parsedData.map((t) => [String(t.id), t]));
-    expect(byId.get('SAME-DAY-TIME')?.duration).toBe(1);
-    expect(byId.get('CROSS-DAY-SHORT')?.duration).toBe(2);
-    expect(byId.get('CROSS-DAY-WORK')?.duration).toBe(2);
-    expect(byId.get('MIDNIGHT-1D')?.duration).toBe(1);
-    expect(byId.get('MIDNIGHT-7D')?.duration).toBe(7);
-  });
+        const afterLinkDelete = capture(comp.AfterLinkDelete);
+        comp.BeforeLinkDelete.subscribe((args) => {
+            expect(args instanceof MJCancellableEventArgs).toBe(true);
+            args.Cancel = true;
+        });
+        expect(comp.DeleteLink('l1', 'api')).toBe(false);
+        expect(afterLinkDelete).toHaveLength(0);
+        expect(comp.Links).toHaveLength(3);
+    });
 
-  it('P1-9: scales 1% progress (Progress=1, ProgressScale="percent" or raw 0.01) to DHTMLX progress=0.01 (displayed 1%, NOT 100%)', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-    const component = fixture.componentInstance;
-    const harness = createFakeGantt();
+    it('creates and deletes links imperatively when not canceled', () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ReadOnly: false },
+        });
+        const comp = fixture.componentInstance;
+        const created = comp.CreateLink('task-docs', 'ms-launch', 'FF', 2, 'api');
+        expect(created).not.toBeNull();
+        expect(comp.Links).toHaveLength(4);
+        expect(created?.Type).toBe('FF');
+        expect(created?.LagDays).toBe(2);
 
-    component.Items = [
-      { ID: 'PCT-1', Name: 'One Percent Explicit', StartDate: new Date(2026, 5, 1), Progress: 1, ProgressScale: 'percent' },
-      { ID: 'PCT-0', Name: 'Zero Percent Explicit', StartDate: new Date(2026, 5, 1), Progress: 0, ProgressScale: 'percent' },
-      { ID: 'PCT-50', Name: 'Fifty Percent Explicit', StartDate: new Date(2026, 5, 1), Progress: 50, ProgressScale: 'percent' },
-      { ID: 'PCT-100', Name: 'Hundred Percent Explicit', StartDate: new Date(2026, 5, 1), Progress: 100, ProgressScale: 'percent' },
-      { ID: 'FRAC-001', Name: 'Raw 0.01', StartDate: new Date(2026, 5, 1), Progress: 0.01 },
-      { ID: 'FRAC-045', Name: 'Raw 0.45', StartDate: new Date(2026, 5, 1), Progress: 0.45 },
-      { ID: 'IMPLICIT-1', Name: 'Implicit 1%', StartDate: new Date(2026, 5, 1), Progress: 1 },
-      { ID: 'IMPLICIT-75', Name: 'Implicit 75%', StartDate: new Date(2026, 5, 1), Progress: 75 },
-      { ID: 'IMPLICIT-100', Name: 'Implicit 100%', StartDate: new Date(2026, 5, 1), Progress: 100 },
-      { ID: 'FRAC-EXPLICIT-1', Name: 'Explicit Fraction 1.0', StartDate: new Date(2026, 5, 1), Progress: 1, ProgressScale: 'fraction' },
-    ];
+        expect(comp.DeleteLink(created!.ID, 'api')).toBe(true);
+        expect(comp.Links).toHaveLength(3);
+    });
 
-    attachFakeGantt(component, harness);
+    it('expands, collapses, and toggles summary nodes with cancelable BeforeTaskToggle', () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links },
+        });
+        const comp = fixture.componentInstance;
+        expect(comp.VisibleRows).toHaveLength(5);
 
-    const byId = new Map(harness.parsedData.map((t) => [String(t.id), t]));
-    const columns = harness.gantt.config.columns as Array<{ name: string; template?: (obj: DHTask) => string }>;
-    const progressCol = columns.find((c) => c.name === 'progress')!;
+        comp.CollapseAll();
+        expect(comp.VisibleRows).toHaveLength(1);
 
-    expect(byId.get('PCT-1')?.progress).toBeCloseTo(0.01, 6);
-    expect(progressCol.template!(byId.get('PCT-1') as DHTask)).toBe('1%');
-    expect(byId.get('PCT-0')?.progress).toBe(0);
-    expect(progressCol.template!(byId.get('PCT-0') as DHTask)).toBe('0%');
-    expect(byId.get('PCT-50')?.progress).toBeCloseTo(0.5, 6);
-    expect(progressCol.template!(byId.get('PCT-50') as DHTask)).toBe('50%');
-    expect(byId.get('PCT-100')?.progress).toBe(1);
-    expect(progressCol.template!(byId.get('PCT-100') as DHTask)).toBe('100%');
+        comp.ExpandAll();
+        expect(comp.VisibleRows).toHaveLength(5);
+    });
 
-    expect(byId.get('FRAC-001')?.progress).toBeCloseTo(0.01, 6);
-    expect(progressCol.template!(byId.get('FRAC-001') as DHTask)).toBe('1%');
-    expect(byId.get('FRAC-045')?.progress).toBeCloseTo(0.45, 6);
-    expect(progressCol.template!(byId.get('FRAC-045') as DHTask)).toBe('45%');
-    expect(byId.get('IMPLICIT-1')?.progress).toBeCloseTo(0.01, 6);
-    expect(progressCol.template!(byId.get('IMPLICIT-1') as DHTask)).toBe('1%');
-    expect(byId.get('IMPLICIT-75')?.progress).toBeCloseTo(0.75, 6);
-    expect(progressCol.template!(byId.get('IMPLICIT-75') as DHTask)).toBe('75%');
-    expect(byId.get('IMPLICIT-100')?.progress).toBe(1);
-    expect(progressCol.template!(byId.get('IMPLICIT-100') as DHTask)).toBe('100%');
-    expect(byId.get('FRAC-EXPLICIT-1')?.progress).toBe(1);
-    expect(progressCol.template!(byId.get('FRAC-EXPLICIT-1') as DHTask)).toBe('100%');
-  });
+    it('exports valid SVG, formula-safe CSV, and JSON strings', async () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links },
+        });
+        const comp = fixture.componentInstance;
 
-  it('P1-10: ComputeGanttDisplayDurationDays applies exclusive-midnight rule consistently for date-only and datetime spans', () => {
-    // Date-only midnight end: exclusive (Jun 1 -> Jun 3 = 2 days)
-    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 0, 0, 0), new Date(2026, 5, 3, 0, 0, 0))).toBe(2);
-    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 0, 0, 0), new Date(2026, 5, 2, 0, 0, 0))).toBe(1);
-    // Same-day datetime: 1 day
-    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 1, 10, 15, 0))).toBe(1);
-    // Cross-day non-midnight datetime: inclusive (+1 day)
-    expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 2, 10, 15, 0))).toBe(2);
-  });
+        const svg = await comp.Export('svg');
+        const csv = await comp.Export('csv');
+        const json = await comp.Export('json');
+
+        expect(svg).toContain('<svg');
+        expect(svg).toContain('Architecture &amp; Spec');
+        expect(csv).toContain('ID,Name,ParentID');
+        expect(csv).toContain('task-design');
+        const parsed = JSON.parse(json) as Array<{ ID: string }>;
+        expect(parsed).toHaveLength(5);
+    });
+
+    it('preserves exact exclusive-midnight duration & progress normalization helpers', () => {
+        expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 0, 0, 0), new Date(2026, 5, 3, 0, 0, 0))).toBe(2);
+        expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 1, 10, 15, 0))).toBe(1);
+        expect(ComputeGanttDisplayDurationDays(new Date(2026, 5, 1, 9, 30, 0), new Date(2026, 5, 2, 10, 15, 0))).toBe(2);
+        expect(NormalizeGanttProgressPct(1, 'percent')).toBe(1);
+        expect(NormalizeGanttProgressPct(0.01)).toBe(1);
+        expect(NormalizeGanttProgressPct(1, 'fraction')).toBe(100);
+        expect(NormalizeGanttProgressPct(75)).toBe(75);
+    });
+
+    it('matches UUIDs case-insensitively while preserving case sensitivity on non-UUID keys', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                Items: [
+                    { ID: 'A', Name: 'Upper A', StartDate: new Date(2026, 5, 1) },
+                    { ID: 'a', Name: 'Lower a', StartDate: new Date(2026, 5, 2) },
+                    { ID: '550E8400-E29B-41D4-A716-446655440000', Name: 'UUID Task', StartDate: new Date(2026, 5, 3) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        expect(comp.SelectTask('a', 'api')).toBe(true);
+        expect(comp.SelectedTaskID).toBe('a');
+        expect(comp.SelectTask('550e8400-e29b-41d4-a716-446655440000', 'api')).toBe(true);
+        expect(comp.SelectedTaskID).toBe('550E8400-E29B-41D4-A716-446655440000');
+    });
+
+    it('F-4: normalizes timed non-milestone tasks to exclusive-end spans and only treats explicit milestones or Duration 0 as milestones', () => {
+        const sameDayTimed = ResolveItemDates({
+            ID: 'timed-1',
+            Name: 'Quick Review',
+            Type: 'task',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 1, 10, 15, 0),
+        });
+        expect(sameDayTimed.IsMilestone).toBe(false);
+        expect(sameDayTimed.StartDate).toEqual(new Date(2026, 5, 1, 0, 0, 0));
+        expect(sameDayTimed.EndDate).toEqual(new Date(2026, 5, 2, 0, 0, 0));
+
+        const multiDayTimed = ResolveItemDates({
+            ID: 'timed-2',
+            Name: 'Multi-day Rollout',
+            Type: 'task',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 3, 10, 15, 0),
+        });
+        expect(multiDayTimed.IsMilestone).toBe(false);
+        expect(multiDayTimed.StartDate).toEqual(new Date(2026, 5, 1, 0, 0, 0));
+        expect(multiDayTimed.EndDate).toEqual(new Date(2026, 5, 4, 0, 0, 0));
+
+        const explicitMilestone = ResolveItemDates({
+            ID: 'ms-1',
+            Name: 'Launch Gate',
+            Type: 'milestone',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 3, 10, 15, 0),
+        });
+        expect(explicitMilestone.IsMilestone).toBe(true);
+        expect(explicitMilestone.EndDate).toEqual(explicitMilestone.StartDate);
+
+        const zeroDuration = ResolveItemDates({
+            ID: 'zd-1',
+            Name: 'Zero Duration',
+            StartDate: new Date(2026, 5, 1, 0, 0, 0),
+            Duration: 0,
+        });
+        expect(zeroDuration.IsMilestone).toBe(true);
+        expect(zeroDuration.EndDate).toEqual(zeroDuration.StartDate);
+
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                ReadOnly: false,
+                Items: [
+                    {
+                        ID: 'timed-1',
+                        Name: 'Quick Review',
+                        Type: 'task',
+                        StartDate: new Date(2026, 5, 1, 9, 30, 0),
+                        EndDate: new Date(2026, 5, 1, 10, 15, 0),
+                    },
+                    {
+                        ID: 'timed-2',
+                        Name: 'Multi-day Rollout',
+                        Type: 'task',
+                        StartDate: new Date(2026, 5, 1, 9, 30, 0),
+                        EndDate: new Date(2026, 5, 3, 10, 15, 0),
+                    },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const row1 = comp.VisibleRows.find((r) => r.ID === 'timed-1')!;
+        const row2 = comp.VisibleRows.find((r) => r.ID === 'timed-2')!;
+        expect(row1.IsMilestone).toBe(false);
+        expect(row1.DurationDays).toBe(1);
+        expect(row2.IsMilestone).toBe(false);
+        expect(row2.DurationDays).toBe(3);
+        expect(row2.EndDate).toEqual(new Date(2026, 5, 4, 0, 0, 0));
+    });
+
+    it('F-2: derives CPM durations in working days so weekend-spanning tasks stay stable under AutoSchedule and compute exact critical path', () => {
+        // AutoSchedule OFF: C (Jun 1 Mon -> Jun 19 Fri exclusive = 14 working days) vs E (Jun 15 Mon -> Jun 22 Mon exclusive = 5 working days, ends last)
+        const offFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: false,
+                Items: [
+                    { ID: 'C', Name: 'Task C', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 19) },
+                    { ID: 'E', Name: 'Task E', StartDate: new Date(2026, 5, 15), EndDate: new Date(2026, 5, 22) },
+                ],
+            },
+        });
+        const rowC = offFixture.componentInstance.VisibleRows.find((r) => r.ID === 'C')!;
+        const rowE = offFixture.componentInstance.VisibleRows.find((r) => r.ID === 'E')!;
+        expect(rowC.IsCritical).toBe(false);
+        expect(rowC.TotalFloat).toBe(1);
+        expect(rowE.IsCritical).toBe(true);
+        expect(rowE.TotalFloat).toBe(0);
+
+        // AutoSchedule ON: Jun 1 (Mon) -> Jun 8 (Mon) normalizes to exclusive Sat Jun 6 (5 calendar / 5 working days) before edits and across 3 successive +7d cascades
+        const onFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Task A', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                    { ID: 'B', Name: 'Task B', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 15) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const comp = onFixture.componentInstance;
+        const calSpan = (id: string): number => {
+            const row = comp.VisibleRows.find((r) => r.ID === id)!;
+            return Math.round((row.EndDate.getTime() - row.StartDate.getTime()) / 86_400_000);
+        };
+        expect(calSpan('A')).toBe(5);
+        expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(new Date(2026, 5, 6));
+        expect(calSpan('B')).toBe(5);
+
+        for (let step = 1; step <= 3; step++) {
+            const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            const nextStart = new Date(rowA.StartDate.getFullYear(), rowA.StartDate.getMonth(), rowA.StartDate.getDate() + 7);
+            const nextEnd = new Date(rowA.EndDate.getFullYear(), rowA.EndDate.getMonth(), rowA.EndDate.getDate() + 7);
+            (comp as unknown as {
+                rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+            }).rescheduleTaskByDays(rowA, 7, 'keyboard');
+            expect(calSpan('A')).toBe(5);
+            expect(calSpan('B')).toBe(5);
+            expect(comp.VisibleRows.find((r) => r.ID === 'A')!.StartDate).toEqual(nextStart);
+            expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(nextEnd);
+        }
+    });
+
+    it('F-3: emits post-cascade dates and ItemChanged for every task moved by an AutoSchedule cascade', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Predecessor', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 4) },
+                    { ID: 'B', Name: 'Successor', StartDate: new Date(2026, 5, 4), EndDate: new Date(2026, 5, 8) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const itemChangedEvents = capture(comp.ItemChanged);
+        const afterRescheduleEvents = capture(comp.AfterTaskReschedule);
+
+        // Move A forward by +1 day (Jun 1 -> Jun 2); B must cascade from Jun 4 to Jun 5 (ending Jun 9)
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, 1, 'keyboard');
+
+        expect(afterRescheduleEvents).toHaveLength(1);
+        expect(afterRescheduleEvents[0].NewStartDate).toEqual(new Date(2026, 5, 2));
+        expect(afterRescheduleEvents[0].NewEndDate).toEqual(new Date(2026, 5, 5));
+
+        expect(itemChangedEvents).toHaveLength(2);
+        const changedA = itemChangedEvents.find((e) => e.Item.ID === 'A')!;
+        const changedB = itemChangedEvents.find((e) => e.Item.ID === 'B')!;
+        expect(changedA.NewStartDate).toEqual(new Date(2026, 5, 2));
+        expect(changedA.NewEndDate).toEqual(new Date(2026, 5, 5));
+        expect(changedB.NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(changedB.NewEndDate).toEqual(new Date(2026, 5, 9));
+
+        // Moving A onto Saturday (Jun 6) snaps to Monday (Jun 8) under working calendar; emitted event reports applied Monday!
+        itemChangedEvents.length = 0;
+        afterRescheduleEvents.length = 0;
+        const rowAAfter = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowAAfter, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowAAfter, 4, 'keyboard');
+
+        expect(afterRescheduleEvents).toHaveLength(1);
+        expect(afterRescheduleEvents[0].NewStartDate).toEqual(new Date(2026, 5, 8));
+        expect(afterRescheduleEvents[0].DeltaDays).toBe(6);
+        expect(itemChangedEvents.find((e) => e.Item.ID === 'A')!.NewStartDate).toEqual(new Date(2026, 5, 8));
+        expect(itemChangedEvents.find((e) => e.Item.ID === 'B')!.NewStartDate).toEqual(new Date(2026, 5, 11));
+    });
+
+    it('F-5: OnExportClick emits cancelable Before/AfterExport, downloads non-empty output, and never announces success when empty', async () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ShowToolbar: true },
+        });
+        const comp = fixture.componentInstance;
+
+        const beforeEvents = capture(comp.BeforeExport);
+        const afterEvents = capture(comp.AfterExport);
+        const origCreateObjectURL = URL.createObjectURL;
+        const origRevokeObjectURL = URL.revokeObjectURL;
+        const createObjectURL = vi.fn(() => 'blob:mock-export');
+        const revokeObjectURL = vi.fn();
+        URL.createObjectURL = createObjectURL;
+        URL.revokeObjectURL = revokeObjectURL;
+        const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+        try {
+            // 1. Successful CSV export downloads and emits BeforeExport + AfterExport
+            await comp.OnExportClick('csv');
+            expect(beforeEvents).toHaveLength(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(beforeEvents[0].Format).toBe('csv');
+            expect(beforeEvents[0].Content).toContain('task-design');
+            expect(createObjectURL).toHaveBeenCalledTimes(1);
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(comp.LiveAnnouncement).toContain('Exported Gantt chart as CSV');
+
+            // 2. Canceling BeforeExport prevents download and AfterExport
+            const cancelSub = comp.BeforeExport.subscribe((args) => {
+                args.Cancel = true;
+                args.CancelReason = 'Blocked by policy';
+            });
+            await comp.OnExportClick('json');
+            cancelSub.unsubscribe();
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(comp.LiveAnnouncement).toContain('Blocked by policy');
+
+            // 3. Empty output (mocked) does NOT download, emit AfterExport, or announce success
+            const exportSpy = vi.spyOn(comp, 'Export').mockResolvedValue('');
+            await comp.OnExportClick('png');
+            exportSpy.mockRestore();
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(comp.LiveAnnouncement).toContain('Export failed');
+            expect(comp.LiveAnnouncement).not.toContain('Exported Gantt chart as PNG');
+        } finally {
+            clickSpy.mockRestore();
+            URL.createObjectURL = origCreateObjectURL;
+            URL.revokeObjectURL = origRevokeObjectURL;
+        }
+    });
+
+    it('N-2: uses exclusive working-day end on Friday-ending resize -1 and snaps Monday move -1 backward to Friday', () => {
+        // 1. Friday-ending task (Mon Jun 1 -> Mon Jun 8 exclusive = 5 working days, ending Fri Jun 5 inclusive)
+        const resizeFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Week Sprint', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                ],
+            },
+        });
+        const resizeComp = resizeFixture.componentInstance;
+        const resizeItemChanged = capture(resizeComp.ItemChanged);
+        const afterResize = capture(resizeComp.AfterTaskResize);
+        const sprintRow = resizeComp.VisibleRows.find((r) => r.ID === 'A')!;
+        (resizeComp as unknown as {
+            resizeTaskEdgeByDays: (row: typeof sprintRow, edge: 'start' | 'end', delta: number, method: 'keyboard') => void;
+        }).resizeTaskEdgeByDays(sprintRow, 'end', -1, 'keyboard');
+
+        // Initial normalized exclusive end after Fri Jun 5 is Sat Jun 6 (5 working days); resize -1 shrinks to Fri Jun 5 (4 working days)
+        expect(sprintRow.EndDate).toEqual(new Date(2026, 5, 6));
+        expect(afterResize).toHaveLength(1);
+        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 5));
+        expect(resizeItemChanged).toHaveLength(1);
+        expect(resizeItemChanged[0].NewStartDate).toEqual(new Date(2026, 5, 1));
+        expect(resizeItemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 5));
+        expect(resizeComp.Items[0].EndDate).toEqual(new Date(2026, 5, 5));
+
+        // 2. Monday move -1 snaps backward to Friday Jun 5 (NOT forward back to Monday Jun 8) and cascades successor
+        const moveFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Task A', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 11) },
+                    { ID: 'B', Name: 'Task B', StartDate: new Date(2026, 5, 11), EndDate: new Date(2026, 5, 13) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const moveComp = moveFixture.componentInstance;
+        const moveItemChanged = capture(moveComp.ItemChanged);
+        const afterReschedule = capture(moveComp.AfterTaskReschedule);
+        const rowA = moveComp.VisibleRows.find((r) => r.ID === 'A')!;
+        (moveComp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, -1, 'keyboard');
+
+        expect(afterReschedule).toHaveLength(1);
+        expect(afterReschedule[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(afterReschedule[0].NewEndDate).toEqual(new Date(2026, 5, 10));
+        expect(afterReschedule[0].DeltaDays).toBe(-3);
+
+        expect(moveItemChanged).toHaveLength(1);
+        const changedA = moveItemChanged[0];
+        expect(changedA.Item.ID).toBe('A');
+        expect(changedA.NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(changedA.NewEndDate).toEqual(new Date(2026, 5, 10));
+        // Untouched Friday-ending successor B already has exclusive end Sat Jun 13 from BuildGanttViewModel -> zero spurious ItemChanged
+        expect(moveItemChanged.find((e) => e.Item.ID === 'B')).toBeUndefined();
+    });
+
+    it('N-3: emits zero spurious ItemChanged for untouched Friday-ending tasks when another task updates', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Active Task', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 4) },
+                    { ID: 'F', Name: 'Friday Task', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 15) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const friRowBefore = comp.VisibleRows.find((r) => r.ID === 'F')!;
+        expect(friRowBefore.EndDate).toEqual(new Date(2026, 5, 13));
+
+        const itemChanged = capture(comp.ItemChanged);
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, 1, 'keyboard');
+
+        expect(itemChanged).toHaveLength(1);
+        expect(itemChanged[0].Item.ID).toBe('A');
+        expect(itemChanged.find((e) => e.Item.ID === 'F')).toBeUndefined();
+        expect(comp.VisibleRows.find((r) => r.ID === 'F')!.EndDate).toEqual(new Date(2026, 5, 13));
+    });
+
+    it('N-2/N-3: steps resize-end -1, -1, +1, +1, +1 cleanly across Friday/Saturday exclusive boundary', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Sprint', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const resize = (delta: number): void => {
+            const row = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            (comp as unknown as {
+                resizeTaskEdgeByDays: (r: typeof row, edge: 'start' | 'end', d: number, method: 'keyboard') => void;
+            }).resizeTaskEdgeByDays(row, 'end', delta, 'keyboard');
+        };
+        const current = () => {
+            const row = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            return {
+                end: row.EndDate,
+                workingDays: CountWorkingDays(row.StartDate, row.EndDate),
+            };
+        };
+
+        // Initial: Mon Jun 1 -> Sat Jun 6 (5 working days: Mon–Fri)
+        expect(current()).toEqual({ end: new Date(2026, 5, 6), workingDays: 5 });
+
+        resize(-1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 5), workingDays: 4 });
+
+        resize(-1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 4), workingDays: 3 });
+
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 5), workingDays: 4 });
+
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 6), workingDays: 5 });
+
+        // +1 from Saturday exclusive end must advance across the weekend to Tue Jun 9 (6 working days)
+        resize(1);
+        expect(current()).toEqual({ end: new Date(2026, 5, 9), workingDays: 6 });
+    });
+
+    it('N-2/N-3: Monday resize-start -1 snaps start to Friday and computes duration from snapped start', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Monday Task', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 11) },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const itemChanged = capture(comp.ItemChanged);
+        const afterResize = capture(comp.AfterTaskResize);
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        expect(CountWorkingDays(rowA.StartDate, rowA.EndDate)).toBe(3);
+
+        (comp as unknown as {
+            resizeTaskEdgeByDays: (r: typeof rowA, edge: 'start' | 'end', d: number, method: 'keyboard') => void;
+        }).resizeTaskEdgeByDays(rowA, 'start', -1, 'keyboard');
+
+        const updated = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        expect(updated.StartDate).toEqual(new Date(2026, 5, 5));
+        expect(updated.EndDate).toEqual(new Date(2026, 5, 11));
+        expect(CountWorkingDays(updated.StartDate, updated.EndDate)).toBe(4);
+        expect(afterResize).toHaveLength(1);
+        expect(afterResize[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 11));
+        expect(itemChanged).toHaveLength(1);
+        expect(itemChanged[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(itemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 11));
+    });
 });

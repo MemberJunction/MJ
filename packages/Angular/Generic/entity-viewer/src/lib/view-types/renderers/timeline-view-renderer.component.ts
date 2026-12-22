@@ -19,6 +19,8 @@ import {
 } from '@memberjunction/ng-timeline';
 import {
   AfterZoomChangeEventArgs,
+  BeforeLinkCreateEventArgs,
+  BeforeProgressChangeEventArgs,
   ComputeGanttDisplayDurationDays,
   GanttColumnDef,
   GanttItemChangedEvent,
@@ -280,9 +282,12 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
             [ShowProgress]="HasProgressField"
             [EnableZoom]="true"
             [EnableTooltips]="true"
+            [EnableQuickAdd]="false"
             (ItemClicked)="OnGanttItemClicked($event)"
             (ItemDoubleClicked)="OnGanttItemDoubleClicked($event)"
             (ItemChanged)="OnGanttItemChanged($event)"
+            (BeforeLinkCreate)="OnBeforeLinkCreate($event)"
+            (BeforeProgressChange)="OnGanttBeforeProgressChange($event)"
             (AfterZoomChange)="OnGanttAfterZoomChange($event)">
           </mj-gantt-chart>
         }
@@ -703,6 +708,18 @@ export class TimelineViewRendererComponent
     if (this.isTimelineZoomLevel(event.Level) && event.Level !== this.ZoomLevel) {
       this.SetZoomLevel(event.Level);
     }
+  }
+
+  /** Cancels in-chart link creation so users cannot create unsaved dependency links. */
+  public OnBeforeLinkCreate(event: BeforeLinkCreateEventArgs): void {
+    event.Cancel = true;
+    event.CancelReason = 'Dependency link creation is not enabled in this view.';
+  }
+
+  /** Cancels in-chart progress edits so drags or keyboard nudges never leave unsaved state. */
+  public OnGanttBeforeProgressChange(event: BeforeProgressChangeEventArgs): void {
+    event.Cancel = true;
+    event.CancelReason = 'Progress editing is not enabled in this view.';
   }
 
   public async OnGanttItemChanged(event: GanttItemChangedEvent): Promise<boolean> {

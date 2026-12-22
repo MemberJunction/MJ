@@ -94,7 +94,6 @@
     "date-fns": "^4.1.0",
     "date-fns-tz": "^3.2.0",
     "debug": "^4.4.3",
-    "dhtmlx-gantt": "^9.1.1",
     "diff": "8.0.3",
     "docx": "^9.5.1",
     "dompurify": "^3.3.0",

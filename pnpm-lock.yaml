@@ -9014,12 +9014,9 @@ importers:
       '@angular/core':
         specifier: ^21.2.22
         version: 21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0)
-      '@memberjunction/global':
+      '@memberjunction/display-core':
         specifier: 6.3.0-edge.6
-        version: link:../../../MJGlobal
-      dhtmlx-gantt:
-        specifier: ^9.1.1
-        version: 9.1.1
+        version: link:../../../UI/display-core
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -10890,12 +10887,12 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../../MJGlobal
+      '@memberjunction/ng-gantt':
+        specifier: 6.3.0-edge.6
+        version: link:../gantt
       '@memberjunction/ng-shared-generic':
         specifier: 6.3.0-edge.6
         version: link:../shared
-      dhtmlx-gantt:
-        specifier: ^9.1.1
-        version: 9.1.1
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
@@ -14870,9 +14867,6 @@ importers:
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
-      dhtmlx-gantt:
-        specifier: ^9.1.1
-        version: 9.1.1
       diff:
         specifier: 8.0.3
         version: 8.0.3
@@ -28873,9 +28867,6 @@ packages:
 
   dfa@1.2.0:
     resolution: {integrity: sha512-ED3jP8saaweFTjeGX8HQPjeC1YYyZs98jGNZx6IiBvxW7JG5v492kamAQB3m2wop07CvU/RQmzcKr6bgcC5D/Q==}
-
-  dhtmlx-gantt@9.1.1:
-    resolution: {integrity: sha512-ym4m+kHHFJfeI3JYs7PdfQb31uqfbA44qrBxuc3mye9kx6Q+uc4dg6zxAXr7ll+6G9ccRcGZqk2fKfBqwCMp3w==}
 
   diff-match-patch@1.0.5:
     resolution: {integrity: sha512-IayShXAgj/QMXgB0IWmKx+rOPuGMhqm5w6jvFxmVenXKIzRqTAAsbBPT3kWQeGANj3jGgvcvv4yK6SxqYmikgw==}
@@ -48068,8 +48059,6 @@ snapshots:
   devtools-protocol@0.0.1704951: {}
 
   dfa@1.2.0: {}
-
-  dhtmlx-gantt@9.1.1: {}
 
   diff-match-patch@1.0.5: {}
 
