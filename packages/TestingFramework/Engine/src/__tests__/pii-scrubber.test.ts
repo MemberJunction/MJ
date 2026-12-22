@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PIIScrubber } from '../replay/pii-scrubber';
+import { CreateDefaultRedactionProfile, PIIScrubber } from '../replay/pii-scrubber';
 
 function buildFakeJwt(): string {
     const header = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString('base64url');
@@ -475,7 +475,7 @@ describe('PIIScrubber', () => {
             { label: '100KB alphanumeric A', value: 'A'.repeat(100_000) },
             { label: '100KB hex', value: 'abcdef0123456789'.repeat(6_250) },
             { label: '100KB dotted', value: 'a.'.repeat(50_000) },
-            { label: '100KB zero-padded base64 data URI', value: `data:image/png;base64,${'A'.repeat(100_000)}` },
+            { label: '100KB zero-padded base64 data URI', value: `data:image/png;base64,${'0'.repeat(50_000)}${'A'.repeat(50_000)}` },
             { label: '100KB spaced digits', value: '1 '.repeat(50_000) },
         ];
 
@@ -540,5 +540,67 @@ describe('PIIScrubber', () => {
             expect(result.VerifiedClean).toBe(true);
             expect(result.Value).toBe(raw);
         }
+    });
+
+    it('redacts AWS_SECRET_ACCESS_KEY, Azure AccountKey/SharedAccessKey, and SQL Pwd= inline and in JSON fragments', () => {
+        const awsSecret = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
+        const azureAccountKey = 'Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==';
+        const azureSasKey = 'abc123def456ghi789=';
+        const sqlPwd = 'MySqlSecretPass!1';
+
+        const samples: Array<{ raw: string; leaked: string[]; preserved?: string[] }> = [
+            { raw: `AWS_SECRET_ACCESS_KEY=${awsSecret}`, leaked: [awsSecret], preserved: ['AWS_SECRET_ACCESS_KEY='] },
+            { raw: `export aws_secret_access_key="${awsSecret}"`, leaked: [awsSecret], preserved: ['aws_secret_access_key='] },
+            { raw: `Tool returned: {"AWS_SECRET_ACCESS_KEY":"${awsSecret}"} ok`, leaked: [awsSecret] },
+            { raw: `Error: {\\"AWS_SECRET_ACCESS_KEY\\":\\"${awsSecret}\\"}`, leaked: [awsSecret] },
+            {
+                raw: `DefaultEndpointsProtocol=https;AccountName=myacct;AccountKey=${azureAccountKey};EndpointSuffix=core.windows.net`,
+                leaked: [azureAccountKey],
+                preserved: ['AccountName=myacct', 'EndpointSuffix=core.windows.net'],
+            },
+            {
+                raw: `Endpoint=sb://myns.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=${azureSasKey}`,
+                leaked: [azureSasKey],
+                preserved: ['SharedAccessKeyName=RootManageSharedAccessKey'],
+            },
+            { raw: `Tool returned: {"AccountKey":"${azureAccountKey}","SharedAccessKey":"${azureSasKey}"} ok`, leaked: [azureAccountKey, azureSasKey] },
+            {
+                raw: `Server=tcp:myserver.database.windows.net,1433;Database=mydb;User Id=admin;Pwd=${sqlPwd};Encrypt=true;`,
+                leaked: [sqlPwd],
+                preserved: ['Database=mydb', 'User Id=admin', 'Encrypt=true'],
+            },
+            { raw: 'pwd=shortpass; ok', leaked: ['shortpass'] },
+            { raw: `Tool returned: {"Pwd":"${sqlPwd}"} ok`, leaked: [sqlPwd] },
+        ];
+
+        for (const sample of samples) {
+            const scrubber = new PIIScrubber();
+            expect(scrubber.VerifyClean(sample.raw), `expected VerifyClean=false for ${sample.raw}`).toBe(false);
+            const result = scrubber.ScrubValue(sample.raw);
+            const output = String(result.Value);
+            expect(result.VerifiedClean, `expected VerifiedClean=true for ${sample.raw}`).toBe(true);
+            expect(result.Hits.SecretFields, `expected secret hit for ${sample.raw}`).toBeGreaterThanOrEqual(1);
+            for (const secret of sample.leaked) {
+                expect(output, `expected ${secret} removed from ${output}`).not.toContain(secret);
+            }
+            for (const keep of sample.preserved ?? []) {
+                expect(output, `expected ${keep} preserved in ${output}`).toContain(keep);
+            }
+        }
+    });
+
+    it('keeps strict default redaction active for an unknown RedactionProfileId', () => {
+        const profile = CreateDefaultRedactionProfile('unknown-profile-v99');
+        const scrubber = new PIIScrubber(profile);
+        expect(scrubber.ProfileId).toBe('unknown-profile-v99');
+
+        const raw = 'email=ops@example.com; Pwd=secret-value; 4111 1111 1111 1111 12/27';
+        expect(scrubber.VerifyClean(raw)).toBe(false);
+        const result = scrubber.ScrubValue(raw);
+        expect(result.VerifiedClean).toBe(true);
+        const output = String(result.Value);
+        expect(output).not.toContain('ops@example.com');
+        expect(output).not.toContain('secret-value');
+        expect(output.replace(/\D/g, '')).not.toContain('4111111111111111');
     });
 });

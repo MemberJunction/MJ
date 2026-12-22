@@ -260,4 +260,38 @@ describe('run-tape-builder', () => {
             expect(tape.Steps[0].Status).toBe(status);
         }
     });
+
+    it('applies strict default redaction rules when given an unknown RedactionProfileId', () => {
+        const agentTape = BuildAgentRunTape(
+            {
+                Run: {
+                    ID: RUN_ID,
+                    Status: 'Completed',
+                    Success: true,
+                    StartingPayload: '{"email":"ops@example.com","password":"top-secret-password"}',
+                },
+                Steps: [],
+            },
+            { RedactionProfileId: 'nonexistent-profile-v99' },
+        );
+        expect(agentTape.RedactionProfileId).toBe('nonexistent-profile-v99');
+        expect(agentTape.Redaction.VerifiedClean).toBe(true);
+        expect(JSON.stringify(agentTape.InputSummary)).not.toContain('ops@example.com');
+        expect(JSON.stringify(agentTape.InputSummary)).not.toContain('top-secret-password');
+
+        const promptTape = BuildPromptRunTape(
+            {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                Messages: '[{"role":"user","content":"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}]',
+                Result: 'Server=tcp:db;Pwd=SqlSecret99;Encrypt=true;',
+            },
+            { RedactionProfileId: 'nonexistent-profile-v99' },
+        );
+        expect(promptTape.RedactionProfileId).toBe('nonexistent-profile-v99');
+        expect(promptTape.Redaction.VerifiedClean).toBe(true);
+        expect(JSON.stringify(promptTape)).not.toContain('wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY');
+        expect(JSON.stringify(promptTape)).not.toContain('SqlSecret99');
+    });
 });

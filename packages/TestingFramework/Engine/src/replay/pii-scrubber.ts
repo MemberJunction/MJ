@@ -646,7 +646,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'inline-secret-assignment',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /((?:(?:\\?["'])token(?:\\?["'])|(?:\\?["'])?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|private[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)(?:\\?["'])?)\s*[:=]\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&\\]+)/gi,
+            Pattern: /((?:(?:\\?["'])token(?:\\?["'])|(?:\\?["'])?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|pwd|private[_-]?key|secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|account[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)(?:\\?["'])?)\s*[:=]\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&\\]+)/gi,
             ValueGroup: 2,
             ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
