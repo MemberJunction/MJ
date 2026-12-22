@@ -506,21 +506,21 @@ describe('GeminiRealtimeClient (extended)', () => {
             // Model remains busy in non-blocking mode
             expect(client.IsBusy).toBe(true);
 
-            // Send tool result
+            // Send tool result (no explicit 'interrupt' hint on DeepThinking / !supportsScheduling)
+            // -> queued behind active speech so it cannot cut off the model mid-sentence.
             client.SendToolResult('call-1', '{"found":true}');
-            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses).toHaveLength(0);
 
             // Critical invariant (Punch List item 9 / Hazard 4.1):
             // No bare turnComplete: true was sent to interrupt active generation!
             expect(client.Fake.ClientContents).toHaveLength(1);
 
-            // When IDLE eventually arrives, the deferred openClientTurn is safely committed
+            // When IDLE eventually arrives, the queued tool response drains safely without interrupting speech
             client.Emit({
                 interactionStatus: 'IDLE',
             } as unknown as LiveServerMessage);
 
-            expect(client.Fake.ClientContents).toHaveLength(2);
-            expect(client.Fake.ClientContents[1]).toEqual({ turnComplete: true });
+            expect(client.Fake.ToolResponses).toHaveLength(1);
             expect(client.IsBusy).toBe(false);
         });
 
@@ -747,6 +747,105 @@ describe('GeminiRealtimeClient (extended)', () => {
             } as LiveServerMessage);
 
             expect(client.Fake.ClientContents).toHaveLength(1);
+        });
+
+        it('defaults omitted scheduling to WHEN_IDLE on non-blocking sessions that support scheduling', async () => {
+            const client = new GeminiTestClient();
+            await client.Connect(
+                makeGeminiConfig({
+                    model: 'gemini-live-1',
+                    config: {},
+                    idleSignal: 'turnComplete',
+                    supportsScheduling: true,
+                    supportsBlocking: false,
+                }),
+                new FakeMediaStream([new FakeTrack()])
+            );
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-default', name: 'ScreenShare', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-default', JSON.stringify({ opened: true }));
+            expect(client.Fake.ToolResponses[0].functionResponses[0].scheduling).toBe('WHEN_IDLE');
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-interrupt', name: 'StopTool', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-interrupt', JSON.stringify({ ok: true, __mj_scheduling: 'interrupt' }));
+            expect(client.Fake.ToolResponses[1].functionResponses[0].scheduling).toBe('INTERRUPT');
+        });
+
+        it('queues non-blocking tool results behind active speech when scheduling is unsupported unless interrupt is explicit', async () => {
+            const client = new GeminiTestClient();
+            await client.Connect(
+                makeGeminiConfig({
+                    model: 'gemini-3.8-live-extended-thinking',
+                    config: {},
+                    idleSignal: 'interactionStatus',
+                    supportsScheduling: false,
+                    supportsBlocking: false,
+                }),
+                new FakeMediaStream([new FakeTrack()])
+            );
+
+            client.Emit({
+                serverContent: { outputTranscription: { text: 'Still speaking' } },
+            } as LiveServerMessage);
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-quiet', name: 'ScreenShare', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-quiet', JSON.stringify({ opened: true }));
+            expect(client.Fake.ToolResponses).toHaveLength(0);
+
+            client.Emit({
+                toolCall: { functionCalls: [{ id: 'c-urgent', name: 'Cancel', args: {} }] },
+            } as LiveServerMessage);
+            client.SendToolResult('c-urgent', JSON.stringify({ cancelled: true, __mj_scheduling: 'interrupt' }));
+            expect(client.Fake.ToolResponses).toHaveLength(1);
+            expect(client.Fake.ToolResponses[0].functionResponses[0].id).toBe('c-urgent');
+
+            client.Emit({
+                interactionStatus: 'IDLE',
+            } as unknown as LiveServerMessage);
+            expect(client.Fake.ToolResponses).toHaveLength(2);
+            expect(client.Fake.ToolResponses[1].functionResponses[0].id).toBe('c-quiet');
+        });
+
+        it('holds SendContextNote while buffered audio is still playing and flushes once playback finishes', async () => {
+            vi.useFakeTimers();
+            try {
+                const client = new GeminiTestClient();
+                await client.Connect(
+                    makeGeminiConfig({
+                        model: 'gemini-live-1',
+                        config: {},
+                        idleSignal: 'turnComplete',
+                        supportsScheduling: true,
+                        supportsBlocking: false,
+                    }),
+                    new FakeMediaStream([new FakeTrack()])
+                );
+
+                // Audio is actively playing out even though generationComplete cleared responseActive
+                client.Playback.IsPlaying = true;
+                client.Emit({
+                    serverContent: { generationComplete: true },
+                } as LiveServerMessage);
+
+                client.SendContextNote('Desktop control note');
+                expect(client.Fake.ClientContents).toHaveLength(0);
+
+                // Still playing after one poll tick — must remain queued
+                await vi.advanceTimersByTimeAsync(60);
+                expect(client.Fake.ClientContents).toHaveLength(0);
+
+                // Playback finishes — next drain check flushes the queued note cleanly
+                client.Playback.IsPlaying = false;
+                await vi.advanceTimersByTimeAsync(60);
+                expect(client.Fake.ClientContents).toHaveLength(1);
+            } finally {
+                vi.useRealTimers();
+            }
         });
     });
 
