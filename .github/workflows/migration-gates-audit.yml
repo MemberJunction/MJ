@@ -91,8 +91,35 @@ jobs:
             fi
           }
 
-          run_audit "EntityField Sequence (--all)" node .github/scripts/check-migration-entityfield-sequence.mjs --all
-          run_audit "spDeleteUnneededEntityFields (--all)" node .github/scripts/check-migration-no-prune.mjs --all
+          run_informational_audit() {
+            local label="$1"
+            local finding_pattern="$2"
+            shift 2
+            local out rc
+            out=$(mktemp)
+            # Capture the script's real exit code directly (never pipe to tail/head/grep).
+            if "$@" >"$out" 2>&1; then
+              rc=0
+            else
+              rc=$?
+            fi
+            cat "$out"
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::${label} failed (exit ${rc})"
+              echo "| ${label} | findings | ${rc} |" >> "$summary"
+            elif grep -Eq "$finding_pattern" "$out"; then
+              echo "::warning::${label} reported informational findings (exit 0)"
+              echo "| ${label} | findings | 0 (informational) |" >> "$summary"
+            else
+              echo "| ${label} | pass | 0 |" >> "$summary"
+            fi
+            rm -f "$out"
+          }
+
+          run_informational_audit "EntityField Sequence (--all)" 'committed migration\(s\) carry a literal Sequence' \
+            node .github/scripts/check-migration-entityfield-sequence.mjs --all
+          run_informational_audit "spDeleteUnneededEntityFields (--all)" '\(informational\)' \
+            node .github/scripts/check-migration-no-prune.mjs --all
           run_audit "CodeGen tail (full repo)" node .github/scripts/check-codegen-tail.mjs
           run_audit "Migration filenames (full tree)" ./.github/scripts/validate-migration-filenames.sh
 

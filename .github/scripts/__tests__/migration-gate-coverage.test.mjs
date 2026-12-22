@@ -112,6 +112,12 @@ describe('migration gate forward-only blind spot coverage (#4384)', () => {
         expect(audit).not.toMatch(/check-(?:migration|codegen)[^\n]*\|\s*(?:tail|head|grep)\b/);
         expect(audit).not.toMatch(/validate-migration-filenames\.sh[^\n]*\|\s*(?:tail|head|grep)\b/);
 
+        // Informational --all sweeps always exit 0 even with hits, so they must report
+        // findings via run_informational_audit rather than unconditionally logging pass | 0.
+        expect(audit).toContain('run_informational_audit "EntityField Sequence (--all)"');
+        expect(audit).toContain('run_informational_audit "spDeleteUnneededEntityFields (--all)"');
+        expect(audit).toContain('0 (informational)');
+
         // Advisory ID-determinism script must isolate GITHUB_OUTPUT/GITHUB_STEP_SUMMARY so hits
         // are reported accurately as findings and appended after the summary table.
         expect(audit).toContain('GITHUB_OUTPUT="$det_gh_out"');
