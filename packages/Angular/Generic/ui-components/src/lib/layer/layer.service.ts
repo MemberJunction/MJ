@@ -109,11 +109,13 @@ export class MJLayerService implements OnDestroy {
   private documentKeydownAttached = false;
 
   private readonly onDocumentKeydown = (event: KeyboardEvent): void => {
+    const topmost = this.stack.at(-1);
     if (event.key === 'Tab') {
-      this.recaptureLostTab(event);
+      if (!topmost || !this.tabOutOfMenu(event, topmost)) {
+        this.recaptureLostTab(event);
+      }
       return;
     }
-    const topmost = this.stack.at(-1);
     if (!topmost) {
       return;
     }
@@ -156,7 +158,7 @@ export class MJLayerService implements OnDestroy {
       this.focusInitial(request.Id, overlayRef.overlayElement, request.PanelElement);
     }
 
-    const focusGuards = this.createFocusGuards(overlayRef.overlayElement, request, anchorEl);
+    const focusGuards = this.createFocusGuards(overlayRef.overlayElement, request, anchorEl, isWorkedIn);
     const subscriptions = this.attachOverlaySubscriptions(overlayRef, request, anchorEl);
 
     this.stack.push({
@@ -489,13 +491,15 @@ export class MJLayerService implements OnDestroy {
   }
 
   /**
-   * A modal layer wraps Tab at its ends. A popover, menu or toast over a modal layer hands Tab back
-   * to its anchor inside that modal, or to the modal itself. Any other layer leaves Tab alone.
+   * A modal layer wraps Tab at its ends. An anchored popover or menu closes and lets Tab carry on
+   * from its anchor. Any other layer over a modal hands Tab back to its anchor inside that modal,
+   * or to the modal itself, and otherwise leaves Tab alone.
    */
   private createFocusGuards(
     pane: HTMLElement,
     request: MJLayerOpenRequest,
-    anchorEl: HTMLElement | null
+    anchorEl: HTMLElement | null,
+    isWorkedIn: boolean
   ): MJLayerFocusGuards | null {
     if (request.Modal) {
       const panel = request.PanelElement;
@@ -503,6 +507,13 @@ export class MJLayerService implements OnDestroy {
         pane,
         () => FocusEdge('last', pane, panel),
         () => FocusEdge('first', pane, panel)
+      );
+    }
+    if (isWorkedIn && anchorEl) {
+      return new MJLayerFocusGuards(
+        pane,
+        () => this.tabOut(request.Id, anchorEl, 'backward'),
+        () => this.tabOut(request.Id, anchorEl, 'forward')
       );
     }
     if (!this.topmostModal()?.OverlayRef) {
@@ -517,6 +528,41 @@ export class MJLayerService implements OnDestroy {
       }
     };
     return new MJLayerFocusGuards(pane, () => returnToModal('last'), () => returnToModal('first'));
+  }
+
+  /**
+   * Tab has left a popover or menu. The layer is drawn at the end of the document but belongs right
+   * after its anchor, so focus goes where Tab would take it from there, and the layer closes.
+   */
+  private tabOut(id: string, anchor: HTMLElement, direction: 'forward' | 'backward'): void {
+    (direction === 'forward' ? this.tabStopAfter(anchor) : anchor).focus();
+    const entry = this.stack.find((candidate) => candidate.Id === id);
+    if (entry?.Closeable) {
+      entry.OnRequestClose('programmatic');
+    }
+  }
+
+  /** In a menu, Tab from any item leaves the menu: arrow keys are what move between items. */
+  private tabOutOfMenu(event: KeyboardEvent, entry: ActiveLayerEntry): boolean {
+    const inMenu = event.target instanceof Node && this.paneOf(entry)?.contains(event.target) === true;
+    if (entry.Kind !== 'menu' || entry.Modal || !entry.AnchorElement || !inMenu || event.defaultPrevented) {
+      return false;
+    }
+    event.preventDefault();
+    this.tabOut(entry.Id, entry.AnchorElement, event.shiftKey ? 'backward' : 'forward');
+    return true;
+  }
+
+  /** The stop Tab reaches from `anchor`: inside the layer that holds it, or on the page. */
+  private tabStopAfter(anchor: HTMLElement): HTMLElement {
+    const holder = this.stack.find((entry) => this.paneOf(entry)?.contains(anchor) === true);
+    const holderPane = holder ? this.paneOf(holder) : null;
+    const stops = holderPane
+      ? TabStopsIn(holderPane)
+      : TabStopsIn(this.doc.body).filter((el) => !el.closest('.cdk-overlay-container'));
+    const index = stops.indexOf(anchor);
+    const next = index === -1 ? undefined : stops[index + 1];
+    return next ?? (holder?.Modal ? stops[0] : undefined) ?? anchor;
   }
 
   private topmostModal(): ActiveLayerEntry | undefined {
