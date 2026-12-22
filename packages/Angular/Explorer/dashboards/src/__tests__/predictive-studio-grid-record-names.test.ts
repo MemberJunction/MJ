@@ -324,42 +324,39 @@ describe('PSPredictionsGridComponent - Record Column & Lazy Viewport Lookup', ()
     expect(retriedIds).toEqual(['k-1']);
   });
 
-  it('caps failed lookup retries at 3 per key per session across scrolls, clicks, and reloads, then shows the key', async () => {
+  it('stops retrying on its own after 3 retries, but keeps saying the lookup failed and lets the user retry', async () => {
+    let failing = true;
     const harness = setupGridForRecordLookups({
       responder: async (inputs) =>
-        inputs.map((inp) => ({
-          EntityName: inp.EntityName,
-          CompositeKey: inp.CompositeKey,
-          Success: false,
-          Status: EntityRecordNameResult.ErrorStatus,
-        })),
+        inputs.map((inp) =>
+          failing
+            ? { EntityName: inp.EntityName, CompositeKey: inp.CompositeKey, Success: false, Status: EntityRecordNameResult.ErrorStatus }
+            : { EntityName: inp.EntityName, CompositeKey: inp.CompositeKey, Success: true, Status: 'Success', RecordName: 'Ada Lovelace' },
+        ),
     });
 
-    // Initial lookup (fails) -> retryable
-    await harness.resolveVisible();
-    expect(harness.renderCell(harness.rows[0])).toContain('data-action="retry-record-name"');
-
-    // Retry 1 & 2 -> still retryable
-    await harness.resolveVisible();
-    expect(harness.renderCell(harness.rows[0])).toContain('data-action="retry-record-name"');
-    await harness.resolveVisible();
-    expect(harness.renderCell(harness.rows[0])).toContain('data-action="retry-record-name"');
-
-    // Retry 3 -> cap reached, retry button disappears and key is shown
-    await harness.resolveVisible();
-    expect(harness.getEntityRecordNames).toHaveBeenCalledTimes(4);
-    const cappedHtml = harness.renderCell(harness.rows[0]);
-    expect(cappedHtml).toContain('k-1');
-    expect(cappedHtml).not.toContain('data-action="retry-record-name"');
-    expect(cappedHtml).not.toContain('Name lookup failed');
-
-    // Further scroll, explicit RetryRecordName, and Reload in the same session do not call GetEntityRecordNames again
-    await harness.resolveVisible();
-    await component.RetryRecordName(harness.rows[0]);
+    // The first lookup and 3 automatic retries; scrolling and reloading after that ask no more.
+    for (let i = 0; i < 6; i++) {
+      await harness.resolveVisible();
+    }
     (component as unknown as { resetRunState: () => void }).resetRunState();
     component.AllRows = harness.rows;
     await harness.resolveVisible();
     expect(harness.getEntityRecordNames).toHaveBeenCalledTimes(4);
+
+    // The failure is never passed off as a record with no name.
+    const html = harness.renderCell(harness.rows[0]);
+    expect(html).toContain('Name lookup failed');
+    expect(html).toContain('data-action="retry-record-name"');
+
+    // The user may retry as often as they like.
+    await component.RetryRecordName(harness.rows[0]);
+    expect(harness.getEntityRecordNames).toHaveBeenCalledTimes(5);
+    expect(harness.renderCell(harness.rows[0])).toContain('data-action="retry-record-name"');
+    failing = false;
+    await component.RetryRecordName(harness.rows[0]);
+    expect(harness.rows[0].recordName).toBe('Ada Lovelace');
+    expect(harness.renderCell(harness.rows[0])).not.toContain('data-action="retry-record-name"');
   });
 
   it('treats a thrown GetEntityRecordNames call as a retryable lookup failure and routes retry button clicks without opening the drawer', async () => {

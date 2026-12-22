@@ -36,7 +36,8 @@ export type RecordNameTemplateValidationReason =
     | 'Cycle'
     | 'MaxDepthExceeded'
     | 'MaxPartsExceeded'
-    | 'ReadsTemplateColumn';
+    | 'ReadsTemplateColumn'
+    | 'UnsupportedColumnType';
 
 /**
  * Error thrown when a syntactically valid record-name template violates metadata, cycle,
@@ -564,6 +565,7 @@ export class RecordNameTemplate {
         }
 
         RecordNameTemplate.AssertColumnTerminalAllowed(rootEntity, part, currentEntity, field, hops.length > 0);
+        RecordNameTemplate.AssertColumnHasText(rootEntity, part, currentEntity, field);
         return { Kind: 'Column', Target: currentEntity, Field: field };
     }
 
@@ -601,6 +603,22 @@ export class RecordNameTemplate {
     }
 
     /**
+     * Refuses a column that has no text form: binary columns, and SQL Server row versions. SQL
+     * Server cannot convert `image` or `timestamp` to text at all, so the generated view would fail.
+     */
+    protected static AssertColumnHasText(rootEntity: EntityInfo, part: RecordNameTemplatePart, ownerEntity: EntityInfo, field: EntityFieldInfo): void {
+        const type = field.Type.trim().toLowerCase();
+        if (field.IsBinaryFieldType || type === 'timestamp' || type === 'rowversion') {
+            throw new RecordNameTemplateValidationError(
+                rootEntity.Name,
+                part.Path,
+                'UnsupportedColumnType',
+                `Path "${part.Path}" on "${rootEntity.Name}" reads "${ownerEntity.Name}.${field.Name}", a ${type} column, which cannot be shown as text. Use another column.`
+            );
+        }
+    }
+
+    /**
      * Resolves an FK terminal's record name via the target's template (inlined) or its name fields.
      */
     protected static ResolveRecordNameTerminal(
@@ -632,6 +650,9 @@ export class RecordNameTemplate {
                 'TargetHasNoName',
                 `Path "${part.Path}" on "${rootEntity.Name}" targets "${target.Name}", which has neither a RecordNameTemplate nor a name field.`
             );
+        }
+        for (const nameField of nameFields) {
+            RecordNameTemplate.AssertColumnHasText(rootEntity, part, target, nameField);
         }
         return { Kind: 'RecordName', Target: target, Via: 'NameFields', NameFields: Object.freeze(nameFields) };
     }

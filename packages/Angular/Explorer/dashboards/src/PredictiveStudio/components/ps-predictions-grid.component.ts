@@ -309,15 +309,14 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
   /** The selected record's subject record name, when resolved. */
   public SubjectRecordName: string | null = null;
 
-  /** Maximum number of record-name lookup retries per key per session before showing the key. */
-  private static readonly MAX_RECORD_NAME_RETRIES = 3; // Bounds transient lookup retries per key per session so persistent failures fall back to the key
+  /** How many times scrolling retries a failed record-name lookup before only the row's Retry does. */
+  private static readonly MAX_AUTOMATIC_RECORD_NAME_RETRIES = 3; // Enough for a transient failure without asking a failing server on every scroll
 
   private gridApi: GridApi<PredictionGridRow> | null = null;
   private chartGridApi: GridApi<PredictionGridRow> | null = null;
 
   // Viewport-visible record name lookup state (name caching is delegated to ProviderToUse)
   private inFlightLookups = new Set<string>();
-  private attemptedRecordKeys = new Set<string>();
   private failedRecordKeys = new Set<string>();
   private resolvedRecordKeys = new Set<string>();
   private emptyRecordKeys = new Set<string>();
@@ -585,7 +584,6 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       this.visibleLookupDebounceTimer = null;
     }
     this.inFlightLookups.clear();
-    this.attemptedRecordKeys.clear();
     this.failedRecordKeys.clear();
     this.resolvedRecordKeys.clear();
     this.emptyRecordKeys.clear();
@@ -760,7 +758,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     this.Binding = null;
     this.WhyBadgeBinding = null;
     this.SemanticsProblem = null;
-    // Per-load sets reset on reload; session-wide failed/attempted/retry tracking stays so the retry cap holds across refreshes.
+    // Per-load sets reset on reload; session-wide failed and retry tracking stays so the automatic retry cap holds across refreshes.
     this.resolvedRecordKeys.clear();
     this.emptyRecordKeys.clear();
   }
@@ -1020,10 +1018,10 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       return false;
     }
     const key = this.recordLookupKey(entityName, recordId);
-    return this.failedRecordKeys.has(key) && (this.recordNameRetryCounts.get(key) ?? 0) < PSPredictionsGridComponent.MAX_RECORD_NAME_RETRIES;
+    return this.failedRecordKeys.has(key);
   }
 
-  /** Retries a failed record-name lookup for a single row while retries remain in this session. */
+  /** Retries a failed record-name lookup for a single row, as often as the user asks. */
   public async RetryRecordName(row: PredictionGridRow): Promise<void> {
     const entity = this.resolveGridEntity();
     if (!entity || !row?.recordId || !this.isRecordNameRetryable(row.recordId)) {
@@ -1033,8 +1031,6 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     if (this.inFlightLookups.has(key)) {
       return;
     }
-    const retriesUsed = this.recordNameRetryCounts.get(key) ?? 0;
-    this.recordNameRetryCounts.set(key, retriesUsed + 1);
     const matchingNodes = this.getVisibleRowNodes().filter(
       (n) => n.data && this.recordLookupKey(entity.Name, n.data.recordId) === key,
     );
@@ -1100,11 +1096,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       }
 
       const retriesUsed = this.recordNameRetryCounts.get(key) ?? 0;
-      if ((this.failedRecordKeys.has(key) || this.attemptedRecordKeys.has(key)) && retriesUsed >= PSPredictionsGridComponent.MAX_RECORD_NAME_RETRIES) {
-        if (this.failedRecordKeys.delete(key)) {
-          nodesToRefresh.push(node);
-        }
-        this.emptyRecordKeys.add(key);
+      if (this.failedRecordKeys.has(key) && retriesUsed >= PSPredictionsGridComponent.MAX_AUTOMATIC_RECORD_NAME_RETRIES) {
         continue;
       }
 
@@ -1117,8 +1109,6 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
 
       if (this.failedRecordKeys.has(key)) {
         this.recordNameRetryCounts.set(key, retriesUsed + 1);
-      } else {
-        this.attemptedRecordKeys.add(key);
       }
       const item: PendingRecordNameLookup = { key, recordId: data.recordId, rows: [data], nodes: [node] };
       byKey.set(key, item);
@@ -1205,14 +1195,8 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
   }
 
   private markRecordNameLookupFailed(key: string): void {
-    const retriesUsed = this.recordNameRetryCounts.get(key) ?? 0;
-    if (retriesUsed >= PSPredictionsGridComponent.MAX_RECORD_NAME_RETRIES) {
-      this.failedRecordKeys.delete(key);
-      this.emptyRecordKeys.add(key);
-    } else {
-      this.failedRecordKeys.add(key);
-      this.emptyRecordKeys.delete(key);
-    }
+    this.failedRecordKeys.add(key);
+    this.emptyRecordKeys.delete(key);
   }
 
   private syncRowRecordName(entityName: string, recordId: string, recordName: string): void {

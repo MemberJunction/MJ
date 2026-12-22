@@ -6506,12 +6506,26 @@ export class EntityInfo extends BaseInfo {
         };
     }
 
+    /** The column that says which integration instance a row of a shared multi-instance table came from. */
+    public static readonly IntegrationInstanceCodeColumn = '__mj_integration_InstanceCode';
+
+    /**
+     * Whether a join from this entity to `target` must also match on
+     * {@link IntegrationInstanceCodeColumn}: this entity stores the column, and `target`'s primary
+     * key includes it, so the foreign key alone can match a row of another instance.
+     */
+    public IsJoinScopedByIntegrationInstance(target: EntityInfo): boolean {
+        const column = EntityInfo.IntegrationInstanceCodeColumn.toLowerCase();
+        const stores = (f: EntityFieldInfo) => !f.IsVirtual && f.Name.trim().toLowerCase() === column;
+        return this.Fields.some(stores) && target.PrimaryKeys.some(stores);
+    }
+
     private static buildInstanceCodeRelationshipClause(
         record: BaseEntity,
         relatedEntityID: string | null | undefined,
         relatedEntityName: string | null | undefined,
     ): string | null {
-        const INSTANCE_COL = '__mj_integration_InstanceCode';
+        const INSTANCE_COL = EntityInfo.IntegrationInstanceCodeColumn;
         const parentField = record.EntityInfo?.FieldByName?.(INSTANCE_COL);
         if (!parentField || parentField.IsVirtual) return null;
 

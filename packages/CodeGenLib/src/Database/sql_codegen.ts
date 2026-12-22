@@ -4282,12 +4282,6 @@ export class SQLCodeGenBase {
      * `__mj_integration_InstanceCode` column and the related entity includes it in its primary key.
      */
     protected shouldScopeJoinByInstanceCode(entity: EntityInfo, relatedEntityID: string): boolean {
-        const hasSourceCol = entity.Fields.some(
-            f => !f.IsVirtual && f.Name.toLowerCase() === '__mj_integration_instancecode'
-        );
-        if (!hasSourceCol) {
-            return false;
-        }
         const provider = Metadata.Provider; // global-provider-ok: codegen runs offline against a single provider
         if (!provider) {
             return false;
@@ -4296,12 +4290,7 @@ export class SQLCodeGenBase {
             typeof provider.EntityByID === 'function'
                 ? provider.EntityByID(relatedEntityID)
                 : provider.Entities?.find(e => e.ID.toLowerCase() === relatedEntityID.toLowerCase());
-        if (!related) {
-            return false;
-        }
-        return related.PrimaryKeys.some(
-            pk => !pk.IsVirtual && pk.Name.toLowerCase() === '__mj_integration_instancecode'
-        );
+        return related ? entity.IsJoinScopedByIntegrationInstance(related) : false;
     }
 
     /**

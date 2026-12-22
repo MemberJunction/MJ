@@ -319,6 +319,44 @@ describe('RecordNameTemplate.Resolve and FindCycles', () => {
         expectReason('{NoNameID}', 'TargetHasNoName', 'NoNameID');
     });
 
+    describe('column types', () => {
+        /** `Source`, with a column of `type` of its own and one behind a foreign key, resolved with `template`. */
+        function resolveWithColumnType(template: string, type: string) {
+            const target = makeEntity({ ID: NO_NAME_ID, Name: 'Files', Fields: [{ Name: 'ID' }, { Name: 'Payload', Type: type, IsNameField: true }] });
+            const source = makeEntity({
+                ID: APPS_ID,
+                Name: 'Source',
+                RecordNameTemplate: template,
+                Fields: [{ Name: 'ID' }, { Name: 'Payload', Type: type }, { Name: 'FileID', RelatedEntityID: NO_NAME_ID }],
+            });
+            return RecordNameTemplate.Resolve(source, RecordNameTemplate.CreateLookup([target, source]));
+        }
+
+        for (const type of ['image', 'binary', 'varbinary', 'bytea', 'timestamp', 'rowversion']) {
+            for (const path of ['Payload', 'FileID.Payload', 'FileID']) {
+                it(`refuses a ${type} column read through {${path}}`, () => {
+                    let caught: unknown;
+                    try {
+                        resolveWithColumnType(`{${path}}`, type);
+                    } catch (err) {
+                        caught = err;
+                    }
+                    expect(caught).toBeInstanceOf(RecordNameTemplateValidationError);
+                    const error = caught as RecordNameTemplateValidationError;
+                    expect(error.Reason).toBe('UnsupportedColumnType');
+                    expect(error.Path).toBe(path);
+                    expect(error.message).toContain(type);
+                });
+            }
+        }
+
+        for (const type of ['nvarchar', 'ntext', 'text', 'xml', 'datetime', 'datetimeoffset', 'uniqueidentifier', 'bit', 'money']) {
+            it(`accepts a ${type} column`, () => {
+                expect(resolveWithColumnType('{Payload}', type).Parts).toHaveLength(1);
+            });
+        }
+    });
+
     it('reads a target\'s name fields through the lookup\'s NameFieldsOf when it supplies one', () => {
         const target = makeEntity({
             ID: NO_NAME_ID,

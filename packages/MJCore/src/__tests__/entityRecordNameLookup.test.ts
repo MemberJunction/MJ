@@ -45,6 +45,8 @@ const ROW_FILTERS: RowLevelSecurityFilterInfo[] = [
 ];
 
 interface WorldOptions {
+    /** Which sides of the Assignment → Role foreign key carry the integration instance code. */
+    InstanceScoped?: 'both' | 'target';
     /** Name of the Roles entity (to make it a hardcoded or hook-guarded entity). */
     RolesName?: string;
     /** Whether the member role may read Roles at all. */
@@ -81,6 +83,7 @@ function rolesEntity(o: WorldOptions): EntityInfo {
         Fields: [
             { ID: 'ro-id', EntityID: ROLES_ID, Sequence: 1, Name: 'ID', CodeName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
             { ID: 'ro-name', EntityID: ROLES_ID, Sequence: 2, Name: 'Name', CodeName: 'Name', Type: 'nvarchar', IsNameField: true, EntityFieldPermissions: fieldRules('ro-name', nameAccess) },
+            ...(o.InstanceScoped ? [{ ID: 'ro-instance', EntityID: ROLES_ID, Sequence: 9, Name: '__mj_integration_InstanceCode', CodeName: 'InstanceCode', Type: 'nvarchar', IsPrimaryKey: true }] : []),
             { ID: 'ro-status', EntityID: ROLES_ID, Sequence: 3, Name: 'Status', CodeName: 'Status', Type: 'nvarchar', EntityFieldPermissions: fieldRules('ro-status', FieldPermissionAccess.Allow) },
         ],
     });
@@ -97,6 +100,7 @@ function assignmentsEntity(o: WorldOptions): EntityInfo {
             { ID: 'as-id', EntityID: ASSIGNMENTS_ID, Sequence: 1, Name: 'ID', CodeName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
             { ID: 'as-role', EntityID: ASSIGNMENTS_ID, Sequence: 2, Name: 'RoleID', CodeName: 'RoleID', Type: 'uniqueidentifier', RelatedEntityID: ROLES_ID, RelatedEntityFieldName: 'ID', RelatedEntityNameFieldMap: 'Role', EntityFieldPermissions: fieldRules('as-role', access('RoleID')) },
             { ID: 'as-label', EntityID: ASSIGNMENTS_ID, Sequence: 3, Name: 'Label', CodeName: 'Label', Type: 'nvarchar', EntityFieldPermissions: fieldRules('as-label', access('Label')) },
+            ...(o.InstanceScoped === 'both' ? [{ ID: 'as-instance', EntityID: ASSIGNMENTS_ID, Sequence: 9, Name: '__mj_integration_InstanceCode', CodeName: 'InstanceCode', Type: 'nvarchar' }] : []),
             { ID: 'as-status', EntityID: ASSIGNMENTS_ID, Sequence: 4, Name: 'Status', CodeName: 'Status', Type: 'nvarchar', EntityFieldPermissions: fieldRules('as-status', FieldPermissionAccess.Allow) },
             { ID: 'as-role-name', EntityID: ASSIGNMENTS_ID, Sequence: 5, Name: 'Role', CodeName: 'Role', Type: 'nvarchar', IsVirtual: true, EntityFieldPermissions: fieldRules('as-role-name', FieldPermissionAccess.Allow) },
         ],
@@ -490,6 +494,16 @@ describe('EntityRecordNameLookup (set-based record names)', () => {
             const sql = templateSQL(admin);
 
             expect(sql).toContain('FROM [__mj].[vwAssignments] AS r LEFT OUTER JOIN [__mj].[vwRoles] AS h1 ON h1.[ID] = r.[RoleID]');
+        });
+
+        it('matches the integration instance as well as the key when both sides carry the instance code', () => {
+            const scoped = templateSQL(admin, { InstanceScoped: 'both' });
+
+            expect(scoped).toContain('AS h1 ON h1.[ID] = r.[RoleID] AND h1.[__mj_integration_InstanceCode] = r.[__mj_integration_InstanceCode]');
+        });
+
+        it('does not match on the instance when only the target carries the instance code', () => {
+            expect(templateSQL(admin, { InstanceScoped: 'target' })).not.toContain('__mj_integration_InstanceCode');
         });
 
         it('returns the compiled name from the lookup alias', async () => {

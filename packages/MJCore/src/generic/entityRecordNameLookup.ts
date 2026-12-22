@@ -325,7 +325,11 @@ export class EntityRecordNameLookup {
         const targetKey = fk.RelatedEntityFieldName?.trim() || join.Target.FirstPrimaryKey.Name; // first-pk-ok: a foreign key targets a single-column key; only when metadata leaves the related field blank
         const relation = this.relationSQL(join.Target, join.Relation === 'FilteredView' ? join.FilterSQL ?? null : null);
         const q = (name: string) => this.provider.QuoteIdentifier(name);
-        return `LEFT OUTER JOIN ${relation} AS ${join.Alias} ON ${join.Alias}.${q(targetKey)} = ${join.FromAlias}.${q(fk.Name)}`;
+        const instance = q(EntityInfo.IntegrationInstanceCodeColumn);
+        const instanceScope = RecordNameTemplate.LookupEntityByID(this.provider, fk.EntityID)?.IsJoinScopedByIntegrationInstance(join.Target)
+            ? ` AND ${join.Alias}.${instance} = ${join.FromAlias}.${instance}`
+            : '';
+        return `LEFT OUTER JOIN ${relation} AS ${join.Alias} ON ${join.Alias}.${q(targetKey)} = ${join.FromAlias}.${q(fk.Name)}${instanceScope}`;
     }
 
     /** The entity's base view, or a derived table over it when a row filter applies. */
