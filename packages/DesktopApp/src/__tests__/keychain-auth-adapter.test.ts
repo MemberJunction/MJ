@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+    BuildScopedKeychainSessionKey,
     CreatePkcePair,
     EncodeBase64Url,
     KeychainAuthAdapter,
     KeychainAuthError,
+    SanitizeKeychainScopeKey,
     type ShellAuthSession,
 } from '../adapters/keychain-auth-adapter.js';
-import { InMemoryDesktopStateStore } from '../contracts/electron-host.js';
+import { InMemoryDesktopStateStore, NodeFsDesktopStateStore } from '../contracts/electron-host.js';
 import { FakeSafeStorageHost } from './test-fakes.js';
 
 describe('KeychainAuthAdapter (Electron safeStorage PKCE persistence, zero localStorage)', () => {
@@ -151,5 +153,197 @@ describe('KeychainAuthAdapter (Electron safeStorage PKCE persistence, zero local
         expect(EncodeBase64Url(Uint8Array.from([0xfb, 0xff, 0xbf]))).toBe('-_-_');
         // Empty input -> ""
         expect(EncodeBase64Url(new Uint8Array(0))).toBe('');
+    });
+
+    it('persists validated ServerUrl with safeStorage sessions and rejects insecure non-loopback HTTP ServerUrl (P1-1)', async () => {
+        const safeStorage = new FakeSafeStorageHost(true);
+        const stateStore = new InMemoryDesktopStateStore();
+        const nowMs = 1_700_000_000_000;
+        const adapter = new KeychainAuthAdapter({ SafeStorage: safeStorage, StateStore: stateStore, Now: () => nowMs });
+
+        await adapter.SaveSession({
+            AccessToken: 'tok-https-1',
+            ExpiresAtEpochMs: nowMs + 3_600_000,
+            Provider: 'entra',
+            ServerUrl: 'https://api.northstar.example/graphql',
+        });
+
+        const freshAdapter = new KeychainAuthAdapter({ SafeStorage: safeStorage, StateStore: stateStore, Now: () => nowMs });
+        const restored = await freshAdapter.GetSession();
+        expect(restored?.ServerUrl).toBe('https://api.northstar.example/graphql');
+
+        await expect(
+            adapter.SaveSession({
+                AccessToken: 'tok-bad-url',
+                ExpiresAtEpochMs: nowMs + 3_600_000,
+                Provider: 'oidc',
+                ServerUrl: 'http://remote.insecure.example/graphql',
+            })
+        ).rejects.toThrow(KeychainAuthError);
+    });
+
+    it('runs main-process OIDC discovery + PKCE S256 login, validates single-use state, and persists ServerUrl on callback (P1-2)', async () => {
+        const safeStorage = new FakeSafeStorageHost(true);
+        const stateStore = new InMemoryDesktopStateStore();
+        const nowMs = 1_700_000_000_000;
+        const discoveryUrls: string[] = [];
+        const tokenPostBodies: string[] = [];
+
+        const adapter = new KeychainAuthAdapter({
+            SafeStorage: safeStorage,
+            StateStore: stateStore,
+            Now: () => nowMs,
+            DiscoveryHttpClient: async (url) => {
+                discoveryUrls.push(url);
+                if (url.includes('entra-fallback.example')) {
+                    return { Ok: false, Status: 404, Json: async () => ({}) };
+                }
+                return {
+                    Ok: true,
+                    Status: 200,
+                    Json: async () => ({
+                        authorization_endpoint: 'https://idp.example.com/oauth2/authorize',
+                        token_endpoint: 'https://idp.example.com/oauth2/token',
+                    }),
+                };
+            },
+            HttpClient: async (url, init) => {
+                expect(url).toBe('https://idp.example.com/oauth2/token');
+                tokenPostBodies.push(init.Body);
+                return {
+                    Ok: true,
+                    Status: 200,
+                    Json: async () => ({
+                        access_token: 'exchanged-pkce-token',
+                        id_token: 'exchanged-id-token',
+                        expires_in: 3600,
+                    }),
+                };
+            },
+        });
+
+        const started = await adapter.BeginInteractivePkceLogin({
+            ClientId: 'desktop-client-1',
+            Issuer: 'https://idp.example.com',
+            Provider: 'oidc',
+            ServerUrl: 'https://api.northstar.example/graphql',
+            Scope: 'openid profile email',
+        });
+
+        expect(discoveryUrls).toEqual(['https://idp.example.com/.well-known/openid-configuration']);
+        const parsedAuthUrl = new URL(started.AuthorizationUrl);
+        expect(parsedAuthUrl.origin + parsedAuthUrl.pathname).toBe('https://idp.example.com/oauth2/authorize');
+        expect(parsedAuthUrl.searchParams.get('code_challenge_method')).toBe('S256');
+        expect(parsedAuthUrl.searchParams.get('code_challenge')?.length).toBeGreaterThanOrEqual(43);
+        const state = parsedAuthUrl.searchParams.get('state');
+        expect(state).toBeTruthy();
+
+        // Unknown CSRF state fails closed
+        await expect(adapter.HandleAuthCallback({ Code: 'code-1', State: 'wrong-state' })).rejects.toThrow(KeychainAuthError);
+
+        // Valid callback completes exchange, sends code_verifier, and persists ServerUrl in safeStorage
+        const session = await adapter.HandleAuthCallback({ Code: 'auth-code-99', State: state! });
+        expect(session.AccessToken).toBe('exchanged-pkce-token');
+        expect(session.ServerUrl).toBe('https://api.northstar.example/graphql');
+        expect(tokenPostBodies[0]).toContain('code=auth-code-99');
+        expect(tokenPostBodies[0]).toContain('code_verifier=');
+
+        // Replaying the same state is rejected (single-use)
+        await expect(adapter.HandleAuthCallback({ Code: 'auth-code-99', State: state! })).rejects.toThrow(KeychainAuthError);
+
+        // Entra v2.0 issuer falls back cleanly to /oauth2/v2.0/authorize when discovery is unavailable
+        const entraStarted = await adapter.BeginInteractivePkceLogin({
+            ClientId: 'entra-client',
+            Issuer: 'https://entra-fallback.example/tenant-123/v2.0',
+            Provider: 'entra',
+            ServerUrl: 'https://api.northstar.example/graphql',
+        });
+        expect(entraStarted.AuthorizationUrl).toContain('https://entra-fallback.example/tenant-123/oauth2/v2.0/authorize?');
+        expect(entraStarted.AuthorizationUrl).toContain('code_challenge_method=S256');
+    });
+
+    it('isolates OS keychain sessions per workspace partition and binds PKCE callbacks to the initiating workspace scope (C2)', async () => {
+        const safeStorage = new FakeSafeStorageHost(true);
+        const stateStore = new InMemoryDesktopStateStore();
+        let nowMs = 1_700_000_000_000;
+        const partitionA = 'persist:ws-aaaa1111';
+        const partitionB = 'persist:ws-bbbb2222';
+
+        // Scoped keys must be valid filesystem-safe NodeFsDesktopStateStore keys (no colons or path traversal)
+        const keyA = BuildScopedKeychainSessionKey(partitionA);
+        const keyB = BuildScopedKeychainSessionKey(partitionB);
+        expect(SanitizeKeychainScopeKey(partitionA)).toBe('persist-ws-aaaa1111');
+        expect(keyA).toBe('mj-desktop-auth-session.persist-ws-aaaa1111');
+        expect(keyA).not.toBe(keyB);
+        const fsStore = new NodeFsDesktopStateStore('/tmp/mj-desktop-c2-test');
+        expect(() => fsStore.ResolveSafePath(keyA)).not.toThrow();
+        expect(() => fsStore.ResolveSafePath(keyB)).not.toThrow();
+
+        const adapter = new KeychainAuthAdapter({
+            SafeStorage: safeStorage,
+            StateStore: stateStore,
+            Now: () => nowMs,
+            HttpClient: async () => ({
+                Ok: true,
+                Status: 200,
+                Json: async () => ({
+                    access_token: 'pkce-ws-a-token',
+                    expires_in: 3600,
+                }),
+            }),
+        });
+
+        // Save under workspace A; workspace B and unscoped legacy key must remain empty
+        adapter.SetActiveScope(partitionA);
+        await adapter.SaveSession({
+            AccessToken: 'tok-workspace-a',
+            ExpiresAtEpochMs: nowMs + 3_600_000,
+            Provider: 'entra',
+            ServerUrl: 'https://api-a.example.com/graphql',
+        });
+        expect(await adapter.GetSession()).toMatchObject({ AccessToken: 'tok-workspace-a' });
+        expect(await adapter.GetSession(partitionB)).toBeNull();
+        expect(await adapter.GetSession(null)).toBeNull();
+
+        // Switching active scope to workspace B isolates credentials completely
+        adapter.SetActiveScope(partitionB);
+        expect(await adapter.IsAuthenticated()).toBe(false);
+        expect(await adapter.GetSession()).toBeNull();
+
+        await adapter.SaveSession({
+            AccessToken: 'tok-workspace-b',
+            ExpiresAtEpochMs: nowMs + 7_200_000,
+            Provider: 'auth0',
+            ServerUrl: 'https://api-b.example.com/graphql',
+        });
+        expect(await adapter.GetSession()).toMatchObject({ AccessToken: 'tok-workspace-b' });
+        expect(await adapter.GetSession(partitionA)).toMatchObject({ AccessToken: 'tok-workspace-a' });
+
+        // Clearing workspace A removes only workspace A's keychain entry
+        await adapter.ClearSession(partitionA);
+        expect(await adapter.GetSession(partitionA)).toBeNull();
+        expect(await adapter.GetSession(partitionB)).toMatchObject({ AccessToken: 'tok-workspace-b' });
+
+        // PKCE flow initiated in workspace A persists exchanged token strictly into workspace A even if user switches to B mid-flow
+        const started = await adapter.BeginInteractivePkceLogin(
+            {
+                ClientId: 'ws-a-client',
+                ServerUrl: 'https://api-a.example.com/graphql',
+                Provider: 'entra',
+                AuthorizationEndpoint: 'https://idp.example.com/authorize',
+                TokenEndpoint: 'https://idp.example.com/token',
+            },
+            partitionA
+        );
+        const stateParam = new URL(started.AuthorizationUrl).searchParams.get('state')!;
+        adapter.SetActiveScope(partitionB);
+        await adapter.HandleAuthCallback({ Code: 'code-a', State: stateParam });
+        expect(await adapter.GetSession(partitionA)).toMatchObject({ AccessToken: 'pkce-ws-a-token' });
+        expect(await adapter.GetSession(partitionB)).toMatchObject({ AccessToken: 'tok-workspace-b' });
+
+        // Expiring workspace A auto-clears only workspace A, leaving workspace B intact
+        nowMs += 3_600_001;
+        expect(await adapter.GetSession(partitionA)).toBeNull();
+        expect(await adapter.GetSession(partitionB)).toMatchObject({ AccessToken: 'tok-workspace-b' });
     });
 });

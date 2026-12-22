@@ -131,3 +131,9 @@ pnpm run build && pnpm test && pnpm run test:types
 
 DOM tests run under jsdom via the shared `vitest.dom.shared` preset with fake providers from
 `@memberjunction/ng-test-utils`.
+
+## Related Guides
+
+- [MJ Pages Guide](../../../../guides/MJ_PAGES_GUIDE.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)
+- [Theming Guide](../../../../guides/THEMING.md)

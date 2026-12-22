@@ -7,16 +7,23 @@
  * opaque-origin (`sandbox="allow-scripts"`) ComponentSpec iframes.
  */
 
-import {
-    IsUpdateStateSnapshot,
-    type JsonObject,
-    type JsonValue,
-    type RuntimeValue,
-    type UpdateStateSnapshot,
-    type WidgetOpenRecordRequest,
+import type {
+    JsonObject,
+    JsonValue,
+    RuntimeValue,
+    UpdateErrorCode,
+    UpdateErrorDescriptor,
+    UpdatePlatform,
+    UpdateStateSnapshot,
+    UpdateStatus,
+    WidgetOpenRecordRequest,
 } from '@memberjunction/interactive-component-types';
 import type {
+    DesktopCaptureSourceDescriptor,
+    DesktopMediaAccessStatus,
+    DesktopMediaPermissionKind,
     DesktopPlatform,
+    DesktopSystemPreferencesPane,
     ElectronContextBridgeHost,
     ElectronIpcRendererHost,
     ElectronWebPreferences,
@@ -52,6 +59,8 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     AuthSaveSession: 'mj:auth:save-session',
     AuthClearSession: 'mj:auth:clear-session',
     AuthHasSession: 'mj:auth:has-session',
+    AuthStartPkceLogin: 'mj:auth:start-pkce-login',
+    AuthSessionChanged: 'mj:auth:session-changed',
     UpdateGetSnapshot: 'mj:update:get-snapshot',
     UpdateCheck: 'mj:update:check',
     UpdateApply: 'mj:update:apply',
@@ -62,8 +71,23 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     DeepLinkOpenExternal: 'mj:deeplink:open-external',
     DeepLinkReceived: 'mj:deeplink:received',
     ShellNavigate: 'mj:shell:navigate',
+    ShellNavigateEvent: 'mj:shell:navigate-event',
     ShellTearOffDashboard: 'mj:shell:tear-off-dashboard',
     ShellRecordOpenRequested: 'mj:shell:record-open-requested',
+    ShellHandshake: 'mj:shell:handshake',
+    ShellTearOffUrl: 'mj:shell:tear-off-url',
+    ShellSetTitleBarOverlayTheme: 'mj:shell:set-titlebar-overlay-theme',
+    ShellSwitchWorkspace: 'mj:shell:switch-workspace',
+    ShellConnectWorkspace: 'mj:shell:connect-workspace',
+    ShellManageWorkspaces: 'mj:shell:manage-workspaces',
+    ShellListWorkspaces: 'mj:shell:list-workspaces',
+    ShellRemoveWorkspace: 'mj:shell:remove-workspace',
+    ShellMenuAction: 'mj:shell:menu-action',
+    WindowMinimize: 'mj:window:minimize',
+    WindowToggleMaximize: 'mj:window:toggle-maximize',
+    WindowClose: 'mj:window:close',
+    WindowGetState: 'mj:window:get-state',
+    WindowOpenNew: 'mj:window:open-new',
     WidgetPinDesktop: 'mj:widget:pin-desktop',
     WidgetUnpinDesktop: 'mj:widget:unpin-desktop',
     WidgetEmitIntent: 'mj:widget:emit-intent',
@@ -72,14 +96,58 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     NotetakerAddScratchpadAnchor: 'mj:notetaker:add-scratchpad-anchor',
     NotetakerStopCapture: 'mj:notetaker:stop-capture',
     NotetakerStateChanged: 'mj:notetaker:state-changed',
+    MediaGetPermissionStatus: 'mj:media:get-permission-status',
+    MediaGetAllPermissions: 'mj:media:get-all-permissions',
+    MediaAskPermission: 'mj:media:ask-permission',
+    MediaOpenSystemPreferences: 'mj:media:open-system-preferences',
+    MediaListDisplaySources: 'mj:media:list-display-sources',
+    MediaSelectDisplaySource: 'mj:media:select-display-source',
+    MediaCancelDisplaySelection: 'mj:media:cancel-display-selection',
+    MediaDisplayPickerRequested: 'mj:media:display-picker-requested',
+    MediaDisplayPickerDismissed: 'mj:media:display-picker-dismissed',
+    CompanionToggleQuickSummon: 'mj:companion:toggle-quick-summon',
+    CompanionHideQuickSummon: 'mj:companion:hide-quick-summon',
+    CompanionSubmitQuickSummon: 'mj:companion:submit-quick-summon',
+    CompanionStartVoiceCall: 'mj:companion:start-voice-call',
+    CompanionGetState: 'mj:companion:get-state',
+    CompanionUpdateSummary: 'mj:companion:update-summary',
+    CompanionShowMiniBar: 'mj:companion:show-minibar',
+    CompanionHideMiniBar: 'mj:companion:hide-minibar',
+    CompanionUpdateMiniBarState: 'mj:companion:update-minibar-state',
+    CompanionMiniBarAction: 'mj:companion:minibar-action',
+    CompanionMiniBarStateChanged: 'mj:companion:minibar-state-changed',
+    CompanionMiniBarActionEvent: 'mj:companion:minibar-action-event',
+    CompanionQuickSummonEvent: 'mj:companion:quick-summon-event',
+    CompanionStateChanged: 'mj:companion:state-changed',
+    CompanionQuitApp: 'mj:companion:quit-app',
+    ControlGetState: 'mj:control:get-state',
+    ControlRequestLease: 'mj:control:request-lease',
+    ControlRespondConsent: 'mj:control:respond-consent',
+    ControlPause: 'mj:control:pause',
+    ControlResume: 'mj:control:resume',
+    ControlStop: 'mj:control:stop',
+    ControlCheckAccessibility: 'mj:control:check-accessibility',
+    ControlRequestAccessibility: 'mj:control:request-accessibility',
+    ControlGetAuditLog: 'mj:control:get-audit-log',
+    ControlFlushAuditBuffer: 'mj:control:flush-audit-buffer',
+    ControlExecuteAction: 'mj:control:execute-action',
+    ControlSetScreenShareState: 'mj:control:set-screen-share-state',
+    ControlStateChanged: 'mj:control:state-changed',
+    ControlConsentRequested: 'mj:control:consent-requested',
+    ControlAuditEntryEmitted: 'mj:control:audit-entry-emitted',
 } as const);
 
 /** Union of all valid desktop IPC channel identifiers. */
 export type DesktopIpcChannel = (typeof DESKTOP_IPC_CHANNELS)[keyof typeof DESKTOP_IPC_CHANNELS];
 
 const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(Object.values(DESKTOP_IPC_CHANNELS));
-/** Explicit allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`. */
-export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell', 'app://mj-libs']);
+/**
+ * Explicit baseline allowlist of trusted desktop shell origins permitted to receive `window.mjDesktopBridge`.
+ * Static library origin `app://mj-libs` is deliberately excluded so it never receives IPC bridge access.
+ */
+export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell']);
+/** Command-line argument prefix used by main process `additionalArguments` to pass validated origins to preload. */
+export const PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX = '--mj-allowed-origins=' as const;
 const FORBIDDEN_SANDBOX_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_COMPONENT_SANDBOX_TOKENS);
 
 /** Error thrown when an untrusted frame, disallowed IPC channel, or unsafe sandbox config is detected. */
@@ -103,6 +171,8 @@ export interface DesktopPreloadAuthBridge {
     SaveSession(sessionPayload: JsonObject): Promise<void>;
     ClearSession(): Promise<void>;
     HasSession(): Promise<boolean>;
+    StartPkceLogin(requestPayload: JsonObject): Promise<boolean>;
+    OnSessionChanged(listener: (event: JsonObject) => void): () => void;
 }
 
 /** Update host bridge namespace exposed on `window.mjDesktopBridge.Updates`. */
@@ -126,7 +196,27 @@ export interface DesktopPreloadDeepLinksBridge {
     Subscribe(listener: (url: string) => void): () => void;
 }
 
-/** Shell navigation, tear-off, and widget intent bridge exposed on `window.mjDesktopBridge.Shell`. */
+/** Menu actions dispatched from native OS application menus to the connected MJ Explorer shell. */
+export type DesktopShellMenuAction =
+    | 'new-window'
+    | 'close-tab'
+    | 'reopen-tab'
+    | 'omnibar'
+    | 'back'
+    | 'forward'
+    | 'tear-off-active-tab'
+    | 'switch-workspace'
+    | 'manage-workspaces'
+    | 'check-for-updates';
+
+/** Theme colors and optional height applied to Windows/Linux native `titleBarOverlay` controls. */
+export interface DesktopTitleBarOverlayTheme {
+    readonly Color: string;
+    readonly SymbolColor: string;
+    readonly Height?: number;
+}
+
+/** Shell navigation, tear-off, window control, and widget intent bridge exposed on `window.mjDesktopBridge.Shell`. */
 export interface DesktopPreloadShellBridge {
     Navigate(route: 'chat' | 'dashboards' | 'explorer', params?: JsonObject): Promise<void>;
     TearOffDashboard(dashboardId: string): Promise<void>;
@@ -134,6 +224,72 @@ export interface DesktopPreloadShellBridge {
     PinDesktopWidget(placementPayload: JsonObject): Promise<void>;
     UnpinDesktopWidget(placementId: string): Promise<void>;
     EmitWidgetIntent(intentName: string, payload: JsonObject): Promise<void>;
+    OnNavigate(listener: (payload: JsonObject) => void): () => void;
+    MinimizeWindow(): Promise<void>;
+    ToggleMaximizeWindow(): Promise<boolean>;
+    CloseWindow(): Promise<void>;
+    GetWindowState(): Promise<JsonObject>;
+    OpenNewWindow(): Promise<void>;
+    Handshake(info?: JsonObject): Promise<JsonObject>;
+    TearOffUrl(relativePath: string, title?: string): Promise<boolean>;
+    SetTitleBarOverlayTheme(theme: DesktopTitleBarOverlayTheme): Promise<boolean>;
+    SwitchWorkspace(workspaceId?: string): Promise<boolean>;
+    ConnectWorkspace(url: string): Promise<JsonObject>;
+    ManageWorkspaces(): Promise<boolean>;
+    ListWorkspaces(): Promise<readonly JsonObject[]>;
+    RemoveWorkspace(workspaceId: string): Promise<boolean>;
+    OnMenuAction(listener: (action: DesktopShellMenuAction) => void): () => void;
+}
+
+/** Media permission & `desktopCapturer` display picker bridge exposed on `window.mjDesktopBridge.Media`. */
+export interface DesktopPreloadMediaBridge {
+    GetPermissionStatus(kind: DesktopMediaPermissionKind): Promise<DesktopMediaAccessStatus>;
+    GetAllPermissions(): Promise<JsonObject>;
+    AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>;
+    OpenSystemPreferences(pane: DesktopSystemPreferencesPane): Promise<boolean>;
+    ListDisplaySources(): Promise<readonly DesktopCaptureSourceDescriptor[]>;
+    SelectDisplaySource(requestId: string, sourceId: string, includeAudio?: boolean): Promise<boolean>;
+    CancelDisplaySelection(requestId: string): Promise<boolean>;
+    OnDisplayPickerRequested(listener: (payload: JsonObject) => void): () => void;
+    OnDisplayPickerDismissed(listener: (payload: JsonObject) => void): () => void;
+}
+
+/** Companion overlays (Quick Summon, Tray Popover, Floating Realtime Mini-Bar) bridge exposed on `window.mjDesktopBridge.Companion`. */
+export interface DesktopPreloadCompanionBridge {
+    ToggleQuickSummon(voiceSessionActive?: boolean): Promise<boolean>;
+    HideQuickSummon(): Promise<void>;
+    SubmitQuickSummon(payload: JsonObject): Promise<void>;
+    StartVoiceCall(payload?: JsonObject): Promise<void>;
+    GetState(): Promise<JsonObject>;
+    UpdateSummary(payload: JsonObject): Promise<JsonObject>;
+    ShowMiniBar(initialState?: JsonObject): Promise<JsonObject>;
+    HideMiniBar(): Promise<void>;
+    UpdateMiniBarState(patch: JsonObject): Promise<JsonObject>;
+    SendMiniBarAction(action: string): Promise<JsonObject>;
+    QuitApp(): Promise<void>;
+    OnMiniBarStateChanged(listener: (payload: JsonObject) => void): () => void;
+    OnMiniBarAction(listener: (action: string) => void): () => void;
+    OnQuickSummon(listener: (payload: JsonObject) => void): () => void;
+    OnCompanionStateChanged(listener: (payload: JsonObject) => void): () => void;
+}
+
+/** Opt-in OS desktop control bridge exposed on `window.mjDesktopBridge.Control` (ADR-6). */
+export interface DesktopPreloadControlBridge {
+    GetState(): Promise<JsonObject>;
+    RequestLease(payload: JsonObject): Promise<JsonObject>;
+    RespondConsent(payload: JsonObject): Promise<JsonObject | null>;
+    Pause(reason?: string): Promise<JsonObject>;
+    Resume(): Promise<JsonObject>;
+    Stop(reason?: string): Promise<JsonObject>;
+    CheckAccessibility(): Promise<boolean>;
+    RequestAccessibility(): Promise<boolean>;
+    GetAuditLog(): Promise<readonly JsonObject[]>;
+    FlushAuditBuffer(): Promise<number>;
+    ExecuteAction(payload: JsonObject): Promise<JsonObject>;
+    SetScreenShareState(active: boolean): Promise<JsonObject>;
+    OnStateChanged(listener: (payload: JsonObject) => void): () => void;
+    OnConsentRequested(listener: (payload: JsonObject) => void): () => void;
+    OnAuditEntryEmitted(listener: (payload: JsonObject) => void): () => void;
 }
 
 /** Frozen, context-isolated bridge API exposed to trusted desktop shell renderers. */
@@ -146,6 +302,9 @@ export interface DesktopPreloadBridgeApi {
     readonly Notifications: Readonly<DesktopPreloadNotificationsBridge>;
     readonly DeepLinks: Readonly<DesktopPreloadDeepLinksBridge>;
     readonly Shell: Readonly<DesktopPreloadShellBridge>;
+    readonly Media: Readonly<DesktopPreloadMediaBridge>;
+    readonly Companion: Readonly<DesktopPreloadCompanionBridge>;
+    readonly Control: Readonly<DesktopPreloadControlBridge>;
 }
 
 /** Options configuring a `#5257` opaque-origin ComponentSpec sandbox iframe in DesktopApp. */
@@ -175,11 +334,162 @@ export function ValidateIpcChannel(channel: string): DesktopIpcChannel {
     return channel as DesktopIpcChannel;
 }
 
+const TEAR_OFF_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const TEAR_OFF_SCHEME_BEFORE_SLASH_PATTERN = /^[^/]*:/;
+const TEAR_OFF_VALIDATION_ORIGIN = 'https://mj-tearoff-origin.invalid';
+
+/**
+ * Validates that a tear-off target is a safe, same-origin relative path starting with a single `/`.
+ * Rejects protocol-relative `//`, backslashes, control characters, `..` / `%2e` traversal,
+ * and embedded or leading URL schemes (`javascript:`, `http://`, `https://`, `mj://`, or any scheme before `/`).
+ */
+export function ValidateTearOffRelativePath(relativePath: string): string {
+    if (typeof relativePath !== 'string' || TEAR_OFF_CONTROL_CHAR_PATTERN.test(relativePath)) {
+        throw new DesktopSecurityError('Tear-off relative path must be a string without control characters.');
+    }
+    const trimmed = relativePath.trim();
+    if (!trimmed) {
+        throw new DesktopSecurityError('Tear-off relative path must not be empty.');
+    }
+    if (TEAR_OFF_SCHEME_BEFORE_SLASH_PATTERN.test(trimmed)) {
+        throw new DesktopSecurityError(`Tear-off relative path must not include a URL scheme: "${trimmed}".`);
+    }
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+        throw new DesktopSecurityError(`Tear-off relative path must start with a single "/" without backslashes: "${trimmed}".`);
+    }
+    const lower = trimmed.toLowerCase();
+    if (
+        trimmed.includes('..') ||
+        lower.includes('%2e') ||
+        lower.includes('javascript:') ||
+        lower.includes('http://') ||
+        lower.includes('https://') ||
+        lower.includes('mj://')
+    ) {
+        throw new DesktopSecurityError(`Disallowed sequence in tear-off relative path: "${trimmed}".`);
+    }
+    assertSameOriginRelativePath(trimmed);
+    return trimmed;
+}
+
+function assertSameOriginRelativePath(relativePath: string): void {
+    try {
+        const parsed = new URL(relativePath, TEAR_OFF_VALIDATION_ORIGIN);
+        if (parsed.origin !== TEAR_OFF_VALIDATION_ORIGIN) {
+            throw new DesktopSecurityError(`Tear-off relative path escaped origin boundary: "${relativePath}".`);
+        }
+    } catch (err) {
+        if (err instanceof DesktopSecurityError) {
+            throw err;
+        }
+        throw new DesktopSecurityError(`Malformed tear-off relative path: "${relativePath}".`);
+    }
+}
+
+/** Returns `true` when `parsed` is a loopback `http://` URL (`localhost`, `127.0.0.1`, or `[::1]`). */
+export function IsLoopbackHttpUrl(parsed: URL): boolean {
+    return (
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+    );
+}
+
+/**
+ * Normalizes and validates a shell URL or origin against the unified desktop origin policy
+ * (`app://`, `https://`, or loopback `http://`). Fails closed with {@link DesktopSecurityError}.
+ */
+export function NormalizeShellOrigin(rawUrlOrOrigin: string): string {
+    const trimmed = typeof rawUrlOrOrigin === 'string' ? rawUrlOrOrigin.trim() : '';
+    if (!trimmed) {
+        throw new DesktopSecurityError('Empty shell origin is disallowed.');
+    }
+    let parsed: URL;
+    try {
+        parsed = new URL(trimmed);
+    } catch {
+        throw new DesktopSecurityError(`Malformed shell origin "${rawUrlOrOrigin}".`);
+    }
+    if (parsed.protocol === 'app:') {
+        const host = parsed.host.trim().toLowerCase();
+        if (!host) {
+            throw new DesktopSecurityError(`Missing host in app:// origin "${rawUrlOrOrigin}".`);
+        }
+        return `app://${host}`;
+    }
+    if (parsed.protocol === 'https:' || IsLoopbackHttpUrl(parsed)) {
+        const origin = parsed.origin.trim().toLowerCase();
+        if (!origin || origin === 'null') {
+            throw new DesktopSecurityError(`Opaque origin "${rawUrlOrOrigin}" is disallowed.`);
+        }
+        return origin;
+    }
+    throw new DesktopSecurityError(
+        `Disallowed shell origin protocol "${parsed.protocol}"; expected app://, https://, or loopback http://.`
+    );
+}
+
+/**
+ * Constructs the unified allowed shell origin set shared between `electron-main` and `electron-preload`.
+ * Always includes {@link ALLOWED_SHELL_ORIGINS} plus the validated origin of `targetUrl` when provided.
+ */
+export function BuildAllowedShellOrigins(targetUrl?: string): ReadonlySet<string> {
+    const origins = new Set<string>(ALLOWED_SHELL_ORIGINS);
+    if (targetUrl !== undefined && targetUrl.trim().length > 0) {
+        origins.add(NormalizeShellOrigin(targetUrl));
+    }
+    return origins;
+}
+
+/**
+ * Serializes any validated extra origins beyond {@link ALLOWED_SHELL_ORIGINS} into Electron
+ * `webPreferences.additionalArguments` flags for the sandboxed preload runtime.
+ */
+export function BuildPreloadAdditionalArguments(allowedOrigins: ReadonlySet<string>): readonly string[] {
+    const extraOrigins: string[] = [];
+    for (const candidate of allowedOrigins) {
+        const normalized = NormalizeShellOrigin(candidate);
+        if (!ALLOWED_SHELL_ORIGINS.has(normalized)) {
+            extraOrigins.push(normalized);
+        }
+    }
+    if (extraOrigins.length === 0) {
+        return Object.freeze([]);
+    }
+    extraOrigins.sort();
+    return Object.freeze([`${PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX}${extraOrigins.join(',')}`]);
+}
+
+/**
+ * Parses and re-validates allowed shell origins passed via Electron `additionalArguments`
+ * (`--mj-allowed-origins=...`), always including {@link ALLOWED_SHELL_ORIGINS}.
+ */
+export function ParsePreloadAllowedOrigins(argv: readonly string[]): ReadonlySet<string> {
+    const origins = new Set<string>(ALLOWED_SHELL_ORIGINS);
+    for (const arg of argv) {
+        if (typeof arg !== 'string' || !arg.startsWith(PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX)) {
+            continue;
+        }
+        const rawList = arg.slice(PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX.length);
+        const tokens = rawList.split(',').map((item) => item.trim()).filter(Boolean);
+        for (const token of tokens) {
+            origins.add(NormalizeShellOrigin(token));
+        }
+    }
+    return origins;
+}
+
 /**
  * Returns hardened Electron `webPreferences` guaranteeing `contextIsolation: true`,
  * `nodeIntegration: false`, `sandbox: true`, `webSecurity: true`, and `allowRunningInsecureContent: false`.
  */
-export function BuildPreloadWebPreferences(preloadScriptPath?: string): ElectronWebPreferences {
+export function BuildPreloadWebPreferences(
+    preloadScriptPath?: string,
+    additionalArguments?: readonly string[]
+): ElectronWebPreferences {
+    const frozenArgs =
+        additionalArguments && additionalArguments.length > 0
+            ? Object.freeze([...additionalArguments])
+            : undefined;
     return Object.freeze({
         ContextIsolation: true as const,
         NodeIntegration: false as const,
@@ -187,15 +497,20 @@ export function BuildPreloadWebPreferences(preloadScriptPath?: string): Electron
         WebSecurity: true as const,
         AllowRunningInsecureContent: false as const,
         ...(preloadScriptPath ? { Preload: preloadScriptPath } : {}),
+        ...(frozenArgs ? { AdditionalArguments: frozenArgs } : {}),
     });
 }
 
 /**
  * Asserts that a renderer frame is a trusted top-level shell frame rather than an opaque-origin
  * (`origin === 'null'`) ComponentSpec iframe or external web page.
- * Fails closed when `frame` is missing and restricts trusted origins to {@link ALLOWED_SHELL_ORIGINS}.
+ * Fails closed when `frame` is missing and restricts trusted origins to `allowedOrigins`
+ * (defaulting to {@link ALLOWED_SHELL_ORIGINS}).
  */
-export function AssertTrustedShellFrame(frame: PreloadFrameContext | null | undefined): void {
+export function AssertTrustedShellFrame(
+    frame: PreloadFrameContext | null | undefined,
+    allowedOrigins: ReadonlySet<string> = ALLOWED_SHELL_ORIGINS
+): void {
     if (!frame || typeof frame !== 'object') {
         throw new DesktopSecurityError('Missing frame security context; desktop preload bridge access denied.');
     }
@@ -206,7 +521,7 @@ export function AssertTrustedShellFrame(frame: PreloadFrameContext | null | unde
     if (!normalizedOrigin || normalizedOrigin === 'null') {
         throw new DesktopSecurityError('Opaque origin ("null") frame is strictly denied desktop preload bridge access.');
     }
-    if (!ALLOWED_SHELL_ORIGINS.has(normalizedOrigin)) {
+    if (!allowedOrigins.has(normalizedOrigin)) {
         throw new DesktopSecurityError(
             `Untrusted origin "${frame.Origin}" denied access to desktop preload bridge.`
         );
@@ -301,6 +616,16 @@ export function CreateFrozenDesktopPreloadBridge(
             const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthHasSession);
             return res === true;
         },
+        StartPkceLogin: async (requestPayload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthStartPkceLogin, requestPayload);
+            return res === true;
+        },
+        OnSessionChanged: (listener: (event: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.AuthSessionChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
     });
 
     const updatesBridge = Object.freeze<DesktopPreloadUpdatesBridge>({
@@ -347,7 +672,31 @@ export function CreateFrozenDesktopPreloadBridge(
             }),
     });
 
-    const shellBridge = Object.freeze<DesktopPreloadShellBridge>({
+    const shellBridge = createFrozenShellBridge(ipcRenderer, platform);
+    const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
+    const companionBridge = createFrozenCompanionBridge(ipcRenderer);
+    const controlBridge = createFrozenControlBridge(ipcRenderer);
+
+    return Object.freeze<DesktopPreloadBridgeApi>({
+        Platform: platform,
+        BridgeVersion: DESKTOP_BRIDGE_VERSION,
+        AllowedChannels: allowedChannels,
+        Auth: authBridge,
+        Updates: updatesBridge,
+        Notifications: notificationsBridge,
+        DeepLinks: deepLinksBridge,
+        Shell: shellBridge,
+        Media: mediaBridge,
+        Companion: companionBridge,
+        Control: controlBridge,
+    });
+}
+
+function createFrozenShellBridge(
+    ipcRenderer: ElectronIpcRendererHost,
+    platform: DesktopPlatform
+): Readonly<DesktopPreloadShellBridge> {
+    return Object.freeze<DesktopPreloadShellBridge>({
         Navigate: async (route, params) => {
             const payload: JsonObject = params ? { Route: route, Params: params } : { Route: route };
             await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellNavigate, payload);
@@ -370,18 +719,357 @@ export function CreateFrozenDesktopPreloadBridge(
                 Payload: payload,
             });
         },
+        OnNavigate: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellNavigateEvent, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        MinimizeWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowMinimize);
+        },
+        ToggleMaximizeWindow: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowToggleMaximize);
+            return res === true;
+        },
+        CloseWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowClose);
+        },
+        GetWindowState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowGetState);
+            return isPlainJsonObject(res)
+                ? res
+                : { IsMaximized: false, IsFullScreen: false, Platform: platform };
+        },
+        OpenNewWindow: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowOpenNew);
+        },
+        Handshake: async (info?: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellHandshake, info ?? {});
+            return isPlainJsonObject(res) ? res : {};
+        },
+        TearOffUrl: async (relativePath: string, title?: string) => {
+            const validatedPath = ValidateTearOffRelativePath(relativePath);
+            const trimmedTitle = typeof title === 'string' && title.trim().length > 0 ? title.trim() : undefined;
+            const payload: JsonObject = trimmedTitle
+                ? { RelativePath: validatedPath, Title: trimmedTitle }
+                : { RelativePath: validatedPath };
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellTearOffUrl, payload);
+            return res === true;
+        },
+        SetTitleBarOverlayTheme: async (theme: DesktopTitleBarOverlayTheme) => {
+            const payload: JsonObject = {
+                Color: theme.Color,
+                SymbolColor: theme.SymbolColor,
+                ...(typeof theme.Height === 'number' && Number.isFinite(theme.Height) ? { Height: theme.Height } : {}),
+            };
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, payload);
+            return res === true;
+        },
+        SwitchWorkspace: async (workspaceId?: string) => {
+            const trimmedId = typeof workspaceId === 'string' && workspaceId.trim().length > 0 ? workspaceId.trim() : undefined;
+            const payload: JsonObject = trimmedId ? { WorkspaceId: trimmedId } : {};
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace, payload);
+            return res === true;
+        },
+        ConnectWorkspace: async (url: string) => {
+            const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+            if (!trimmedUrl) {
+                return { Success: false, Error: 'Workspace URL must be a non-empty string.' };
+            }
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellConnectWorkspace, {
+                Url: trimmedUrl,
+            });
+            return isPlainJsonObject(res) ? res : { Success: false, Error: 'Workspace connection failed.' };
+        },
+        ManageWorkspaces: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellManageWorkspaces);
+            return res === true;
+        },
+        ListWorkspaces: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellListWorkspaces);
+            if (!Array.isArray(res)) {
+                return [];
+            }
+            return res.filter((item): item is JsonObject => isPlainJsonObject(item));
+        },
+        RemoveWorkspace: async (workspaceId: string) => {
+            const trimmedId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+            if (!trimmedId) {
+                return false;
+            }
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace, {
+                WorkspaceId: trimmedId,
+            });
+            return res === true;
+        },
+        OnMenuAction: (listener: (action: DesktopShellMenuAction) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellMenuAction, (payload) => {
+                const action = parseShellMenuAction(payload);
+                if (action) {
+                    listener(action);
+                }
+            }),
     });
+}
 
-    return Object.freeze<DesktopPreloadBridgeApi>({
-        Platform: platform,
-        BridgeVersion: DESKTOP_BRIDGE_VERSION,
-        AllowedChannels: allowedChannels,
-        Auth: authBridge,
-        Updates: updatesBridge,
-        Notifications: notificationsBridge,
-        DeepLinks: deepLinksBridge,
-        Shell: shellBridge,
+function createFrozenMediaBridge(
+    ipcRenderer: ElectronIpcRendererHost,
+    platform: DesktopPlatform
+): Readonly<DesktopPreloadMediaBridge> {
+    return Object.freeze<DesktopPreloadMediaBridge>({
+        GetPermissionStatus: async (kind: DesktopMediaPermissionKind) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaGetPermissionStatus, kind);
+            return parseMediaAccessStatus(res);
+        },
+        GetAllPermissions: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaGetAllPermissions);
+            return isPlainJsonObject(res)
+                ? res
+                : { Platform: platform, Microphone: 'unknown', Camera: 'unknown', Screen: 'unknown' };
+        },
+        AskForMediaAccess: async (kind: 'microphone' | 'camera') => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaAskPermission, kind);
+            return res === true;
+        },
+        OpenSystemPreferences: async (pane: DesktopSystemPreferencesPane) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaOpenSystemPreferences, pane);
+            return res === true;
+        },
+        ListDisplaySources: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaListDisplaySources);
+            return parseCaptureSourceArray(res);
+        },
+        SelectDisplaySource: async (requestId: string, sourceId: string, includeAudio: boolean = false) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaSelectDisplaySource, {
+                RequestId: requestId,
+                SourceId: sourceId,
+                IncludeAudio: includeAudio,
+            });
+            return res === true;
+        },
+        CancelDisplaySelection: async (requestId: string) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaCancelDisplaySelection, requestId);
+            return res === true;
+        },
+        OnDisplayPickerRequested: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerRequested, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnDisplayPickerDismissed: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.MediaDisplayPickerDismissed, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
     });
+}
+
+function createFrozenCompanionBridge(
+    ipcRenderer: ElectronIpcRendererHost
+): Readonly<DesktopPreloadCompanionBridge> {
+    return Object.freeze<DesktopPreloadCompanionBridge>({
+        ToggleQuickSummon: async (voiceSessionActive: boolean = false) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionToggleQuickSummon, {
+                VoiceSessionActive: voiceSessionActive,
+            });
+            return res === true;
+        },
+        HideQuickSummon: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionHideQuickSummon);
+        },
+        SubmitQuickSummon: async (payload: JsonObject) => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionSubmitQuickSummon, payload);
+        },
+        StartVoiceCall: async (payload?: JsonObject) => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStartVoiceCall, payload ?? {});
+        },
+        GetState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionGetState);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        UpdateSummary: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionUpdateSummary, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        ShowMiniBar: async (initialState?: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionShowMiniBar, initialState ?? {});
+            return isPlainJsonObject(res) ? res : {};
+        },
+        HideMiniBar: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionHideMiniBar);
+        },
+        UpdateMiniBarState: async (patch: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionUpdateMiniBarState, patch);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        SendMiniBarAction: async (action: string) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarAction, action);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        QuitApp: async () => {
+            await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionQuitApp);
+        },
+        OnMiniBarStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnMiniBarAction: (listener: (action: string) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionMiniBarActionEvent, (payload) => {
+                if (typeof payload === 'string') {
+                    listener(payload);
+                }
+            }),
+        OnQuickSummon: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionQuickSummonEvent, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnCompanionStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.CompanionStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
+function createFrozenControlBridge(
+    ipcRenderer: ElectronIpcRendererHost
+): Readonly<DesktopPreloadControlBridge> {
+    return Object.freeze<DesktopPreloadControlBridge>({
+        GetState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlGetState);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        RequestLease: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRequestLease, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        RespondConsent: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRespondConsent, payload);
+            return isPlainJsonObject(res) ? res : null;
+        },
+        Pause: async (reason?: string) => {
+            const res = await invokeAllowed(
+                ipcRenderer,
+                DESKTOP_IPC_CHANNELS.ControlPause,
+                reason ? { Reason: reason } : {}
+            );
+            return isPlainJsonObject(res) ? res : {};
+        },
+        Resume: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlResume);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        Stop: async (reason?: string) => {
+            const res = await invokeAllowed(
+                ipcRenderer,
+                DESKTOP_IPC_CHANNELS.ControlStop,
+                reason ? { Reason: reason } : {}
+            );
+            return isPlainJsonObject(res) ? res : {};
+        },
+        CheckAccessibility: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
+            return res === true;
+        },
+        RequestAccessibility: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlRequestAccessibility);
+            return res === true;
+        },
+        GetAuditLog: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlGetAuditLog);
+            if (!Array.isArray(res)) {
+                return [];
+            }
+            return res.filter((item): item is JsonObject => isPlainJsonObject(item));
+        },
+        FlushAuditBuffer: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlFlushAuditBuffer);
+            return typeof res === 'number' && Number.isFinite(res) ? res : 0;
+        },
+        ExecuteAction: async (payload: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlExecuteAction, payload);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        SetScreenShareState: async (active: boolean) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlSetScreenShareState, {
+                Active: Boolean(active),
+            });
+            return isPlainJsonObject(res) ? res : {};
+        },
+        OnStateChanged: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnConsentRequested: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlConsentRequested, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+        OnAuditEntryEmitted: (listener: (payload: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ControlAuditEntryEmitted, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
+function parseMediaAccessStatus(value: RuntimeValue): DesktopMediaAccessStatus {
+    if (
+        value === 'not-determined' ||
+        value === 'granted' ||
+        value === 'denied' ||
+        value === 'restricted' ||
+        value === 'unknown'
+    ) {
+        return value;
+    }
+    return 'unknown';
+}
+
+function parseCaptureSourceArray(value: RuntimeValue): DesktopCaptureSourceDescriptor[] {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    const items: DesktopCaptureSourceDescriptor[] = [];
+    for (const raw of value) {
+        if (!isPlainJsonObject(raw)) {
+            continue;
+        }
+        const id = Reflect.get(raw, 'Id');
+        const name = Reflect.get(raw, 'Name');
+        const kind = Reflect.get(raw, 'Kind');
+        const thumbnailDataUrl = Reflect.get(raw, 'ThumbnailDataUrl');
+        const displayId = Reflect.get(raw, 'DisplayId');
+        const appIconDataUrl = Reflect.get(raw, 'AppIconDataUrl');
+        if (
+            typeof id === 'string' &&
+            typeof name === 'string' &&
+            (kind === 'screen' || kind === 'window') &&
+            typeof thumbnailDataUrl === 'string'
+        ) {
+            items.push({
+                Id: id,
+                Name: name,
+                Kind: kind,
+                ThumbnailDataUrl: thumbnailDataUrl,
+                ...(typeof displayId === 'string' ? { DisplayId: displayId } : {}),
+                ...(typeof appIconDataUrl === 'string' ? { AppIconDataUrl: appIconDataUrl } : {}),
+            });
+        }
+    }
+    return items;
 }
 
 /**
@@ -394,8 +1082,10 @@ export function RegisterDesktopPreloadBridge(params: {
     readonly IpcRenderer: ElectronIpcRendererHost;
     readonly Platform: DesktopPlatform;
     readonly FrameContext: PreloadFrameContext;
+    readonly AllowedOrigins?: ReadonlySet<string>;
 }): DesktopPreloadBridgeApi {
-    AssertTrustedShellFrame(params.FrameContext);
+    const allowedOrigins = params.AllowedOrigins ?? ALLOWED_SHELL_ORIGINS;
+    AssertTrustedShellFrame(params.FrameContext, allowedOrigins);
     const bridge = CreateFrozenDesktopPreloadBridge(params.IpcRenderer, params.Platform);
     params.ContextBridge.ExposeInMainWorld(DESKTOP_BRIDGE_GLOBAL_KEY, bridge);
     return bridge;
@@ -467,12 +1157,129 @@ function serializeRecordRequest(request: WidgetOpenRecordRequest): JsonObject {
     return serialized;
 }
 
+const VALID_SHELL_MENU_ACTION_MAP: Readonly<Record<DesktopShellMenuAction, true>> = {
+    'new-window': true,
+    'close-tab': true,
+    'reopen-tab': true,
+    omnibar: true,
+    back: true,
+    forward: true,
+    'tear-off-active-tab': true,
+    'switch-workspace': true,
+    'manage-workspaces': true,
+    'check-for-updates': true,
+};
+
+function parseShellMenuAction(value: RuntimeValue): DesktopShellMenuAction | null {
+    const candidate =
+        typeof value === 'string'
+            ? value
+            : isPlainJsonObject(value)
+              ? Reflect.get(value, 'Action')
+              : null;
+    if (typeof candidate === 'string' && Object.prototype.hasOwnProperty.call(VALID_SHELL_MENU_ACTION_MAP, candidate)) {
+        return candidate as DesktopShellMenuAction;
+    }
+    return null;
+}
+
+const VALID_UPDATE_STATUS_MAP: Readonly<Record<UpdateStatus, true>> = {
+    idle: true,
+    checking: true,
+    downloading: true,
+    'ready-to-apply': true,
+    'store-upgrade-required': true,
+};
+
+const VALID_UPDATE_PLATFORM_MAP: Readonly<Record<UpdatePlatform, true>> = {
+    web: true,
+    mobile: true,
+    desktop: true,
+};
+
+const VALID_UPDATE_ERROR_CODE_MAP: Readonly<Record<UpdateErrorCode, true>> = {
+    'network-offline': true,
+    'check-failed': true,
+    'download-failed': true,
+    'signature-invalid': true,
+    'apply-failed': true,
+    'unsupported-platform': true,
+    'unexpected-error': true,
+};
+
+const MIN_SNAPSHOT_DOWNLOAD_PROGRESS = 0; // Lower bound of normalized 0-100 download progress percentage
+const MAX_SNAPSHOT_DOWNLOAD_PROGRESS = 100; // Upper bound of normalized 0-100 download progress percentage
+
 function isPlainJsonObject(value: RuntimeValue): value is JsonObject {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isNonEmptyString(value: RuntimeValue): value is string {
+    return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isValidUpdateErrorDescriptor(value: RuntimeValue): value is UpdateErrorDescriptor {
+    if (!isPlainJsonObject(value)) {
+        return false;
+    }
+    const code = Reflect.get(value, 'code');
+    const message = Reflect.get(value, 'message');
+    const recoverable = Reflect.get(value, 'recoverable');
+    const timestamp = Reflect.get(value, 'timestamp');
+    if (typeof code !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_ERROR_CODE_MAP, code)) {
+        return false;
+    }
+    if (!isNonEmptyString(message) || typeof recoverable !== 'boolean') {
+        return false;
+    }
+    return timestamp === undefined || isNonEmptyString(timestamp);
+}
+
+function isValidUpdateStateSnapshot(value: RuntimeValue): value is UpdateStateSnapshot {
+    if (!isPlainJsonObject(value)) {
+        return false;
+    }
+    const status = Reflect.get(value, 'status');
+    if (typeof status !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_STATUS_MAP, status)) {
+        return false;
+    }
+    if (!isNonEmptyString(Reflect.get(value, 'currentVersion'))) {
+        return false;
+    }
+    return hasValidOptionalSnapshotFields(value);
+}
+
+function hasValidOptionalSnapshotFields(value: JsonObject): boolean {
+    const optionalStringFields = ['targetVersion', 'minSupportedClientVersion', 'releaseNotesUrl', 'lastCheckedAt'];
+    for (const field of optionalStringFields) {
+        const val = Reflect.get(value, field);
+        if (val !== undefined && !isNonEmptyString(val)) {
+            return false;
+        }
+    }
+    const progress = Reflect.get(value, 'downloadProgress');
+    if (
+        progress !== undefined &&
+        (typeof progress !== 'number' ||
+            !Number.isFinite(progress) ||
+            progress < MIN_SNAPSHOT_DOWNLOAD_PROGRESS ||
+            progress > MAX_SNAPSHOT_DOWNLOAD_PROGRESS)
+    ) {
+        return false;
+    }
+    const platform = Reflect.get(value, 'platform');
+    if (
+        platform !== undefined &&
+        (typeof platform !== 'string' || !Object.prototype.hasOwnProperty.call(VALID_UPDATE_PLATFORM_MAP, platform))
+    ) {
+        return false;
+    }
+    const error = Reflect.get(value, 'error');
+    return error === undefined || isValidUpdateErrorDescriptor(error);
+}
+
 function expectSnapshot(value: RuntimeValue): UpdateStateSnapshot {
-    if (!IsUpdateStateSnapshot(value)) {
+    if (!isValidUpdateStateSnapshot(value)) {
         throw new DesktopSecurityError('Expected valid UpdateStateSnapshot payload over IPC bridge.');
     }
     return value;

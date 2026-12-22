@@ -67,6 +67,7 @@ export {
     DownloadMigrations,
     DownloadMigrationsAtRef,
     ExtractSqlFilesFromTarGz,
+    ExtractSqlFilesFromTarGzStreaming,
     GetLatestVersion,
     DescribeUnresolvedVersion,
     ParseGitHubUrl,
@@ -93,7 +94,7 @@ export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspacePa
 export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
 // Install handlers
-export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
+export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
 export type { SchemaOperationResult, SchemaNameValidation, SchemaNameRule, CreateAppSchemaOptions } from './install/schema-manager.js';
 
 export { RunAppMigrations } from './install/migration-runner.js';

@@ -1,0 +1,35 @@
+{
+  "primaryKey": {
+    "ID": "B326D85E-BFAB-401B-8A7E-669A0AC5BC25"
+  },
+  "fields": {
+    "Name": "Realtime Channel - Interactive Components Instructions",
+    "Description": "Contract instructions describing the InteractiveComponents realtime channel descriptor. Paired with the parity-tested fallback in @memberjunction/ng-conversations.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "1E22BA3C-274F-4944-A432-CCBB10EB4800"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/realtime-channel-interactive-component-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.118Z",
+          "checksum": "0fac062e5cd4c47899d5fad40b336fe660c66d7e51b53d6855a04eb147e09b74"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.110Z",
+    "checksum": "f57688226a4287c07657efa6f2ede551ff167efefe6b9312e727a54ad90cd603"
+  }
+}

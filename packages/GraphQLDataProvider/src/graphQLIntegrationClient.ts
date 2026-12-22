@@ -38,6 +38,67 @@ export interface SourceObjectSelectionInput {
     Fields?: string[];
 }
 
+export interface MapProgressInfo {
+    EntityMapID: string;
+    EntityName: string;
+    Processed: number;
+    Created: number;
+    Updated: number;
+    Deleted: number;
+    Skipped: number;
+    Errored: number;
+    Completed: boolean;
+}
+
+export interface OperationProgressResult {
+    Success: boolean;
+    Message: string;
+    OperationType?: string;
+    IsRunning?: boolean;
+    RunID?: string;
+    Status?: string;
+    CurrentEntity?: string;
+    EntityMapsTotal?: number;
+    EntityMapsCompleted?: number;
+    RecordsProcessed?: number;
+    RecordsCreated?: number;
+    RecordsUpdated?: number;
+    RecordsDeleted?: number;
+    RecordsErrored?: number;
+    RecordsSkipped?: number;
+    Maps?: MapProgressInfo[];
+    RSUStep?: string;
+    RSURunning?: boolean;
+    RSUStepIndex?: number;
+    RSUStepTotal?: number;
+    ElapsedMs?: number;
+    StartedAt?: string;
+}
+
+export interface ActiveOperationInfo {
+    Kind: string;
+    Scope: string;
+    Label: string;
+    RunID?: string | null;
+    StartedAt?: string | null;
+    StepLabel?: string | null;
+    StepIndex?: number | null;
+    StepTotal?: number | null;
+    RecordsCreated?: number | null;
+    RecordsUpdated?: number | null;
+    RecordsDeleted?: number | null;
+    RecordsSkipped?: number | null;
+    RecordsErrored?: number | null;
+    Cancellable: boolean;
+}
+
+export interface ActiveOperationsResult {
+    Success: boolean;
+    Message: string;
+    Operations?: ActiveOperationInfo[];
+    MaintenanceLockReason?: string | null;
+}
+
 /** Describes a field on an external object */
 export interface DiscoveredFieldResult {
     Name: string;
@@ -171,6 +232,203 @@ export interface ConnectionTestGraphQLResult {
     Success: boolean;
     Message: string;
     ServerVersion: string | null;
+}
+
+/** Structured result of safe connection deactivation (pause). */
+export interface DeactivateConnectionResult extends MutationResult {
+    SchedulesPaused?: number;
+    InFlightSyncRunID?: string | null;
+    CancelRequested?: boolean;
+    CancelScope?: string;
+}
+
+/** Typed sync and discovery tuning settings per connection. */
+export interface IntegrationSyncConfigInput {
+    SyncConcurrency?: number;
+    MaxConcurrency?: number;
+    RateLimitTokensPerSec?: number;
+    RateLimitBurst?: number;
+    CrossLayerPipeline?: boolean;
+    PartitionReconcile?: boolean;
+    DiscoveryTimeBudgetMs?: number;
+    FetchTimeoutMs?: number;
+    DiscoveryBatchSize?: number;
+    DiscoveryMaxRecords?: number;
+    DeactivateAbsent?: boolean;
+}
+
+export interface IntegrationSyncConfigResult extends MutationResult, IntegrationSyncConfigInput {}
+
+/** Connector-declared setting definition for dynamic settings UI rendering. */
+export interface ConnectorSettingDefResult {
+    Key: string;
+    Label: string;
+    Group: string;
+    Type: string;
+    Options?: string[] | null;
+    DefaultJSON?: string | null;
+    Min?: number | null;
+    Max?: number | null;
+    Tier: string;
+    AppliesTo: string;
+    Description: string;
+    Sensitive: boolean;
+}
+
+export interface ConnectorSettingsSchemaResult extends MutationResult {
+    Settings: ConnectorSettingDefResult[];
+}
+
+/** Observed overflow column candidate eligible for promotion to a real SQL column. */
+export interface CustomColumnCandidateResult {
+    EntityName: string;
+    SourceKey: string;
+    ColumnName: string;
+    InferredType: string;
+    NeedsColumn: boolean;
+}
+
+export interface CustomColumnCandidatesResult extends MutationResult {
+    Candidates: CustomColumnCandidateResult[];
+}
+
+export interface PromoteCustomColumnsResult extends MutationResult {
+    Promoted: boolean;
+    ColumnsAdded: Array<{ EntityName: string; ColumnName: string }>;
+    SchemaUpdatePending: boolean;
+}
+
+/** Scheduled job summary returned by IntegrationListSchedules. */
+export interface IntegrationScheduleSummaryResult {
+    ID: string;
+    Name: string;
+    Status?: string | null;
+    CronExpression?: string | null;
+    Timezone?: string | null;
+    NextRunAt?: string | null;
+    LastRunAt?: string | null;
+    RunCount?: number | null;
+    SuccessCount?: number | null;
+    FailureCount?: number | null;
+}
+
+export interface ListSchedulesResult extends MutationResult {
+    Schedules: IntegrationScheduleSummaryResult[];
+}
+
+/** Alias for {@link ActiveOperationInfo} retained for integration UI callers. */
+export type ActiveOperationItem = ActiveOperationInfo;
+
+/** Result of generating an on-demand Integration-as-Actions MJ Action. */
+export interface IntegrationGenerateActionItem {
+    Success: boolean;
+    ActionID?: string | null;
+    ActionName?: string | null;
+    AlreadyExisted: boolean;
+    Verb?: string | null;
+    ObjectName?: string | null;
+    Message: string;
+}
+
+export interface IntegrationGenerateActionResultOutput extends MutationResult {
+    Results: IntegrationGenerateActionItem[];
+}
+
+/** Result of starting an asynchronous detached schema refresh. */
+export interface StartSchemaRefreshResult extends MutationResult {
+    RunID: string;
+    InProgress: boolean;
+    BlockedBy?: string | null;
+}
+
+/** Result of running schema evolution (widen-only DDL + discovery diff). */
+export interface SchemaEvolutionResult extends MutationResult {
+    HasChanges: boolean;
+    AddedColumns?: number;
+    ModifiedColumns?: number;
+    Steps?: Array<{ Name: string; Status: string; DurationMs: number; Message: string }>;
+    GitCommitSuccess?: boolean;
+    APIRestarted?: boolean;
+    Warnings?: string[];
+    NewObjects?: string[];
+    RemovedObjects?: string[];
+    CascadeRemovedObjects?: string[];
+}
+
+/** Per-entity stats inside paginated sync history. */
+export interface SyncRunEntityDetailItem {
+    EntityName: string;
+    InsertCount: number;
+    UpdateCount: number;
+    SkipCount: number;
+    ErrorCount: number;
+}
+
+export interface SyncRunHistoryItem {
+    ID: string;
+    Status?: string | null;
+    StartedAt?: string | null;
+    EndedAt?: string | null;
+    TotalRecords?: number | null;
+    RunByUserID?: string | null;
+    EntityDetails?: SyncRunEntityDetailItem[] | null;
+}
+
+export interface SyncHistoryPageResult extends MutationResult {
+    Runs: SyncRunHistoryItem[];
+    TotalKnown?: number | null;
+    HasMore?: boolean | null;
+}
+
+/** Durable multi-kind run artifact summary (SyncRun, RSU, Discovery, ConnectorCreation). */
+export interface IntegrationRunArtifactSummary {
+    RunID: string;
+    RunKind: string;
+    IntegrationID?: string | null;
+    CompanyIntegrationID?: string | null;
+    CompanyIntegrationIDs?: string[] | null;
+    ObjectName?: string | null;
+    TriggerType?: string | null;
+    StartedAt: string;
+    IsInFlight: boolean;
+    EventCount: number;
+    Success?: boolean | null;
+    ExitReason?: string | null;
+    CompletedAt?: string | null;
+    DurationMs?: number | null;
+    LatestEventType?: string | null;
+    LatestMessage?: string | null;
+    WarningCount?: number | null;
+    Warnings?: string[] | null;
+    Counts?: {
+        Processed?: number | null;
+        Succeeded?: number | null;
+        Failed?: number | null;
+        Skipped?: number | null;
+        TotalKnown?: number | null;
+    } | null;
+}
+
+export interface IntegrationListRunsResult extends MutationResult {
+    Runs: IntegrationRunArtifactSummary[];
+    NextOffset?: number | null;
+    HasMore?: boolean | null;
+}
+
+export interface IntegrationRunEventItem {
+    Ts: string;
+    Seq: number;
+    EventType: string;
+    Level?: string | null;
+    Stage?: string | null;
+    Message?: string | null;
+    DataJSON?: string | null;
+}
+
+export interface IntegrationTailRunEventsResult extends MutationResult {
+    Events: IntegrationRunEventItem[];
+    LatestSeq: number;
+    IsInFlight: boolean;
 }
 
 /**
@@ -528,14 +786,63 @@ export class GraphQLIntegrationClient {
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 
-    public async DeactivateConnection(companyIntegrationID: string): Promise<MutationResult> {
+    public async DeactivateConnection(companyIntegrationID: string): Promise<DeactivateConnectionResult> {
         try {
             const query = gql`mutation IntegrationDeactivateConnection($companyIntegrationID: String!) {
-                IntegrationDeactivateConnection(companyIntegrationID: $companyIntegrationID) { Success Message }
+                IntegrationDeactivateConnection(companyIntegrationID: $companyIntegrationID) {
+                    Success Message SchedulesPaused InFlightSyncRunID CancelRequested CancelScope
+                }
             }`;
             const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
             return result?.IntegrationDeactivateConnection ?? { Success: false, Message: 'No response' };
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async ReactivateConnection(
+        companyIntegrationID: string,
+        runSchemaRefresh = false,
+        awaitSchemaRefresh = false
+    ): Promise<MutationResult> {
+        try {
+            const query = gql`mutation IntegrationReactivateConnection(
+                $companyIntegrationID: String!, $runSchemaRefresh: Boolean!, $awaitSchemaRefresh: Boolean!
+            ) {
+                IntegrationReactivateConnection(
+                    companyIntegrationID: $companyIntegrationID,
+                    runSchemaRefresh: $runSchemaRefresh,
+                    awaitSchemaRefresh: $awaitSchemaRefresh
+                ) { Success Message }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, {
+                companyIntegrationID,
+                runSchemaRefresh,
+                awaitSchemaRefresh
+            });
+            return result?.IntegrationReactivateConnection ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async ProbeCredentials(
+        integrationID: string,
+        credentialValues: string
+    ): Promise<ConnectionTestGraphQLResult> {
+        try {
+            const query = gql`query IntegrationProbeCredentials($integrationID: String!, $credentialValues: String!) {
+                IntegrationProbeCredentials(integrationID: $integrationID, credentialValues: $credentialValues) {
+                    Success Message ServerVersion
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { integrationID, credentialValues });
+            const response = result?.IntegrationProbeCredentials;
+            if (!response) throw new Error('Invalid response from server');
+            return {
+                Success: response.Success,
+                Message: response.Message,
+                ServerVersion: response.ServerVersion ?? null
+            };
+        } catch (e) {
+            return { Success: false, Message: (e as Error).message, ServerVersion: null };
+        }
     }
 
     // ── Entity Maps ────────────────────────────────────────────────────
@@ -777,24 +1084,63 @@ export class GraphQLIntegrationClient {
         companyIntegrationID: string,
         webhookURL?: string,
         fullSync?: boolean,
-        syncDirection?: 'Pull' | 'Push' | 'Bidirectional'
+        syncDirection?: 'Pull' | 'Push' | 'Bidirectional',
+        entityMapIDs?: string[]
     ): Promise<MutationResult & { RunID?: string }> {
         try {
             const query = gql`mutation IntegrationStartSync(
                 $companyIntegrationID: String!,
                 $webhookURL: String,
                 $fullSync: Boolean,
-                $syncDirection: String
+                $syncDirection: String,
+                $entityMapIDs: [String!]
             ) {
                 IntegrationStartSync(
                     companyIntegrationID: $companyIntegrationID,
                     webhookURL: $webhookURL,
                     fullSync: $fullSync,
+                    syncDirection: $syncDirection,
+                    entityMapIDs: $entityMapIDs
+                ) { Success Message RunID }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, {
+                companyIntegrationID,
+                webhookURL,
+                fullSync,
+                syncDirection,
+                entityMapIDs
+            });
+            return result?.IntegrationStartSync ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async EnqueueSync(
+        companyIntegrationID: string,
+        fullSync = false,
+        entityMapIDs?: string[],
+        syncDirection?: 'Pull' | 'Push' | 'Bidirectional'
+    ): Promise<MutationResult & { RunID?: string }> {
+        try {
+            const query = gql`mutation IntegrationEnqueueSync(
+                $companyIntegrationID: String!,
+                $fullSync: Boolean!,
+                $entityMapIDs: [String!],
+                $syncDirection: String
+            ) {
+                IntegrationEnqueueSync(
+                    companyIntegrationID: $companyIntegrationID,
+                    fullSync: $fullSync,
+                    entityMapIDs: $entityMapIDs,
                     syncDirection: $syncDirection
                 ) { Success Message RunID }
             }`;
-            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, webhookURL, fullSync, syncDirection });
-            return result?.IntegrationStartSync ?? { Success: false, Message: 'No response' };
+            const result = await this._dataProvider.ExecuteGQL(query, {
+                companyIntegrationID,
+                fullSync,
+                entityMapIDs,
+                syncDirection
+            });
+            return result?.IntegrationEnqueueSync ?? { Success: false, Message: 'No response' };
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 
@@ -810,9 +1156,25 @@ export class GraphQLIntegrationClient {
 
     // ── Scheduling ─────────────────────────────────────────────────────
 
+    public async ListSchedules(companyIntegrationID: string): Promise<ListSchedulesResult> {
+        try {
+            const query = gql`query IntegrationListSchedules($companyIntegrationID: String!) {
+                IntegrationListSchedules(companyIntegrationID: $companyIntegrationID) {
+                    Success Message
+                    Schedules { ID Name Status CronExpression Timezone NextRunAt LastRunAt RunCount SuccessCount FailureCount }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            const res = result?.IntegrationListSchedules;
+            if (!res) return { Success: false, Message: 'No response', Schedules: [] };
+            return { Success: res.Success, Message: res.Message, Schedules: res.Schedules ?? [] };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Schedules: [] }; }
+    }
+
     public async CreateSchedule(input: {
         CompanyIntegrationID: string; Name: string; CronExpression: string; Timezone?: string; Description?: string;
         SyncDirection?: 'Pull' | 'Push' | 'Bidirectional'; FullSync?: boolean;
+        JobKind?: 'sync' | 'discovery'; DeactivateAbsent?: boolean;
     }): Promise<MutationResult & { ScheduledJobID?: string }> {
         try {
             const query = gql`mutation IntegrationCreateSchedule($input: CreateScheduleInput!) {
@@ -868,13 +1230,317 @@ export class GraphQLIntegrationClient {
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 
-    public async GetSyncHistory(companyIntegrationID: string, limit = 20): Promise<MutationResult & { Runs?: string }> {
+    public async GetSyncHistory(
+        companyIntegrationID: string,
+        limit = 25,
+        offset = 0
+    ): Promise<SyncHistoryPageResult> {
         try {
-            const query = gql`query IntegrationGetSyncHistory($companyIntegrationID: String!, $limit: Float!) {
-                IntegrationGetSyncHistory(companyIntegrationID: $companyIntegrationID, limit: $limit) { Success Message Runs { ID Status StartedAt EndedAt TotalRecords RunByUserID } }
+            const query = gql`query IntegrationGetSyncHistory($companyIntegrationID: String!, $limit: Float!, $offset: Float) {
+                IntegrationGetSyncHistory(companyIntegrationID: $companyIntegrationID, limit: $limit, offset: $offset) {
+                    Success Message TotalKnown HasMore
+                    Runs {
+                        ID Status StartedAt EndedAt TotalRecords RunByUserID
+                        EntityDetails { EntityName InsertCount UpdateCount SkipCount ErrorCount }
+                    }
+                }
             }`;
-            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, limit });
-            return result?.IntegrationGetSyncHistory ?? { Success: false, Message: 'No response' };
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, limit, offset });
+            const res = result?.IntegrationGetSyncHistory;
+            if (!res) return { Success: false, Message: 'No response', Runs: [] };
+            return {
+                Success: res.Success,
+                Message: res.Message,
+                Runs: res.Runs ?? [],
+                TotalKnown: res.TotalKnown ?? null,
+                HasMore: res.HasMore ?? false
+            };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Runs: [] }; }
+    }
+
+    public async GetActiveOperations(companyIntegrationID: string): Promise<ActiveOperationsResult> {
+        try {
+            const query = gql`query IntegrationGetActiveOperations($companyIntegrationID: String!) {
+                IntegrationGetActiveOperations(companyIntegrationID: $companyIntegrationID) {
+                    Success Message MaintenanceLockReason
+                    Operations {
+                        Kind Scope Label RunID StartedAt StepLabel StepIndex StepTotal
+                        RecordsCreated RecordsUpdated RecordsDeleted RecordsSkipped RecordsErrored Cancellable
+                    }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            const res = result?.IntegrationGetActiveOperations;
+            if (!res) return { Success: false, Message: 'No response', Operations: [] };
+            return {
+                Success: res.Success,
+                Message: res.Message,
+                Operations: res.Operations ?? [],
+                MaintenanceLockReason: res.MaintenanceLockReason ?? null
+            };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Operations: [] }; }
+    }
+
+    public async ListRuns(options?: {
+        companyIntegrationID?: string;
+        runKind?: string;
+        inFlightOnly?: boolean;
+        limit?: number;
+        offset?: number;
+    }): Promise<IntegrationListRunsResult> {
+        try {
+            const query = gql`query IntegrationListRuns(
+                $companyIntegrationID: String, $runKind: String, $inFlightOnly: Boolean, $limit: Float, $offset: Float
+            ) {
+                IntegrationListRuns(
+                    companyIntegrationID: $companyIntegrationID,
+                    runKind: $runKind,
+                    inFlightOnly: $inFlightOnly,
+                    limit: $limit,
+                    offset: $offset
+                ) {
+                    Success Message NextOffset HasMore
+                    Runs {
+                        RunID RunKind IntegrationID CompanyIntegrationID CompanyIntegrationIDs
+                        ObjectName TriggerType StartedAt IsInFlight EventCount Success ExitReason
+                        CompletedAt DurationMs LatestEventType LatestMessage WarningCount Warnings
+                        Counts { Processed Succeeded Failed Skipped TotalKnown }
+                    }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, {
+                companyIntegrationID: options?.companyIntegrationID,
+                runKind: options?.runKind,
+                inFlightOnly: options?.inFlightOnly,
+                limit: options?.limit ?? 50,
+                offset: options?.offset ?? 0
+            });
+            const res = result?.IntegrationListRuns;
+            if (!res) return { Success: false, Message: 'No response', Runs: [] };
+            return {
+                Success: res.Success,
+                Message: res.Message,
+                Runs: res.Runs ?? [],
+                NextOffset: res.NextOffset ?? null,
+                HasMore: res.HasMore ?? false
+            };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Runs: [] }; }
+    }
+
+    public async TailRunEvents(runID: string, sinceSeq = 0): Promise<IntegrationTailRunEventsResult> {
+        try {
+            const query = gql`query IntegrationTailRunEvents($runID: String!, $sinceSeq: Float!) {
+                IntegrationTailRunEvents(runID: $runID, sinceSeq: $sinceSeq) {
+                    Success Message LatestSeq IsInFlight
+                    Events { Ts Seq EventType Level Stage Message DataJSON }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { runID, sinceSeq });
+            const res = result?.IntegrationTailRunEvents;
+            if (!res) return { Success: false, Message: 'No response', Events: [], LatestSeq: sinceSeq, IsInFlight: false };
+            return {
+                Success: res.Success,
+                Message: res.Message,
+                Events: res.Events ?? [],
+                LatestSeq: res.LatestSeq ?? sinceSeq,
+                IsInFlight: res.IsInFlight ?? false
+            };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Events: [], LatestSeq: sinceSeq, IsInFlight: false }; }
+    }
+
+    // ── Sync Config, Settings Schema, Overflow Promotion, Schema Evolution & Actions ──
+
+    public async GetSyncConfig(companyIntegrationID: string): Promise<IntegrationSyncConfigResult> {
+        try {
+            const query = gql`query IntegrationGetSyncConfig($companyIntegrationID: String!) {
+                IntegrationGetSyncConfig(companyIntegrationID: $companyIntegrationID) {
+                    Success Message SyncConcurrency MaxConcurrency RateLimitTokensPerSec RateLimitBurst
+                    CrossLayerPipeline PartitionReconcile DiscoveryTimeBudgetMs FetchTimeoutMs
+                    DiscoveryBatchSize DiscoveryMaxRecords DeactivateAbsent
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            return result?.IntegrationGetSyncConfig ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async SetSyncConfig(
+        companyIntegrationID: string,
+        config: IntegrationSyncConfigInput
+    ): Promise<IntegrationSyncConfigResult> {
+        try {
+            const query = gql`mutation IntegrationSetSyncConfig($companyIntegrationID: String!, $config: IntegrationSyncConfigInput!) {
+                IntegrationSetSyncConfig(companyIntegrationID: $companyIntegrationID, config: $config) {
+                    Success Message SyncConcurrency MaxConcurrency RateLimitTokensPerSec RateLimitBurst
+                    CrossLayerPipeline PartitionReconcile DiscoveryTimeBudgetMs FetchTimeoutMs
+                    DiscoveryBatchSize DiscoveryMaxRecords DeactivateAbsent
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, config });
+            return result?.IntegrationSetSyncConfig ?? { Success: false, Message: 'No response' };
+        } catch (e) { return { Success: false, Message: (e as Error).message }; }
+    }
+
+    public async GetConnectorSettingsSchema(companyIntegrationID: string): Promise<ConnectorSettingsSchemaResult> {
+        try {
+            const query = gql`query IntegrationGetConnectorSettingsSchema($companyIntegrationID: String!) {
+                IntegrationGetConnectorSettingsSchema(companyIntegrationID: $companyIntegrationID) {
+                    Success Message
+                    Settings { Key Label Group Type Options DefaultJSON Min Max Tier AppliesTo Description Sensitive }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            const res = result?.IntegrationGetConnectorSettingsSchema;
+            if (!res) return { Success: false, Message: 'No response', Settings: [] };
+            return { Success: res.Success, Message: res.Message, Settings: res.Settings ?? [] };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Settings: [] }; }
+    }
+
+    public async ListCustomColumnCandidates(
+        companyIntegrationID: string,
+        entityName?: string
+    ): Promise<CustomColumnCandidatesResult> {
+        try {
+            const query = gql`query IntegrationListCustomColumnCandidates($companyIntegrationID: String!, $entityName: String) {
+                IntegrationListCustomColumnCandidates(companyIntegrationID: $companyIntegrationID, entityName: $entityName) {
+                    Success Message
+                    Candidates { EntityName SourceKey ColumnName InferredType NeedsColumn }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, entityName });
+            const res = result?.IntegrationListCustomColumnCandidates;
+            if (!res) return { Success: false, Message: 'No response', Candidates: [] };
+            return { Success: res.Success, Message: res.Message, Candidates: res.Candidates ?? [] };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Candidates: [] }; }
+    }
+
+    public async PromoteCustomColumns(
+        companyIntegrationID: string,
+        entityNames?: string[]
+    ): Promise<PromoteCustomColumnsResult> {
+        try {
+            const query = gql`mutation IntegrationPromoteCustomColumns($companyIntegrationID: String!, $entityNames: [String!]) {
+                IntegrationPromoteCustomColumns(companyIntegrationID: $companyIntegrationID, entityNames: $entityNames) {
+                    Success Message Promoted SchemaUpdatePending
+                    ColumnsAdded { EntityName ColumnName }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, entityNames });
+            const res = result?.IntegrationPromoteCustomColumns;
+            if (!res) return { Success: false, Message: 'No response', Promoted: false, ColumnsAdded: [], SchemaUpdatePending: false };
+            return {
+                Success: res.Success,
+                Message: res.Message,
+                Promoted: res.Promoted ?? false,
+                ColumnsAdded: res.ColumnsAdded ?? [],
+                SchemaUpdatePending: res.SchemaUpdatePending ?? false
+            };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Promoted: false, ColumnsAdded: [], SchemaUpdatePending: false }; }
+    }
+
+    public async GenerateAction(
+        integrationName: string,
+        objectName: string,
+        verb?: 'Get' | 'Create' | 'Update' | 'Delete' | 'Search' | 'List'
+    ): Promise<IntegrationGenerateActionResultOutput> {
+        try {
+            const query = gql`mutation IntegrationGenerateAction($integrationName: String!, $objectName: String!, $verb: String) {
+                IntegrationGenerateAction(integrationName: $integrationName, objectName: $objectName, verb: $verb) {
+                    Success Message
+                    Results { Success ActionID ActionName AlreadyExisted Verb ObjectName Message }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { integrationName, objectName, verb });
+            const res = result?.IntegrationGenerateAction;
+            if (!res) return { Success: false, Message: 'No response', Results: [] };
+            return { Success: res.Success, Message: res.Message, Results: res.Results ?? [] };
+        } catch (e) { return { Success: false, Message: (e as Error).message, Results: [] }; }
+    }
+
+    public async StartSchemaRefresh(
+        companyIntegrationID: string,
+        universalPKConvention?: string
+    ): Promise<StartSchemaRefreshResult> {
+        try {
+            const query = gql`mutation IntegrationStartSchemaRefresh($companyIntegrationID: String!, $universalPKConvention: String) {
+                IntegrationStartSchemaRefresh(companyIntegrationID: $companyIntegrationID, universalPKConvention: $universalPKConvention) {
+                    Success Message RunID InProgress BlockedBy
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID, universalPKConvention });
+            return result?.IntegrationStartSchemaRefresh ?? { Success: false, Message: 'No response', RunID: 'not-started', InProgress: false };
+        } catch (e) { return { Success: false, Message: (e as Error).message, RunID: 'not-started', InProgress: false }; }
+    }
+
+    public async SchemaEvolution(
+        companyIntegrationID: string,
+        options?: {
+            platform?: string;
+            skipGitCommit?: boolean;
+            skipRestart?: boolean;
+            autoEnableNewObjects?: boolean;
+            autoEnableNewColumns?: boolean;
+            deactivateAbsent?: boolean;
+            cascadeRemoveDependents?: boolean;
+            acceptCustomColumns?: string[];
+        }
+    ): Promise<SchemaEvolutionResult> {
+        try {
+            const query = gql`mutation IntegrationSchemaEvolution(
+                $companyIntegrationID: String!,
+                $platform: String!,
+                $skipGitCommit: Boolean!,
+                $skipRestart: Boolean!,
+                $autoEnableNewObjects: Boolean!,
+                $autoEnableNewColumns: Boolean!,
+                $deactivateAbsent: Boolean,
+                $cascadeRemoveDependents: Boolean!,
+                $acceptCustomColumns: [String!]!
+            ) {
+                IntegrationSchemaEvolution(
+                    companyIntegrationID: $companyIntegrationID,
+                    platform: $platform,
+                    skipGitCommit: $skipGitCommit,
+                    skipRestart: $skipRestart,
+                    autoEnableNewObjects: $autoEnableNewObjects,
+                    autoEnableNewColumns: $autoEnableNewColumns,
+                    deactivateAbsent: $deactivateAbsent,
+                    cascadeRemoveDependents: $cascadeRemoveDependents,
+                    acceptCustomColumns: $acceptCustomColumns
+                ) {
+                    Success Message HasChanges AddedColumns ModifiedColumns GitCommitSuccess APIRestarted
+                    Warnings NewObjects RemovedObjects CascadeRemovedObjects
+                    Steps { Name Status DurationMs Message }
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, {
+                companyIntegrationID,
+                platform: options?.platform ?? 'sqlserver',
+                skipGitCommit: options?.skipGitCommit ?? false,
+                skipRestart: options?.skipRestart ?? false,
+                autoEnableNewObjects: options?.autoEnableNewObjects ?? false,
+                autoEnableNewColumns: options?.autoEnableNewColumns ?? false,
+                deactivateAbsent: options?.deactivateAbsent,
+                cascadeRemoveDependents: options?.cascadeRemoveDependents ?? false,
+                acceptCustomColumns: options?.acceptCustomColumns ?? []
+            });
+            return result?.IntegrationSchemaEvolution ?? { Success: false, Message: 'No response', HasChanges: false };
+        } catch (e) { return { Success: false, Message: (e as Error).message, HasChanges: false }; }
+    }
+
+    public async GetSyncProgress(companyIntegrationID: string): Promise<OperationProgressResult> {
+        try {
+            const query = gql`query IntegrationGetSyncProgress($companyIntegrationID: String!) {
+                IntegrationGetSyncProgress(companyIntegrationID: $companyIntegrationID) {
+                    Success Message OperationType IsRunning RunID Status CurrentEntity
+                    EntityMapsTotal EntityMapsCompleted
+                    RecordsProcessed RecordsCreated RecordsUpdated RecordsDeleted RecordsErrored RecordsSkipped
+                    Maps { EntityMapID EntityName Processed Created Updated Deleted Skipped Errored Completed }
+                    RSUStep RSURunning RSUStepIndex RSUStepTotal ElapsedMs StartedAt
+                }
+            }`;
+            const result = await this._dataProvider.ExecuteGQL(query, { companyIntegrationID });
+            return result?.IntegrationGetSyncProgress ?? { Success: false, Message: 'No response' };
         } catch (e) { return { Success: false, Message: (e as Error).message }; }
     }
 

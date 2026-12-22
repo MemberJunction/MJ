@@ -3114,6 +3114,17 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT244 - Guided Tours Server Lifecycle and Persistence",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9FB8B293-14B4-4B94-B990-78F96B623AE3"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
             "TestID": "@lookup:MJ: Tests.Name=IT238 - Lists and User Views Full Stack (GraphQL)",
             "Sequence": 88,
             "Status": "Active"
@@ -3146,6 +3157,17 @@
           },
           "primaryKey": {
             "ID": "95496299-0DE9-42AF-9E04-9E8774D38000"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT243 - Credential Usage Stamps for Restricted Callers",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "60A1C989-A562-4F2B-B3F5-3206BAA23319"
           }
         }
       ]

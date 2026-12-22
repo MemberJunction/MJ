@@ -64,6 +64,8 @@ import {
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
+import { RenderPayloadTemplate, TEMPLATE_RENDER_FAILED_REASON } from './PayloadTemplateRenderer';
+import { CreatePrincipalDriver, PrincipalDriverClass } from './PrincipalDriver';
 import { ComplianceGate } from './compliance/ComplianceGate';
 import {
   ConsentBridgeDiscoveryCache,
@@ -342,6 +344,12 @@ export function ComputeProtectedElementsHash(snapshot: ProtectedComplianceSnapsh
 /** How long senders, sender ancestry, sender template context and preferences are cached, in milliseconds. */
 const CACHE_TTL_MS = 60_000;
 
+/**
+ * `CommunicationSendResult.ErrorMessage` when a send names no usable sender: the envelope's
+ * `SenderID` does not resolve to an active sender, or it is omitted and no active default exists.
+ */
+export const SENDER_NOT_FOUND_ERROR = 'Sender not found';
+
 interface CachedSenderTemplateContext {
   value: Record<string, unknown>;
   senderIds: string[];
@@ -367,6 +375,9 @@ function createEmptySenderCaches(): ProviderScopedSenderCaches {
   };
 }
 
+/** The columns of a principal that decide which driver handles its messages. */
+type PrincipalDriverRow = Pick<MJCommunicationPrincipalEntity, 'ID' | 'EntityID' | 'Status' | 'DriverClass'>;
+
 /**
  * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
@@ -377,6 +388,8 @@ export class CommunicationSendService {
   private config: CommunicationDispatchConfig = {};
   private providerCaches = new WeakMap<IMetadataProvider, ProviderScopedSenderCaches>();
   private defaultCaches: ProviderScopedSenderCaches = createEmptySenderCaches();
+  /** Entities already logged as having no principal driver here, so the sweep does not repeat it every minute. */
+  private readonly missingPrincipalDriverLogged = new UUIDSet();
 
   private getProviderCaches(provider: IMetadataProvider | undefined = this.getMetadataProvider()): ProviderScopedSenderCaches {
     if (!provider) {
@@ -398,6 +411,11 @@ export class CommunicationSendService {
   public Configure(config: CommunicationDispatchConfig): void {
     this.config = { ...this.config, ...config };
     this.ClearCache();
+  }
+
+  /** The configured public `/comms` base URL used for tracking, unsubscribe, and preview links. */
+  public get BaseTrackingURL(): string | undefined {
+    return this.config.BaseTrackingURL;
   }
 
   /**
@@ -433,7 +451,7 @@ export class CommunicationSendService {
     }
 
     for (const group of byEntity.values()) {
-      const driver = this.getPrincipalDriver(group[0].EntityID);
+      const driver = CreatePrincipalDriver(group[0].EntityID);
       if (!driver) continue;
       const resolved = await driver.ResolveEndpoints(group, channelID, contextUser);
       for (const [k, v] of resolved.entries()) {
@@ -763,7 +781,7 @@ export class CommunicationSendService {
         QueuedCount: 0,
         BlockedCount: params.Recipients.length,
         DeferredCount: 0,
-        ErrorMessage: 'Sender not found',
+        ErrorMessage: SENDER_NOT_FOUND_ERROR,
       };
     }
 
@@ -1092,14 +1110,7 @@ export class CommunicationSendService {
             ? (target.DeferUntil.getTime() > scheduledAt.getTime() ? target.DeferUntil : scheduledAt)
             : (target.DeferUntil ?? (scheduledInFuture ? scheduledAt : undefined));
         target.DeferUntil = deferUntil;
-        const deferredPayload: MessagePayload = {
-          ...params.Payload,
-          ...rawRecipient?.PayloadOverride,
-          Headers: {
-            ...(params.Payload?.Headers ?? {}),
-            ...(rawRecipient?.PayloadOverride?.Headers ?? {}),
-          },
-        };
+        const deferredPayload = mergeMessagePayload(params.Payload, rawRecipient?.PayloadOverride);
         deferredSaves.push({
           target,
           deferUntil,
@@ -1249,14 +1260,7 @@ export class CommunicationSendService {
     }
     const log = claim.Log;
 
-    const payload: MessagePayload = {
-      ...params.Payload,
-      ...override,
-      Headers: {
-        ...(params.Payload?.Headers ?? {}),
-        ...(override?.Headers ?? {}),
-      },
-    };
+    const mergedPayload = mergeMessagePayload(params.Payload, override);
 
     const trackingToken = log.TrackingToken ?? randomUUID();
     const unsubscribeToken = log.UnsubscribeToken ?? randomUUID();
@@ -1279,7 +1283,21 @@ export class CommunicationSendService {
     });
     const expectedHash = ComputeProtectedElementsHash(snapshot);
 
-    const driver = target.Principal ? this.getPrincipalDriver(target.Principal.EntityID) : undefined;
+    // A payload that names a template is rendered here, per recipient, once the obligations
+    // (and so the live unsubscribe link) are known. Template source text is never dispatched.
+    let payload: MessagePayload;
+    try {
+      payload = await RenderPayloadTemplate(
+        mergedPayload,
+        { Recipient: target, Obligations: obligations },
+        contextUser,
+        this.getMetadataProvider(),
+      );
+    } catch (err) {
+      return this.failLogForTemplateRender(log, target, err);
+    }
+
+    const driver = target.Principal ? CreatePrincipalDriver(target.Principal.EntityID) : undefined;
     const hookState = this.createMessageContext(params.Envelope, target, payload);
 
     try {
@@ -1414,6 +1432,28 @@ export class CommunicationSendService {
         Detail: detail,
       };
     }
+  }
+
+  /** Marks the claimed log `Failed` for a template that could not be rendered and reports the outcome. */
+  private async failLogForTemplateRender(
+    log: MJCommunicationLogEntity,
+    target: SendableRecipient,
+    err: unknown,
+  ): Promise<SendRecipientOutcome> {
+    const detail = err instanceof Error ? err.message : String(err);
+    log.Status = 'Failed';
+    log.ErrorMessage = detail;
+    if (!(await log.Save())) {
+      LogError(`CommunicationSendService: failed to save Failed CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+    return {
+      Principal: target.Principal,
+      Endpoint: target.Endpoint,
+      CommunicationLogID: log.ID,
+      Status: 'Failed',
+      Reason: TEMPLATE_RENDER_FAILED_REASON,
+      Detail: detail,
+    };
   }
 
   /**
@@ -1590,18 +1630,6 @@ export class CommunicationSendService {
     }
     if (parts.length === 0) return undefined;
     return `\n\n---\n${parts.join(' | ')}`;
-  }
-
-  private getPrincipalDriver(entityID: string): BaseCommunicationPrincipal | undefined {
-    const principal: MJCommunicationPrincipalEntity | undefined =
-      CommunicationEngineBase.Instance.Principals.find(
-        (p) => p.Status === 'Active' && UUIDsEqual(p.EntityID, entityID),
-      );
-    const driverClass = principal?.DriverClass ?? 'DefaultCommunicationPrincipal';
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationPrincipal>(
-      BaseCommunicationPrincipal,
-      driverClass,
-    );
   }
 
   private async resolveSender(
@@ -2477,7 +2505,7 @@ export class CommunicationSendService {
   ): Promise<Map<string, PrincipalAttributes>> {
     const out = new Map<string, PrincipalAttributes>();
     if (records.length === 0) return out;
-    const driver = this.getPrincipalDriver(records[0].EntityID);
+    const driver = CreatePrincipalDriver(records[0].EntityID);
     if (!driver) return out;
     return driver.ResolveAttributes(records, contextUser);
   }
@@ -2488,7 +2516,7 @@ export class CommunicationSendService {
   ): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     if (records.length === 0) return out;
-    const driver = this.getPrincipalDriver(records[0].EntityID);
+    const driver = CreatePrincipalDriver(records[0].EntityID);
     if (!driver) return out;
     return driver.ResolveJurisdiction(records, contextUser);
   }
@@ -3596,6 +3624,9 @@ export class CommunicationSendService {
    * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= nowUtc`) created by
    * quiet-hours deferrals or future `Envelope.ScheduledAt`, re-evaluates compliance eligibility,
    * and dispatches each eligible message (or marks Failed / re-defers if still in quiet hours).
+   *
+   * A log for a principal whose driver this server does not have is not claimed: it stays `Pending`
+   * for a server that has the driver, or for this one after its next deploy.
    */
   public async ProcessDueScheduledLogs(
     contextUser: UserInfo,
@@ -3837,6 +3868,90 @@ export class CommunicationSendService {
     }
   }
 
+  /**
+   * The claim's condition that leaves out logs addressed to a principal of an unservable entity. Their
+   * IDs are the parameters after the batch size and the time. A log with no principal needs no driver.
+   */
+  private servableLogPredicate(unservableCount: number, isPostgres: boolean): string {
+    if (unservableCount === 0) return '';
+    const placeholders = Array.from({ length: unservableCount }, (_, i) => (isPostgres ? `$${i + 3}::uuid` : `@p${i + 2}`)).join(', ');
+    return isPostgres
+      ? ` AND ("EntityID" IS NULL OR "RecordID" IS NULL OR "EntityID" NOT IN (${placeholders}))`
+      : ` AND (EntityID IS NULL OR RecordID IS NULL OR EntityID NOT IN (${placeholders}))`;
+  }
+
+  /**
+   * Entities whose active principal names a driver this process does not have. Logged once per entity,
+   * and again only if the driver was there in between.
+   */
+  private entitiesWithoutPrincipalDriver(): string[] {
+    const factory = MJGlobal.Instance.ClassFactory;
+    const missing: string[] = [];
+    for (const principal of CommunicationEngineBase.Instance.Principals) {
+      if (principal.Status !== 'Active') continue;
+      const driverClass = PrincipalDriverClass(principal);
+      if (factory.GetRegistration(BaseCommunicationPrincipal, driverClass)) {
+        this.missingPrincipalDriverLogged.Delete(principal.EntityID);
+        continue;
+      }
+      missing.push(principal.EntityID);
+      if (!this.missingPrincipalDriverLogged.Has(principal.EntityID)) {
+        this.missingPrincipalDriverLogged.Add(principal.EntityID);
+        LogError(
+          `CommunicationSendService: deferred messages for entity ${principal.EntityID} stay Pending on this server. ` +
+            factory.DescribeMissingRegistration(BaseCommunicationPrincipal, driverClass),
+        );
+      }
+    }
+    return missing;
+  }
+
+  /**
+   * Reloads the engine's metadata when its principals differ from the database. A migration or an Open
+   * App install writes them without a cache event, and a server that still has the old rows would send a
+   * new principal's messages through the default driver (#7922).
+   * @throws when the rows cannot be read or reloaded, so that the sweep claims nothing on a guess.
+   */
+  private async refreshStalePrincipals(contextUser: UserInfo): Promise<void> {
+    const live = await this.getRunView().RunView<PrincipalDriverRow>(
+      {
+        EntityName: 'MJ: Communication Principals',
+        Fields: ['ID', 'EntityID', 'Status', 'DriverClass'],
+        ResultType: 'simple',
+        BypassCache: true,
+        Telemetry: { Exempt: true, Reason: 'Detects principal rows written without a cache event' },
+      },
+      contextUser,
+    );
+    if (!live.Success) {
+      throw new Error(`Reading the communication principals failed, so no deferred message was claimed: ${live.ErrorMessage}`);
+    }
+    if (this.principalsMatch(live.Results)) return;
+    await CommunicationEngineBase.Instance.Config(true, contextUser);
+    // Compared again because a failed engine load is logged, not thrown, and leaves the old rows in memory.
+    if (!this.principalsMatch(live.Results)) {
+      throw new Error('Reloading the communication principals did not bring in the rows in the database, so no deferred message was claimed');
+    }
+  }
+
+  /** Whether the engine's principals in memory are the given rows, in everything that selects a driver. */
+  private principalsMatch(rows: PrincipalDriverRow[]): boolean {
+    const principals = CommunicationEngineBase.Instance.Principals;
+    const cached = IndexByUUID(principals, (p) => p.ID);
+    return (
+      rows.length === principals.length &&
+      rows.every((row) => {
+        const known = cached.Get(row.ID);
+        return (
+          known !== undefined &&
+          known.Status === row.Status &&
+          UUIDsEqual(known.EntityID, row.EntityID) &&
+          PrincipalDriverClass(known) === PrincipalDriverClass(row)
+        );
+      })
+    );
+  }
+
   private async claimDueDeferredLogs(
     batchSize: number,
     bookkeepingUser: UserInfo,
@@ -3848,11 +3963,15 @@ export class CommunicationSendService {
       const schema = provider.MJCoreSchemaName ?? '__mj';
       const isPostgres = provider.PlatformKey === 'postgresql';
       const nowUtcIso = (asOfUtc ?? new Date()).toISOString();
+      // Left out before the claim, not after it: a claimed log can only be sent or failed (#7922).
+      await this.refreshStalePrincipals(bookkeepingUser);
+      const unservable = this.entitiesWithoutPrincipalDriver();
+      const servable = this.servableLogPredicate(unservable.length, isPostgres);
       const claimDueSql = isPostgres
         ? `WITH "Due" AS (
              SELECT "ID"
              FROM "${schema}"."CommunicationLog"
-             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'${servable}
              ORDER BY "ScheduledAt" ASC
              LIMIT $1
              FOR UPDATE SKIP LOCKED
@@ -3869,7 +3988,7 @@ export class CommunicationSendService {
            WITH Due AS (
              SELECT TOP (@p0) ID
              FROM [${schema}].[CommunicationLog] WITH (UPDLOCK, READPAST)
-             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'${servable}
              ORDER BY ScheduledAt ASC
            )
            UPDATE target
@@ -3881,7 +4000,7 @@ export class CommunicationSendService {
            SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,
-        [batchSize, nowUtcIso],
+        [batchSize, nowUtcIso, ...unservable],
         { isMutation: true, description: 'CommunicationSendService.claimDueDeferredLogs' },
         bookkeepingUser,
       );
@@ -4019,6 +4138,22 @@ function isSqlCapableProvider(provider: unknown): provider is SqlCapableProvider
     'ExecuteSQL' in provider &&
     typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function'
   );
+}
+
+/**
+ * Lays a per-recipient override over the send's payload. `Headers` and `TemplateData` are merged
+ * key by key so an override adds to the caller's values; every other field is replaced.
+ */
+function mergeMessagePayload(base: MessagePayload | undefined, override: Partial<MessagePayload> | undefined): MessagePayload {
+  const merged: MessagePayload = {
+    ...base,
+    ...override,
+    Headers: { ...(base?.Headers ?? {}), ...(override?.Headers ?? {}) },
+  };
+  if (base?.TemplateData || override?.TemplateData) {
+    merged.TemplateData = { ...base?.TemplateData, ...override?.TemplateData };
+  }
+  return merged;
 }
 
 /** Reads a deferred log's stored message. Undefined when it is missing or not valid JSON. */

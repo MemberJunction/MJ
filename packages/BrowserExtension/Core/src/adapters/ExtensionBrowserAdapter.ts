@@ -52,6 +52,16 @@ export interface ExtensionBrowserAdapterOptions {
  * Unified Browser Control Adapter routing between `'content-script'`, `'debugger-cdp'`, and `'auto'`.
  */
 export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
+    private static readonly provenPreDispatchRefusalCodes: ReadonlySet<string> = new Set([
+        'element_not_interactable',
+        'trusted_input_required',
+        'content_script_not_injected',
+        'selector_not_found',
+        'synthetic_click_rejected',
+        'closed_shadow_dom',
+        'cross_origin_iframe',
+    ]);
+
     private static readonly nonEscalatableErrorCodes: ReadonlySet<string> = new Set([
         'domain_blocked',
         'blocked_domain',
@@ -313,6 +323,14 @@ export class ExtensionBrowserAdapter implements IBrowserControlAdapter {
             return false;
         }
         if (executionGuard?.IsCancelled?.()) {
+            return false;
+        }
+        // G14: never auto-escalate & re-dispatch a mutating write on uncertain/transport failures.
+        // Only escalate when Mode 1 returned a proven pre-dispatch refusal code.
+        const isProvenPreDispatchRefusal =
+            Boolean(csRes.ErrorCode) &&
+            ExtensionBrowserAdapter.provenPreDispatchRefusalCodes.has(csRes.ErrorCode!);
+        if (!isProvenPreDispatchRefusal) {
             return false;
         }
         return (

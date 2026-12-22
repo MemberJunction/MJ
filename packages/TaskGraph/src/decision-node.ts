@@ -8,11 +8,11 @@
  *
  * @module @memberjunction/task-graph
  */
+import type { EdgeConditionOutcome } from '@memberjunction/graph';
 import {
     DecisionReferencesIn,
     ResolveDecisionStepAnswers,
     type BudgetCostEvent,
-    type EdgeConditionOutcome,
     type ForEachEnqueueOperation,
     type GraphDecisions,
     type HeldDecisionAnswer,
@@ -20,6 +20,9 @@ import {
     type TaskGraphDecisionQuestion,
     type TaskGraphNodeConfigMap,
     type TaskGraphNodeKind,
+    type TaskNodeBase,
+    type ForEachOperation,
+    type WhileOperation,
 } from '@memberjunction/ai-core-plus';
 import type { MJTaskEntity_ITaskLoopIteration, MJTaskEntity_ITaskStepConfiguration } from '@memberjunction/core-entities';
 import type { LoopCursorSnapshot, LoopIterationOutcome } from './TaskLoopExecutor';
@@ -76,6 +79,10 @@ export interface TaskRuntimeAttemptBilling {
  * generated type unchanged.
  */
 export type TaskStepConfiguration = MJTaskEntity_ITaskStepConfiguration & {
+    policy?: TaskNodeBase['policy'];
+    while?: WhileOperation;
+    joinMode?: TaskNodeBase['joinMode'];
+    isFinallyStep?: boolean;
     /** Pre-resolved ActionIDs by action name for multi-step loop bodies (`steps[]`), stamped at submit time. */
     stepActionIds?: Record<string, string>;
     /** The step's spec `tempId`: stable across runs of the same workflow, unlike the task ID (#3798). */
@@ -85,9 +92,10 @@ export type TaskStepConfiguration = MJTaskEntity_ITaskStepConfiguration & {
     /** Settings for an Agent step, extended with optional configuration preset name. */
     agent?: NonNullable<MJTaskEntity_ITaskStepConfiguration['agent']> & {
         presetName?: string;
+        subGraph?: TaskGraphNodeConfigMap['Agent']['subGraph'];
     };
     /** ForEach step configuration extended with optional inline `items` and `enqueue` WorkQueue fan-out settings. */
-    forEach?: NonNullable<MJTaskEntity_ITaskStepConfiguration['forEach']> & {
+    forEach?: NonNullable<MJTaskEntity_ITaskStepConfiguration['forEach']> & ForEachOperation & {
         items?: unknown[];
         enqueue?: ForEachEnqueueOperation;
     };
@@ -145,6 +153,7 @@ export type TaskStepConfiguration = MJTaskEntity_ITaskStepConfiguration & {
         completedByUserID?: string;
         /** Durable USD cost recorded at node settlement for governance budget reconstruction. */
         governanceCostUsd?: number;
+        childGraphRootTaskIDs?: Record<string, string>;
         /** Durable token count recorded at node settlement for governance budget reconstruction. */
         governanceTokensUsed?: number;
         /** Timestamped USD spend deltas recorded at node/iteration settlement for cross-day accounting. */

@@ -244,7 +244,9 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    max-width: 100%;
     min-height: 0;
+    box-sizing: border-box;
     --mj-component-part-bg: transparent;
     background: var(--mj-bg-surface);
     border: 1px solid var(--mj-border-default);
@@ -275,6 +277,9 @@
 
 .card-grid-item:not(.card-grid-item--frameless):not(.card-grid-item--customizing) > .card-grid-item__body {
     padding: var(--mj-space-4);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
 }
 
 /* Explicit-height cards scroll cleanly inside their body so content never clips mid-line */

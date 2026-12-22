@@ -18,8 +18,11 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 // what the registry hands back (null = no loaded engine caches Vector Indexes).
 const registry = vi.hoisted(() => ({ VectorIndexes: null as MockVectorIndex[] | null, TryGetCachedRecords: vi.fn() }));
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async () => {
+    const { HasVectorStore, PickPreferredEntityDocument } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
     return {
+        HasVectorStore,
+        PickPreferredEntityDocument,
         BaseEngineRegistry: { Instance: { TryGetCachedRecords: registry.TryGetCachedRecords } },
         BaseEngine: class MockBaseEngine {
             // Minimal stand-in for BaseEngine.DataChange$ so the engine constructor's
@@ -66,6 +69,8 @@ interface MockEntityDocument {
     EntityID: string;
     Name: string;
     Status: string;
+    VectorIndexID: string | null;
+    VectorDatabaseID: string | null;
 }
 
 interface MockVectorIndex {
@@ -81,6 +86,8 @@ function createMockEntityDocument(overrides: Partial<MockEntityDocument> = {}): 
         EntityID: 'E-0001',
         Name: 'Contacts Default',
         Status: 'Active',
+        VectorIndexID: 'VI-0001-0000-0000-000000000001',
+        VectorDatabaseID: 'VD-0001-0000-0000-000000000001',
         ...overrides,
     };
 }
@@ -204,6 +211,38 @@ describe('KnowledgeHubMetadataEngine', () => {
 
             const result = engine.GetEntitiesWithDocuments();
             expect(result).toEqual(['Valid']);
+        });
+    });
+
+    // ================================================================
+    // GetPreferredEntityDocument
+    // ================================================================
+
+    describe('GetPreferredEntityDocument', () => {
+        const setDocuments = (documents: MockEntityDocument[]) => {
+            (engine as unknown as Record<string, MockEntityDocument[]>)['_entityDocuments'] = documents;
+        };
+        const canon = createMockEntityDocument({ ID: 'ED-CANON', VectorIndexID: null, VectorDatabaseID: null });
+        const search = createMockEntityDocument({ ID: 'ED-SEARCH' });
+
+        it('prefers the document with a vector index, whichever is cached first', () => {
+            for (const documents of [[canon, search], [search, canon]]) {
+                setDocuments(documents);
+                expect(engine.GetPreferredEntityDocument('contacts')?.ID).toBe('ED-SEARCH');
+            }
+        });
+
+        it('passes over inactive documents and those of other entities', () => {
+            setDocuments([
+                createMockEntityDocument({ ID: 'ED-OFF', Status: 'Inactive' }),
+                createMockEntityDocument({ ID: 'ED-OTHER', Entity: 'Accounts' }),
+                canon,
+            ]);
+            expect(engine.GetPreferredEntityDocument('Contacts')?.ID).toBe('ED-CANON');
+        });
+
+        it('returns null when the entity has no active document', () => {
+            expect(engine.GetPreferredEntityDocument('Nope')).toBeNull();
         });
     });
 
@@ -354,6 +393,18 @@ describe('KnowledgeHubMetadataEngine', () => {
     // ================================================================
     // GetActiveEntityDocuments
     // ================================================================
+
+    describe('GetVectorBackedEntityDocuments', () => {
+        it('leaves out inactive documents and those that name no vector store, such as Canon ones', () => {
+            (engine as unknown as Record<string, MockEntityDocument[]>)['_entityDocuments'] = [
+                createMockEntityDocument({ ID: 'ED-CANON', VectorIndexID: null, VectorDatabaseID: null }),
+                createMockEntityDocument({ ID: 'ED-OFF', Status: 'Inactive' }),
+                createMockEntityDocument({ ID: 'ED-INDEXED' }),
+                createMockEntityDocument({ ID: 'ED-DB-ONLY', VectorIndexID: null }),
+            ];
+            expect(engine.GetVectorBackedEntityDocuments().map(d => d.ID)).toEqual(['ED-INDEXED', 'ED-DB-ONLY']);
+        });
+    });
 
     describe('GetActiveEntityDocuments', () => {
         it('should return only documents with Status = Active', () => {

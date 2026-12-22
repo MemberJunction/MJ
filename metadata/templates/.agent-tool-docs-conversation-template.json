@@ -1,0 +1,129 @@
+{
+  "primaryKey": {
+    "ID": "022ECF20-8601-429C-9913-B1DCE57AE552"
+  },
+  "fields": {
+    "Name": "Agent Tool Docs - Conversation History",
+    "Description": "Markdown tool documentation fragment injected into agent system prompts for Conversation History paging and search tools. Resolved by ConversationToolManager.GetToolDocumentationAsync in @memberjunction/ai-agents.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "7FC41D78-0EF3-4A11-91E5-143B0C92F541"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/agent-tool-docs-conversation.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.653Z",
+          "checksum": "eebddaa12e10a5eac4ab826e1535d9b1a2915cc89fb413569fb613c3cce26b5e"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "6A4E1911-00CB-416F-BD28-04D4829E0FCB"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "nativeTools",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, documents native conversation_tool invocation format."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.673Z",
+          "checksum": "76443507054e283aa6359e2d18950ea675202137a79b87d7941fc66fb4344106"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "E9E6A61F-D272-4E25-ABD7-053FF8C83DB3"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "hasHistoryFloor",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, includes the notice that history reads start at a set point onward."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.682Z",
+          "checksum": "a944f8e2bdeaad57ae489e17d1799ae21cd72bdf5a3e3deab579423f84da5e5e"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "A2FE4697-DC75-4387-8CB3-BD6A9EEFCDED"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxRangeMessages",
+          "Type": "Scalar",
+          "Description": "Maximum number of messages returned by getMessagesByRange."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.692Z",
+          "checksum": "6d0eed761e08723991e9c2be0ea8c5fbf0c483a43d8d661236bf0a32f52bbe41"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "4768F2DB-F66E-4D36-AC3E-C5AAC069B237"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "defaultSearchResults",
+          "Type": "Scalar",
+          "Description": "Default maxResults for searchConversation."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.701Z",
+          "checksum": "7379bb6575b520d170c4c2cbc70bbdaf4df9e1e7b63776c4b5f8a7aa51313158"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "D8012BD7-65E8-46F4-B408-467ACBD7671B"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxSummarizeRangeMessages",
+          "Type": "Scalar",
+          "Description": "Maximum number of messages accepted by summarizeRange."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.710Z",
+          "checksum": "55131834ee84a44b577f678ab6bb2bb65986e2ed9871e22c8a04bdee4512e652"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "FF13C9EA-5A1D-4D4F-ABCA-0A9ABD21A249"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "maxConversationToolCallsPerTurn",
+          "Type": "Scalar",
+          "Description": "Maximum conversationToolCalls allowed per non-native response turn."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:55.720Z",
+          "checksum": "90dd9f38e94bddfc8da3450d78076b0b067e1be51918c2cbb19cd16174e2c6da"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:54.319Z",
+    "checksum": "ab4c686084e9f236f96296923fa6393665b9abd7145e9bd47f75a8fa25f8dc67"
+  }
+}

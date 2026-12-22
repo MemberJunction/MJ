@@ -56,7 +56,8 @@ import {
     type NativeTokenTheme,
 } from '@memberjunction/ui-primitives-core/react-native';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
-import { BuildNativeTokenTheme, Colors, ControlHeights, IconSizes, Radius, Spacing, Type } from '@/theme/tokens';
+import { GetMountedMobileTheme } from '@/theme/ThemeContext';
+import { BuildNativeTokenTheme, ControlHeights, IconSizes, Radius, Spacing, Type } from '@/theme/tokens';
 
 /** Canonical ordered list of the 10 core MJ UI Primitives supported on React Native. */
 export const CORE_RN_PRIMITIVE_SLUGS = [
@@ -98,7 +99,7 @@ function resolveTone(tone: PrimitiveTone | string | null | undefined): string {
 }
 
 function resolveTheme(theme?: NativeTokenTheme): NativeTokenTheme {
-    return theme ?? BuildNativeTokenTheme('light');
+    return theme ?? GetMountedMobileTheme()?.NativeTokens ?? BuildNativeTokenTheme('light');
 }
 
 // ---------------------------------------------------------------------------
@@ -185,8 +186,8 @@ export function ResolveNativeEmptyStateStyle(
             gap: Spacing.sm,
         },
         TitleColor: toneColors?.Text ?? resolvedTheme.TextPrimary,
-        MessageColor: Colors.ink3,
-        IconColor: toneColors?.Text ?? Colors.brand,
+        MessageColor: resolvedTheme.TextDisabled,
+        IconColor: toneColors?.Text ?? resolvedTheme.BorderSelected,
     };
 }
 
@@ -551,9 +552,12 @@ export function ResolveNativeButtonStyle(
     const resolvedTheme = resolveTheme(theme);
     const computed = ComputeButtonProps(input);
 
-    let backgroundColor: string = Colors.brand;
-    let borderColor: string = Colors.brand;
-    let textColor: string = Colors.inverse;
+    const brandColor = resolvedTheme.BorderSelected;
+    const inverseColor = resolvedTheme.BgSurface;
+
+    let backgroundColor: string = brandColor;
+    let borderColor: string = brandColor;
+    let textColor: string = inverseColor;
 
     switch (computed.SafeVariant) {
         case 'secondary':
@@ -569,24 +573,24 @@ export function ResolveNativeButtonStyle(
         case 'ghost':
             backgroundColor = 'transparent';
             borderColor = 'transparent';
-            textColor = Colors.brand;
+            textColor = brandColor;
             break;
         case 'danger':
-            backgroundColor = resolvedTheme.ToneColors.error?.Text ?? Colors.danger;
+            backgroundColor = resolvedTheme.ToneColors.error?.Text ?? brandColor;
             borderColor = backgroundColor;
-            textColor = Colors.inverse;
+            textColor = inverseColor;
             break;
         case 'primary':
         default:
-            backgroundColor = Colors.brand;
-            borderColor = Colors.brand;
-            textColor = Colors.inverse;
+            backgroundColor = brandColor;
+            borderColor = brandColor;
+            textColor = inverseColor;
             break;
     }
 
     if (computed.IsDisabled) {
         textColor = computed.SafeVariant === 'primary' || computed.SafeVariant === 'danger'
-            ? Colors.inverse
+            ? inverseColor
             : resolvedTheme.TextDisabled;
     }
 
@@ -803,7 +807,11 @@ export interface MobileUIPrimitiveRegistryOptions {
 export function CreateMobileUIPrimitiveRegistry(
     options: MobileUIPrimitiveRegistryOptions = {},
 ): MobileUIPrimitiveRegistry {
-    const theme = options.Theme ?? BuildNativeTokenTheme(options.Mode ?? 'light');
+    const theme =
+        options.Theme ??
+        (options.Mode
+            ? BuildNativeTokenTheme(options.Mode)
+            : (GetMountedMobileTheme()?.NativeTokens ?? BuildNativeTokenTheme('light')));
     const coarsePointer = options.CoarsePointer ?? true;
 
     return {

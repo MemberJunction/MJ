@@ -549,3 +549,11 @@ For both `'Generated'` and `'Runtime'` actions (`MJ: Actions`), `MJActionEntityS
 ## License
 
 This package is part of the MemberJunction project.
+
+## Related Guides
+
+- [BaseEntity Server Patterns](../../guides/BASE_ENTITY_SERVER_PATTERNS.md)
+- [Anchored Conversations & Record Comments Guide](../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)
+- [Native Row-Level Security Guide](../../guides/NATIVE_RLS_GUIDE.md)
+- [Soft Deletes Guide](../../guides/SOFT_DELETES_GUIDE.md)

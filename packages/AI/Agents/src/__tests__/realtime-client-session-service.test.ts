@@ -376,6 +376,21 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names).toEqual([INVOKE_TARGET_AGENT_TOOL_NAME, 'Whiteboard.AddNote', 'Whiteboard.Highlight']);
     });
 
+    it('prefers direct app actions during screen sharing and limits the visible-control fallback', async () => {
+        const svc = new TestableService();
+        const result = await svc.PrepareClientSession(makePrepInput({
+            ExtraTools: [{ Name: 'ContextTool', Description: 'Run app actions', ParametersSchema: { type: 'object' } }],
+        }), contextUser, provider);
+        expect(result.Success).toBe(true);
+        const prompt = svc.Model.LastParams?.SystemPrompt;
+        expect(prompt).toContain('Even during screen sharing, prefer the matching MemberJunction client or navigation action');
+        expect(prompt).toContain('without waiting for a frame or requesting control');
+        expect(prompt).toContain('the user explicitly requests it');
+        expect(prompt).toContain('the user has granted control and the action is listed in surfaceSnapshot.SessionActions');
+        expect(prompt).toContain('Never use screen control to bypass a denial or a required confirmation');
+        expect(prompt).toContain('Never repeat a successful action');
+    });
+
     it('fails gracefully (no throw) when no Realtime model resolves', async () => {
         const svc = new TestableService();
         svc.ResolveModelResult = null;
@@ -421,6 +436,7 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(names.filter(n => n === INVOKE_TARGET_AGENT_TOOL_NAME)).toHaveLength(1);
         expect(result.SessionParams!.SystemPrompt).toContain('PHONE CALL: audio only.');
         expect(result.SessionParams!.SystemPrompt).not.toContain('interactive-surface');
+        expect(result.SessionParams!.SystemPrompt).not.toContain('ControlSharedSurface');
     });
 
     it('returns a failure result (no throw) when the model rejects minting', async () => {
@@ -462,6 +478,66 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
 
         expect(result.Success).toBe(true);
         expect(result.NarrationInstructionsTemplate).toContain('{{ progressMessage }}');
+    });
+
+    it('omits DesktopControlNoteTemplate when the desktop-control note prompt is absent and surfaces it when resolved', async () => {
+        const absent = await new TestableService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(absent.Success).toBe(true);
+        expect(absent.DesktopControlNoteTemplate).toBeUndefined();
+
+        class DesktopNoteService extends TestableService {
+            protected override resolveDesktopControlNoteTemplate(): string | null {
+                return 'Use ControlDesktop with params.operation.';
+            }
+        }
+        const present = await new DesktopNoteService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(present.Success).toBe(true);
+        expect(present.DesktopControlNoteTemplate).toBe('Use ControlDesktop with params.operation.');
+        // When SupportsDesktopControl is false, desktop note is NOT folded into SystemPrompt
+        expect(present.SessionParams?.SystemPrompt).not.toContain('Use ControlDesktop with params.operation.');
+
+        // When SupportsDesktopControl is true, desktop note IS folded directly into SystemPrompt
+        const desktopEnabled = await new DesktopNoteService().PrepareClientSession(
+            makePrepInput({ SupportsDesktopControl: true }),
+            contextUser,
+            provider,
+        );
+        expect(desktopEnabled.Success).toBe(true);
+        expect(desktopEnabled.SessionParams?.SystemPrompt).toContain('Use ControlDesktop with params.operation.');
+    });
+
+    it('deduplicates loadAppAgentSettings across config cascade and client-tool tiers, and conditionally omits Whiteboard guide', async () => {
+        let appLoadCalls = 0;
+        class DedupAndWhiteboardService extends TestableService {
+            protected override async loadAppAgentSettings(): Promise<null> {
+                appLoadCalls++;
+                return null;
+            }
+            protected override getCoAgentSystemPromptText(): string {
+                return 'Core voice instructions.\n{% if hasWhiteboard %}\n## Drawing and diagramming\nWhiteboard SVG guide\n{% endif %}\nFooter.';
+            }
+        }
+
+        const noWb = await new DedupAndWhiteboardService().PrepareClientSession(
+            makePrepInput({ ApplicationID: 'app-1' }),
+            contextUser,
+            provider,
+        );
+        expect(noWb.Success).toBe(true);
+        expect(appLoadCalls).toBe(1);
+        expect(noWb.SessionParams?.SystemPrompt).toContain('Core voice instructions.');
+        expect(noWb.SessionParams?.SystemPrompt).not.toContain('Whiteboard SVG guide');
+
+        const withWb = await new DedupAndWhiteboardService().PrepareClientSession(
+            makePrepInput({
+                ApplicationID: 'app-1',
+                ExtraTools: [{ Name: 'Whiteboard_AddShape', Description: 'Draw', ParametersSchema: {} }],
+            }),
+            contextUser,
+            provider,
+        );
+        expect(withWb.Success).toBe(true);
+        expect(withWb.SessionParams?.SystemPrompt).toContain('Whiteboard SVG guide');
     });
 });
 

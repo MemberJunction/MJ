@@ -34,8 +34,7 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      },
-      "ReplayScript": "@file:regression/scripts/t037-ai-prompt-record-loads.json"
+      }
     },
     "Status": "Active",
     "Tags": "P1,regression,ai",

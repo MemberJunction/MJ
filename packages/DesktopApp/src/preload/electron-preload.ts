@@ -17,6 +17,7 @@ import type {
 import {
     AssertTrustedShellFrame,
     DesktopSecurityError,
+    ParsePreloadAllowedOrigins,
     RegisterDesktopPreloadBridge,
     type DesktopPreloadBridgeApi,
     type PreloadFrameContext,
@@ -59,11 +60,13 @@ export interface PreloadWindowContextLike {
     readonly IsTopFrame?: boolean;
 }
 
-/** Options configuring {@link BootstrapElectronPreload}. */
+/** Options configuring {@link BootstrapElectronPreload} and {@link BootstrapElectronPreloadSync}. */
 export interface BootstrapElectronPreloadOptions {
     readonly ElectronModule?: RawElectronPreloadModule;
     readonly FrameContext?: PreloadFrameContext;
     readonly Platform?: DesktopPlatform;
+    readonly AllowedOrigins?: ReadonlySet<string>;
+    readonly Argv?: readonly string[];
 }
 
 /** Wraps Electron's `contextBridge` behind {@link ElectronContextBridgeHost}. */
@@ -149,36 +152,98 @@ export function ResolvePreloadPlatform(explicitPlatform?: DesktopPlatform): Desk
 }
 
 /**
- * Enforces frame origin trust (`app://mj-shell` / `app://mj-libs`, top frame only) and exposes
- * the frozen `window.mjDesktopBridge` surface using real Electron `contextBridge` and `ipcRenderer`.
+ * Resolves the trusted origin allowlist for the preload runtime, combining the baseline
+ * `app://mj-shell` origin with any validated `--mj-allowed-origins=...`
+ * arguments supplied by the Electron main process.
  */
-export async function BootstrapElectronPreload(
+export function ResolvePreloadAllowedOrigins(options: {
+    readonly AllowedOrigins?: ReadonlySet<string>;
+    readonly Argv?: readonly string[];
+} = {}): ReadonlySet<string> {
+    if (options.AllowedOrigins) {
+        return options.AllowedOrigins;
+    }
+    return ParsePreloadAllowedOrigins(options.Argv ?? readPreloadProcessArgv());
+}
+
+/**
+ * Synchronously enforces frame origin trust (top frame only, unified allowlist) and exposes
+ * the frozen `window.mjDesktopBridge` surface using Electron `contextBridge` and `ipcRenderer`.
+ * Used directly by the bundled CJS preload entrypoint so `window.mjDesktopBridge` is bound
+ * deterministically before any renderer document script executes.
+ */
+export function BootstrapElectronPreloadSync(
     options: BootstrapElectronPreloadOptions = {}
-): Promise<DesktopPreloadBridgeApi> {
+): DesktopPreloadBridgeApi {
     const frameContext = options.FrameContext ?? ResolvePreloadFrameContext();
     const platform = ResolvePreloadPlatform(options.Platform);
+    const allowedOrigins = ResolvePreloadAllowedOrigins({
+        AllowedOrigins: options.AllowedOrigins,
+        Argv: options.Argv,
+    });
 
     // Fail closed prior to resolving or binding any Electron preload APIs.
-    AssertTrustedShellFrame(frameContext);
+    AssertTrustedShellFrame(frameContext, allowedOrigins);
 
-    const electronModule = options.ElectronModule ?? (await loadElectronPreloadModule());
+    const electronModule = options.ElectronModule ?? loadElectronPreloadModuleSync();
     return RegisterDesktopPreloadBridge({
         ContextBridge: CreateElectronContextBridgeHost(electronModule.ContextBridge),
         IpcRenderer: CreateElectronIpcRendererHost(electronModule.IpcRenderer),
         Platform: platform,
         FrameContext: frameContext,
+        AllowedOrigins: allowedOrigins,
     });
 }
 
-async function loadElectronPreloadModule(): Promise<RawElectronPreloadModule> {
-    let rawModule: RuntimeValue;
-    if (typeof require === 'function') {
-        rawModule = require(ELECTRON_MODULE_SPECIFIER);
-    } else {
-        // dynamic-import: 'electron' is supplied solely by the Electron host binary at runtime
-        // and intentionally excluded from package.json so headless CI never downloads binaries.
-        rawModule = await import(ELECTRON_MODULE_SPECIFIER);
+/**
+ * Enforces frame origin trust (top frame only, unified allowlist) and exposes
+ * the frozen `window.mjDesktopBridge` surface using real Electron `contextBridge` and `ipcRenderer`.
+ */
+export async function BootstrapElectronPreload(
+    options: BootstrapElectronPreloadOptions = {}
+): Promise<DesktopPreloadBridgeApi> {
+    if (options.ElectronModule || typeof require === 'function') {
+        return BootstrapElectronPreloadSync(options);
     }
+    const frameContext = options.FrameContext ?? ResolvePreloadFrameContext();
+    const platform = ResolvePreloadPlatform(options.Platform);
+    const allowedOrigins = ResolvePreloadAllowedOrigins({
+        AllowedOrigins: options.AllowedOrigins,
+        Argv: options.Argv,
+    });
+
+    // Fail closed prior to resolving or binding any Electron preload APIs.
+    AssertTrustedShellFrame(frameContext, allowedOrigins);
+
+    const electronModule = await loadElectronPreloadModuleAsync();
+    return RegisterDesktopPreloadBridge({
+        ContextBridge: CreateElectronContextBridgeHost(electronModule.ContextBridge),
+        IpcRenderer: CreateElectronIpcRendererHost(electronModule.IpcRenderer),
+        Platform: platform,
+        FrameContext: frameContext,
+        AllowedOrigins: allowedOrigins,
+    });
+}
+
+function readPreloadProcessArgv(): readonly string[] {
+    if (typeof process === 'undefined' || !Array.isArray(process.argv)) {
+        return [];
+    }
+    return process.argv;
+}
+
+function loadElectronPreloadModuleSync(): RawElectronPreloadModule {
+    if (typeof require !== 'function') {
+        throw new DesktopSecurityError('CommonJS require is unavailable in Electron preload runtime.');
+    }
+    const rawModule = require('electron');
+    return parseRawElectronPreloadModule(rawModule);
+}
+
+async function loadElectronPreloadModuleAsync(): Promise<RawElectronPreloadModule> {
+    // dynamic-import: 'electron' is supplied solely by the Electron host binary at runtime
+    // and intentionally excluded from package.json so headless CI never downloads binaries.
+    const rawModule: RuntimeValue = await import(ELECTRON_MODULE_SPECIFIER);
     return parseRawElectronPreloadModule(rawModule);
 }
 
@@ -226,5 +291,11 @@ function isElectronRendererPreloadRuntime(): boolean {
 }
 
 if (isElectronRendererPreloadRuntime()) {
-    void BootstrapElectronPreload().catch(() => undefined);
+    try {
+        BootstrapElectronPreloadSync();
+    } catch (err) {
+        if (!(err instanceof DesktopSecurityError)) {
+            console.error('[MJDesktopPreload] Failed to bootstrap preload bridge:', err);
+        }
+    }
 }

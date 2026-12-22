@@ -421,3 +421,14 @@ npx mj diag keygen --key-id mjc-intake-2026-01 --signing
 - **Record data in identifiers.** A click-breadcrumb identifier that holds a slug of record data with other separators (for example `contact-alice-smith` on a button with the text "Alice Smith") is kept. Do not put record data in element IDs or test IDs.
 - **Over-redaction.** Stage 1 leans toward hiding data. A log line such as `Authorization: Diagnostics: Manage denied` loses its tail, and a sensitive-named SQL column value (`WHERE PasswordHash = '...'`) is redacted in `FullRaw` too.
 - **Literal scrubbing gaps.** PostgreSQL `E'...'` and `$$...$$` literals are not normalized. In the `Standard` profile, `serverSql[].errorMessage`, span `errorMessage`, and log `errorStack`/`data` keep their literals.
+
+---
+
+## Related Guides & Package References
+
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Diagnosing multi-replica server deployments
+- [Server Extensions Guide](SERVER_EXTENSIONS_GUIDE.md) — Contributing extension diagnostics to `.mjdiag` bundles
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Inspecting cold-start and wake-up timelines
+- [`packages/Diagnostics/Core/README.md`](../packages/Diagnostics/Core/README.md) — Bundle schema and diagnostic collectors
+- [`packages/Diagnostics/Server/README.md`](../packages/Diagnostics/Server/README.md) — Server-side bundle generation and endpoints
+- [`packages/MJCLI/README.md`](../packages/MJCLI/README.md) — `mj diag` CLI inspection commands

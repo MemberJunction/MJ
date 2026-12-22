@@ -505,7 +505,7 @@ async function ensureViewRLSSecurityOptions(
                   WHERE p.polrelid = tc.oid
                     AND p.polname LIKE 'pol_rls_%'
                     AND p.polcmd = 'r'
-                    AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%PassThrough%'
+                    AND COALESCE(pg_catalog.obj_description(p.oid, 'pg_policy'), '') NOT LIKE '%| PassThrough (%'
               )
         ) AS needs_rls_invoker`,
         [schema, viewName]

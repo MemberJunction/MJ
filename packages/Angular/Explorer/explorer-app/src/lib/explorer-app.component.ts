@@ -22,30 +22,59 @@ import {
   AuthProviderCatalog,
   LoginScreenLoader,
   MJ_AUTH_PROVIDER_RESOLUTION,
+  DesktopBridgeService,
   type AuthProviderResolution
 } from '@memberjunction/ng-auth-services';
 import { LoginDesignTokens, LoginThemeTokens, type LoginBlock, type LoginDesign, type LoginRegion, type PublicLoginScreen, type ThemeLogos } from '@memberjunction/theme-engine';
 import { WorkspaceInitializerService } from '@memberjunction/ng-workspace-initializer';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT } from '@memberjunction/ng-bootstrap/types';
 import { ValidateExplorerEnvironment } from './environment-validation';
-import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
+import { SystemValidationService, ServerConnectivityService, ServerConnectivityBannerComponent, ShellComponent, ExplorerTourHost, HandlePushNotificationToastClick } from '@memberjunction/ng-explorer-core';
 import { NavigationService, SharedService, AgentContextUpdate, RecordSourceContext, ThemeService } from '@memberjunction/ng-shared';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { ClientToolResultEvent } from '@memberjunction/ai-agent-client';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ConversationBridgeService, RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ConversationBridgeService, RealtimeSessionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
 import { EnableChannelFrameCapture } from '@memberjunction/ng-realtime-channels';
 import { ApplicationManager, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { AppContextSnapshot, ClientToolMetadata } from '@memberjunction/ai-core-plus';
 import { InstanceConfigEngine } from '@memberjunction/core-entities';
+import { ITourHostAgentBridge, TourActiveContextSnapshot, TourClientToolDefinition, TourSessionGuideMode } from '@memberjunction/tours-runtime';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJ_PRE_SHELL_GUARD, PreShellGuard } from './pre-shell-guard';
 import { MJLoginSlotDirective, type MJLoginSlotName } from './login-slot.directive';
 import type { MJLoginCard, MJLoginLayout } from './login-screen.types';
-import { ExplorerClientTools } from './explorer-client-tools';
+import { ExplorerClientTools, WithoutMedia } from './explorer-client-tools';
 import type { ClientToolDefinition } from '@memberjunction/ai-agent-client';
 export { WithoutMedia } from './explorer-client-tools';
+
+/** Owner key of Guided Tours global client tools in the realtime ContextTool registry. */
+const REALTIME_TOUR_GLOBAL_TOOL_OWNER = 'explorer.tourGlobal';
+
+/** Owner key of an active guided tour's session-scoped client tools in the realtime ContextTool registry. */
+const REALTIME_TOUR_SESSION_TOOL_OWNER = 'explorer.tourSession';
+
+/** App context snapshot extended with live Guided Tours state. */
+type ExplorerAppContextSnapshot = AppContextSnapshot & {
+  ActiveTour?: TourActiveContextSnapshot['ActiveTour'];
+  AvailableTours?: TourActiveContextSnapshot['AvailableTours'];
+};
+
+interface StartTourCommandPayload {
+  type: 'start:tour';
+  tourKey: string;
+  guideMode?: TourSessionGuideMode;
+  startAtStepKey?: string;
+}
+
+function isStartTourCommand(command: unknown): command is StartTourCommandPayload {
+  if (typeof command !== 'object' || command === null) {
+    return false;
+  }
+  const obj = command as Record<string, unknown>;
+  return obj['type'] === 'start:tour' && typeof obj['tourKey'] === 'string' && obj['tourKey'].trim().length > 0;
+}
 import { CarryAdditionalContext, SurfaceContextTracker } from './app-context-snapshot';
 import { IsStandaloneRoute } from './standalone-routes';
 import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
@@ -339,8 +368,11 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     return this.shellRef()?.ChromeFlags.chatOverlay ?? this.chromeFlags.chatOverlay;
   }
 
-  /** Instance Config gate for the service-worker update toast. */
+  /** Instance Config gate for the service-worker update toast (suppressed in Electron, where ShellComponent renders the native update pill). */
   public get ShowUpdateNotifications(): boolean {
+    if (this.desktopBridge?.IsElectron) {
+      return false;
+    }
     return this.chromeFlags.updateNotifications;
   }
 
@@ -359,7 +391,16 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   /** Application context snapshot for AI agent awareness — updated on every app/tab transition */
-  public AppContextSnapshot: AppContextSnapshot | null = null;
+  public AppContextSnapshot: ExplorerAppContextSnapshot | null = null;
+
+  private readonly tourHost = inject(ExplorerTourHost, { optional: true });
+  private readonly uiCommandHandler = inject(UICommandHandlerService, { optional: true });
+  /** True while an active Guided Tour is docking the Sage voice bar inside the tour card. */
+  public TourVoiceGuideActive = false;
+  private latestTourContext: TourActiveContextSnapshot | null = null;
+  private tourGlobalToolNames: string[] = [];
+  private tourSessionToolNames: string[] = [];
+  private tourSessionToolManifest: ClientToolMetadata[] = [];
 
   /** Shell-header height in pixels — matches `.shell-header { height: 60px }`. */
   private static readonly SHELL_HEADER_PX = 60;
@@ -389,6 +430,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   private destroy$ = new Subject<void>();
   private readonly sharedService = inject(SharedService, { optional: true });
   private readonly componentDirectory = inject(AgentComponentDirectory);
+  private readonly desktopBridge = inject(DesktopBridgeService, { optional: true });
 
   constructor(
     private router: Router,
@@ -613,6 +655,10 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
         // Chat overlay can now render — workspace is initialized
         this.IsChatOverlayReady = true;
+        if (this.tourHost) {
+          this.tourHost.SetProvider(this.ProviderToUse);
+          void this.tourHost.EnsureToolkit();
+        }
         this.cdr.detectChanges();
 
         // Check if a pre-shell guard wants to block the shell (e.g., onboarding wizard)
@@ -812,6 +858,29 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       .pipe(takeUntil(this.destroy$))
       .subscribe((update) => this.handleAgentContextUpdate(update));
 
+    // Wire guided tours global + session client tools, live tour context, and 'start:tour' UI commands
+    if (this.tourHost) {
+      this.tourHost.SetProvider(this.ProviderToUse);
+      this.attachTourAgentBridge();
+      this.tourHost.VoiceGuideActive$
+        .pipe(takeUntil(this.destroy$))
+        .subscribe((active) => {
+          this.TourVoiceGuideActive = active;
+          this.cdr.markForCheck();
+        });
+    }
+    this.uiCommandHandler?.ActionableCommandRequested
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((request) => {
+        if (isStartTourCommand(request.command)) {
+          void this.tourHost?.StartTour(request.command.tourKey, {
+            Mode: request.command.guideMode,
+            StartAtStepKey: request.command.startAtStepKey,
+            LaunchSource: 'Agent',
+          });
+        }
+      });
+
     // Apply saved or OS-preferred theme for the login page
     this.applyLoginTheme();
 
@@ -957,7 +1026,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     if (!activeApp) {
       // No specific app is open, but the co-agent must STILL be able to navigate the user into one
       // and run the global tools — so ship a navigable baseline instead of a null (thin) snapshot.
-      this.AppContextSnapshot = {
+      this.AppContextSnapshot = this.applyTourContext({
         App: { Name: 'MemberJunction', Description: 'No specific app is open right now — you can open one.' },
         ActiveNavItem: { Name: '(none)' },
         OtherNavItems: [],
@@ -967,7 +1036,7 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
           Roles: currentUser?.UserRoles?.map(r => r.Role) || []
         },
         Capabilities: { Tools: this.currentToolManifest }
-      };
+      });
       this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
       this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
       this.cdr.detectChanges();
@@ -1009,7 +1078,9 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
       Capabilities: { Tools: this.currentToolManifest }
     };
     // The attached surface's context (SetAgentContext) survives an app or nav change, like its tools do.
-    this.AppContextSnapshot = CarryAdditionalContext(rebuilt, this.activeSurfaceContext.Context);
+    this.AppContextSnapshot = this.applyTourContext(
+      CarryAdditionalContext(rebuilt, this.activeSurfaceContext.Context)
+    );
     // Publish to any embedded chat-area subscribers (Form Builder
     // cockpit, future domain dashboards). The floating overlay sees
     // the change directly via its [AppContext] template binding; this
@@ -1044,7 +1115,9 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
     // Update AdditionalContext in the current snapshot
     if (this.trackSurfaceContext(update) && this.AppContextSnapshot) {
-      this.AppContextSnapshot = CarryAdditionalContext(this.AppContextSnapshot, this.activeSurfaceContext.Context);
+      this.AppContextSnapshot = this.applyTourContext(
+        CarryAdditionalContext(this.AppContextSnapshot, this.activeSurfaceContext.Context)
+      );
       // Republish so any embedded chat-area subscribers (Form Builder
       // cockpit, future dashboards with their own AI pane) pick up the
       // new dashboard slice — the floating overlay sees it via the
@@ -1121,7 +1194,124 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
   }
 
   private get currentToolManifest(): ClientToolMetadata[] {
-    return this.browserTools.Manifest;
+    const tourGlobalSet = new Set(this.tourGlobalToolNames);
+    const tourGlobalManifest = this.agentClient
+      .GetRegisteredTools()
+      .filter((t) => tourGlobalSet.has(t.Name))
+      .map((t) => ({ Name: t.Name, Description: t.Description, InputSchema: t.ParameterSchema }));
+    return [...this.browserTools.Manifest, ...tourGlobalManifest, ...this.tourSessionToolManifest];
+  }
+
+  private applyTourContext(snapshot: AppContextSnapshot): ExplorerAppContextSnapshot {
+    if (!this.latestTourContext) {
+      return snapshot;
+    }
+    const available = this.latestTourContext.AvailableTours.slice(0, 3);
+    // Preserve snapshot.AdditionalContext by reference so EntityRecordResource's
+    // identity check doesn't trigger an infinite AppContextSnapshot$ republish loop.
+    return {
+      ...snapshot,
+      ActiveTour: this.latestTourContext.ActiveTour,
+      AvailableTours: available,
+    };
+  }
+
+  private attachTourAgentBridge(): void {
+    if (!this.tourHost) {
+      return;
+    }
+    const bridge: ITourHostAgentBridge = {
+      RegisterGlobalTools: (tools: TourClientToolDefinition[]) => {
+        for (const existing of this.tourGlobalToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+
+        this.tourGlobalToolNames = tools.map((t) => t.Name);
+        for (const tool of tools) {
+          const wrappedHandler = async (params: Record<string, unknown>) =>
+            tool.Handler(params) as Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>;
+          this.agentClient.RegisterTool({
+            Name: tool.Name,
+            Description: tool.Description,
+            ParameterSchema: tool.InputSchema,
+            Handler: wrappedHandler,
+          });
+        }
+
+        this.realtimeSession.RegisterAppClientTools(
+          tools.map((t) => ({
+            Name: t.Name,
+            Description: t.Description,
+            InputSchema: t.InputSchema,
+            Handler: async (params: Record<string, unknown>) => WithoutMedia(await t.Handler(params)),
+          })),
+          REALTIME_TOUR_GLOBAL_TOOL_OWNER,
+        );
+        this.refreshSnapshotTools();
+      },
+      RegisterSessionTools: (tools: TourClientToolDefinition[]) => {
+        for (const existing of this.tourSessionToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+        this.tourSessionToolNames = tools.map((t) => t.Name);
+        this.tourSessionToolManifest = tools.map((t) => ({
+          Name: t.Name,
+          Description: t.Description,
+          InputSchema: t.InputSchema,
+        }));
+        for (const tool of tools) {
+          this.agentClient.RegisterTool({
+            Name: tool.Name,
+            Description: tool.Description,
+            ParameterSchema: tool.InputSchema,
+            Handler: (params) =>
+              tool.Handler(params) as Promise<{ Success: boolean; Data?: Record<string, unknown>; ErrorMessage?: string }>,
+          });
+        }
+        this.realtimeSession.RegisterAppClientTools(
+          tools.map((t) => ({
+            Name: t.Name,
+            Description: t.Description,
+            InputSchema: t.InputSchema,
+            Handler: async (params: Record<string, unknown>) => WithoutMedia(await t.Handler(params)),
+          })),
+          REALTIME_TOUR_SESSION_TOOL_OWNER,
+        );
+        this.refreshSnapshotTools();
+      },
+      ClearSessionTools: () => {
+        for (const existing of this.tourSessionToolNames) {
+          this.agentClient.UnregisterTool(existing);
+        }
+        this.tourSessionToolNames = [];
+        this.tourSessionToolManifest = [];
+        this.realtimeSession.UnregisterAppClientTools(REALTIME_TOUR_SESSION_TOOL_OWNER);
+        this.refreshSnapshotTools();
+      },
+      UpdateContextSnapshot: (tourSnapshot: TourActiveContextSnapshot) => {
+        this.latestTourContext = tourSnapshot;
+        if (this.AppContextSnapshot) {
+          this.AppContextSnapshot = this.applyTourContext(this.AppContextSnapshot);
+          this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
+          this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
+          this.cdr.detectChanges();
+        }
+      },
+    };
+    this.tourHost.AttachAgentBridge(bridge);
+  }
+
+  private refreshSnapshotTools(): void {
+    if (!this.AppContextSnapshot) {
+      return;
+    }
+    this.AppContextSnapshot = {
+      ...this.AppContextSnapshot,
+      Capabilities: { ...this.AppContextSnapshot.Capabilities, Tools: this.currentToolManifest },
+    };
+    this.navigationService.PublishAppContextSnapshot(this.AppContextSnapshot);
+    this.realtimeSession.UpdateAppContext(this.AppContextSnapshot);
+    this.cdr.detectChanges();
   }
 
   /**

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Default Decision",
-      "Description": "The decision prompt used when no other is named, by the Run Decision action and by loop agents. Its bindings choose the decision model. Callers normally pass the state explicitly, so the template only renders a state passed as template data.",
+      "Description": "The decision prompt used when no other is named: by the Run Decision action, by loop agents' inline decisions, flow Decision steps, rubric evaluators, content tagging, the decision reranker and the scheduler's wake gate. Its bindings choose the decision model: Gemini Decision 2 on Google first, then Jev, then LLM Decision. Consumers that act on a fitted calibration (conversation routing, agent discovery, the Memory Manager note gate, duplicate detection) ask Calibrated Decision instead, because Gemini Decision 2 has no calibrations yet. Callers normally pass the state explicitly, so the template only renders a state passed as template data.",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "TemplateText": "@file:templates/system/default-decision.template.md",
       "Status": "Active",
@@ -20,6 +20,21 @@
     },
     "relatedEntities": {
       "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Decision 2",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 20
+          },
+          "primaryKey": {
+            "ID": "0EEEDF8F-254F-440C-9F8B-84E604DFCABF"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:36.481Z",
+            "checksum": "a97866ba8a02223b8585415e6337b23d9ff71da055dcfdee4002394289ea2d70"
+          }
+        },
         {
           "fields": {
             "PromptID": "@parent:ID",
@@ -56,8 +71,8 @@
       "ID": "8D3B91E7-D840-4B1B-B7F0-EDB0C77BE6CB"
     },
     "sync": {
-      "lastModified": "2026-09-28T23:23:50.019Z",
-      "checksum": "040630c17996b99b378c07b4248ab91c4a8f4a4fd6122932853697dfe3190532"
+      "lastModified": "2026-12-22T19:05:36.470Z",
+      "checksum": "f317fca168da1785dcbffb2700605cc164bca63f4216758339c9437dfc856c3d"
     }
   }
 ]

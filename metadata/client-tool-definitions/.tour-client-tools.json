@@ -1,0 +1,98 @@
+[
+  {
+    "fields": {
+      "Name": "StartTour",
+      "Description": "Start a Guided Tour for the user by TourKey in Visual, Chat, or Voice guide mode, optionally jumping to a specific step key.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{\"TourKey\":{\"type\":\"string\",\"description\":\"Stable TourKey of the tour to launch (e.g., 'core.welcome', 'core.records')\"},\"Mode\":{\"type\":\"string\",\"enum\":[\"Visual\",\"Chat\",\"Voice\"],\"description\":\"Guide mode (defaults to the tour's DefaultGuideMode or Visual)\"},\"StartAtStepKey\":{\"type\":\"string\",\"description\":\"Optional step key within the tour to start at\"}},\"required\":[\"TourKey\"]}",
+      "DefaultTimeoutMs": 30000
+    },
+    "primaryKey": {
+      "ID": "6B045D6A-B26D-4EBF-B2D6-E59B15EF5884"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.697Z",
+      "checksum": "1ad86ba21d7a5f8526a112cb25aeac3f9c2674695b60b271ba9dc2deb45e523c"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ListTours",
+      "Description": "List active Guided Tours available to the current user, optionally filtered to the user's current screen location or a text search query.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{\"ForCurrentLocation\":{\"type\":\"boolean\",\"description\":\"When true, restrict to tours matching the user's current app or open record\"},\"Query\":{\"type\":\"string\",\"description\":\"Optional search text matching tour name, description, or step titles\"}}}",
+      "DefaultTimeoutMs": 15000
+    },
+    "primaryKey": {
+      "ID": "45C97943-33DB-4C95-9D84-23C165F534E5"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.707Z",
+      "checksum": "6c63ecfb3a52fda82876b01b0601aa91661d62260aa65e01e5e96c3d5e0a6d03"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GetActiveTour",
+      "Description": "Return the currently active Guided Tour run state, current step details, completed step keys, and progress summary.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{}}",
+      "DefaultTimeoutMs": 10000
+    },
+    "primaryKey": {
+      "ID": "CD0BCF1F-D4FB-460B-9874-1545232A8AED"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.716Z",
+      "checksum": "bef2c2a58b9c21e18c75b77c8958423e59a3d62a887b27781a43cf273d4c047f"
+    }
+  },
+  {
+    "fields": {
+      "Name": "PauseTour",
+      "Description": "Pause or snooze the currently running Guided Tour while preserving progress so the user can resume later.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{\"SnoozeMinutes\":{\"type\":\"number\",\"description\":\"Optional snooze duration in minutes\"}}}",
+      "DefaultTimeoutMs": 10000
+    },
+    "primaryKey": {
+      "ID": "1FD4CF51-8744-4F27-8F33-1108C45F8E86"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.729Z",
+      "checksum": "2e4eee37b99c31afe9a6e33202ba36d023c3ea00a3887f986862fef35606dce0"
+    }
+  },
+  {
+    "fields": {
+      "Name": "ResumeTour",
+      "Description": "Resume the user's paused or most recent in-progress Guided Tour from the current step.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{\"TourKey\":{\"type\":\"string\",\"description\":\"Optional TourKey to resume if multiple paused runs exist\"}}}",
+      "DefaultTimeoutMs": 15000
+    },
+    "primaryKey": {
+      "ID": "4A051E25-5950-4D72-BA56-DBC45246E994"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.737Z",
+      "checksum": "baac48aa49b5fd08c8070f936b466bb40c32e432413f87fcf5aeb5da81c56395"
+    }
+  },
+  {
+    "fields": {
+      "Name": "StopTour",
+      "Description": "Dismiss and close the currently active Guided Tour session.",
+      "Category": "navigation",
+      "InputSchemaJSON": "{\"type\":\"object\",\"properties\":{\"Reason\":{\"type\":\"string\",\"description\":\"Optional dismissal note\"}}}",
+      "DefaultTimeoutMs": 10000
+    },
+    "primaryKey": {
+      "ID": "5E1BCF11-9089-484F-A75F-B4545071AB15"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:09.748Z",
+      "checksum": "fe7f55dda4eeb4332dcb03ec46573d959598faefca91c322a1df72de7b861db1"
+    }
+  }
+]

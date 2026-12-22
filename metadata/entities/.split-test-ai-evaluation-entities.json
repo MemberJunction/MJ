@@ -1,0 +1,76 @@
+[
+  {
+    "_comments": [
+      "Server-authorized live AI canary observation telemetry.",
+      "Keep AllowCreateAPI=true and AllowUpdateAPI=true so CodeGen does not emit a throwing Save() override;",
+      "enforce server-only writes via Configuration.Lifecycle.writeAuthority = ServerOperationOnly."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Split Test Run Observations"
+    },
+    "fields": {
+      "Name": "MJ: Split Test Run Observations",
+      "AllowCreateAPI": true,
+      "AllowUpdateAPI": true,
+      "AllowDeleteAPI": false,
+      "TrackRecordChanges": false,
+      "AuditRecordAccess": false,
+      "AuditViewRuns": false,
+      "Configuration": {
+        "Lifecycle": {
+          "writeAuthority": {
+            "mode": "ServerOperationOnly",
+            "allowedOperations": [
+              "AIExperimentInterceptor.RecordObservation",
+              "AIExperimentInterceptor.ConfirmExposure",
+              "AIExperimentInterceptor.CompleteObservation",
+              "Testing.ControlCanary"
+            ],
+            "errorMessage": "MJ: Split Test Run Observations can only be written by authorized server-side canary instrumentation operations."
+          }
+        }
+      }
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:11.272Z",
+      "checksum": "7da051641b41a8cf30e08a2a46aa8ec6e1650cc315eaa21d18f4613df4ebd416"
+    }
+  },
+  {
+    "_comments": [
+      "Server-authorized async per-goal scoring rows for live AI canaries.",
+      "Keep AllowCreateAPI=true and AllowUpdateAPI=true so CodeGen does not emit a throwing Save() override;",
+      "enforce server-only writes via Configuration.Lifecycle.writeAuthority = ServerOperationOnly."
+    ],
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Split Test Run Scores"
+    },
+    "fields": {
+      "Name": "MJ: Split Test Run Scores",
+      "AllowCreateAPI": true,
+      "AllowUpdateAPI": true,
+      "AllowDeleteAPI": false,
+      "TrackRecordChanges": false,
+      "AuditRecordAccess": false,
+      "AuditViewRuns": false,
+      "Configuration": {
+        "Lifecycle": {
+          "writeAuthority": {
+            "mode": "ServerOperationOnly",
+            "allowedOperations": [
+              "AIExperimentScoring.EnqueueScore",
+              "AIExperimentScoring.ClaimScore",
+              "AIExperimentScoring.RecordScore",
+              "AIExperimentScoring.ReconcileScore"
+            ],
+            "errorMessage": "MJ: Split Test Run Scores can only be written by authorized server-side canary scoring operations."
+          }
+        }
+      }
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:11.280Z",
+      "checksum": "ea8266c333db004d737f5851f6ec8a41892f8445b829cb9f45d9797be0583135"
+    }
+  }
+]

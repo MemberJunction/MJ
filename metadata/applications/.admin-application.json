@@ -8,45 +8,35 @@
     "DefaultSequence": 900,
     "DefaultNavItems": [
       {
+        "Label": "Overview",
+        "Icon": "fa-solid fa-gauge-high",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminOverviewResource",
+        "AuthorizationName": "Admin: Overview",
+        "isDefault": true
+      },
+      {
+        "Label": "Analytics & Audit",
+        "Icon": "fa-solid fa-chart-column",
+        "ResourceType": "Custom",
+        "DriverClass": "AdminAnalyticsAudit",
+        "AuthorizationName": "Admin: Analytics",
+        "isDefault": false
+      },
+      {
         "Label": "Identity & Access",
         "Icon": "fa-solid fa-shield-halved",
         "ResourceType": "Custom",
         "DriverClass": "AdminIdentityAccess",
-        "isDefault": true
-      },
-      {
-        "Label": "Data & Schema",
-        "Icon": "fa-solid fa-database",
-        "ResourceType": "Custom",
-        "DriverClass": "AdminDataSchema",
+        "AuthorizationName": "Admin: Identity & Access",
         "isDefault": false
       },
       {
-        "Label": "Monitoring",
-        "Icon": "fa-solid fa-stethoscope",
+        "Label": "System & Dev",
+        "Icon": "fa-solid fa-heart-pulse",
         "ResourceType": "Custom",
-        "DriverClass": "AdminMonitoring",
-        "isDefault": false
-      },
-      {
-        "Label": "Developer Tools",
-        "Icon": "fa-solid fa-screwdriver-wrench",
-        "ResourceType": "Custom",
-        "DriverClass": "AdminDeveloperTools",
-        "isDefault": false
-      },
-      {
-        "Label": "Execution Limits",
-        "Icon": "fa-solid fa-gauge-high",
-        "ResourceType": "Custom",
-        "DriverClass": "AdminLimitsResource",
-        "isDefault": false
-      },
-      {
-        "Label": "Metadata Overrides",
-        "Icon": "fa-solid fa-layer-group",
-        "ResourceType": "Custom",
-        "DriverClass": "AdminMetadataOverridesResource",
+        "DriverClass": "AdminSystemDev",
+        "AuthorizationName": "Admin: System & Dev",
         "isDefault": false
       }
     ]
@@ -94,6 +84,166 @@
           "lastModified": "2026-12-02T00:03:07.174Z",
           "checksum": "bd5ee72083d694ba088372ca7053f6e8c6429242768c88ec521cd1cca8c2b3ef"
         }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "AdminMemberAdoptionWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "User Adoption & Sessions",
+          "Description": "Active users, DAU/WAU/MAU stickiness, sessions, and daily adoption trend from MJ: Audit Logs.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "AdminMemberAdoptionWidget",
+          "Icon": "fa-solid fa-chart-area",
+          "Category": "Analytics",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "AdminMemberAdoptionWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "User Adoption & Sessions",
+            "description": "Active users, DAU/WAU/MAU stickiness, sessions, and daily adoption trend from MJ: Audit Logs.",
+            "type": "widget",
+            "driverClass": "AdminMemberAdoptionWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "7A74B9F4-F348-4290-A63C-17BC09ED708D"
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:16.272Z",
+          "checksum": "e3fe370bb412f611418e5ef898b04bba127ab0fa5bd9453bbc07b2d9a1d39428"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "AdminTopMembersWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "Most Active Users",
+          "Description": "Top active users with last login, dashboards & collections accessed, conversations, and AI spend.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "AdminTopMembersWidget",
+          "Icon": "fa-solid fa-user-clock",
+          "Category": "Analytics",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "AdminTopMembersWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "Most Active Users",
+            "description": "Top active users with last login, dashboards & collections accessed, conversations, and AI spend.",
+            "type": "widget",
+            "driverClass": "AdminTopMembersWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "F3617FA3-C121-4BFD-8234-CC53E2719DFF"
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:16.295Z",
+          "checksum": "6fac98c19aee9e46c87fd91197671403c912dec3ca79a5eab28d3db51c0ae83c"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "AdminSecurityWatchlistWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "Health & Security Watchlist",
+          "Description": "Failed logins, error hotspots, dormant seats, and AI spend summary with quick drill-through.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "AdminSecurityWatchlistWidget",
+          "Icon": "fa-solid fa-shield-halved",
+          "Category": "Security",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "AdminSecurityWatchlistWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "Health & Security Watchlist",
+            "description": "Failed logins, error hotspots, dormant seats, and AI spend summary with quick drill-through.",
+            "type": "widget",
+            "driverClass": "AdminSecurityWatchlistWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "5A23FEB5-D28D-478E-87CD-2647F667367B"
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:16.311Z",
+          "checksum": "7ae93273a018082644c5110ecefc70acea3337097fb09267e0a8bf8e265791cf"
+        }
+      },
+      {
+        "fields": {
+          "ApplicationID": "@parent:ID",
+          "Name": "AdminRuntimeTelemetryWidget",
+          "Namespace": "MJ/Admin",
+          "Version": "1.0.0",
+          "Title": "Live Runtime Telemetry (24h Ring Buffer)",
+          "Description": "Live server request volume and latency from the in-process ring buffer and OpenTelemetry spine.",
+          "Type": "Widget",
+          "Status": "Published",
+          "ApprovalStatus": "Approved",
+          "ExecutionMode": "Compiled",
+          "DriverClass": "AdminRuntimeTelemetryWidget",
+          "Icon": "fa-solid fa-wave-square",
+          "Category": "Telemetry",
+          "SupportedSurfaces": "home,dashboard",
+          "Specification": {
+            "name": "AdminRuntimeTelemetryWidget",
+            "namespace": "MJ/Admin",
+            "version": "1.0.0",
+            "title": "Live Runtime Telemetry (24h Ring Buffer)",
+            "description": "Live server request volume and latency from the in-process ring buffer and OpenTelemetry spine.",
+            "type": "widget",
+            "driverClass": "AdminRuntimeTelemetryWidget",
+            "defaultColSpan": 6,
+            "supportedSurfaces": [
+              "home",
+              "dashboard"
+            ],
+            "selfHeaded": false
+          }
+        },
+        "primaryKey": {
+          "ID": "6D76575E-9AE7-40A4-A830-A01145F73AD6"
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:16.329Z",
+          "checksum": "2b2f2760d6684b67153c7b3c7c2bdab19e48bf1b1c2c3284122cfa4a780daf18"
+        }
       }
     ]
   },
@@ -101,7 +251,7 @@
     "ID": "DBCB423E-F36B-1410-8DAC-00021F8B792E"
   },
   "sync": {
-    "lastModified": "2026-12-10T03:04:57.371Z",
-    "checksum": "f53efbd438b49156f7f8d87558d162ba6715c92b409953d624eef7d522e66de1"
+    "lastModified": "2026-12-22T19:06:16.242Z",
+    "checksum": "aac9d597b05cd0b3eb64c882bb046a1a71ee930931e8d6ad09ca0c1a73b1c9d9"
   }
 }

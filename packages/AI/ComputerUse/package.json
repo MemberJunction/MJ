@@ -13,12 +13,26 @@
     "./browser-probe": {
       "types": "./dist/browser-probe/index.d.ts",
       "default": "./dist/browser-probe/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "default": "./dist/contracts/index.js"
+    },
+    "./controls": {
+      "types": "./dist/controls/index.d.ts",
+      "default": "./dist/controls/index.js"
     }
   },
   "typesVersions": {
     "*": {
       "browser-probe": [
         "dist/browser-probe/index.d.ts"
+      ],
+      "contracts": [
+        "dist/contracts/index.d.ts"
+      ],
+      "controls": [
+        "dist/controls/index.d.ts"
       ]
     }
   },
@@ -38,6 +52,7 @@
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/ai": "6.3.0-edge.6",
+    "@memberjunction/ai-control-security-core": "6.3.0-edge.6",
     "pngjs": "^3.4.0"
   },
   "peerDependencies": {

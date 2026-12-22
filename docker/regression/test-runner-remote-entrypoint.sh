@@ -134,7 +134,7 @@ if [ -n "${ORACLES_MODULE:-}" ]; then
     fi
 fi
 
-# TEST_NAMES (comma-separated exact test names) runs only those tests of the suite.
+# TEST_NAMES (JSON array or legacy comma-separated exact test names) runs only those tests of the suite.
 source "$SCRIPTS/lib/test-names.sh"
 build_test_name_args
 

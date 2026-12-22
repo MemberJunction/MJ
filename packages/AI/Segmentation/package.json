@@ -23,7 +23,9 @@
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
-    "cheerio": "^1.2.0"
+    "cheerio": "^1.2.0",
+    "defuddle": "^0.19.13",
+    "linkedom": "^0.18.15"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

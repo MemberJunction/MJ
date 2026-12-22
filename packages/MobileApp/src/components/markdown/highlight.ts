@@ -1,148 +1,254 @@
 /**
- * Pure, DOM-free syntax highlighter for React Native.
+ * Pure, zero-dependency, DOM-free syntax highlighter for React Native.
  *
- * Uses `prismjs`'s tokenizer (no DOM, no CSS classes) to turn source code into
- * a flat list of colored text runs that callers render as `<Text>` spans. The
- * color map is keyed off the app design tokens so highlighting stays on-brand
- * and keeps reasonable contrast on the light code background (`Colors.surface2`).
- *
- * Only a curated set of common languages is registered (imported for their
- * side effect of attaching a grammar to the shared `Prism` object). Any
- * unknown/unregistered language falls back to a single plain-text run.
+ * Replaces `prismjs` + 9 grammar files so code highlighting adds ~3 KB instead of
+ * pulling Prism's runtime and language tables into the Hermes entry bundle.
+ * Returns a flat list of colored text runs whose concatenated text always equals
+ * the input source verbatim.
  */
-import * as Prism from 'prismjs';
-// Grammar registrations (side-effect imports). Order matters: dependents such
-// as `typescript` (needs `javascript`) must come after their base grammar.
-import 'prismjs/components/prism-markup';
-import 'prismjs/components/prism-css';
-import 'prismjs/components/prism-javascript';
-import 'prismjs/components/prism-typescript';
-import 'prismjs/components/prism-json';
-import 'prismjs/components/prism-bash';
-import 'prismjs/components/prism-python';
-import 'prismjs/components/prism-sql';
-import 'prismjs/components/prism-yaml';
-import { Colors } from '@/theme/tokens';
+import { Colors, type MobileColorPalette } from '@/theme/tokens';
 
 /** A contiguous run of source text rendered in a single color. */
 export type HighlightRun = { Text: string; Color: string };
 
-/** Base color for plain, un-tokenized source text. */
-const PLAIN_COLOR = Colors.ink;
+type TokenKind =
+    | 'comment'
+    | 'property'
+    | 'tag'
+    | 'boolean'
+    | 'number'
+    | 'string'
+    | 'keyword'
+    | 'function'
+    | 'punctuation'
+    | 'variable'
+    | 'attrName';
 
-/**
- * Token-type → color map. Prism token types (and aliases) map to a small,
- * high-contrast syntax palette drawn from the design tokens.
- */
-const TOKEN_COLORS: Record<string, string> = {
-    comment: Colors.ink3,
-    prolog: Colors.ink3,
-    doctype: Colors.ink3,
-    cdata: Colors.ink3,
-    punctuation: Colors.ink2,
-    property: Colors.brand,
-    tag: Colors.brand,
-    boolean: Colors.warn,
-    number: Colors.agentAnalyst,
-    constant: Colors.warn,
-    symbol: Colors.warn,
-    deleted: Colors.danger,
-    selector: Colors.agentForecaster,
-    'attr-name': Colors.agentAnalyst,
-    string: Colors.agentForecaster,
-    char: Colors.agentForecaster,
-    builtin: Colors.agentResearch,
-    inserted: Colors.positive,
-    operator: Colors.ink2,
-    entity: Colors.brand,
-    url: Colors.brand,
-    'attr-value': Colors.agentForecaster,
-    atrule: Colors.agentResearch,
-    keyword: Colors.agentResearch,
-    function: Colors.brand,
-    'class-name': Colors.agentEmailDrafter,
-    regex: Colors.agentAnalyst,
-    important: Colors.danger,
-    variable: Colors.agentAnalyst,
-    parameter: Colors.ink,
+function buildTokenColors(palette: MobileColorPalette): Readonly<Record<TokenKind, string>> {
+    return {
+        comment: palette.ink3,
+        property: palette.brand,
+        tag: palette.brand,
+        boolean: palette.warn,
+        number: palette.agentAnalyst,
+        string: palette.agentForecaster,
+        keyword: palette.agentResearch,
+        function: palette.brand,
+        punctuation: palette.ink2,
+        variable: palette.agentAnalyst,
+        attrName: palette.agentAnalyst,
+    };
+}
+
+type LanguageId = 'json' | 'typescript' | 'javascript' | 'sql' | 'python' | 'bash' | 'yaml' | 'markup' | 'css';
+
+type TokenRule = {
+    readonly Pattern: RegExp;
+    readonly Kind: TokenKind;
 };
 
-/**
- * Map a caller-supplied language hint to a registered Prism grammar id.
- * Handles the common short aliases (`ts`, `js`, `sh`, `yml`, `html`, …).
- */
-function resolveLanguageId(language: string | undefined): string | undefined {
+const LANGUAGE_ALIASES: Readonly<Record<string, LanguageId>> = {
+    json: 'json',
+    ts: 'typescript',
+    tsx: 'typescript',
+    typescript: 'typescript',
+    js: 'javascript',
+    jsx: 'javascript',
+    javascript: 'javascript',
+    node: 'javascript',
+    sql: 'sql',
+    py: 'python',
+    python: 'python',
+    sh: 'bash',
+    shell: 'bash',
+    zsh: 'bash',
+    bash: 'bash',
+    yml: 'yaml',
+    yaml: 'yaml',
+    html: 'markup',
+    xml: 'markup',
+    svg: 'markup',
+    markup: 'markup',
+    css: 'css',
+};
+
+const JS_TS_KEYWORDS =
+    /\b(?:async|await|break|case|catch|class|const|continue|debugger|default|delete|do|else|enum|export|extends|finally|for|from|function|if|implements|import|in|instanceof|interface|let|namespace|new|of|private|protected|public|readonly|return|static|super|switch|this|throw|try|type|typeof|var|void|while|with|yield)\b/y;
+
+const SQL_KEYWORDS =
+    /\b(?:SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|OUTER|FULL|CROSS|ON|GROUP|BY|ORDER|ASC|DESC|HAVING|LIMIT|OFFSET|TOP|AS|AND|OR|NOT|IN|IS|NULL|LIKE|BETWEEN|EXISTS|CASE|WHEN|THEN|ELSE|END|INSERT|INTO|VALUES|UPDATE|SET|DELETE|CREATE|ALTER|DROP|TABLE|VIEW|INDEX|DISTINCT|UNION|ALL|WITH|EXEC|DECLARE|BEGIN|COMMIT|ROLLBACK)\b/iy;
+
+const PYTHON_KEYWORDS =
+    /\b(?:and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield)\b/y;
+
+const BASH_KEYWORDS =
+    /\b(?:if|then|else|elif|fi|for|in|do|done|while|until|case|esac|function|return|local|export|readonly|unset|shift|exit|echo|printf|cd|pwd|grep|sed|awk|curl|cat|ls|rm|cp|mv|mkdir|chmod|sudo)\b/y;
+
+const GRAMMARS: Readonly<Record<LanguageId, readonly TokenRule[]>> = {
+    json: [
+        { Pattern: /"(?:\\.|[^"\\])*"(?=\s*:)/y, Kind: 'property' },
+        { Pattern: /"(?:\\.|[^"\\])*"/y, Kind: 'string' },
+        { Pattern: /\b(?:true|false|null)\b/y, Kind: 'boolean' },
+        { Pattern: /-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/y, Kind: 'number' },
+        { Pattern: /[{}[\],:]/y, Kind: 'punctuation' },
+    ],
+    typescript: [
+        { Pattern: /\/\/[^\n]*/y, Kind: 'comment' },
+        { Pattern: /\/\*[\s\S]*?\*\//y, Kind: 'comment' },
+        { Pattern: /`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y, Kind: 'string' },
+        { Pattern: JS_TS_KEYWORDS, Kind: 'keyword' },
+        { Pattern: /\b(?:true|false|null|undefined)\b/y, Kind: 'boolean' },
+        { Pattern: /\b0x[\da-fA-F]+\b|\b\d+(?:\.\d+)?\b/y, Kind: 'number' },
+        { Pattern: /\b[A-Za-z_$][\w$]*(?=\s*\()/y, Kind: 'function' },
+        { Pattern: /[{}()[\].,;:?]/y, Kind: 'punctuation' },
+    ],
+    javascript: [
+        { Pattern: /\/\/[^\n]*/y, Kind: 'comment' },
+        { Pattern: /\/\*[\s\S]*?\*\//y, Kind: 'comment' },
+        { Pattern: /`(?:\\.|[^`\\])*`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y, Kind: 'string' },
+        { Pattern: JS_TS_KEYWORDS, Kind: 'keyword' },
+        { Pattern: /\b(?:true|false|null|undefined)\b/y, Kind: 'boolean' },
+        { Pattern: /\b0x[\da-fA-F]+\b|\b\d+(?:\.\d+)?\b/y, Kind: 'number' },
+        { Pattern: /\b[A-Za-z_$][\w$]*(?=\s*\()/y, Kind: 'function' },
+        { Pattern: /[{}()[\].,;:?]/y, Kind: 'punctuation' },
+    ],
+    sql: [
+        { Pattern: /--[^\n]*/y, Kind: 'comment' },
+        { Pattern: /\/\*[\s\S]*?\*\//y, Kind: 'comment' },
+        { Pattern: /'(?:''|[^'])*'/y, Kind: 'string' },
+        { Pattern: SQL_KEYWORDS, Kind: 'keyword' },
+        { Pattern: /\b\d+(?:\.\d+)?\b/y, Kind: 'number' },
+        { Pattern: /[(),.;*]/y, Kind: 'punctuation' },
+    ],
+    python: [
+        { Pattern: /#[^\n]*/y, Kind: 'comment' },
+        { Pattern: /"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/y, Kind: 'string' },
+        { Pattern: PYTHON_KEYWORDS, Kind: 'keyword' },
+        { Pattern: /\b(?:True|False|None)\b/y, Kind: 'boolean' },
+        { Pattern: /\b\d+(?:\.\d+)?\b/y, Kind: 'number' },
+        { Pattern: /\b[A-Za-z_]\w*(?=\s*\()/y, Kind: 'function' },
+        { Pattern: /[{}()[\].,;:]/y, Kind: 'punctuation' },
+    ],
+    bash: [
+        { Pattern: /#[^\n]*/y, Kind: 'comment' },
+        { Pattern: /"(?:\\.|[^"\\])*"|'[^']*'/y, Kind: 'string' },
+        { Pattern: /\$(?:\{[^}]+\}|[A-Za-z_]\w*|\d+)/y, Kind: 'variable' },
+        { Pattern: BASH_KEYWORDS, Kind: 'keyword' },
+        { Pattern: /\b\d+\b/y, Kind: 'number' },
+        { Pattern: /[|&;()<>]/y, Kind: 'punctuation' },
+    ],
+    yaml: [
+        { Pattern: /#[^\n]*/y, Kind: 'comment' },
+        { Pattern: /^[ \t]*[\w.-]+(?=\s*:)/my, Kind: 'property' },
+        { Pattern: /"(?:\\.|[^"\\])*"|'[^']*'/y, Kind: 'string' },
+        { Pattern: /\b(?:true|false|yes|no|null|~)\b/iy, Kind: 'boolean' },
+        { Pattern: /-?\b\d+(?:\.\d+)?\b/y, Kind: 'number' },
+        { Pattern: /[:[\]{},-]/y, Kind: 'punctuation' },
+    ],
+    markup: [
+        { Pattern: /<!--[\s\S]*?-->/y, Kind: 'comment' },
+        { Pattern: /<\/?[A-Za-z][\w:-]*/y, Kind: 'tag' },
+        { Pattern: /"(?:\\.|[^"\\])*"|'[^']*'/y, Kind: 'string' },
+        { Pattern: /\b[A-Za-z_:][\w:.-]*(?=\s*=)/y, Kind: 'attrName' },
+        { Pattern: /\/?>/y, Kind: 'tag' },
+    ],
+    css: [
+        { Pattern: /\/\*[\s\S]*?\*\//y, Kind: 'comment' },
+        { Pattern: /"(?:\\.|[^"\\])*"|'[^']*'/y, Kind: 'string' },
+        { Pattern: /@[a-z-]+/iy, Kind: 'keyword' },
+        { Pattern: /[a-z-]+(?=\s*:)/iy, Kind: 'property' },
+        { Pattern: /#[0-9a-fA-F]{3,8}\b|-?\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|ms|s)?\b/y, Kind: 'number' },
+        { Pattern: /[{}();:,]/y, Kind: 'punctuation' },
+    ],
+};
+
+function resolveLanguageId(language: string | undefined): LanguageId | undefined {
     if (!language) return undefined;
-    const key = language.trim().toLowerCase();
-    const aliases: Record<string, string> = {
-        ts: 'typescript',
-        tsx: 'typescript',
-        js: 'javascript',
-        jsx: 'javascript',
-        node: 'javascript',
-        sh: 'bash',
-        shell: 'bash',
-        zsh: 'bash',
-        py: 'python',
-        yml: 'yaml',
-        html: 'markup',
-        xml: 'markup',
-        svg: 'markup',
-    };
-    return aliases[key] ?? key;
+    return LANGUAGE_ALIASES[language.trim().toLowerCase()];
 }
 
-/** Color for a token type, considering its aliases; falls back to `inherited`. */
-function colorForToken(type: string, alias: string | string[], inherited: string): string {
-    if (TOKEN_COLORS[type]) return TOKEN_COLORS[type];
-    const aliases = Array.isArray(alias) ? alias : alias ? [alias] : [];
-    for (const a of aliases) {
-        if (TOKEN_COLORS[a]) return TOKEN_COLORS[a];
+function appendRun(runs: HighlightRun[], text: string, color: string): void {
+    if (text.length === 0) return;
+    const prev = runs[runs.length - 1];
+    if (prev && prev.Color === color) {
+        prev.Text += text;
+        return;
     }
-    return inherited;
+    runs.push({ Text: text, Color: color });
 }
 
-/**
- * Walk Prism's (possibly nested) token stream, emitting flat colored runs.
- * Nested content inherits its parent token's color unless it has its own type.
- */
-function flattenTokens(stream: Prism.TokenStream, inherited: string, out: HighlightRun[]): void {
-    if (typeof stream === 'string') {
-        if (stream.length > 0) out.push({ Text: stream, Color: inherited });
-        return;
+function tokenizeWithRules(
+    code: string,
+    rules: readonly TokenRule[],
+    tokenColors: Readonly<Record<TokenKind, string>>,
+    plainColor: string,
+): HighlightRun[] {
+    const runs: HighlightRun[] = [];
+    let index = 0;
+    const length = code.length;
+
+    while (index < length) {
+        let matched = false;
+        for (const rule of rules) {
+            rule.Pattern.lastIndex = index;
+            const match = rule.Pattern.exec(code);
+            if (match && match[0].length > 0) {
+                appendRun(runs, match[0], tokenColors[rule.Kind]);
+                index += match[0].length;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            // Advance a single word or non-word character as plain text to keep scanning linear.
+            const ch = code[index];
+            if (/[A-Za-z_$]/.test(ch)) {
+                let end = index + 1;
+                while (end < length && /[\w$]/.test(code[end])) end += 1;
+                appendRun(runs, code.slice(index, end), plainColor);
+                index = end;
+            } else {
+                appendRun(runs, ch, plainColor);
+                index += 1;
+            }
+        }
     }
-    if (Array.isArray(stream)) {
-        for (const item of stream) flattenTokens(item, inherited, out);
-        return;
-    }
-    const color = colorForToken(stream.type, stream.alias, inherited);
-    flattenTokens(stream.content, color, out);
+
+    return runs;
 }
 
 /**
  * Highlight `code` for `language`, returning an ordered list of colored runs.
- * Falls back to a single plain run when the language is unknown or tokenization
- * fails for any reason.
+ * Falls back to a single plain run when the language is unknown or empty.
  *
  * @param code     The raw source text.
  * @param language A language hint (e.g. `ts`, `python`, `json`); may be empty.
+ * @param palette  Optional active mobile color palette (defaults to light `Colors`).
  * @returns        Ordered colored runs whose concatenated text equals `code`.
  */
-export function HighlightCode(code: string, language: string | undefined): HighlightRun[] {
+export function HighlightCode(
+    code: string,
+    language: string | undefined,
+    palette: MobileColorPalette = Colors,
+): HighlightRun[] {
+    const plainColor = palette.ink;
+    if (code.length === 0) return [{ Text: '', Color: plainColor }];
     const grammarId = resolveLanguageId(language);
-    const grammar = grammarId ? Prism.languages[grammarId] : undefined;
-    if (!grammar) return [{ Text: code, Color: PLAIN_COLOR }];
+    const rules = grammarId ? GRAMMARS[grammarId] : undefined;
+    if (!rules) return [{ Text: code, Color: plainColor }];
     try {
-        const tokens = Prism.tokenize(code, grammar);
-        const runs: HighlightRun[] = [];
-        flattenTokens(tokens, PLAIN_COLOR, runs);
-        return runs.length > 0 ? runs : [{ Text: code, Color: PLAIN_COLOR }];
+        const runs = tokenizeWithRules(code, rules, buildTokenColors(palette), plainColor);
+        return runs.length > 0 ? runs : [{ Text: code, Color: plainColor }];
     } catch {
-        return [{ Text: code, Color: PLAIN_COLOR }];
+        return [{ Text: code, Color: plainColor }];
     }
 }
 
 /** @deprecated Use {@link HighlightCode}. */
-export function highlightCode(code: string, language: string | undefined): HighlightRun[] {
-    return HighlightCode(code, language);
+export function highlightCode(
+    code: string,
+    language: string | undefined,
+    palette: MobileColorPalette = Colors,
+): HighlightRun[] {
+    return HighlightCode(code, language, palette);
 }

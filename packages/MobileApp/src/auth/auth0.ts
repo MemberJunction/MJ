@@ -6,8 +6,8 @@
  *
  * Required Auth0 setup (one-time, in Auth0 dashboard):
  *   1. Application type: Native
- *   2. Allowed Callback URLs: add `mjmobile://auth`
- *   3. Allowed Logout URLs (optional): add `mjmobile://auth`
+ *   2. Allowed Callback URLs: add `memberjunction://auth`
+ *   3. Allowed Logout URLs (optional): add `memberjunction://auth`
  *   4. Refresh Token Rotation: enabled (Token Settings)
  *
  * Note on the ID token: Auth0's default flow returns an idToken with
@@ -23,8 +23,9 @@ import {
     type DiscoveryDocument,
     type TokenResponse,
 } from 'expo-auth-session';
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { Env } from '@/config/env';
+import { AssertAuth0Configured, Env } from '@/config/env';
 
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
 const STORE_KEY = 'mj-auth0-tokens';
@@ -38,11 +39,14 @@ export type Auth0Tokens = {
 };
 
 /**
- * The OAuth redirect URI for the native flow, built from the app's `mjmobile`
- * scheme. Must match the "Allowed Callback URLs" entry in Auth0 (`mjmobile://auth`).
+ * The OAuth redirect URI for the native flow, built from the app's configured
+ * URL scheme (`memberjunction` by default). Must match the "Allowed Callback URLs"
+ * entry in Auth0 (`memberjunction://auth`).
  */
 export function GetAuth0RedirectUri(): string {
-    return makeRedirectUri({ scheme: 'mjmobile', path: 'auth' });
+    const rawScheme = Constants.expoConfig?.scheme;
+    const scheme = Array.isArray(rawScheme) ? (rawScheme[0] ?? 'memberjunction') : (rawScheme || 'memberjunction');
+    return makeRedirectUri({ scheme, path: 'auth' });
 }
 
 /** @deprecated Use {@link GetAuth0RedirectUri}. */
@@ -55,6 +59,7 @@ export function getAuth0RedirectUri(): string {
  * configured Auth0 tenant (`Env.auth0Domain`).
  */
 export function GetAuth0Discovery(): DiscoveryDocument {
+    AssertAuth0Configured();
     const domain = Env.auth0Domain;
     return {
         authorizationEndpoint: `https://${domain}/authorize`,
@@ -109,6 +114,7 @@ function bundleFromResponse(resp: TokenResponse): Auth0Tokens {
  * @throws If the token endpoint rejects the exchange.
  */
 export async function ExchangeAuth0Code(code: string, codeVerifier: string): Promise<Auth0Tokens> {
+    AssertAuth0Configured();
     const resp = await exchangeCodeAsync(
         {
             clientId: Env.auth0ClientId,
@@ -173,6 +179,7 @@ export async function clearAuth0Tokens(): Promise<void> {
  * @throws If no refresh token is stored, or the refresh is rejected.
  */
 export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
+    AssertAuth0Configured();
     const current = await LoadAuth0Tokens();
     if (!current?.refreshToken) {
         throw new Error('No Auth0 refresh token — re-authentication required.');

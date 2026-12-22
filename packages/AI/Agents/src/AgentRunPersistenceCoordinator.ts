@@ -193,6 +193,27 @@ export class AgentRunPersistenceCoordinator {
     }
 
     /**
+     * Waits for any queued prior saves (including initial INSERT) on `run`, applies `applyMutation`,
+     * and awaits a confirmed `Save()` returning `true` ONLY when durable persistence succeeded.
+     * Used for child-run `AwaitingFeedback` pauses where callers must not publish `success: true`
+     * before checkpoint and pause status have durably landed.
+     */
+    public async SaveRunUpdateConfirmed(
+        run: MJAIAgentRunEntityExtended,
+        applyMutation: (target: MJAIAgentRunEntityExtended) => void,
+    ): Promise<boolean> {
+        await this._runQueue.Settled(run);
+        applyMutation(run);
+        try {
+            return Boolean(await run.Save({ SaveReturnMode: 'datestamps_only' }));
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            this.reportError(`AgentRunPersistenceCoordinator.SaveRunUpdateConfirmed failed: ${msg}`);
+            return false;
+        }
+    }
+
+    /**
      * Resolves once `runId`'s queued initial INSERT has landed in the database, or immediately if
      * it already landed (or was persisted synchronously). Never rejects.
      */

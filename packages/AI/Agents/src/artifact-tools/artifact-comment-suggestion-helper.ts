@@ -17,10 +17,10 @@ import {
     ConversationEngine,
     MJArtifactEntity,
     MJArtifactVersionEntity,
-    MJConversationDetailEntity,
     MJConversationEntity,
     MJConversationEntity_IConversationAnchorMetadata,
 } from '@memberjunction/core-entities';
+import { SaveCommentReplyDetail } from './artifact-comment-reply-writer';
 import type {
     ArtifactJsonValue,
     ArtifactToolArgs,
@@ -719,30 +719,11 @@ export async function ExecuteArtifactCommentTool(params: {
                     errorMessage: `Comment thread '${threadId}' was not found on artifact '${artifactId}'.`,
                 };
             }
-            const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
-                'MJ: Conversation Details',
-                user
-            );
-            detail.NewRecord();
-            detail.ConversationID = target.ID;
-            detail.UserID = user.ID;
-            detail.Role = params.context?.agentName ? 'AI' : 'User';
-            detail.Message = body;
-            const saved = await detail.Save();
-            if (!saved) {
-                return {
-                    success: false,
-                    data: null,
-                    errorMessage: detail.LatestResult?.CompleteMessage || detail.LatestResult?.Message || 'Failed to post reply.',
-                };
-            }
-            return {
-                success: true,
-                data: {
-                    threadId: target.ID,
-                    commentId: detail.ID,
-                },
-            };
+    const { Detail: detail, Saved: saved } = await SaveCommentReplyDetail({ Provider: provider, User: user, ConversationID: target.ID, Message: body, IsAgentReply: Boolean(params.context?.agentName) });
+    if (!saved) {
+        return { success: false, data: null, errorMessage: detail.LatestResult?.CompleteMessage || detail.LatestResult?.Message || 'Failed to post reply.' };
+    }
+    return { success: true, data: { threadId: target.ID, commentId: detail.ID } };
         }
 
         case 'resolve_comment': {
@@ -775,16 +756,10 @@ export async function ExecuteArtifactCommentTool(params: {
 
             const note = typeof params.input.resolutionNote === 'string' ? params.input.resolutionNote.trim() : '';
             if (note) {
-                const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
-                    'MJ: Conversation Details',
-                    user
-                );
-                detail.NewRecord();
-                detail.ConversationID = target.ID;
-                detail.UserID = user.ID;
-                detail.Role = params.context?.agentName ? 'AI' : 'User';
-                detail.Message = note;
-                await detail.Save();
+                const { Detail: detail, Saved: saved } = await SaveCommentReplyDetail({ Provider: provider, User: user, ConversationID: target.ID, Message: note, IsAgentReply: Boolean(params.context?.agentName) });
+                if (!saved) {
+                    return { success: false, data: null, errorMessage: detail.LatestResult?.CompleteMessage || detail.LatestResult?.Message || 'Failed to post resolution note.' };
+                }
             }
 
             await ConversationEngine.Instance.SetConversationResolved(target.ID, resolvedFlag, user, provider);

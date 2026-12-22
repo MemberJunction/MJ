@@ -226,7 +226,9 @@
     display: flex;
     align-items: center;
     flex: 1;
-    max-width: 400px;
+    min-width: 0;
+    max-width: min(400px, 100%);
+    box-sizing: border-box;
     background: var(--mj-bg-surface-card);
     border-radius: 6px;
     padding: 0 12px;
@@ -235,10 +237,14 @@
 .search-box i {
     color: var(--mj-text-disabled);
     font-size: 14px;
+    flex-shrink: 0;
 }
 
 .search-box input {
     flex: 1;
+    min-width: 0;
+    width: 100%;
+    box-sizing: border-box;
     border: none;
     background: transparent;
     padding: 10px 12px;
@@ -1165,9 +1171,10 @@
     }
 
     .search-box {
-        max-width: none;
+        max-width: 100%;
         width: 100%;
         min-width: 0;
+        box-sizing: border-box;
     }
 
     .dashboard-grid {

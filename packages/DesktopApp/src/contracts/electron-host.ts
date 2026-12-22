@@ -62,6 +62,10 @@ export interface ElectronScreenHost {
     GetAllDisplays(): readonly ElectronDisplay[];
     GetPrimaryDisplay(): ElectronDisplay;
     GetDisplayMatching(bounds: DisplayBounds): ElectronDisplay;
+    GetCursorScreenPoint?(): { readonly X: number; readonly Y: number } | undefined;
+    OnDisplayMetricsChanged?(
+        listener: (display: ElectronDisplay, changedMetrics: readonly string[]) => void
+    ): () => void;
 }
 
 /** Electron `app.getPath(name)` path categories used by the desktop shell. */
@@ -115,6 +119,37 @@ export interface ElectronWebPreferences {
     readonly WebSecurity: true;
     readonly AllowRunningInsecureContent: false;
     readonly Preload?: string;
+    readonly AdditionalArguments?: readonly string[];
+    readonly Partition?: string;
+}
+
+/** Native Windows/Linux `titleBarOverlay` visual configuration matching Electron's BrowserWindow API. */
+export interface ElectronTitleBarOverlayOptions {
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly color: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly symbolColor: string;
+    // case-violation-ok-legacy-back-compat: mirrors Electron TitleBarOverlayOptions API
+    readonly height?: number;
+}
+
+/** Details emitted on `webContents` `did-fail-load` events. */
+export interface ElectronDidFailLoadDetails {
+    readonly ErrorCode: number;
+    readonly ErrorDescription: string;
+    readonly ValidatedUrl: string;
+    readonly IsMainFrame: boolean;
+}
+
+/** Context metadata emitted on `webContents` `context-menu` events. */
+export interface ElectronContextMenuParams {
+    readonly SelectionText?: string;
+    readonly IsEditable?: boolean;
+    readonly LinkUrl?: string;
+    readonly MisspelledWord?: string;
+    readonly DictionarySuggestions?: readonly string[];
+    readonly X?: number;
+    readonly Y?: number;
 }
 
 /** Native window visual style mode for custom Electron titlebars and HUDs. */
@@ -134,11 +169,18 @@ export interface ElectronBrowserWindowOptions {
     MinHeight?: number;
     Frame?: boolean;
     TitleBarStyle?: ElectronTitleBarStyle;
+    readonly TitleBarOverlay?: ElectronTitleBarOverlayOptions | boolean;
+    TrafficLightPosition?: { readonly X: number; readonly Y: number };
+    readonly Partition?: string;
     Transparent?: boolean;
     AlwaysOnTop?: boolean;
     AlwaysOnTopLevel?: ElectronAlwaysOnTopLevel;
     SkipTaskbar?: boolean;
     Resizable?: boolean;
+    Focusable?: boolean;
+    /** On macOS, create a non-activating floating `NSPanel` so clicks fire without stealing OS app focus. */
+    NonActivatingPanel?: boolean;
+    HasShadow?: boolean;
     Show?: boolean;
     WebPreferences: ElectronWebPreferences;
 }
@@ -151,6 +193,8 @@ export interface ElectronBrowserWindow {
     readonly Id: number;
     LoadURL(url: string): Promise<void>;
     Show(): void;
+    /** Shows the window without activating or focusing it (optional on older fakes/hosts). */
+    ShowInactive?(): void;
     Hide(): void;
     Focus(): void;
     Close(): void;
@@ -160,8 +204,23 @@ export interface ElectronBrowserWindow {
     GetBounds(): DisplayBounds;
     SetBounds(bounds: DisplayBounds): void;
     SetAlwaysOnTop(flag: boolean, level?: ElectronAlwaysOnTopLevel): void;
+    SetIgnoreMouseEvents?(ignore: boolean, options?: { Forward?: boolean }): void;
     Send(channel: string, payload: JsonValue): void;
     On(event: ElectronWindowEventName, listener: () => void): () => void;
+    Minimize?(): void;
+    Maximize?(): void;
+    Unmaximize?(): void;
+    IsMaximized?(): boolean;
+    IsFullScreen?(): boolean;
+    Reload?(): void;
+    ToggleDevTools?(): void;
+    GetURL?(): string;
+    SetTitleBarOverlay?(overlay: ElectronTitleBarOverlayOptions): void;
+    SetWindowButtonVisibility?(visible: boolean): void;
+    SetWindowOpenHandler?(handler: (url: string) => { readonly Action: 'allow' | 'deny' }): void;
+    OnWillNavigate?(listener: (targetUrl: string, preventDefault: () => void) => void): () => void;
+    OnDidFailLoad?(listener: (details: ElectronDidFailLoadDetails) => void): () => void;
+    OnContextMenu?(listener: (params: ElectronContextMenuParams) => void): () => void;
 }
 
 /** Factory creating native {@link ElectronBrowserWindow} instances. */
@@ -221,6 +280,24 @@ export interface ElectronTrayHost {
     GetBounds?(): DisplayBounds;
     OnClick(listener: (bounds?: DisplayBounds) => void): () => void;
     Destroy(): void;
+}
+
+/** Native OS application menu item descriptor used by {@link ElectronApplicationMenuHost}. */
+export interface ElectronApplicationMenuItem {
+    Id?: string;
+    Label?: string;
+    Role?: string;
+    Accelerator?: string;
+    Type?: 'normal' | 'separator' | 'submenu' | 'checkbox' | 'radio';
+    Enabled?: boolean;
+    Submenu?: readonly ElectronApplicationMenuItem[];
+    OnClick?: () => void;
+}
+
+/** Minimal typed `Electron.Menu.setApplicationMenu` host interface. */
+export interface ElectronApplicationMenuHost {
+    SetApplicationMenu(template: readonly ElectronApplicationMenuItem[]): void;
+    GetApplicationMenuLabels?(): readonly string[];
 }
 
 /** Action button shown inside a native OS notification. */
@@ -295,9 +372,21 @@ export interface ElectronAutoUpdaterHost {
     On(event: ElectronAutoUpdaterEventName, listener: (payload?: ElectronAutoUpdaterEventPayload) => void): () => void;
 }
 
+/** Metadata passed alongside incoming `ipcMain.handle` calls identifying the originating window and frame origin. */
+export interface ElectronIpcInvokeContext {
+    readonly SenderWindowId?: number;
+    readonly SenderOrigin?: string;
+}
+
 /** Typed `Electron.ipcMain` host interface. */
 export interface ElectronIpcMainHost {
-    Handle(channel: string, listener: (payload: JsonValue | undefined) => Promise<JsonValue | void> | JsonValue | void): void;
+    Handle(
+        channel: string,
+        listener: (
+            payload: JsonValue | undefined,
+            context?: ElectronIpcInvokeContext
+        ) => Promise<JsonValue | void> | JsonValue | void
+    ): void;
     RemoveHandler(channel: string): void;
     On(channel: string, listener: (payload: JsonValue | undefined) => void): () => void;
 }
@@ -317,6 +406,100 @@ export interface ElectronContextBridgeHost {
 /** Typed `Electron.shell` external URL launcher interface. */
 export interface ElectronShellExternalHost {
     OpenExternal(url: string): Promise<boolean>;
+}
+
+/** OS-level media permission categories inspectable via Electron `systemPreferences`. */
+export type DesktopMediaPermissionKind = 'microphone' | 'camera' | 'screen';
+
+/** OS-level media permission access status returned by macOS TCC / OS permission APIs. */
+export type DesktopMediaAccessStatus = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown';
+
+/** System Preferences / OS Settings privacy panes opened by helper IPC calls. */
+export type DesktopSystemPreferencesPane = 'screen' | 'accessibility' | 'microphone' | 'camera';
+
+/** Screen or window capture source kind returned by Electron `desktopCapturer`. */
+export type DesktopCaptureSourceKind = 'screen' | 'window';
+
+/** Sanitized, serializable capture source descriptor sent to the in-app screen/window picker UI. */
+export interface DesktopCaptureSourceDescriptor {
+    readonly Id: string;
+    readonly Name: string;
+    readonly Kind: DesktopCaptureSourceKind;
+    readonly DisplayId?: string;
+    readonly ThumbnailDataUrl: string;
+    readonly AppIconDataUrl?: string;
+}
+
+/** Raw capture source returned by {@link ElectronDesktopCapturerHost.GetSources}. */
+export interface RawDesktopCaptureSource {
+    readonly Id: string;
+    readonly Name: string;
+    readonly DisplayId?: string;
+    readonly ThumbnailDataUrl: string;
+    readonly AppIconDataUrl?: string;
+    /** Opaque Electron `DesktopCapturerSource` handle forwarded back to `setDisplayMediaRequestHandler` callback. */
+    readonly RawSourceHandle: object;
+}
+
+/** Options supplied to {@link ElectronDesktopCapturerHost.GetSources}. */
+export interface ElectronDesktopCapturerOptions {
+    readonly Types: readonly DesktopCaptureSourceKind[];
+    readonly ThumbnailSize?: { readonly Width: number; readonly Height: number };
+    readonly FetchWindowIcons?: boolean;
+}
+
+/** Typed `Electron.desktopCapturer` host interface for screen/window source enumeration. */
+export interface ElectronDesktopCapturerHost {
+    GetSources(options: ElectronDesktopCapturerOptions): Promise<readonly RawDesktopCaptureSource[]>;
+}
+
+/** Typed `Electron.systemPreferences` host interface for macOS TCC media status & prompting. */
+export interface ElectronSystemPreferencesHost {
+    GetMediaAccessStatus(kind: DesktopMediaPermissionKind): DesktopMediaAccessStatus;
+    AskForMediaAccess(kind: 'microphone' | 'camera'): Promise<boolean>;
+    IsTrustedAccessibilityClient?(prompt: boolean): boolean;
+}
+
+/** Incoming web permission request details forwarded from `session.setPermissionRequestHandler`. */
+export interface ElectronSessionPermissionRequest {
+    readonly Origin: string;
+    readonly Permission: string;
+    readonly IsMainFrame?: boolean;
+    readonly MediaTypes?: readonly ('video' | 'audio')[];
+}
+
+/** Incoming display-media capture request forwarded from `session.setDisplayMediaRequestHandler`. */
+export interface ElectronDisplayMediaRequestDetails {
+    readonly Origin: string;
+    readonly IsMainFrame?: boolean;
+    readonly VideoRequested: boolean;
+    readonly AudioRequested: boolean;
+}
+
+/** Response streams passed back to Electron's `setDisplayMediaRequestHandler` callback. */
+export interface ElectronDisplayMediaGrant {
+    readonly Video?: object;
+    readonly Audio?: 'loopback' | 'loopbackWithMute';
+}
+
+/** Typed `Electron.session` permission and display-media request handler host interface. */
+export interface ElectronSessionPermissionsHost {
+    SetPermissionRequestHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => Promise<boolean> | boolean) | null
+    ): void;
+    SetPermissionCheckHandler(
+        handler: ((request: ElectronSessionPermissionRequest) => boolean) | null
+    ): void;
+    SetDisplayMediaRequestHandler(
+        handler:
+            | ((
+                  request: ElectronDisplayMediaRequestDetails,
+                  respond: (grant: ElectronDisplayMediaGrant) => void
+              ) => Promise<void> | void)
+            | null
+    ): void;
+    EnsurePartitionHandlers?(partitionId: string): void;
+    ClearPartitionStorage?(partitionId: string): Promise<void>;
 }
 
 /** Platform-native OS loopback capture backend used by {@link ElectronAudioCaptureHost}. */

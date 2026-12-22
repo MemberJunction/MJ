@@ -9,6 +9,7 @@
 #   check:manifest-registrations              (an entity subclass missing from the committed manifests)
 #   check-migration-validator-seeds           (two migrations seeding one validator with different text)
 #   check:dynamic-imports                     (import() of a package the importer does not declare)
+#   check:requires-subclass                   (an abstract ClassFactory base that does not say what a missing key means)
 #   check-isomorphic-node-imports           (Node built-in or server-only package in browser/isomorphic code)
 #   check-turbo-root-inputs                   (a test reads repo-root data its turbo.json does not declare)
 #   check-explorer-prebundle-exclude          (a joined workspace's scopes in a committed angular.json)
@@ -51,6 +52,10 @@ node .github/scripts/check-migration-validator-seeds.mjs || status=1
 # the TypeScript compiler from the root node_modules; no build.
 node .github/scripts/check-dynamic-imports.mjs || status=1
 
+# Abstract ClassFactory bases without @RequiresSubclass() (#7922). Parses source with the TypeScript
+# compiler from the root node_modules; no build.
+node .github/scripts/check-requires-subclass.mjs || status=1
+
 # Isomorphic / browser Node built-in & server-package import guard. Walks browser + core isomorphic
 # roots transitively and parses runtime source ASTs with TypeScript; no build.
 node .github/scripts/check-isomorphic-node-imports.mjs || status=1
@@ -63,6 +68,9 @@ node .github/scripts/check-turbo-root-inputs.mjs || status=1
 # workspace's linked scopes are added by `mj dev workspace` and must not be committed.
 node .github/scripts/check-explorer-prebundle-exclude.mjs || status=1
 
+# Shipped Entity Documents fit their type (MJ#7923). Pure file reads.
+node .github/scripts/check-entity-documents.mjs || status=1
+
 # Regression suite parity: every test file is a suite member, numbers and sequences are unique, and
 # replay-script references resolve. Pure file reads.
 node .github/scripts/check-regression-suite.mjs || status=1
@@ -70,6 +78,9 @@ node .github/scripts/check-regression-suite.mjs || status=1
 # RunawayGuard numeric literal guard: ensures no unapproved RunawayGuard literal exists outside
 # packages/MJCore/src/generic/limitsConfig.ts (LimitsConfigResolver). Pure AST scan.
 node .github/scripts/sweep-limits-literals.mjs --check-standards || status=1
+
+# GraphPermissionProvider seam guard: ensures production code resolves via GetGraphPermissionProvider().
+node .github/scripts/check-graph-permission-provider-seam.mjs || status=1
 
 if [ "$status" -ne 0 ]; then
   echo ""
@@ -85,10 +96,13 @@ if [ "$status" -ne 0 ]; then
   echo "  entity class not in a manifest  -> regenerate with the pnpm run mj:manifest:* script the failure names"
   echo "  competing validator seeds       -> use the earlier migration's wording (.github/scripts/check-migration-validator-seeds.mjs)"
   echo "  undeclared dynamic import       -> declare the package, or load a configured name with ImportFromHost (@memberjunction/dynamic-packages)"
+  echo "  unmarked ClassFactory base      -> add @RequiresSubclass() or @OptionalKeyedSpecialization() (.github/scripts/check-requires-subclass.mjs)"
   echo "  node built-in / server pkg leak -> remove Node built-in or server-only @memberjunction/* import/dep from browser/isomorphic package (.github/scripts/check-isomorphic-node-imports.mjs)"
   echo "  root data not a turbo input     -> add \$TURBO_ROOT\$/<dir>/** to the package turbo.json (see the script header)"
   echo "  angular.json prebundle exclude  -> run mj dev workspace clean, or revert the file's prebundle change"
+  echo "  shipped Entity Document unfit   -> give it an index, or its own type (metadata/entity-document-types); see .github/scripts/check-entity-documents.mjs"
   echo "  regression suite parity         -> metadata-optional/regression-test/README.md (Adding a New Test)"
+  echo "  direct GraphPermissionProvider  -> use GetGraphPermissionProvider() from @memberjunction/core-entities"
 fi
 
 exit "$status"

@@ -89,7 +89,7 @@ const loadNgDashboardsComponentStudioDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/component-studio-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./core-dashboards.module (49 entries) ---
+// --- @memberjunction/ng-dashboards → ./core-dashboards.module (63 entries) ---
 const loadNgDashboardsCoreDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/core-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/core-dashboards.module').then(() => {})
@@ -107,7 +107,7 @@ const loadNgDashboardsDataExplorerDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/data-explorer-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./integration.module (7 entries) ---
+// --- @memberjunction/ng-dashboards → ./integration.module (13 entries) ---
 const loadNgDashboardsIntegrationModule = {
   chunkId: '@memberjunction/ng-dashboards/integration.module',
   load: () => import('@memberjunction/ng-dashboards/integration.module').then(() => {})
@@ -274,17 +274,30 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseDashboard::HealthObservatoryDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboard::ThemeManagerDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboard::ThemeStudioDashboard': loadNgDashboardsCoreDashboardsModule,
+  'BaseDashboardPart::AdminMemberAdoptionWidget': loadNgDashboardsCoreDashboardsModule,
+  'BaseDashboardPart::AdminRuntimeTelemetryWidget': loadNgDashboardsCoreDashboardsModule,
+  'BaseDashboardPart::AdminSecurityWatchlistWidget': loadNgDashboardsCoreDashboardsModule,
+  'BaseDashboardPart::AdminTopMembersWidget': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboardPart::HomeNotificationsSummaryWidget': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboardPart::HomePinnedShortcutsWidget': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboardPart::HomeQuickAccessWidget': loadNgDashboardsCoreDashboardsModule,
   'BaseDashboardPart::SystemHealthWidget': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::APIKeysResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminAnalyticsAudit': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminAuditErrorsResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminAuthorizationsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDataSchema': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminDeveloperTools': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminEgressGovernanceResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminIdentityAccess': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminLimitsResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminMetadataOverridesResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AdminMonitoring': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminOverviewResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminSystemDev': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminUsageAIResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminUsageContentResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::AdminUsageMembersResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::AppStateInspector': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ApplicationRolesResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::BulkOperationsContainer': loadNgDashboardsCoreDashboardsModule,
@@ -314,6 +327,7 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::TelephonyOperationsDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeManagerResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::ThemeStudioResource': loadNgDashboardsCoreDashboardsModule,
+  'BaseResourceComponent::TourStudioDashboard': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryDiffResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryGraphResource': loadNgDashboardsCoreDashboardsModule,
   'BaseResourceComponent::VersionHistoryLabelsResource': loadNgDashboardsCoreDashboardsModule,
@@ -334,12 +348,18 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::UserViewsLibraryResource': loadNgDashboardsDataExplorerDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./integration.module
+  'BaseDashboardPart::IntegrationActiveOpsWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationConnectorHealthWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationDriftAlertsWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationHealthGridWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationKpiSummaryWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationRecentActivityWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationScheduleTimelineWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationSyncVolumeWidget': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationActivity': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnections': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnectorAnalytics': loadNgDashboardsIntegrationModule,
-  'BaseResourceComponent::IntegrationMappingWorkspace': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationOverview': loadNgDashboardsIntegrationModule,
-  'BaseResourceComponent::IntegrationPipelines': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationSchedules': loadNgDashboardsIntegrationModule,
 
   // @memberjunction/ng-dashboards → ./lists-dashboards.module
@@ -427,4 +447,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 179;
+export const LAZY_FEATURE_CONFIG_COUNT = 199;
