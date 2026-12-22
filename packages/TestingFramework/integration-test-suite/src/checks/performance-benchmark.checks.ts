@@ -302,11 +302,11 @@ export interface PerformanceBenchmarkReport {
 }
 
 /**
- * How close to the baseline a repeated agent run (PB7–PB9) must land to clear the metric. Stricter than the
- * warn limit the primitives use, because a repeated agent run is warm: it took 61–81% of the first run's time
- * when measured, so at 1.25x a real slowdown of up to about 2x would be cleared.
+ * A repeated agent run (PB7–PB9) clears the metric only if it is no slower than the baseline. Stricter than the
+ * warn limit the primitives use, because a repeated agent run is warm: it took between
+ * about half and all of the first run's time when measured, so at 1.25x many real 2x slowdowns would be cleared.
  */
-const AGENT_REPEAT_CLEAR_MULTIPLIER = 1.1;
+const AGENT_REPEAT_CLEAR_MULTIPLIER = 1;
 
 /** Metrics PB18 gates one by one, and can measure again when one is over its limit. */
 type GatedMetricKey = 'PB4' | 'PB13' | 'PB16' | 'PB7' | 'PB8' | 'PB9';

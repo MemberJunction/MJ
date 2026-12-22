@@ -562,7 +562,7 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
             Baseline: baseline,
             WarnMultiplier: 1.25,
             FailMultiplier: failMultiplier,
-            ClearMultiplier: baseline === sage ? 1.1 : 1.25,
+            ClearMultiplier: baseline === sage ? 1 : 1.25,
             StrictTiming: false,
             Remeasure: async () => {
                 const next = repeats[taken++];
@@ -630,6 +630,12 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
         expect(result.status).toBe('FAIL');
         // Under the 1.25x warn limit, so only the stricter agent limit keeps this regression.
         expect(result.settled.SlownessFactors[1]).toBeLessThan(1.25);
+    });
+
+    it('does not clear a slowdown because the calibration stalled during the repeat', async () => {
+        const slow = { SuiteMs: 540 * 2.2, CalibrationSamplesMs: [66, 65, 64, 67] };
+        const stalledCalibration = { SuiteMs: 540 * 2.2, CalibrationSamplesMs: [66, 300, 310] };
+        expect(await settle(sage, 1.75, slow, [stalledCalibration, stalledCalibration])).toMatchObject({ status: 'FAIL', taken: 2 });
     });
 
     it('never retries away an invalid measurement', async () => {

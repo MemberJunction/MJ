@@ -410,7 +410,13 @@ export async function SettleCalibratedMetric(options: SettleCalibratedMetricOpti
 
     const factors = [...first.SlownessFactors];
     for (let i = 0; i < MAX_REMEASUREMENTS; i++) {
-        const repeat = evaluate(await options.Remeasure());
+        const sample = await options.Remeasure();
+        // Same runner, so pool the calibration: a slow moment spanning a repeat's few samples would otherwise
+        // shrink its ratio and clear a real regression.
+        const repeat = evaluate({
+            SuiteMs: sample.SuiteMs,
+            CalibrationSamplesMs: [...options.First.CalibrationSamplesMs, ...sample.CalibrationSamplesMs],
+        });
         factors.push(repeat.SlownessFactors[0]);
         if (!Number.isFinite(repeat.SlownessFactors[0])) {
             return { ...repeat, SlownessFactors: factors };
