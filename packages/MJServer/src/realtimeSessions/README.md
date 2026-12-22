@@ -181,9 +181,9 @@ matches the deployed mount prefix:
 ```ts
 import { CreateVerifyLinkRouter, EscapeHtml } from '@memberjunction/server/realtime-sessions';
 
-// Inside a server extension's Initialize(app, context) hook:
+// Inside a server extension's Initialize(context) hook:
 const verifyPath = `${context.config.RootPath}/verify`;
-app.use(
+context.app.use(
     verifyPath,
     CreateVerifyLinkRouter({
         ActionPath: verifyPath,
