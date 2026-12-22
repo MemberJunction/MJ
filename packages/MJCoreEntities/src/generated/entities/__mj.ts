@@ -488,6 +488,8 @@ import type {
   MJSplitTestAssignmentEntityType,
   MJSplitTestGoalEntityType,
   MJSplitTestGroupEntityType,
+  MJSplitTestRunObservationEntityType,
+  MJSplitTestRunScoreEntityType,
   MJSplitTestSnapshotEntityType,
   MJSplitTestVariantEntityType,
   MJSplitTestEntityType,
@@ -23995,6 +23997,72 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelTypeEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelTypeEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -24804,6 +24872,72 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -25805,6 +25939,72 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -27532,6 +27732,72 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -30506,6 +30772,72 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -34140,6 +34472,72 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -139292,6 +139690,257 @@ export class MJSkillEntity extends BaseEntity<MJSkillEntityType> {
 
 
 /**
+ * JSON shapes for Core Split Tests (`MJ: Split Test Groups`, `MJ: Split Tests`,
+ * `MJ: Split Test Variants`, and `MJ: Split Test Goals`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `SplitTestGroup.Configuration` — cross-channel carryover token settings and fallback policies. */
+export interface MJSplitTestAssignmentEntity_ISplitTestGroupConfiguration {
+    /** Lifetime in hours of HMAC-signed `?mj_stg=` cross-channel carryover tokens. */
+    CarryoverTokenTTLHours?: number;
+    /** Behavior when a carried-over VariantKey does not exist on a downstream test. */
+    MissingVariantFallback?: 'control' | 'reassign' | 'none';
+    /** Extensible split test group settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTest.AudienceSourceJSON` — persisted AudienceSource definition for pre-partitioned tests. */
+export interface MJSplitTestAssignmentEntity_ISplitTestAudienceSource {
+    /** Source kind matching Core AudienceResolver. */
+    Kind: 'list' | 'view' | 'adhoc';
+    /** Target entity name (for example MJ: Users or MJ_BizApps_Common: People). */
+    EntityName: string;
+    /** `MJ: Lists` ID when Kind is list. */
+    ListID?: string;
+    /** `MJ: User Views` ID when Kind is view. */
+    ViewID?: string;
+    /** Optional extra SQL filter when Kind is adhoc or view. */
+    ExtraFilter?: string;
+    /** Explicit record IDs when Kind is adhoc. */
+    RecordIDs?: string[];
+}
+
+/** `SplitTest.Configuration` — bandit tuning, burn-in, predictive model links, and test controls. */
+export interface MJSplitTestAssignmentEntity_ISplitTestConfiguration {
+    /** Minimum traffic weight floor (0..1) retained per active arm during bandit exploration. */
+    BanditMinWeightFloor?: number;
+    /** Snapshot recomputation cadence in minutes. */
+    SnapshotIntervalMinutes?: number;
+    /** Optional `MJ: ML Models` ID used to pre-score variants in Predictive Studio. */
+    PredictiveModelID?: string;
+    /** Optional deterministic hash salt overriding default Slug-based hashing. */
+    HashSalt?: string;
+    /** Whether to automatically promote a winner once ConfidenceThreshold and MinSampleSizePerVariant are met. */
+    AutoPromoteWinner?: boolean;
+    /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
+    AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
+    /** Extensible split test settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestVariant.Configuration` — surface-specific payload overrides and variant metadata. */
+export interface MJSplitTestAssignmentEntity_ISplitTestVariantConfiguration {
+    /** Surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps). */
+    Payload?: Record<string, unknown>;
+    /** Optional `MJ: Templates` ID override for email/comms tests. */
+    TemplateID?: string;
+    /** Optional subject line override for email tests. */
+    SubjectOverride?: string;
+    /** Optional `MJ: AI Prompts` ID override for prompt tests. */
+    PromptID?: string;
+    /** Optional `MJ: Page Versions` ID or block override map for page tests. */
+    PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
+    /** Extensible variant configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestGoal.Configuration` — event, comms activity, or entity condition matching rules. */
+export interface MJSplitTestAssignmentEntity_ISplitTestGoalConfiguration {
+    /** Matching `EngagementEvent.EventType` when GoalKind is Engagement Event. */
+    EventType?: string;
+    /** Optional matching `EngagementEvent.Channel`. */
+    Channel?: string;
+    /** Optional matching `EngagementEvent.SourceEntityID`. */
+    SourceEntityID?: string;
+    /** Optional matching `EngagementEvent.SourceRecordID`. */
+    SourceRecordID?: string;
+    /** Matching `CommunicationActivity.EventType` when GoalKind is Comms Activity. */
+    CommsEventType?: string;
+    /** Entity name and filter expression when GoalKind is Entity Condition. */
+    EntityName?: string;
+    /** Filter expression evaluated against EntityName. */
+    EntityFilter?: string;
+    /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
+    ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
+    /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestAssignmentEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestAssignmentEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestAssignmentEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/**
  * MJ: Split Test Assignments - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: SplitTestAssignment
@@ -139556,6 +140205,35 @@ export class MJSplitTestAssignmentEntity extends BaseEntity<MJSplitTestAssignmen
     }
 
     /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration
+    * * Description: Structured typed JSON configuration for assignment stickiness, reason, and eligibility metadata (ISplitTestAssignmentConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration | null {
+        return this.GetJSONFieldObject<MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration | null) {
+        this.SetJSONFieldObject<MJSplitTestAssignmentEntity_ISplitTestAssignmentConfiguration>('Configuration', value);
+    }
+
+    /**
     * * Field Name: SplitTest
     * * Display Name: Split Test
     * * SQL Data Type: nvarchar(200)
@@ -139641,6 +140319,26 @@ export interface MJSplitTestGoalEntity_ISplitTestConfiguration {
     AutoPromoteWinner?: boolean;
     /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
     AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
     /** Extensible split test settings. */
     Custom?: Record<string, unknown>;
 }
@@ -139657,6 +140355,18 @@ export interface MJSplitTestGoalEntity_ISplitTestVariantConfiguration {
     PromptID?: string;
     /** Optional `MJ: Page Versions` ID or block override map for page tests. */
     PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
     /** Extensible variant configuration. */
     Custom?: Record<string, unknown>;
 }
@@ -139679,7 +140389,136 @@ export interface MJSplitTestGoalEntity_ISplitTestGoalConfiguration {
     EntityFilter?: string;
     /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
     ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
     /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestGoalEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestGoalEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestGoalEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestGoalEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
     Custom?: Record<string, unknown>;
 }
 
@@ -139930,6 +140769,26 @@ export interface MJSplitTestGroupEntity_ISplitTestConfiguration {
     AutoPromoteWinner?: boolean;
     /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
     AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
     /** Extensible split test settings. */
     Custom?: Record<string, unknown>;
 }
@@ -139946,6 +140805,18 @@ export interface MJSplitTestGroupEntity_ISplitTestVariantConfiguration {
     PromptID?: string;
     /** Optional `MJ: Page Versions` ID or block override map for page tests. */
     PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
     /** Extensible variant configuration. */
     Custom?: Record<string, unknown>;
 }
@@ -139968,7 +140839,136 @@ export interface MJSplitTestGroupEntity_ISplitTestGoalConfiguration {
     EntityFilter?: string;
     /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
     ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
     /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestGroupEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestGroupEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestGroupEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestGroupEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
     Custom?: Record<string, unknown>;
 }
 
@@ -140146,6 +141146,1547 @@ export class MJSplitTestGroupEntity extends BaseEntity<MJSplitTestGroupEntityTyp
     }
 }
 
+
+/**
+ * JSON shapes for Core Split Tests (`MJ: Split Test Groups`, `MJ: Split Tests`,
+ * `MJ: Split Test Variants`, and `MJ: Split Test Goals`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `SplitTestGroup.Configuration` — cross-channel carryover token settings and fallback policies. */
+export interface MJSplitTestRunObservationEntity_ISplitTestGroupConfiguration {
+    /** Lifetime in hours of HMAC-signed `?mj_stg=` cross-channel carryover tokens. */
+    CarryoverTokenTTLHours?: number;
+    /** Behavior when a carried-over VariantKey does not exist on a downstream test. */
+    MissingVariantFallback?: 'control' | 'reassign' | 'none';
+    /** Extensible split test group settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTest.AudienceSourceJSON` — persisted AudienceSource definition for pre-partitioned tests. */
+export interface MJSplitTestRunObservationEntity_ISplitTestAudienceSource {
+    /** Source kind matching Core AudienceResolver. */
+    Kind: 'list' | 'view' | 'adhoc';
+    /** Target entity name (for example MJ: Users or MJ_BizApps_Common: People). */
+    EntityName: string;
+    /** `MJ: Lists` ID when Kind is list. */
+    ListID?: string;
+    /** `MJ: User Views` ID when Kind is view. */
+    ViewID?: string;
+    /** Optional extra SQL filter when Kind is adhoc or view. */
+    ExtraFilter?: string;
+    /** Explicit record IDs when Kind is adhoc. */
+    RecordIDs?: string[];
+}
+
+/** `SplitTest.Configuration` — bandit tuning, burn-in, predictive model links, and test controls. */
+export interface MJSplitTestRunObservationEntity_ISplitTestConfiguration {
+    /** Minimum traffic weight floor (0..1) retained per active arm during bandit exploration. */
+    BanditMinWeightFloor?: number;
+    /** Snapshot recomputation cadence in minutes. */
+    SnapshotIntervalMinutes?: number;
+    /** Optional `MJ: ML Models` ID used to pre-score variants in Predictive Studio. */
+    PredictiveModelID?: string;
+    /** Optional deterministic hash salt overriding default Slug-based hashing. */
+    HashSalt?: string;
+    /** Whether to automatically promote a winner once ConfidenceThreshold and MinSampleSizePerVariant are met. */
+    AutoPromoteWinner?: boolean;
+    /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
+    AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
+    /** Extensible split test settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestVariant.Configuration` — surface-specific payload overrides and variant metadata. */
+export interface MJSplitTestRunObservationEntity_ISplitTestVariantConfiguration {
+    /** Surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps). */
+    Payload?: Record<string, unknown>;
+    /** Optional `MJ: Templates` ID override for email/comms tests. */
+    TemplateID?: string;
+    /** Optional subject line override for email tests. */
+    SubjectOverride?: string;
+    /** Optional `MJ: AI Prompts` ID override for prompt tests. */
+    PromptID?: string;
+    /** Optional `MJ: Page Versions` ID or block override map for page tests. */
+    PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
+    /** Extensible variant configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestGoal.Configuration` — event, comms activity, or entity condition matching rules. */
+export interface MJSplitTestRunObservationEntity_ISplitTestGoalConfiguration {
+    /** Matching `EngagementEvent.EventType` when GoalKind is Engagement Event. */
+    EventType?: string;
+    /** Optional matching `EngagementEvent.Channel`. */
+    Channel?: string;
+    /** Optional matching `EngagementEvent.SourceEntityID`. */
+    SourceEntityID?: string;
+    /** Optional matching `EngagementEvent.SourceRecordID`. */
+    SourceRecordID?: string;
+    /** Matching `CommunicationActivity.EventType` when GoalKind is Comms Activity. */
+    CommsEventType?: string;
+    /** Entity name and filter expression when GoalKind is Entity Condition. */
+    EntityName?: string;
+    /** Filter expression evaluated against EntityName. */
+    EntityFilter?: string;
+    /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
+    ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
+    /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestRunObservationEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestRunObservationEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestRunObservationEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/**
+ * MJ: Split Test Run Observations - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SplitTestRunObservation
+ * * Base View: vwSplitTestRunObservations
+ * * @description Per-invocation live AI canary observation linked to a split test assignment and variant. Written strictly via server-authorized operations.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Split Test Run Observations')
+export class MJSplitTestRunObservationEntity extends BaseEntity<MJSplitTestRunObservationEntityType> {
+    /**
+    * Loads the MJ: Split Test Run Observations record from the database
+    * @param ID: string - primary key value to load the MJ: Split Test Run Observations record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSplitTestRunObservationEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Split Test Run Observations - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJSplitTestRunObservationEntity
+    * @throws {Error} - Delete is not allowed for MJ: Split Test Run Observations, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Split Test Run Observations, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: SplitTestID
+    * * Display Name: Split Test ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Split Tests (vwSplitTests.ID)
+    */
+    get SplitTestID(): string {
+        return this.Get('SplitTestID');
+    }
+    set SplitTestID(value: string) {
+        this.Set('SplitTestID', value);
+    }
+
+    /**
+    * * Field Name: SplitTestAssignmentID
+    * * Display Name: Split Test Assignment ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Split Test Assignments (vwSplitTestAssignments.ID)
+    */
+    get SplitTestAssignmentID(): string {
+        return this.Get('SplitTestAssignmentID');
+    }
+    set SplitTestAssignmentID(value: string) {
+        this.Set('SplitTestAssignmentID', value);
+    }
+
+    /**
+    * * Field Name: SplitTestVariantID
+    * * Display Name: Split Test Variant ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Split Test Variants (vwSplitTestVariants.ID)
+    */
+    get SplitTestVariantID(): string {
+        return this.Get('SplitTestVariantID');
+    }
+    set SplitTestVariantID(value: string) {
+        this.Set('SplitTestVariantID', value);
+    }
+
+    /**
+    * * Field Name: InvocationID
+    * * Display Name: Invocation ID
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Unique client/server invocation identifier used for idempotent observation recording within a split test.
+    */
+    get InvocationID(): string {
+        return this.Get('InvocationID');
+    }
+    set InvocationID(value: string) {
+        this.Set('InvocationID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string | null {
+        return this.Get('UserID');
+    }
+    set UserID(value: string | null) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: CompanyID
+    * * Display Name: Company ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Companies (vwCompanies.ID)
+    */
+    get CompanyID(): string | null {
+        return this.Get('CompanyID');
+    }
+    set CompanyID(value: string | null) {
+        this.Set('CompanyID', value);
+    }
+
+    /**
+    * * Field Name: ConversationID
+    * * Display Name: Conversation ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Conversations (vwConversations.ID)
+    */
+    get ConversationID(): string | null {
+        return this.Get('ConversationID');
+    }
+    set ConversationID(value: string | null) {
+        this.Set('ConversationID', value);
+    }
+
+    /**
+    * * Field Name: AgentRunID
+    * * Display Name: Agent Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agent Runs (vwAIAgentRuns.ID)
+    */
+    get AgentRunID(): string | null {
+        return this.Get('AgentRunID');
+    }
+    set AgentRunID(value: string | null) {
+        this.Set('AgentRunID', value);
+    }
+
+    /**
+    * * Field Name: PromptRunID
+    * * Display Name: Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    */
+    get PromptRunID(): string | null {
+        return this.Get('PromptRunID');
+    }
+    set PromptRunID(value: string | null) {
+        this.Set('PromptRunID', value);
+    }
+
+    /**
+    * * Field Name: ConfigurationHash
+    * * Display Name: Configuration Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hash of the effective experiment configuration snapshot evaluated for this invocation.
+    */
+    get ConfigurationHash(): string {
+        return this.Get('ConfigurationHash');
+    }
+    set ConfigurationHash(value: string) {
+        this.Set('ConfigurationHash', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration
+    * * Description: Structured typed JSON configuration for routing, execution, and sampling metadata (ISplitTestRunObservationConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration | null {
+        return this.GetJSONFieldObject<MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration | null) {
+        this.SetJSONFieldObject<MJSplitTestRunObservationEntity_ISplitTestRunObservationConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: EffectiveConfiguration
+    * * Display Name: Effective Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Sanitized effective configuration pointers and digests applied to this invocation.
+    */
+    get EffectiveConfiguration(): string | null {
+        return this.Get('EffectiveConfiguration');
+    }
+    set EffectiveConfiguration(value: string | null) {
+        this.Set('EffectiveConfiguration', value);
+    }
+
+    /**
+    * * Field Name: SamplingDisposition
+    * * Display Name: Sampling Disposition
+    * * SQL Data Type: nvarchar(24)
+    * * Default Value: Full Cohort
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Excluded
+    *   * Full Cohort
+    *   * Not Sampled
+    *   * Sampled
+    * * Description: Sampling disposition for this observation: Full Cohort, Sampled, Not Sampled, or Excluded.
+    */
+    get SamplingDisposition(): 'Excluded' | 'Full Cohort' | 'Not Sampled' | 'Sampled' {
+        return this.Get('SamplingDisposition');
+    }
+    set SamplingDisposition(value: 'Excluded' | 'Full Cohort' | 'Not Sampled' | 'Sampled') {
+        this.Set('SamplingDisposition', value);
+    }
+
+    /**
+    * * Field Name: IsPrimarySubjectObservation
+    * * Display Name: Is Primary Subject Observation
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True for the first qualifying confirmed exposure representing the assignment primary subject observation.
+    */
+    get IsPrimarySubjectObservation(): boolean {
+        return this.Get('IsPrimarySubjectObservation');
+    }
+    set IsPrimarySubjectObservation(value: boolean) {
+        this.Set('IsPrimarySubjectObservation', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(24)
+    * * Default Value: Reserved
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Cancelled
+    *   * Completed
+    *   * Exposed
+    *   * Failed
+    *   * Reserved
+    *   * Unresolved
+    * * Description: Observation lifecycle status: Reserved, Exposed, Completed, Failed, Cancelled, or Unresolved.
+    */
+    get Status(): 'Cancelled' | 'Completed' | 'Exposed' | 'Failed' | 'Reserved' | 'Unresolved' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Cancelled' | 'Completed' | 'Exposed' | 'Failed' | 'Reserved' | 'Unresolved') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: AssignedAt
+    * * Display Name: Assigned At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the split test assignment was resolved for this invocation.
+    */
+    get AssignedAt(): Date {
+        return this.Get('AssignedAt');
+    }
+    set AssignedAt(value: Date) {
+        this.Set('AssignedAt', value);
+    }
+
+    /**
+    * * Field Name: ExposedAt
+    * * Display Name: Exposed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the variant exposure was confirmed. Required before marking IsPrimarySubjectObservation = 1.
+    */
+    get ExposedAt(): Date | null {
+        return this.Get('ExposedAt');
+    }
+    set ExposedAt(value: Date | null) {
+        this.Set('ExposedAt', value);
+    }
+
+    /**
+    * * Field Name: CompletedAt
+    * * Display Name: Completed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the observed execution reached a terminal state.
+    */
+    get CompletedAt(): Date | null {
+        return this.Get('CompletedAt');
+    }
+    set CompletedAt(value: Date | null) {
+        this.Set('CompletedAt', value);
+    }
+
+    /**
+    * * Field Name: DurationMS
+    * * Display Name: Duration MS
+    * * SQL Data Type: bigint
+    * * Description: Execution duration in milliseconds (non-negative).
+    */
+    get DurationMS(): number | null {
+        return this.Get('DurationMS');
+    }
+    set DurationMS(value: number | null) {
+        this.Set('DurationMS', value);
+    }
+
+    /**
+    * * Field Name: CostUSD
+    * * Display Name: Cost USD
+    * * SQL Data Type: decimal(19, 8)
+    * * Description: Observed execution cost in USD (non-negative).
+    */
+    get CostUSD(): number | null {
+        return this.Get('CostUSD');
+    }
+    set CostUSD(value: number | null) {
+        this.Set('CostUSD', value);
+    }
+
+    /**
+    * * Field Name: ErrorCode
+    * * Display Name: Error Code
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional sanitized error code recorded when the observed execution failed or was cancelled.
+    */
+    get ErrorCode(): string | null {
+        return this.Get('ErrorCode');
+    }
+    set ErrorCode(value: string | null) {
+        this.Set('ErrorCode', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SplitTest
+    * * Display Name: Split Test
+    * * SQL Data Type: nvarchar(200)
+    */
+    get SplitTest(): string | null {
+        return this.Get('SplitTest');
+    }
+
+    /**
+    * * Field Name: SplitTestVariant
+    * * Display Name: Split Test Variant
+    * * SQL Data Type: nvarchar(200)
+    */
+    get SplitTestVariant(): string | null {
+        return this.Get('SplitTestVariant');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+
+    /**
+    * * Field Name: Company
+    * * Display Name: Company
+    * * SQL Data Type: nvarchar(50)
+    */
+    get Company(): string | null {
+        return this.Get('Company');
+    }
+
+    /**
+    * * Field Name: Conversation
+    * * Display Name: Conversation
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Conversation(): string | null {
+        return this.Get('Conversation');
+    }
+
+    /**
+    * * Field Name: AgentRun
+    * * Display Name: Agent Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get AgentRun(): string | null {
+        return this.Get('AgentRun');
+    }
+
+    /**
+    * * Field Name: PromptRun
+    * * Display Name: Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PromptRun(): string | null {
+        return this.Get('PromptRun');
+    }
+}
+
+
+/**
+ * JSON shapes for Core Split Tests (`MJ: Split Test Groups`, `MJ: Split Tests`,
+ * `MJ: Split Test Variants`, and `MJ: Split Test Goals`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `SplitTestGroup.Configuration` — cross-channel carryover token settings and fallback policies. */
+export interface MJSplitTestRunScoreEntity_ISplitTestGroupConfiguration {
+    /** Lifetime in hours of HMAC-signed `?mj_stg=` cross-channel carryover tokens. */
+    CarryoverTokenTTLHours?: number;
+    /** Behavior when a carried-over VariantKey does not exist on a downstream test. */
+    MissingVariantFallback?: 'control' | 'reassign' | 'none';
+    /** Extensible split test group settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTest.AudienceSourceJSON` — persisted AudienceSource definition for pre-partitioned tests. */
+export interface MJSplitTestRunScoreEntity_ISplitTestAudienceSource {
+    /** Source kind matching Core AudienceResolver. */
+    Kind: 'list' | 'view' | 'adhoc';
+    /** Target entity name (for example MJ: Users or MJ_BizApps_Common: People). */
+    EntityName: string;
+    /** `MJ: Lists` ID when Kind is list. */
+    ListID?: string;
+    /** `MJ: User Views` ID when Kind is view. */
+    ViewID?: string;
+    /** Optional extra SQL filter when Kind is adhoc or view. */
+    ExtraFilter?: string;
+    /** Explicit record IDs when Kind is adhoc. */
+    RecordIDs?: string[];
+}
+
+/** `SplitTest.Configuration` — bandit tuning, burn-in, predictive model links, and test controls. */
+export interface MJSplitTestRunScoreEntity_ISplitTestConfiguration {
+    /** Minimum traffic weight floor (0..1) retained per active arm during bandit exploration. */
+    BanditMinWeightFloor?: number;
+    /** Snapshot recomputation cadence in minutes. */
+    SnapshotIntervalMinutes?: number;
+    /** Optional `MJ: ML Models` ID used to pre-score variants in Predictive Studio. */
+    PredictiveModelID?: string;
+    /** Optional deterministic hash salt overriding default Slug-based hashing. */
+    HashSalt?: string;
+    /** Whether to automatically promote a winner once ConfidenceThreshold and MinSampleSizePerVariant are met. */
+    AutoPromoteWinner?: boolean;
+    /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
+    AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
+    /** Extensible split test settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestVariant.Configuration` — surface-specific payload overrides and variant metadata. */
+export interface MJSplitTestRunScoreEntity_ISplitTestVariantConfiguration {
+    /** Surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps). */
+    Payload?: Record<string, unknown>;
+    /** Optional `MJ: Templates` ID override for email/comms tests. */
+    TemplateID?: string;
+    /** Optional subject line override for email tests. */
+    SubjectOverride?: string;
+    /** Optional `MJ: AI Prompts` ID override for prompt tests. */
+    PromptID?: string;
+    /** Optional `MJ: Page Versions` ID or block override map for page tests. */
+    PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
+    /** Extensible variant configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestGoal.Configuration` — event, comms activity, or entity condition matching rules. */
+export interface MJSplitTestRunScoreEntity_ISplitTestGoalConfiguration {
+    /** Matching `EngagementEvent.EventType` when GoalKind is Engagement Event. */
+    EventType?: string;
+    /** Optional matching `EngagementEvent.Channel`. */
+    Channel?: string;
+    /** Optional matching `EngagementEvent.SourceEntityID`. */
+    SourceEntityID?: string;
+    /** Optional matching `EngagementEvent.SourceRecordID`. */
+    SourceRecordID?: string;
+    /** Matching `CommunicationActivity.EventType` when GoalKind is Comms Activity. */
+    CommsEventType?: string;
+    /** Entity name and filter expression when GoalKind is Entity Condition. */
+    EntityName?: string;
+    /** Filter expression evaluated against EntityName. */
+    EntityFilter?: string;
+    /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
+    ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
+    /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestRunScoreEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestRunScoreEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestRunScoreEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/**
+ * MJ: Split Test Run Scores - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: SplitTestRunScore
+ * * Base View: vwSplitTestRunScores
+ * * @description Asynchronous per-goal evaluation score for a live AI canary observation, protected by fenced ClaimToken leases and ServerOperationOnly write authority.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Split Test Run Scores')
+export class MJSplitTestRunScoreEntity extends BaseEntity<MJSplitTestRunScoreEntityType> {
+    /**
+    * Loads the MJ: Split Test Run Scores record from the database
+    * @param ID: string - primary key value to load the MJ: Split Test Run Scores record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJSplitTestRunScoreEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Split Test Run Scores - AllowDeleteAPI is set to 0 in the database.  Delete is not allowed, so this method is generated to override the base class method and throw an error. To enable delete for this entity, set AllowDeleteAPI to 1 in the database.
+    * @public
+    * @method
+    * @override
+    * @memberof MJSplitTestRunScoreEntity
+    * @throws {Error} - Delete is not allowed for MJ: Split Test Run Scores, to enable it set AllowDeleteAPI to 1 in the database.
+    */
+    public override async Delete(): Promise<boolean> {
+        throw new Error('Delete is not allowed for MJ: Split Test Run Scores, to enable it set AllowDeleteAPI to 1 in the database.');
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: ObservationID
+    * * Display Name: Observation ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Split Test Run Observations (vwSplitTestRunObservations.ID)
+    */
+    get ObservationID(): string {
+        return this.Get('ObservationID');
+    }
+    set ObservationID(value: string) {
+        this.Set('ObservationID', value);
+    }
+
+    /**
+    * * Field Name: SplitTestGoalID
+    * * Display Name: Split Test Goal ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Split Test Goals (vwSplitTestGoals.ID)
+    */
+    get SplitTestGoalID(): string {
+        return this.Get('SplitTestGoalID');
+    }
+    set SplitTestGoalID(value: string) {
+        this.Set('SplitTestGoalID', value);
+    }
+
+    /**
+    * * Field Name: ScorerHash
+    * * Display Name: Scorer Hash
+    * * SQL Data Type: nvarchar(64)
+    * * Description: SHA-256 hash identifying the scorer configuration and rubric version applied.
+    */
+    get ScorerHash(): string {
+        return this.Get('ScorerHash');
+    }
+    set ScorerHash(value: string) {
+        this.Set('ScorerHash', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(24)
+    * * Default Value: Pending
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Excluded
+    *   * Failed
+    *   * Pending
+    *   * Running
+    *   * Scored
+    *   * Unavailable
+    * * Description: Scoring job lifecycle status: Pending, Running, Scored, Failed, Unavailable, or Excluded.
+    */
+    get Status(): 'Excluded' | 'Failed' | 'Pending' | 'Running' | 'Scored' | 'Unavailable' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Excluded' | 'Failed' | 'Pending' | 'Running' | 'Scored' | 'Unavailable') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: ClaimToken
+    * * Display Name: Claim Token
+    * * SQL Data Type: uniqueidentifier
+    * * Description: Fencing token assigned when a worker atomically claims this score row from Pending to Running.
+    */
+    get ClaimToken(): string | null {
+        return this.Get('ClaimToken');
+    }
+    set ClaimToken(value: string | null) {
+        this.Set('ClaimToken', value);
+    }
+
+    /**
+    * * Field Name: ClaimedAt
+    * * Display Name: Claimed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the current ClaimToken lease was acquired.
+    */
+    get ClaimedAt(): Date | null {
+        return this.Get('ClaimedAt');
+    }
+    set ClaimedAt(value: Date | null) {
+        this.Set('ClaimedAt', value);
+    }
+
+    /**
+    * * Field Name: Passed
+    * * Display Name: Passed
+    * * SQL Data Type: bit
+    * * Description: Boolean pass/fail outcome for binary goals when scoring completed.
+    */
+    get Passed(): boolean | null {
+        return this.Get('Passed');
+    }
+    set Passed(value: boolean | null) {
+        this.Set('Passed', value);
+    }
+
+    /**
+    * * Field Name: Score
+    * * Display Name: Score
+    * * SQL Data Type: decimal(19, 8)
+    * * Description: Normalized score in the inclusive range [0, 1].
+    */
+    get Score(): number | null {
+        return this.Get('Score');
+    }
+    set Score(value: number | null) {
+        this.Set('Score', value);
+    }
+
+    /**
+    * * Field Name: RawValue
+    * * Display Name: Raw Value
+    * * SQL Data Type: decimal(28, 10)
+    * * Description: Unnormalized metric value (for example latency in ms or cost in USD) before normalization.
+    */
+    get RawValue(): number | null {
+        return this.Get('RawValue');
+    }
+    set RawValue(value: number | null) {
+        this.Set('RawValue', value);
+    }
+
+    /**
+    * * Field Name: RubricEvaluationID
+    * * Display Name: Rubric Evaluation ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Rubric Evaluations (vwRubricEvaluations.ID)
+    */
+    get RubricEvaluationID(): string | null {
+        return this.Get('RubricEvaluationID');
+    }
+    set RubricEvaluationID(value: string | null) {
+        this.Set('RubricEvaluationID', value);
+    }
+
+    /**
+    * * Field Name: JudgePromptRunID
+    * * Display Name: Judge Prompt Run ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Prompt Runs (vwAIPromptRuns.ID)
+    */
+    get JudgePromptRunID(): string | null {
+        return this.Get('JudgePromptRunID');
+    }
+    set JudgePromptRunID(value: string | null) {
+        this.Set('JudgePromptRunID', value);
+    }
+
+    /**
+    * * Field Name: JudgeCostUSD
+    * * Display Name: Judge Cost USD
+    * * SQL Data Type: decimal(19, 8)
+    * * Description: Cost in USD incurred by the judge/evaluator invocation (non-negative).
+    */
+    get JudgeCostUSD(): number | null {
+        return this.Get('JudgeCostUSD');
+    }
+    set JudgeCostUSD(value: number | null) {
+        this.Set('JudgeCostUSD', value);
+    }
+
+    /**
+    * * Field Name: AttemptCount
+    * * Display Name: Attempt Count
+    * * SQL Data Type: int
+    * * Default Value: 0
+    * * Description: Number of scoring attempts performed for this observation-goal pair.
+    */
+    get AttemptCount(): number {
+        return this.Get('AttemptCount');
+    }
+    set AttemptCount(value: number) {
+        this.Set('AttemptCount', value);
+    }
+
+    /**
+    * * Field Name: ScoredAt
+    * * Display Name: Scored At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when scoring finished with a terminal result.
+    */
+    get ScoredAt(): Date | null {
+        return this.Get('ScoredAt');
+    }
+    set ScoredAt(value: Date | null) {
+        this.Set('ScoredAt', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration
+    * * Description: Structured typed JSON configuration for evaluator, timing, reconciliation, and evidence metadata (ISplitTestRunScoreConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration | null {
+        return this.GetJSONFieldObject<MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration | null) {
+        this.SetJSONFieldObject<MJSplitTestRunScoreEntity_ISplitTestRunScoreConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: Details
+    * * Display Name: Details
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Sanitized summary details returned by the scorer.
+    */
+    get Details(): string | null {
+        return this.Get('Details');
+    }
+    set Details(value: string | null) {
+        this.Set('Details', value);
+    }
+
+    /**
+    * * Field Name: ErrorCode
+    * * Display Name: Error Code
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional sanitized error code recorded when scoring failed or became unavailable.
+    */
+    get ErrorCode(): string | null {
+        return this.Get('ErrorCode');
+    }
+    set ErrorCode(value: string | null) {
+        this.Set('ErrorCode', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: SplitTestGoal
+    * * Display Name: Split Test Goal
+    * * SQL Data Type: nvarchar(200)
+    */
+    get SplitTestGoal(): string | null {
+        return this.Get('SplitTestGoal');
+    }
+
+    /**
+    * * Field Name: JudgePromptRun
+    * * Display Name: Judge Prompt Run
+    * * SQL Data Type: nvarchar(255)
+    */
+    get JudgePromptRun(): string | null {
+        return this.Get('JudgePromptRun');
+    }
+}
+
+
+/**
+ * JSON shapes for Core Split Tests (`MJ: Split Test Groups`, `MJ: Split Tests`,
+ * `MJ: Split Test Variants`, and `MJ: Split Test Goals`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `SplitTestGroup.Configuration` — cross-channel carryover token settings and fallback policies. */
+export interface MJSplitTestSnapshotEntity_ISplitTestGroupConfiguration {
+    /** Lifetime in hours of HMAC-signed `?mj_stg=` cross-channel carryover tokens. */
+    CarryoverTokenTTLHours?: number;
+    /** Behavior when a carried-over VariantKey does not exist on a downstream test. */
+    MissingVariantFallback?: 'control' | 'reassign' | 'none';
+    /** Extensible split test group settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTest.AudienceSourceJSON` — persisted AudienceSource definition for pre-partitioned tests. */
+export interface MJSplitTestSnapshotEntity_ISplitTestAudienceSource {
+    /** Source kind matching Core AudienceResolver. */
+    Kind: 'list' | 'view' | 'adhoc';
+    /** Target entity name (for example MJ: Users or MJ_BizApps_Common: People). */
+    EntityName: string;
+    /** `MJ: Lists` ID when Kind is list. */
+    ListID?: string;
+    /** `MJ: User Views` ID when Kind is view. */
+    ViewID?: string;
+    /** Optional extra SQL filter when Kind is adhoc or view. */
+    ExtraFilter?: string;
+    /** Explicit record IDs when Kind is adhoc. */
+    RecordIDs?: string[];
+}
+
+/** `SplitTest.Configuration` — bandit tuning, burn-in, predictive model links, and test controls. */
+export interface MJSplitTestSnapshotEntity_ISplitTestConfiguration {
+    /** Minimum traffic weight floor (0..1) retained per active arm during bandit exploration. */
+    BanditMinWeightFloor?: number;
+    /** Snapshot recomputation cadence in minutes. */
+    SnapshotIntervalMinutes?: number;
+    /** Optional `MJ: ML Models` ID used to pre-score variants in Predictive Studio. */
+    PredictiveModelID?: string;
+    /** Optional deterministic hash salt overriding default Slug-based hashing. */
+    HashSalt?: string;
+    /** Whether to automatically promote a winner once ConfidenceThreshold and MinSampleSizePerVariant are met. */
+    AutoPromoteWinner?: boolean;
+    /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
+    AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
+    /** Extensible split test settings. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestVariant.Configuration` — surface-specific payload overrides and variant metadata. */
+export interface MJSplitTestSnapshotEntity_ISplitTestVariantConfiguration {
+    /** Surface-specific payload overrides (page block diffs, email subject/template IDs, prompt versions, tour steps). */
+    Payload?: Record<string, unknown>;
+    /** Optional `MJ: Templates` ID override for email/comms tests. */
+    TemplateID?: string;
+    /** Optional subject line override for email tests. */
+    SubjectOverride?: string;
+    /** Optional `MJ: AI Prompts` ID override for prompt tests. */
+    PromptID?: string;
+    /** Optional `MJ: Page Versions` ID or block override map for page tests. */
+    PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
+    /** Extensible variant configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestGoal.Configuration` — event, comms activity, or entity condition matching rules. */
+export interface MJSplitTestSnapshotEntity_ISplitTestGoalConfiguration {
+    /** Matching `EngagementEvent.EventType` when GoalKind is Engagement Event. */
+    EventType?: string;
+    /** Optional matching `EngagementEvent.Channel`. */
+    Channel?: string;
+    /** Optional matching `EngagementEvent.SourceEntityID`. */
+    SourceEntityID?: string;
+    /** Optional matching `EngagementEvent.SourceRecordID`. */
+    SourceRecordID?: string;
+    /** Matching `CommunicationActivity.EventType` when GoalKind is Comms Activity. */
+    CommsEventType?: string;
+    /** Entity name and filter expression when GoalKind is Entity Condition. */
+    EntityName?: string;
+    /** Filter expression evaluated against EntityName. */
+    EntityFilter?: string;
+    /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
+    ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
+    /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestSnapshotEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestSnapshotEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestSnapshotEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
+    Custom?: Record<string, unknown>;
+}
 
 /**
  * MJ: Split Test Snapshots - strongly typed entity sub-class
@@ -140389,6 +142930,48 @@ export class MJSplitTestSnapshotEntity extends BaseEntity<MJSplitTestSnapshotEnt
     }
 
     /**
+    * * Field Name: EvaluatedDenominator
+    * * Display Name: Evaluated Denominator
+    * * SQL Data Type: int
+    * * Description: Optional evaluated denominator count for sampled AI canary snapshots; NULL preserves default ExposedCount/AssignedCount behavior.
+    */
+    get EvaluatedDenominator(): number | null {
+        return this.Get('EvaluatedDenominator');
+    }
+    set EvaluatedDenominator(value: number | null) {
+        this.Set('EvaluatedDenominator', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration
+    * * Description: Structured typed JSON configuration for snapshot denominator policy, SRM, and AI metrics (ISplitTestSnapshotConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration | null {
+        return this.GetJSONFieldObject<MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration | null) {
+        this.SetJSONFieldObject<MJSplitTestSnapshotEntity_ISplitTestSnapshotConfiguration>('Configuration', value);
+    }
+
+    /**
     * * Field Name: SplitTest
     * * Display Name: Split Test
     * * SQL Data Type: nvarchar(200)
@@ -140465,6 +143048,26 @@ export interface MJSplitTestVariantEntity_ISplitTestConfiguration {
     AutoPromoteWinner?: boolean;
     /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
     AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
     /** Extensible split test settings. */
     Custom?: Record<string, unknown>;
 }
@@ -140481,6 +143084,18 @@ export interface MJSplitTestVariantEntity_ISplitTestVariantConfiguration {
     PromptID?: string;
     /** Optional `MJ: Page Versions` ID or block override map for page tests. */
     PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
     /** Extensible variant configuration. */
     Custom?: Record<string, unknown>;
 }
@@ -140503,7 +143118,136 @@ export interface MJSplitTestVariantEntity_ISplitTestGoalConfiguration {
     EntityFilter?: string;
     /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
     ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
     /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestVariantEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestVariantEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestVariantEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestVariantEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
     Custom?: Record<string, unknown>;
 }
 
@@ -140815,6 +143559,26 @@ export interface MJSplitTestEntity_ISplitTestConfiguration {
     AutoPromoteWinner?: boolean;
     /** Whether to automatically trigger kill-switch when any Guardrail goal breaches GuardrailKillThreshold. */
     AutoKillOnGuardrailBreach?: boolean;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional live production AI canary experiment configuration. */
+    aiExperiment?: {
+        targetType: 'Prompt' | 'Agent';
+        targetId: string;
+        eligibilitySuiteRunId: string;
+        baselineModelId?: string;
+        challengerModelId?: string;
+        sampleRatePct: number;
+        stickinessScope: 'User' | 'Conversation' | 'Run';
+        excludeSharedConversations: boolean;
+        authoritativeKillCheck: true;
+        budgetCapUSD?: number;
+        stopConditions?: {
+            maxErrorRatePct?: number;
+            maxLatencyP95MS?: number;
+            maxCostIncreasePct?: number;
+        };
+    };
     /** Extensible split test settings. */
     Custom?: Record<string, unknown>;
 }
@@ -140831,6 +143595,18 @@ export interface MJSplitTestEntity_ISplitTestVariantConfiguration {
     PromptID?: string;
     /** Optional `MJ: Page Versions` ID or block override map for page tests. */
     PageVersionID?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional AI model/vendor/policy override for canary arms. */
+    aiOverride?: {
+        modelId?: string;
+        vendorId?: string;
+        configurationId?: string;
+        promptVersionHash?: string;
+        effortLevel?: number;
+        maxTokens?: number;
+        policyOverrides?: Record<string, string | number | boolean>;
+    };
     /** Extensible variant configuration. */
     Custom?: Record<string, unknown>;
 }
@@ -140853,7 +143629,136 @@ export interface MJSplitTestEntity_ISplitTestGoalConfiguration {
     EntityFilter?: string;
     /** Optional JSON property path extracting a numeric conversion value (for example revenue). */
     ValuePropertyPath?: string;
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Optional marker identifying goals owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Optional oracle scoring configuration for AI canary goals. */
+    oracleScoring?: {
+        oracleType: 'Rubric' | 'DecisionJudge' | 'LLMJudge' | 'Cost' | 'Latency' | 'UserFeedback';
+        rubricVersionId?: string;
+        passThreshold?: number;
+        sampleRatePct?: number;
+        evaluatorConfigurationId?: string;
+        direction: 'HigherIsBetter' | 'LowerIsBetter';
+    };
     /** Extensible goal matching configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestSnapshot.Configuration` — denominator policy, SRM diagnostics, and AI canary metrics. */
+export interface MJSplitTestEntity_ISplitTestSnapshotConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Denominator policy applied when computing conversion rates and hypothesis tests. */
+    denominatorPolicy?: 'Full Cohort' | 'Evaluated Only';
+    /** Pre-sampling Sample-Ratio Mismatch diagnostics over assignments. */
+    srm?: {
+        preSamplingChiSquare?: number;
+        pValue?: number;
+        alertTriggered?: boolean;
+    };
+    /** Aggregate AI canary telemetry for the snapshot window. */
+    aiMetrics?: {
+        meanCostUSD?: number;
+        p50LatencyMS?: number;
+        p95LatencyMS?: number;
+        errorRatePct?: number;
+        judgeDisagreementRatePct?: number;
+    };
+    /** Content hash of the frozen score cohort used to build this snapshot. */
+    frozenScoreCohortHash?: string;
+    /** Marker identifying snapshots owned by asynchronous AI experiment scoring. */
+    managedBy?: 'AIExperimentScoring';
+    /** Extensible snapshot configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestAssignment.Configuration` — stickiness, assignment rationale, and eligibility provenance. */
+export interface MJSplitTestEntity_ISplitTestAssignmentConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Stickiness scope and conversation isolation metadata. */
+    stickiness?: {
+        scope: 'User' | 'Conversation' | 'Run';
+        conversationId?: string;
+        sharedConversationExcluded?: boolean;
+    };
+    /** Reason this variant assignment was chosen or fell back. */
+    assignmentReason?: 'HashBucket' | 'StickyReuse' | 'AuthoritativeFallbackBaseline' | 'KillSwitchFallback';
+    /** Snapshot of the eligibility check performed at assignment time. */
+    eligibilityCheck?: {
+        passed: boolean;
+        checkedAt: string;
+        lifecycleState?: string;
+    };
+    /** Extensible assignment configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunObservation.Configuration` — routing, execution, and sampling metadata. */
+export interface MJSplitTestEntity_ISplitTestRunObservationConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Root execution entry point and run lineage. */
+    routing?: {
+        entryPoint: 'AgentRunner' | 'AIPromptRunner';
+        rootRunId: string;
+        parentRunId?: string;
+        originExcludedReason?: string;
+    };
+    /** Observed runtime resolution and outcome summary. */
+    execution?: {
+        resolvedModelId?: string;
+        resolvedVendorId?: string;
+        costUSD?: number;
+        durationMS?: number;
+        outcome?: string;
+    };
+    /** Sampling decision details. */
+    sampling?: {
+        bucketValue?: number;
+        ruleId?: string;
+    };
+    /** Extensible observation configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `SplitTestRunScore.Configuration` — evaluator provenance, lease timing, reconciliation, and evidence. */
+export interface MJSplitTestEntity_ISplitTestRunScoreConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Evaluator configuration and calibration fit used for scoring. */
+    evaluator?: {
+        oracleType: string;
+        rubricVersionId?: string;
+        modelName?: string;
+        resolvedModel?: string;
+        calibrationFitId?: string;
+    };
+    /** Queue/execution timing and attempt count. */
+    timing?: {
+        queuedAt?: string;
+        startedAt?: string;
+        finishedAt?: string;
+        attemptCount?: number;
+    };
+    /** Crash/lease reconciliation metadata for ambiguous paid dispatches. */
+    reconciliation?: {
+        ambiguousDispatch?: boolean;
+        reconciledBy?: string;
+        reconciledAt?: string;
+    };
+    /** Criterion-level normalized evidence and concise rationale. */
+    evidence?: {
+        criterionScores?: Array<{
+            key: string;
+            normalizedScore: number;
+            gateFailed?: boolean;
+        }>;
+        rationale?: string;
+    };
+    /** Extensible score configuration. */
     Custom?: Record<string, unknown>;
 }
 
@@ -146113,6 +149018,232 @@ export class MJTestRubricEntity extends BaseEntity<MJTestRubricEntityType> {
 
 
 /**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestRunFeedbackEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestRunFeedbackEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestRunFeedbackEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestRunFeedbackEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestRunFeedbackEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/**
  * MJ: Test Run Feedbacks - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: TestRunFeedback
@@ -146302,6 +149433,35 @@ export class MJTestRunFeedbackEntity extends BaseEntity<MJTestRunFeedbackEntityT
     }
 
     /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration
+    * * Description: Structured typed JSON configuration for test run feedback provenance, taxonomy, severity, and promotion links (ITestRunFeedbackConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration | null {
+        return this.GetJSONFieldObject<MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration | null) {
+        this.SetJSONFieldObject<MJTestRunFeedbackEntity_ITestRunFeedbackConfiguration>('Configuration', value);
+    }
+
+    /**
     * * Field Name: TestRun
     * * Display Name: Test Run
     * * SQL Data Type: nvarchar(255)
@@ -146410,6 +149570,232 @@ export class MJTestRunOutputTypeEntity extends BaseEntity<MJTestRunOutputTypeEnt
     }
 }
 
+
+/**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestRunOutputEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestRunOutputEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestRunOutputEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestRunOutputEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestRunOutputEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestRunOutputEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
 
 /**
  * MJ: Test Run Outputs - strongly typed entity sub-class
@@ -146646,6 +150032,35 @@ export class MJTestRunOutputEntity extends BaseEntity<MJTestRunOutputEntityType>
     }
 
     /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestRunOutputEntity_ITestRunOutputConfiguration
+    * * Description: Structured typed JSON configuration for test run output artifact kind, storage, redaction, and retention metadata (ITestRunOutputConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestRunOutputEntity_ITestRunOutputConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestRunOutputEntity_ITestRunOutputConfiguration | null {
+        return this.GetJSONFieldObject<MJTestRunOutputEntity_ITestRunOutputConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestRunOutputEntity_ITestRunOutputConfiguration | null) {
+        this.SetJSONFieldObject<MJTestRunOutputEntity_ITestRunOutputConfiguration>('Configuration', value);
+    }
+
+    /**
     * * Field Name: TestRun
     * * Display Name: Test Run Name
     * * SQL Data Type: nvarchar(255)
@@ -146664,6 +150079,232 @@ export class MJTestRunOutputEntity extends BaseEntity<MJTestRunOutputEntityType>
     }
 }
 
+
+/**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestRunEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestRunEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestRunEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestRunEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestRunEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestRunEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
 
 /**
  * MJ: Test Runs - strongly typed entity sub-class
@@ -147120,6 +150761,35 @@ export class MJTestRunEntity extends BaseEntity<MJTestRunEntityType> {
     }
 
     /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestRunEntity_ITestRunConfiguration
+    * * Description: Structured typed JSON configuration for test run trial, replay, sandbox, disagreement, and attribution metadata (ITestRunConfiguration).
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestRunEntity_ITestRunConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestRunEntity_ITestRunConfiguration | null {
+        return this.GetJSONFieldObject<MJTestRunEntity_ITestRunConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestRunEntity_ITestRunConfiguration | null) {
+        this.SetJSONFieldObject<MJTestRunEntity_ITestRunConfiguration>('Configuration', value);
+    }
+
+    /**
     * * Field Name: Test
     * * Display Name: Test Name
     * * SQL Data Type: nvarchar(255)
@@ -147156,6 +150826,232 @@ export class MJTestRunEntity extends BaseEntity<MJTestRunEntityType> {
     }
 }
 
+
+/**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestSuiteRunEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestSuiteRunEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestSuiteRunEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestSuiteRunEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestSuiteRunEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestSuiteRunEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
 
 /**
  * MJ: Test Suite Runs - strongly typed entity sub-class
@@ -147454,6 +151350,7 @@ export class MJTestSuiteRunEntity extends BaseEntity<MJTestSuiteRunEntityType> {
     * * Field Name: Configuration
     * * Display Name: Configuration
     * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestSuiteRunEntity_ITestSuiteRunConfiguration
     * * Description: JSON snapshot of the runtime configuration used for this suite run
     */
     get Configuration(): string | null {
@@ -147461,6 +151358,21 @@ export class MJTestSuiteRunEntity extends BaseEntity<MJTestSuiteRunEntityType> {
     }
     set Configuration(value: string | null) {
         this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestSuiteRunEntity_ITestSuiteRunConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestSuiteRunEntity_ITestSuiteRunConfiguration | null {
+        return this.GetJSONFieldObject<MJTestSuiteRunEntity_ITestSuiteRunConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestSuiteRunEntity_ITestSuiteRunConfiguration | null) {
+        this.SetJSONFieldObject<MJTestSuiteRunEntity_ITestSuiteRunConfiguration>('Configuration', value);
     }
 
     /**
@@ -147634,6 +151546,232 @@ export class MJTestSuiteRunEntity extends BaseEntity<MJTestSuiteRunEntityType> {
 
 
 /**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestSuiteTestEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestSuiteTestEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestSuiteTestEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestSuiteTestEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestSuiteTestEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestSuiteTestEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/**
  * MJ: Test Suite Tests - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: TestSuiteTest
@@ -147741,6 +151879,7 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     * * Field Name: Configuration
     * * Display Name: Configuration
     * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestSuiteTestEntity_ITestSuiteTestConfiguration
     * * Description: JSON object to override test configuration for this specific suite. Allows same test to run with different parameters in different suites.
     */
     get Configuration(): string | null {
@@ -147748,6 +151887,21 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     }
     set Configuration(value: string | null) {
         this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestSuiteTestEntity_ITestSuiteTestConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestSuiteTestEntity_ITestSuiteTestConfiguration | null {
+        return this.GetJSONFieldObject<MJTestSuiteTestEntity_ITestSuiteTestConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestSuiteTestEntity_ITestSuiteTestConfiguration | null) {
+        this.SetJSONFieldObject<MJTestSuiteTestEntity_ITestSuiteTestConfiguration>('Configuration', value);
     }
 
     /**
@@ -147789,6 +151943,232 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     }
 }
 
+
+/**
+ * JSON shapes for Evaluation & Testing Framework entities (`MJ: Test Suites`,
+ * `MJ: Test Suite Tests`, `MJ: Test Suite Runs`, `MJ: Test Runs`,
+ * `MJ: Test Run Feedbacks`, and `MJ: Test Run Outputs`).
+ *
+ * This file is the JSONType source. EntityField.JSONTypeDefinition stores it
+ * verbatim, and CodeGen emits it inline, so it cannot import another file.
+ */
+
+/** `TestSuite.Configuration` — execution defaults, release gates, canary templates, and Eval Architect policy. */
+export interface MJTestSuiteEntity_ITestSuiteConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Default execution parameters for suite runs. */
+    execution?: {
+        defaultTrials?: number;
+        maxConcurrency?: number;
+        failFast?: boolean;
+        budgetCapUSD?: number;
+        defaultEnvironment?: string;
+    };
+    /** Promotion and regression gate thresholds. */
+    gate?: {
+        minPassRate?: number;
+        minPassAtK?: Record<string, number>;
+        maxMeanLatencyMS?: number;
+        maxCostPerRunUSD?: number;
+        requireZeroGateFailures?: boolean;
+    };
+    /** Default live canary template when graduating a suite candidate. */
+    canaryTemplate?: {
+        defaultTrafficPct?: number;
+        minSamplePerVariant?: number;
+        guardrailMetrics?: string[];
+        autoPauseOnRegression?: boolean;
+    };
+    /** Configuration for the governed Eval Architect agent. */
+    evalArchitect?: {
+        enabled?: boolean;
+        cadence?: 'manual' | 'weekly' | 'on-failure-spike';
+        sourceRetentionDays?: number;
+        targetCoverage?: {
+            goldenRatio?: number;
+            regressionRatio?: number;
+            adversarialRatio?: number;
+        };
+    };
+    /** Extensible suite configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteTest.Configuration` — weighting, gating, cohort membership, retry, and variable overrides. */
+export interface MJTestSuiteEntity_ITestSuiteTestConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Relative weight when aggregating suite scores. */
+    weight?: number;
+    /** Whether failure blocks suite promotion/gating. */
+    isGate?: boolean;
+    /** Whether this case is informational only (non-blocking). */
+    isAdvisory?: boolean;
+    /** Evaluation cohort partition preventing contamination across authoring and held-out sets. */
+    cohort?: 'Active' | 'HeldOut' | 'Calibration';
+    /** Optional per-case retry override. */
+    retryOverride?: {
+        maxRetries?: number;
+        retryOnInfraOnly?: boolean;
+    };
+    /** Per-case variable overrides injected at runtime. */
+    variableOverrides?: Record<string, string | number | boolean | null>;
+    /** Searchable classification tags. */
+    tags?: string[];
+    /** Extensible suite-test configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestSuiteRun.Configuration` — comparison baselines, candidate fingerprints, cost ledger, and promotion link. */
+export interface MJTestSuiteEntity_ITestSuiteRunConfiguration {
+    /** Optional schema version for forward-compatible evolution. */
+    schemaVersion?: number;
+    /** Identifier grouping suite runs intended for side-by-side comparison. */
+    comparisonGroupId?: string;
+    /** Reference baseline suite run ID. */
+    baselineSuiteRunId?: string;
+    /** Immutable fingerprint of the candidate configuration evaluated. */
+    candidateFingerprint?: {
+        modelIds?: string[];
+        promptVersionHashes?: Record<string, string>;
+        policyVersion?: string;
+        gitCommit?: string;
+    };
+    /** Execution policy active for this suite run. */
+    executionPolicy?: {
+        trialsPerTest: number;
+        maxConcurrency: number;
+        budgetCapUSD?: number;
+        substratePool?: string;
+    };
+    /** SHA-256 digest of any Harbor benchmark bundle executed. */
+    harborBundleDigestSha256?: string;
+    /** Disaggregated execution and judge cost ledger in USD. */
+    costLedger?: {
+        totalUSD: number;
+        inputUSD: number;
+        outputUSD: number;
+        judgeUSD: number;
+    };
+    /** Optional `MJ: Split Tests` ID created by promoting this qualifying suite run. */
+    promotedSplitTestId?: string;
+    /** Extensible suite-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRun.Configuration` — trial coordinates, replay fidelity, sandbox metadata, oracle disagreement, and attribution. */
+export interface MJTestSuiteEntity_ITestRunConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Independent trial coordinates for `pass@k` analysis. */
+    trial?: {
+        index: number;
+        total: number;
+        parentTrialGroupId?: string;
+        seed?: number;
+    };
+    /** Replay fidelity and fork provenance. `tapeDigestSha256` is optional only for `InspectOnly`. */
+    replay?:
+        | {
+              fidelity: 'InspectOnly';
+              tapeDigestSha256?: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          }
+        | {
+              fidelity: 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+              tapeDigestSha256: string;
+              forkedFromStep?: number;
+              swappedOverrides?: {
+                  modelId?: string;
+                  promptId?: string;
+                  policyId?: string;
+                  skillIds?: string[];
+              };
+          };
+    /** Isolated sandbox execution metadata. */
+    sandbox?: {
+        provider: 'Substrate' | 'None';
+        actorName?: string;
+        sourceSnapshotTag?: string;
+        imageDigest?: string;
+        networkPolicy?: 'none';
+    };
+    /** Disagreement telemetry between decision judge and LLM judge oracles. */
+    oracleDisagreement?: {
+        hasDisagreement: boolean;
+        decisionScore?: number;
+        llmJudgeScore?: number;
+        delta?: number;
+        flaggedForCalibration?: boolean;
+    };
+    /** Origin of this test run. */
+    sourceAttribution?: {
+        origin: 'Manual' | 'EvalArchitect' | 'CanaryLoss' | 'HarborImport';
+        sourceRunId?: string;
+        approvalRequestId?: string;
+    };
+    /** Extensible test-run configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunFeedback.Configuration` — feedback provenance, criterion overrides, failure taxonomy, and promotion link. */
+export interface MJTestSuiteEntity_ITestRunFeedbackConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Origin surface that submitted this feedback. */
+    source?: 'HumanUI' | 'EvalArchitect' | 'CalibrationSync' | 'CanaryReview';
+    /** Per-criterion expected score overrides for calibration or review. */
+    criterionOverrides?: Array<{
+        criterionKey: string;
+        expectedScore: number;
+        rationale?: string;
+    }>;
+    /** Structured failure taxonomy labels. */
+    failureTaxonomy?: string[];
+    /** Human-assigned issue severity. */
+    severity?: 'Low' | 'Medium' | 'High' | 'Critical';
+    /** Whether this reviewed run should be promoted into a regression suite. */
+    shouldPromoteToSuite?: boolean;
+    /** Optional linked Eval Architect proposal ID. */
+    linkedProposalId?: string;
+    /** Extensible feedback configuration. */
+    Custom?: Record<string, unknown>;
+}
+
+/** `TestRunOutput.Configuration` — artifact classification, storage integrity, redaction, and retention metadata. */
+export interface MJTestSuiteEntity_ITestRunOutputConfiguration {
+    /** Schema version for forward-compatible evolution. */
+    schemaVersion: number;
+    /** Semantic classification of the output artifact. */
+    artifactKind?: 'Tape' | 'Diff' | 'HarborReward' | 'Screenshot' | 'Trace' | 'Log';
+    /** Storage location and integrity metadata. */
+    storage?: {
+        location: 'Inline' | 'ObjectStore' | 'SignedUrl';
+        contentDigestSha256?: string;
+        byteSize?: number;
+        compressed?: boolean;
+    };
+    /** PII/secret redaction verification metadata. */
+    redaction?: {
+        profileId: string;
+        redactedCount: number;
+        verifiedClean: boolean;
+    };
+    /** Retention policy metadata. */
+    retention?: {
+        expiresAt?: string;
+        pinned?: boolean;
+    };
+    /** Extensible output configuration. */
+    Custom?: Record<string, unknown>;
+}
 
 /**
  * MJ: Test Suites - strongly typed entity sub-class
@@ -147909,6 +152289,7 @@ export class MJTestSuiteEntity extends BaseEntity<MJTestSuiteEntityType> {
     * * Field Name: Configuration
     * * Display Name: Configuration
     * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJTestSuiteEntity_ITestSuiteConfiguration
     * * Description: JSON configuration object for suite-level settings (e.g., environment defaults, retry policies, notification settings)
     */
     get Configuration(): string | null {
@@ -147916,6 +152297,21 @@ export class MJTestSuiteEntity extends BaseEntity<MJTestSuiteEntityType> {
     }
     set Configuration(value: string | null) {
         this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJTestSuiteEntity_ITestSuiteConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJTestSuiteEntity_ITestSuiteConfiguration | null {
+        return this.GetJSONFieldObject<MJTestSuiteEntity_ITestSuiteConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJTestSuiteEntity_ITestSuiteConfiguration | null) {
+        this.SetJSONFieldObject<MJTestSuiteEntity_ITestSuiteConfiguration>('Configuration', value);
     }
 
     /**
@@ -148223,6 +152619,35 @@ export interface MJTestEntity_ITestConfiguration {
      * replay, use the driver's `replayHeal`.
      */
     AllowLLMFallback?: boolean;
+
+    /** Optional schema version for forward-compatible evolution of evaluation configuration. */
+    schemaVersion?: number;
+
+    /** Optional replay / source-run linkage for deterministic playback, decision forks, or isolated trials. */
+    replay?: {
+        mode: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+        sourceEntity?: 'MJ: AI Agent Runs' | 'MJ: AI Prompt Runs' | 'Import';
+        sourceRunId?: string;
+        sourceDigestSha256?: string;
+        redactionProfileId?: string;
+        forkAtStep?: number;
+    };
+
+    /** Optional repeated-trial matrix and budget configuration. */
+    trials?: {
+        count: number;
+        maxConcurrency: number;
+        passAtKValues?: number[];
+        budgetCapUSD?: number;
+    };
+
+    /** Optional Harbor benchmark task bundle reference for Contract C isolated execution. */
+    harbor?: {
+        taskId: string;
+        taskDigestSha256: string;
+        imageDigest?: string;
+        timeoutSec?: number;
+    };
 
     /** Driver-specific configuration, passed through untouched. */
     [key: string]: unknown;
