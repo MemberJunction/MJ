@@ -164,8 +164,16 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             expect(borderWin?.IgnoreMouseEvents).toBe(true);
             expect(borderWin?.Options.Transparent).toBe(true);
             expect(borderWin?.Options.AlwaysOnTop).toBe(true);
+            expect(borderWin?.Options.Focusable).toBe(false);
+            expect(borderWin?.Options.NonActivatingPanel).toBe(true);
             expect(borderWin?.Visible).toBe(true);
+            expect(borderWin?.ShowInactiveCalls).toBeGreaterThanOrEqual(1);
+            expect(borderWin?.ShowCalls).toBe(0);
+            expect(hudWin?.Options.Focusable).toBe(false);
+            expect(hudWin?.Options.NonActivatingPanel).toBe(true);
             expect(hudWin?.Visible).toBe(true);
+            expect(hudWin?.ShowInactiveCalls).toBeGreaterThanOrEqual(1);
+            expect(hudWin?.ShowCalls).toBe(0);
 
             // Read-only snapshot allowed in ActWithApproval; unapproved click blocked; approved click executes!
             const snapRes = await manager.ExecuteAction({ Kind: 'snapshot' });

@@ -217,6 +217,7 @@ interface GoalLoopState {
   TotalEscalations: number;
   LastActionKey: string | null;
   LastClickCoords: { x: number; y: number } | null;
+  PendingScrollVerificationHint: string | null;
   EscalateNextRound: boolean;
   PendingZoom: PendingZoomRequest | null;
   CarriedObservation: CapturedRoundObservation | null;
@@ -362,6 +363,7 @@ export async function RunDesktopControlGoal(
         previousFrame: prepared,
         executedWait: batchOutcome.ExecutedWait,
         executedClickCoords: batchOutcome.ExecutedClickCoords,
+        executedScrollCoords: batchOutcome.ExecutedScrollCoords,
         wasZoomRound: renderedZoom !== null,
       });
       if (settleStop) {
@@ -391,6 +393,7 @@ function createInitialLoopState(): GoalLoopState {
     TotalEscalations: 0,
     LastActionKey: null,
     LastClickCoords: null,
+    PendingScrollVerificationHint: null,
     EscalateNextRound: false,
     PendingZoom: null,
     CarriedObservation: null,
@@ -498,6 +501,7 @@ interface BatchExecutionOutcome {
   readonly TerminalResult?: DesktopControlGoalResult;
   readonly ExecutedWait: boolean;
   readonly ExecutedClickCoords: { readonly x: number; readonly y: number } | null;
+  readonly ExecutedScrollCoords: { readonly x: number; readonly y: number } | null;
   readonly SkipPostRoundSettle: boolean;
 }
 
@@ -514,10 +518,11 @@ async function executePlannedActionBatch(params: {
   const { options, loopState, round, maxSteps, actions, displayRect, renderedZoom, currentObs } = params;
   let executedWait = false;
   let executedClickCoords: { readonly x: number; readonly y: number } | null = null;
+  let executedScrollCoords: { readonly x: number; readonly y: number } | null = null;
 
   for (let i = 0; i < actions.length; i += 1) {
     if (options.Signal?.aborted) {
-      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
     if (maxSteps !== null && loopState.StepsExecuted >= maxSteps) {
       break;
@@ -525,7 +530,7 @@ async function executePlannedActionBatch(params: {
     if (i > 0) {
       const midBatchStop = await checkLeaseAndAbort(options, loopState);
       if (midBatchStop) {
-        return { TerminalResult: midBatchStop, ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+        return { TerminalResult: midBatchStop, ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
       }
     }
 
@@ -546,7 +551,7 @@ async function executePlannedActionBatch(params: {
       break;
     }
 
-    const payload = buildBridgePayload(action, displayRect.Width, displayRect.Height);
+    const payload = buildBridgePayload(action, displayRect, loopState.LastActiveWindow);
     if (!payload) {
       loopState.History.push(`Step ${loopState.StepsExecuted + 1}: skipped invalid ${action.action}`);
       break;
@@ -554,18 +559,18 @@ async function executePlannedActionBatch(params: {
 
     const clickCoords = extractClickCoordinates(action);
     if (maybeEscalateNearRepeatClick(clickCoords, options, loopState, round, currentObs, renderedZoom !== null)) {
-      return { ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: true };
+      return { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true };
     }
 
     const spec = formatActionSpec(action, payload);
     const repeatKey = formatActionSpec(action, null);
     const repeatStop = recordAndCheckActionRepeats(loopState, repeatKey, spec, clickCoords);
     if (repeatStop) {
-      return { TerminalResult: repeatStop, ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+      return { TerminalResult: repeatStop, ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
 
     if (options.Signal?.aborted) {
-      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
     const outcome = await options.Bridge.ExecuteAction(payload);
     loopState.StepsExecuted += 1;
@@ -574,7 +579,7 @@ async function executePlannedActionBatch(params: {
     console.warn(`[ControlDesktop:run_goal] round ${round} step ${loopState.StepsExecuted}${maxSteps !== null ? `/${maxSteps}` : ''} ${spec} (${detail})`);
     loopState.History.push(`Step ${loopState.StepsExecuted}: ${spec} (${detail})`);
     if (options.Signal?.aborted) {
-      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+      return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
     }
     if (!ok) {
       if (
@@ -594,26 +599,33 @@ async function executePlannedActionBatch(params: {
           ),
           ExecutedWait: false,
           ExecutedClickCoords: null,
+          ExecutedScrollCoords: null,
           SkipPostRoundSettle: false,
         };
       }
       break;
     }
 
+    if (action.action !== 'scroll') {
+      loopState.PendingScrollVerificationHint = null;
+    }
     if (clickCoords) {
       executedClickCoords = clickCoords;
+    }
+    if (action.action === 'scroll') {
+      executedScrollCoords = extractNormalizedScrollPoint(action, payload, displayRect);
     }
     executedWait = false;
     const nextAction = actions[i + 1];
     if (nextAction && isExecutableMutatingKind(nextAction.action)) {
       await delay(MICRO_BATCH_STEP_DELAY_MS, options.Signal);
       if (options.Signal?.aborted) {
-        return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: false };
+        return { TerminalResult: buildAbortedResult(loopState), ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false };
       }
     }
   }
 
-  return { ExecutedWait: executedWait, ExecutedClickCoords: executedClickCoords, SkipPostRoundSettle: false };
+  return { ExecutedWait: executedWait, ExecutedClickCoords: executedClickCoords, ExecutedScrollCoords: executedScrollCoords, SkipPostRoundSettle: false };
 }
 
 function remapActionFromZoomCrop(action: DesktopPlannerAction, renderedZoom: RenderedZoomCrop | null): DesktopPlannerAction {
@@ -646,6 +658,17 @@ async function handleNonMutatingControlAction(
   | null
 > {
   if (action.action === 'done') {
+    if (loopState.PendingScrollVerificationHint) {
+      const hint = loopState.PendingScrollVerificationHint;
+      loopState.PendingScrollVerificationHint = null;
+      loopState.History.push(
+        `Hint: Cannot mark done immediately after an unverified zero-diff scroll. ${hint}`
+      );
+      return {
+        ContinueLoop: false,
+        Outcome: { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true },
+      };
+    }
     loopState.History.push(`Step ${loopState.StepsExecuted + 1}: done`);
     return {
       ContinueLoop: false,
@@ -661,6 +684,7 @@ async function handleNonMutatingControlAction(
         ),
         ExecutedWait: false,
         ExecutedClickCoords: null,
+        ExecutedScrollCoords: null,
         SkipPostRoundSettle: false,
       },
     };
@@ -681,6 +705,7 @@ async function handleNonMutatingControlAction(
         ),
         ExecutedWait: false,
         ExecutedClickCoords: null,
+        ExecutedScrollCoords: null,
         SkipPostRoundSettle: false,
       },
     };
@@ -692,7 +717,7 @@ async function handleNonMutatingControlAction(
     if (options.Signal?.aborted) {
       return {
         ContinueLoop: false,
-        Outcome: { TerminalResult: buildAbortedResult(loopState), ExecutedWait: true, ExecutedClickCoords: null, SkipPostRoundSettle: false },
+        Outcome: { TerminalResult: buildAbortedResult(loopState), ExecutedWait: true, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: false },
       };
     }
     return { ContinueLoop: true, ExecutedWait: true };
@@ -709,7 +734,7 @@ async function handleNonMutatingControlAction(
     }
     return {
       ContinueLoop: false,
-      Outcome: { ExecutedWait: false, ExecutedClickCoords: null, SkipPostRoundSettle: true },
+      Outcome: { ExecutedWait: false, ExecutedClickCoords: null, ExecutedScrollCoords: null, SkipPostRoundSettle: true },
     };
   }
   return null;
@@ -815,13 +840,24 @@ async function runPostRoundSettleAndMissCheck(params: {
   readonly previousFrame: PreparedDesktopFrame;
   readonly executedWait: boolean;
   readonly executedClickCoords: { readonly x: number; readonly y: number } | null;
+  readonly executedScrollCoords: { readonly x: number; readonly y: number } | null;
   readonly wasZoomRound: boolean;
 }): Promise<DesktopControlGoalResult | null> {
-  const { options, loopState, frameProcessor, previousBounds, previousFrame, executedWait, executedClickCoords, wasZoomRound } = params;
+  const {
+    options,
+    loopState,
+    frameProcessor,
+    previousBounds,
+    previousFrame,
+    executedWait,
+    executedClickCoords,
+    executedScrollCoords,
+    wasZoomRound,
+  } = params;
   if (executedWait) {
     return null;
   }
-  if (!executedClickCoords) {
+  if (!executedClickCoords && !executedScrollCoords) {
     await delay(INITIAL_CLICK_SETTLE_MS, options.Signal);
     return options.Signal?.aborted ? buildAbortedResult(loopState) : null;
   }
@@ -852,7 +888,7 @@ async function runPostRoundSettleAndMissCheck(params: {
     PreparedFrame: settled.PreparedFrame,
   };
 
-  if (!wasZoomRound && settled.PreparedFrame) {
+  if (!wasZoomRound && settled.PreparedFrame && executedClickCoords) {
     const diff = ComputeLumaDiff(previousFrame.LumaSample, settled.PreparedFrame.LumaSample, {
       X: executedClickCoords.x,
       Y: executedClickCoords.y,
@@ -869,6 +905,18 @@ async function runPostRoundSettleAndMissCheck(params: {
       loopState.History.push(
         `Hint: Previous click at (${Math.round(executedClickCoords.x)},${Math.round(executedClickCoords.y)}) produced near-zero visual change — inspect the zoomed 1:1 crop carefully to hit the exact target.`
       );
+    }
+  } else if (settled.PreparedFrame && executedScrollCoords) {
+    const scrollDiff = ComputeLumaDiff(previousFrame.LumaSample, settled.PreparedFrame.LumaSample, {
+      X: executedScrollCoords.x,
+      Y: executedScrollCoords.y,
+    });
+    if (scrollDiff && !scrollDiff.HasVisualChange) {
+      const hint = `Hint: Scroll at (${Math.round(executedScrollCoords.x)},${Math.round(executedScrollCoords.y)}) produced zero visual change — verify cursor (x,y) is centered inside the target scrollable pane (not sidebar/margin), check direction, or confirm if already at top/bottom.`;
+      loopState.PendingScrollVerificationHint = hint;
+      loopState.History.push(hint);
+    } else if (scrollDiff?.HasVisualChange) {
+      loopState.PendingScrollVerificationHint = null;
     }
   }
   return null;
@@ -986,18 +1034,77 @@ function formatActionSpec(action: DesktopPlannerAction, payload: Record<string, 
     }
     case 'type_text':
       return `type_text([REDACTED, ${(action.text ?? '').length} chars])`;
-    case 'scroll':
-      return `scroll(deltaY=${action.deltaY ?? 0})`;
+    case 'scroll': {
+      const coord =
+        payload && typeof payload['X'] === 'number' && typeof payload['Y'] === 'number'
+          ? `, at=(${payload['X']},${payload['Y']})`
+          : '';
+      return `scroll(deltaY=${action.deltaY ?? 0}${coord})`;
+    }
     default:
       return action.action;
   }
 }
 
+function resolveScrollFallbackLogicalPoint(
+  displayRect: SharedDisplayRect,
+  activeWindow?: Record<string, unknown>
+): { readonly X: number; readonly Y: number } {
+  const rawBounds = activeWindow?.['Bounds'];
+  const rec = rawBounds && typeof rawBounds === 'object' ? (rawBounds as Record<string, unknown>) : null;
+  const bx = rec?.['X'];
+  const by = rec?.['Y'];
+  const bw = rec?.['Width'];
+  const bh = rec?.['Height'];
+  if (
+    typeof bx === 'number' &&
+    Number.isFinite(bx) &&
+    typeof by === 'number' &&
+    Number.isFinite(by) &&
+    typeof bw === 'number' &&
+    Number.isFinite(bw) &&
+    bw > 0 &&
+    typeof bh === 'number' &&
+    Number.isFinite(bh) &&
+    bh > 0
+  ) {
+    const left = Math.max(displayRect.X, bx);
+    const top = Math.max(displayRect.Y, by);
+    const right = Math.min(displayRect.X + displayRect.Width, bx + bw);
+    const bottom = Math.min(displayRect.Y + displayRect.Height, by + bh);
+    if (right > left && bottom > top) {
+      return {
+        X: Math.round((left + right) / 2 - displayRect.X),
+        Y: Math.round((top + bottom) / 2 - displayRect.Y),
+      };
+    }
+  }
+  return MapNormalizedToLogical(500, 500, displayRect.Width, displayRect.Height);
+}
+
+function extractNormalizedScrollPoint(
+  action: DesktopPlannerAction,
+  payload: Record<string, unknown>,
+  displayRect: SharedDisplayRect
+): { readonly x: number; readonly y: number } {
+  if (typeof action.x === 'number' && typeof action.y === 'number') {
+    return { x: action.x, y: action.y };
+  }
+  const px = typeof payload['X'] === 'number' ? payload['X'] : displayRect.Width / 2;
+  const py = typeof payload['Y'] === 'number' ? payload['Y'] : displayRect.Height / 2;
+  return {
+    x: displayRect.Width > 0 ? Math.max(0, Math.min(1000, Math.round((px / displayRect.Width) * 1000))) : 500,
+    y: displayRect.Height > 0 ? Math.max(0, Math.min(1000, Math.round((py / displayRect.Height) * 1000))) : 500,
+  };
+}
+
 function buildBridgePayload(
   action: DesktopPlannerAction,
-  logicalWidth: number,
-  logicalHeight: number
+  displayRect: SharedDisplayRect,
+  activeWindow?: Record<string, unknown>
 ): Record<string, unknown> | null {
+  const logicalWidth = displayRect.Width;
+  const logicalHeight = displayRect.Height;
   switch (action.action) {
     case 'move_mouse':
       if (typeof action.x !== 'number' || typeof action.y !== 'number') {
@@ -1035,13 +1142,14 @@ function buildBridgePayload(
       const pt =
         typeof action.x === 'number' && typeof action.y === 'number'
           ? MapNormalizedToLogical(action.x, action.y, logicalWidth, logicalHeight)
-          : null;
+          : resolveScrollFallbackLogicalPoint(displayRect, activeWindow);
       return {
         Kind: 'scroll',
         DeltaX: 0,
         DeltaY: action.deltaY,
         CoordinateSpace: 'shared-display',
-        ...(pt ? { X: pt.X, Y: pt.Y } : {}),
+        X: pt.X,
+        Y: pt.Y,
       };
     }
     case 'type_text':

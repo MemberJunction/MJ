@@ -280,52 +280,59 @@ describe('Part 1: Live SharedDisplayBounds refresh on OS resolution / scaling ch
 });
 
 describe('Part 2A: Native OS Accessibility Tree bounds extraction & sanitization', () => {
-    it('macOS backend emits fast bounded BFS JXA extracting Bounds, Enabled, Selected, and parses System Settings swatches', async () => {
+    it('macOS backend compiles native Swift AXUIElement helper once, caches binary, and parses deep controls', async () => {
         const sysPrefs = new FakeSystemPreferencesHost();
         sysPrefs.AccessibilityTrusted = true;
-        const seenScripts: Array<{ Script: string; DepthArg: string }> = [];
-        const runner: DesktopControlCommandRunner = {
-            Run: async (_cmd, args) => {
-                seenScripts.push({ Script: args[3] ?? '', DepthArg: args[4] ?? '' });
-                return {
-                    ExitCode: 0,
-                    Stdout: JSON.stringify({
-                        Role: 'AXWindow',
-                        Name: 'Appearance',
-                        Bounds: { X: 100, Y: 100, Width: 715, Height: 620 },
-                        Children: [
-                            {
-                                Role: 'AXRadioButton',
-                                Name: 'Pink',
-                                Description: 'Pink accent color',
-                                Enabled: true,
-                                Selected: false,
-                                Bounds: { X: 410, Y: 440, Width: 16, Height: 16 },
-                            },
-                            {
-                                Role: 'AXSlider',
-                                Name: 'Sidebar icon size',
-                                Value: 'Medium',
-                                Enabled: true,
-                                Bounds: { X: 400, Y: 500, Width: 180, Height: 20 },
-                            },
-                        ],
-                    }),
-                    Stderr: '',
-                };
-            },
-        };
-
+        const commands: Array<{ Cmd: string; Args: readonly string[] }> = [];
+        let compiled = false;
         const mac = new MacOSDesktopInputBackend({
             SystemPreferencesHost: sysPrefs,
-            CommandRunner: runner,
+            AxHelperCacheDir: '/tmp/mj-test-ax-cache',
+            FileExists: async () => compiled,
+            EnsureDir: async () => undefined,
+            WriteTextFile: async () => undefined,
+            CommandRunner: {
+                Run: async (cmd, args) => {
+                    commands.push({ Cmd: cmd, Args: args });
+                    if (cmd === 'swiftc') {
+                        compiled = true;
+                        return { ExitCode: 0, Stdout: '', Stderr: '' };
+                    }
+                    return {
+                        ExitCode: 0,
+                        Stdout: JSON.stringify({
+                            Role: 'AXWindow',
+                            Name: 'Appearance',
+                            Bounds: { X: 100, Y: 100, Width: 715, Height: 620 },
+                            Children: [
+                                {
+                                    Role: 'AXRadioButton',
+                                    Name: 'Pink',
+                                    Description: 'Pink accent color',
+                                    Enabled: true,
+                                    Selected: false,
+                                    Bounds: { X: 410, Y: 440, Width: 16, Height: 16 },
+                                },
+                                {
+                                    Role: 'AXSlider',
+                                    Name: 'Sidebar icon size',
+                                    Value: 'Medium',
+                                    Enabled: true,
+                                    Bounds: { X: 400, Y: 500, Width: 180, Height: 20 },
+                                },
+                            ],
+                        }),
+                        Stderr: '',
+                    };
+                },
+            },
         });
 
         const tree = await mac.GetAccessibilityTree(10);
-        expect(seenScripts[0]?.DepthArg).toBe('10');
-        expect(seenScripts[0]?.Script).toContain('el.properties()');
-        expect(seenScripts[0]?.Script).toContain('deadlineMs');
-        expect(seenScripts[0]?.Script).toContain('node.Bounds');
+        expect(commands[0]?.Cmd).toBe('swiftc');
+        expect(commands[0]?.Args).toContain('-O');
+        expect(commands[1]?.Cmd).toContain('ax-tree-');
+        expect(commands[1]?.Args).toEqual(['10', '300', '250']);
 
         expect(tree?.Role).toBe('AXWindow');
         expect(tree?.Children?.[0]).toEqual({
@@ -338,7 +345,51 @@ describe('Part 2A: Native OS Accessibility Tree bounds extraction & sanitization
         });
         expect(tree?.Children?.[1]?.Value).toBe('Medium');
 
-        // Depth clamp caps runaway values at 12
+        // Second call reuses cached binary without re-running swiftc, and clamps depth to 12
+        await mac.GetAccessibilityTree(99);
+        expect(commands.filter((c) => c.Cmd === 'swiftc')).toHaveLength(1);
+        expect(commands[2]?.Args).toEqual(['12', '300', '250']);
+    });
+
+    it('macOS backend falls back cleanly to bounded BFS JXA when swiftc is unavailable', async () => {
+        const sysPrefs = new FakeSystemPreferencesHost();
+        sysPrefs.AccessibilityTrusted = true;
+        const seenScripts: Array<{ Script: string; DepthArg: string }> = [];
+        const runner: DesktopControlCommandRunner = {
+            Run: async (cmd, args) => {
+                if (cmd === 'swiftc') {
+                    return { ExitCode: 1, Stdout: '', Stderr: 'swiftc not found' };
+                }
+                seenScripts.push({ Script: args[3] ?? '', DepthArg: args[4] ?? '' });
+                return {
+                    ExitCode: 0,
+                    Stdout: JSON.stringify({
+                        Role: 'AXWindow',
+                        Name: 'Appearance',
+                        Bounds: { X: 100, Y: 100, Width: 715, Height: 620 },
+                    }),
+                    Stderr: '',
+                };
+            },
+        };
+
+        const mac = new MacOSDesktopInputBackend({
+            SystemPreferencesHost: sysPrefs,
+            AxHelperCacheDir: '/tmp/mj-test-ax-cache-missing',
+            FileExists: async () => false,
+            EnsureDir: async () => undefined,
+            WriteTextFile: async () => undefined,
+            CommandRunner: runner,
+        });
+
+        const tree = await mac.GetAccessibilityTree(10);
+        expect(seenScripts[0]?.DepthArg).toBe('10');
+        expect(seenScripts[0]?.Script).toContain('el.properties()');
+        expect(seenScripts[0]?.Script).toContain('deadlineMs');
+        expect(seenScripts[0]?.Script).toContain('node.Bounds');
+        expect(tree?.Role).toBe('AXWindow');
+
+        // Depth clamp caps runaway values at 12 and skips retrying swiftc
         await mac.GetAccessibilityTree(99);
         expect(seenScripts[1]?.DepthArg).toBe('12');
     });
@@ -450,5 +501,89 @@ describe('Part 2A: Native OS Accessibility Tree bounds extraction & sanitization
         );
         expect(parsed?.Bounds).toBeUndefined();
         expect(parsed?.Children?.[0]?.Bounds).toEqual({ X: 50, Y: 60, Width: 80, Height: 24 });
+    });
+});
+
+describe('Part 1: Cross-platform scroll sign parity (negative deltaY scrolls DOWN) & smooth macOS ticks', () => {
+    it('macOS scroll preserves negative-down sign without negation and emits smooth multi-tick pixel events after hover settle', async () => {
+        const sysPrefs = new FakeSystemPreferencesHost();
+        sysPrefs.AccessibilityTrusted = true;
+        let capturedScript = '';
+        let capturedArgs: readonly string[] = [];
+        const mac = new MacOSDesktopInputBackend({
+            SystemPreferencesHost: sysPrefs,
+            CommandRunner: {
+                Run: async (_cmd, args) => {
+                    capturedScript = args[3] ?? '';
+                    capturedArgs = args.slice(4);
+                    return { ExitCode: 0, Stdout: '', Stderr: '' };
+                },
+            },
+        });
+
+        await mac.Scroll(0, -400, 650, 420);
+        expect(capturedArgs).toEqual(['0', '-400', '650', '420']);
+        expect(capturedScript).toContain('CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitPixel, 2, stepY, stepX)');
+        expect(capturedScript).not.toContain('-dy, -dx');
+        expect(capturedScript).toContain('delay(0.03)');
+        expect(capturedScript).toContain('delay(0.015)');
+        expect(capturedScript).toContain('Math.min(8, Math.max(6');
+    });
+
+    it('Windows scroll passes positive-up / negative-down wheel delta directly without negation', async () => {
+        let scrollScript = '';
+        let scrollPayload = '';
+        const win = new WindowsDesktopInputBackend({
+            CommandRunner: {
+                Run: async (_cmd, args, options) => {
+                    const script = args[args.length - 1] ?? '';
+                    if (script.includes('MjDesktopCheck')) {
+                        return { ExitCode: 0, Stdout: 'interactive', Stderr: '' };
+                    }
+                    scrollScript = script;
+                    scrollPayload = options?.Input ?? '';
+                    return { ExitCode: 0, Stdout: '', Stderr: '' };
+                },
+            },
+        });
+
+        await win.Scroll(0, -240, 500, 400);
+        expect(JSON.parse(scrollPayload)).toEqual({ Action: 'scroll', Coords: [0, -240, 500, 400] });
+        expect(scrollScript).toContain('SendMouseEvent(0x0800, [int]$c[1])');
+        expect(scrollScript).not.toContain('-[int]$c[1]');
+    });
+
+    it('Linux X11 (xdotool) and Wayland (ydotool) map negative deltaY to scroll DOWN and positive to scroll UP', async () => {
+        const x11Calls: Array<{ Cmd: string; Args: readonly string[] }> = [];
+        const x11 = new LinuxDesktopInputBackend({
+            Env: { XDG_SESSION_TYPE: 'x11', DISPLAY: ':0' },
+            CommandRunner: {
+                Run: async (cmd, args) => {
+                    if (cmd === 'which') return { ExitCode: 0, Stdout: '/usr/bin/xdotool', Stderr: '' };
+                    x11Calls.push({ Cmd: cmd, Args: args });
+                    return { ExitCode: 0, Stdout: '', Stderr: '' };
+                },
+            },
+        });
+        await x11.Scroll(0, -300, 400, 300);
+        await x11.Scroll(0, 300);
+        expect(x11Calls.find((c) => c.Args[0] === 'click')?.Args).toEqual(['click', '--repeat', '3', '5']);
+        expect(x11Calls.filter((c) => c.Args[0] === 'click')[1]?.Args).toEqual(['click', '--repeat', '3', '4']);
+
+        const waylandCalls: Array<{ Cmd: string; Args: readonly string[] }> = [];
+        const wayland = new LinuxDesktopInputBackend({
+            Env: { XDG_SESSION_TYPE: 'wayland', WAYLAND_DISPLAY: 'wayland-0' },
+            CommandRunner: {
+                Run: async (cmd, args) => {
+                    if (cmd === 'which') return { ExitCode: 0, Stdout: '/usr/bin/ydotool', Stderr: '' };
+                    waylandCalls.push({ Cmd: cmd, Args: args });
+                    return { ExitCode: 0, Stdout: '', Stderr: '' };
+                },
+            },
+        });
+        await wayland.Scroll(0, -200);
+        await wayland.Scroll(0, 200);
+        expect(waylandCalls[0]?.Args).toEqual(['mousemove', '--wheel', '-y', '-2']);
+        expect(waylandCalls[1]?.Args).toEqual(['mousemove', '--wheel', '-y', '2']);
     });
 });

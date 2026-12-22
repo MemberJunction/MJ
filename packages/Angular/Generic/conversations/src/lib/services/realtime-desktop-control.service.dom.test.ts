@@ -18,6 +18,7 @@ interface FakeSessionHarness {
   CurrentAgentName: string;
   DesktopControlNoteTemplate: string | null;
   DesktopControlNoteFoldedAtMint: boolean;
+  SupportsTextInput?: boolean;
   Provider: unknown;
   RegisterAppClientTools: ReturnType<typeof vi.fn>;
   UnregisterAppClientTools: ReturnType<typeof vi.fn>;
@@ -485,6 +486,96 @@ describe('RealtimeDesktopControlService', () => {
     expect(session.ForceSendScreenFrame).not.toHaveBeenCalled();
     expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
     expect(session.ResumeAmbientScreenCapture).toHaveBeenCalledTimes(1);
+
+    goalSpy.mockRestore();
+    service.ngOnDestroy();
+  });
+
+  it('defaults request_control lease duration to 15 minutes (900_000 ms) when omitted', async () => {
+    const bridge = createFakeBridge();
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession();
+    const service = createService(session);
+    session.Active$.next(true);
+    const call = session.GetHandler();
+
+    await call({ operation: 'request_control', level: 'ActSupervised', reason: 'Help with System Settings' });
+    expect(bridge.RequestLease).toHaveBeenCalledWith(
+      expect.objectContaining({
+        RequestedDurationMs: 900_000,
+      })
+    );
+    service.ngOnDestroy();
+  });
+
+  it('runs run_goal in-flight and returns actual outcome when SupportsTextInput is false (Duplex), supporting preemption', async () => {
+    const bridge = createFakeBridge();
+    bridge.GetState.mockResolvedValue({
+      Platform: 'darwin',
+      AccessibilityGranted: true,
+      ActiveLease: { LeaseId: 'lease-1', Status: 'active' },
+    });
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+
+    const session = createFakeSession('Folded note.', true);
+    session.SupportsTextInput = false;
+    const service = createService(session);
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    await Promise.resolve();
+    await Promise.resolve();
+    // On Duplex, mid-session wakeups are suppressed
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
+
+    const firstSignals: AbortSignal[] = [];
+    let resolveFirst!: (val: GoalRunner.DesktopControlGoalResult) => void;
+    const goalSpy = vi
+      .spyOn(GoalRunner, 'RunDesktopControlGoal')
+      .mockImplementationOnce(
+        (options) =>
+          new Promise<GoalRunner.DesktopControlGoalResult>((resolve) => {
+            if (options.Signal) firstSignals.push(options.Signal);
+            resolveFirst = resolve;
+          })
+      )
+      .mockResolvedValueOnce({
+        Success: true,
+        Status: 'done',
+        StepsExecuted: 3,
+        ModelName: 'Gemini Helium',
+        Summary: 'Scrolled to Menu Bar options.',
+        LastActiveWindow: { AppName: 'System Settings', WindowTitle: 'Menu Bar' },
+        Steps: ['Step 1: scroll(deltaY=-400, at=(600,400)) (ok)'],
+      });
+
+    const call = session.GetHandler();
+    const firstPromise = call({ operation: 'run_goal', goal: 'Old goal' });
+    await vi.waitFor(() => expect(goalSpy).toHaveBeenCalledTimes(1));
+
+    // Preempting with a second run_goal aborts the first and returns the second's real outcome in-flight
+    const secondRes = await call({ operation: 'run_goal', goal: 'New goal' });
+    expect(firstSignals[0]?.aborted).toBe(true);
+    expect(secondRes['Started']).toBe(false);
+    expect(secondRes['Success']).toBe(true);
+    expect(secondRes['Status']).toBe('done');
+    expect(secondRes['StepsExecuted']).toBe(3);
+    expect(secondRes['ReplacedPriorGoal']).toBe(true);
+    expect(secondRes['Summary']).toBe('Scrolled to Menu Bar options.');
+    expect(session.ForceSendScreenFrame).toHaveBeenCalledTimes(1);
+    expect(session.RequestSpokenOpening).not.toHaveBeenCalled();
+
+    // Resolving superseded first goal returns Superseded: true cleanly
+    resolveFirst({
+      Success: false,
+      Status: 'stopped',
+      StepsExecuted: 0,
+      ModelName: null,
+      Summary: 'Cancelled.',
+      Steps: [],
+    });
+    const firstRes = await firstPromise;
+    expect(firstRes['Success']).toBe(false);
+    expect(firstRes['Superseded']).toBe(true);
 
     goalSpy.mockRestore();
     service.ngOnDestroy();

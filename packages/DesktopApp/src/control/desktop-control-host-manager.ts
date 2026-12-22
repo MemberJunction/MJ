@@ -89,7 +89,7 @@ const DEFAULT_TAKEOVER_POLL_INTERVAL_MS = 250; // 4 Hz cursor poll interval whil
 const DEFAULT_HUD_WIDTH = 460; // Compact floating control HUD pill width in DIP
 const DEFAULT_HUD_HEIGHT = 68; // Compact floating control HUD pill height with shadow margin
 const DEFAULT_HUD_TOP_OFFSET = 14; // Vertical clearance below menu bar / top work area edge in DIP
-const DEFAULT_PICKER_CONTROL_DURATION_MS = 300_000; // Default 5-minute lease when opted in directly from the screen picker
+const DEFAULT_PICKER_CONTROL_DURATION_MS = 900_000; // Default 15-minute lease when opted in directly from the screen picker
 
 /** Configuration options for {@link DesktopControlHostManager}. */
 export interface DesktopControlHostManagerOptions {
@@ -1206,7 +1206,7 @@ export class DesktopControlHostManager {
                 this.activeOverlayDisplayId = latestDisplay.Id;
                 borderWin.SetBounds(latestDisplay.Bounds);
                 borderWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                borderWin.Show();
+                showWindowWithoutActivating(borderWin);
             }
         }
 
@@ -1227,7 +1227,7 @@ export class DesktopControlHostManager {
                 const latestDisplay = this.getTargetOverlayDisplay();
                 hudWin.SetBounds(this.computeHudBounds(latestDisplay));
                 hudWin.Send(DESKTOP_IPC_CHANNELS.ControlStateChanged, SerializeDesktopControlState(latest));
-                hudWin.Show();
+                showWindowWithoutActivating(hudWin);
             }
         } else {
             if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
@@ -1260,6 +1260,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1301,6 +1302,7 @@ export class DesktopControlHostManager {
             SkipTaskbar: true,
             Resizable: false,
             Focusable: false,
+            NonActivatingPanel: true,
             HasShadow: false,
             Show: false,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
@@ -1526,6 +1528,14 @@ function stripSensitiveNodeMetadata(node: DesktopAccessibilityNode): DesktopAcce
     }
     const { Description: _omittedDesc, ...rest } = node;
     return children ? { ...rest, Children: children } : rest;
+}
+
+function showWindowWithoutActivating(win: ElectronBrowserWindow): void {
+    if (typeof win.ShowInactive === 'function') {
+        win.ShowInactive();
+        return;
+    }
+    win.Show();
 }
 
 function extractRequestTargetPoints(request: DesktopControlActionRequest): DesktopCursorPoint[] {
