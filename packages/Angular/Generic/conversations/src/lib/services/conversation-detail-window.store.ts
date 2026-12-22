@@ -226,7 +226,8 @@ export class ConversationDetailWindowStore {
         const generation = this.generation;
         this.isLoadingLatest = true;
 
-        const task = (async () => {
+        let task!: Promise<void>;
+        task = (async () => {
             try {
                 const before = this.newestReadBound();
                 const result = await this.fetchPageFillingTimeline(
@@ -300,7 +301,8 @@ export class ConversationDetailWindowStore {
         const before = this.cursor.OldestSequence as number;
         this.isLoadingOlder = true;
 
-        const task = (async () => {
+        let task!: Promise<void>;
+        task = (async () => {
             try {
                 const result = await this.fetchPageFillingTimeline(
                     {
@@ -386,7 +388,8 @@ export class ConversationDetailWindowStore {
         const previousNewest = this.cursor.NewestSequence;
         this.isLoadingLatest = true;
 
-        const task = (async () => {
+        let task!: Promise<void>;
+        task = (async () => {
             try {
                 const tail = await this.fetchRefreshedTail(
                     conversationId, previousNewest, generation, contextUser

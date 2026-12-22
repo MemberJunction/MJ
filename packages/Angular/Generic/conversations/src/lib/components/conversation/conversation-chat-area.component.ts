@@ -3284,11 +3284,13 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   public async OnOlderMessagesRequested(): Promise<void> {
     const conversationId = this.ConversationId;
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
     await this.windowStore.LoadOlder(this.CurrentUser);
-    if (!this.isActiveConversation(conversationId)) {
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
       return;
     }
-    await this.refreshAfterPaging(conversationId!);
+    await this.refreshAfterPaging(conversationId!, loadToken, viewToken);
   }
 
   /** @deprecated Use {@link OnOlderMessagesRequested}. */
@@ -3311,14 +3313,21 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * scroll position for the prepend — which is a visible jump. One render keeps the
    * measurement the list scrolls to and the content it finally paints in agreement.
    */
-  private async refreshAfterPaging(conversationId: string): Promise<void> {
+  private async refreshAfterPaging(
+    conversationId: string,
+    loadToken = this.conversationLoadToken,
+    viewToken = this.viewReloadToken
+  ): Promise<void> {
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return;
+    }
     const snapshot = this.windowStore.GetSnapshot();
     const renderedIds = new Set(this.messages.map(m => NormalizeUUID(m.ID)));
     const newDetails = snapshot.Details.filter(d => !renderedIds.has(NormalizeUUID(d.ID)));
 
     if (newDetails.length > 0) {
-      await this.mergePeripheralsForNewRows(conversationId, snapshot, newDetails);
-      if (!this.isActiveConversation(conversationId)) {
+      await this.mergePeripheralsForNewRows(conversationId, snapshot, newDetails, loadToken, viewToken);
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;
       }
     }
@@ -3337,6 +3346,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    */
   public async OnDateJumpRequested(period: DateJumpPeriod): Promise<void> {
     const conversationId = this.ConversationId;
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
     let pagesLoaded = 0;
 
     // The loop's ONLY job is to load enough history for the jump to be answerable. It does
@@ -3351,7 +3362,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       // Store-level paging: the per-page peripheral rebuild is deferred to a single
       // refresh below, so a deep jump costs one rebuild instead of one per page.
       await this.windowStore.LoadOlder(this.CurrentUser);
-      if (!this.isActiveConversation(conversationId)) {
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;                             // user switched away mid-jump
       }
       pagesLoaded++;
@@ -3359,7 +3370,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     // One rebuild for however many pages arrived, then let it render before measuring.
     if (pagesLoaded > 0) {
-      await this.refreshAfterPaging(conversationId!);
+      await this.refreshAfterPaging(conversationId!, loadToken, viewToken);
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+        return;
+      }
     }
     this.cdr.detectChanges();
     this.scrollToBottom = false;
@@ -4130,12 +4144,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         const conversationAgents = agents.filter(a => UUIDsEqual(a.run.ConversationID, conversationId));
         const hasActiveAgents = conversationAgents.length > 0;
         if (this.hadActiveAgents && !hasActiveAgents) {
+          const loadToken = this.conversationLoadToken;
+          const viewToken = this.viewReloadToken;
+          this.hadActiveAgents = false;
           // Agents just completed — refresh the NEWEST window page to pick up new messages,
           // updated agent runs, and new artifacts. Deliberately not the engine's full-history
           // RefreshConversationDetails: that would re-query the whole conversation and, via
           // GetCachedDetails, replace the loaded window with every row.
           await this.windowStore.RefreshLatest(this.CurrentUser);
-          if (!this.isActiveConversation(conversationId)) {
+          if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
             return;
           }
 
@@ -4144,8 +4161,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
           // Reprocess peripheral data (artifacts, ratings) from the refreshed window
           this.lastLoadedConversationId = null;
-          await this.loadPeripheralData(conversationId, refreshed);
-          if (!this.isActiveConversation(conversationId)) {
+          await this.loadPeripheralData(conversationId, refreshed, loadToken);
+          if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
             return;
           }
 
@@ -4160,6 +4177,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
           }
 
           this.cdr.detectChanges();
+          return;
         }
         this.hadActiveAgents = hasActiveAgents;
       });
@@ -4368,7 +4386,16 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       : this.isActiveConversation(conversationId);
   }
 
+  private isCurrentViewContext(
+    conversationId: string | null | undefined,
+    viewToken: number,
+    loadToken?: number
+  ): boolean {
+    return viewToken === this.viewReloadToken && this.isCurrentConversationContext(conversationId, loadToken);
+  }
+
   private resetConversationScopedViewState(): void {
+    this.lastLoadedConversationId = null;
     this.clearTurnTracking();
     this.ShowArtifactPanel = false;
     this.SelectedTaskGraphPanel = null;
@@ -4993,8 +5020,13 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   private async mergePeripheralsForNewRows(
     conversationId: string,
     snapshot: ConversationDetailWindowSnapshot,
-    newDetails: MJConversationDetailEntity[]
+    newDetails: MJConversationDetailEntity[],
+    loadToken = this.conversationLoadToken,
+    viewToken = this.viewReloadToken
   ): Promise<void> {
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return;
+    }
     const newIds = newDetails.map(d => d.ID).filter((id): id is string => !!id);
 
     // Merge, never clear — the rows already on screen keep the peripherals they were
@@ -5016,7 +5048,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     if (newIds.length > 0) {
       const attachmentsMap = await this.attachmentService.loadAttachmentsForMessages(newIds, this.CurrentUser);
-      if (!this.isActiveConversation(conversationId)) {
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;
       }
       for (const [detailId, attachments] of attachmentsMap) {
@@ -5026,8 +5058,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     // Session meta MERGES here rather than replacing: an older page's sessions are additional
     // cards, and replacing would strip the status chips off the ones already rendered.
-    const sessionMeta = await this.fetchRealtimeSessionMeta(newDetails, conversationId);
-    if (sessionMeta === null) {
+    const sessionMeta = await this.fetchRealtimeSessionMeta(newDetails, conversationId, loadToken);
+    if (sessionMeta === null || !this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
       return;
     }
     if (sessionMeta.size > 0) {
@@ -5038,8 +5070,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       .map(id => this.AgentRunsByDetailId.get(id)?.ID)
       .filter((id): id is string => !!id);
     if (newRunIds.length > 0) {
-      await this.loadHandoffStepsForRunIds(newRunIds, conversationId);
-      if (!this.isActiveConversation(conversationId)) {
+      await this.loadHandoffStepsForRunIds(newRunIds, conversationId, loadToken);
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;
       }
     } else {
@@ -5084,14 +5116,15 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
 
     // Skip if we've already processed peripheral data for this conversation.
-    // NOTE (Phase 5): paging up loads OLDER rows with their own peripherals — this guard
-    // must not block that refresh once the sentinel lands.
-    if (this.lastLoadedConversationId === conversationId) {
+    if (this.lastLoadedConversationId && UUIDsEqual(this.lastLoadedConversationId, conversationId)) {
       return;
     }
 
     try {
       const cacheEntry = snapshot;
+
+      // Reset marker before clearing maps so an aborted load cannot skip rebuilding on return
+      this.lastLoadedConversationId = null;
 
       // Clear and rebuild component maps from the window's peripherals
       this.AgentRunsByDetailId.clear();
@@ -5744,7 +5777,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       }
 
       // Track existing message IDs before reload to identify new messages
-      const existingMessageIds = new Set(this.messages.map(m => m.ID));
+      const existingMessageIds = new Set(this.messages.map(m => NormalizeUUID(m.ID)));
 
       // Merge the refreshed window with existing client-side messages.
       // Preserves messages added client-side (e.g., server-followed handoff rows)
@@ -5752,20 +5785,21 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       const merged = new Map<string, MJConversationDetailEntity>();
 
       for (const msg of engineDetails) {
-        merged.set(msg.ID, msg);
+        merged.set(NormalizeUUID(msg.ID), msg);
       }
 
       // Preserve client-side messages not yet in the window
       for (const msg of this.messages) {
-        if (!merged.has(msg.ID)) {
-          merged.set(msg.ID, msg);
+        const normalizedId = NormalizeUUID(msg.ID);
+        if (!merged.has(normalizedId)) {
+          merged.set(normalizedId, msg);
         }
       }
 
       this.messages = Array.from(merged.values()).sort(CompareMessagesByCreatedAt);
 
       // Find newly discovered messages (delegated agents)
-      const newMessages = engineDetails.filter(m => !existingMessageIds.has(m.ID));
+      const newMessages = engineDetails.filter(m => !existingMessageIds.has(NormalizeUUID(m.ID)));
 
       // Check engine cache for agent runs on new messages
       const discoveredRunIds: string[] = [];
@@ -5781,7 +5815,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
           }
         }
       }
-      await this.loadHandoffStepsForRunIds(discoveredRunIds, conversationId);
+      await this.loadHandoffStepsForRunIds(discoveredRunIds, conversationId, loadToken);
 
       LogStatusEx({message: `✅ Refreshed ${engineDetails.length} messages from engine cache (${newMessages.length} new)`, verboseOnly: true});
     } catch (error) {
@@ -7370,7 +7404,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
       this.lastLoadedConversationId = null;
       await Promise.all([
-        this.loadPeripheralData(conversationId, this.windowStore.GetSnapshot()),
+        this.loadPeripheralData(conversationId, this.windowStore.GetSnapshot(), loadToken),
         this.reloadPinsForScope(conversationId, loadToken)
       ]);
       if (!isCurrent()) {
@@ -8394,7 +8428,13 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // Not in the loaded window. Pins are fetched by their own query precisely so the panel can
     // list pins older than the transcript, so this is the EXPECTED case for an old pin, not an
     // error — page back until it is loaded, the same way a date jump does.
+    const conversationId = this.ConversationId;
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
     const reached = (await this.loadUntilMessageIsWindowed(messageId)) && (await this.loadUntilThreadRootIsWindowed(messageId));
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return;
+    }
     if (!reached) {
       MJNotificationService.Instance.CreateSimpleNotification(
         'Could not reach that message — it is further back than this jump loads.', 'info', 3000
@@ -8404,7 +8444,10 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
     // The paging loop deliberately skipped the per-page peripheral rebuild — pay it once,
     // here, before asking the list for element positions.
-    await this.refreshAfterPaging(this.ConversationId!);
+    await this.refreshAfterPaging(conversationId!, loadToken, viewToken);
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return;
+    }
     this.scrollToBottom = false;
     this.readerAtBottom = false;
     this.bottomFollowSuppressedUntil = Date.now() + 1500;
@@ -8442,15 +8485,23 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (!this.isActiveConversation(conversationId)) {
       return false;
     }
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
     await this.loadUntilSequenceIsWindowed(sequence);
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return false;
+    }
     const hit = this.windowStore.GetSnapshot().Details.find(m => m.Sequence === sequence && UUIDsEqual(m.BranchID ?? null, branchId));
     if (hit) {
       await this.loadUntilThreadRootIsWindowed(hit.ID);
     }
-    if (!this.isActiveConversation(conversationId)) {
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
       return false;
     }
-    await this.refreshAfterPaging(conversationId);
+    await this.refreshAfterPaging(conversationId, loadToken, viewToken);
+    if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
+      return false;
+    }
     const row = this.messages.find(m => m.Sequence === sequence && UUIDsEqual(m.BranchID ?? null, branchId));
     if (row) {
       // The bottom-follow of the load that just ended must not scroll away from the row.
@@ -9806,9 +9857,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     if (!conversationId) {
       return;
     }
+    const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
     try {
       await this.windowStore.RefreshLatest(this.CurrentUser);
-      if (!this.isActiveConversation(conversationId)) {
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;
       }
 
@@ -9818,8 +9871,8 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
 
       // Reprocess peripheral data + realtime session meta (drives the timeline's session cards)
       this.lastLoadedConversationId = null;
-      await this.loadPeripheralData(conversationId, refreshed);
-      if (!this.isActiveConversation(conversationId)) {
+      await this.loadPeripheralData(conversationId, refreshed, loadToken);
+      if (!this.isCurrentViewContext(conversationId, viewToken, loadToken)) {
         return;
       }
 
@@ -10937,6 +10990,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * completion path reloads, so a partial row would blank the run's duration, tokens and cost.
    */
   private async refreshAgentRunsForInProgress(conversationId: string, loadToken: number): Promise<void> {
+    const viewToken = this.viewReloadToken;
     const inProgressIds = this.messages
       .filter(m => m.Status === 'In-Progress' && m.Role === 'AI' && m.ID)
       .map(m => m.ID);
@@ -10955,7 +11009,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
       BypassCache: true
     }, this.currentUser);
 
-    if (!result.Success || !this.isActiveConversationLoad(conversationId, loadToken)) {
+    if (!result.Success || viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
       return;
     }
 
@@ -11050,9 +11104,13 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    *
    * @returns false when the conversation changed underneath, so the caller abandons the pass.
    */
-  private async refreshNewestWindow(conversationId: string, loadToken: number): Promise<boolean> {
+  private async refreshNewestWindow(
+    conversationId: string,
+    loadToken: number,
+    viewToken = this.viewReloadToken
+  ): Promise<boolean> {
     await this.windowStore.RefreshLatest(this.currentUser);
-    if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+    if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
       return false;
     }
 
@@ -11062,7 +11120,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // the marker is what lets it rebuild the run map from the fresh window.
     this.lastLoadedConversationId = null;
     await this.loadPeripheralData(conversationId, refreshed, loadToken);
-    return this.isActiveConversationLoad(conversationId, loadToken);
+    return viewToken === this.viewReloadToken && this.isActiveConversationLoad(conversationId, loadToken);
   }
 
   /** Whether any agent reply is still In-Progress, or is Error and may have completed server-side. */
@@ -11083,6 +11141,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     // in-flight conversation load checks it and bails when it changes, so incrementing here
     // would abort a load already running rather than merely tagging this work.
     const loadToken = this.conversationLoadToken;
+    const viewToken = this.viewReloadToken;
 
     LogStatusEx({ message: `🔁 Reconciling in-progress runs (${reason})`, verboseOnly: true });
     try {
@@ -11090,14 +11149,14 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
         this.reconcileWindowRefreshPending = false;
         // Decided synchronously so a pass with nothing unsettled adds no await to next's path.
         if (this.hasUnsettledAgentReplies()) {
-          const stillActive = await this.refreshNewestWindow(conversationId, loadToken);
+          const stillActive = await this.refreshNewestWindow(conversationId, loadToken, viewToken);
           if (!stillActive) {
             return;
           }
         }
       }
       await this.refreshAgentRunsForInProgress(conversationId, loadToken);
-      if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+      if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
         return;
       }
       await this.detectAndReconcileAgentRuns(conversationId, loadToken);
@@ -11126,10 +11185,11 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     conversationId: string,
     loadToken: number
   ): Promise<boolean> {
+    const viewToken = this.viewReloadToken;
     const tail = ConversationsRuntime.Instance.Tail;
     const result = await tail.Tail(message.ID);
 
-    if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+    if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
       return false;
     }
     if (!result.Success) {
@@ -11198,11 +11258,12 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
   }
 
   private async detectAndReconcileAgentRuns(conversationId: string, loadToken: number): Promise<void> {
+    const viewToken = this.viewReloadToken;
     if (!this.isActiveConversationLoad(conversationId, loadToken)) {
       return;
     }
     await this.reconnectInProgressRuns(conversationId, loadToken);
-    if (!this.isActiveConversationLoad(conversationId, loadToken)) {
+    if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
       return;
     }
     await this.correctStaleErrorMessages(conversationId, loadToken);
@@ -11212,6 +11273,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * Reconnect to in-progress agent runs whose completion events were missed.
    */
   private async reconnectInProgressRuns(conversationId: string, loadToken: number): Promise<void> {
+    const viewToken = this.viewReloadToken;
     // An ID whose row settled while its completion was missed would never be found by the scan below.
     this.dropSettledFromInFlight();
     const inProgressMessages = this.messages.filter(
@@ -11225,6 +11287,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     LogStatusEx({message: `🔄 Found ${inProgressMessages.length} in-progress messages, checking status...`, verboseOnly: true});
 
     for (const message of inProgressMessages) {
+      if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
+        return;
+      }
       const agentRun = this.AgentRunsByDetailId.get(message.ID);
 
       // Ask durable state for every in-progress message, whatever the run map says. The run is not
@@ -11251,6 +11316,7 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
    * condition where the client overwrote a server-completed record with an error status.
    */
   private async correctStaleErrorMessages(conversationId: string, loadToken: number): Promise<void> {
+    const viewToken = this.viewReloadToken;
     const errorMessages = this.messages.filter(
       m => m.Status === 'Error' && m.Role === 'AI'
     );
@@ -11260,6 +11326,9 @@ export class ConversationChatAreaComponent extends BaseAngularComponent implemen
     }
 
     for (const message of errorMessages) {
+      if (viewToken !== this.viewReloadToken || !this.isActiveConversationLoad(conversationId, loadToken)) {
+        return;
+      }
       const agentRun = this.AgentRunsByDetailId.get(message.ID);
       if (agentRun && agentRun.Status === 'Completed') {
         LogStatusEx({message: `🔧 Correcting stale error: message ${message.ID} shows Error but agent run ${agentRun.ID} completed successfully`, verboseOnly: true});
