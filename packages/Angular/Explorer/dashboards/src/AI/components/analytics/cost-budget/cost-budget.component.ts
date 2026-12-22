@@ -258,6 +258,12 @@ function CostBudgetUTCDayKey(d: Date): string {
                         </tbody>
                     </table>
                 </div>
+                <div class="cost-caveat-note" role="note">
+                    <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+                    <span>
+                        Costs reflect base-tier rates from MJ: AI Model Costs; long-context thresholds, batch discounts, and regional surcharges are not yet modeled as separate cost tiers. Token counts and $/1K token rates are not normalized across tokenizer generations (e.g., Claude 4.7+ uses ~30% more tokens for the same text than Claude 4.6 and earlier).
+                    </span>
+                </div>
             </div>
         }
     `,
@@ -633,6 +639,24 @@ function CostBudgetUTCDayKey(d: Date): string {
             text-align: center;
             color: var(--mj-text-disabled);
             padding: 24px;
+        }
+
+        .cost-caveat-note {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 10px 14px;
+            font-size: 12px;
+            line-height: 1.4;
+            color: var(--mj-text-muted);
+            background: var(--mj-bg-surface-card);
+            border-top: 1px solid var(--mj-border-subtle);
+        }
+
+        .cost-caveat-note i {
+            margin-top: 2px;
+            color: var(--mj-status-info);
+            flex-shrink: 0;
         }
 
         /* ── Responsive ── */
