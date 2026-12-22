@@ -654,7 +654,7 @@ elseif ($act -like 'drag:*') {
 }
 elseif ($act -eq 'scroll') {
   if ([int]$c[2] -ge 0 -and [int]$c[3] -ge 0) { [MjSendMouse]::SetCursorPos([int]$c[2], [int]$c[3]) | Out-Null }
-  if ([int]$c[1] -ne 0) { [MjSendMouse]::SendMouseEvent(0x0800, -[int]$c[1]) }
+  if ([int]$c[1] -ne 0) { [MjSendMouse]::SendMouseEvent(0x0800, [int]$c[1]) }
   if ([int]$c[0] -ne 0) { [MjSendMouse]::SendMouseEvent(0x1000, [int]$c[0]) }
 }
 `.trim();
