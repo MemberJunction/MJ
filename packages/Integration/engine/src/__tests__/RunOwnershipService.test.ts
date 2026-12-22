@@ -7,6 +7,9 @@
  * failures to lapse; every boundary check compares BOTH owner token and fence; and
  * progress/terminal writes can never clobber a newer owner.
  */
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { DatabaseProviderBase, UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entities';
@@ -493,6 +496,22 @@ describe('RunOwnershipService', () => {
             await vi.advanceTimersByTimeAsync(60 * 60_000);
             expect(executed).toHaveLength(0);
         });
+
+        it('stops the heartbeat even when onLost throws', async () => {
+            const { svc, executed, setResult } = await claimed(30);
+            setResult([]);
+            const onLost = vi.fn(() => {
+                throw new Error('abort listener failed');
+            });
+            svc.StartHeartbeat({ onLost });
+
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+            expect(onLost).toHaveBeenCalledTimes(1);
+
+            executed.length = 0;
+            await vi.advanceTimersByTimeAsync(30 * 60_000);
+            expect(executed).toHaveLength(0);
+        });
     });
 
     describe('Release', () => {
@@ -524,6 +543,159 @@ describe('RunOwnershipService', () => {
             await svc.Claim();
             mock.setResult([]); // the row is owned by someone else now
             await expect(svc.Release('Failed')).resolves.toBe(false);
+        });
+
+        it('returns false without hitting SQL when called before Claim', async () => {
+            const { provider, executed } = createMockProvider();
+            const svc = new RunOwnershipService(provider, RUN_ID);
+            await expect(svc.Release('Failed')).resolves.toBe(false);
+            expect(executed).toHaveLength(0);
+        });
+
+        it('does not invoke onLost when an in-flight heartbeat renewal finishes after Release', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 5, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, 30, mockContextUser);
+            await svc.Claim();
+
+            let resolveRenew!: (rows: unknown[]) => void;
+            const renewPending = new Promise<unknown[]>((resolve) => {
+                resolveRenew = resolve;
+            });
+
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async (sql: string) => {
+                if (sql.includes('spRenewCompanyIntegrationRunLease')) {
+                    return renewPending;
+                }
+                if (sql.includes('spReleaseCompanyIntegrationRun')) {
+                    return [{ ID: RUN_ID }];
+                }
+                return [];
+            });
+
+            const onLost = vi.fn();
+            svc.StartHeartbeat({ onLost });
+
+            // Trigger a heartbeat tick so Renew is in flight.
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+
+            // Clean release commits before the in-flight renewal returns zero rows.
+            await expect(svc.Release('Success')).resolves.toBe(true);
+            resolveRenew([]);
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(onLost).not.toHaveBeenCalled();
+        });
+
+        it('does not invoke onCancelRequested when an in-flight heartbeat renewal finishes after Release', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 5, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, 30, mockContextUser);
+            await svc.Claim();
+
+            let resolveRenew!: (rows: unknown[]) => void;
+            const renewPending = new Promise<unknown[]>((resolve) => {
+                resolveRenew = resolve;
+            });
+
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async (sql: string) => {
+                if (sql.includes('spRenewCompanyIntegrationRunLease')) {
+                    return renewPending;
+                }
+                if (sql.includes('spReleaseCompanyIntegrationRun')) {
+                    return [{ ID: RUN_ID }];
+                }
+                return [];
+            });
+
+            const onCancelRequested = vi.fn();
+            svc.StartHeartbeat({ onCancelRequested });
+
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+            await expect(svc.Release('Success')).resolves.toBe(true);
+
+            resolveRenew([{ FenceToken: 5, LeaseExpiresAt: new Date().toISOString(), CancelRequestedAt: new Date().toISOString() }]);
+            await vi.advanceTimersByTimeAsync(0);
+
+            expect(onCancelRequested).not.toHaveBeenCalled();
+        });
+
+        it('ignores a stale in-flight renewal from a prior claim after Release and re-Claim', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 5, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, 30, mockContextUser);
+            await svc.Claim();
+
+            let resolveFirstRenew!: (rows: unknown[]) => void;
+            let renewCallCount = 0;
+
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async (sql: string) => {
+                if (sql.includes('spRenewCompanyIntegrationRunLease')) {
+                    renewCallCount++;
+                    if (renewCallCount === 1) {
+                        return new Promise<unknown[]>((resolve) => {
+                            resolveFirstRenew = resolve;
+                        });
+                    }
+                    return [];
+                }
+                if (sql.includes('spReleaseCompanyIntegrationRun')) {
+                    return [{ ID: RUN_ID }];
+                }
+                if (sql.includes('spClaimCompanyIntegrationRun')) {
+                    return [{ FenceToken: 6, LeaseExpiresAt: new Date().toISOString() }];
+                }
+                return [];
+            });
+
+            const onLostFirst = vi.fn();
+            svc.StartHeartbeat({ onLost: onLostFirst });
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+
+            await expect(svc.Release('Success')).resolves.toBe(true);
+            await expect(svc.Claim()).resolves.toBe(true);
+
+            // Stale renewal from fence 5 resolves after fence 6 was claimed.
+            resolveFirstRenew([]);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(onLostFirst).not.toHaveBeenCalled();
+
+            // A genuine loss on fence 6 still fires onLost.
+            const onLostSecond = vi.fn();
+            svc.StartHeartbeat({ onLost: onLostSecond });
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+            expect(onLostSecond).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('spClaimCompanyIntegrationRun terminal status guard migrations', () => {
+        const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
+        const ssMigrationPath = resolve(
+            repoRoot,
+            'migrations/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql'
+        );
+        const pgMigrationPath = resolve(
+            repoRoot,
+            'migrations-pg/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.pg.sql'
+        );
+
+        it('SQL Server migration excludes terminal statuses and preserves role grants', () => {
+            expect(existsSync(ssMigrationPath)).toBe(true);
+            const sql = readFileSync(ssMigrationPath, 'utf8');
+            expect(sql).toContain('CREATE OR ALTER PROCEDURE [${flyway:defaultSchema}].[spClaimCompanyIntegrationRun]');
+            expect(sql).toMatch(/Status\s+NOT\s+IN\s*\(\s*'Success'\s*,\s*'Failed'\s*,\s*'Cancelled'\s*\)/i);
+            expect(sql).toContain('GRANT EXECUTE ON [${flyway:defaultSchema}].[spClaimCompanyIntegrationRun] TO [cdp_Developer]');
+            expect(sql).toContain('GRANT EXECUTE ON [${flyway:defaultSchema}].[spClaimCompanyIntegrationRun] TO [cdp_Integration]');
+            expect(sql).not.toMatch(/__mj[^_]/);
+        });
+
+        it('PostgreSQL migration excludes terminal statuses and preserves role grants', () => {
+            expect(existsSync(pgMigrationPath)).toBe(true);
+            const sql = readFileSync(pgMigrationPath, 'utf8');
+            expect(sql).toContain('CREATE OR REPLACE FUNCTION __mj."spClaimCompanyIntegrationRun"');
+            expect(sql).toMatch(/"cir"\."Status"\s+NOT\s+IN\s*\(\s*'Success'\s*,\s*'Failed'\s*,\s*'Cancelled'\s*\)/);
+            expect(sql).toContain('GRANT EXECUTE ON FUNCTION __mj."spClaimCompanyIntegrationRun" TO "cdp_Developer"');
+            expect(sql).toContain('GRANT EXECUTE ON FUNCTION __mj."spClaimCompanyIntegrationRun" TO "cdp_Integration"');
         });
     });
 

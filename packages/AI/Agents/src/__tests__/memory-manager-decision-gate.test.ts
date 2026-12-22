@@ -530,10 +530,10 @@ describe('MemoryManagerAgent - Decision Gate Integration', () => {
             expect(filtered.map(n => n.content)).toEqual(['Prefers dark mode theme', 'Do not touch production DB']);
         });
 
-        it("asks the agent's decisionPromptName with the run's execution scope", async () => {
+        it("asks the agent's calibratedDecisionPromptName with the run's execution scope", async () => {
             const decisions = new ScriptedDecisionService(() => answered(JEV, { n1: 0.95, n2: 0.6, n3: 0.9 }));
             agent.SetDecisionService(decisions);
-            const params = runParams(undefined, undefined, { decisionsEnabled: true, decisionPromptName: 'Memory Decision' });
+            const params = runParams(undefined, undefined, { decisionsEnabled: true, calibratedDecisionPromptName: 'Memory Decision' });
             params.configurationId = 'aaaaaaaa-7777-4000-8000-000000000001';
             params.apiKeys = [{ driverClass: 'JevDecision', apiKey: 'run-key' }];
 
@@ -545,6 +545,19 @@ describe('MemoryManagerAgent - Decision Gate Integration', () => {
             expect(decisions.Calls[0].ExecutionScope?.configurationId).toBe('aaaaaaaa-7777-4000-8000-000000000001');
             expect(decisions.Calls[0].ExecutionScope?.apiKeys).toEqual([{ driverClass: 'JevDecision', apiKey: 'run-key' }]);
             expect(decisions.Calls[0].ExecutionScope?.contextUser).toBe(user);
+        });
+
+        it.each([
+            ['by default', {}],
+            ['even when decisionPromptName names another prompt', { decisionPromptName: 'Memory Decision' }],
+        ])('asks Calibrated Decision %s', async (_label, extra) => {
+            const decisions = new ScriptedDecisionService(() => answered(JEV, { n1: 0.95, n2: 0.6, n3: 0.9 }));
+            agent.SetDecisionService(decisions);
+
+            await agent.RunExecute(runParams(undefined, undefined, { decisionsEnabled: true, ...extra }));
+            await agent.RunGate(sampleNotes, oneThread, user);
+
+            expect(decisions.Calls[0].PromptName).toBe('Calibrated Decision');
         });
     });
 

@@ -33,6 +33,7 @@
 
     <mj-page-body [Flex]="true" [Padding]="false" Direction="row">
         <mj-left-nav
+            data-mj-tour-anchor="admin.container.nav"
             MobileTitle="Administration"
             TreeStyle="accordion"
             [Sections]="NavSections"
@@ -51,7 +52,7 @@
             (ItemToggled)="OnNavItemToggled($event)"
             (ItemClicked)="OnNavItemClicked($event)">
         </mj-left-nav>
-        <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
+        <mj-left-nav-content data-mj-tour-anchor="admin.container.content" [Loading]="IsLoading" [Error]="LoadError">
             <mj-surface class="admin-content-surface" Level="bare" [Frameless]="true" Padding="none">
                 <ng-container #contentHost></ng-container>
             </mj-surface>

@@ -88,7 +88,7 @@ params.override = { modelId: kev4b.ID, vendorId: systemOneEndpoint.ID };
 
 The shipped `Default Decision` prompt does not bind any Kev model.
 
-**As a fallback.** Like every active `Decision` model, each Kev size joins the power-matched fallback candidates of any Decision prompt that does not set `RequireSpecificModels`, ranked by closeness to the prompt's `PowerRank`, and only when its credential resolves. For the shipped `Default Decision` that means after Jev and `LLM Decision`. `Default Decision` sets no `FailoverStrategy`, so it has the column default, `SameModelDifferentVendor`, and failover is on. `AIDecisionRunner` reads any strategy but `None` as "walk the whole candidate list": it moves from model to model, not only between vendors of one model, and skips candidates with no credential. So a `Default Decision` call reaches a Kev size only when every credentialed candidate ahead of it has failed with an error that allows failover. `LLM Decision` needs no credential, so in practice that means `LLM Decision` has failed too. A `401` stops the loop before it gets that far. To keep Kev out of a prompt's fallbacks, set `RequireSpecificModels` on it. `Kev-4B`'s OpenRouter row uses the same OpenRouter key as Jev, so a host already set up for Jev has Kev-4B among those fallbacks with no further setup.
+**As a fallback.** Like every active `Decision` model, each Kev size joins the power-matched fallback candidates of any Decision prompt that does not set `RequireSpecificModels`, ranked by closeness to the prompt's `PowerRank`, and only when its credential resolves. For the shipped `Default Decision` that means after Gemini Decision 2, Jev and `LLM Decision`. `Default Decision` sets no `FailoverStrategy`, so it has the column default, `SameModelDifferentVendor`, and failover is on. `AIDecisionRunner` reads any strategy but `None` as "walk the whole candidate list": it moves from model to model, not only between vendors of one model, and skips candidates with no credential. So a `Default Decision` call reaches a Kev size only when every credentialed candidate ahead of it has failed with an error that allows failover. `LLM Decision` needs no credential, so in practice that means `LLM Decision` has failed too. A `401` stops the loop before it gets that far. To keep Kev out of a prompt's fallbacks, set `RequireSpecificModels` on it. `Kev-4B`'s OpenRouter row uses the same OpenRouter key as Jev, so a host already set up for Jev has Kev-4B among those fallbacks with no further setup.
 
 ## Errors and failover
 
@@ -143,7 +143,7 @@ const result = await decider.Decide({
 // result.Answers.defect → { Kind: 'Likelihood', Probability: 0.94 }
 ```
 
-**As a fallback.** The shipped `Default Decision` prompt does not bind the Decider. Like every active `Decision` model, it joins `Default Decision`'s power-matched fallbacks once its key resolves, after Jev and `LLM Decision`, exactly as the Kev sizes do (see [Usage](#usage)). Its `PowerRank` is 59, below Jev's 60, until MJ measures it. Perplexity reports 85.71% accuracy overall on 11 public benchmarks it chose, against 84.51% for Jev, with Jev ahead on 6 of the 11. Those are Perplexity's figures.
+**As a fallback.** The shipped `Default Decision` prompt does not bind the Decider. Like every active `Decision` model, it joins `Default Decision`'s power-matched fallbacks once its key resolves, after Gemini Decision 2, Jev and `LLM Decision`, exactly as the Kev sizes do (see [Usage](#usage)). Its `PowerRank` is 59, below Jev's 60, until MJ measures it. Perplexity reports 85.71% accuracy overall on 11 public benchmarks it chose, against 84.51% for Jev, with Jev ahead on 6 of the 11. Those are Perplexity's figures.
 
 **Score probabilities.** Perplexity keys a Score answer's `probabilities` by level index (`"0"`, `"1"`, …), like its `legend`, as Jev does. MJ re-keys them by level name.
 
@@ -193,7 +193,7 @@ const result = await snap.Decide({
 });
 ```
 
-**As a fallback.** `Default Decision`'s bindings are unchanged, but SubQ Snap, unmeasured in MJ, is its last power-matched fallback once its key resolves, because the fallbacks follow PowerRank distance from `Default Decision`'s target rank. A credential bound to the `Subquadratic` vendor, or a default `API Key` credential, gives its row a key; on such a host `Default Decision` can fail over to SubQ's preview API once every earlier candidate has failed. To prevent that, set the row's `Status` to `Inactive`.
+**As a fallback.** `Default Decision` does not bind SubQ Snap. SubQ Snap, unmeasured in MJ, is its last power-matched fallback once its key resolves, because the fallbacks follow PowerRank distance from `Default Decision`'s target rank. A credential bound to the `Subquadratic` vendor, or a default `API Key` credential, gives its row a key; on such a host `Default Decision` can fail over to SubQ's preview API once every earlier candidate has failed. To prevent that, set the row's `Status` to `Inactive`.
 
 **Errors and failover.**
 

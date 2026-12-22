@@ -241,6 +241,15 @@ export function SerializeDesktopControlActionResult(result: DesktopControlAction
     if (result.SharedDisplayBounds) {
         obj.SharedDisplayBounds = serializeDisplayBoundsRecord(result.SharedDisplayBounds);
     }
+    if (result.WindowMoved !== undefined) {
+        obj.WindowMoved = result.WindowMoved;
+    }
+    if (result.ValueUpdated !== undefined) {
+        obj.ValueUpdated = result.ValueUpdated;
+    }
+    if (result.AppliedValue !== undefined) {
+        obj.AppliedValue = result.AppliedValue;
+    }
     return obj;
 }
 
@@ -320,6 +329,12 @@ function serializeAccessibilityNode(node: DesktopAccessibilityNode): JsonObject 
     }
     if (node.Value !== undefined) {
         obj.Value = node.Value;
+    }
+    if (node.MinValue !== undefined) {
+        obj.MinValue = node.MinValue;
+    }
+    if (node.MaxValue !== undefined) {
+        obj.MaxValue = node.MaxValue;
     }
     if (node.Enabled !== undefined) {
         obj.Enabled = node.Enabled;

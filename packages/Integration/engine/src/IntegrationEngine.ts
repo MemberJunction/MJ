@@ -1905,7 +1905,7 @@ export class IntegrationEngine extends BaseSingleton<IntegrationEngine> {
             );
             const claimed = await ownership.Claim();
             if (!claimed) {
-                const message = `Run ${run.ID} could not be claimed — another process holds a live lease. Not proceeding.`;
+                const message = `Run ${run.ID} could not be claimed — another process holds a live lease or the run has already finished. Not proceeding.`;
                 logger.emit('sync.warning', { reason: 'claim-lost', message });
                 return {
                     Success: false, ErrorMessage: message, RecordsProcessed: 0, RecordsCreated: 0,
