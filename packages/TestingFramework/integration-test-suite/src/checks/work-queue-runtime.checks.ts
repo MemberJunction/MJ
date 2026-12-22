@@ -1,5 +1,5 @@
 /**
- * work-queue-runtime.checks.ts — the 'work-queue-runtime' bundle (WR1–WR21): the durable work queue's MJ runtime
+ * work-queue-runtime.checks.ts — the 'work-queue-runtime' bundle (WR1–WR24): the durable work queue's MJ runtime
  * against the live database — WorkQueueHost (long-running and one-shot), direct Database consumers, the operator
  * Remote Operations, the sweeper, the deduplication ledger, publish lock order, cancel, and the REST publish endpoint. Deterministic,
  * no model calls, server transport; runs on SQL Server and PostgreSQL.
@@ -49,7 +49,7 @@ const CANCEL_DISCARDED_WITHIN_MS = 12000;
 
 /** Long enough for a competing publish to reach its blocking statement, and past PostgreSQL's 1 s deadlock_timeout. */
 const BLOCKED_PUBLISH_MS = 2000;
-/** WR22 and WR23: each round is one race, so several rounds make a wrong lock order show up reliably. */
+/** WR22 to WR24: each round is one race, so several rounds make a wrong lock order show up reliably. */
 const CONTENTION_ROUNDS = 10;
 
 const NAMES = {
@@ -1002,6 +1002,26 @@ export const WorkQueueRuntimeChecks: NamedCheck[] = [
                 const statuses = batches.flat().map(r => r.Status);
                 AssertEqual(statuses.filter(s => s === 'Accepted').length, requests.length, `round ${round}: each key is accepted once`);
                 AssertEqual(statuses.filter(s => s === 'Duplicate').length, requests.length, `round ${round}: each key is a duplicate once`);
+            }
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR24',
+        Name: 'WR24: Provider batches with no open transaction return no deadlock error while independent publishes use the same keys',
+        Fn: async (ctx) => {
+            for (let round = 0; round < CONTENTION_ROUNDS; round++) {
+                const prefix = `wr24-${randomUUID()}`;
+                const requests: PublishRequest[] = Array.from({ length: 5 }, (_unused, i) => ({ DeduplicationKey: `${prefix}-${i}` }));
+                const publishes = Array.from({ length: 6 }, () => [
+                    publishThroughProvider(ctx.User, NAMES.RunOnceTopic, requests),
+                    WorkQueueEngine.Instance.PublishAs(NAMES.RunOnceTopic, requests, { ContextUser: ctx.User }),
+                ]).flat();
+                const settled = await Promise.allSettled(publishes);
+                const errors = settled.flatMap(s => s.status === 'rejected' ? [String(s.reason)] : []);
+                AssertEqual(errors.join('; '), '', `round ${round}: publishes that threw`);
+                const statuses = settled.flatMap(s => s.status === 'fulfilled' ? s.value.map(r => r.Status) : []);
+                AssertEqual(statuses.filter(s => s === 'Accepted').length, requests.length, `round ${round}: each key is accepted once`);
+                AssertEqual(statuses.filter(s => s === 'Rejected').length, 0, `round ${round}: rejected messages`);
             }
         },
     },

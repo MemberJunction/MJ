@@ -57,7 +57,8 @@ interface PreparedPublish {
  * and a partition key returns Duplicate at once when the key is confirmed, else takes the publish-order lock; then
  * Reserve → driver.Publish → Confirm → commit only when accepted.
  * Database transport, enlisted: one transaction on the caller's executor for the whole batch. Every publish-order lock,
- * then every deduplication key, in sorted order; then each message as above. Every database error propagates to the caller.
+ * then every deduplication key, in sorted order; then each message as above. A deadlock is retried when the batch opened
+ * the transaction itself; every other database error propagates to the caller.
  * Cloud transport: Reserve each keyed request → one driver.Publish for the batch → Confirm accepted, Release the rest,
  * with the ledger on an independent executor the coordinator owns (F8).
  */
@@ -157,10 +158,15 @@ export class WorkQueuePublishCoordinator {
      * Publishes an enlisted batch in one transaction on the caller's executor: a savepoint when the caller has a
      * transaction open, else a transaction of its own. Takes the publish-order locks, then the deduplication keys, each
      * in sorted order, then publishes in request order.
+     *
+     * Retries the batch after a deadlock only when it opened the transaction itself. On SQL Server a reservation also
+     * locks the next existing key, so sorted order alone does not prevent every deadlock.
      */
     private async publishEnlistedBatch(resolved: ResolvedTopic, driver: ITransportDriver, prepared: PreparedPublish[],
                                        options: CoordinatorPublishOptions, caller: WorkQueueTransactionalExecutor, results: PublishResult[]): Promise<void> {
-        await RunInWorkQueueTransaction<void>(this.deps.Executor, async tx => {
+        let callerOwnsTransaction = true;
+        const work = () => RunInWorkQueueTransaction<void>(this.deps.Executor, async (tx, isNested) => {
+            callerOwnsTransaction = isNested;
             if (IsPublishOrderLocker(driver)) {
                 await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, tx);
             }
@@ -175,6 +181,7 @@ export class WorkQueuePublishCoordinator {
             }
             return { Commit: true, Value: undefined };
         }, caller);
+        await RetryTransient(work, undefined, undefined, () => !callerOwnsTransaction);
     }
 
     /**
@@ -234,7 +241,7 @@ export class WorkQueuePublishCoordinator {
             return { Commit: true, Value: outcome };
         }, options.CallerExecutor);
         if (options.CallerExecutor) {
-            // Enlisted: the caller owns the transaction, so every database error is the caller's to see (03 §11).
+            // Enlisted: the batch owns the retry, so every database error propagates to it (03 §11).
             return work();
         }
         try {

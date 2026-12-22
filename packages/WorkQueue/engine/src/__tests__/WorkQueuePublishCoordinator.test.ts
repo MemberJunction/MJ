@@ -64,20 +64,28 @@ class FakeLedger implements LedgerOperations {
             return { Kind: 'Pending', OwnerMessageID: pending };
         }
         const owner = this.Owners.get(key);
-        return owner && owner !== messageID ? { Kind: 'Duplicate', OwnerMessageID: owner } : { Kind: 'Reserved' };
+        if (owner && owner !== messageID) {
+            return { Kind: 'Duplicate', OwnerMessageID: owner };
+        }
+        this.PendingOwners.set(key, messageID);
+        return { Kind: 'Reserved' };
     }
     public async FindConfirmedOwner(_topicID: string, key: string): Promise<string | null> {
         return this.Owners.get(key) ?? null;
     }
-    public async Confirm(_topicID: string, key: string): Promise<boolean> {
+    public async Confirm(_topicID: string, key: string, messageID: string): Promise<boolean> {
         this.Events.push(`confirm:${key}`);
         this.Timeline?.push(`confirm:${key}`);
+        if (this.ConfirmResult) {
+            this.PendingOwners.delete(key);
+            this.Owners.set(key, messageID);
+        }
         return this.ConfirmResult;
     }
     public async Release(_topicID: string, key: string): Promise<boolean> {
         this.Events.push(`release:${key}`);
         this.Timeline?.push(`release:${key}`);
-        return true;
+        return this.PendingOwners.delete(key);
     }
 }
 
@@ -346,12 +354,36 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         expect(insertIdx).toBeGreaterThan(reserveIdx);
     });
 
-    it('lets database errors propagate to an enlisted caller instead of reporting TransportUnavailable', async () => {
-        const { coordinator, driver } = Setup();
+    it('gives a repeated key of an enlisted batch to the first message that uses it', async () => {
+        const { coordinator } = Setup();
+        const [m1, m2, m3] = ['1', '2', '3'].map(n => `00000000-0000-0000-0000-00000000010${n}`);
+        const results = await coordinator.Publish(
+            'import.ready',
+            [{ MessageID: m1, DeduplicationKey: 'b' }, { MessageID: m2, DeduplicationKey: 'a' }, { MessageID: m3, DeduplicationKey: 'b' }],
+            { ...INTERNAL, CallerExecutor: new RecordingExecutor() });
+        expect(results).toEqual([
+            { MessageID: m1, Status: 'Accepted' }, { MessageID: m2, Status: 'Accepted' }, { MessageID: m1, Status: 'Duplicate' },
+        ]);
+    });
+
+    it('retries an enlisted batch after a deadlock when the caller has no transaction open', async () => {
+        const { coordinator, driver, notified } = Setup();
         const caller = new RecordingExecutor();
         driver.NextResults = Object.assign(new Error('Transaction was deadlocked'), { number: 1205 });
+        const results = await coordinator.Publish('import.ready', [{}, {}], { ...INTERNAL, CallerExecutor: caller });
+        expect(results.map(r => r.Status)).toEqual(['Accepted', 'Accepted']);
+        expect(caller.Events).toEqual(['begin', 'begin', 'rollback', 'rollback', 'begin', 'begin', 'commit', 'begin', 'commit', 'commit']);
+        expect(notified).toEqual(['import.ready']);
+    });
+
+    it('lets a deadlock propagate without a retry when the caller has a transaction open', async () => {
+        const { coordinator, driver } = Setup();
+        const caller = new RecordingExecutor();
+        await caller.BeginEntityTransaction();
+        driver.NextResults = Object.assign(new Error('Transaction was deadlocked'), { number: 1205 });
         await expect(coordinator.Publish('import.ready', [{}], { ...INTERNAL, CallerExecutor: caller })).rejects.toThrow('deadlocked');
-        expect(caller.Events).toEqual(['begin', 'begin', 'rollback', 'rollback']);
+        expect(caller.Events).toEqual(['begin', 'begin', 'begin', 'rollback', 'rollback']);
+        expect(driver.Calls).toHaveLength(1);
     });
 
     it('reports a retryable rejection when its own transaction fails', async () => {
