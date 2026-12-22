@@ -920,7 +920,7 @@ describe('PipelineProcessor — lease loss and concurrent owner fencing in persi
         expect(commit).not.toHaveBeenCalled();
     });
 
-    it('fences supersededChunks against concurrent newer chunks and stale parent row versions', async () => {
+    it('fences supersededChunks against concurrent newer chunks, whatever the parent row version', async () => {
         const marked: string[] = [];
         const liveChunks = [
             { ID: 'OLD-1', __mj_CreatedAt: new Date('2026-10-15T10:00:00.000Z') },
@@ -978,12 +978,12 @@ describe('PipelineProcessor — lease loss and concurrent owner fencing in persi
         await proc1.ProcessRecord(ref(), { Provider: env1.provider as never, ContextUser: {} as never });
         expect(marked).toEqual(['OLD-1']);
 
-        // 2. Parent row __mj_UpdatedAt advanced (another owner already committed parent): nothing is swept.
+        // 2. The parent row was updated since hydration: the replaced chunk is still swept, the newer one still spared.
         marked.length = 0;
         parentUpdatedAt = new Date('2026-10-15T12:05:00.000Z');
         const env2 = makeEnv(new Date('2026-10-15T11:00:00.000Z'));
         const proc2 = new PipelineProcessor({ Stages: ['ProcTestSegmentStage'], IsTest: false, Configuration: {} }, env2.storage);
         await proc2.ProcessRecord(ref(), { Provider: env2.provider as never, ContextUser: {} as never });
-        expect(marked).toEqual([]);
+        expect(marked).toEqual(['OLD-1']);
     });
 });

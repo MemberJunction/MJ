@@ -270,11 +270,15 @@ export class FeaturePipelineGoldenSetDriver extends BaseTestDriver {
         }
     }
 
-    /** Fails when any case carrying a `PipelinePin` was computed under a different pin than `expectedPin`. */
+    /**
+     * Fails when a case carrying a `PipelinePin` was computed under a different pin than `expectedPin`. An escalated
+     * case carries the escalation target's pin and is not compared; `expectedPin.SpecHash` covers the target.
+     */
     protected static AssertConsistentPin(cases: GoldenCase[], results: Map<string, FeaturePipelineRecordResult>, expectedPin: FeaturePipelinePinData): void {
         for (const c of cases) {
-            const actual = results.get(`golden-${c.ID}`)?.PipelinePin;
-            if (!actual) {
+            const result = results.get(`golden-${c.ID}`);
+            const actual = result?.PipelinePin;
+            if (!actual || result.Escalated) {
                 continue;
             }
             const sameModel = (actual.AIModelID || null) === (expectedPin.AIModelID || null) ||

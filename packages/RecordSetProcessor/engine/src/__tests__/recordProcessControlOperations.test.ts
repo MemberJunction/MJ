@@ -26,127 +26,103 @@ interface StoredRunRow {
 }
 
 /**
- * DatabaseProviderBase test double over a single in-memory ProcessRun row.
- * Simulates BaseEntity.Save() writing every loaded field back to storage (full-row persistence),
- * while ExecuteSQL executes column-scoped conditional UPDATE statements atomically.
+ * DatabaseProviderBase test double over a single in-memory ProcessRun row. Save() checks the caller's Update
+ * permission and writes the changed fields only. A row lock taken by a SELECT holds back other writers
+ * ({@link WriteFromAnotherSession}) until the transaction ends.
  */
 class ProcessRunDbProvider extends DatabaseProviderStub {
-    public readonly SqlCalls: Array<{ sql: string; params: unknown[] }> = [];
-    public FullEntitySaveCalls = 0;
-    public BeforeFirstUpdate?: () => void;
-    private readonly platform: DatabasePlatform;
-    private readonly processRunEntity: EntityInfo;
+    public readonly SqlCalls: string[] = [];
+    public readonly SavedFields: string[][] = [];
+    public CanUpdate = true;
+    /** Runs once, right after the operation first reads the row. */
+    public AfterFirstLoad?: () => void;
+    private rowLocked = false;
+    private readonly waitingWrites: Array<() => void> = [];
+    private readonly processRunEntity = new EntityInfo({
+        ID: 'ENT-PR', Name: 'MJ: Process Runs', SchemaName: '__mj', BaseTable: 'ProcessRun', Fields: [],
+    });
 
-    constructor(
-        public readonly Row: StoredRunRow,
-        platform: DatabasePlatform = 'sqlserver',
-    ) {
+    constructor(public readonly Row: StoredRunRow, private readonly platform: DatabasePlatform = 'sqlserver') {
         super();
-        this.platform = platform;
-        this.processRunEntity = new EntityInfo({
-            ID: 'ENT-PR',
-            Name: 'MJ: Process Runs',
-            SchemaName: '__mj',
-            BaseTable: 'ProcessRun',
-            Fields: [
-                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
-                { Name: 'Status', Type: 'nvarchar' },
-                { Name: 'CancellationRequested', Type: 'bit' },
-                { Name: 'ProcessedItems', Type: 'int' },
-                { Name: 'EndTime', Type: 'datetimeoffset' },
-                { Name: 'ResultSummary', Type: 'nvarchar' },
-            ],
-        });
     }
 
-    public override get PlatformKey(): DatabasePlatform {
-        return this.platform;
+    /** Another session's write: applied now, or when the lock on the row is released. */
+    public WriteFromAnotherSession(changes: Partial<StoredRunRow>): void {
+        const apply = (): void => { Object.assign(this.Row, changes); };
+        if (this.rowLocked) {
+            this.waitingWrites.push(apply);
+        } else {
+            apply();
+        }
     }
 
-    public override get MJCoreSchemaName(): string {
-        return '__mj';
+    private releaseLock(): void {
+        this.rowLocked = false;
+        this.waitingWrites.splice(0).forEach((write) => write());
     }
 
+    public override get PlatformKey(): DatabasePlatform { return this.platform; }
+    public override get MJCoreSchemaName(): string { return '__mj'; }
+    public override async CommitTransaction(): Promise<void> { await super.CommitTransaction(); this.releaseLock(); }
+    public override async RollbackTransaction(): Promise<void> { await super.RollbackTransaction(); this.releaseLock(); }
+    public override async CreateIndependentInstance(): Promise<this> { return this; }
+    public override async ReleaseIndependentInstance(): Promise<void> { return undefined; }
     public override QuoteIdentifier(name: string): string {
         return this.platform === 'postgresql' ? `"${name}"` : `[${name}]`;
     }
-
     public override QuoteSchemaAndView(schema: string, name: string): string {
-        return this.platform === 'postgresql' ? `"${schema}"."${name}"` : `[${schema}].[${name}]`;
+        return `${this.QuoteIdentifier(schema)}.${this.QuoteIdentifier(name)}`;
     }
-
     public override BuildParameterPlaceholder(index: number): string {
         return this.platform === 'postgresql' ? `$${index + 1}` : `@p${index}`;
     }
-
     public override EntityByName(name: string): EntityInfo | undefined {
         return name === 'MJ: Process Runs' ? this.processRunEntity : undefined;
     }
 
-    public override async GetEntityObject<T extends BaseEntity>(entityName: string): Promise<T> {
-        if (entityName !== 'MJ: Process Runs') {
-            throw new Error(`Unexpected entity '${entityName}'`);
-        }
-        const provider = this;
-        const entity = {
-            ID: '',
-            Status: 'Pending' as MJProcessRunEntity['Status'],
-            CancellationRequested: false,
-            ProcessedItems: 0,
-            EndTime: null as Date | null,
-            ResultSummary: null as string | null,
+    public override async GetEntityObject<T extends BaseEntity>(): Promise<T> {
+        const loaded: StoredRunRow = { ...this.Row, ID: '' };
+        const entity = Object.assign({ ...loaded }, {
             LatestResult: { CompleteMessage: '' },
-            Load: vi.fn(async (id: string) => {
-                if (id !== provider.Row.ID) {
+            Load: async (id: string): Promise<boolean> => {
+                if (id !== this.Row.ID) {
                     return false;
                 }
-                entity.ID = provider.Row.ID;
-                entity.Status = provider.Row.Status;
-                entity.CancellationRequested = provider.Row.CancellationRequested;
-                entity.ProcessedItems = provider.Row.ProcessedItems;
-                entity.EndTime = provider.Row.EndTime;
-                entity.ResultSummary = provider.Row.ResultSummary;
-                if (provider.BeforeFirstUpdate) {
-                    const hook = provider.BeforeFirstUpdate;
-                    provider.BeforeFirstUpdate = undefined;
-                    hook();
+                Object.assign(loaded, this.Row);
+                Object.assign(entity, this.Row);
+                const hook = this.AfterFirstLoad;
+                this.AfterFirstLoad = undefined;
+                hook?.();
+                return true;
+            },
+            Save: async (): Promise<boolean> => {
+                if (!this.CanUpdate) {
+                    entity.LatestResult = { CompleteMessage: 'user does not have permission to Update' };
+                    return false;
                 }
+                const changed = (Object.keys(loaded) as Array<keyof StoredRunRow>).filter((k) => entity[k] !== loaded[k]);
+                Object.assign(this.Row, Object.fromEntries(changed.map((k) => [k, entity[k]])));
+                this.SavedFields.push(changed);
                 return true;
-            }),
-            Save: vi.fn(async () => {
-                provider.FullEntitySaveCalls++;
-                // BaseEntity.Save() persists every loaded field of the in-memory entity
-                provider.Row.Status = entity.Status;
-                provider.Row.CancellationRequested = entity.CancellationRequested;
-                provider.Row.ProcessedItems = entity.ProcessedItems;
-                provider.Row.EndTime = entity.EndTime;
-                provider.Row.ResultSummary = entity.ResultSummary;
-                return true;
-            }),
-        };
+            },
+        });
+        // Only the members the operations use are present
         return entity as unknown as T;
     }
 
-    public override async ExecuteSQL<T>(query: string, parameters: unknown[] = []): Promise<Array<T>> {
-        this.SqlCalls.push({ sql: query, params: parameters });
-        const normalized = query.trim();
-        if (/^UPDATE\b/i.test(normalized)) {
-            const targetId = parameters[0];
-            const allowedStatuses = parameters.slice(1) as string[];
-            const setsTrue = /SET\s+[\["]?CancellationRequested[\]"]?\s*=\s*(1|TRUE)\b/i.test(normalized);
-            const setsFalse = /SET\s+[\["]?CancellationRequested[\]"]?\s*=\s*(0|FALSE)\b/i.test(normalized);
-            if (targetId === this.Row.ID && allowedStatuses.includes(this.Row.Status)) {
-                if (setsTrue) {
-                    this.Row.CancellationRequested = true;
-                } else if (setsFalse) {
-                    this.Row.CancellationRequested = false;
-                }
-            }
-            return [];
+    public override async ExecuteSQL<T>(query: string): Promise<Array<T>> {
+        this.SqlCalls.push(query);
+        if (!/^SELECT\b/.test(query)) {
+            throw new Error(`Unexpected SQL: ${query}`);
         }
-        throw new Error(`Unexpected SQL: ${query}`);
+        this.rowLocked = this.Depth > 0;
+        return [];
     }
 }
+
+const runRow = (overrides: Partial<StoredRunRow> = {}): StoredRunRow => ({
+    ID: 'run-1', Status: 'Running', CancellationRequested: false, ProcessedItems: 1, EndTime: null, ResultSummary: null, ...overrides,
+});
 
 function makeContext(provider: IMetadataProvider): RemoteOpServerContext {
     return {
@@ -156,143 +132,75 @@ function makeContext(provider: IMetadataProvider): RemoteOpServerContext {
     };
 }
 
-describe('RecordProcessControlOperations — concurrent completion safety', () => {
-    it.each<DatabasePlatform>(['sqlserver', 'postgresql'])(
-        'PauseRun/CancelRun never reverts a concurrently completed Process Run back to Running (%s)',
-        async (platform) => {
-            const endTime = new Date('2026-12-22T06:00:00Z');
-            const row: StoredRunRow = {
-                ID: 'run-1',
-                Status: 'Running',
-                CancellationRequested: false,
-                ProcessedItems: 1,
-                EndTime: null,
-                ResultSummary: null,
-            };
-            const provider = new ProcessRunDbProvider(row, platform);
-            // Reproduce TLA+ trace S6->S7->S8: CompleteRun commits Status='Completed' right after op loads the row
-            provider.BeforeFirstUpdate = () => {
-                row.Status = 'Completed';
-                row.EndTime = endTime;
-                row.ProcessedItems = 2;
-                row.ResultSummary = '{"Attempted":2}';
-            };
+const OPERATIONS = [
+    ['PauseRun', RecordProcessPauseRunServerOperation, false],
+    ['CancelRun', RecordProcessCancelRunServerOperation, false],
+    ['ResumeRun', RecordProcessResumeRunServerOperation, true],
+] as const;
 
-            const pauseOut = await new RecordProcessPauseRunServerOperation().ExecuteServer(
-                { processRunID: 'run-1' },
-                makeContext(provider),
-            );
-
-            expect(row.Status).toBe('Completed');
-            expect(row.EndTime).toBe(endTime);
-            expect(row.ProcessedItems).toBe(2);
-            expect(row.ResultSummary).toBe('{"Attempted":2}');
-            expect(row.CancellationRequested).toBe(false);
-            expect(pauseOut.Output?.status).toBe('Completed');
-            expect(provider.FullEntitySaveCalls).toBe(0);
-            expect(provider.SqlCalls).toHaveLength(1);
-        },
-    );
-
-    it('CancelRun also does not revert a concurrently failed run', async () => {
-        const endTime = new Date('2026-12-22T06:05:00Z');
-        const row: StoredRunRow = {
-            ID: 'run-2',
-            Status: 'Running',
-            CancellationRequested: false,
-            ProcessedItems: 1,
-            EndTime: null,
-            ResultSummary: null,
-        };
-        const provider = new ProcessRunDbProvider(row, 'sqlserver');
-        provider.BeforeFirstUpdate = () => {
-            row.Status = 'Failed';
-            row.EndTime = endTime;
-            row.ProcessedItems = 1;
-        };
-
-        const cancelOut = await new RecordProcessCancelRunServerOperation().ExecuteServer(
-            { processRunID: 'run-2' },
-            makeContext(provider),
-        );
-
-        expect(row.Status).toBe('Failed');
-        expect(row.EndTime).toBe(endTime);
-        expect(row.CancellationRequested).toBe(false);
-        expect(cancelOut.Output?.status).toBe('Failed');
-        expect(provider.FullEntitySaveCalls).toBe(0);
+describe('RecordProcessControlOperations', () => {
+    it.each(OPERATIONS)('%s fails and leaves the run untouched when the caller may not update Process Runs', async (_name, Operation, flag) => {
+        const provider = new ProcessRunDbProvider(runRow({ CancellationRequested: flag }));
+        provider.CanUpdate = false;
+        const out = await new Operation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+        expect(out.Success).toBe(false);
+        expect(out.ErrorMessage).toContain('permission to Update');
+        expect(provider.Row.CancellationRequested).toBe(flag);
     });
 
-    it('updates only CancellationRequested via conditional SQL on an active run, and clears it on ResumeRun for a paused run', async () => {
-        const row: StoredRunRow = {
-            ID: 'run-3',
-            Status: 'Running',
-            CancellationRequested: false,
-            ProcessedItems: 5,
-            EndTime: null,
-            ResultSummary: null,
-        };
-        const provider = new ProcessRunDbProvider(row, 'postgresql');
+    it.each<[DatabasePlatform, string]>([
+        ['sqlserver', 'SELECT [ID] FROM [__mj].[ProcessRun] WITH (UPDLOCK, ROWLOCK) WHERE [ID] = @p0'],
+        ['postgresql', 'SELECT "ID" FROM "__mj"."ProcessRun" WHERE "ID" = $1 FOR UPDATE'],
+    ])('saves only CancellationRequested through the entity, under a row lock (%s)', async (platform, lockSql) => {
+        const provider = new ProcessRunDbProvider(runRow({ ProcessedItems: 5 }), platform);
+        const paused = await new RecordProcessPauseRunServerOperation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+        expect(paused.Output?.status).toBe('Running');
+        expect(provider.Row.CancellationRequested).toBe(true);
 
-        const pauseOut = await new RecordProcessPauseRunServerOperation().ExecuteServer(
-            { processRunID: 'run-3' },
-            makeContext(provider),
-        );
-        expect(pauseOut.Output?.status).toBe('Running');
-        expect(row.CancellationRequested).toBe(true);
-        expect(row.ProcessedItems).toBe(5);
-        expect(provider.FullEntitySaveCalls).toBe(0);
-        expect(provider.SqlCalls[0].sql).toContain('"__mj"."ProcessRun"');
-        expect(provider.SqlCalls[0].sql).toContain('SET "CancellationRequested" = true');
+        provider.WriteFromAnotherSession({ Status: 'Paused' });
+        const resumed = await new RecordProcessResumeRunServerOperation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+        expect(resumed.Output?.status).toBe('Paused');
+        expect(provider.Row.CancellationRequested).toBe(false);
 
-        // Worker finishes pausing the run
-        row.Status = 'Paused';
-        const resumeOut = await new RecordProcessResumeRunServerOperation().ExecuteServer(
-            { processRunID: 'run-3' },
-            makeContext(provider),
-        );
-        expect(resumeOut.Output?.status).toBe('Paused');
-        expect(row.CancellationRequested).toBe(false);
-        expect(provider.FullEntitySaveCalls).toBe(0);
-        expect(provider.SqlCalls[1].sql).toContain('SET "CancellationRequested" = false');
+        expect(provider.SqlCalls).toEqual([lockSql, lockSql]);
+        expect(provider.SavedFields).toEqual([['CancellationRequested'], ['CancellationRequested']]);
     });
 
-    it('skips saving when the run is already in a terminal status (both SQL and non-SQL providers)', async () => {
-        for (const terminalStatus of ['Completed', 'Failed', 'Cancelled'] as const) {
-            const row: StoredRunRow = {
-                ID: 'run-term',
-                Status: terminalStatus,
-                CancellationRequested: false,
-                ProcessedItems: 3,
-                EndTime: new Date('2026-12-22T06:00:00Z'),
-                ResultSummary: null,
-            };
-            const dbProvider = new ProcessRunDbProvider(row, 'sqlserver');
-            const out = await new RecordProcessPauseRunServerOperation().ExecuteServer(
-                { processRunID: 'run-term' },
-                makeContext(dbProvider),
-            );
-            expect(out.Output?.status).toBe(terminalStatus);
-            expect(dbProvider.SqlCalls).toHaveLength(0);
-            expect(dbProvider.FullEntitySaveCalls).toBe(0);
+    it('makes a completion that arrives after the status check wait until the request is saved', async () => {
+        const provider = new ProcessRunDbProvider(runRow());
+        const completedDuringRequest: boolean[] = [];
+        const write = provider.WriteFromAnotherSession.bind(provider);
+        provider.AfterFirstLoad = () => {
+            write({ Status: 'Completed', EndTime: new Date('2026-12-22T06:00:00Z'), ResultSummary: '{"Attempted":2}' });
+            completedDuringRequest.push(provider.Row.Status === 'Completed');
+        };
+        const out = await new RecordProcessPauseRunServerOperation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+        expect(completedDuringRequest).toEqual([false]);
+        expect(out.Output?.status).toBe('Running');
+        expect(provider.Row).toMatchObject({ Status: 'Completed', ResultSummary: '{"Attempted":2}' });
+    });
 
-            const saveSpy = vi.fn(async () => true);
-            const nonSqlProvider = {
-                GetEntityObject: vi.fn(async () => ({
-                    ID: 'run-term',
-                    Status: terminalStatus,
-                    CancellationRequested: false,
-                    Load: vi.fn(async () => true),
-                    Save: saveSpy,
-                })),
-            } as unknown as IMetadataProvider;
-
-            const nonSqlOut = await new RecordProcessResumeRunServerOperation().ExecuteServer(
-                { processRunID: 'run-term' },
-                makeContext(nonSqlProvider),
-            );
-            expect(nonSqlOut.Output?.status).toBe(terminalStatus);
-            expect(saveSpy).not.toHaveBeenCalled();
+    it('does not save a finished run', async () => {
+        for (const status of ['Completed', 'Failed', 'Cancelled'] as const) {
+            for (const [, Operation, flag] of OPERATIONS) {
+                const provider = new ProcessRunDbProvider(runRow({ Status: status, CancellationRequested: flag }));
+                const out = await new Operation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+                expect(out.Output?.status).toBe(status);
+                expect(provider.SavedFields).toEqual([]);
+                expect(provider.Row.CancellationRequested).toBe(flag);
+            }
         }
+    });
+
+    it('saves through the entity on a provider without transactions', async () => {
+        const run = {
+            ID: 'run-1', Status: 'Running', CancellationRequested: false,
+            Load: vi.fn(async () => true), Save: vi.fn(async () => true),
+        };
+        const provider = { GetEntityObject: vi.fn(async () => run) } as unknown as IMetadataProvider;
+        const out = await new RecordProcessCancelRunServerOperation().ExecuteServer({ processRunID: 'run-1' }, makeContext(provider));
+        expect(out.Output?.status).toBe('Running');
+        expect(run.CancellationRequested).toBe(true);
+        expect(run.Save).toHaveBeenCalledTimes(1);
     });
 });

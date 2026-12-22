@@ -21,7 +21,6 @@ import type {
 } from './ServiceBusGateway';
 
 const SESSION_ACCEPT_PROBE_WAIT_MS = 250;
-const MAX_CACHED_SCHEDULED_SEQS = 1_024;
 
 type SdkSequenceNumber = Awaited<ReturnType<ServiceBusSender['scheduleMessages']>>[number];
 
@@ -107,6 +106,7 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
     private readonly tracked = new Map<string, TrackedHandle>();
     private readonly dlqTracked = new Map<string, TrackedHandle>();
     private readonly activeSessions = new Map<string, ActiveSession>();
+    /** SDK sequence numbers of scheduled messages, held until the message is cancelled or released. */
     private readonly scheduledSequenceNumbers = new Map<string, SdkSequenceNumber>();
     private readonly closedReceivers = new WeakSet<ServiceBusReceiver>();
 
@@ -195,12 +195,6 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
             const seqStr = seq.toString();
             const cacheKey = `${request.TopicName}\0${seqStr}`;
             this.scheduledSequenceNumbers.set(cacheKey, seq);
-            if (this.scheduledSequenceNumbers.size > MAX_CACHED_SCHEDULED_SEQS) {
-                const oldest = this.scheduledSequenceNumbers.keys().next().value;
-                if (oldest !== undefined) {
-                    this.scheduledSequenceNumbers.delete(oldest);
-                }
-            }
             return seqStr;
         } catch (error) {
             throw ToGatewayError(error, 'ServiceBus scheduleMessages');
@@ -223,6 +217,10 @@ export class SdkServiceBusGateway implements ServiceBusGateway {
             }
             throw ToGatewayError(error, 'ServiceBus cancelScheduledMessages');
         }
+    }
+
+    public ReleaseScheduled(topicName: string, sequenceNumber: string): void {
+        this.scheduledSequenceNumbers.delete(`${topicName}\0${sequenceNumber}`);
     }
 
     public async Receive(request: ServiceBusReceiveRequest): Promise<ServiceBusReceivedRecord[]> {

@@ -287,3 +287,28 @@ describe('SqsTransportConsumer.DeadLetter', () => {
         expect(sqs.Calls).toHaveLength(callsBefore);
     });
 });
+
+describe('SqsTransportConsumer tracking after a lost lease', () => {
+    it('releases the message when ExtendLease reports the lease as lost', async () => {
+        await send(1);
+        for (let i = 0; i < 3; i++) {
+            const [delivery] = await consumer.Receive(1, 0, signal);
+            sqs.Advance(61);
+            expect(await consumer.ExtendLease(delivery, 60)).toBe('Lost');
+        }
+        expect(consumer.TrackedCount).toBe(0);
+    });
+
+    it('releases a message whose lease ran out without a settle when the next message arrives, and keeps an extended one', async () => {
+        await send(1);
+        await send(2);
+        const [, extended] = await consumer.Receive(10, 0, signal);
+        sqs.Advance(40);
+        expect(await consumer.ExtendLease(extended, 60)).toBe('Held');
+        sqs.Advance(30);
+        await send(3);
+        await consumer.Adopt((await sqs.Receive({ QueueUrl: r.QueueUrl, MaxMessages: 1, WaitTimeSeconds: 0, VisibilityTimeoutSeconds: 60, Signal: signal }))[0]);
+        expect(consumer.TrackedCount).toBe(2);
+        expect(await consumer.DeadLetter(extended, 'Rejected', null)).toMatchObject({ Kind: 'Settled' });
+    });
+});

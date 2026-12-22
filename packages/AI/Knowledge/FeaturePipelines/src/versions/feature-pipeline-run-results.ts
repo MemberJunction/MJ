@@ -21,6 +21,8 @@ export interface FeaturePipelineRecordResult extends RecordResult {
     PipelineVersion?: number | null;
     /** Feature Pipelines: the pin the record was computed under; the run result reports it. */
     PipelinePin?: FeaturePipelineRunPin;
+    /** The answer came from the pipeline's escalation target, so `PipelinePin` is the target's pin. */
+    Escalated?: boolean;
     /**
      * A stale value this run did not re-derive: outside its budgeted slice, over its budget, or the lease is held by
      * another run (PR 5 D5-14, D5-41). The record is `Skipped` with no prompt call and no watermark, so a later run

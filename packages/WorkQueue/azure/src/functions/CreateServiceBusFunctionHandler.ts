@@ -134,8 +134,9 @@ class TriggerContextGateway implements ServiceBusGateway {
         return true;
     }
 
+    /** A session message holds a session lock, which `renewMessageLock` refuses to renew. */
     public async RenewLock(request: ServiceBusSettleRequest): Promise<Date | null> {
-        const msg = this.deps.Records.get(request.LockToken);
+        const msg = request.SessionId ? undefined : this.deps.Records.get(request.LockToken);
         if (msg && this.deps.Actions?.renewMessageLock) {
             const renewed = await this.deps.Actions.renewMessageLock(msg);
             return renewed instanceof Date ? renewed : new Date(Date.now() + 60_000);
@@ -326,6 +327,7 @@ export function CreateServiceBusFunctionHandler<TPayload extends WorkJson = Work
             ...(baseGateway.CancelScheduled
                 ? { CancelScheduled: (topicName, seq) => baseGateway.CancelScheduled!(topicName, seq) }
                 : {}),
+            ReleaseScheduled: (topicName, seq) => baseGateway.ReleaseScheduled?.(topicName, seq),
             Receive: (request) => baseGateway.Receive(request),
             Complete: async (request) => {
                 const ok = await baseGateway.Complete(request);

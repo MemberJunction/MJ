@@ -162,7 +162,7 @@ describe('AzureTransportOperator', () => {
         expect(fake.DeadLetters(r.ServiceBusTopicName, r.SubscriptionName).map((m) => m.MessageId)).toEqual([TestMessage(1).MessageID]);
     });
 
-    it('returns Changed: false when CompleteDeadLetter returns false due to stale lock in Replay and Discard', async () => {
+    it('reports an unchanged Discard, and a done Replay with a remaining dead letter, when the dead-letter lock is stale', async () => {
         await seedDeadLetter(10, { [DEAD_LETTER_ATTRIBUTES.Reason]: 'Fatal', [DEAD_LETTER_ATTRIBUTES.Attempts]: '1' }, 's-10');
 
         const staleGateway = new FakeServiceBusGateway()
@@ -201,6 +201,6 @@ describe('AzureTransportOperator', () => {
 
         const staleOp = new AzureTransportOperator(staleGateway, staleGateway, { Now: () => staleGateway.Now });
         expect(await staleOp.Discard(binding, msg.MessageID, 'skip', 'user-1')).toEqual({ Supported: true, Changed: false });
-        expect(await staleOp.Replay(binding, msg.MessageID, 'user-1', 'retry')).toEqual({ Supported: true, Changed: false });
+        expect(await staleOp.Replay(binding, msg.MessageID, 'user-1', 'retry')).toEqual({ Supported: true, Changed: true, DeadLetterRemains: true });
     });
 });

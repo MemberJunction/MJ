@@ -426,7 +426,9 @@ export async function CheckSchemaSharedByOtherApps(
         // A first install has no app row yet, so excludeAppId is ''; `ID <> ''` fails to convert
         // to uniqueidentifier on SQL Server and would turn every such check into CheckFailed.
         (excludeAppId ? `AND ID <> '${EscapeSQLString(excludeAppId)}' ` : '') +
-        `AND Status <> 'Removed'`,
+        `AND Status <> 'Removed' ` +
+        // A co-tenant whose removal is past its database cleanup no longer uses the schema.
+        `AND (Status <> 'Removing' OR LastCompletedStep IS NULL OR LastCompletedStep NOT IN ('DbCleanupDone','FilesRemoved'))`,
       ResultType: 'simple',
     },
     contextUser,

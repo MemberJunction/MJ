@@ -91,7 +91,7 @@ export class AzureTransportOperator implements ITransportOperator {
             });
             const completed = await this.gateway.CompleteDeadLetter(config.ServiceBusTopicName, config.SubscriptionName, Match.Raw.LockToken);
             if (!completed) {
-                return { Supported: true, Changed: false };
+                return { Supported: true, Changed: true, DeadLetterRemains: true };
             }
             settledToken = Match.Raw.LockToken;
             return { Supported: true, Changed: true };

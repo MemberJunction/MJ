@@ -70,9 +70,10 @@ vi.mock('../install/history-recorder.js', async (importOriginal) => {
     const { MockHistoryRecorder } = await import('./helpers/history-recorder-mock.js');
     return MockHistoryRecorder(await importOriginal());
 });
+const runViewMock = vi.hoisted(() => vi.fn(async (_p: { EntityName: string; ExtraFilter?: string }) => ({ Success: true, Results: [] as unknown[] })));
 vi.mock('@memberjunction/core', () => ({
     Metadata: class { async CreateTransactionGroup() { return { Submit: async () => true }; } },
-    RunView: class {},
+    RunView: class { async RunView(params: { EntityName: string; ExtraFilter?: string }) { return runViewMock(params); } },
     BaseEntity: class {},
     DatabaseProviderBase: class {},
 }));
@@ -80,7 +81,7 @@ vi.mock('@memberjunction/core', () => ({
 import { InstallApp, UpgradeApp, RemoveApp, EnableApp, DisableApp } from '../install/install-orchestrator.js';
 import type { OrchestratorContext } from '../install/install-orchestrator.js';
 import { FetchManifestFromGitHub, DownloadMigrations, GetLatestVersion, DescribeUnresolvedVersion, ListGitHubReleases, ListGitHubTags, ValidateGitHubTag } from '../github/github-client.js';
-import { CreateAppSchema, SchemaExists } from '../install/schema-manager.js';
+import { CreateAppSchema, DropAppSchema, SchemaExists } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
 import { AddAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, RemoveAppPackages } from '../install/package-manager.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveServerDynamicPackages } from '../install/config-manager.js';
@@ -123,7 +124,9 @@ function serveManifests(byRepoUrl: Record<string, string>): void {
 
 const context = {
     ContextUser: {},
-    DatabaseProvider: { Dialect: { PlatformKey: 'sqlserver', CanonicalSchemaName: (s: string) => s } },
+    DatabaseProvider: { Dialect: { PlatformKey: 'sqlserver', CanonicalSchemaName: (s: string) => s },
+        ExecuteSQL: async () => [], BeginTransaction: async () => undefined, CommitTransaction: async () => undefined,
+        RollbackTransaction: async () => undefined, CreateTransactionGroup: async () => ({ Submit: async () => true }) },
     DatabaseConfig: {},
     GitHubOptions: {},
     RepoRoot: '/tmp/test-repo',
@@ -654,46 +657,84 @@ describe('TLA+ state-machine safety regressions (Install / Upgrade / Remove)', (
         expect(vi.mocked(SetAppStatus)).not.toHaveBeenCalled();
     });
 
-    it('RemoveApp: serializes concurrent DB cleanup on the same shared schema so co-tenant checks never overlap and neither drops while peer is Removing', async () => {
-        const { DropAppSchema } = await import('../install/schema-manager.js');
-        let activeDbChecks = 0;
-        let maxConcurrentDbChecks = 0;
-        const sharedApps = new Map<string, Record<string, unknown>>([
-            ['app-a', { ID: 'app-a-id', Name: 'app-a', Version: '1.0.0', Status: 'Active', RepositoryURL: 'https://github.com/test/app-a', SchemaName: 'shared_schema', ManifestJSON: manifestJSON('app-a') }],
-            ['app-b', { ID: 'app-b-id', Name: 'app-b', Version: '1.0.0', Status: 'Active', RepositoryURL: 'https://github.com/test/app-b', SchemaName: 'shared_schema', ManifestJSON: manifestJSON('app-b') }],
+    it('UpgradeApp: names the command that repeats the dependency step when the dependency records could not be written', async () => {
+        const v2WithDeps = JSON.stringify({ ...JSON.parse(manifestJSON('app-x', '2.0.0')), dependencies: { 'dep-a': '^1.0.0' } });
+        serveManifests({ 'https://github.com/test/app-x': v2WithDeps });
+        vi.mocked(ListInstalledApps).mockResolvedValue([
+            { ID: 'dep-a-id', Name: 'dep-a', Version: '1.0.0', Status: 'Active', RepositoryURL: 'https://github.com/test/dep-a', ManifestJSON: manifestJSON('dep-a') } as never,
         ]);
-        vi.mocked(FindInstalledApp).mockImplementation(async (_u, name) => ({ ...(sharedApps.get(name) ?? {}) }) as never);
-        vi.mocked(SetAppStatus).mockImplementation(async (_u, id, status) => {
-            for (const row of sharedApps.values()) {
-                if (row.ID === id) row.Status = status;
-            }
+        trackRow({
+            ID: 'app-x-id', Name: 'app-x', Version: '1.0.0', Status: 'Active', LastCompletedStep: null, LastCompletedStepTargetVersion: null,
+            RepositoryURL: 'https://github.com/test/app-x', SchemaName: 'test_app_x', ManifestJSON: manifestJSON('app-x', '1.0.0'),
         });
-        vi.mocked(UpdateAppRecord).mockImplementation(async (_u, id, updates) => {
-            for (const row of sharedApps.values()) {
-                if (row.ID === id) Object.assign(row, updates);
-            }
+        vi.mocked(ReplaceAppDependenciesAtomically).mockResolvedValue(false);
+        const warnings: string[] = [];
+
+        await UpgradeApp({ AppName: 'app-x' }, { ...context, Callbacks: { OnWarn: (_phase, message) => { warnings.push(message); } } });
+
+        expect(warnings.find((w) => w.includes('dependency records'))).toContain("'mj app upgrade app-x --reapply'");
+    });
+});
+
+describe('RemoveApp — apps that share one schema', () => {
+    type SharedRow = { ID: string; Name: string; Status: string; LastCompletedStep: string | null } & Record<string, unknown>;
+    let rows: SharedRow[];
+    const rowOf = (key: string): SharedRow => rows.find((r) => r.ID === key || r.Name === key)!;
+
+    beforeEach(async () => {
+        vi.clearAllMocks();
+        baseHappyPathStubs();
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
+        rows = ['app-a', 'app-b'].map((name) => ({
+            ID: `${name}-id`, Name: name, Version: '1.0.0', Status: 'Active', LastCompletedStep: null,
+            RepositoryURL: `https://github.com/test/${name}`, SchemaName: 'shared_schema', ManifestJSON: manifestJSON(name),
+        }));
+        vi.mocked(FindInstalledApp).mockImplementation(async (_u, name) => ({ ...rowOf(name) }) as never);
+        vi.mocked(SetAppStatus).mockImplementation(async (_u, id, status) => { rowOf(id).Status = status; });
+        vi.mocked(SetAppStep).mockImplementation(async (_u, id, step) => { rowOf(id).LastCompletedStep = step; });
+        vi.mocked(UpdateAppRecord).mockImplementation(async (_u, id, updates) => { Object.assign(rowOf(id), updates); });
+        // The real share check runs; the query is answered from the rows by the status and step names in its filter.
+        const real = await vi.importActual<typeof import('../install/history-recorder.js')>('../install/history-recorder.js');
+        vi.mocked(CheckSchemaSharedByOtherApps).mockImplementation(real.CheckSchemaSharedByOtherApps);
+        runViewMock.mockImplementation(async ({ EntityName, ExtraFilter = '' }) => {
+            const finishedStep = (r: SharedRow) =>
+                r.Status === 'Removing' && ExtraFilter.includes("'Removing'") && ExtraFilter.includes(`'${r.LastCompletedStep}'`);
+            const matches = (r: SharedRow) => !ExtraFilter.includes(`ID <> '${r.ID}'`) && r.Status !== 'Removed' && !finishedStep(r);
+            return { Success: true, Results: EntityName === 'MJ: Open Apps' ? rows.filter(matches) : [] };
         });
+    });
+
+    it('drops the schema exactly once when both apps are removed at the same time', async () => {
+        const results = await Promise.all([RemoveApp({ AppName: 'app-a' }, context), RemoveApp({ AppName: 'app-b' }, context)]);
+
+        expect(results.map((r) => r.Success)).toEqual([true, true]);
+        expect(rows.map((r) => r.Status)).toEqual(['Removed', 'Removed']);
+        expect(vi.mocked(DropAppSchema)).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the schema when the app removed at the same time keeps its data', async () => {
         vi.mocked(RunPackageInstallAsync).mockImplementation(async () => {
-            await new Promise((resolve) => setTimeout(resolve, 40));
-            return { Success: true } as never;
-        });
-        vi.mocked(CheckSchemaSharedByOtherApps).mockImplementation(async (_u, _schema, excludeId) => {
-            activeDbChecks++;
-            maxConcurrentDbChecks = Math.max(maxConcurrentDbChecks, activeDbChecks);
-            await new Promise((resolve) => setTimeout(resolve, 15));
-            const hasOtherNonRemoved = [...sharedApps.values()].some((r) => r.ID !== excludeId && r.Status !== 'Removed');
-            activeDbChecks--;
-            return { Shared: hasOtherNonRemoved, CheckFailed: false };
+            // app-b is removed while app-a, whose data is kept, is between its database cleanup and its last write.
+            if (rowOf('app-b').Status === 'Active') {
+                await RemoveApp({ AppName: 'app-b' }, context);
+            }
+            return { Success: true };
         });
 
-        const [resA, resB] = await Promise.all([
-            RemoveApp({ AppName: 'app-a' }, context),
-            RemoveApp({ AppName: 'app-b' }, context),
-        ]);
+        await RemoveApp({ AppName: 'app-a', KeepData: true }, context);
 
-        expect(resA.Success).toBe(true);
-        expect(resB.Success).toBe(true);
-        expect(maxConcurrentDbChecks).toBe(1);
+        expect(rows.map((r) => r.Status)).toEqual(['Removed', 'Removed']);
         expect(vi.mocked(DropAppSchema)).not.toHaveBeenCalled();
+    });
+
+    it('drops the data of an app that is already Removed while its schema exists', async () => {
+        rows.forEach((r) => { r.Status = 'Removed'; });
+        vi.mocked(SchemaExists).mockResolvedValue(true);
+
+        const result = await RemoveApp({ AppName: 'app-a' }, context);
+
+        expect(result.Success).toBe(true);
+        expect(vi.mocked(DropAppSchema)).toHaveBeenCalledTimes(1);
+        expect(rowOf('app-a').Status).toBe('Removed');
     });
 });

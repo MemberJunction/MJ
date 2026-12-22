@@ -1,6 +1,7 @@
 import type {
     ITransportConsumer, LeaseExtension, ReceivedDelivery, SettleResult, SubscriptionBinding, WorkJson, WorkMessage, WorkProgress,
 } from '@memberjunction/work-queue-core';
+import { LEASE_EXPIRY_GRACE_MS } from '@memberjunction/work-queue-core';
 import { ReadAzureSubscriptionConfig, type AzureSubscriptionConfig } from '../config';
 import { ParseEnvelopeBody, SerializeEnvelope, SessionIdFor } from '../envelope';
 import { ToGatewayError } from '../gateway/errors';
@@ -26,6 +27,7 @@ interface TrackedDelivery {
     Raw: ServiceBusReceivedRecord;
     Envelope: WorkMessage;
     ReceivedAt: number;
+    LockExpiresAt: number;
 }
 
 export class ServiceBusTransportConsumer<TPayload extends WorkJson = WorkJson> implements ITransportConsumer<TPayload> {
@@ -96,8 +98,9 @@ export class ServiceBusTransportConsumer<TPayload extends WorkJson = WorkJson> i
         }
         const receivedAt = this.now();
         const deliveryKey = `${envelope.MessageID}:${record.LockToken}`;
-        this.tracked.set(deliveryKey, { Raw: record, Envelope: envelope, ReceivedAt: receivedAt });
         const lockExpiresMs = record.LockedUntilUtc ?? (receivedAt + this.binding.Policy.LeaseSeconds * 1000);
+        this.releaseExpired(receivedAt);
+        this.tracked.set(deliveryKey, { Raw: record, Envelope: envelope, ReceivedAt: receivedAt, LockExpiresAt: lockExpiresMs });
         return {
             Message: envelope as WorkMessage<TPayload>,
             DeliveryID: envelope.MessageID,
@@ -108,12 +111,16 @@ export class ServiceBusTransportConsumer<TPayload extends WorkJson = WorkJson> i
         };
     }
 
-    public async ExtendLease(delivery: ReceivedDelivery<TPayload>, _leaseSeconds: number, _progress?: WorkProgress): Promise<LeaseExtension> {
+    public async ExtendLease(delivery: ReceivedDelivery<TPayload>, leaseSeconds: number, _progress?: WorkProgress): Promise<LeaseExtension> {
         const settleReq = this.settleRequestFor(delivery);
         const key = this.deliveryKey(delivery);
         try {
             const renewedUntil = await this.gateway.RenewLock(settleReq);
             if (renewedUntil !== null) {
+                const tracked = this.tracked.get(key);
+                if (tracked) {
+                    tracked.LockExpiresAt = Math.max(renewedUntil.getTime(), this.now() + leaseSeconds * 1000);
+                }
                 return 'Held';
             }
             this.tracked.delete(key);
@@ -188,7 +195,9 @@ export class ServiceBusTransportConsumer<TPayload extends WorkJson = WorkJson> i
             };
         }
         const result = await this.settle(delivery, 'Pending', () => this.gateway.Complete(settleReq));
-        if (result.Kind === 'LeaseLost' && sequenceNumber !== '' && sequenceNumber !== '0' && this.gateway.CancelScheduled) {
+        if (result.Kind !== 'LeaseLost') {
+            this.gateway.ReleaseScheduled?.(this.config.ServiceBusTopicName, sequenceNumber);
+        } else if (sequenceNumber !== '' && sequenceNumber !== '0' && this.gateway.CancelScheduled) {
             await this.gateway.CancelScheduled(this.config.ServiceBusTopicName, sequenceNumber).catch(() => undefined);
         }
         return result;
@@ -221,6 +230,15 @@ export class ServiceBusTransportConsumer<TPayload extends WorkJson = WorkJson> i
 
     public async Close(): Promise<void> {
         this.tracked.clear();
+    }
+
+    /** Releases deliveries the runtime has given up on: their lock, plus the runtime's grace period, has passed. */
+    private releaseExpired(now: number): void {
+        for (const [key, tracked] of this.tracked) {
+            if (tracked.LockExpiresAt + LEASE_EXPIRY_GRACE_MS < now) {
+                this.tracked.delete(key);
+            }
+        }
     }
 
     private totalAttempts(record: ServiceBusReceivedRecord): number {

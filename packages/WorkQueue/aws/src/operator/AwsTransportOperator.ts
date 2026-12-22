@@ -70,9 +70,8 @@ export class AwsTransportOperator implements ITransportOperator {
                 },
                 ...(config.IsFifo ? { MessageGroupId: MessageGroupIdFor(Match.Envelope), MessageDeduplicationId: `${Match.Envelope.MessageID}:replay:${this.now()}` } : {}),
             });
-            const deleted = await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
-            removed = deleted;
-            return { Supported: true, Changed: deleted };
+            removed = await this.sqs.Delete(config.DeadLetterQueueUrl, Match.Raw.ReceiptHandle);
+            return { Supported: true, Changed: true, ...(removed ? {} : { DeadLetterRemains: true }) };
         } finally {
             // A match that stayed on the queue (unreadable body, or the delete failed) must become visible again too.
             await RestoreVisibility(this.sqs, config.DeadLetterQueueUrl, Items, removed ? Match?.Raw.ReceiptHandle : undefined);

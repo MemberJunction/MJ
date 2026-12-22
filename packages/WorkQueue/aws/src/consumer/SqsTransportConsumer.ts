@@ -1,6 +1,7 @@
 import type {
     ITransportConsumer, LeaseExtension, ReceivedDelivery, SettleResult, SubscriptionBinding, WorkJson, WorkMessage, WorkProgress,
 } from '@memberjunction/work-queue-core';
+import { LEASE_EXPIRY_GRACE_MS } from '@memberjunction/work-queue-core';
 import { ReadAwsSubscriptionConfig, type AwsSubscriptionConfig } from '../config';
 import { RECEIVE_GUARD_MARGIN } from '../margins';
 import { ParseEnvelopeBody } from '../envelope';
@@ -21,6 +22,7 @@ export interface SqsConsumerOptions {
 interface Tracked {
     Raw: SqsReceivedMessage;
     ReceivedAt: number;
+    LeaseExpiresAt: number;
 }
 
 export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implements ITransportConsumer<TPayload> {
@@ -72,7 +74,9 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
             return null;
         }
         const receivedAt = this.now();
-        this.tracked.set(this.trackingKey(message.MessageId, message.ReceiptHandle), { Raw: message, ReceivedAt: receivedAt });
+        this.releaseExpired(receivedAt);
+        const leaseExpiresAt = receivedAt + this.binding.Policy.LeaseSeconds * 1000;
+        this.tracked.set(this.trackingKey(message.MessageId, message.ReceiptHandle), { Raw: message, ReceivedAt: receivedAt, LeaseExpiresAt: leaseExpiresAt });
         return {
             // Trust boundary: the envelope shape is validated; the payload's shape is the handler's to validate.
             Message: envelope as WorkMessage<TPayload>,
@@ -80,25 +84,22 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
             LeaseToken: message.ReceiptHandle,
             Attempt: message.ReceiveCount,
             IsReplay: message.Attributes[REPLAY_ATTRIBUTE] === '1',
-            LeaseExpiresAt: new Date(receivedAt + this.binding.Policy.LeaseSeconds * 1000),
+            LeaseExpiresAt: new Date(leaseExpiresAt),
         };
     }
 
     /** Throws on a retryable SQS error: the runtime retries on its next heartbeat tick (03 §3.2). Never 'Cancelled'. */
     public async ExtendLease(delivery: ReceivedDelivery<TPayload>, leaseSeconds: number, _progress?: WorkProgress): Promise<LeaseExtension> {
         const seconds = Math.min(leaseSeconds, this.windowLeftSeconds(delivery));
-        if (seconds <= 0) {
+        if (seconds <= 0 || !(await this.tryExtend(delivery, seconds))) {
+            this.tracked.delete(this.trackingKey(delivery.DeliveryID, delivery.LeaseToken));
             return 'Lost';
         }
-        try {
-            return (await this.gateway.ChangeVisibility(this.config.QueueUrl, delivery.LeaseToken, seconds)) ? 'Held' : 'Lost';
-        } catch (error) {
-            const mapped = ToGatewayError(error, 'SQS ChangeMessageVisibility');
-            if (mapped.Retryable) {
-                throw mapped;
-            }
-            return 'Lost';
+        const tracked = this.tracked.get(this.trackingKey(delivery.DeliveryID, delivery.LeaseToken));
+        if (tracked) {
+            tracked.LeaseExpiresAt = this.now() + seconds * 1000;
         }
+        return 'Held';
     }
 
     public async Complete(delivery: ReceivedDelivery<TPayload>): Promise<SettleResult> {
@@ -158,6 +159,28 @@ export class SqsTransportConsumer<TPayload extends WorkJson = WorkJson> implemen
             QueueUrl: this.config.QueueUrl, MaxMessages: maxMessages, WaitTimeSeconds: waitSeconds,
             VisibilityTimeoutSeconds: this.binding.Policy.LeaseSeconds, Signal: signal,
         });
+    }
+
+    /** False when SQS no longer accepts the receipt handle. Throws on a retryable error. */
+    private async tryExtend(delivery: ReceivedDelivery<TPayload>, seconds: number): Promise<boolean> {
+        try {
+            return await this.gateway.ChangeVisibility(this.config.QueueUrl, delivery.LeaseToken, seconds);
+        } catch (error) {
+            const mapped = ToGatewayError(error, 'SQS ChangeMessageVisibility');
+            if (mapped.Retryable) {
+                throw mapped;
+            }
+            return false;
+        }
+    }
+
+    /** Releases deliveries the runtime has given up on: their lease, plus the runtime's grace period, has passed. */
+    private releaseExpired(now: number): void {
+        for (const [key, tracked] of this.tracked) {
+            if (tracked.LeaseExpiresAt + LEASE_EXPIRY_GRACE_MS < now) {
+                this.tracked.delete(key);
+            }
+        }
     }
 
     private trackingKey(deliveryID: string, leaseToken: string): string {

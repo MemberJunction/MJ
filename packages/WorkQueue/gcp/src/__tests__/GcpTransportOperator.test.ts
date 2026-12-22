@@ -124,7 +124,7 @@ describe('GcpTransportOperator', () => {
         expect(REPLAY_ATTRIBUTE).toBe('mj_replay');
     });
 
-    it('returns Changed: false when AcknowledgeDeadLetter returns false due to expired lease in Discard and Replay', async () => {
+    it('reports an unchanged Discard, and a done Replay with a remaining dead letter, when the dead-letter ack is stale', async () => {
         await seedDeadLetter(20, { [DEAD_LETTER_ATTRIBUTES.Reason]: 'Fatal', [DEAD_LETTER_ATTRIBUTES.Attempts]: '2' }, 'subscriber-20');
 
         const origAck = fake.AcknowledgeDeadLetter.bind(fake);
@@ -138,7 +138,7 @@ describe('GcpTransportOperator', () => {
         expect(fake.Messages(r.DeadLetterSubscriptionName)).toHaveLength(1);
 
         const replayRes = await operator.Replay(binding, TestMessage(20).MessageID, 'user-1', 'retry');
-        expect(replayRes).toEqual({ Supported: true, Changed: false });
+        expect(replayRes).toEqual({ Supported: true, Changed: true, DeadLetterRemains: true });
         expect(fake.Messages(r.DeadLetterSubscriptionName)).toHaveLength(1);
     });
 });

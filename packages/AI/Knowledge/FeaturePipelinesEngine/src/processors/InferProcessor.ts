@@ -1502,6 +1502,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             AIPromptRunID: outcome.AIPromptRunID,
             PromptVersionHash: outcome.PromptVersionHash,
             FeatureValueCacheID: outcome.FeatureValueCacheID,
+            Escalated: true,
         }, { ...featureValues, Record: record });
         return { Result: result, FeatureValues: result.Status === 'Succeeded' ? featureValues : undefined };
     }

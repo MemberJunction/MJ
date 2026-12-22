@@ -624,6 +624,22 @@ describe('WatermarkService.UpdateWatermark — concurrent insert collision recov
         expect(dbRow.Hash).toBe('hash-newer');
     });
 
+    it('reads the colliding row from the database, not from the cache', async () => {
+        const saved: string[] = [];
+        const result = (rows: object[]) => ({ Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' });
+        const existing = { Hash: 'hash-other', LastProcessedAt: null as Date | null, Save: async () => { saved.push(existing.Hash); return true; } };
+        // The cache holds the empty result from before another process inserted the row
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => result(params.BypassCache ? [existing] : []));
+        const provider = {
+            GetEntityObject: async () => ({ NewRecord: vi.fn(), Save: async () => false, LatestResult: { CompleteMessage: 'UQ_RecordProcessWatermark_Record' } }),
+        } as unknown as IMetadataProvider;
+
+        await WatermarkService.Instance.UpdateWatermark({
+            RecordProcessID: recordProcessID, EntityID: entityID, RecordID: 'rec-cached', BasisHash: 'hash-newer', ContextUser: user, Provider: provider,
+        });
+        expect(saved).toEqual(['hash-newer']);
+    });
+
     it('deduplicates concurrent watermark writes for duplicate RecordIDs in the same batch', async () => {
         const updatedKeys: string[] = [];
         const uuidLower = '5a5a0001-0000-4000-8000-000000000099';

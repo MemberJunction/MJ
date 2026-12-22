@@ -13,8 +13,9 @@
  * start together both see each other and exactly one proceeds.
  */
 import { RunView, type IMetadataProvider } from '@memberjunction/core';
-import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
+import type { MJAIAgentRunEntity, MJAIAgentRunStepEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { JsonParse } from '@memberjunction/predictive-studio-core';
 
 import { PublishLocks, SYSTEM_CLOCK, type GateClock } from '../registry/publish-locks';
 import { ProviderTransactions } from '../registry/provider-transactions';
@@ -55,7 +56,7 @@ export class AgentSessionLockTimeoutError extends Error {
 /** A sibling run row the lock reads. */
 export type SiblingRow = Pick<MJAIAgentRunEntity, 'ID' | 'Status' | 'StartedAt' | 'LastHeartbeatAt'>;
 
-/** Persisted monotonic lease record stored on the session run's `Data` JSON under {@link AgentSessionLease.LEASE_DATA_KEY}. */
+/** Persisted monotonic lease record stored in the `OutputData` of the session run's {@link AgentSessionLease.LEASE_STEP_NAME} step. */
 export interface PersistedSessionLease {
   readonly Epoch: number;
   readonly HolderRunID: string;
@@ -73,8 +74,11 @@ export class AgentSessionLease {
   public static readonly STALE_AFTER_MINUTES = 10;
   /** The stored Query that takes the session lock and returns the database clock. */
   public static readonly LOCK_QUERY = 'Predictive Studio: Lock Agent Session';
-  /** JSON property on the session run's `Data` column holding the persisted {@link PersistedSessionLease}. */
-  public static readonly LEASE_DATA_KEY = '__psSessionLease';
+  /**
+   * The `StepName` of the session run's step that holds the {@link PersistedSessionLease}. The lease has its own row
+   * because a live run saves its `Data` column from memory, which would drop a lease another run stored there.
+   */
+  public static readonly LEASE_STEP_NAME = 'Predictive Studio session lease';
 
   /** True when `run` is `Running` and heard from within {@link STALE_AFTER_MINUTES} of `dbNow` (the database clock). */
   public static IsLive(run: LivenessRun, dbNow: Date): boolean {
@@ -167,15 +171,15 @@ export class AgentSessionLease {
   public static async WithSessionLock<T>(sessionRunId: string, work: (dbNow: Date) => Promise<T>, ctx: RegistryContext, options: SessionLockOptions): Promise<T | SessionBusy> {
     return ProviderTransactions.Run(ctx, `the turn lock of agent session ${sessionRunId}`, async () => {
       const dbNow = await AgentSessionLease.lock(sessionRunId, ctx, options.Clock ?? SYSTEM_CLOCK);
-      const sessionRun = await AgentSessionLease.loadSessionRun(sessionRunId, ctx);
-      const existingLease = sessionRun ? AgentSessionLease.parseLease(sessionRun.Data) : null;
+      const leaseStep = await AgentSessionLease.loadLeaseStep(sessionRunId, ctx);
+      const existingLease = leaseStep ? AgentSessionLease.parseLease(leaseStep.OutputData) : null;
       const siblings = await AgentSessionLease.runningSiblings(options, ctx);
       const decision = AgentSessionLease.EvaluateLease(options.CurrentRunID, siblings, dbNow, existingLease);
       if (decision.Granted === false) {
         return { kind: 'session-busy', liveRunId: decision.HolderRunID } as const;
       }
-      if (sessionRun && decision.Changed) {
-        await AgentSessionLease.persistLease(sessionRun, decision.NextLease);
+      if (leaseStep && decision.Changed) {
+        await AgentSessionLease.persistLease(leaseStep, decision.NextLease);
       }
       return work(dbNow);
     });
@@ -196,47 +200,49 @@ export class AgentSessionLease {
     return a.ID.toUpperCase().localeCompare(b.ID.toUpperCase());
   }
 
-  /** Loads the session run entity when the provider supports `GetEntityObject`. */
-  private static async loadSessionRun(sessionRunId: string, ctx: RegistryContext): Promise<MJAIAgentRunEntity | null> {
+  /**
+   * The session run's lease step, or a new unsaved one when the session has none yet (read under the lock, not cached).
+   * Null when the provider does not support `GetEntityObject`.
+   */
+  private static async loadLeaseStep(sessionRunId: string, ctx: RegistryContext): Promise<MJAIAgentRunStepEntity | null> {
     if (typeof ctx.Provider.GetEntityObject !== 'function') return null;
-    const entity = await ctx.Provider.GetEntityObject<MJAIAgentRunEntity>('MJ: AI Agent Runs', ctx.ContextUser);
-    const loaded = await entity.Load(sessionRunId);
-    return loaded ? entity : null;
+    const stored = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentRunStepEntity>({
+      EntityName: 'MJ: AI Agent Run Steps',
+      ExtraFilter: `AgentRunID='${EscapeSQLString(sessionRunId)}' AND StepName='${AgentSessionLease.LEASE_STEP_NAME}'`,
+      ResultType: 'entity_object',
+      BypassCache: true,
+    }, ctx.ContextUser);
+    if (!stored.Success) throw new Error(`Predictive Studio: reading the lease of agent session ${sessionRunId} failed: ${stored.ErrorMessage || 'unknown error'}`);
+    if (stored.Results.length > 0) return stored.Results[0];
+    const step = await ctx.Provider.GetEntityObject<MJAIAgentRunStepEntity>('MJ: AI Agent Run Steps', ctx.ContextUser);
+    step.NewRecord();
+    step.AgentRunID = sessionRunId;
+    step.StepNumber = 1; // the lowest number the column allows, so no reader takes it for the run's latest step
+    step.StepType = 'Decision';
+    step.StepName = AgentSessionLease.LEASE_STEP_NAME;
+    step.Status = 'Completed';
+    step.Success = true;
+    return step;
   }
 
-  /** Parses the persisted session lease from `AIAgentRun.Data` JSON, or null when absent or invalid. */
-  private static parseLease(data: string | null): PersistedSessionLease | null {
-    const root = AgentSessionLease.parseDataObject(data);
-    const raw = root[AgentSessionLease.LEASE_DATA_KEY];
-    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
-    const record = raw as Record<string, unknown>;
-    if (typeof record['Epoch'] !== 'number' || !Number.isInteger(record['Epoch']) || record['Epoch'] < 1) return null;
-    if (typeof record['HolderRunID'] !== 'string' || record['HolderRunID'].length === 0) return null;
-    const fenced = Array.isArray(record['FencedRunIDs'])
-      ? record['FencedRunIDs'].filter((x): x is string => typeof x === 'string' && x.length > 0)
+  /** Parses a stored lease, or null when absent or invalid. */
+  private static parseLease(stored: string | null): PersistedSessionLease | null {
+    const parsed = JsonParse.ParseJsonText(stored, 'OutputData');
+    if (!parsed.Ok || !JsonParse.IsJsonObject(parsed.Value)) return null;
+    const { Epoch, HolderRunID, FencedRunIDs } = parsed.Value;
+    if (typeof Epoch !== 'number' || !Number.isInteger(Epoch) || Epoch < 1) return null;
+    if (typeof HolderRunID !== 'string' || HolderRunID.length === 0) return null;
+    const fenced = Array.isArray(FencedRunIDs)
+      ? FencedRunIDs.filter((x): x is string => typeof x === 'string' && x.length > 0)
       : [];
-    return { Epoch: record['Epoch'], HolderRunID: record['HolderRunID'], FencedRunIDs: fenced };
+    return { Epoch, HolderRunID, FencedRunIDs: fenced };
   }
 
-  /** Merges `lease` into `sessionRun.Data` under {@link LEASE_DATA_KEY} and saves it inside the active transaction. */
-  private static async persistLease(sessionRun: MJAIAgentRunEntity, lease: PersistedSessionLease): Promise<void> {
-    const root = AgentSessionLease.parseDataObject(sessionRun.Data);
-    root[AgentSessionLease.LEASE_DATA_KEY] = lease;
-    sessionRun.Data = JSON.stringify(root);
-    if (!(await sessionRun.Save())) {
-      throw new Error(`Predictive Studio: persisting the session lease failed: ${sessionRun.LatestResult?.CompleteMessage || 'unknown error'}`);
-    }
-  }
-
-  private static parseDataObject(data: string | null): Record<string, unknown> {
-    if (!data || data.trim().length === 0) return {};
-    try {
-      const parsed: unknown = JSON.parse(data);
-      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-        ? { ...(parsed as Record<string, unknown>) }
-        : {};
-    } catch {
-      return {};
+  /** Saves `lease` on the session's lease step inside the active transaction. */
+  private static async persistLease(leaseStep: MJAIAgentRunStepEntity, lease: PersistedSessionLease): Promise<void> {
+    leaseStep.OutputData = JSON.stringify(lease);
+    if (!(await leaseStep.Save())) {
+      throw new Error(`Predictive Studio: persisting the session lease failed: ${leaseStep.LatestResult?.CompleteMessage || 'unknown error'}`);
     }
   }
 

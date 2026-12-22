@@ -344,3 +344,42 @@ describe('TaskGraphGovernanceCoordinator — pause persistence vs ApproveAndResu
         expect(pausedFrames).toHaveLength(1);
     });
 });
+
+interface BudgetEvaluator { evaluateBudgetWithState(...args: unknown[]): Promise<unknown> }
+
+describe('TaskGraphGovernanceCoordinator — a budget evaluation that began before an approval', () => {
+    it('does not pause the graph again', async () => {
+        const h = createStandaloneGovernanceHarness();
+        const coordinator = new TaskGraphGovernanceCoordinator(h.claims, {
+            Enabled: true,
+            LimitsOverride: { Budgets: { PerRun: { MaxCostUsd: 0.25 } } },
+        });
+        const settle = () => coordinator.RecordNodeSettlementAndEvaluate({
+            Provider: h.provider, ContextUser: TEST_USER, Parent: h.makeParentEntity(), Task: h.makeCompletedNode(),
+            Success: true, CostUsd: 1.0, TokensUsed: 500,
+        });
+        // Hold the second node's budget read (a database query in production) across the approval.
+        const held = createDeferred();
+        const reached = createDeferred();
+        const target = coordinator as unknown as BudgetEvaluator;
+        const original = target.evaluateBudgetWithState.bind(coordinator);
+        let calls = 0;
+        vi.spyOn(target, 'evaluateBudgetWithState').mockImplementation(async (...args) => {
+            const mine = ++calls;
+            const result = await original(...args);
+            if (mine === 1) { reached.resolve(); await held.promise; }
+            return result;
+        });
+        const slow = settle();
+        await reached.promise;
+        await settle();
+        expect(coordinator.GetGraphDiagnostics(GRAPH_ID)?.PausedByGovernance).toBe(true);
+        const approved = await coordinator.ApproveAndResumePausedGraph({
+            ParentTaskID: GRAPH_ID, Provider: h.provider, ContextUser: TEST_USER, BudgetExtension: { AdditionalCostUsd: 5.0 },
+        });
+        expect(approved.Success).toBe(true);
+        held.resolve();
+        await slow;
+        expect(ParseTaskGraphDebugState(h.parentRow.InputPayload).paused).not.toBe(true);
+    });
+});

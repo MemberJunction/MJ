@@ -124,6 +124,40 @@ describe('SdkServiceBusGateway', () => {
         expect(cancelMock).toHaveBeenCalledWith(fakeSeq);
     });
 
+    it('can cancel every scheduled copy until it is released', async () => {
+        let next = 0;
+        const cancelMock = vi.fn(async () => undefined);
+        const sender = {
+            scheduleMessages: vi.fn(async () => {
+                const text = String(++next);
+                return [{ toString: () => text }];
+            }),
+            cancelScheduledMessages: cancelMock,
+        } as unknown as ServiceBusSender;
+        const client: ServiceBusClientLike = {
+            createSender: () => sender,
+            createReceiver: vi.fn(),
+            acceptNextSession: vi.fn(),
+            close: vi.fn(async () => undefined),
+        };
+        const gateway = new SdkServiceBusGateway(client);
+        const request = {
+            TopicName: 'topic-a',
+            ScheduledEnqueueTimeUtc: new Date('2026-09-16T12:05:00.000Z'),
+            Message: { MessageId: 'm-1', Body: '{}', ApplicationProperties: {} },
+        };
+        for (let i = 0; i < 1_100; i++) {
+            await gateway.Schedule(request);
+        }
+
+        await gateway.CancelScheduled('topic-a', '1');
+        expect(cancelMock).toHaveBeenCalledTimes(1);
+
+        gateway.ReleaseScheduled('topic-a', '2');
+        await gateway.CancelScheduled('topic-a', '2');
+        expect(cancelMock).toHaveBeenCalledTimes(1);
+    });
+
     it('receives, renews lock, settles, and handles stale MessageLockLost errors', async () => {
         const msg = makeReceivedMessage();
         const completeMessage = vi.fn(async () => undefined);

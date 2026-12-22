@@ -169,7 +169,11 @@ function claimRow(): { Load: (id: string) => Promise<boolean> } & Partial<ClaimR
 }
 
 const provider = {
-  GetEntityObject: vi.fn(async (name: string) => (name === AgentDecisionLog.EntityName ? logRow() : claimRow())),
+  GetEntityObject: vi.fn(async (name: string) => {
+    if (name === AgentDecisionLog.EntityName) return logRow();
+    if (name === 'MJ: AI Agent Run Steps') return { NewRecord: () => true, Save: async () => true }; // the session lease step; not kept
+    return claimRow();
+  }),
   Entities: [YEARS],
   Queries: [],
   EntityByName: (n: string) => (n.toLowerCase() === 'years' ? YEARS : undefined),

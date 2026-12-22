@@ -66,6 +66,7 @@ export type FakeServiceBusOperation =
     | 'Send'
     | 'Schedule'
     | 'CancelScheduled'
+    | 'ReleaseScheduled'
     | 'Receive'
     | 'Complete'
     | 'Abandon'
@@ -191,6 +192,10 @@ export class FakeServiceBusGateway implements ServiceBusGateway, ServiceBusAdmin
                 }
             }
         }
+    }
+
+    public ReleaseScheduled(topicName: string): void {
+        this.record('ReleaseScheduled', topicName);
     }
 
     public async Receive(request: ServiceBusReceiveRequest): Promise<ServiceBusReceivedRecord[]> {

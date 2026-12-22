@@ -119,10 +119,6 @@ export class WorkingRecordHydrator {
         if (lastSyncedAt !== null) {
             record.SetExtension('Pipeline', 'lastSyncedAt', lastSyncedAt);
         }
-        const updatedAt = this.readDate(entityObject, '__mj_UpdatedAt');
-        if (updatedAt !== null) {
-            record.SetExtension('Pipeline', 'hydratedUpdatedAt', updatedAt.getTime());
-        }
         for (const [column, key] of PIPELINE_NUMERIC_COLUMN_EXTENSIONS) {
             const num = this.hasField(entityObject, column) ? this.readColumn(entityObject, column) : null;
             if (typeof num === 'number') {

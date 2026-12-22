@@ -15,6 +15,7 @@ const TEST_USER = new UserInfo(null, {
 });
 const PARENT_ID = '22222222-2222-4222-8222-222222222222';
 const STEP_ID = '33333333-3333-4333-8333-333333333333';
+let failNextSettle = false;
 const NOW = new Date('2026-12-22T10:00:00.000Z');
 
 interface StoredStepRow {
@@ -134,6 +135,10 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
                 return [{ AffectedRows: 1 }];
             }
             if (sql.includes('spTaskGraphCompleteWaitingStep')) {
+                if (failNextSettle) {
+                    failNextSettle = false;
+                    throw new Error('deadlock victim');
+                }
                 const [, marker, status, outputPayload, errorMessage] = args as [
                     string,
                     string,
@@ -187,6 +192,7 @@ function createWaitingStepHarness(initial: Partial<StoredStepRow>) {
 }
 
 afterEach(() => {
+    failNextSettle = false;
     vi.restoreAllMocks();
     ForEachEnqueueCoordinator.Instance.ResetState();
     TaskGraphQueueRegistry.Instance.RegisterPublisher(null);
@@ -380,5 +386,89 @@ describe('WaitingStepRunner & ForEachEnqueueCoordinator — guarded updates pres
         expect(finalRes.FanOutSettled).toBe(true);
         expect(finalRes.FanOutStatus).toBe('Complete');
         expect(h.row.Status).toBe('Complete');
+    });
+});
+
+describe('ForEachEnqueueCoordinator — a settle write that fails', () => {
+    async function startFanOut(items: string[], continueOnError = false) {
+        const h = createWaitingStepHarness({
+            StepType: 'ForEach',
+            Configuration: JSON.stringify({
+                forEach: { collectionPath: 'payload.items', continueOnError, enqueue: { topic: 'mj.steps', correlationKey: 'fanout-settle' } },
+            }),
+        });
+        const runner = new WaitingStepRunner(new TaskClaimStore('disp-1', 60), () => TEST_USER, () => NOW);
+        const reach = () => runner.Reach(
+            { Task: h.createStaleTaskSnapshot(), Payload: { items }, OwnerUserID: TEST_USER.ID, InputTainted: false },
+            h.provider,
+        );
+        const deliver = (status: 'Complete' | 'Failed') => ForEachEnqueueCoordinator.Instance.RecordItemCompletion({
+            TaskID: STEP_ID, ItemIndex: 0, Status: status, ErrorMessage: status === 'Failed' ? 'item failed' : null,
+            Provider: h.provider, ContextUser: TEST_USER,
+        });
+        const sweep = () => runner.Sweep(h.provider, PARENT_ID, [h.createStaleTaskSnapshot()]);
+        return { h, reach, deliver, sweep };
+    }
+
+    it('rejects the last item completion, and settles the step when it is delivered again', async () => {
+        const { h, reach, deliver } = await startFanOut(['a']);
+        await reach();
+        failNextSettle = true;
+        await expect(deliver('Complete')).rejects.toThrow(STEP_ID);
+
+        const second = await deliver('Complete');
+        expect(second).toMatchObject({ Success: true, FanOutSettled: true, FanOutStatus: 'Complete' });
+        expect(h.row.Status).toBe('Complete');
+        expect(JSON.parse(h.row.OutputPayload ?? '{}')).toMatchObject({ totalItems: 1, completedItems: 1, failedItems: 0 });
+    });
+
+    it('settles a failed fan-out as Failed when the failing item is delivered again', async () => {
+        const { h, reach, deliver } = await startFanOut(['a', 'b']);
+        await reach();
+        failNextSettle = true;
+        await expect(deliver('Failed')).rejects.toThrow(STEP_ID);
+
+        await deliver('Failed');
+        expect(h.row.Status).toBe('Failed');
+        expect(h.row.ErrorMessage).toBe('item failed');
+    });
+
+    it('keeps an item that finished before publishing ended, and settles the step on the next sweep', async () => {
+        const { h, reach, sweep } = await startFanOut(['a']);
+        vi.spyOn(TaskGraphQueueRegistry.Instance, 'PublishWithRetry').mockImplementation(async () => {
+            const state = JSON.parse(h.row.Configuration ?? '{}').runtime.enqueueFanOut;
+            ForEachEnqueueCoordinator.Instance.BufferEarlyCompletion({
+                CorrelationKey: state.correlationKey, ItemIndex: 0, Status: 'Complete', ReceivedAt: NOW.toISOString(),
+            });
+            return [];
+        });
+        failNextSettle = true;
+        await reach();
+        expect(h.row.Status).toBe('Pending');
+
+        expect(await sweep()).toBe(1);
+        expect(h.row.Status).toBe('Complete');
+    });
+
+    it('settles an empty collection on the next sweep', async () => {
+        const { h, reach, sweep } = await startFanOut([]);
+        failNextSettle = true;
+        await reach();
+        expect(h.row.Status).toBe('Pending');
+
+        expect(await sweep()).toBe(1);
+        expect(h.row.Status).toBe('Complete');
+    });
+
+    it('fails the step on the next sweep when its items could not be published', async () => {
+        const { h, reach, sweep } = await startFanOut(['a']);
+        vi.spyOn(TaskGraphQueueRegistry.Instance, 'PublishWithRetry').mockRejectedValue(new Error('broker is down'));
+        failNextSettle = true;
+        await reach();
+        expect(h.row.Status).toBe('Pending');
+
+        expect(await sweep()).toBe(1);
+        expect(h.row.Status).toBe('Failed');
+        expect(h.row.ErrorMessage).toContain('broker is down');
     });
 });

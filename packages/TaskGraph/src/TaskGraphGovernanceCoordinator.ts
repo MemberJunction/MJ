@@ -993,6 +993,7 @@ export class TaskGraphGovernanceCoordinator {
             !state.PausedByGovernance &&
             !state.PausePersistencePending
         ) {
+            const evaluationEpoch = state.PauseEpoch;
             const wfCheck = await this.CheckWorkflowBudgetBeforeDispatch({
                 Provider: provider,
                 ContextUser: contextUser,
@@ -1012,6 +1013,7 @@ export class TaskGraphGovernanceCoordinator {
                     Provider: provider,
                     ContextUser: contextUser,
                     State: state,
+                    EvaluationEpoch: evaluationEpoch,
                     PauseReason: 'BudgetExceeded',
                     Summary: wfCheck.Diagnostic.Reason,
                     BudgetResult: budgetResult,
@@ -1090,6 +1092,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         if (state.PausePersistencePending) {
             await this.FlushPendingPausePersistence(
@@ -1151,6 +1154,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: pauseSummary,
             BudgetResult: evalResult,
@@ -1237,6 +1241,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         if (state.PausePersistencePending) {
             await this.FlushPendingPausePersistence(
@@ -1262,6 +1267,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: evalResult.Breach.Reason,
             BudgetResult: evalResult,
@@ -1364,6 +1370,7 @@ export class TaskGraphGovernanceCoordinator {
         const resolvedLimits = this.resolveStateLimits(state, args.Provider);
         state.LastResolvedLimits = resolvedLimits;
         const effectiveBudgets = state.ExtendedBudgets ?? resolvedLimits.Budgets;
+        const evaluationEpoch = state.PauseEpoch;
 
         let evalResult = await this.evaluateBudgetWithState(args.Provider, args.ContextUser, state, effectiveBudgets);
         let pauseReason: RunawayPauseReason | null = null;
@@ -1434,6 +1441,7 @@ export class TaskGraphGovernanceCoordinator {
             Provider: args.Provider,
             ContextUser: args.ContextUser,
             State: state,
+            EvaluationEpoch: evaluationEpoch,
             PauseReason: pauseReason,
             Summary: pauseSummary,
             BudgetResult: evalResult,
@@ -1442,6 +1450,9 @@ export class TaskGraphGovernanceCoordinator {
             Observer: args.Observer,
             DebugStateCache: args.DebugStateCache,
         });
+        if (!state.PausedByGovernance && !state.PausePersistencePending) {
+            return { ShouldPause: false };
+        }
         return {
             ShouldPause: true,
             Reason: pauseSummary,
@@ -3821,10 +3832,13 @@ export class TaskGraphGovernanceCoordinator {
         };
     }
 
+    /** Pauses the graph, unless it was paused or approved after the evaluation behind `args` started. */
     private async pauseGraphAndPersistCheckpoint(args: {
         Provider: IMetadataProvider;
         ContextUser: UserInfo;
         State: GraphGovernanceState;
+        /** `State.PauseEpoch` when the evaluation read its budgets. */
+        EvaluationEpoch: number;
         PauseReason: RunawayPauseReason;
         Summary: string;
         BudgetResult: BudgetEnforcementResult;
@@ -3836,6 +3850,9 @@ export class TaskGraphGovernanceCoordinator {
         await this.withGraphLifecycleLock(args.State.GraphID, async () => {
             const { State } = args;
             if (State.PausedByGovernance && State.CheckpointPersisted && State.DebugFieldsPersisted) {
+                return;
+            }
+            if (State.PauseEpoch !== args.EvaluationEpoch && !State.PendingPauseContext) {
                 return;
             }
             const pauseNowMs = Date.now();

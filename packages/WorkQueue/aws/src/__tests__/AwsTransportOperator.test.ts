@@ -168,7 +168,7 @@ describe('AwsTransportOperator.Discard and unsupported operations', () => {
         expect(racing.Messages(r.DeadLetterQueueUrl)[0].VisibleAt).toBeLessThanOrEqual(racing.Now);
     });
 
-    it('reports Changed: false on Replay when the DLQ receipt handle is stale at delete time', async () => {
+    it('reports the replay as done and the dead letter as remaining when the DLQ receipt handle is stale at delete time', async () => {
         class StaleDeleteSqs extends FakeSqsGateway {
             public BeforeDelete: (() => Promise<void>) | null = null;
             public override async Delete(queueUrl: string, receiptHandle: string): Promise<boolean> {
@@ -189,7 +189,8 @@ describe('AwsTransportOperator.Discard and unsupported operations', () => {
             await operator.ListDeadLetters(binding, null, 50);
         };
 
-        expect(await operator.Replay(binding, TestMessage(1).MessageID, 'user-1', 'retry')).toEqual({ Supported: true, Changed: false });
+        expect(await operator.Replay(binding, TestMessage(1).MessageID, 'user-1', 'retry')).toEqual({ Supported: true, Changed: true, DeadLetterRemains: true });
+        expect(racing.Messages(r.QueueUrl)).toHaveLength(1);
         expect(racing.Messages(r.DeadLetterQueueUrl)).toHaveLength(1);
     });
 

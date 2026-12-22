@@ -1540,7 +1540,10 @@ export class TaskGraphService {
                 // the full-row save this replaces overwrote that outcome wholesale.
                 if (IsCompensationTask(child) || IsFinallyAction(child)) continue;
                 if (['Complete', 'Failed', 'Cancelled', 'Skipped'].includes(child.Status)) continue;
-                const cancelled = child.ClaimedBy === WAITING_STEP_MARKER
+                // An External or ForEach step may have started to wait since `children` was read, so its
+                // type is enough; any other step needs the lock only when it was already waiting.
+                const mayBeWaiting = child.StepType === 'External' || child.StepType === 'ForEach' || child.ClaimedBy === WAITING_STEP_MARKER;
+                const cancelled = mayBeWaiting
                     ? await RunUnderEnrollmentLock(
                           context.Provider,
                           this.servicePersistenceUser(context),

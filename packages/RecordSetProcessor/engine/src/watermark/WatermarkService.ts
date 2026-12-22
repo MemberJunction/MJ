@@ -365,7 +365,7 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
         }
 
         if (!saved && isNewInsert) {
-            const existing = await this.findExistingWatermark(params).catch(() => undefined);
+            const existing = await this.findExistingWatermark(params, true).catch(() => undefined);
             if (existing) {
                 existing.Hash = params.BasisHash;
                 existing.LastProcessedAt = new Date();
@@ -385,8 +385,11 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
         }
     }
 
-    /** Looks up an existing watermark entity by its unique key `(RecordProcessID, EntityID, RecordID)`. */
-    private async findExistingWatermark(params: UpdateWatermarkParams): Promise<MJRecordProcessWatermarkEntity | undefined> {
+    /**
+     * Looks up an existing watermark entity by its unique key `(RecordProcessID, EntityID, RecordID)`.
+     * `bypassCache` reads the database, for a row another process may have just inserted.
+     */
+    private async findExistingWatermark(params: UpdateWatermarkParams, bypassCache = false): Promise<MJRecordProcessWatermarkEntity | undefined> {
         const rv = RunView.FromMetadataProvider(params.Provider);
         const filter = `RecordProcessID = '${EscapeSQLString(params.RecordProcessID)}' AND EntityID = '${EscapeSQLString(params.EntityID)}' AND RecordID = '${EscapeSQLString(params.RecordID)}'`;
         const res = await rv.RunView<MJRecordProcessWatermarkEntity>(
@@ -394,6 +397,7 @@ export class WatermarkService extends BaseSingleton<WatermarkService> {
                 EntityName: 'MJ: Record Process Watermarks',
                 ExtraFilter: filter,
                 ResultType: 'entity_object',
+                BypassCache: bypassCache,
             },
             params.ContextUser
         );

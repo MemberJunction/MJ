@@ -7,6 +7,7 @@
  * they are handed over.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { AppendProgressDiagnosticToRunData, type ProgressEvaluationResult } from '@memberjunction/ai-core-plus';
 import { RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { AgentSessionLease } from '../agent-session-lease';
 import type { RegistryContext } from '../../registry/registry-context';
@@ -125,36 +126,38 @@ describe('attack 22: two live runs of one session', () => {
     expect(work).not.toHaveBeenCalled();
   });
 
-  it('fences a superseded run on takeover so a resumed heartbeat cannot reclaim the session or evict the successor', async () => {
+  it('fences a superseded run on takeover so a resumed heartbeat cannot reclaim the session or evict the successor, also after a framework write of the run Data', async () => {
     let currentDbNow = DB_NOW;
     let sessionRunData: string | null = JSON.stringify({ existingKey: 'preserve-me' });
     const THIRD_RUN = 'R3000000-0000-4000-8000-000000000003';
 
+    let leaseStep: Record<string, unknown> | null = null;
+    /** An entity double whose Save writes its columns to the store; the session run's store holds only `Data`. */
+    const entityOver = (columns: Record<string, unknown>, store: (c: Record<string, unknown>) => void, load: () => Record<string, unknown>) => {
+      const entity: Record<string, unknown> = {
+        ...columns,
+        NewRecord: () => true,
+        Load: async (id: string) => { Object.assign(entity, load()); return id === SESSION; },
+        Save: async () => { store({ ...entity }); return true; },
+        LatestResult: { CompleteMessage: '' },
+      };
+      return entity;
+    };
+    const stepEntity = () => entityOver(leaseStep ?? {}, (c) => { leaseStep = c; }, () => leaseStep ?? {});
     const persistentProvider = {
       SupportsEntityTransactions: true,
       BeginEntityTransaction: vi.fn(async () => ({ Commit: vi.fn(async () => undefined), Rollback: vi.fn(async () => undefined) })),
       RunQuery: vi.fn(async () => ({ Success: true, Results: [{ ID: SESSION, DbNow: currentDbNow.toISOString() }] })),
-      GetEntityObject: vi.fn(async () => {
-        let loaded = false;
-        let data = sessionRunData;
-        return {
-          Load: async (id: string) => {
-            if (id !== SESSION) return false;
-            loaded = true;
-            data = sessionRunData;
-            return true;
-          },
-          get Data() { return data; },
-          set Data(v: string | null) { data = v; },
-          Save: async () => {
-            if (!loaded) return false;
-            sessionRunData = data;
-            return true;
-          },
-          LatestResult: { CompleteMessage: '' },
-        };
-      }),
+      GetEntityObject: vi.fn(async (name: string) => name === 'MJ: AI Agent Run Steps'
+        ? stepEntity()
+        : entityOver({ Data: sessionRunData }, (c) => { sessionRunData = c.Data as string | null; }, () => ({ Data: sessionRunData }))),
     } as unknown as IMetadataProvider;
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn(async (p: { EntityName: string }) => ({
+        Success: true,
+        Results: p.EntityName === 'MJ: AI Agent Run Steps' ? (leaseStep ? [stepEntity()] : []) : runs.filter((r) => r.Status === 'Running'),
+      })),
+    } as unknown as RunView);
     const persistentCtx: RegistryContext = { ContextUser: { ID: 'U1' } as unknown as UserInfo, Provider: persistentProvider };
 
     // t=0: Run A starts and acquires the session.
@@ -171,6 +174,13 @@ describe('attack 22: two live runs of one session', () => {
     ];
     expect(await AgentSessionLease.WithSessionLock(SESSION, async () => 'b-took-over', persistentCtx, options(CHAT_RUN))).toBe('b-took-over');
     expect(JSON.parse(sessionRunData ?? '{}')).toMatchObject({ existingKey: 'preserve-me' });
+
+    // The agent framework saves the session run's Data from the copy that run A holds in memory.
+    const evaluation: ProgressEvaluationResult = {
+      Checked: true, WindowSize: 3, SampleCount: 3, Classification: 'Converging', ProgressScore: 1, Reason: 'progress', FastJudgeInvoked: false,
+      Signals: {} as ProgressEvaluationResult['Signals'], // the run data does not carry the signals
+    };
+    sessionRunData = AppendProgressDiagnosticToRunData(JSON.stringify({ existingKey: 'preserve-me' }), evaluation, 3);
 
     // t=+13m: Run A's heartbeat resumes (now IsLive(A) === true with earlier StartedAt).
     currentDbNow = new Date(DB_NOW.getTime() + 13 * 60_000);

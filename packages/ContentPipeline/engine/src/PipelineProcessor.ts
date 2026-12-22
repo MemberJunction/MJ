@@ -215,6 +215,7 @@ export class PipelineProcessor implements IRecordProcessor {
                 const persisted = await this.persistChildren(working, record, context);
                 children = persisted.Committed;
                 if (this.shouldSuppressCommitForAbort(context)) {
+                    await this.withdrawOwnChunks(working, context);
                     return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
                 }
                 if (persisted.Failed > 0) {
@@ -459,6 +460,9 @@ export class PipelineProcessor implements IRecordProcessor {
                         await this.sweepOrphans(entry.Working, recordCtx);
                     }
                     if (this.shouldSuppressCommitForAbort(recordCtx)) {
+                        if (entry) {
+                            await this.withdrawOwnChunks(entry.Working, recordCtx);
+                        }
                         results.set(
                             resultKey,
                             this.toRecordResult(Outcome.Retry(`${this.lastStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null),
@@ -912,7 +916,8 @@ export class PipelineProcessor implements IRecordProcessor {
     ): Promise<RecordResult> {
         try {
             if (!this.config.IsTest) {
-                await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                const result = await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                child.SetExtension('Pipeline', 'createdByRun', result.Created);
             }
             return {
                 Status: 'Succeeded',
@@ -977,15 +982,11 @@ export class PipelineProcessor implements IRecordProcessor {
 
     /**
      * Every live chunk a re-segmentation replaced. Re-segmenting mints fresh chunks rather than overwriting
-     * by position, so nothing that recorded chunk N ends up pointing at text it never saw. Fences against
-     * concurrent owners by skipping when the parent row has been updated since hydration and sparing chunks
-     * created at or after this worker's own committed batch.
+     * by position, so nothing that recorded chunk N ends up pointing at text it never saw. Chunks created at or
+     * after this worker's own first chunk belong to a concurrent owner and are left alone.
      */
     private async supersededChunks(working: WorkingRecord, context: RecordProcessorContext): Promise<Orphan[]> {
         if (this.shouldSuppressCommitForAbort(context)) {
-            return [];
-        }
-        if (await this.isParentRowStale(working, context)) {
             return [];
         }
         const current = new Set(
@@ -1030,29 +1031,23 @@ export class PipelineProcessor implements IRecordProcessor {
             .map((c) => ({ Entity: 'MJ: Content Item Chunks' as const, ID: c.ID }));
     }
 
-    /** Returns true when the parent Content Item row has been modified since this worker hydrated it. */
-    private async isParentRowStale(working: WorkingRecord, context: RecordProcessorContext): Promise<boolean> {
-        const hydratedUpdatedAt = working.GetExtension<number>('Pipeline', 'hydratedUpdatedAt');
-        if (typeof hydratedUpdatedAt !== 'number' || !Number.isFinite(hydratedUpdatedAt) || !working.Identity.RecordID) {
-            return false;
+    /**
+     * Marks the chunks this run created for deletion. For a run that lost ownership of the record: only the
+     * chunks of the record's owner stay live. A failure is logged; it does not change the record's outcome.
+     */
+    private async withdrawOwnChunks(working: WorkingRecord, context: RecordProcessorContext): Promise<void> {
+        const marker = new ContentPipelineDeleteMarker(context.Provider, context.ContextUser);
+        for (const child of working.Children) {
+            const id = child.Identity.RecordID;
+            if (id && child.Entity === 'Content Item Chunk' && child.GetExtension<boolean>('Pipeline', 'createdByRun')) {
+                try {
+                    await marker.MarkForDeletion('MJ: Content Item Chunks', id);
+                } catch (error) {
+                    LogError(`PipelineProcessor: could not withdraw chunk '${id}': ${messageOf(error)}`);
+                }
+            }
+            await this.withdrawOwnChunks(child, context);
         }
-        const parent = await RunView.FromMetadataProvider(context.Provider).RunView<{ ID: string; __mj_UpdatedAt?: Date | string }>(
-            {
-                EntityName: 'MJ: Content Items',
-                ExtraFilter: WhereEqual({ ID: working.Identity.RecordID }),
-                Fields: ['ID', '__mj_UpdatedAt'],
-                MaxRows: 1,
-                SkipTotalRowCount: true,
-                ResultType: 'simple',
-                BypassCache: true,
-            },
-            context.ContextUser,
-        );
-        if (!parent.Success || parent.Results.length === 0) {
-            return false;
-        }
-        const currentUpdatedMs = timestampMs(parent.Results[0].__mj_UpdatedAt);
-        return currentUpdatedMs !== null && currentUpdatedMs !== hydratedUpdatedAt;
     }
 
     /**

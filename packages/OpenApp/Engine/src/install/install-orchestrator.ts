@@ -61,10 +61,14 @@ const INSTALL_STEP_ORDER: InstallStep[] = ['RecordCreated', 'PackagesInstalled',
 const UPGRADE_STEP_ORDER: UpgradeStep[] = ['MigrationsApplied', 'PackagesInstalled', 'ConfigUpdated', 'AngularExcludesUpdated', 'RecordUpdated', 'HooksRun', 'DependenciesReplaced'];
 const REMOVE_STEP_ORDER: RemoveStep[] = ['DbCleanupDone', 'FilesRemoved'];
 
-/** Per-schema async lock tails serializing DB teardown decisions across concurrent RemoveApp calls. */
+/** Per-schema async lock tails serializing DB teardown decisions across RemoveApp calls in this process. */
 const schemaTeardownLocks = new Map<string, Promise<void>>();
 
-/** Runs `work` exclusively for `schemaName` (case-insensitive) within this process. */
+/**
+ * Runs `work` exclusively for `schemaName` (case-insensitive) within this process. It does not
+ * cover two `mj` processes: if both check before either writes its checkpoint, both keep the
+ * schema, and removing either app again drops it.
+ */
 async function WithSchemaTeardownLock<T>(schemaName: string, work: () => Promise<T>): Promise<T> {
   const key = schemaName.toLowerCase();
   const previous = schemaTeardownLocks.get(key) ?? Promise.resolve();
@@ -1573,7 +1577,8 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'DependenciesReplaced') && manifest.dependencies) {
       const depsReplaced = await ReplaceAppDependenciesAtomically(context.ContextUser, existingApp.ID, manifest.dependencies);
       if (!depsReplaced) {
-        Callbacks?.OnWarn?.('Record', 'App upgraded, but its dependency records could not be updated atomically — re-run the upgrade to refresh them.');
+        Callbacks?.OnWarn?.('Record', 'App upgraded, but its dependency records could not be updated. Run ' +
+          `'mj app upgrade ${options.AppName}${explicitUpgradeVersion ? ` --version ${explicitUpgradeVersion}` : ''} --reapply' to write them.`);
       } else if (!npmInstallWarning) {
         await SetAppStep(context.ContextUser, existingApp.ID, 'DependenciesReplaced', undefined, manifest.version);
       }
@@ -1690,6 +1695,14 @@ function BuildSchemaDropRefusalMessage(check: SchemaNameValidation, appName: str
   );
 }
 
+/** Whether the app's schema is still in the database, for example after a remove that kept its data. */
+async function AppSchemaExists(app: InstalledAppInfo, context: OrchestratorContext): Promise<boolean> {
+  if (!app.SchemaName) {
+    return false;
+  }
+  return SchemaExists(context.DatabaseProvider.Dialect.CanonicalSchemaName(app.SchemaName), context.DatabaseProvider);
+}
+
 /**
  * Executes the remove flow for an installed Open App, inverting whatever the install added.
  *
@@ -1710,7 +1723,7 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       return BuildFailureResult('Remove', options.AppName, '', 'Schema', startTime, `App '${options.AppName}' is not installed`);
     }
 
-    if (existingApp.Status === 'Removed') {
+    if (existingApp.Status === 'Removed' && (options.KeepData || !(await AppSchemaExists(existingApp, context)))) {
       return BuildFailureResult('Remove', options.AppName, existingApp.Version, 'Schema', startTime, `App '${options.AppName}' is already removed (status 'Removed').`);
     }
 
@@ -1887,7 +1900,11 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
         }
         await DeleteAppDependencies(context.ContextUser, existingApp.ID);
         await ExecutePostMigrationTasksSafe(context, 'open-app-remove', options.AppName, existingApp.SchemaName ?? undefined, options.Verbose, removeMutatedEntities);
-        await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
+        // The checkpoint tells co-tenants that this app no longer needs the schema, so an app that
+        // keeps its data does not write it and repeats the cleanup on a resume.
+        if (!options.KeepData) {
+          await SetAppStep(context.ContextUser, existingApp.ID, 'DbCleanupDone');
+        }
         return null;
       };
 
@@ -1941,7 +1958,9 @@ export async function RemoveApp(options: RemoveOptions, context: OrchestratorCon
       if (!installResult.Success) {
         Callbacks?.OnWarn?.('Packages', `Package install warning during removal: ${installResult.ErrorMessage}`);
       }
-      await SetAppStep(context.ContextUser, existingApp.ID, 'FilesRemoved');
+      if (!options.KeepData) {
+        await SetAppStep(context.ContextUser, existingApp.ID, 'FilesRemoved');
+      }
     }
 
     // Step 8: Update records. Clear the checkpoint and flip Status='Removed' in ONE write —

@@ -117,7 +117,7 @@ export class GcpTransportOperator implements ITransportOperator {
             });
             const acked = await this.gateway.AcknowledgeDeadLetter(config.DeadLetterSubscriptionName, Match.Raw.AckId);
             if (!acked) {
-                return { Supported: true, Changed: false };
+                return { Supported: true, Changed: true, DeadLetterRemains: true };
             }
             ackedToken = Match.Raw.AckId;
             return { Supported: true, Changed: true };

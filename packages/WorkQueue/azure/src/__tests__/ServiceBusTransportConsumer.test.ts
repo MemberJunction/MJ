@@ -221,3 +221,27 @@ describe('ServiceBusTransportConsumer settles & lock renewal', () => {
         expect(await racingConsumer.Receive(10, 0, signal)).toEqual([]);
     });
 });
+
+describe('ServiceBusTransportConsumer tracking after a lost lease', () => {
+    it('releases a message whose lock ran out without a settle when the next message arrives, and keeps a renewed one', async () => {
+        await send(1);
+        await send(2);
+        const [, renewed] = await consumer.Receive(10, 0, signal);
+        fake.Advance(40);
+        expect(await consumer.ExtendLease(renewed, 60)).toBe('Held');
+        fake.Advance(30);
+        await consumer.Receive(1, 0, signal);
+        expect(consumer.TrackedCount).toBe(2);
+        expect(await consumer.DeadLetter(renewed, 'Rejected', null)).toMatchObject({ Kind: 'Settled' });
+    });
+});
+
+describe('ServiceBusTransportConsumer scheduled retry copies', () => {
+    it('releases the scheduled sequence number once the original message is settled', async () => {
+        await send(1);
+        const [delivery] = await consumer.Receive(1, 0, signal);
+        expect(await consumer.Retry(delivery, 30, 'busy')).toMatchObject({ Kind: 'Settled' });
+        expect(fake.Calls.map((call) => call.Op)).toContain('ReleaseScheduled');
+        expect(fake.Calls.map((call) => call.Op)).not.toContain('CancelScheduled');
+    });
+});
