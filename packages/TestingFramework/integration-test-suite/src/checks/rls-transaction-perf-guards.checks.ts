@@ -18,7 +18,8 @@
  *
  * A timing over its limit is measured up to two more times and fails only if every measurement is over,
  * because one stall on a shared runner can exceed a limit. The I/O and compile-memory limits do not
- * depend on machine speed, so they are never repeated.
+ * depend on machine speed, so they are never repeated. TPG6's SQL Server compile limit also rises with a
+ * fixed reference compile, up to a cap, because a whole runner can be slow for longer than the repeats take.
  */
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -45,7 +46,7 @@ import {
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
-import { SettleTiming } from './benchmark-timing.js';
+import { ScaleLimitForRunnerSpeed, SettleTiming } from './benchmark-timing.js';
 import {
     RunTeardownStepsOrThrow,
     SetupProductionSensitiveRLSForTest,
@@ -66,8 +67,27 @@ const MAX_WARM_PG_OP_MS = 150;
 const MAX_SINGLE_OP_IO_BLOCKS = 500;
 /** Shared buffer block ceiling for PostgreSQL multi-join `vwConversations` `SELECT *` (warm PG databases with live+dead tuples touch ~600 buffers across joined tables; real regressions hit 44k–69k). */
 const MAX_PG_MULTI_JOIN_VIEW_IO_BLOCKS = 1000;
-/** SQL Server cold-compile time ceiling in ms (normal ~5–60 ms; regression was 2,000–6,900 ms). */
+/** SQL Server cold-compile time ceiling in ms on a runner of typical speed (CI: 25–230 ms; regression was 2,000–6,900 ms). */
 const MAX_SS_COLD_COMPILE_MS = 300;
+/** Highest the cold-compile ceiling may rise on a slow runner; half the smallest regression this check was written for. */
+const MAX_SS_COLD_COMPILE_SLOW_RUNNER_MS = 1000;
+/** Cold-compile time of {@link SS_REFERENCE_COMPILE_SQL} on a CI runner of typical speed. */
+const TYPICAL_SS_REFERENCE_COMPILE_MS = 60;
+/**
+ * Fixed reference compile. It reads only system catalog views, so no MemberJunction change can alter how
+ * long it takes, and a slow result means the machine is slow. It returns no rows.
+ */
+const SS_REFERENCE_COMPILE_SQL = `SELECT TOP (1) t.name AS TableName, c.name AS ColumnName, ty.name AS TypeName, i.name AS IndexName, fk.name AS ForeignKeyName, ep.name AS PropertyName
+FROM sys.tables t
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN sys.columns c ON c.object_id = t.object_id
+INNER JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+LEFT JOIN sys.index_columns ic ON ic.object_id = t.object_id AND ic.column_id = c.column_id
+LEFT JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+LEFT JOIN sys.foreign_key_columns fkc ON fkc.parent_object_id = t.object_id AND fkc.parent_column_id = c.column_id
+LEFT JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+LEFT JOIN sys.extended_properties ep ON ep.major_id = t.object_id AND ep.minor_id = c.column_id
+WHERE t.object_id = -1`;
 /** SQL Server cold-compile memory ceiling in KB (50 MB; regression was 245–1,284 MB). */
 const MAX_SS_COLD_COMPILE_MEMORY_KB = 51_200;
 /** PostgreSQL fresh-connection cold planning time ceiling in ms. */
@@ -1100,7 +1120,51 @@ export async function CheckTPG5ArtifactAndFileViews(ctx: IntegrationCheckContext
     });
 }
 
-/** Settles a cold probe's compile (or planning) time; each repeat compiles new query text. */
+/** Compiles the fixed reference query once, using new query text so that SQL Server cannot reuse a plan. */
+function measureReferenceCompile(f: TxPerfFixture): Promise<OperationMetric> {
+    return measureOpOnce(
+        f, 'Reference: system catalog', 'sys.* (machine speed)', '', [],
+        `/* IT233_REFERENCE_${randomBytes(4).toString('hex')} */ ${SS_REFERENCE_COMPILE_SQL}`, null, false, true
+    );
+}
+
+/** The SQL Server cold-compile limit for the runner's speed right now. The faster of two reference compiles counts, so one stall cannot raise it. */
+async function currentCompileLimitMs(f: TxPerfFixture): Promise<number> {
+    const first = (await measureReferenceCompile(f)).CompileMs ?? 0;
+    const second = (await measureReferenceCompile(f)).CompileMs ?? 0;
+    return ScaleLimitForRunnerSpeed({
+        LimitMs: MAX_SS_COLD_COMPILE_MS,
+        ReferenceMs: Math.min(first, second),
+        TypicalReferenceMs: TYPICAL_SS_REFERENCE_COMPILE_MS,
+        MaxLimitMs: MAX_SS_COLD_COMPILE_SLOW_RUNNER_MS,
+    });
+}
+
+/**
+ * Settles a SQL Server cold probe's compile time. A sample over the typical-speed limit is judged against
+ * the limit for the runner's speed at that moment, and is repeated if it is over that one too.
+ */
+async function settleSSCompileMs(f: TxPerfFixture, probe: RepeatableMetric): ReturnType<typeof settleTiming> {
+    const samples: string[] = [];
+    /** Each sample has its own limit, so samples are compared as a share of it. */
+    const shareOfLimit = async (ms: number): Promise<number> => {
+        const limitMs = ms < MAX_SS_COLD_COMPILE_MS ? MAX_SS_COLD_COMPILE_MS : await currentCompileLimitMs(f);
+        samples.push(`${ms.toFixed(1)}ms (limit ${limitMs.toFixed(0)}ms)`);
+        return ms / limitMs;
+    };
+    const settled = await SettleTiming(
+        await shareOfLimit(probe.CompileMs ?? 0),
+        share => share < 1,
+        async () => shareOfLimit((await probe.Remeasure()).CompileMs ?? Number.NaN)
+    );
+    const text = samples.join(' → ');
+    if ((probe.CompileMs ?? 0) >= MAX_SS_COLD_COMPILE_MS) {
+        console.warn(`::warning title=IT233 Slow compile TPG6 ${probe.Operation}::${text} (${settled.WithinLimit ? 'within limit' : 'over limit every time'})`);
+    }
+    return { WithinLimit: settled.WithinLimit, Samples: text };
+}
+
+/** Settles a cold probe's planning time; each repeat plans new query text. */
 function settleCompileMs(probe: RepeatableMetric, firstMs: number, limitMs: number): ReturnType<typeof settleTiming> {
     return settleTiming(`TPG6 ${probe.Operation}`, firstMs, ms => ms < limitMs, async () => (await probe.Remeasure()).CompileMs ?? Number.NaN);
 }
@@ -1165,7 +1229,9 @@ export async function CheckTPG6ColdCompileBudgets(ctx: IntegrationCheckContext):
             )
         );
 
-        const table = formatDiagnosticTable('TPG6', f.IsPG ? 'PostgreSQL' : 'SQL Server', coldProbes);
+        // The reference row shows how fast this runner is, so a slow compile can be read against it.
+        const rows = f.IsPG ? coldProbes : [...coldProbes, await measureReferenceCompile(f)];
+        const table = formatDiagnosticTable('TPG6', f.IsPG ? 'PostgreSQL' : 'SQL Server', rows);
         console.log(table);
 
         for (const probe of coldProbes) {
@@ -1178,11 +1244,11 @@ export async function CheckTPG6ColdCompileBudgets(ctx: IntegrationCheckContext):
                     );
                 }
             } else {
-                const compile = await settleCompileMs(probe, probe.CompileMs ?? 0, MAX_SS_COLD_COMPILE_MS);
+                const compile = await settleSSCompileMs(f, probe);
                 const compileMemKB = probe.CompileMemKB ?? 0;
                 Assert(
                     compile.WithinLimit,
-                    `TPG6 (SS): ${probe.Operation} cold CompileTime regression ${compile.Samples} >= ${MAX_SS_COLD_COMPILE_MS}ms\n${table}`
+                    `TPG6 (SS): ${probe.Operation} cold CompileTime regression ${compile.Samples}\n${table}`
                 );
                 Assert(
                     compileMemKB < MAX_SS_COLD_COMPILE_MEMORY_KB,
