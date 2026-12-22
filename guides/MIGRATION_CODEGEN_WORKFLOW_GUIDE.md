@@ -200,7 +200,19 @@ Commit the consolidated migration alongside the generated TypeScript files that 
 
 ## When You Need a Second CodeGen Pass (Metadata Sync)
 
-Sometimes you need to set metadata that can only be configured **after** CodeGen has created the EntityField rows — for example, setting a `JSONType` on a field so CodeGen emits a strongly-typed accessor. This requires a second CodeGen pass:
+Sometimes you need to set metadata that can only be configured **after** CodeGen has created the EntityField rows — for example, setting a `JSONType` on a field so CodeGen emits a strongly-typed accessor, or setting a `RecordNameTemplate` on an entity that references a column added in the same migration. This requires a second CodeGen pass:
+
+### Record-Name Templates (`Entity.RecordNameTemplate`)
+
+`RecordNameTemplate` values for core and real-table entities are authored as declarative metadata in `metadata/entities/*.json` (for example `metadata/entities/.record-name-templates.json`), not in SQL migrations. Because CodeGen reads `Entity.RecordNameTemplate` from the database:
+
+- **Existing columns/entities**: Run `pnpm mj sync push --dir=metadata --ci` **before** `mj codegen` (using your CodeGen RLS-bypass credentials when RLS policies are active). Running `mj codegen` before metadata sync sees `NULL` templates and removes existing template columns and `EntityField` rows.
+- **New columns/entities added in the same migration**:
+  1. Run `mj migrate --dir ./migrations` to apply the DDL.
+  2. Run `mj codegen --skipfiles` so CodeGen creates the new `Entity` and `EntityField` rows in the database without regenerating TypeScript files yet.
+  3. Run `pnpm mj sync push --dir=metadata --ci` so the template (and any `IncludeRelatedEntityNameFieldInBaseView` or `JSONType` updates) lands in the database. During a metadata push, `MJEntityEntityServer` logs an unresolved-field warning rather than refusing the save if metadata has not caught up yet; CodeGen's pre-flight check remains the gate.
+  4. Run `mj codegen` to compile the `RecordName` / `RecordName_Virtual` view column, inline template joins into same-schema referrers, sync and pin the template `EntityField`, and emit `CodeGen_Run_*.sql` plus updated TypeScript/Angular/GraphQL files.
+- Append the final `CodeGen_Run_*.sql` to your migration, delete the standalone file, and revert any `sync` blocks written back to `metadata/**/*.json` before committing.
 
 ### The JSONType Pattern
 

@@ -244,6 +244,14 @@ export class CustomPersonPreviewPopoverComponent extends MjRecordPreviewPopoverC
 }
 ```
 
+## Record-Name Display in Forms
+
+Forms built on `@memberjunction/ng-base-forms` require no template-specific code to display `RecordNameTemplate` values:
+
+- CodeGen compiles an entity's `RecordNameTemplate` into a virtual `RecordName` (or `RecordName_Virtual`) base-view column and pins that field as `IsNameField = 1` (`AutoUpdateIsNameField = 0`), so `EntityInfo.NameField` points to it automatically.
+- `BaseEntity.GetRecordName()`, `MjFormToolbarComponent.RecordDisplayName`, `MjRecordFormContainerComponent`, and `<mj-record-preview-popover>` read `EntityInfo.NameField` (guarded by `EntityInfo.IsFieldReadableByUser` / `BaseEntity.IsFieldReadableByActiveUser`) and fall back to `Record.PrimaryKey.ToConcatenatedString()` when the entity has no readable name field or the value is empty.
+- Foreign-key display controls (`<mj-form-field>`, `<mj-record-link>`) read the host record's `RelatedEntityNameFieldMap` virtual column when present, and otherwise fall back to `Metadata.GetEntityRecordName()`, which evaluates templates server-side for virtual or custom-view entities as well.
+
 ## Duplicate check at entry
 
 While a user fills in a **new, unsaved** record, every form built on `BaseFormComponent` asks the server

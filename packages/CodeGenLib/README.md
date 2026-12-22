@@ -646,6 +646,36 @@ flowchart TD
 
 Why this matters: with multiple flags, the FK-name pick silently drifted between CodeGen runs as flags accumulated (observed: a related entity's name column flipping from one field to another, reshaping every view that joins to it).
 
+### Record-Name Templates
+
+Entities that have no single-column name field (such as junction entities) can declare a `RecordNameTemplate` on `MJ: Entities` (`NVARCHAR(1000)`). CodeGen compiles the template into a virtual `RecordName` column in the entity's generated base view and pins it as the entity's name field, while the runtime record-name API (`GetEntityRecordName` / `GetEntityRecordNames`) evaluates the same template at query time under the acting user's permissions.
+
+#### Template Syntax, Escapes, and Paths
+
+- **Placeholders and literals**: A template mixes literal text with one or more `{path}` placeholders (e.g., `{ApplicationID} · {RoleID}`, `{EntityFieldID.Entity}.{EntityFieldID.Name} · {RoleID}`). Literal-only templates with no `{path}` placeholder are refused (`RecordNameTemplate.Parse`).
+- **Escaping braces**: Write `{{` for a literal `{` and `}}` for a literal `}`. Unmatched or nested single braces throw `RecordNameTemplateParseError` with the failing character `Index`.
+- **Foreign-key name vs. column paths**:
+  - Every segment before the last must be a foreign-key field (`RelatedEntityID` set; polymorphic `RecordID` fields lack `RelatedEntityID` and are refused with `NonForeignKeyHop`).
+  - `{FkField}` (ending on an FK field) resolves the related entity's **record name** — either its own `RecordNameTemplate` or its ordered `IsNameField` fields (`RecordNameTemplate.RecordNameFieldsOf`, space-joined). Targets with neither are refused (`TargetHasNoName`).
+  - `{FkField.Column}` (ending on a non-FK field) reads that column from the target entity. Reading a target's template column directly (`{FkField.RecordName}`) is refused (`ReadsTemplateColumn` — reference `{FkField}` instead), and a zero-hop part cannot read a view-only virtual column of the starting base table (`RootViewOnlyColumn` — reference the FK field it comes from instead).
+- **Empty parts and NULL handling**: Each part is normalized with `NULLIF(TRIM(CastToText(x)), '')`. An empty part drops out along with its adjacent separator; leading and trailing literals appear only when at least one part is non-empty. The compiled expression is wrapped in `CASE WHEN <any part IS NOT NULL> THEN CastToBoundedString(CONCAT(...), 450) END`, so an all-empty record evaluates to SQL `NULL` rather than `''`.
+
+#### Limits, Cycles, and Validation
+
+- **Length and expansion bounds**: `RecordNameTemplate.MaxRecordNameTemplateLength` is `1000` characters, `MaxRecordNameOutputLength` is `450` characters, `MaxRecordNameTemplateDepth` is `3` inlined template levels, and `MaxRecordNameTemplateParts` is `12` expanded leaf parts (bounding nested SQL Server `CASE` expressions).
+- **Self-references and cycles**: Self-referencing record-name paths (`{ParentID}`) and multi-entity template cycles (`A -> B -> A`) are refused (`RecordNameTemplate.FindCycles`). A self-hop that ends in a base-table column (`{SupervisorID.LastName}`) is allowed; reading a view-only virtual column across a self-hop is refused (`SelfReferenceVirtualColumn`).
+- **Pre-flight validation**: Before writing any view in STEP 2, CodeGen validates all templates (`RecordNameTemplateCodeGen.AssertValid`: parse, resolution, cycles, depth/part limits, pin conflicts, and config placement). Any failure throws `RecordNameTemplatePreflightError` listing every bad entity, path, and reason and skips view/SP generation.
+- **View failure protection**: On SQL Server, views embedding template SQL use `CREATE OR ALTER VIEW` so a failed view leaves the prior view and columns intact; on PostgreSQL, CodeGen executes a zero-row `SELECT * FROM (...) AS probe LIMIT 0` check before applying the DDL. Entities whose view fails are excluded from orphan-field pruning and template-field deletion, and recorded template failures cause CodeGen to exit `1` after post-SQL steps (including RLS reconciliation) complete.
+
+#### Column Naming, Pinning, Views, and Removal
+
+- **Column name (`RecordNameTemplate.ColumnNameFor`)**: Emits `RecordName`, or `RecordName_Virtual` when the entity already has a non-virtual field named `RecordName` or an FK name alias (`RelatedEntityNameFieldMap`) named `RecordName`.
+- **Field sync and pin rules (`SyncRecordNameTemplateFields`)**: On views owned by CodeGen (`!VirtualEntity && BaseViewGenerated`), CodeGen sets `IsNameField = 1`, `AutoUpdateIsNameField = 0`, `AllowUpdateAPI = 0`, and `IncludeInUserSearchAPI = 0` on the template column, clears `IsNameField` on other fields with `AutoUpdateIsNameField = 1`, and writes a CodeGen-owned description ending in `"Built by CodeGen from this entity's RecordNameTemplate."` (unless customized with `AutoUpdateDescription = 0`). If a *different* field is already pinned (`IsNameField = 1` and `AutoUpdateIsNameField = 0`), pre-flight validation fails with `PinConflict`.
+- **Same-schema inlining vs. cross-schema views**: A same-schema FK referrer inlines the target entity's template expression over base tables using `RecordNameViewJoinAllocator` (reusing matching existing base-view FK joins and adding `LEFT OUTER JOIN`s via `BuildForeignKeyJoinSQL`), so generated views in a schema never depend on another view's template column. A referrer in a *different* schema selects the target view's template column directly (`TemplateColumn`); if a core template is later cleared, re-run the application's CodeGen.
+- **Views CodeGen does not own**: Virtual entities (`VirtualEntity = 1`) and custom base views (`BaseViewGenerated = 0`) get no template column in SQL and are skipped by field sync; their templates are still validated and served by the record-name API.
+- **Removal**: Clearing `RecordNameTemplate` (`NULL` or blank) causes CodeGen to omit the column from the entity's view, stop inlining/joining it in same-schema referrer views, and delete the leftover virtual `EntityField` row once the column is absent from the view.
+- **Metadata-before-CodeGen rule**: Core and table-backed entity templates live in entity metadata (`metadata/entities/*.json`) and are pushed to `__mj.Entity.RecordNameTemplate`. Always run `mj sync push` **before** `mj codegen`; running CodeGen before metadata sync sees `NULL` templates and removes existing template columns and fields.
+
 ### Form Layout Stability Guarantees
 
 The form layout system enforces stability to prevent unnecessary churn:
@@ -1263,7 +1293,7 @@ For comprehensive conceptual documentation, see the **[Virtual Entities Guide](.
 
 ### Configuration-Driven Virtual Entity Creation
 
-Virtual entities are defined in `database-metadata-config.json` under the `VirtualEntities` array:
+Virtual entities are defined in `database-metadata-config.json` (`additionalSchemaInfo`) under the `VirtualEntities` array:
 
 ```json
 {
@@ -1273,6 +1303,7 @@ Virtual entities are defined in `database-metadata-config.json` under the `Virtu
       "EntityName": "Sales Summary",
       "SchemaName": "__mj",
       "Description": "Aggregated sales data by region and period",
+      "RecordNameTemplate": "{RegionID} · {Period}",
       "PrimaryKey": ["SummaryID"],
       "ForeignKeys": [
         {
@@ -1294,6 +1325,7 @@ Virtual entities are defined in `database-metadata-config.json` under the `Virtu
 - **`EntityName`**: The MemberJunction entity name (appears in metadata, UI, APIs)
 - **`SchemaName`**: Database schema that holds the view (defaults to `dbo`)
 - **`Description`**: Entity description for metadata and documentation
+- **`RecordNameTemplate`**: Optional template synced compare-first to `Entity.RecordNameTemplate` on every CodeGen run (`null` or blank clears it; omitting the key leaves the stored value alone). Soft `ForeignKeys` allow template paths to traverse relations on the virtual entity. Only virtual entities declared in `VirtualEntities[]` may set `RecordNameTemplate` in `additionalSchemaInfo`; setting `RecordNameTemplate` inside `Entities[]` is refused during pre-flight validation (`Placement`) — real tables declare templates in entity metadata (`metadata/entities/*.json`).
 - **`PrimaryKey`**: Array of column names forming the primary key (supports composite keys)
 - **`ForeignKeys`**: Optional array of foreign key relationships to other entities (if omitted, LLM decoration discovers them)
 

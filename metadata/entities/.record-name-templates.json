@@ -1,0 +1,185 @@
+[
+  {
+    "_comments": [
+      "Core junction entities with no single-column name field adopt RecordNameTemplate.",
+      "CodeGen compiles each template into a virtual RecordName column and pins it as the entity's name field."
+    ],
+    "fields": {
+      "Name": "MJ: Application Roles",
+      "RecordNameTemplate": "{ApplicationID} · {RoleID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Skills",
+      "RecordNameTemplate": "{AgentID} · {SkillID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Skills"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Agent Personas",
+      "RecordNameTemplate": "{AgentID} · {PersonaID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Personas"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Model Personas",
+      "RecordNameTemplate": "{ModelID} · {PersonaID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Model Personas"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: AI Skill Actions",
+      "RecordNameTemplate": "{SkillID} · {ActionID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Skill Actions"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Test Suite Tests",
+      "RecordNameTemplate": "{SuiteID} · {TestID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Test Suite Tests"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Task Dependencies",
+      "RecordNameTemplate": "{TaskID} → {DependsOnTaskID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Task Dependencies"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Entity Field Permissions",
+      "RecordNameTemplate": "{EntityFieldID.Entity}.{EntityFieldID.Name} · {RoleID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Field Permissions"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: Entity Actions",
+      "RecordNameTemplate": "{EntityID} · {ActionID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Actions"
+    }
+  },
+  {
+    "_comments": [
+      "MJ: Entity Action Invocations sorts alphabetically before its target MJ: Entity Actions, exercising same-schema template inlining.",
+      "Migrations V202608082130 and V202610261530 cleared IncludeRelatedEntityNameFieldInBaseView on the four EntityActionID FKs",
+      "only because MJ: Entity Actions had no name column. Its RecordNameTemplate now provides one, so re-enable the flag here."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Invocations",
+      "RecordNameTemplate": "{EntityActionID} · {InvocationTypeID}"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeRelatedEntityNameFieldInBaseView": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entity Action Invocations&Name=EntityActionID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Invocations"
+    }
+  },
+  {
+    "_comments": [
+      "Migrations V202608082130 and V202610261530 cleared IncludeRelatedEntityNameFieldInBaseView on EntityActionID",
+      "only because MJ: Entity Actions had no name column. MJ: Entity Actions now has RecordNameTemplate, so re-enable the related-name column."
+    ],
+    "fields": {
+      "Name": "MJ: Action Execution Logs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeRelatedEntityNameFieldInBaseView": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Action Execution Logs&Name=EntityActionID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Action Execution Logs"
+    }
+  },
+  {
+    "_comments": [
+      "Migrations V202608082130 and V202610261530 cleared IncludeRelatedEntityNameFieldInBaseView on EntityActionID",
+      "only because MJ: Entity Actions had no name column. MJ: Entity Actions now has RecordNameTemplate, so re-enable the related-name column."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Filters"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeRelatedEntityNameFieldInBaseView": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entity Action Filters&Name=EntityActionID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Filters"
+    }
+  },
+  {
+    "_comments": [
+      "Migrations V202608082130 and V202610261530 cleared IncludeRelatedEntityNameFieldInBaseView on EntityActionID",
+      "only because MJ: Entity Actions had no name column. MJ: Entity Actions now has RecordNameTemplate, so re-enable the related-name column."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Params"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeRelatedEntityNameFieldInBaseView": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Entity Action Params&Name=EntityActionID"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Params"
+    }
+  }
+]
