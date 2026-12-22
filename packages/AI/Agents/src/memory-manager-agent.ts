@@ -56,7 +56,8 @@ import {
     MJAIAgentRunStepEntityExtended,
     DescribeAnsweringModel,
     type DecisionAnsweringModel,
-    type AIPromptExecutionScope
+    type AIPromptExecutionScope,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { DecisionAnswer } from '@memberjunction/ai';
@@ -1344,7 +1345,7 @@ export class MemoryManagerAgent extends BaseAgent {
             return [];
         }
 
-        const cap = MemoryNotePromptQuestionCap(AIEngine.Instance, this.decisionPromptName());
+        const cap = MemoryNotePromptQuestionCap(AIEngine.Instance, this.calibratedDecisionPromptName());
         const grouping = GroupMemoryNotesByConversation(lengthFiltered, conversationThreads.map(t => ({
             ConversationId: t.conversationId,
             Turns: t.messages.map(m => ({ role: m.role, text: m.message }))
@@ -1390,7 +1391,7 @@ export class MemoryManagerAgent extends BaseAgent {
         const decisionService = this._agentDecisionService ?? new AgentDecisionService();
         const result = await decisionService.Ask({
             ContextUser: contextUser,
-            PromptName: this.decisionPromptName(),
+            PromptName: this.calibratedDecisionPromptName(),
             State: state,
             Questions: questions,
             AgentID: this.AgentRun?.AgentID ?? undefined,
@@ -1789,6 +1790,12 @@ export class MemoryManagerAgent extends BaseAgent {
      */
     protected CreateMemoryDecisionRunner(): ShadowDecisionRunner | undefined {
         return undefined;
+    }
+
+    /** The note gate's decision prompt: its agent-type prompt params' `calibratedDecisionPromptName`, else `Calibrated Decision`. */
+    private calibratedDecisionPromptName(): string {
+        const name = this._runPromptParams?.calibratedDecisionPromptName;
+        return typeof name === 'string' && name.trim().length > 0 ? name : CALIBRATED_DECISION_PROMPT_NAME;
     }
 
     /** The run's decision prompt: its agent-type prompt params' `decisionPromptName`, else `Default Decision`. */

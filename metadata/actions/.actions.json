@@ -289,6 +289,20 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "HTMLBody",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional HTML body content for the message. When provided, mapped to Message.HTMLBody so providers deliver the message as HTML; keep Body for the plain-text alternative.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F9D704B9-E38A-4369-A607-9FC34499B5C9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "To",
             "Type": "Input",
             "ValueType": "Scalar",

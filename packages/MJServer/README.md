@@ -1022,6 +1022,7 @@ back the Communications admin dashboard:
 | `Communications.CreateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` (`DNSRecordsJSON`) |
 | `Communications.VerifySendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.DeleteSendingDomain` | `CommsSendingDomainInput` | `CommsAdminMutationOutput` |
+| `Communications.ReinstateSendingDomain` | `CommsSendingDomainInput` | `CommsSendingDomainAuthOutput` |
 | `Communications.RevokeSuppression` | `CommsRevokeSuppressionInput` | `CommsAdminMutationOutput` (`WarningMessage` when the provider-side suppression could not be cleared) |
 | `Communications.BlockEndpoint` | `CommsBlockEndpointInput` | `CommsBlockEndpointOutput` |
 
@@ -1255,6 +1256,8 @@ module.exports = {
 ```
 
 Each decision runs as the requesting user, through the `Default Decision` prompt.
+
+The `RunDecision` mutation asks `Default Decision` (Gemini Decision 2 first) when the caller names no prompt. The chat client's conversation routing names `Calibrated Decision` (Jev, then LLM Decision), because it acts on a fitted calibration.
 
 ## API Reference
 

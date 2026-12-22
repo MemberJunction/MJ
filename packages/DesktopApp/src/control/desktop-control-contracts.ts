@@ -49,7 +49,13 @@ export interface DesktopAccessibilityNode {
     readonly Role: string;
     readonly Subrole?: string;
     readonly Name?: string;
+    readonly Description?: string;
     readonly Value?: string;
+    readonly MinValue?: number;
+    readonly MaxValue?: number;
+    readonly Enabled?: boolean;
+    readonly Focused?: boolean;
+    readonly Selected?: boolean;
     readonly IsPasswordField?: boolean;
     readonly Bounds?: DisplayBounds;
     readonly Children?: readonly DesktopAccessibilityNode[];
@@ -99,6 +105,25 @@ export interface DesktopControlCommandRunner {
     ): Promise<DesktopControlCommandResult>;
 }
 
+/** Request targeting a non-password OS accessibility element (such as an `AXSlider`) for direct value assignment. */
+export interface DesktopElementValueRequest {
+    readonly Role: string;
+    readonly Name?: string;
+    readonly Bounds?: DisplayBounds;
+    /** Raw target numeric value clamped to `[MinValue, MaxValue]`, or normalized `0..1` fraction when `Normalized` is `true`. */
+    readonly Value: number;
+    readonly Normalized?: boolean;
+    readonly CoordinateSpace?: DesktopCoordinateSpace;
+}
+
+/** Result returned by {@link INativeDesktopInputBackend.SetElementValue}. */
+export interface DesktopElementValueResult {
+    readonly Updated: boolean;
+    readonly AppliedValue?: number;
+    readonly MinValue?: number;
+    readonly MaxValue?: number;
+}
+
 /**
  * Native OS accessibility & input backend contract implemented per platform
  * (macOS `AXUIElement`/`CGEvent`, Windows `UIAutomation`/`SendInput`, Linux `xdotool`/`ydotool` + `wmctrl`/`AT-SPI`).
@@ -113,6 +138,10 @@ export interface INativeDesktopInputBackend {
     /** Hit-tests the window and accessibility element at logical screen coordinates `(x, y)`. */
     GetTargetAtPoint?(x: number, y: number): Promise<DesktopActiveWindowInfo | null>;
     GetAccessibilityTree(maxDepth?: number): Promise<DesktopAccessibilityNode | null>;
+    /** Moves the frontmost window onto `bounds` when outside the shared display. Returns `true` if relocated. */
+    MoveActiveWindowToDisplay?(bounds: DisplayBounds, excludeProcessId?: number): Promise<boolean>;
+    /** Sets a numeric value directly on a matching non-password AX element (e.g. `AXSlider`). */
+    SetElementValue?(request: DesktopElementValueRequest): Promise<DesktopElementValueResult>;
     CaptureScreenSnapshot(target?: DesktopCaptureDisplayTarget): Promise<string>;
     GetCursorPosition(): Promise<DesktopCursorPoint | null>;
     MoveMouse(x: number, y: number): Promise<void>;
@@ -185,6 +214,20 @@ export type DesktopControlActionRequest =
           readonly Key: string;
           readonly Modifiers?: readonly string[];
           readonly ApprovedByUser?: boolean;
+      }
+    | {
+          readonly Kind: 'moveActiveWindowToDisplay';
+          readonly ApprovedByUser?: boolean;
+      }
+    | {
+          readonly Kind: 'setElementValue';
+          readonly Role: string;
+          readonly Name?: string;
+          readonly Bounds?: DisplayBounds;
+          readonly Value: number;
+          readonly Normalized?: boolean;
+          readonly CoordinateSpace?: DesktopCoordinateSpace;
+          readonly ApprovedByUser?: boolean;
       };
 
 /** Standardized outcome envelope returned by {@link DesktopControlHostManager.ExecuteAction}. */
@@ -198,6 +241,9 @@ export interface DesktopControlActionResult {
     readonly ActiveWindow?: DesktopActiveWindowInfo;
     readonly AccessibilityTree?: DesktopAccessibilityNode | null;
     readonly SharedDisplayBounds?: DisplayBounds | null;
+    readonly WindowMoved?: boolean;
+    readonly ValueUpdated?: boolean;
+    readonly AppliedValue?: number;
 }
 
 /** Serializable snapshot of current desktop control state pushed to renderer, border overlay, and HUD. */

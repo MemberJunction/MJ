@@ -9,13 +9,22 @@ import {
   type DesktopBridgePlatform,
   type DesktopBridgePrimaryRoute,
   type DesktopBridgeUpdateSnapshot,
+  type DesktopCompanionSummaryPayload,
+  type DesktopConnectWorkspaceResult,
+  type DesktopMiniBarStatePatch,
   type DesktopPreloadBridgeContract,
+  type DesktopShellHandshakeInfo,
+  type DesktopShellHandshakeResponse,
+  type DesktopShellMenuAction,
+  type DesktopTitleBarOverlayTheme,
   type DesktopWindowState,
+  type DesktopWorkspaceSummary,
 } from './desktop-bridge.types';
 
 /** Navigation event pushed from Electron main process (OS menu, deep link, or tray). */
 export interface DesktopShellNavigateEvent {
   Route: DesktopBridgePrimaryRoute;
+  WebPath?: string;
   ChatConversationId?: string;
   DashboardId?: string;
   EntityName?: string;
@@ -41,6 +50,7 @@ export class DesktopBridgeService implements OnDestroy {
   private readonly updateSnapshotSubject = new Subject<DesktopBridgeUpdateSnapshot>();
   private readonly navigateSubject = new Subject<DesktopShellNavigateEvent>();
   private readonly authSessionChangedSubject = new Subject<DesktopBridgeAuthSessionChangedEvent>();
+  private readonly menuActionSubject = new Subject<DesktopShellMenuAction>();
   private readonly unsubscribers: Array<() => void> = [];
   private subscriptionsWired = false;
 
@@ -66,6 +76,12 @@ export class DesktopBridgeService implements OnDestroy {
   public get AuthSessionChanged$(): Observable<DesktopBridgeAuthSessionChangedEvent> {
     this.ensureBridgeSubscriptions();
     return this.authSessionChangedSubject.asObservable();
+  }
+
+  /** Observable stream of native OS menu actions dispatched to the connected Explorer shell (`mj:shell:menu-action`). */
+  public get MenuAction$(): Observable<DesktopShellMenuAction> {
+    this.ensureBridgeSubscriptions();
+    return this.menuActionSubject.asObservable();
   }
 
   /** Returns `true` when executing inside MemberJunction Desktop Electron with a valid frozen bridge. */
@@ -246,6 +262,123 @@ export class DesktopBridgeService implements OnDestroy {
     return true;
   }
 
+  /** Signals to the Electron desktop host that MJ Explorer supports unified native shell chrome. */
+  public async Handshake(info?: DesktopShellHandshakeInfo): Promise<DesktopShellHandshakeResponse | null> {
+    const fn = this.Bridge?.Shell.Handshake;
+    if (!fn) {
+      return null;
+    }
+    const response = await fn(info);
+    return parseHandshakeResponse(response);
+  }
+
+  /** Opens a frameless torn-off native window for a validated same-origin relative Explorer path. */
+  public async TearOffUrl(relativePath: string, title?: string): Promise<boolean> {
+    const fn = this.Bridge?.Shell.TearOffUrl;
+    const trimmedPath = relativePath.trim();
+    if (!fn || !trimmedPath) {
+      return false;
+    }
+    return fn(trimmedPath, title);
+  }
+
+  /** Updates the native Windows/Linux `titleBarOverlay` colors and optional height to match the active theme. */
+  public async SetTitleBarOverlayTheme(theme: DesktopTitleBarOverlayTheme): Promise<boolean> {
+    const fn = this.Bridge?.Shell.SetTitleBarOverlayTheme;
+    if (!fn) {
+      return false;
+    }
+    return fn(theme);
+  }
+
+  /** Switches the active desktop window to a saved workspace (or opens the workspace switcher when omitted). */
+  public async SwitchWorkspace(workspaceId?: string): Promise<boolean> {
+    const fn = this.Bridge?.Shell.SwitchWorkspace;
+    if (!fn) {
+      return false;
+    }
+    const trimmedId = typeof workspaceId === 'string' && workspaceId.trim().length > 0 ? workspaceId.trim() : undefined;
+    return fn(trimmedId);
+  }
+
+  /** Opens the local Desktop Workspace Manager view. */
+  public async ManageWorkspaces(): Promise<boolean> {
+    const fn = this.Bridge?.Shell.ManageWorkspaces;
+    if (!fn) {
+      return false;
+    }
+    return fn();
+  }
+
+  /** Lists all saved workspaces registered in MemberJunction Desktop. */
+  public async ListWorkspaces(): Promise<readonly DesktopWorkspaceSummary[]> {
+    const fn = this.Bridge?.Shell.ListWorkspaces;
+    if (!fn) {
+      return [];
+    }
+    const list = await fn();
+    return Array.isArray(list) ? list.filter(isValidWorkspaceSummary) : [];
+  }
+
+  /** Removes a saved workspace and clears its isolated desktop session state. */
+  public async RemoveWorkspace(workspaceId: string): Promise<boolean> {
+    const fn = this.Bridge?.Shell.RemoveWorkspace;
+    const trimmedId = workspaceId.trim();
+    if (!fn || !trimmedId) {
+      return false;
+    }
+    return fn(trimmedId);
+  }
+
+  /** Connects or registers a desktop workspace URL in MemberJunction Desktop. */
+  public async ConnectWorkspace(url: string): Promise<DesktopConnectWorkspaceResult> {
+    const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+    if (!trimmedUrl) {
+      return { Success: false, Error: 'Workspace URL is required.' };
+    }
+    const bridge = this.Bridge;
+    if (!bridge) {
+      return { Success: false, Error: 'Desktop bridge is not available in this environment.' };
+    }
+    const fn = bridge.Shell.ConnectWorkspace;
+    if (!fn) {
+      return {
+        Success: false,
+        Error: 'Connecting workspaces is not supported by this version of MemberJunction Desktop.',
+      };
+    }
+    try {
+      const response = await fn(trimmedUrl);
+      return parseConnectWorkspaceResult(response);
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim().length > 0
+          ? error.message.trim()
+          : 'Failed to connect workspace.';
+      return { Success: false, Error: message };
+    }
+  }
+
+  /** Mirrors Explorer summary state (theme, user, agents, recent items, unread count) into companion overlays. */
+  public async UpdateCompanionSummary(payload: DesktopCompanionSummaryPayload): Promise<boolean> {
+    const fn = this.Bridge?.Companion?.UpdateSummary;
+    if (!fn) {
+      return false;
+    }
+    await fn(payload);
+    return true;
+  }
+
+  /** Mirrors live realtime call/session state patches into the Floating Realtime Mini-Bar overlay. */
+  public async UpdateMiniBarState(patch: DesktopMiniBarStatePatch): Promise<boolean> {
+    const fn = this.Bridge?.Companion?.UpdateMiniBarState;
+    if (!fn) {
+      return false;
+    }
+    await fn(patch);
+    return true;
+  }
+
   public ngOnDestroy(): void {
     for (const unsub of this.unsubscribers) {
       unsub();
@@ -256,6 +389,7 @@ export class DesktopBridgeService implements OnDestroy {
     this.updateSnapshotSubject.complete();
     this.navigateSubject.complete();
     this.authSessionChangedSubject.complete();
+    this.menuActionSubject.complete();
   }
 
   private ensureBridgeSubscriptions(): void {
@@ -291,7 +425,104 @@ export class DesktopBridgeService implements OnDestroy {
         })
       );
     }
+    if (bridge.Shell.OnMenuAction) {
+      this.unsubscribers.push(
+        bridge.Shell.OnMenuAction((action) => {
+          const parsed = parseMenuAction(action);
+          if (parsed) {
+            this.menuActionSubject.next(parsed);
+          }
+        })
+      );
+    }
   }
+}
+
+const VALID_MENU_ACTION_MAP: Readonly<Record<DesktopShellMenuAction, true>> = {
+  'new-window': true,
+  'close-tab': true,
+  'reopen-tab': true,
+  omnibar: true,
+  back: true,
+  forward: true,
+  'tear-off-active-tab': true,
+  'switch-workspace': true,
+  'manage-workspaces': true,
+  'check-for-updates': true,
+};
+
+function parseMenuAction(action: DesktopShellMenuAction | string): DesktopShellMenuAction | null {
+  if (typeof action === 'string' && Object.prototype.hasOwnProperty.call(VALID_MENU_ACTION_MAP, action)) {
+    return action as DesktopShellMenuAction;
+  }
+  return null;
+}
+
+function parseHandshakeResponse(
+  response: DesktopShellHandshakeResponse | null | undefined
+): DesktopShellHandshakeResponse | null {
+  if (typeof response !== 'object' || response === null) {
+    return null;
+  }
+  const accepted = Reflect.get(response, 'Accepted') === true;
+  const desktopVersion = Reflect.get(response, 'DesktopVersion');
+  const platform = Reflect.get(response, 'Platform');
+  const workspaceId = Reflect.get(response, 'WorkspaceId');
+  const workspaceName = Reflect.get(response, 'WorkspaceName');
+  const explorerUrl = Reflect.get(response, 'ExplorerUrl');
+  const supportsTitleBarOverlay = Reflect.get(response, 'SupportsTitleBarOverlay');
+  const supportsTearOffUrl = Reflect.get(response, 'SupportsTearOffUrl');
+  const titleBarOverlayEnabled = Reflect.get(response, 'TitleBarOverlayEnabled');
+  const handshakeAt = Reflect.get(response, 'HandshakeAt');
+  const validPlatform: DesktopBridgePlatform | undefined =
+    platform === 'darwin' || platform === 'win32' || platform === 'linux' ? platform : undefined;
+  return {
+    Accepted: accepted,
+    ...(typeof desktopVersion === 'string' && desktopVersion.trim().length > 0 ? { DesktopVersion: desktopVersion } : {}),
+    ...(validPlatform ? { Platform: validPlatform } : {}),
+    ...(typeof workspaceId === 'string' && workspaceId.trim().length > 0 ? { WorkspaceId: workspaceId } : {}),
+    ...(typeof workspaceName === 'string' && workspaceName.trim().length > 0 ? { WorkspaceName: workspaceName } : {}),
+    ...(typeof explorerUrl === 'string' && explorerUrl.trim().length > 0 ? { ExplorerUrl: explorerUrl } : {}),
+    ...(typeof supportsTitleBarOverlay === 'boolean' ? { SupportsTitleBarOverlay: supportsTitleBarOverlay } : {}),
+    ...(typeof supportsTearOffUrl === 'boolean' ? { SupportsTearOffUrl: supportsTearOffUrl } : {}),
+    ...(typeof titleBarOverlayEnabled === 'boolean' ? { TitleBarOverlayEnabled: titleBarOverlayEnabled } : {}),
+    ...(typeof handshakeAt === 'string' && handshakeAt.trim().length > 0 ? { HandshakeAt: handshakeAt } : {}),
+  };
+}
+
+function parseConnectWorkspaceResult(
+  response: DesktopConnectWorkspaceResult | null | undefined
+): DesktopConnectWorkspaceResult {
+  if (typeof response !== 'object' || response === null) {
+    return { Success: false, Error: 'Invalid response from desktop workspace connector.' };
+  }
+  const success = response.Success === true;
+  const errorMessage =
+    typeof response.Error === 'string' && response.Error.trim().length > 0 ? response.Error.trim() : undefined;
+  const workspace =
+    response.Workspace && isValidWorkspaceSummary(response.Workspace) ? response.Workspace : undefined;
+  return {
+    Success: success,
+    ...(errorMessage ? { Error: errorMessage } : {}),
+    ...(workspace ? { Workspace: workspace } : {}),
+  };
+}
+
+function isValidWorkspaceSummary(item: DesktopWorkspaceSummary): boolean {
+  if (typeof item !== 'object' || item === null) {
+    return false;
+  }
+  const id = Reflect.get(item, 'Id');
+  const name = Reflect.get(item, 'Name');
+  const explorerUrl = Reflect.get(item, 'ExplorerUrl');
+  return (
+    typeof id === 'string' &&
+    id.trim().length > 0 &&
+    typeof name === 'string' &&
+    name.trim().length > 0 &&
+    typeof explorerUrl === 'string' &&
+    explorerUrl.trim().length > 0
+  );
 }
 
 function parseAuthSessionChangedPayload(
@@ -326,6 +557,7 @@ function parseNavigatePayload(
   }
   return {
     Route: route,
+    WebPath: readOptionalString(payload, 'WebPath'),
     ChatConversationId: readOptionalString(payload, 'ChatConversationId'),
     DashboardId: readOptionalString(payload, 'DashboardId'),
     EntityName: readOptionalString(payload, 'EntityName'),

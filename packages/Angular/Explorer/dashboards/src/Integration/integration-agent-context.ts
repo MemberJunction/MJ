@@ -60,7 +60,7 @@ const SURFACE_TO_NAV_LABEL: Readonly<Record<IntegrationSurface, string>> = {
     Connections: 'Integrations',
     Activity: 'Activity',
     Schedules: 'Schedules',
-    ConnectorAnalytics: 'Connector analytics',
+    ConnectorAnalytics: 'Activity',
 };
 
 /**
@@ -84,6 +84,10 @@ export function ResolveIntegrationSurface(surface: unknown): IntegrationSurface 
     // Allow the metadata label "Integrations" as an alias for Connections.
     if (normalized === 'integrations') {
         return 'Connections';
+    }
+    // Allow legacy/telemetry aliases for ConnectorAnalytics (consolidated into Activity).
+    if (normalized === 'connector analytics' || normalized === 'connector telemetry') {
+        return 'ConnectorAnalytics';
     }
     // Allow any surface's real nav label (e.g. "Connector analytics").
     const byLabel = INTEGRATION_SURFACES.find(s => SURFACE_TO_NAV_LABEL[s].toLowerCase() === normalized);

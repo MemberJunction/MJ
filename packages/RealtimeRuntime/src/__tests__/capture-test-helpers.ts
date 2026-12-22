@@ -191,6 +191,15 @@ export class FakeFrameSampler implements IRealtimeFrameSampler {
     public Push(data: string): void {
         this.options.OnFrame({ Data: data, MimeType: 'image/jpeg', Width: 1, Height: 1, TimestampMs: Date.now() });
     }
+    /** Latest frame emitted by {@link CaptureNow}. */
+    public NextFrame = 'forced-frame';
+    public CaptureNow(): boolean {
+        if (!this.Running) {
+            return false;
+        }
+        this.Push(this.NextFrame);
+        return true;
+    }
 }
 
 /** A host that can share a screen, open a camera and sample frames; the test sets what the picker returns. */

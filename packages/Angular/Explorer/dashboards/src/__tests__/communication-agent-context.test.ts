@@ -34,6 +34,7 @@ import {
     CommunicationProvidersContext,
     CommunicationTemplatesContext,
     CommunicationRunsContext,
+    CommunicationComplianceContext,
 } from '../Communication/communication-agent-context';
 
 describe('isValidCommunicationTab', () => {
@@ -54,11 +55,13 @@ describe('isValidCommunicationTab', () => {
 
 describe('communicationTabLabel', () => {
     it('maps known tabs to their human label', () => {
+        expect(CommunicationTabLabel('new-message')).toBe('New Message');
         expect(CommunicationTabLabel('monitor')).toBe('Monitor');
         expect(CommunicationTabLabel('logs')).toBe('Logs');
         expect(CommunicationTabLabel('providers')).toBe('Providers');
         expect(CommunicationTabLabel('templates')).toBe('Templates');
         expect(CommunicationTabLabel('runs')).toBe('Runs');
+        expect(CommunicationTabLabel('compliance')).toBe('Compliance & Admin');
         expect(CommunicationTabLabel('settings')).toBe('Settings');
     });
 
@@ -364,6 +367,30 @@ describe('buildCommunicationAgentContext — runs surface', () => {
         expect(ctx['VisibleRuns']).toEqual(['Run #abc12345 · Complete']);
         expect(ctx['SelectedRunId']).toBe('RUN-1');
         expect(ctx['SelectedRunName']).toBe('Run #abc12345');
+    });
+});
+
+describe('buildCommunicationAgentContext — compliance surface', () => {
+    it('emits read-only governance counts and active sub-tab', () => {
+        const compliance: CommunicationComplianceContext = {
+            Surface: 'compliance',
+            ActiveAdminTab: 'principal-preferences',
+            SenderCount: 4,
+            RegimeCount: 3,
+            SendingDomainCount: 2,
+        };
+        const ctx = BuildCommunicationAgentContext({
+            ActiveTab: 'compliance',
+            ActiveTabLabel: 'Compliance & Admin',
+            VisitedTabs: ['compliance'],
+            IsRefreshing: false,
+            Surface: compliance,
+        });
+        expect(ctx['ComplianceActiveSubTab']).toBe('principal-preferences');
+        expect(ctx['SenderCount']).toBe(4);
+        expect(ctx['RegimeCount']).toBe(3);
+        expect(ctx['SendingDomainCount']).toBe(2);
+        expect(ctx['LogCount']).toBeUndefined();
     });
 });
 
