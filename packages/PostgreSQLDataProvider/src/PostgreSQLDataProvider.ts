@@ -903,22 +903,33 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     private rewriteCodeOnly(sql: string, rewrite: (code: string) => string): string {
         const scan = ScanSQLForScreening(sql, 'postgresql');
         if (!scan.Classified) return sql;
-        let out = '';
+        // Pieces are collected and joined once: testing the end of a growing string on every span
+        // flattens it each time, which made a clause with many literals quadratic.
+        const pieces: string[] = [];
         let cursor = 0;
         for (const span of scan.Spans) {
-            out = this.joinWithoutMerging(out, rewrite(sql.slice(cursor, span.Start)));
-            out = this.joinWithoutMerging(out, sql.slice(span.Start, span.End));
+            this.pushWithoutMerging(pieces, rewrite(sql.slice(cursor, span.Start)));
+            this.pushWithoutMerging(pieces, sql.slice(span.Start, span.End));
             cursor = span.End;
         }
-        return this.joinWithoutMerging(out, rewrite(sql.slice(cursor)));
+        this.pushWithoutMerging(pieces, rewrite(sql.slice(cursor)));
+        return pieces.join('');
     }
 
     /**
-     * Joins two pieces of SQL. When the first ends with `"` and the second starts with one, a
-     * space goes between them, so two quoted identifiers never read as one with a `""` escape.
+     * Appends `piece` to `pieces`. When the text so far ends with `"` and the piece starts with one,
+     * a space goes between them, so two quoted identifiers never read as one with a `""` escape.
      */
-    private joinWithoutMerging(left: string, right: string): string {
-        return left.endsWith('"') && right.startsWith('"') ? `${left} ${right}` : left + right;
+    private pushWithoutMerging(pieces: string[], piece: string): void {
+        if (piece.length === 0) {
+            return;
+        }
+        // Empty pieces are never pushed, so the last one is the end of the text so far.
+        const last = pieces[pieces.length - 1];
+        if (last?.endsWith('"') && piece.startsWith('"')) {
+            pieces.push(' ');
+        }
+        pieces.push(piece);
     }
 
     /**

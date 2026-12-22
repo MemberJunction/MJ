@@ -391,6 +391,14 @@ describe('PostgreSQLDataProvider', () => {
             expect(result).toBe(`"Entity" = 'Users' AND "RecordID" = 'abc'`);
         });
 
+        it('keeps a quoted identifier apart from a following quoted one, and handles thousands of literals', () => {
+            const ei = mockEntityInfo(['ID', 'Name']);
+            expect(quoter.quoteIdentifiersInSQL('[Name]"x" = 1', ei)).toBe('"Name" "x" = 1');
+            const ids = Array.from({ length: 10000 }, (_v, i) => `'${String(i).padStart(8, '0')}-0000-4000-8000-000000000000'`);
+            const result = quoter.quoteIdentifiersInSQL(`[ID] IN (${ids.join(',')})`, ei);
+            expect(result).toBe(`"ID" IN (${ids.join(',')})`);
+        });
+
         it('should NOT corrupt field names inside single-quoted string values (bug fix)', () => {
             // This was the Record Changes bug: RecordID='ID|uuid' had 'ID' inside
             // the value corrupted to '"ID"' by the field-name regex.

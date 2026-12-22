@@ -369,6 +369,36 @@ export class GraphQLLiveKitClient {
   }
 
   /**
+   * Reads the file id of a room's registered meeting recording, for a user with access to the room. Never throws;
+   * resolves `null` when the room has no recording or the read fails.
+   *
+   * @param roomName The LiveKit room.
+   */
+  public async GetRoomRecordingFileID(roomName: string): Promise<string | null> {
+    try {
+      const query = gql`
+        query GetLiveKitRoomRecording($roomName: String!) {
+          GetLiveKitRoomRecording(roomName: $roomName) {
+            Success
+            ErrorMessage
+            RecordingFileID
+          }
+        }
+      `;
+      const result = await this._dataProvider.ExecuteGQL(query, { roomName });
+      const raw: { Success: boolean; ErrorMessage?: string; RecordingFileID?: string | null } | undefined = result?.GetLiveKitRoomRecording;
+      if (!raw?.Success) {
+        LogError(`GraphQLLiveKitClient.GetRoomRecordingFileID: ${raw?.ErrorMessage ?? 'Invalid response from server'}`);
+        return null;
+      }
+      return raw.RecordingFileID ?? null;
+    } catch (error: unknown) {
+      LogError('GraphQLLiveKitClient.GetRoomRecordingFileID failed', undefined, error);
+      return null;
+    }
+  }
+
+  /**
    * Reads a room's live turn-taking state — who holds the floor, whether a person is speaking, any pending
    * hand-off, the agent-to-agent loop-cap progress, the most recent floor events, and who is seated. Poll it
    * (about once a second) to drive a turn-taking display. Never throws; a failure resolves `{ Success: false }`.

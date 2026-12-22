@@ -116,6 +116,7 @@ vi.mock('../resolvers/meetingRecordingRegistration', () => ({
     get registerMeetingRecordingFile() { return this.RegisterMeetingRecordingFile; },
   CorrelateRecordingStart: vi.fn(async () => true),
     get correlateRecordingStart() { return this.CorrelateRecordingStart; },
+  FindRoomRecordingFileID: vi.fn(async () => 'file-9'),
 }));
 
 import { buildSchema, Query, Resolver } from 'type-graphql';
@@ -294,6 +295,30 @@ describe('RealtimeBridgeResolver', () => {
       const result = await resolver.StopLiveKitRecording('unknown-egress', ctx);
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toMatch(/Unable to determine room/);
+    });
+
+    it("registers a stopped recording only against the room the caller was checked for", async () => {
+      const { RegisterMeetingRecordingFile } = await import('../resolvers/meetingRecordingRegistration');
+      h.stopRecording.mockResolvedValueOnce({ EgressID: 'eg-1', RoomName: 'room-2', Status: 'EGRESS_COMPLETE' });
+
+      const result = await resolver.StopLiveKitRecording('eg-1', ctx);
+
+      expect(result.Success).toBe(true);
+      expect(result.RecordingFileID).toBeUndefined();
+      expect(RegisterMeetingRecordingFile).not.toHaveBeenCalled();
+    });
+
+    it('looks up an egress with no live room among meeting room conversations only', async () => {
+      h.getRoomForEgress.mockResolvedValueOnce(undefined);
+      const runView = vi.fn(async () => ({ Success: true, Results: [{ ExternalID: 'room-1' }] }));
+      const withProvider = { providers: [{ type: 'Read-Write', provider: { RunView: runView } }] } as unknown as AppContext;
+
+      const result = await resolver.StopLiveKitRecording('eg-1', withProvider);
+
+      expect(result.Success).toBe(true);
+      const params = (runView.mock.calls[0] as unknown[])[0] as { ExtraFilter: string };
+      expect(params.ExtraFilter).toContain("EgressID='eg-1'");
+      expect(params.ExtraFilter).toContain("Type='Meeting Room'");
     });
 
     it('requires an authenticated user to record', async () => {
@@ -715,6 +740,20 @@ describe('RealtimeBridgeResolver', () => {
       const result = await resolver.GetLiveKitRoomTurnState('private-room', ctx);
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toBe('User is not authorized for this room.');
+    });
+
+    it('GetLiveKitRoomRecording rejects unauthorized room access without reading the recording', async () => {
+      const { FindRoomRecordingFileID } = await import('../resolvers/meetingRecordingRegistration');
+      const result = await resolver.GetLiveKitRoomRecording('private-room', ctx);
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toBe('User is not authorized for this room.');
+      expect(FindRoomRecordingFileID).not.toHaveBeenCalled();
+    });
+
+    it('GetLiveKitRoomRecording returns the room recording when room access is authorized', async () => {
+      RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({ Authorized: true }));
+      const result = await resolver.GetLiveKitRoomRecording('private-room', ctx);
+      expect(result).toEqual({ Success: true, RecordingFileID: 'file-9' });
     });
 
     it('InviteUsersToLiveKitRoom rejects unauthorized room access', async () => {

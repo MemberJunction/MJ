@@ -163,6 +163,25 @@ describe('GraphQLLiveKitClient', () => {
     });
   });
 
+  describe('GetRoomRecordingFileID', () => {
+    it('asks the server for the room recording and returns its file id', async () => {
+      const { provider, calls } = makeProvider({ GetLiveKitRoomRecording: { Success: true, RecordingFileID: 'file-1' } });
+      expect(await new GraphQLLiveKitClient(provider).GetRoomRecordingFileID('r1')).toBe('file-1');
+      expect(calls[0].variables).toEqual({ roomName: 'r1' });
+    });
+
+    it('returns null when the room has no recording, the server refuses, or the call fails', async () => {
+      const none = makeProvider({ GetLiveKitRoomRecording: { Success: true, RecordingFileID: null } });
+      const refused = makeProvider({ GetLiveKitRoomRecording: { Success: false, ErrorMessage: 'Unauthorized room access.' } });
+      const down = makeProvider(() => {
+        throw new Error('network down');
+      });
+      expect(await new GraphQLLiveKitClient(none.provider).GetRoomRecordingFileID('r1')).toBeNull();
+      expect(await new GraphQLLiveKitClient(refused.provider).GetRoomRecordingFileID('r1')).toBeNull();
+      expect(await new GraphQLLiveKitClient(down.provider).GetRoomRecordingFileID('r1')).toBeNull();
+    });
+  });
+
   describe('GetRoomTurnState', () => {
     const state = {
       RoomId: 'r1',
