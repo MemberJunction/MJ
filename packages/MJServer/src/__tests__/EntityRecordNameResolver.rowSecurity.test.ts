@@ -5,7 +5,10 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { CompositeKey, DatabaseProviderBase, EntityInfo, EntityPermissionType, Metadata, RowLevelSecurityFilterInfo, RunViewResult, UserInfo } from '@memberjunction/core';
 import type { DeleteSQLResult, IMetadataProvider, QueryExecutionSpec, RunQueryResult, SaveSQLResult } from '@memberjunction/core';
 import { EntityRecordNameResolver } from '../resolvers/EntityRecordNameResolver.js';
-import { RecordNameAccess } from '../generic/RecordNameAccess.js';
+import { GraphQLError } from 'graphql';
+import { AuthorizationError } from 'type-graphql';
+import { RecordNameAccess, RecordNameForbiddenError, RECORD_NAME_FORBIDDEN_CODE } from '../generic/RecordNameAccess.js';
+import { EntityReadPermissionError } from '../generic/EntityReadPermissionError.js';
 import type { AppContext, UserPayload } from '../types.js';
 
 /**
@@ -54,6 +57,35 @@ function conversationsEntity(): EntityInfo {
     });
 }
 
+const AUDIT_ID = 'E0000000-0000-0000-0000-0000000000C3';
+const AUDITOR_ROLE_ID = 'B0000000-0000-0000-0000-0000000000C2';
+
+/** `Audit Entries`: readable only by auditors, so an account manager is denied. */
+function auditEntity(): EntityInfo {
+    return new EntityInfo({
+        ID: AUDIT_ID, Name: 'Audit Entries', SchemaName: 'dbo', BaseTable: 'AuditEntry', BaseView: 'vwAuditEntries',
+        Permissions: [{ ID: 'perm-audit', EntityID: AUDIT_ID, RoleID: AUDITOR_ROLE_ID, CanRead: true, Type: 'Allow' }],
+        Fields: [
+            { ID: 'au-id', EntityID: AUDIT_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, NeedsQuotes: true },
+            { ID: 'au-name', EntityID: AUDIT_ID, Sequence: 2, Name: 'Name', Type: 'nvarchar', IsNameField: true, NeedsQuotes: true },
+        ],
+    });
+}
+
+const TOKENS_ID = 'E0000000-0000-0000-0000-0000000000C4';
+
+/** `MJ: User Connected Account Tokens`: role-readable, but restricted to the system user by the read check. */
+function tokensEntity(): EntityInfo {
+    return new EntityInfo({
+        ID: TOKENS_ID, Name: 'MJ: User Connected Account Tokens', SchemaName: '__mj', BaseTable: 'UserConnectedAccountToken', BaseView: 'vwUserConnectedAccountTokens',
+        Permissions: [{ ID: 'perm-tokens', EntityID: TOKENS_ID, RoleID: ACCOUNT_MANAGER_ROLE_ID, CanRead: true, Type: 'Allow' }],
+        Fields: [
+            { ID: 'tk-id', EntityID: TOKENS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, NeedsQuotes: true },
+            { ID: 'tk-name', EntityID: TOKENS_ID, Sequence: 2, Name: 'Name', Type: 'nvarchar', IsNameField: true, NeedsQuotes: true },
+        ],
+    });
+}
+
 interface SentQuery {
     SQL: string;
     Parameters: unknown[] | undefined;
@@ -62,7 +94,7 @@ interface SentQuery {
 /** A SQL Server-shaped provider over `Clients`, whose database answers every requested key with a row. */
 class RecordingProvider extends DatabaseProviderBase {
     public Sent: SentQuery[] = [];
-    private readonly entities = [clientsEntity(), conversationsEntity()];
+    private readonly entities = [clientsEntity(), conversationsEntity(), auditEntity(), tokensEntity()];
 
     public override get Entities(): EntityInfo[] {
         return this.entities;
@@ -277,5 +309,64 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
         expect(result).toMatchObject({ Success: false, Status: 'Error' });
         expect(provider.Sent).toHaveLength(0);
+    });
+
+    describe('a refused entity is thrown with extensions.code FORBIDDEN', () => {
+        const deniedMessage = `User ${MANAGER.Email} does not have read permissions on Audit Entries`;
+
+        async function refusal(run: Promise<unknown>): Promise<GraphQLError> {
+            const err = await run.then(() => null, (e: Error) => e);
+            if (!(err instanceof GraphQLError)) {
+                throw new Error(`expected a GraphQLError, got ${String(err)}`);
+            }
+            return err;
+        }
+
+        it('refuses a single lookup of an entity no role of the user can read, keeping the message', async () => {
+            const err = await refusal(resolver.GetEntityRecordName('Audit Entries', key('ID', CLIENT_ID_VALUE), context));
+
+            expect(err).toBeInstanceOf(RecordNameForbiddenError);
+            expect(err.extensions.code).toBe(RECORD_NAME_FORBIDDEN_CODE);
+            expect(err.message).toBe(deniedMessage);
+            expect(provider.Sent).toHaveLength(0);
+        });
+
+        it('refuses a batch holding that entity the same way, before any lookup', async () => {
+            const err = await refusal(resolver.GetEntityRecordNames([
+                { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+                { EntityName: 'Audit Entries', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            ], context));
+
+            expect(err.extensions.code).toBe(RECORD_NAME_FORBIDDEN_CODE);
+            expect(err.message).toBe(deniedMessage);
+            expect(provider.Sent).toHaveLength(0);
+        });
+
+        it('refuses a system-only entity (an AuthorizationError from the read check) as FORBIDDEN', async () => {
+            const err = await refusal(resolver.GetEntityRecordName('MJ: User Connected Account Tokens', key('ID', CLIENT_ID_VALUE), context));
+
+            expect(err.extensions.code).toBe(RECORD_NAME_FORBIDDEN_CODE);
+            expect(err.message).toBe("Access to 'MJ: User Connected Account Tokens' is restricted to System.");
+        });
+
+        it('does not mark an unknown entity or a missing user as FORBIDDEN', async () => {
+            const unknown = await resolver.GetEntityRecordName('Secret Things', key('ID', CLIENT_ID_VALUE), context).then(() => null, (e: Error) => e);
+            const anonymous = { ...context, userPayload: null } as unknown as AppContext;
+            const noUser = await resolver.GetEntityRecordName('Clients', key('ID', CLIENT_ID_VALUE), anonymous).then(() => null, (e: Error) => e);
+
+            expect(unknown).toBeInstanceOf(Error);
+            expect(unknown).not.toBeInstanceOf(RecordNameForbiddenError);
+            expect(noUser).toBeInstanceOf(Error);
+            expect(noUser).not.toBeInstanceOf(RecordNameForbiddenError);
+        });
+
+        it('AssertCanRead maps exactly the two authorization refusals and passes other errors through', () => {
+            const plain = new Error('Entity not found in metadata');
+
+            expect(() => RecordNameAccess.AssertCanRead(() => { throw new EntityReadPermissionError('no read'); })).toThrow(RecordNameForbiddenError);
+            expect(() => RecordNameAccess.AssertCanRead(() => { throw new AuthorizationError('impersonating'); })).toThrow(RecordNameForbiddenError);
+            expect(() => RecordNameAccess.AssertCanRead(() => { throw plain; })).toThrow(plain);
+            expect(() => RecordNameAccess.AssertCanRead(() => undefined)).not.toThrow();
+        });
     });
 });

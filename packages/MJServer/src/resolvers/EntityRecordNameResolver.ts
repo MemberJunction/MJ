@@ -49,7 +49,9 @@ export class EntityRecordNameResult {
  * Resolves a record's display NAME from its primary key — the lookup behind every foreign-key
  * link, breadcrumb and picker label in the UI.
  *
- * Entity-level read permission is checked here ({@link ResolverBase.CheckUserReadPermissions}).
+ * Entity-level read permission is checked here ({@link ResolverBase.CheckUserReadPermissions}); a
+ * refusal is thrown with `extensions.code` `FORBIDDEN` (`RecordNameForbiddenError`) and the
+ * check's own message, so the client tells a denial from a failed request by code.
  * Field- and row-level security are applied by the provider's lookup, for the acting user passed
  * to it: when any field the name is built from is withheld, it answers with no name, and it reads
  * only rows the user's read row filter allows. Without an acting user there is no lookup.
@@ -67,7 +69,7 @@ export class EntityRecordNameResolver extends ResolverBase {
     @Ctx() { providers, userPayload }: AppContext
   ): Promise<EntityRecordNameResult> {
     const md = GetReadOnlyProvider(providers, {allowFallbackToReadWrite: true});
-    this.CheckUserReadPermissions(EntityName, userPayload, md);
+    RecordNameAccess.AssertCanRead(() => this.CheckUserReadPermissions(EntityName, userPayload, md));
 
     return await this.InnerGetEntityRecordName(md, EntityName, primaryKey, userPayload);
   }
@@ -87,7 +89,7 @@ export class EntityRecordNameResolver extends ResolverBase {
     for (const i of info) {
       const name = (i.EntityName ?? '').trim().toLowerCase();
       if (!checked.has(name)) {
-        this.CheckUserReadPermissions(i.EntityName, userPayload, md);
+        RecordNameAccess.AssertCanRead(() => this.CheckUserReadPermissions(i.EntityName, userPayload, md));
         checked.add(name);
       }
     }

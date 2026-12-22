@@ -70,6 +70,7 @@ import {
 import { PubSubEngine, AuthorizationError } from 'type-graphql';
 import { GraphQLError } from 'graphql';
 import { RefusalExtensions } from './refusalExtensions.js';
+import { EntityReadPermissionError } from './EntityReadPermissionError.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
 import {
   GetImpersonationSession,
@@ -1604,7 +1605,7 @@ export class ResolverBase {
 
       const userPermissions = entityInfo.GetUserPermisions(userInfo);
       if (!userPermissions.CanRead) {
-        throw new Error(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
+        throw new EntityReadPermissionError(`User ${userPayload.email} does not have read permissions on ${entityInfo.Name}`);
       }
     }
     else {
