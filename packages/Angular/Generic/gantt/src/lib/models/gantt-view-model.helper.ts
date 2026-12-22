@@ -1,5 +1,6 @@
 import {
     AddDays,
+    CountWorkingDays,
     GanttCpmEngine,
     GanttWbsEngine,
     StartOfDay,
@@ -48,7 +49,11 @@ export interface GanttViewModelResult {
 
 const MIN_BAR_WIDTH_PX = 10; // Minimum clickable horizontal bar width at macro zoom levels
 
-/** Resolves an item's effective start and end calendar dates. */
+/**
+ * Resolves an item's effective start and exclusive end calendar dates.
+ * Non-milestone items always normalize EndDate to `AddDays(StartOfDay(start), ComputeGanttDisplayDurationDays(start, end))`
+ * so both date-only exclusive-midnight spans and timed inclusive spans stay aligned with consumers.
+ */
 export function ResolveItemDates(item: GanttItemData): { StartDate: Date; EndDate: Date; IsMilestone: boolean } {
     const start = item.StartDate instanceof Date ? item.StartDate : new Date(item.StartDate);
     const safeStart = Number.isNaN(start.getTime()) ? StartOfDay(new Date()) : StartOfDay(start);
@@ -58,13 +63,29 @@ export function ResolveItemDates(item: GanttItemData): { StartDate: Date; EndDat
     if (item.EndDate) {
         const end = item.EndDate instanceof Date ? item.EndDate : new Date(item.EndDate);
         if (!Number.isNaN(end.getTime())) {
-            const safeEnd = StartOfDay(end);
             const dur = ComputeGanttDisplayDurationDays(start, end);
-            return { StartDate: safeStart, EndDate: safeEnd >= safeStart ? safeEnd : AddDays(safeStart, dur), IsMilestone: false };
+            return { StartDate: safeStart, EndDate: AddDays(safeStart, dur), IsMilestone: false };
         }
     }
     const dur = Math.max(0, Math.round(item.Duration ?? 1));
     return { StartDate: safeStart, EndDate: AddDays(safeStart, dur), IsMilestone: dur === 0 };
+}
+
+/**
+ * Derives a CPM working-day duration for a task given its normalized `[startDate, endDate)` span
+ * and active working calendar. Milestones always return `0`; non-milestone tasks clamp to at least `1`
+ * so weekend-only spans never silently collapse into milestones.
+ */
+export function ComputeCpmDurationWorkingDays(
+    startDate: Date,
+    endDate: Date,
+    isMilestone: boolean,
+    calendar?: GanttWorkingCalendar | null,
+): number {
+    if (isMilestone) {
+        return 0;
+    }
+    return Math.max(1, CountWorkingDays(startDate, endDate, calendar));
 }
 
 /**
@@ -91,7 +112,7 @@ export function BuildGanttViewModel(params: GanttViewModelParams): GanttViewMode
             continue;
         }
         const dates = ResolveItemDates(item);
-        const durDays = dates.IsMilestone ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(item.StartDate, dates.EndDate));
+        const durDays = ComputeCpmDurationWorkingDays(dates.StartDate, dates.EndDate, dates.IsMilestone, params.Calendar);
         cpmInputs.push({
             ID: item.ID,
             Name: item.Name,

@@ -32,6 +32,7 @@ export {
 } from './gantt-tooltip';
 export type { GanttTooltipFields } from './gantt-tooltip';
 export {
+    AfterExportEventArgs,
     AfterLinkCreateEventArgs,
     AfterLinkDeleteEventArgs,
     AfterProgressChangeEventArgs,
@@ -40,6 +41,7 @@ export {
     AfterTaskResizeEventArgs,
     AfterTaskSelectEventArgs,
     AfterTaskToggleEventArgs,
+    BeforeExportEventArgs,
     BeforeLinkCreateEventArgs,
     BeforeLinkDeleteEventArgs,
     BeforeProgressChangeEventArgs,

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MJCancellableEventArgs } from '@memberjunction/display-core';
 import { capture, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
@@ -10,6 +10,7 @@ import {
     type GanttItemData,
     type GanttLinkData,
 } from '../models/gantt.models';
+import { ResolveItemDates } from '../models/gantt-view-model.helper';
 
 function buildSampleProject(): { items: GanttItemData[]; links: GanttLinkData[] } {
     const items: GanttItemData[] = [
@@ -255,5 +256,234 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
         expect(comp.SelectedTaskID).toBe('a');
         expect(comp.SelectTask('550e8400-e29b-41d4-a716-446655440000', 'api')).toBe(true);
         expect(comp.SelectedTaskID).toBe('550E8400-E29B-41D4-A716-446655440000');
+    });
+
+    it('F-4: normalizes timed non-milestone tasks to exclusive-end spans and only treats explicit milestones or Duration 0 as milestones', () => {
+        const sameDayTimed = ResolveItemDates({
+            ID: 'timed-1',
+            Name: 'Quick Review',
+            Type: 'task',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 1, 10, 15, 0),
+        });
+        expect(sameDayTimed.IsMilestone).toBe(false);
+        expect(sameDayTimed.StartDate).toEqual(new Date(2026, 5, 1, 0, 0, 0));
+        expect(sameDayTimed.EndDate).toEqual(new Date(2026, 5, 2, 0, 0, 0));
+
+        const multiDayTimed = ResolveItemDates({
+            ID: 'timed-2',
+            Name: 'Multi-day Rollout',
+            Type: 'task',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 3, 10, 15, 0),
+        });
+        expect(multiDayTimed.IsMilestone).toBe(false);
+        expect(multiDayTimed.StartDate).toEqual(new Date(2026, 5, 1, 0, 0, 0));
+        expect(multiDayTimed.EndDate).toEqual(new Date(2026, 5, 4, 0, 0, 0));
+
+        const explicitMilestone = ResolveItemDates({
+            ID: 'ms-1',
+            Name: 'Launch Gate',
+            Type: 'milestone',
+            StartDate: new Date(2026, 5, 1, 9, 30, 0),
+            EndDate: new Date(2026, 5, 3, 10, 15, 0),
+        });
+        expect(explicitMilestone.IsMilestone).toBe(true);
+        expect(explicitMilestone.EndDate).toEqual(explicitMilestone.StartDate);
+
+        const zeroDuration = ResolveItemDates({
+            ID: 'zd-1',
+            Name: 'Zero Duration',
+            StartDate: new Date(2026, 5, 1, 0, 0, 0),
+            Duration: 0,
+        });
+        expect(zeroDuration.IsMilestone).toBe(true);
+        expect(zeroDuration.EndDate).toEqual(zeroDuration.StartDate);
+
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                ReadOnly: false,
+                Items: [
+                    {
+                        ID: 'timed-1',
+                        Name: 'Quick Review',
+                        Type: 'task',
+                        StartDate: new Date(2026, 5, 1, 9, 30, 0),
+                        EndDate: new Date(2026, 5, 1, 10, 15, 0),
+                    },
+                    {
+                        ID: 'timed-2',
+                        Name: 'Multi-day Rollout',
+                        Type: 'task',
+                        StartDate: new Date(2026, 5, 1, 9, 30, 0),
+                        EndDate: new Date(2026, 5, 3, 10, 15, 0),
+                    },
+                ],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const row1 = comp.VisibleRows.find((r) => r.ID === 'timed-1')!;
+        const row2 = comp.VisibleRows.find((r) => r.ID === 'timed-2')!;
+        expect(row1.IsMilestone).toBe(false);
+        expect(row1.DurationDays).toBe(1);
+        expect(row2.IsMilestone).toBe(false);
+        expect(row2.DurationDays).toBe(3);
+        expect(row2.EndDate).toEqual(new Date(2026, 5, 4, 0, 0, 0));
+    });
+
+    it('F-2: derives CPM durations in working days so weekend-spanning tasks stay stable under AutoSchedule and compute exact critical path', () => {
+        // AutoSchedule OFF: C (Jun 1 Mon -> Jun 19 Fri exclusive = 14 working days) vs E (Jun 15 Mon -> Jun 22 Mon exclusive = 5 working days, ends last)
+        const offFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: false,
+                Items: [
+                    { ID: 'C', Name: 'Task C', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 19) },
+                    { ID: 'E', Name: 'Task E', StartDate: new Date(2026, 5, 15), EndDate: new Date(2026, 5, 22) },
+                ],
+            },
+        });
+        const rowC = offFixture.componentInstance.VisibleRows.find((r) => r.ID === 'C')!;
+        const rowE = offFixture.componentInstance.VisibleRows.find((r) => r.ID === 'E')!;
+        expect(rowC.IsCritical).toBe(false);
+        expect(rowC.TotalFloat).toBe(1);
+        expect(rowE.IsCritical).toBe(true);
+        expect(rowE.TotalFloat).toBe(0);
+
+        // AutoSchedule ON: Jun 1 (Mon) -> Jun 8 (Mon) stays 7 calendar days (5 working days) before edits and across 3 successive +7d cascades
+        const onFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Task A', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                    { ID: 'B', Name: 'Task B', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 15) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const comp = onFixture.componentInstance;
+        const calSpan = (id: string): number => {
+            const row = comp.VisibleRows.find((r) => r.ID === id)!;
+            return Math.round((row.EndDate.getTime() - row.StartDate.getTime()) / 86_400_000);
+        };
+        expect(calSpan('A')).toBe(7);
+        expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(new Date(2026, 5, 8));
+        expect(calSpan('B')).toBe(7);
+
+        for (let step = 1; step <= 3; step++) {
+            const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+            const nextStart = new Date(rowA.StartDate.getFullYear(), rowA.StartDate.getMonth(), rowA.StartDate.getDate() + 7);
+            const nextEnd = new Date(rowA.EndDate.getFullYear(), rowA.EndDate.getMonth(), rowA.EndDate.getDate() + 7);
+            (comp as unknown as {
+                rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+            }).rescheduleTaskByDays(rowA, 7, 'keyboard');
+            expect(calSpan('A')).toBe(7);
+            expect(calSpan('B')).toBe(7);
+            expect(comp.VisibleRows.find((r) => r.ID === 'A')!.StartDate).toEqual(nextStart);
+            expect(comp.VisibleRows.find((r) => r.ID === 'A')!.EndDate).toEqual(nextEnd);
+        }
+    });
+
+    it('F-3: emits post-cascade dates and ItemChanged for every task moved by an AutoSchedule cascade', () => {
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Predecessor', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 4) },
+                    { ID: 'B', Name: 'Successor', StartDate: new Date(2026, 5, 4), EndDate: new Date(2026, 5, 8) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const comp = fixture.componentInstance;
+        const itemChangedEvents = capture(comp.ItemChanged);
+        const afterRescheduleEvents = capture(comp.AfterTaskReschedule);
+
+        // Move A forward by +1 day (Jun 1 -> Jun 2); B must cascade from Jun 4 to Jun 5 (ending Jun 9)
+        const rowA = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, 1, 'keyboard');
+
+        expect(afterRescheduleEvents).toHaveLength(1);
+        expect(afterRescheduleEvents[0].NewStartDate).toEqual(new Date(2026, 5, 2));
+        expect(afterRescheduleEvents[0].NewEndDate).toEqual(new Date(2026, 5, 5));
+
+        expect(itemChangedEvents).toHaveLength(2);
+        const changedA = itemChangedEvents.find((e) => e.Item.ID === 'A')!;
+        const changedB = itemChangedEvents.find((e) => e.Item.ID === 'B')!;
+        expect(changedA.NewStartDate).toEqual(new Date(2026, 5, 2));
+        expect(changedA.NewEndDate).toEqual(new Date(2026, 5, 5));
+        expect(changedB.NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(changedB.NewEndDate).toEqual(new Date(2026, 5, 9));
+
+        // Moving A onto Saturday (Jun 6) snaps to Monday (Jun 8) under working calendar; emitted event reports applied Monday!
+        itemChangedEvents.length = 0;
+        afterRescheduleEvents.length = 0;
+        const rowAAfter = comp.VisibleRows.find((r) => r.ID === 'A')!;
+        (comp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowAAfter, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowAAfter, 4, 'keyboard');
+
+        expect(afterRescheduleEvents).toHaveLength(1);
+        expect(afterRescheduleEvents[0].NewStartDate).toEqual(new Date(2026, 5, 8));
+        expect(afterRescheduleEvents[0].DeltaDays).toBe(6);
+        expect(itemChangedEvents.find((e) => e.Item.ID === 'A')!.NewStartDate).toEqual(new Date(2026, 5, 8));
+        expect(itemChangedEvents.find((e) => e.Item.ID === 'B')!.NewStartDate).toEqual(new Date(2026, 5, 11));
+    });
+
+    it('F-5: OnExportClick emits cancelable Before/AfterExport, downloads non-empty output, and never announces success when empty', async () => {
+        const { items, links } = buildSampleProject();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ShowToolbar: true },
+        });
+        const comp = fixture.componentInstance;
+
+        const beforeEvents = capture(comp.BeforeExport);
+        const afterEvents = capture(comp.AfterExport);
+        const origCreateObjectURL = URL.createObjectURL;
+        const origRevokeObjectURL = URL.revokeObjectURL;
+        const createObjectURL = vi.fn(() => 'blob:mock-export');
+        const revokeObjectURL = vi.fn();
+        URL.createObjectURL = createObjectURL;
+        URL.revokeObjectURL = revokeObjectURL;
+        const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+        try {
+            // 1. Successful CSV export downloads and emits BeforeExport + AfterExport
+            await comp.OnExportClick('csv');
+            expect(beforeEvents).toHaveLength(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(beforeEvents[0].Format).toBe('csv');
+            expect(beforeEvents[0].Content).toContain('task-design');
+            expect(createObjectURL).toHaveBeenCalledTimes(1);
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(comp.LiveAnnouncement).toContain('Exported Gantt chart as CSV');
+
+            // 2. Canceling BeforeExport prevents download and AfterExport
+            const cancelSub = comp.BeforeExport.subscribe((args) => {
+                args.Cancel = true;
+                args.CancelReason = 'Blocked by policy';
+            });
+            await comp.OnExportClick('json');
+            cancelSub.unsubscribe();
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(comp.LiveAnnouncement).toContain('Blocked by policy');
+
+            // 3. Empty output (mocked) does NOT download, emit AfterExport, or announce success
+            const exportSpy = vi.spyOn(comp, 'Export').mockResolvedValue('');
+            await comp.OnExportClick('png');
+            exportSpy.mockRestore();
+            expect(clickSpy).toHaveBeenCalledTimes(1);
+            expect(afterEvents).toHaveLength(1);
+            expect(comp.LiveAnnouncement).toContain('Export failed');
+            expect(comp.LiveAnnouncement).not.toContain('Exported Gantt chart as PNG');
+        } finally {
+            clickSpy.mockRestore();
+            URL.createObjectURL = origCreateObjectURL;
+            URL.revokeObjectURL = origRevokeObjectURL;
+        }
     });
 });

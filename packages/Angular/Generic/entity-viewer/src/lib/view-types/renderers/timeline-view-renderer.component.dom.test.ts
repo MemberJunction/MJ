@@ -772,4 +772,87 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(toIsoDay(comp.records[0]['DueDate'])).toBe('2026-06-02');
     expect(savedEntities).toHaveLength(3);
   });
+
+  it('S7A F-1: driving the real <mj-gantt-chart> via keyboard on datetime fields saves accurate move and end-resize patches', async () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-s7a-f1',
+      Name: 'Windows',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'f1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'f2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'f3', Name: 'StartAt', Type: 'datetimeoffset', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'f4', Name: 'EndAt', Type: 'datetimeoffset', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-s7a-f1', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    const savedEntities: FakeTimelineEntity[] = [];
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = async <T extends BaseEntity>(): Promise<T> => {
+      const fake = new FakeTimelineEntity(entity, true);
+      savedEntities.push(fake);
+      return fake as unknown as T;
+    };
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          {
+            ID: 'win-1',
+            Title: 'Deploy Window',
+            StartAt: '2026-06-01T09:30:00.000Z',
+            EndAt: '2026-06-03T10:15:00.000Z',
+          },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartAt',
+          endDateFieldName: 'EndAt',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const getRow = (): HTMLElement => query(fixture, '.mj-gantt-grid-row') as HTMLElement;
+    const flushAsync = async (): Promise<void> => {
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+      fixture.detectChanges();
+    };
+
+    const toIso = (v: unknown): string => (v instanceof Date ? v.toISOString() : String(v));
+    const fieldVal = (idx: number, name: string): string => toIso(savedEntities[idx].Fields.find((f) => f.Name === name)?.Value);
+
+    // 1. Keyboard move +1 day (Shift+ArrowRight) on Jun 1 09:30 -> Jun 3 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(1);
+    expect(fieldVal(0, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(0, 'EndAt')).toBe('2026-06-04T10:15:00.000Z');
+
+    // 2. Keyboard end-resize +1 day (Alt+ArrowRight) on Jun 2 09:30 -> Jun 4 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(2);
+    expect(fieldVal(1, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(1, 'EndAt')).toBe('2026-06-05T10:15:00.000Z');
+
+    // 3. Keyboard end-resize +1 day again (Alt+ArrowRight) -> total +2 from moved end = Jun 6 10:15
+    getRow().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+    await flushAsync();
+    expect(savedEntities).toHaveLength(3);
+    expect(fieldVal(2, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
+    expect(fieldVal(2, 'EndAt')).toBe('2026-06-06T10:15:00.000Z');
+  });
 });

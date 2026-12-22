@@ -164,4 +164,52 @@ describe('MjGanttChartComponent (DOM & WCAG 2.1 AA)', () => {
         expect(mountedRows.length).toBeLessThan(largeItems.length);
         expect(fixture.componentInstance.VisibleRows).toHaveLength(250);
     });
+
+    it('F-6: scrolls virtual window on Home/End so focus moves to target row, and keeps tabindex 0 on first mounted row when active row scrolls out of view', () => {
+        const items: GanttItemData[] = Array.from({ length: 150 }, (_, idx) => ({
+            ID: `task-${idx}`,
+            Name: `Task ${idx}`,
+            StartDate: new Date(2026, 5, 1 + (idx % 10)),
+            EndDate: new Date(2026, 5, 4 + (idx % 10)),
+        }));
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Height: '400px' },
+        });
+        const comp = fixture.componentInstance;
+
+        const firstRow = query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]') as HTMLElement;
+        expect(firstRow).not.toBeNull();
+        expect(firstRow.getAttribute('tabindex')).toBe('0');
+
+        // Press End -> must scroll virtual window, mount task-149, focus it, and give it tabindex="0"
+        firstRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+        fixture.detectChanges();
+        const lastRow = query(fixture, '.mj-gantt-grid-row[data-task-id="task-149"]') as HTMLElement;
+        expect(lastRow).not.toBeNull();
+        expect(document.activeElement).toBe(lastRow);
+        expect(lastRow.getAttribute('tabindex')).toBe('0');
+        expect(comp.ActiveRowID).toBe('task-149');
+
+        // Press Home -> must scroll back to top, mount task-0, focus it, and give it tabindex="0"
+        lastRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+        fixture.detectChanges();
+        const backToFirst = query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]') as HTMLElement;
+        expect(backToFirst).not.toBeNull();
+        expect(document.activeElement).toBe(backToFirst);
+        expect(backToFirst.getAttribute('tabindex')).toBe('0');
+        expect(comp.ActiveRowID).toBe('task-0');
+
+        // Mouse-scroll active row (task-0) out of virtual window -> first mounted row must receive tabindex="0"
+        const gridScroll = query(fixture, '.mj-gantt-grid-scroll') as HTMLElement;
+        Object.defineProperty(gridScroll, 'scrollTop', { value: 3000, writable: true, configurable: true });
+        gridScroll.dispatchEvent(new Event('scroll'));
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]')).toBeNull();
+        const mountedRows = queryAll(fixture, '.mj-gantt-grid-row') as HTMLElement[];
+        expect(mountedRows.length).toBeGreaterThan(0);
+        const tabbableRows = mountedRows.filter((r) => r.getAttribute('tabindex') === '0');
+        expect(tabbableRows).toHaveLength(1);
+        expect(tabbableRows[0].getAttribute('data-task-id')).toBe(comp.VirtualRows[0].ID);
+    });
 });

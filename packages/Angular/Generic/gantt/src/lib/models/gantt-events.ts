@@ -1,6 +1,6 @@
 import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
 import type { GanttDependencyType } from '@memberjunction/display-core';
-import type { GanttItemData, GanttLinkData } from './gantt.models';
+import type { GanttItemData, GanttLinkData, GanttExportFormat } from './gantt.models';
 
 /** Fired synchronously before a task is rescheduled via drag or keyboard. */
 export class BeforeTaskRescheduleEventArgs extends MJCancellableEventArgs<string> {
@@ -205,6 +205,30 @@ export class BeforeTaskAddEventArgs extends MJCancellableEventArgs<string> {
 export class AfterTaskAddEventArgs extends MJEventArgs<string> {
     constructor(
         public readonly Item: GanttItemData,
+        source: string = 'mj-gantt-chart',
+    ) {
+        super(source);
+    }
+}
+
+/** Fired synchronously before a toolbar export triggers a file download. */
+export class BeforeExportEventArgs extends MJCancellableEventArgs<string> {
+    constructor(
+        public readonly Format: GanttExportFormat,
+        public FileName: string,
+        public Content: string,
+        source: string = 'mj-gantt-chart',
+    ) {
+        super(source);
+    }
+}
+
+/** Fired after a toolbar export completes (not canceled). */
+export class AfterExportEventArgs extends MJEventArgs<string> {
+    constructor(
+        public readonly Format: GanttExportFormat,
+        public readonly FileName: string,
+        public readonly Content: string,
         source: string = 'mj-gantt-chart',
     ) {
         super(source);

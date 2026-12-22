@@ -15,6 +15,7 @@ import {
 import { CommonModule } from '@angular/common';
 import {
     AddDays,
+    CalendarDayDelta,
     FormatIsoDateLocal,
     GanttCpmEngine,
     GanttWbsEngine,
@@ -25,6 +26,7 @@ import {
     type GanttWorkingCalendar,
 } from '@memberjunction/display-core';
 import {
+    AfterExportEventArgs,
     AfterLinkCreateEventArgs,
     AfterLinkDeleteEventArgs,
     AfterProgressChangeEventArgs,
@@ -33,6 +35,7 @@ import {
     AfterTaskResizeEventArgs,
     AfterTaskSelectEventArgs,
     AfterTaskToggleEventArgs,
+    BeforeExportEventArgs,
     BeforeLinkCreateEventArgs,
     BeforeLinkDeleteEventArgs,
     BeforeProgressChangeEventArgs,
@@ -64,7 +67,11 @@ import {
     type GanttScaleHeader,
 } from '../models/gantt-svg.helper';
 import { BuildGanttTaskTooltipHtml } from '../models/gantt-tooltip';
-import { BuildGanttViewModel, ResolveItemDates } from '../models/gantt-view-model.helper';
+import {
+    BuildGanttViewModel,
+    ComputeCpmDurationWorkingDays,
+    ResolveItemDates,
+} from '../models/gantt-view-model.helper';
 import {
     AfterZoomChangeEventArgs,
     BeforeZoomChangeEventArgs,
@@ -138,6 +145,20 @@ interface ResourceStripBar {
 }
 
 let nextInstanceId = 1;
+
+interface AppliedScheduleChange {
+    Item: GanttItemData;
+    NewStartDate: Date;
+    NewEndDate: Date;
+    NewDuration: number;
+    IsTarget: boolean;
+}
+
+const EXPORT_MIME_TYPES: Readonly<Record<Exclude<GanttExportFormat, 'png'>, string>> = {
+    svg: 'image/svg+xml;charset=utf-8',
+    csv: 'text/csv;charset=utf-8',
+    json: 'application/json;charset=utf-8',
+};
 
 /**
  * Pure L1A zero-MJ Gantt chart component powered by `@memberjunction/display-core`.
@@ -339,6 +360,8 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
     @Output() AfterTaskToggle = new EventEmitter<AfterTaskToggleEventArgs>();
     @Output() BeforeTaskAdd = new EventEmitter<BeforeTaskAddEventArgs>();
     @Output() AfterTaskAdd = new EventEmitter<AfterTaskAddEventArgs>();
+    @Output() BeforeExport = new EventEmitter<BeforeExportEventArgs>();
+    @Output() AfterExport = new EventEmitter<AfterExportEventArgs>();
 
     // ── Public UI state consumed by template & callers ──
     public Loading = false;
@@ -726,7 +749,22 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
     public async OnExportClick(format: GanttExportFormat): Promise<void> {
         this.IsExportMenuOpen = false;
         const output = await this.Export(format);
-        this.announce(`Exported Gantt chart as ${format.toUpperCase()} (${output.length} bytes).`);
+        if (!output || output.length === 0) {
+            this.announce(`Export failed: no ${format.toUpperCase()} output generated.`);
+            this.cdr.markForCheck();
+            return;
+        }
+        const fileName = `gantt-export.${format}`;
+        const before = new BeforeExportEventArgs(format, fileName, output);
+        this.BeforeExport.emit(before);
+        if (before.Cancel) {
+            this.announce(before.CancelReason ? `Export canceled: ${before.CancelReason}` : `${format.toUpperCase()} export canceled.`);
+            this.cdr.markForCheck();
+            return;
+        }
+        this.triggerBrowserDownload(before.Format, before.FileName, before.Content);
+        this.AfterExport.emit(new AfterExportEventArgs(before.Format, before.FileName, before.Content));
+        this.announce(`Exported Gantt chart as ${before.Format.toUpperCase()} (${before.Content.length} bytes).`);
         this.cdr.markForCheck();
     }
 
@@ -1193,9 +1231,12 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
 
     public GetRowTabIndex(id: string): number {
         if (this.ActiveRowID) {
-            return GanttIdsEqual(this.ActiveRowID, id) ? 0 : -1;
+            const activeIsMounted = this.VirtualRows.some((r) => GanttIdsEqual(r.ID, this.ActiveRowID!));
+            if (activeIsMounted) {
+                return GanttIdsEqual(this.ActiveRowID, id) ? 0 : -1;
+            }
         }
-        return this.VisibleRows[0] && GanttIdsEqual(this.VisibleRows[0].ID, id) ? 0 : -1;
+        return this.VirtualRows[0] && GanttIdsEqual(this.VirtualRows[0].ID, id) ? 0 : -1;
     }
 
     public GetLinkMarkerUrl(link: GanttComputedLink): string {
@@ -1289,12 +1330,36 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
             this.announce(before.CancelReason ? `Reschedule canceled: ${before.CancelReason}` : `Reschedule canceled for ${row.Name}.`);
             return;
         }
-        this.applyItemDates(row.Item, before.NewStartDate, before.NewEndDate);
+        const preserveDuration =
+            CalendarDayDelta(row.StartDate, row.EndDate) === CalendarDayDelta(before.NewStartDate, before.NewEndDate);
+        const changes = this.applyItemDates(row.Item, before.NewStartDate, before.NewEndDate, preserveDuration);
+        const targetChange = changes.find((c) => c.IsTarget) ?? {
+            Item: row.Item,
+            NewStartDate: before.NewStartDate,
+            NewEndDate: before.NewEndDate,
+            NewDuration: row.IsMilestone ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(before.NewStartDate, before.NewEndDate)),
+            IsTarget: true,
+        };
+        const appliedDeltaDays = CalendarDayDelta(row.StartDate, targetChange.NewStartDate);
         this.AfterTaskReschedule.emit(
-            new AfterTaskRescheduleEventArgs(row.Item, row.StartDate, row.EndDate, before.NewStartDate, before.NewEndDate, deltaDays, method),
+            new AfterTaskRescheduleEventArgs(
+                row.Item,
+                row.StartDate,
+                row.EndDate,
+                targetChange.NewStartDate,
+                targetChange.NewEndDate,
+                appliedDeltaDays,
+                method,
+            ),
         );
-        this.emitItemChanged(row.Item, before.NewStartDate, before.NewEndDate);
-        this.announce(`Moved ${row.Name} ${deltaDays > 0 ? '+' : ''}${deltaDays}d to ${FormatIsoDateLocal(before.NewStartDate)}.`);
+        for (const change of changes) {
+            this.emitItemChanged(change.Item, change.NewStartDate, change.NewEndDate, change.NewDuration);
+        }
+        const cascadedCount = changes.filter((c) => !c.IsTarget).length;
+        const cascadeSuffix = cascadedCount > 0 ? ` (${cascadedCount} dependent task(s) updated)` : '';
+        this.announce(
+            `Moved ${row.Name} ${appliedDeltaDays > 0 ? '+' : ''}${appliedDeltaDays}d to ${FormatIsoDateLocal(targetChange.NewStartDate)}${cascadeSuffix}.`,
+        );
     }
 
     private resizeTaskEdgeByDays(
@@ -1329,21 +1394,30 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
             this.announce(before.CancelReason ? `Resize canceled: ${before.CancelReason}` : `Resize canceled for ${row.Name}.`);
             return;
         }
-        this.applyItemDates(row.Item, before.NewStartDate, before.NewEndDate);
+        const changes = this.applyItemDates(row.Item, before.NewStartDate, before.NewEndDate, false);
+        const targetChange = changes.find((c) => c.IsTarget) ?? {
+            Item: row.Item,
+            NewStartDate: before.NewStartDate,
+            NewEndDate: before.NewEndDate,
+            NewDuration: newDuration,
+            IsTarget: true,
+        };
         this.AfterTaskResize.emit(
             new AfterTaskResizeEventArgs(
                 row.Item,
                 edge,
                 row.StartDate,
                 row.EndDate,
-                before.NewStartDate,
-                before.NewEndDate,
-                newDuration,
+                targetChange.NewStartDate,
+                targetChange.NewEndDate,
+                targetChange.NewDuration,
                 method,
             ),
         );
-        this.emitItemChanged(row.Item, before.NewStartDate, before.NewEndDate);
-        this.announce(`Resized ${row.Name} to ${newDuration} day(s).`);
+        for (const change of changes) {
+            this.emitItemChanged(change.Item, change.NewStartDate, change.NewEndDate, change.NewDuration);
+        }
+        this.announce(`Resized ${row.Name} to ${targetChange.NewDuration} day(s).`);
     }
 
     private changeTaskProgress(
@@ -1369,20 +1443,35 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         this.announce(`Updated ${row.Name} progress to ${finalPct}%.`);
     }
 
-    private applyItemDates(targetItem: GanttItemData, nextStart: Date, nextEnd: Date): void {
+    private applyItemDates(
+        targetItem: GanttItemData,
+        nextStart: Date,
+        nextEnd: Date,
+        preserveDuration: boolean = false,
+    ): AppliedScheduleChange[] {
         if (this._autoSchedule && !this.Summary.HasCycle) {
+            const itemKeys = new Set(this._items.map((it) => GanttNormalizeIdKey(it.ID)));
+            const childKeySet = new Set<string>();
+            for (const it of this._items) {
+                if (it.ParentID && !GanttIdsEqual(it.ParentID, it.ID) && itemKeys.has(GanttNormalizeIdKey(it.ParentID))) {
+                    childKeySet.add(GanttNormalizeIdKey(it.ParentID));
+                }
+            }
+            const previousNodeByKey = new Map(this.allNodes.map((n) => [GanttNormalizeIdKey(n.ID), n]));
             const cpmInputs = this._items
-                .filter((it) => it.Type !== 'project')
+                .filter((it) => !childKeySet.has(GanttNormalizeIdKey(it.ID)) && it.Type !== 'project')
                 .map((it) => {
                     const dates = ResolveItemDates(it);
-                    const dur = dates.IsMilestone ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(dates.StartDate, dates.EndDate));
+                    const isTarget = GanttIdsEqual(it.ID, targetItem.ID);
+                    const dur =
+                        isTarget && !preserveDuration
+                            ? ComputeCpmDurationWorkingDays(nextStart, nextEnd, dates.IsMilestone, this._calendar)
+                            : ComputeCpmDurationWorkingDays(dates.StartDate, dates.EndDate, dates.IsMilestone, this._calendar);
                     return {
                         ID: it.ID,
                         Name: it.Name,
                         StartDate: dates.StartDate,
-                        DurationDays: GanttIdsEqual(it.ID, targetItem.ID)
-                            ? (dates.IsMilestone ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(nextStart, nextEnd)))
-                            : dur,
+                        DurationDays: dur,
                         ConstraintMinStart: it.ConstraintMinStart ?? null,
                     };
                 });
@@ -1400,19 +1489,41 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                 this._calendar,
             );
             if (!cascaded.HasCycle) {
-                const map = new Map(cascaded.Tasks.map((t) => [GanttNormalizeIdKey(t.ID), t]));
+                const scheduledByKey = new Map(cascaded.Tasks.map((t) => [GanttNormalizeIdKey(t.ID), t]));
+                const changes: AppliedScheduleChange[] = [];
                 this._items = this._items.map((item) => {
-                    const scheduled = map.get(GanttNormalizeIdKey(item.ID));
+                    const key = GanttNormalizeIdKey(item.ID);
+                    const scheduled = scheduledByKey.get(key);
                     if (!scheduled) return item;
+                    const isTarget = GanttIdsEqual(item.ID, targetItem.ID);
+                    const prevNode = previousNodeByKey.get(key);
+                    const prevDates = prevNode
+                        ? { StartDate: prevNode.StartDate, EndDate: prevNode.EndDate }
+                        : ResolveItemDates(item);
+                    const appliedDuration = scheduled.IsMilestone
+                        ? 0
+                        : Math.max(1, ComputeGanttDisplayDurationDays(scheduled.EarlyStart, scheduled.EarlyFinish));
+                    const changed =
+                        prevDates.StartDate.getTime() !== scheduled.EarlyStart.getTime() ||
+                        prevDates.EndDate.getTime() !== scheduled.EarlyFinish.getTime();
+                    if (isTarget || changed) {
+                        changes.push({
+                            Item: item,
+                            NewStartDate: scheduled.EarlyStart,
+                            NewEndDate: scheduled.EarlyFinish,
+                            NewDuration: appliedDuration,
+                            IsTarget: isTarget,
+                        });
+                    }
                     return {
                         ...item,
                         StartDate: scheduled.EarlyStart,
                         EndDate: scheduled.EarlyFinish,
-                        Duration: scheduled.DurationDays,
+                        Duration: appliedDuration,
                     };
                 });
                 this.recompute();
-                return;
+                return changes;
             }
         }
 
@@ -1423,10 +1534,21 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                 : item,
         );
         this.recompute();
+        return [
+            {
+                Item: targetItem,
+                NewStartDate: nextStart,
+                NewEndDate: nextEnd,
+                NewDuration: newDuration,
+                IsTarget: true,
+            },
+        ];
     }
 
-    private emitItemChanged(item: GanttItemData, nextStart: Date, nextEnd: Date): void {
-        const newDuration = item.Type === 'milestone' ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(nextStart, nextEnd));
+    private emitItemChanged(item: GanttItemData, nextStart: Date, nextEnd: Date, durationDays?: number): void {
+        const newDuration =
+            durationDays ??
+            (item.Type === 'milestone' ? 0 : Math.max(1, ComputeGanttDisplayDurationDays(nextStart, nextEnd)));
         this.ItemChanged.emit({
             Item: item,
             NewStartDate: nextStart,
@@ -1489,6 +1611,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         const total = this.VisibleRows.length;
         if (total === 0) {
             this.VirtualRows = [];
+            this.cdr.markForCheck();
             return;
         }
         const firstVisible = Math.floor(this.scrollTop / this._rowHeight);
@@ -1496,6 +1619,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
         const startIdx = Math.max(0, firstVisible - VIRTUAL_OVERSCAN_ROWS);
         const endIdx = Math.min(total, firstVisible + visibleCount + VIRTUAL_OVERSCAN_ROWS);
         this.VirtualRows = this.VisibleRows.slice(startIdx, endIdx);
+        this.cdr.markForCheck();
     }
 
     private buildResourceStripBars(buckets: GanttScheduleSummary['ResourceBuckets']): ResourceStripBar[] {
@@ -1553,14 +1677,64 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
     }
 
     private focusRowAtIndex(index: number): void {
-        const target = this.VisibleRows[index];
+        const clampedIndex = Math.max(0, Math.min(this.VisibleRows.length - 1, index));
+        const target = this.VisibleRows[clampedIndex];
         if (!target) return;
         this.ActiveRowID = target.ID;
-        this.cdr.markForCheck();
+
+        const targetTop = target.RowIndex * this._rowHeight;
+        const targetBottom = targetTop + this._rowHeight;
+        const visibleTop = this.scrollTop;
+        const visibleBottom = this.scrollTop + this.viewportHeight;
+        let nextScrollTop = this.scrollTop;
+        if (targetTop < visibleTop) {
+            nextScrollTop = targetTop;
+        } else if (targetBottom > visibleBottom) {
+            nextScrollTop = Math.max(0, targetBottom - this.viewportHeight);
+        }
+        if (nextScrollTop !== this.scrollTop) {
+            this.scrollTop = nextScrollTop;
+            if (this.gridScrollRef?.nativeElement) {
+                this.gridScrollRef.nativeElement.scrollTop = nextScrollTop;
+            }
+            if (this.timelineScrollRef?.nativeElement) {
+                this.timelineScrollRef.nativeElement.scrollTop = nextScrollTop;
+            }
+            this.updateVirtualWindow();
+        }
+        if (!this.destroyRef.destroyed) {
+            this.cdr.detectChanges();
+        }
         const el = this.hostRef.nativeElement.querySelector(
             `.mj-gantt-grid-row[data-task-id="${this.escapeSelector(target.ID)}"]`,
         ) as HTMLElement | null;
         el?.focus();
+    }
+
+    private triggerBrowserDownload(format: GanttExportFormat, fileName: string, content: string): void {
+        if (typeof document === 'undefined' || !document.body) {
+            return;
+        }
+        const anchor = document.createElement('a');
+        anchor.download = fileName;
+        anchor.style.display = 'none';
+        let objectUrl: string | null = null;
+        if (format === 'png') {
+            anchor.href = content;
+        } else if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            const blob = new Blob([content], { type: EXPORT_MIME_TYPES[format] });
+            objectUrl = URL.createObjectURL(blob);
+            anchor.href = objectUrl;
+        } else {
+            return;
+        }
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+            const urlToRevoke = objectUrl;
+            setTimeout(() => URL.revokeObjectURL(urlToRevoke), 1000);
+        }
     }
 
     private escapeSelector(value: string): string {
