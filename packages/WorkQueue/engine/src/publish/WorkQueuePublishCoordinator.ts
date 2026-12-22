@@ -12,7 +12,7 @@ import { RetryTransient, RunInWorkQueueTransaction } from '../transaction/RunInW
 import type { DatabaseTransportPublishOptions } from '../transports/database/DatabaseTransportDriver';
 import { Duplicate, Rejected } from './publishResults';
 
-export type LedgerOperations = Pick<DeduplicationLedger, 'Reserve' | 'Confirm' | 'Release'>;
+export type LedgerOperations = Pick<DeduplicationLedger, 'Reserve' | 'FindConfirmedOwner' | 'Confirm' | 'Release'>;
 
 export interface PublishCoordinatorDeps {
     /** Returns undefined for an unknown topic; throws WorkQueueConfigurationError for a misconfigured one. */
@@ -157,8 +157,13 @@ export class WorkQueuePublishCoordinator {
         const work = () => RunInWorkQueueTransaction(this.deps.Executor, async tx => {
             const ledger = this.deps.CreateLedger(tx);
             if (item.DedupKey) {
-                if (!options.CallerExecutor && IsPublishOrderLocker(driver)) {
-                    // Acquire the publish-order lock before the deduplication row so every Database publisher uses one lock order.
+                if (!options.CallerExecutor && item.Message.PartitionKey !== undefined && IsPublishOrderLocker(driver)) {
+                    // A confirmed duplicate needs no lock, so it never waits behind another publisher's transaction.
+                    const confirmedOwner = await ledger.FindConfirmedOwner(resolved.Topic.ID, item.DedupKey);
+                    if (confirmedOwner !== null) {
+                        return { Commit: false, Value: Duplicate(confirmedOwner) };
+                    }
+                    // The publish-order lock comes before the deduplication row, so every Database publisher uses one lock order.
                     await driver.AcquirePublishOrderLocks(resolved.Binding, [item.Message], resolved.Subscriptions, tx);
                 }
                 const refusal = ReservationRefusal(await ledger.Reserve(resolved.Topic.ID, item.DedupKey, messageID), messageID, item.DedupKey);

@@ -66,6 +66,9 @@ class FakeLedger implements LedgerOperations {
         const owner = this.Owners.get(key);
         return owner && owner !== messageID ? { Kind: 'Duplicate', OwnerMessageID: owner } : { Kind: 'Reserved' };
     }
+    public async FindConfirmedOwner(_topicID: string, key: string): Promise<string | null> {
+        return this.Owners.get(key) ?? null;
+    }
     public async Confirm(_topicID: string, key: string): Promise<boolean> {
         this.Events.push(`confirm:${key}`);
         this.Timeline?.push(`confirm:${key}`);
@@ -245,9 +248,19 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         expect(driver.LockCalls[0].Executor).not.toBe(executor);
     });
 
+    it('returns Duplicate for a confirmed key without waiting for the publish-order lock', async () => {
+        const { coordinator, driver, ledger } = Setup();
+        ledger.Owners.set('k1', 'owner-1');
+        const [result] = await coordinator.Publish('import.ready', [{ PartitionKey: 'p1', DeduplicationKey: 'k1' }], INTERNAL);
+        expect(result).toMatchObject({ MessageID: 'owner-1', Status: 'Duplicate' });
+        expect(driver.LockCalls).toEqual([]);
+        expect(driver.Calls).toEqual([]);
+    });
+
     it('issues spWorkQueueAcquirePublishOrderLock before spWorkQueueReserveDeduplication with the real Database driver', async () => {
         const messageID = '00000000-0000-0000-0000-000000000001';
         const executor = new RecordingExecutor()
+            .QueueRows([])                                          // ledger.FindConfirmedOwner
             .QueueRows([{ LockResult: 0 }])                         // coordinator pre-dedup lock
             .QueueRows([{ MessageID: messageID, Status: 'Reserved' }]) // ledger.Reserve
             .QueueRows([{ LockResult: 0 }])                         // driver.Publish AcquirePublishOrderLocks
