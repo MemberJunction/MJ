@@ -107,7 +107,7 @@ const loadNgDashboardsDataExplorerDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/data-explorer-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./integration.module (7 entries) ---
+// --- @memberjunction/ng-dashboards → ./integration.module (13 entries) ---
 const loadNgDashboardsIntegrationModule = {
   chunkId: '@memberjunction/ng-dashboards/integration.module',
   load: () => import('@memberjunction/ng-dashboards/integration.module').then(() => {})
@@ -348,12 +348,18 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::UserViewsLibraryResource': loadNgDashboardsDataExplorerDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./integration.module
+  'BaseDashboardPart::IntegrationActiveOpsWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationConnectorHealthWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationDriftAlertsWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationHealthGridWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationKpiSummaryWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationRecentActivityWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationScheduleTimelineWidget': loadNgDashboardsIntegrationModule,
+  'BaseDashboardPart::IntegrationSyncVolumeWidget': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationActivity': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnections': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationConnectorAnalytics': loadNgDashboardsIntegrationModule,
-  'BaseResourceComponent::IntegrationMappingWorkspace': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationOverview': loadNgDashboardsIntegrationModule,
-  'BaseResourceComponent::IntegrationPipelines': loadNgDashboardsIntegrationModule,
   'BaseResourceComponent::IntegrationSchedules': loadNgDashboardsIntegrationModule,
 
   // @memberjunction/ng-dashboards → ./lists-dashboards.module
@@ -441,4 +447,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 193;
+export const LAZY_FEATURE_CONFIG_COUNT = 199;
