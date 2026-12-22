@@ -803,6 +803,35 @@ export class AnthropicLLM extends BaseLLM {
         return calls.length > 0 ? calls : undefined;
     }
 
+    private static readonly DEFAULT_BUDGET_THINKING_TOKENS = 31000; // Default budget_tokens when effortLevel is set on budget-form Claude models without reasoningBudgetTokens
+    private static readonly BUDGET_MAX_TOKENS_BUFFER = 1000; // Buffer ensuring max_tokens strictly exceeds budget_tokens per Anthropic API contract
+    private static readonly MIN_BUDGET_THINKING_TOKENS = 1024; // Anthropic API minimum budget_tokens for extended thinking
+
+    /**
+     * Resolves `budget_tokens` and a valid `max_tokens` for budget-form (pre-4.6) Claude models.
+     * Shared by non-streaming and streaming so both paths enable thinking consistently and satisfy
+     * Anthropic's `budget_tokens >= 1024` and `max_tokens > budget_tokens` constraints.
+     */
+    private static resolveBudgetThinking(params: ChatParams, baseMaxTokens: number): { budgetTokens: number | undefined; maxTokens: number } {
+        if (UsesAdaptiveThinking(params.model) || !params.effortLevel) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        let budgetTokens: number | undefined;
+        if (params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null) {
+            budgetTokens = AnthropicLLM.DEFAULT_BUDGET_THINKING_TOKENS;
+        } else if (params.reasoningBudgetTokens >= AnthropicLLM.MIN_BUDGET_THINKING_TOKENS) {
+            budgetTokens = params.reasoningBudgetTokens;
+        }
+        if (budgetTokens === undefined) {
+            return { budgetTokens: undefined, maxTokens: baseMaxTokens };
+        }
+        const minMaxTokens = budgetTokens + AnthropicLLM.BUDGET_MAX_TOKENS_BUFFER;
+        return {
+            budgetTokens,
+            maxTokens: baseMaxTokens <= budgetTokens ? minMaxTokens : baseMaxTokens,
+        };
+    }
+
     /**
      * Non-streaming implementation for Anthropic
      */
@@ -819,16 +848,7 @@ export class AnthropicLLM extends BaseLLM {
             // Adaptive-thinking models (Claude 4.6+, all of Claude 5) have no budget: they take
             // `thinking.type = 'adaptive'` + `output_config.effort` and reject the budget form with
             // HTTP 400 (observed on claude-sonnet-5) — see `UsesAdaptiveThinking`.
-            let maxTokens = params.maxOutputTokens || 32000;
-            let thinkingBudget: number | undefined = undefined;
-
-            if (!UsesAdaptiveThinking(params.model) && params.effortLevel && (params.reasoningBudgetTokens >= 1 || params.reasoningBudgetTokens === undefined || params.reasoningBudgetTokens === null)) {
-                thinkingBudget = params.reasoningBudgetTokens || 31000;
-                // Ensure max_tokens is greater than budget_tokens
-                if (maxTokens <= thinkingBudget) {
-                    maxTokens = thinkingBudget + 1000; // Add buffer to ensure max_tokens > budget_tokens
-                }
-            }
+            const { budgetTokens: thinkingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
 
             // Thinking, in whichever form the model accepts, if an effort level is set. Resolved before
             // the messages are formatted: earlier turns' thinking blocks are replayed only when this
@@ -1091,10 +1111,13 @@ export class AnthropicLLM extends BaseLLM {
         const systemMsg = params.messages.find(m => m.role === "system");
         const nonSystemMsgs = params.messages.filter(m => m.role !== "system");
         
+        // Resolve budget-form thinking and ensure max_tokens > budget_tokens (matching non-streaming)
+        const { budgetTokens: streamingBudget, maxTokens } = AnthropicLLM.resolveBudgetThinking(params, params.maxOutputTokens || 32000);
+
         // Create the request parameters
         const createParams: any = {
             model: params.model,
-            max_tokens: params.maxOutputTokens || 32000,
+            max_tokens: maxTokens,
             stream: true as const
         };
 
@@ -1132,7 +1155,7 @@ export class AnthropicLLM extends BaseLLM {
         const streamingThinking = AnthropicLLM.thinkingForHistory(BuildAnthropicThinking({
             model: params.model,
             effortLevel: params.effortLevel,
-            budgetTokens: params.reasoningBudgetTokens >= 1024 ? params.reasoningBudgetTokens : undefined
+            budgetTokens: streamingBudget
         }), nonSystemMsgs, params.model);
 
         // Append assistant prefill message only when permitted.
@@ -1215,10 +1238,10 @@ export class AnthropicLLM extends BaseLLM {
             this._streamingState.stopReason = chunk.delta.stop_reason;
         }
 
-        // Check for thinking_delta event (Anthropic specific)
-        if (chunk && chunk.type === 'thinking_delta' && chunk.delta && 'text' in chunk.delta) {
-            // Directly accumulate thinking content
-            this._streamingState.accumulatedThinking += chunk.delta.text || '';
+        // Check for thinking_delta event: @anthropic-ai/sdk emits `content_block_delta` events
+        // whose `delta` is `{ type: 'thinking_delta', thinking: string }`.
+        if (chunk && chunk.type === 'content_block_delta' && chunk.delta?.type === 'thinking_delta' && typeof chunk.delta.thinking === 'string') {
+            this._streamingState.accumulatedThinking += chunk.delta.thinking;
             // Don't emit any content for thinking deltas
             return {
                 content: '',
