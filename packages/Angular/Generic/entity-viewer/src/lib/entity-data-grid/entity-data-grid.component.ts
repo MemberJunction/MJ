@@ -60,6 +60,7 @@ import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { ExcelAddinClient, type ExcelWorkbookSourceRequest } from '@memberjunction/excel-addin';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
+import type { MJEmptyStateVariant } from '@memberjunction/ng-ui-components';
 import {
   ExcelSourceMenuDescription,
   ExcelSourceTooltip,
@@ -2288,11 +2289,63 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
   }
   /**
+   * Matches permission/authorization refusals returned by MJCore/MJServer/database
+   * providers (e.g. "does not have read permissions on ...", "permission denied for ...",
+   * "Unauthorized", "Forbidden") where retrying cannot succeed.
+   */
+  private static readonly permissionErrorPattern =
+    /\b(does not have[^.;\n]{0,40}\bpermissions?\b|do not have[^.;\n]{0,40}\bpermissions?\b|don't have[^.;\n]{0,40}\bpermissions?\b|do not have access|don't have access|permission denied|permissions? (?:was|were) denied|access denied|not authorized|unauthorized|forbidden|insufficient permissions?)\b/i;
+
+  /**
+   * True when the last load error represents a permission/authorization refusal
+   * where retrying cannot succeed.
+   */
+  public get IsPermissionError(): boolean {
+    if (!this._errorMessage) return false;
+    return EntityDataGridComponent.permissionErrorPattern.test(this._errorMessage);
+  }
+
+  /**
+   * Title shown in the error empty-state. Distinguishes permission refusals
+   * from transient server/network load failures.
+   */
+  public get ErrorStateTitle(): string {
+    return this.IsPermissionError ? 'Access denied' : "Couldn't load this data";
+  }
+
+  /**
+   * Font Awesome icon shown in the error empty-state.
+   */
+  public get ErrorStateIcon(): string {
+    return this.IsPermissionError ? 'fa-solid fa-lock' : 'fa-solid fa-triangle-exclamation';
+  }
+
+  /**
+   * Empty-state variant for the error banner. Uses `warning` for permission
+   * refusals so they do not read as broken server faults, and `error` otherwise.
+   */
+  public get ErrorStateVariant(): MJEmptyStateVariant {
+    return this.IsPermissionError ? 'warning' : 'error';
+  }
+
+  /**
+   * Retry button label shown in the error empty-state. Empty for permission
+   * refusals so `<mj-empty-state>` hides the Retry button.
+   */
+  public get ErrorStateActionText(): string {
+    return this.IsPermissionError ? '' : 'Retry';
+  }
+
+  /**
    * Human-first message for the error empty-state. Users see what happened and
    * what to do; the raw error rides along as a de-emphasized parenthetical so a
    * screenshot still carries the detail support needs.
    */
   get FriendlyErrorMessage(): string {
+    if (this.IsPermissionError) {
+      const friendly = "You don't have permission to view this data. Contact your administrator if you need access.";
+      return `${friendly} (Detail: ${this._errorMessage})`;
+    }
     const friendly = 'The server may be busy or briefly unreachable — retrying usually fixes this.';
     return this._errorMessage ? `${friendly} (Detail: ${this._errorMessage})` : friendly;
   }
