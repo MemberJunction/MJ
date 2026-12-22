@@ -12064,6 +12064,34 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/Communication/providers/postmark:
+    dependencies:
+      '@memberjunction/communication-types':
+        specifier: 6.3.0-edge.6
+        version: link:../../base-types
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCore
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJCoreEntities
+      '@memberjunction/global':
+        specifier: 6.3.0-edge.6
+        version: link:../../../MJGlobal
+      '@memberjunction/network-utils':
+        specifier: 6.3.0-edge.6
+        version: link:../../../NetworkUtils
+      dotenv:
+        specifier: ^17.2.4
+        version: 17.2.4
+    devDependencies:
+      ts-node-dev:
+        specifier: ^2.0.0
+        version: 2.0.0(@types/node@24.10.11)(typescript@5.9.3)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/Communication/providers/sendgrid:
     dependencies:
       '@memberjunction/communication-types':
@@ -13966,6 +13994,9 @@ importers:
       '@memberjunction/ai-bridge-livekit-native':
         specifier: 6.3.0-edge.6
         version: link:../AI/RealtimeBridge/Providers/LiveKitNative
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -15211,6 +15242,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid
@@ -17508,6 +17542,9 @@ importers:
       '@memberjunction/communication-ms-graph':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/MSGraph
+      '@memberjunction/communication-postmark':
+        specifier: 6.3.0-edge.6
+        version: link:../Communication/providers/postmark
       '@memberjunction/communication-sendgrid':
         specifier: 6.3.0-edge.6
         version: link:../Communication/providers/sendgrid

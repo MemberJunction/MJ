@@ -180,6 +180,7 @@
     font-weight: 400;
 }
 .provider-sendgrid { color: var(--mj-brand-primary); }
+.provider-postmark { color: var(--mj-status-warning); }
 .provider-twilio { color: var(--mj-status-error); }
 .provider-gmail { color: var(--mj-status-warning); }
 .provider-msgraph { color: var(--mj-status-info); }

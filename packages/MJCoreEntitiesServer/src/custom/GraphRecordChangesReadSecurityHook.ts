@@ -8,7 +8,7 @@ import {
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
     LoadCoreVisibilityRules,
     PROPOSAL_BLIND_REVIEW_ENTITY,
 } from '@memberjunction/core-entities';
@@ -521,7 +521,7 @@ async function loadUserReadableGraphIds(
         return new UUIDSet();
     }
     try {
-        const permProvider = new GraphPermissionProvider();
+        const permProvider = GetGraphPermissionProvider();
         const resources = await permProvider.GetUserResources(user, 'Graphs', provider);
         return new UUIDSet(resources.filter((r) => r.Actions.includes('Read')).map((r) => r.ResourceID));
     } catch (err: unknown) {
@@ -825,7 +825,7 @@ async function evaluateGraphRecordChangeRows(
             adminDeniedGraphs = new UUIDSet();
         } else {
             try {
-                const permProvider = new GraphPermissionProvider();
+                const permProvider = GetGraphPermissionProvider();
                 adminDeniedGraphs = await permProvider.GetDirectUserDeniedGraphIds(user, Array.from(allDistinctGraphIds), provider);
             } catch (err: unknown) {
                 LogError(`GraphRecordChangesReadSecurityHook: failed checking admin graph denies for '${user.ID}'; failing closed: ${err instanceof Error ? err.message : String(err)}`);
@@ -841,7 +841,7 @@ async function evaluateGraphRecordChangeRows(
         if (isAdminRole && !checkedAdminGraphs.Has(graphId) && provider.EntityByName('MJ: Graph Permissions')) {
             checkedAdminGraphs.Add(graphId);
             try {
-                const permProvider = new GraphPermissionProvider();
+                const permProvider = GetGraphPermissionProvider();
                 const extraDenied = await permProvider.GetDirectUserDeniedGraphIds(user, [graphId], provider);
                 if (!adminDeniedGraphs) {
                     adminDeniedGraphs = new UUIDSet();

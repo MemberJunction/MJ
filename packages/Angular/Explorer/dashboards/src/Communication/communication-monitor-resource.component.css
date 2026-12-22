@@ -450,6 +450,7 @@
     font-size: 16px; flex-shrink: 0;
 }
 .provider-logo.sendgrid { color: var(--mj-brand-primary); }
+.provider-logo.postmark { color: var(--mj-status-warning); }
 .provider-logo.twilio { color: var(--mj-status-error); }
 .provider-logo.gmail { color: var(--mj-status-error); }
 .provider-logo.msgraph { color: var(--mj-brand-primary); }

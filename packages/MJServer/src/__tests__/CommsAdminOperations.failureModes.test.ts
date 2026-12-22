@@ -416,7 +416,35 @@ describe('Communications.CreateSendingDomain', () => {
 
     expect(res.Output?.Success).toBe(true);
     expect(state.credentialRequests).toEqual([{ Name: 'SendGrid Subaccount', ContextUser: DEVELOPER }]);
-    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith({ Domain: 'mail.example.com' }, { apiKey: 'SG.subaccount-key' });
+    // A credential-linked domain never falls back to deployment-wide environment credentials.
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com' },
+      { apiKey: 'SG.subaccount-key', disableEnvironmentFallback: true },
+    );
+  });
+
+  it('disables environment fallback for a credential-linked domain that has no apiKey', async () => {
+    serveDomain(makeDomain({ CredentialID: 'cred-42' }));
+    state.credentials = [{ ID: 'cred-42', Name: 'Postmark Server Only' }];
+    state.resolveCredential = () => ({ values: { serverToken: 'pm-server-token' } });
+
+    await create('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com' },
+      { serverToken: 'pm-server-token', disableEnvironmentFallback: true },
+    );
+  });
+
+  it('passes the ProviderDomainID it already holds when registration is re-run', async () => {
+    serveDomain(makeDomain({ ProviderDomainID: 'sg-dom-42' }));
+
+    await create('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).toHaveBeenCalledWith(
+      { Domain: 'mail.example.com', ExistingProviderDomainID: 'sg-dom-42' },
+      undefined,
+    );
   });
 
   it('reports not-found for an unknown domain without calling the provider', async () => {

@@ -489,7 +489,15 @@ async function resolveDomainCredentials(
   user: UserInfo,
   provider?: IMetadataProvider,
 ): Promise<ProviderCredentialsBase | undefined> {
-  return resolveCredentialById(domain.CredentialID, user, 'CommsAdmin', provider);
+  const credentials = await resolveCredentialById(domain.CredentialID, user, 'CommsAdmin', provider);
+  if (!credentials) {
+    return undefined;
+  }
+  // A domain linked to a credential must only ever be managed in that credential's provider
+  // account. Without this, a credential missing a value (e.g. Postmark `accountToken`) would
+  // silently fall back to the deployment-wide environment token and create or delete the domain
+  // in a different account.
+  return { ...credentials, disableEnvironmentFallback: true };
 }
 
 /**
@@ -901,6 +909,7 @@ export class CommsCreateSendingDomainServerOperation extends CommunicationsCreat
     const result = await commProvider.CreateDomainAuthentication(
       {
         Domain: domain.Domain,
+        ExistingProviderDomainID: domain.ProviderDomainID ?? undefined,
         Subdomain: input.Subdomain?.trim() || undefined,
         AutomaticSecurity: input.AutomaticSecurity,
         CustomDkimSelector: input.CustomDkimSelector?.trim() || undefined,

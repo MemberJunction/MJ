@@ -555,7 +555,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     private getProviderIcon(name: string): string {
         const n = name.toLowerCase();
-        if (n.includes('sendgrid')) return 'fa-solid fa-envelope';
+        if (n.includes('sendgrid') || n.includes('postmark')) return 'fa-solid fa-envelope';
         if (n.includes('twilio')) return 'fa-solid fa-comment-sms';
         if (n.includes('expo') || n.includes('push')) return 'fa-solid fa-mobile-screen-button';
         if (n.includes('gmail') || n.includes('google')) return 'fa-brands fa-google';
@@ -586,6 +586,7 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     private getProviderLogoClass(name: string): string {
         const n = name.toLowerCase();
         if (n.includes('sendgrid')) return 'sendgrid';
+        if (n.includes('postmark')) return 'postmark';
         if (n.includes('twilio')) return 'twilio';
         if (n.includes('expo') || n.includes('push')) return 'expo-push';
         if (n.includes('gmail') || n.includes('google')) return 'gmail';

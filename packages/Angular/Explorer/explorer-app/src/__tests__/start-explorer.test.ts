@@ -43,6 +43,24 @@ describe('StartExplorer', () => {
     expect(mocks.bootstrapModule).not.toHaveBeenCalled();
   });
 
+  it('forwards optional HostnameRoutes and HasCachedSession to TryStartPublicPage', async () => {
+    const hostnameRoutes = [{ Hostname: '*.example.com', Slug: 'pricing' }];
+    const hasCachedSession = () => false;
+    mocks.tryStartPublicPage.mockResolvedValue(true);
+    await StartExplorer({
+      ...options(),
+      HostnameRoutes: hostnameRoutes,
+      HasCachedSession: hasCachedSession,
+    });
+    expect(mocks.tryStartPublicPage).toHaveBeenCalledWith({
+      Environment: environment,
+      PublicPages: pages,
+      HostnameRoutes: hostnameRoutes,
+      HasCachedSession: hasCachedSession,
+    });
+    expect(mocks.bootstrapModule).not.toHaveBeenCalled();
+  });
+
   it('loads the sign-in data, then the auth provider, then the app module, then starts Explorer', async () => {
     mocks.tryStartPublicPage.mockResolvedValue(false);
     await StartExplorer(options());

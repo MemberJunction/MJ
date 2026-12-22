@@ -1,0 +1,49 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "properties": {
+    "serverToken": {
+      "type": "string",
+      "title": "Server API Token",
+      "description": "Postmark Server API token (X-Postmark-Server-Token) used for sending emails, inbound webhooks, and suppression management.",
+      "isSecret": true,
+      "order": 0
+    },
+    "accountToken": {
+      "type": "string",
+      "title": "Account API Token",
+      "description": "Optional Postmark Account API token (X-Postmark-Account-Token) required for Sending Domain Authentication (/domains).",
+      "isSecret": true,
+      "order": 1
+    },
+    "messageStream": {
+      "type": "string",
+      "title": "Message Stream",
+      "description": "Optional Postmark Message Stream ID (defaults to 'outbound').",
+      "isSecret": false,
+      "order": 2
+    },
+    "webhookSecret": {
+      "type": "string",
+      "title": "Webhook Secret",
+      "description": "Shared secret for Postmark webhooks. For Outbound Event Webhooks, configure via Postmark's HttpHeaders (X-MJ-Webhook-Secret or Authorization: Bearer) or HttpAuth; for Inbound Webhooks (which do not support custom headers), embed as HTTP Basic Auth in InboundHookUrl (https://postmark:<secret>@host/comms/inbound/postmark/<credentialId>).",
+      "isSecret": true,
+      "order": 3
+    },
+    "webhookBasicAuthUsername": {
+      "type": "string",
+      "title": "Webhook Basic Auth Username",
+      "description": "Optional HTTP Basic Auth username configured on Postmark Outbound (HttpAuth) or Inbound (URL-embedded) webhooks.",
+      "isSecret": false,
+      "order": 4
+    },
+    "webhookBasicAuthPassword": {
+      "type": "string",
+      "title": "Webhook Basic Auth Password",
+      "description": "Optional HTTP Basic Auth password configured on Postmark Outbound (HttpAuth) or Inbound (URL-embedded) webhooks.",
+      "isSecret": true,
+      "order": 5
+    }
+  },
+  "required": ["serverToken"]
+}
