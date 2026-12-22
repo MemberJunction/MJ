@@ -1,5 +1,5 @@
-import { Subject } from "rxjs";
-import { BaseEntity } from "./baseEntity";
+import { Subject, Subscription } from "rxjs";
+import { BaseEntity, type EntityFieldState } from "./baseEntity";
 import { CrossEntityPolicyEngine, type CrossEntityBatchItem } from "./crossEntityPolicyEngine";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { ValidationResult } from "./entityInfo";
@@ -25,6 +25,10 @@ export class TransactionItem {
     private _operationType: 'Create' | 'Update' | 'Delete';
     public PrepareBeforeSubmit?: () => Promise<void>;
     public RevertAfterRollback?: () => void;
+    /**
+     * Optional post-commit hook invoked after `CommitGroupTransaction()` succeeds.
+     */
+    public OnAfterCommit?: () => void;
     /**
      * Optional check that runs inside the group's database transaction, after every item's
      * {@link PrepareBeforeSubmit} and before any item's statement executes. Returning `false`
@@ -112,6 +116,8 @@ export class TransactionPreprocessingItem {
     entity: BaseEntity;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     complete: boolean = false;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     completionPromise: Promise<void>;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
+    fail?: (error: unknown) => void;
+    Cleanup?: () => void;
 
     constructor(entity: BaseEntity, completionPromise: Promise<void>) {
         this.entity = entity;
@@ -162,6 +168,14 @@ export class TransactionVariable {
     public set ProcessedValue(value: any) {
         this._processedValue = value;
         this._isProcessed = true;
+    }
+
+    /**
+     * Clears the processed value and marks this variable unprocessed.
+     */
+    public Reset(): void {
+        this._processedValue = undefined;
+        this._isProcessed = false;
     }
 
     constructor(name: string, entityObject: BaseEntity, fieldName: string, type: 'Define' | 'Use') {
@@ -257,6 +271,17 @@ export abstract class TransactionGroupBase {
 
     private _preprocessingItems: TransactionPreprocessingItem[] = [];
     private _inTransactionAfterSaveHooks = new Map<BaseEntity, Array<(result: unknown) => Promise<void>>>();
+    private _variableMutationSnapshots: Array<{ entity: BaseEntity; fieldName: string; state: EntityFieldState }> = [];
+
+    /** Each variable's value as it was just before the current attempt's statements ran. */
+    private _variableStatesBeforeAttempt = new Map<TransactionVariable, { isProcessed: boolean; value: TransactionVariable['ProcessedValue'] }>();
+
+    /**
+     * Optional timeout in milliseconds for entity preprocessing promises.
+     * When greater than 0, a preprocessing registration that does not settle within this window
+     * rejects so `Submit()` transitions to `'Failed'`.
+     */
+    public PreprocessingTimeoutMs: number = 0;
 
     /**
      * Enlists an async hook (such as a `SubtypeSelector.Driver` `AfterSave` callback) to be awaited
@@ -280,20 +305,72 @@ export abstract class TransactionGroupBase {
     public RegisterPreprocessing(entity: BaseEntity): void {
         const existingEntry = this._preprocessingItems.find((i) => i.entity === entity);
         if (!existingEntry) {
-            const preprocessingPromise = new Promise<void>((resolve) => {
-                entity.RegisterEventHandler((e) => {
-                    if (e.type === 'transaction_ready' && e.baseEntity === entity) {
-                        const found = this._preprocessingItems.find((i) => i.entity === entity);
-                        if (found) {
-                            found.complete = true;
-                            resolve();
-                        }
-                    }
-                });
+            let resolveFn!: () => void;
+            let rejectFn!: (err: unknown) => void;
+            let settled = false;
+            let subscription: Subscription | null = null;
+            let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+            const cleanup = (): void => {
+                if (subscription) {
+                    subscription.unsubscribe();
+                    subscription = null;
+                }
+                if (timeoutHandle !== null) {
+                    clearTimeout(timeoutHandle);
+                    timeoutHandle = null;
+                }
+            };
+
+            const preprocessingPromise = new Promise<void>((resolve, reject) => {
+                resolveFn = resolve;
+                rejectFn = reject;
             });
-    
+            // Prevent unhandled rejection warnings if FailPreprocessing fires before Submit() awaits.
+            preprocessingPromise.catch(() => {});
+
             const newItem = new TransactionPreprocessingItem(entity, preprocessingPromise);
+            newItem.Cleanup = cleanup;
+            newItem.fail = (error: unknown) => {
+                if (!settled) {
+                    settled = true;
+                    newItem.complete = true;
+                    cleanup();
+                    rejectFn(error instanceof Error ? error : new Error(String(error ?? 'Preprocessing failed')));
+                }
+            };
+
+            subscription = entity.RegisterEventHandler((e) => {
+                if (e.type === 'transaction_ready' && e.baseEntity === entity && !settled) {
+                    settled = true;
+                    newItem.complete = true;
+                    cleanup();
+                    resolveFn();
+                }
+            });
+
+            if (this.PreprocessingTimeoutMs > 0) {
+                timeoutHandle = setTimeout(() => {
+                    newItem.fail?.(
+                        new Error(
+                            `TransactionGroup preprocessing timed out after ${this.PreprocessingTimeoutMs}ms for ${entity.EntityInfo?.Name ?? 'entity'}`
+                        )
+                    );
+                }, this.PreprocessingTimeoutMs);
+            }
+
             this._preprocessingItems.push(newItem);
+        }
+    }
+
+    /**
+     * Marks a registered preprocessing entity as failed, rejecting its preprocessing promise
+     * and releasing its event subscription.
+     */
+    public FailPreprocessing(entity: BaseEntity, error?: unknown): void {
+        const found = this._preprocessingItems.find((i) => i.entity === entity);
+        if (found?.fail) {
+            found.fail(error ?? new Error(`Preprocessing failed for ${entity.EntityInfo?.Name ?? 'entity'}`));
         }
     }
 
@@ -309,15 +386,26 @@ export abstract class TransactionGroupBase {
     }
 
     /**
-     * Waits for all preprocessing to be complete.
+     * Waits for all registered preprocessing items — including any registered while earlier items
+     * are awaiting — to complete, rejecting if any preprocessing item fails or times out.
      */
     protected async waitForPreprocessing(): Promise<void> {
         try {
-            await Promise.all(this._preprocessingItems.map(item => item.completionPromise));
-            this._preprocessingItems = []; // clear out the preprocessing items
+            while (this._preprocessingItems.length > 0) {
+                const batch = this._preprocessingItems.slice();
+                await Promise.all(batch.map(item => item.completionPromise));
+                const awaited = new Set(batch);
+                this._preprocessingItems = this._preprocessingItems.filter(item => !awaited.has(item));
+            }
         }
         catch (e) {
-            LogError(`Error during preprocessing TransactionGroupBase. Error: ${e.message}`)
+            for (const item of this._preprocessingItems) {
+                item.Cleanup?.();
+            }
+            this._preprocessingItems = [];
+            const message = e instanceof Error ? e.message : String(e);
+            LogError(`Error during preprocessing TransactionGroupBase. Error: ${message}`);
+            throw e;
         }
     }
 
@@ -372,6 +460,7 @@ export abstract class TransactionGroupBase {
         }
 
         this._status = 'In Progress';
+        this._variableStatesBeforeAttempt.clear();
         let committed = false;
         let rolledBack = false;
         const rollbackGroupOnce = async (): Promise<void> => {
@@ -385,6 +474,7 @@ export abstract class TransactionGroupBase {
                 LogError(rollbackErr);
             }
             this.revertPendingTransactions();
+            this.revertVariablesAndMutations();
         };
 
         try {
@@ -401,6 +491,8 @@ export abstract class TransactionGroupBase {
                     await this.failRejectedGroup();
                     return false;
                 }
+
+                this.captureVariableStates();
 
                 // subclass handles the actual submit implementation whatever that does
                 const results: TransactionResult[] = await this.HandleSubmit();
@@ -422,13 +514,16 @@ export abstract class TransactionGroupBase {
                         //    open so durable SQL writes enlist atomically and any failure rolls back.
                         await this.runInTransactionResults(results, true);
 
-                        // 2. Commit the database transaction BEFORE emitting entity finalization
-                        //    notifications (PostSave hooks) and BEFORE EndEntityEventBatch (which
-                        //    awaits LocalCacheManager / Redis cross-process locks and pub/sub).
+                        // 2. Commit the database transaction BEFORE non-durable post-commit hooks,
+                        //    entity finalization notifications (PostSave hooks), and EndEntityEventBatch.
                         await this.CommitGroupTransaction();
                         committed = true;
 
-                        // 3. Finalize entities and notify subscribers now that COMMIT has succeeded.
+                        // 3. Run per-item post-commit hooks now that COMMIT has succeeded.
+                        this.runPostCommitHooks(results);
+
+                        // 4. Finalize entities and notify subscribers now that COMMIT has succeeded.
+                        this._variableMutationSnapshots = [];
                         this.notifyTransactionStatus(true, results);
                         batchCommitted = true;
                         this._status = 'Complete';
@@ -479,7 +574,9 @@ export abstract class TransactionGroupBase {
             return false;
         }
         finally {
-            this._inTransactionAfterSaveHooks.clear();
+            if (this._status === 'Complete') {
+                this._inTransactionAfterSaveHooks.clear();
+            }
             CrossEntityPolicyEngine.Instance.ClearTransactionGroupScope(this);
         }
     }
@@ -526,7 +623,15 @@ export abstract class TransactionGroupBase {
     private async runInTransactionResults(results: TransactionResult[], groupSucceeded: boolean): Promise<void> {
         for (const result of results) {
             const effectiveSuccess = groupSucceeded && result.Success;
-            await result.Transaction.CallBack(result.Result, effectiveSuccess);
+            if (!groupSucceeded) {
+                try {
+                    await result.Transaction.CallBack(result.Result, effectiveSuccess);
+                } catch (cbErr) {
+                    LogError(cbErr);
+                }
+            } else {
+                await result.Transaction.CallBack(result.Result, effectiveSuccess);
+            }
         }
         if (groupSucceeded) {
             for (const result of results) {
@@ -541,6 +646,73 @@ export abstract class TransactionGroupBase {
                 }
             }
         }
+    }
+
+    private runPostCommitHooks(results: TransactionResult[]): void {
+        for (const result of results) {
+            if (!result.Success) {
+                continue;
+            }
+            try {
+                result.Transaction.OnAfterCommit?.();
+            } catch (hookErr) {
+                LogError(hookErr);
+            }
+        }
+    }
+
+    private captureVariableMutationSnapshot(entityObject: BaseEntity, fieldName: string): void {
+        let cur: BaseEntity | null = entityObject;
+        while (cur) {
+            const field = cur.GetFieldByName(fieldName);
+            if (field) {
+                const alreadyCaptured = this._variableMutationSnapshots.some(
+                    s => s.entity === cur && s.fieldName.toLowerCase() === fieldName.toLowerCase()
+                );
+                if (!alreadyCaptured) {
+                    this._variableMutationSnapshots.push({
+                        entity: cur,
+                        fieldName: field.Name,
+                        state: field.GetState(),
+                    });
+                }
+            }
+            cur = cur.ISAParent;
+        }
+    }
+
+    private captureVariableStates(): void {
+        for (const variable of this._variables) {
+            this._variableStatesBeforeAttempt.set(variable, {
+                isProcessed: variable.IsProcessed,
+                value: variable.ProcessedValue,
+            });
+        }
+    }
+
+    /**
+     * After a rollback, puts back the variables and entity fields the failed attempt changed. A value
+     * the caller gave a variable before the attempt stays; a value the attempt produced is dropped.
+     */
+    private revertVariablesAndMutations(): void {
+        for (const [variable, before] of this._variableStatesBeforeAttempt) {
+            if (before.isProcessed) {
+                variable.ProcessedValue = before.value;
+            } else {
+                variable.Reset();
+            }
+        }
+        this._variableStatesBeforeAttempt.clear();
+        for (let i = this._variableMutationSnapshots.length - 1; i >= 0; i--) {
+            const snap = this._variableMutationSnapshots[i];
+            try {
+                const field = snap.entity.GetFieldByName(snap.fieldName);
+                field?.RestoreState(snap.state);
+            } catch (err) {
+                LogError(err);
+            }
+        }
+        this._variableMutationSnapshots = [];
     }
 
     /** The distinct providers the entities behind `results` save through. */
@@ -681,6 +853,7 @@ export abstract class TransactionGroupBase {
                         const value = defineVar.ProcessedValue;
 
                         // set the value on the BaseEntity for the current item
+                        this.captureVariableMutationSnapshot(entityObject, varItem.FieldName);
                         entityObject.Set(varItem.FieldName, value);
                         numSet++;
                     }
