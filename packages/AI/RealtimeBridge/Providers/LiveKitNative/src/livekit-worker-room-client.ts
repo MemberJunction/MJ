@@ -247,6 +247,10 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
             case 'connected': {
                 const req = this.take(msg.id);
                 if (req?.kind === 'connect') {
+                    if (this.isIntentionallyDisconnected || this.disconnectRaised) {
+                        req.reject(new WorkerInfraError('client disconnected before connect completed'));
+                        break;
+                    }
                     this.isConnected = true;
                     this.replayRpcRegistrations();
                     req.resolve(msg.result);
@@ -368,8 +372,8 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
         this.clearHealthyTimer();
         this.rejectAllPending(new WorkerInfraError(`media worker exited with code ${code}`));
 
-        if (this.isIntentionallyDisconnected || this.fallback || !this.hasJoined) {
-            return; // clean shutdown, or a failed initial connect that connect() already handles
+        if (this.isIntentionallyDisconnected || this.disconnectRaised || this.fallback || !this.hasJoined) {
+            return; // clean shutdown, room already disconnected, or a failed initial connect that connect() handles
         }
         this.reportVideoSourcesEnded();
         if (this.isReconnecting) {
@@ -426,7 +430,7 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
 
     /** Schedules the next restart attempt with exponential backoff, or raises a disconnect when exhausted. */
     private scheduleRestart(reason: string): void {
-        if (this.isIntentionallyDisconnected || this.restartTimer) {
+        if (this.isIntentionallyDisconnected || this.disconnectRaised || this.restartTimer) {
             return;
         }
         if (this.restartCount >= this.maxRestartAttempts) {
@@ -454,12 +458,17 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
     /** Spawns a replacement worker and rejoins the room with the stored arguments. */
     private async restartWorker(): Promise<void> {
         const args = this.storedConnectArgs;
-        if (!args || this.isIntentionallyDisconnected) {
+        if (!args || this.isIntentionallyDisconnected || this.disconnectRaised) {
             return;
         }
         this.isReconnecting = true;
         try {
             await this.joinViaWorker(args);
+            if (this.isIntentionallyDisconnected || this.disconnectRaised) {
+                await this.terminateWorker();
+                this.isReconnecting = false;
+                return;
+            }
             LogStatus(`[LiveKitWorkerRoomClient] Worker restarted and rejoined room '${args.name}'.`);
             this.replayAvatarInit();
             this.startTelemetryPolling();
@@ -471,6 +480,9 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
             LogError(`[LiveKitWorkerRoomClient] Worker restart failed: ${message}`);
             await this.terminateWorker();
             this.isReconnecting = false;
+            if (this.isIntentionallyDisconnected || this.disconnectRaised) {
+                return;
+            }
             if (err instanceof WorkerReportedError) {
                 // The server/addon rejected the rejoin (e.g. expired token): retrying cannot succeed.
                 this.raiseDisconnected(`rejoin rejected: ${message}`);
@@ -505,6 +517,12 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
         }
         this.disconnectRaised = true;
         this.isConnected = false;
+        this.stopTelemetryPolling();
+        this.clearHealthyTimer();
+        if (this.restartTimer) {
+            clearTimeout(this.restartTimer);
+            this.restartTimer = null;
+        }
         LogError(`[LiveKitWorkerRoomClient] Raising disconnect: ${reason}`);
         this.disconnectedCallback?.(reason);
     }
@@ -513,6 +531,9 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
     private async terminateWorker(): Promise<void> {
         const worker = this.worker;
         this.worker = null;
+        this.isConnected = false;
+        this.stopTelemetryPolling();
+        this.clearHealthyTimer();
         // handleWorkerExit ignores the exit of a detached worker, so settle its requests here.
         this.rejectAllPending(new WorkerInfraError('worker terminated'));
         if (worker) {
@@ -542,12 +563,19 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
 
         try {
             const result = await this.joinViaWorker(args);
+            if (this.isIntentionallyDisconnected || this.disconnectRaised) {
+                await this.terminateWorker();
+                throw new WorkerInfraError('client disconnected during connect');
+            }
             this.hasJoined = true;
             this.startTelemetryPolling();
             this.armHealthyTimer();
             return result;
         } catch (err) {
             await this.terminateWorker();
+            if (this.isIntentionallyDisconnected || this.disconnectRaised) {
+                throw err;
+            }
             const message = err instanceof Error ? err.message : String(err);
             // Anything except a worker-reported join error (bad token, addon missing, ...) is worker
             // infrastructure: spawn failure, early crash, timeout. A join error would fail in-process too.
@@ -561,6 +589,9 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
 
     /** Switches this client over to the in-process room client and connects it. */
     private async activateFallback(args: NativeConnectArgs): Promise<NativeConnectResult> {
+        if (this.isIntentionallyDisconnected) {
+            throw new WorkerInfraError('client disconnected during connect');
+        }
         const fallback = this.fallbackFactory!();
         this.fallback = fallback;
         if (this.audioFrameCallback) fallback.onAudioFrame(this.audioFrameCallback);
@@ -578,7 +609,22 @@ export class LiveKitWorkerRoomClient implements TelemetryRoomClient {
         for (const [method, handler] of this.rpcHandlers) {
             fallback.registerRpcMethod?.(method, handler);
         }
-        return fallback.connect(args);
+        try {
+            const result = await fallback.connect(args);
+            if (this.isIntentionallyDisconnected) {
+                if (this.fallback === fallback) {
+                    this.fallback = null;
+                }
+                await fallback.disconnect();
+                throw new WorkerInfraError('client disconnected during connect');
+            }
+            return result;
+        } catch (err) {
+            if (this.isIntentionallyDisconnected && this.fallback === fallback) {
+                this.fallback = null;
+            }
+            throw err;
+        }
     }
 
     /** Disconnects from the room and terminates the worker (never waits longer than the disconnect timeout). */
