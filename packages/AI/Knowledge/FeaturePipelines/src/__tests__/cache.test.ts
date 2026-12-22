@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FeatureValueCacheService, FeatureValueKeyError, FeatureValueSaveError } from '../cache/FeatureValueCacheService';
 import { FeatureValueKey, type FeatureValueKeyInput } from '../spec/feature-value-key';
-import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams } from '@memberjunction/core';
+import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams, WriteConstraintViolation } from '@memberjunction/core';
 import { FEATURE_VALUE_LOCK_QUERIES } from '../cache/feature-value-locks';
 
 /**
@@ -470,16 +470,21 @@ describe('FeatureValueCacheService', () => {
 
         // a writer the lock did not serialise opened the identity's row between this write's lock and its insert
         describe('an insert that fails on an open-row index', () => {
-            const duplicate = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_OpenPipeline'. The duplicate key value is (rp-1, abc).";
+            const driverError = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_OpenPipeline'. The duplicate key value is (rp-1, abc).";
+            const violation: WriteConstraintViolation = {
+                Kind: 'unique', EntityName: 'MJ: Feature Values', FieldNames: ['RecordProcessID', 'ValueKeyHash'], RelatedEntityName: null,
+            };
+            /** `BaseEntity.LatestResult` of a save that returned false on a duplicate key: a plain sentence and the typed violation. */
+            const refused = { CompleteMessage: 'A Feature Value with this Record Process and Value Key Hash already exists.', ConstraintViolation: violation };
             const stored = (valueText: string) => ({ ID: 'fv-5', FeatureName: 'SeniorityLevel', ...noValue, ValueText: valueText, Reasoning: 'another run', Confidence: 0.5 });
 
             it.each([
-                ['returns false', () => vi.fn().mockResolvedValue(false)],
-                ['rejects', () => vi.fn().mockRejectedValue(new Error(duplicate))],
-            ])('counts it Unchanged when the save %s and the open row read again holds the same typed value', async (_how, makeSave) => {
+                ['returns false', () => vi.fn().mockResolvedValue(false), refused],
+                ['rejects', () => vi.fn().mockRejectedValue(new Error(driverError)), null],
+            ])('counts it Unchanged when the save %s and the open row read again holds the same typed value', async (_how, makeSave, latestResult) => {
                 MockRunView.queue = [[], [stored('Director')]];
                 const save = makeSave();
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: { CompleteMessage: duplicate } }));
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: latestResult }));
                 const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
                 expect(save).toHaveBeenCalledTimes(1);
@@ -490,11 +495,10 @@ describe('FeatureValueCacheService', () => {
 
             it('throws the save error when the open row another writer stored holds a different value', async () => {
                 MockRunView.queue = [[], [stored('Manager')]];
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false),
-                    LatestResult: { CompleteMessage: duplicate } }));
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false), LatestResult: refused }));
                 const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 await expect(failure).rejects.toBeInstanceOf(FeatureValueSaveError);
-                await expect(failure).rejects.toMatchObject({ ProviderMessage: duplicate });
+                await expect(failure).rejects.toMatchObject({ ProviderMessage: refused.CompleteMessage });
             });
 
             it('throws a rejected save that is not a duplicate key without re-reading', async () => {
@@ -563,7 +567,7 @@ describe('FeatureValueCacheService', () => {
                             abortedAtDepth = depth;
                             return false;
                         }),
-                        LatestResult: { CompleteMessage: 'duplicate key value violates unique constraint "UQ_FeatureValue_OpenPipeline"' },
+                        LatestResult: refused,
                     }),
                 } as Partial<IMetadataProvider> as IMetadataProvider;
 

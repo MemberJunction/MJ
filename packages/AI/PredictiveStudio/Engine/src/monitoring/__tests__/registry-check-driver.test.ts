@@ -174,6 +174,7 @@ describe('PredictiveStudioRegistryCheckJobDriver', () => {
 
   it('two Published models with publish records: the newest stays', async () => {
     const older = await Published();
+    for (const r of store.PublishRecords(older.ID)) r['RecordedAt'] = new Date(Date.now() - 60_000);
     const newer = await Published({ IncumbentID: older.ID });
     store.SetStatus(older.ID, 'Published');
     await Run();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { EntityTransactionScope, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
+import type { EntityTransactionScope, IMetadataProvider, RunViewParams, UserInfo, WriteConstraintViolation } from '@memberjunction/core';
 import type { MJFeatureValueEntity } from '@memberjunction/core-entities';
 import {
     FeatureValueCacheService,
@@ -27,10 +27,12 @@ type StoredColumns = Pick<MJFeatureValueEntity,
  */
 const { store, views, FakeRunView } = vi.hoisted(() => {
     type Row = Record<string, unknown> & { ID: string | null; ComputedAt: Date | null };
+    /** A failed save as `BaseEntity.LatestResult` reports it: the caller's sentence and the typed key violation. */
+    type FailedSave = { CompleteMessage: string; ConstraintViolation: WriteConstraintViolation | null };
     const rows: Row[] = [];
     let nextID = 1;
     const filters: string[] = [];
-    let failNextSave: string | null = null;
+    let failNextSave: FailedSave | null = null;
     const literal = (s: string): string => s.trim().replace(/^'(.*)'$/s, '$1').replace(/''/g, "'");
     const same = (stored: unknown, wanted: string): boolean => {
         if (stored instanceof Date) {
@@ -66,13 +68,13 @@ const { store, views, FakeRunView } = vi.hoisted(() => {
         [column: string]: unknown;
         public ID: string | null = null;
         public ComputedAt: Date | null = null;
-        public LatestResult: { CompleteMessage: string } | null = null;
+        public LatestResult: FailedSave | null = null;
         public NewRecord(): void {
             this.ID = null;
         }
         public async Save(): Promise<boolean> {
             if (failNextSave !== null) {
-                this.LatestResult = { CompleteMessage: failNextSave };
+                this.LatestResult = failNextSave;
                 failNextSave = null;
                 return false;
             }
@@ -124,9 +126,9 @@ const { store, views, FakeRunView } = vi.hoisted(() => {
                 }, columns, { ID: String(nextID++) });
                 rows.push(row as Row);
             },
-            /** Makes the next row save fail with the provider message given. */
-            FailNextSave: (message: string): void => {
-                failNextSave = message;
+            /** Makes the next row save return false with the message given, and the key violation when it broke one. */
+            FailNextSave: (message: string, violation: WriteConstraintViolation | null = null): void => {
+                failNextSave = { CompleteMessage: message, ConstraintViolation: violation };
             },
             Reset: (): void => {
                 rows.length = 0;
@@ -279,7 +281,11 @@ describe('FeatureValueCacheService model rows and binding-scoped Human rows', ()
 
     // Two same-day runs of a binding: the other run inserts r1 on the key between this run's read and its insert (R5).
     describe('an insert that loses the race on UQ_FeatureValue_ModelRow', () => {
-        const duplicate = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_ModelRow'. The duplicate key value is (...).";
+        const duplicate = 'A Feature Value with this ML Model Scoring Binding, Entity, Record ID, Effective As Of and Role already exists.';
+        const violation: WriteConstraintViolation = {
+            Kind: 'unique', EntityName: 'MJ: Feature Values', RelatedEntityName: null,
+            FieldNames: ['MLModelScoringBindingID', 'EntityID', 'RecordID', 'EffectiveAsOf', 'Role'],
+        };
         const OTHER_RUN = '7a1e0c33-2b9d-4f61-8c04-5e3d1a7b9f22';
         /** A provider whose new-row factory lets the other run commit r1 first, so this run's insert hits the key. */
         const racing = (seedOtherRun: boolean): IMetadataProvider => ({
@@ -287,7 +293,7 @@ describe('FeatureValueCacheService model rows and binding-scoped Human rows', ()
                 if (seedOtherRun) {
                     store.Seed({ RecordProcessID: null, Source: 'Model', MLModelScoringBindingID: BIND, RecordID: 'r1', FeatureName: 'ChurnRisk', EffectiveAsOf: DAY1, ValueNumeric: 0.1, MLScoringRunID: OTHER_RUN });
                 }
-                store.FailNextSave(duplicate);
+                store.FailNextSave(duplicate, violation);
                 return store.NewRow();
             }),
         } as Partial<IMetadataProvider> as IMetadataProvider);
@@ -347,10 +353,10 @@ describe('FeatureValueCacheService model rows and binding-scoped Human rows', ()
                     const origSave = row.Save.bind(row);
                     row.Save = async (): Promise<boolean> => {
                         if (aborted) {
-                            row.LatestResult = { CompleteMessage: '25P02: current transaction is aborted' };
+                            row.LatestResult = { CompleteMessage: '25P02: current transaction is aborted', ConstraintViolation: null };
                             return false;
                         }
-                        store.FailNextSave('duplicate key value violates unique constraint "UQ_FeatureValue_ModelRow"');
+                        store.FailNextSave(duplicate, violation);
                         const ok = await origSave();
                         if (!ok) {
                             aborted = true;

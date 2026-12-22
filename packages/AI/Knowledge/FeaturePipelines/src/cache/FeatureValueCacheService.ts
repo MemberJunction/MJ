@@ -6,7 +6,7 @@
  */
 
 import { BaseSingleton, Canonicalize, ComputeContentHashAsync, EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, IMetadataProvider, LogError, Metadata, RunInEntityTransaction, RunView, type RunViewParams, StampRecordAsSystem, UserInfo } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, IsUniqueViolation, LogError, Metadata, ParseConstraintViolation, RunInEntityTransaction, RunView, type RunViewParams, StampRecordAsSystem, UserInfo } from '@memberjunction/core';
 import { MetadataProviderCapabilities, type TransactionalMetadataProvider } from '@memberjunction/record-set-processor-base';
 import type { ValueConstraint } from '../spec/value-constraint.js';
 import { FeatureValueKey, type FeatureValueSource } from '../spec/feature-value-key.js';
@@ -720,7 +720,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         if (failure === null) {
             return 'Inserted';
         }
-        const concurrent = failure.toLowerCase().includes(FeatureValueCacheService.ModelRowIndexName.toLowerCase())
+        const concurrent = FeatureValueCacheService.isDuplicateKey(fv, failure)
             ? (await this.LoadModelRows({ ...params, Rows: [row] })).get(FeatureValueCacheService.recordKey(row.RecordID))
             : undefined;
         if (!concurrent) {
@@ -729,9 +729,6 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         await this.SaveModelRow(params, row, concurrent);
         return 'Replaced';
     }
-
-    /** The unique index on a Model row's key (binding, entity, record, as-of instant, role): a second insert fails on it. */
-    protected static readonly ModelRowIndexName = 'UQ_FeatureValue_ModelRow';
 
     /**
      * Replaces a stored Model row's value and lineage in place.
@@ -874,9 +871,7 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         if (failure === null) {
             return 'Upserted';
         }
-        const lowerFailure = failure.toLowerCase();
-        const onOpenIndex = FeatureValueCacheService.OpenRowIndexNames.some((name) => lowerFailure.includes(name.toLowerCase()));
-        if (onOpenIndex && (await this.ConcurrentInsertHolds(params, provider, out.featureName, typed))) {
+        if (FeatureValueCacheService.isDuplicateKey(fv, failure) && (await this.ConcurrentInsertHolds(params, provider, out.featureName, typed))) {
             return 'Unchanged';
         }
         throw new FeatureValueSaveError(out.featureName, params.recordID, failure);
@@ -917,8 +912,13 @@ export class FeatureValueCacheService extends BaseSingleton<FeatureValueCacheSer
         return fv;
     }
 
-    /** The unique indexes on an open row (its identity, its key): a second open row of either fails on them. */
-    protected static readonly OpenRowIndexNames: readonly string[] = ['UQ_FeatureValue_OpenPipeline', 'UQ_FeatureValue_OpenHuman', 'UQ_FeatureValue_ValueKey'];
+    /**
+     * True when a failed insert broke a unique index: the typed violation of a save that returned false, or the
+     * driver's message of one that threw.
+     */
+    private static isDuplicateKey(fv: MJFeatureValueEntity, failure: string): boolean {
+        return IsUniqueViolation(fv.LatestResult) || ParseConstraintViolation(failure)?.Kind === 'unique';
+    }
 
     /** True when `provider` is inside an ambient transaction that needs a nested savepoint around fallible SQL writes. */
     private static shouldGuardWithSavepoint(provider: IMetadataProvider): provider is IMetadataProvider & TransactionalMetadataProvider {
