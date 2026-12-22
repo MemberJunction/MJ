@@ -58,6 +58,7 @@ vi.mock('@memberjunction/notifications', () => ({
 vi.mock('../resolvers/meetingRecordingRegistration', () => ({
   registerMeetingRecordingFile: vi.fn(async () => ({ Success: true, RecordingFileID: 'file-1', ConversationID: 'conv-1' })),
   correlateRecordingStart: vi.fn(async () => true),
+  FindRoomRecordingFileID: vi.fn(async () => 'file-9'),
 }));
 
 import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, StartLiveKitAgentRoomSessionInput } from '../resolvers/RealtimeBridgeResolver';
@@ -144,6 +145,24 @@ describe('RealtimeBridgeResolver', () => {
       h.getRoomForEgress.mockResolvedValueOnce(null);
       expect((await resolver.StopLiveKitRecording('eg-unknown', ctx)).Success).toBe(false);
       expect(h.stopRecording).not.toHaveBeenCalled();
+    });
+
+    it('registers a stopped recording only against the room the caller was checked for', async () => {
+      const { registerMeetingRecordingFile } = await import('../resolvers/meetingRecordingRegistration');
+      h.stopRecording.mockResolvedValueOnce({ EgressID: 'eg-1', RoomName: 'room-2', Status: 'EGRESS_COMPLETE' });
+
+      const result = await resolver.StopLiveKitRecording('eg-1', ctx);
+
+      expect(result.Success).toBe(true);
+      expect(result.RecordingFileID).toBeUndefined();
+      expect(registerMeetingRecordingFile).not.toHaveBeenCalled();
+    });
+
+    it("reads a room's recording only for a caller the room check admits", async () => {
+      refuse();
+      expect(await resolver.GetLiveKitRoomRecording('room-1', ctx)).toMatchObject({ Success: false });
+      expect(await resolver.GetLiveKitRoomRecording(' room-1 ', ctx)).toEqual({ Success: true, RecordingFileID: 'file-9' });
+      expect(h.authorizeRoomAccess).toHaveBeenLastCalledWith('room-1', expect.anything(), null);
     });
 
     it('ends a room only for a caller the room check admits', async () => {

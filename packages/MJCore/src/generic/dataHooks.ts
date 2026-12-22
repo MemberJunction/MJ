@@ -83,11 +83,58 @@ export function GetDataHooks<T>(hookName: HookName | string): T[] {
 }
 
 /**
- * Removes all hooks from all slots. For testing only.
+ * Removes all hooks from all slots, entity-scoped ones included. For testing only.
  */
 export function ClearAllDataHooks(): void {
     const gos = GetGlobalObjectStore();
     if (gos) {
         gos[DATA_HOOKS_KEY] = {};
+        delete gos[ENTITY_SCOPED_POST_RUNVIEW_KEY];
     }
+}
+
+const ENTITY_SCOPED_POST_RUNVIEW_KEY = '__mj_entityScopedPostRunViewHooks';
+
+interface EntityScopedPostRunViewStore {
+    Hooks: Set<unknown>;
+    EntityNames: Set<string>;
+}
+
+/** The entity-scoped `PostRunView` hooks and the entity names they guard (lowercased); null with no global store. */
+function entityScopedStore(): EntityScopedPostRunViewStore | null {
+    const gos = GetGlobalObjectStore();
+    if (!gos) return null;
+    if (!gos[ENTITY_SCOPED_POST_RUNVIEW_KEY]) {
+        gos[ENTITY_SCOPED_POST_RUNVIEW_KEY] = { Hooks: new Set<unknown>(), EntityNames: new Set<string>() };
+    }
+    return gos[ENTITY_SCOPED_POST_RUNVIEW_KEY] as EntityScopedPostRunViewStore;
+}
+
+/**
+ * Registers a `PostRunView` hook that decides row-level reads of the named entities only and returns every
+ * other entity's rows unchanged. Single-record reads (`ReadHooksApplyTo` in `recordReadability`) then pass
+ * through server read hooks for those entities alone; a hook registered with {@link RegisterDataHook} applies
+ * them to every entity.
+ */
+export function RegisterEntityScopedPostRunViewHook(hook: PostRunViewHook, entityNames: readonly string[]): void {
+    const store = entityScopedStore();
+    if (!store || store.Hooks.has(hook)) return;
+    for (const name of entityNames) {
+        const key = name?.trim().toLowerCase();
+        if (key) store.EntityNames.add(key);
+    }
+    store.Hooks.add(hook);
+    RegisterDataHook('PostRunView', hook);
+}
+
+/** True when an entity-scoped hook ({@link RegisterEntityScopedPostRunViewHook}) guards `entityName` (case-insensitive). */
+export function IsPostRunViewProtectedEntity(entityName: string | null | undefined): boolean {
+    const key = entityName?.trim().toLowerCase();
+    return Boolean(key) && (entityScopedStore()?.EntityNames.has(key!) ?? false);
+}
+
+/** True when a `PostRunView` hook registered with {@link RegisterDataHook} alone (not entity-scoped) exists. */
+export function HasUnscopedPostRunViewHooks(): boolean {
+    const scoped = entityScopedStore()?.Hooks;
+    return GetDataHooks<unknown>('PostRunView').some((hook) => !scoped?.has(hook));
 }
