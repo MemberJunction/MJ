@@ -1,8 +1,3 @@
-/* Fallback container rung aligned with --mj-z-dialog in _tokens.scss */
-.cdk-overlay-container {
-  z-index: var(--mj-z-dialog, 1200);
-}
-
 .mj-layer-backdrop {
   background: var(--mj-layer-backdrop-bg, var(--mj-bg-overlay));
   backdrop-filter: blur(3px);
@@ -44,7 +39,7 @@ mj-layer {
   box-shadow: var(--mj-layer-shadow, var(--mj-surface-overlay-shadow));
   padding: var(--mj-layer-padding, var(--_mj-layer-default-padding, var(--mj-space-6)));
   gap: var(--mj-space-4);
-  width: min(92vw, var(--mj-layer-max-width, var(--_mj-layer-default-max-width, 480px)));
+  width: min(92vw, var(--mj-layer-max-width, var(--_mj-layer-size-max-width, var(--_mj-layer-kind-max-width, 480px))));
   max-height: 90vh;
   overflow: hidden;
   animation: mj-layer-dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -112,24 +107,26 @@ mj-layer {
 }
 
 .mj-layer-panel.mj-layer-size-sm {
-  --_mj-layer-default-max-width: 380px;
+  --_mj-layer-size-max-width: 380px;
 }
 
 .mj-layer-panel.mj-layer-size-lg {
-  --_mj-layer-default-max-width: 720px;
+  --_mj-layer-size-max-width: 720px;
 }
 
 .mj-layer-panel.mj-layer-size-full {
-  --_mj-layer-default-max-width: 100vw;
+  --_mj-layer-size-max-width: 100vw;
 }
 
 .mj-layer-panel.mj-layer-kind-sheet {
   border-radius: 0;
   /* Only the edge facing the page keeps its border */
   border-width: 0 0 0 var(--_mj-layer-border-width);
+  --_mj-layer-kind-max-width: 420px;
   max-height: 100vh;
+  max-height: 100dvh;
   height: 100vh;
-  width: min(92vw, var(--mj-layer-max-width, 420px));
+  height: 100dvh;
   animation: mj-layer-sheet-in-end 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -140,7 +137,11 @@ mj-layer {
 
 .mj-layer-panel.mj-layer-kind-popover,
 .mj-layer-panel.mj-layer-kind-menu {
-  --_mj-layer-default-max-width: 280px;
+  --_mj-layer-kind-max-width: 280px;
+  width: max-content;
+  max-width: min(92vw, var(--mj-layer-max-width, var(--_mj-layer-size-max-width, var(--_mj-layer-kind-max-width))));
+  /* The gap to the anchor, on either side: see buildDesktopPositionStrategy */
+  margin-block: var(--mj-space-2);
   --_mj-layer-default-padding: var(--mj-space-2-5);
   gap: var(--mj-space-1-5);
   box-shadow: var(--mj-shadow-xl);
@@ -161,11 +162,19 @@ mj-layer {
   width: 100%;
   max-width: var(--mj-layer-sheet-max-width, 100%);
   margin-inline: auto;
+  margin-block: 0;
   max-height: 85dvh;
   border-bottom: none;
   border-radius: var(--mj-layer-radius, var(--mj-radius-overlay)) var(--mj-layer-radius, var(--mj-radius-overlay)) 0 0;
   box-shadow: var(--mj-layer-shadow, var(--mj-surface-overlay-shadow));
   padding-bottom: calc(var(--mj-layer-padding, var(--_mj-layer-default-padding, var(--mj-space-6))) + env(safe-area-inset-bottom, 0px));
+  animation: mj-layer-sheet-in-bottom 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* A side sheet asked to open as a phone bottom sheet takes the bottom-sheet shape */
+.cdk-overlay-pane.mj-layer-pane-phone-sheet > .mj-layer-panel.mj-layer-kind-sheet {
+  height: auto;
+  border-width: var(--_mj-layer-border-width) var(--_mj-layer-border-width) 0;
   animation: mj-layer-sheet-in-bottom 220ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 

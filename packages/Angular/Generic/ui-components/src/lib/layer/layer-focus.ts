@@ -8,25 +8,32 @@ const TAB_STOP_SELECTOR =
  * True when `.focus()` on the element works. Hidden, inert and disabled elements are ruled out:
  * focusing one is a silent no-op, which would leave focus outside the layer.
  *
- * `display`, `hidden` and `inert` remove a whole subtree, so ancestors are checked. `visibility` is
+ * `display`, `hidden`, `inert` and a closed `<details>` remove a whole subtree, so ancestors are checked. `visibility` is
  * inherited and a child can turn it back on, so only the element's own computed value counts.
  */
 export function CanTakeFocus(el: HTMLElement): boolean {
   if (el.matches(':disabled') || (el instanceof HTMLInputElement && el.type === 'hidden')) {
     return false;
   }
-  if (getComputedStyle(el).visibility === 'hidden') {
+  const visibility = getComputedStyle(el).visibility;
+  if (visibility === 'hidden' || visibility === 'collapse') {
     return false;
   }
   for (let current: HTMLElement | null = el; current; current = current.parentElement) {
     if (current.hasAttribute('hidden') || current.hasAttribute('inert')) {
       return false;
     }
-    if (getComputedStyle(current).display === 'none') {
+    if (getComputedStyle(current).display === 'none' || isInClosedDetails(current)) {
       return false;
     }
   }
   return true;
+}
+
+/** A closed `<details>` hides everything but its first `<summary>`, without `display: none`. */
+function isInClosedDetails(el: HTMLElement): boolean {
+  const parent = el.parentElement;
+  return parent instanceof HTMLDetailsElement && !parent.open && parent.querySelector(':scope > summary') !== el;
 }
 
 /** The controls Tab can reach inside `container`, in DOM order. */

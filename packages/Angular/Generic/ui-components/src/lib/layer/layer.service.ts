@@ -45,6 +45,8 @@ export interface MJLayerOpenRequest {
   /** Base z-index for fallback `.cdk-overlay-container` stacking. Defaults to {@link MJLayerService.DEFAULT_BASE_Z_INDEX}. */
   BaseZIndex?: number;
   OnRequestClose: (reason: MJLayerCloseReason) => void;
+  /** Called after CDK disposes the overlay itself, which it does on navigation. The layer is already off the stack. */
+  OnDisposed?: () => void;
 }
 
 /**
@@ -73,6 +75,8 @@ interface ActiveLayerEntry {
   PreviousFocus: HTMLElement | null;
   RestoreFocus: boolean;
   FocusGuards: MJLayerFocusGuards | null;
+  /** Whether opening set `aria-expanded` and `aria-controls` on the anchor. */
+  MarksAnchor: boolean;
   AnchorElement: HTMLElement | null;
   Subscriptions: Subscription | null;
 }
@@ -96,9 +100,6 @@ export class MJLayerService implements OnDestroy {
   /** Increment per stack slot, reserving `+0` for backdrop and `+1` for the panel. */
   public static readonly Z_INDEX_STEP = 2;
 
-  /** Pixel offset separating anchored popovers and menus from their trigger element. */
-  private static readonly ANCHOR_OFFSET_PX = 8;
-
   private readonly doc = inject(DOCUMENT);
   private readonly overlay = inject(Overlay);
 
@@ -112,14 +113,18 @@ export class MJLayerService implements OnDestroy {
       this.recaptureLostTab(event);
       return;
     }
-    if (event.key !== 'Escape' || event.defaultPrevented || this.handledEscapeEvents.has(event)) {
-      return;
-    }
-    const topmost = this.stack[this.stack.length - 1];
+    const topmost = this.stack.at(-1);
     if (!topmost) {
       return;
     }
-    if (!topmost.Closeable) {
+    if (event.key !== 'Escape') {
+      // Not through OverlayRef.keydownEvents(): CDK routes those by attach order, which BringToFront changes.
+      if (topmost.Kind === 'menu' && topmost.OverlayRef) {
+        this.handleMenuKeydown(event, topmost.OverlayRef.overlayElement);
+      }
+      return;
+    }
+    if (event.defaultPrevented || this.handledEscapeEvents.has(event) || !topmost.Closeable) {
       return;
     }
     this.handledEscapeEvents.add(event);
@@ -135,16 +140,20 @@ export class MJLayerService implements OnDestroy {
     const anchorEl = this.resolveAnchor(request.Anchor);
     const restoreFocus = request.RestoreFocus !== false;
     const previousFocus = restoreFocus ? this.capturePreviousFocus(anchorEl) : null;
-    this.prepareAnchorAttributes(anchorEl, request.Id, request.PanelElement);
 
     const overlayRef = this.overlay.create(this.buildOverlayConfig(request, anchorEl));
     const portal = new DomPortal(request.PanelElement);
     overlayRef.attach(portal);
     this.applyPhoneContainerSemantics(overlayRef.overlayElement, request);
 
-    const takesFocus = request.Modal || request.Kind === 'popover' || request.Kind === 'menu';
-    if (request.AutoFocus ?? takesFocus) {
-      this.focusInitial(overlayRef.overlayElement, request.PanelElement);
+    // A layer the user works in. Anything else (a status message, a hint) must not interrupt them,
+    // and its anchor is not a control that "expands".
+    const isWorkedIn = request.Modal || request.Kind === 'popover' || request.Kind === 'menu';
+    if (isWorkedIn) {
+      this.markAnchorExpanded(anchorEl, request.Id, request.PanelElement);
+    }
+    if (request.AutoFocus ?? isWorkedIn) {
+      this.focusInitial(request.Id, overlayRef.overlayElement, request.PanelElement);
     }
 
     const focusGuards = this.createFocusGuards(overlayRef.overlayElement, request, anchorEl);
@@ -162,6 +171,7 @@ export class MJLayerService implements OnDestroy {
       PreviousFocus: previousFocus,
       RestoreFocus: restoreFocus,
       FocusGuards: focusGuards,
+      MarksAnchor: isWorkedIn && anchorEl !== null,
       AnchorElement: anchorEl,
       Subscriptions: subscriptions,
     });
@@ -175,7 +185,7 @@ export class MJLayerService implements OnDestroy {
    * coordinated LIFO stack without moving its DOM into a CDK portal.
    */
   public Register(registration: MJLayerRegistration): void {
-    this.removeEntry(registration.Id, false);
+    this.removeEntry(registration.Id, 'unregister');
     this.stack.push({
       Id: registration.Id,
       Kind: registration.Kind ?? 'dialog',
@@ -188,6 +198,7 @@ export class MJLayerService implements OnDestroy {
       PreviousFocus: null,
       RestoreFocus: false,
       FocusGuards: null,
+      MarksAnchor: false,
       AnchorElement: null,
       Subscriptions: null,
     });
@@ -196,12 +207,12 @@ export class MJLayerService implements OnDestroy {
 
   /** Removes an externally registered overlay from the coordinated stack. */
   public Unregister(id: string): void {
-    this.removeEntry(id, false);
+    this.removeEntry(id, 'unregister');
   }
 
   /** Closes and disposes a layer (CDK-backed or registered), syncing scroll lock and focus return. */
   public Close(id: string): void {
-    this.removeEntry(id, true);
+    this.removeEntry(id, 'close');
   }
 
   /** Promotes an active layer to the top of the LIFO stack and updates stacking order. */
@@ -216,6 +227,7 @@ export class MJLayerService implements OnDestroy {
     const [entry] = this.stack.splice(index, 1);
     this.stack.push(entry);
     this.syncOverlayStackZIndices();
+    this.reshowInTopLayer(entry);
     return true;
   }
 
@@ -234,7 +246,8 @@ export class MJLayerService implements OnDestroy {
 
   /**
    * Computes the coordinated backdrop z-index for an active layer (`panel` sits at `+1`),
-   * or `null` when `id` is not active.
+   * or `null` when `id` is not active. For overlays that render themselves: where the browser has
+   * a top layer, CDK overlays paint in the order they were shown and z-index does not apply.
    */
   public ZIndexFor(id: string, baseZIndex?: number): number | null {
     const index = this.StackOrder(id);
@@ -310,13 +323,25 @@ export class MJLayerService implements OnDestroy {
   public ngOnDestroy(): void {
     while (this.stack.length > 0) {
       const top = this.stack[this.stack.length - 1];
-      this.removeEntry(top.Id, false);
+      this.removeEntry(top.Id, 'unregister');
     }
     this.syncModalScrollLock();
     this.syncDocumentEscapeListener();
   }
 
-  private removeEntry(id: string, allowFocusRestore: boolean): void {
+  /** Sets whether Escape, the backdrop and outside clicks may close an open layer. */
+  public SetCloseable(id: string, closeable: boolean): void {
+    const entry = this.stack.find((candidate) => candidate.Id === id);
+    if (entry) {
+      entry.Closeable = closeable;
+    }
+  }
+
+  /**
+   * `close` disposes the overlay and returns focus. `unregister` disposes without touching focus.
+   * `disposed` is for an overlay CDK has already disposed: only the bookkeeping is left to do.
+   */
+  private removeEntry(id: string, mode: 'close' | 'unregister' | 'disposed'): void {
     const index = this.stack.findIndex((entry) => entry.Id === id);
     if (index === -1) {
       return;
@@ -329,12 +354,14 @@ export class MJLayerService implements OnDestroy {
     this.syncAfterStackChange();
 
     removed.Subscriptions?.unsubscribe();
-    if (removed.AnchorElement) {
+    if (removed.AnchorElement && removed.MarksAnchor) {
       removed.AnchorElement.setAttribute('aria-expanded', 'false');
       removed.AnchorElement.removeAttribute('aria-controls');
     }
     removed.FocusGuards?.Destroy();
-    if (removed.OverlayRef) {
+    // BringToFront switches the open animation off. The panel is reused, so let it play next time.
+    removed.Portal?.element.style.removeProperty('animation');
+    if (removed.OverlayRef && mode !== 'disposed') {
       if (removed.OverlayRef.hasAttached()) {
         removed.OverlayRef.detach();
       }
@@ -342,7 +369,7 @@ export class MJLayerService implements OnDestroy {
     }
 
     if (
-      allowFocusRestore &&
+      mode === 'close' &&
       wasTopmost &&
       layerHoldsFocus &&
       removed.RestoreFocus &&
@@ -403,9 +430,35 @@ export class MJLayerService implements OnDestroy {
     return active instanceof HTMLElement && active !== this.doc.body ? active : anchorEl;
   }
 
+  /** The layer's pane, or `null` for a registered overlay and for one CDK has disposed. */
+  private paneOf(entry: ActiveLayerEntry): HTMLElement | null {
+    const pane: HTMLElement | null | undefined = entry.OverlayRef?.overlayElement;
+    return pane ?? null;
+  }
+
+  /**
+   * Top-layer overlays paint in the order they were shown, whatever their z-index, so the overlay
+   * is shown again. Its open animation is switched off first so it does not replay.
+   */
+  private reshowInTopLayer(entry: ActiveLayerEntry): void {
+    const host = entry.OverlayRef?.hostElement;
+    if (!host?.hasAttribute('popover')) {
+      return;
+    }
+    const active = this.doc.activeElement;
+    if (entry.Portal) {
+      entry.Portal.element.style.animation = 'none';
+    }
+    host.hidePopover();
+    host.showPopover();
+    if (active instanceof HTMLElement && this.doc.activeElement !== active) {
+      active.focus();
+    }
+  }
+
   private holdsFocusOrNothingDoes(entry: ActiveLayerEntry): boolean {
     const active = this.doc.activeElement;
-    return !active || active === this.doc.body || entry.OverlayRef?.overlayElement.contains(active) === true;
+    return !active || active === this.doc.body || this.paneOf(entry)?.contains(active) === true;
   }
 
   /**
@@ -418,7 +471,17 @@ export class MJLayerService implements OnDestroy {
       return;
     }
     const modal = this.topmostModal();
-    if (!modal?.Portal || this.doc.activeElement?.closest('.cdk-overlay-container') || this.hasInlineModal()) {
+    if (!modal?.Portal || this.hasInlineModal()) {
+      return;
+    }
+    // Focus in the modal, in a layer over it, or in another CDK overlay (an open dropdown) is where
+    // it should be. Focus on the page or in a layer underneath the modal has strayed.
+    const active = this.doc.activeElement;
+    const underneath = this.stack.slice(0, this.stack.indexOf(modal));
+    const strayed =
+      !active?.closest('.cdk-overlay-container') ||
+      underneath.some((entry) => this.paneOf(entry)?.contains(active) === true);
+    if (!strayed) {
       return;
     }
     event.preventDefault();
@@ -473,7 +536,7 @@ export class MJLayerService implements OnDestroy {
     );
   }
 
-  private prepareAnchorAttributes(
+  private markAnchorExpanded(
     anchorEl: HTMLElement | null,
     id: string,
     panelElement: HTMLElement
@@ -496,9 +559,17 @@ export class MJLayerService implements OnDestroy {
 
     subs.add(
       overlayRef.backdropClick().subscribe(() => {
-        if (request.Closeable && this.IsTopmost(request.Id)) {
+        if (this.isCloseable(request.Id) && this.IsTopmost(request.Id)) {
           request.OnRequestClose('backdrop');
         }
+      })
+    );
+
+    // CDK disposes the overlay itself on navigation. Our own removal unsubscribes before it detaches.
+    subs.add(
+      overlayRef.detachments().subscribe(() => {
+        this.removeEntry(request.Id, 'disposed');
+        request.OnDisposed?.();
       })
     );
 
@@ -507,28 +578,25 @@ export class MJLayerService implements OnDestroy {
         if (!this.IsTopmost(request.Id)) {
           return;
         }
-        if (event.key === 'Escape') {
-          if (!event.defaultPrevented && !this.handledEscapeEvents.has(event) && request.Closeable) {
-            this.handledEscapeEvents.add(event);
-            event.preventDefault();
-            event.stopPropagation();
-            request.OnRequestClose('escape');
-          }
-          return;
-        }
-        if (request.Kind === 'menu') {
-          this.handleMenuKeydown(event, overlayRef.overlayElement);
+        const unhandledEscape =
+          event.key === 'Escape' && !event.defaultPrevented && !this.handledEscapeEvents.has(event);
+        if (unhandledEscape && this.isCloseable(request.Id)) {
+          this.handledEscapeEvents.add(event);
+          event.preventDefault();
+          event.stopPropagation();
+          request.OnRequestClose('escape');
         }
       })
     );
 
-    if (!request.Modal && request.Closeable) {
+    if (!request.Modal) {
       subs.add(
         overlayRef.outsidePointerEvents().subscribe((event) => {
-          if (anchorEl && event.target instanceof Node && anchorEl.contains(event.target)) {
+          const target = event.target instanceof Element ? event.target : null;
+          if ((anchorEl && target && anchorEl.contains(target)) || this.isInChildOverlay(target)) {
             return;
           }
-          if (this.IsTopmost(request.Id)) {
+          if (this.isCloseable(request.Id) && this.IsTopmost(request.Id)) {
             request.OnRequestClose('backdrop');
           }
         })
@@ -536,6 +604,19 @@ export class MJLayerService implements OnDestroy {
     }
 
     return subs;
+  }
+
+  /**
+   * A dropdown, datepicker or combobox inside a layer renders its list in a CDK overlay of its own,
+   * outside the layer's pane. A click there is still a click inside the layer.
+   */
+  private isInChildOverlay(target: Element | null): boolean {
+    const pane = target?.closest('.cdk-overlay-pane');
+    return !!pane && !this.stack.some((entry) => this.paneOf(entry) === pane);
+  }
+
+  private isCloseable(id: string): boolean {
+    return this.stack.some((entry) => entry.Id === id && entry.Closeable);
   }
 
   private keepsOwnSheetPlacement(
@@ -609,14 +690,16 @@ export class MJLayerService implements OnDestroy {
 
     if (request.Kind === 'popover' || request.Kind === 'menu') {
       if (anchorEl) {
-        const offset = MJLayerService.ANCHOR_OFFSET_PX;
+        // No offsetY: CDK applies it as a transform on the pane, which would make the pane the
+        // containing block for any position: fixed control inside. The gap is a margin on the panel.
         return this.overlay
           .position()
           .flexibleConnectedTo(anchorEl)
           .withPositions([
-            { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: offset },
-            { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: offset },
-            { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -offset },
+            { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top' },
+            { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top' },
+            { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom' },
+            { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom' },
           ]);
       }
       return this.overlay.position().global().left('24px').top('72px');
@@ -657,18 +740,26 @@ export class MJLayerService implements OnDestroy {
     if (anchor instanceof HTMLElement) {
       return anchor;
     }
-    return this.doc.querySelector<HTMLElement>(anchor);
+    try {
+      return this.doc.querySelector<HTMLElement>(anchor);
+    } catch {
+      // Not a valid selector. The layer opens unanchored.
+      return null;
+    }
   }
 
   private handleMenuKeydown(event: KeyboardEvent, container: HTMLElement): void {
     if (event.defaultPrevented || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       return;
     }
+    if (!(event.target instanceof Node) || !container.contains(event.target)) {
+      return;
+    }
     const items = Array.from(
       container.querySelectorAll<HTMLElement>(
         '[role="menuitem"], [role="menuitemradio"], [role="menuitemcheckbox"]'
       )
-    ).filter((el) => el.getAttribute('aria-disabled') !== 'true');
+    ).filter((el) => el.getAttribute('aria-disabled') !== 'true' && CanTakeFocus(el));
 
     if (items.length === 0) {
       return;
@@ -686,9 +777,11 @@ export class MJLayerService implements OnDestroy {
     items[nextIndex]?.focus();
   }
 
-  private focusInitial(container: HTMLElement, panel: HTMLElement): void {
+  private focusInitial(id: string, container: HTMLElement, panel: HTMLElement): void {
     queueMicrotask(() => {
-      if (container.isConnected) {
+      // An AfterOpen handler may already have placed focus, or opened another layer over this one.
+      const stillWanted = this.IsTopmost(id) && !container.contains(this.doc.activeElement);
+      if (container.isConnected && stillWanted) {
         this.initialFocusTarget(container, panel).focus();
       }
     });

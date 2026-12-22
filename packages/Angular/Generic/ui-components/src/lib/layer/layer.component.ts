@@ -3,6 +3,7 @@ import {
   Component,
   Directive,
   ElementRef,
+  Injector,
   OnDestroy,
   ViewEncapsulation,
   afterNextRender,
@@ -12,6 +13,7 @@ import {
   effect,
   inject,
   input,
+  isDevMode,
   output,
   signal,
   untracked,
@@ -98,13 +100,16 @@ export class MJLayerBodyDirective {}
 export class MJLayerFooterDirective {}
 
 /**
- * Coordinated overlay primitive (`sheet`, `popover`, `menu`, `dialog`, `tooltip`, `toast`) backed
+ * Coordinated overlay primitive (`Kind`: `dialog`, `sheet`, `popover`, `menu`) backed
  * by {@link MJLayerService} (CDK `Overlay` + `DomPortal`), with cancelable `Before*`/`After*`
  * events, phone-sheet adaptation, and LIFO topmost Escape/backdrop coordination.
  *
  * `<mj-dialog>` stays the standard modal dialog. Use `<mj-layer>` for sheets, popovers and menus, and
  * for overlays that open over one another. Do not open an `mj-dialog` over a layer yet: it is not
  * registered with {@link MJLayerService}, so it draws underneath and Escape closes the layer first.
+ *
+ * Projected content is created with the host and stays mounted while the layer is closed. Wrap
+ * anything heavy in `@if (open)` to create it on open.
  */
 @Component({
   selector: 'mj-layer',
@@ -133,7 +138,6 @@ export class MJLayerFooterDirective {}
             type="button"
             class="mj-layer-sheet-close mj-layer-close"
             [attr.role]="SafeKind() === 'menu' ? 'menuitem' : null"
-            [attr.tabindex]="SafeKind() === 'menu' ? -1 : null"
           >
             {{ CloseLabel() }}
           </button>
@@ -144,6 +148,7 @@ export class MJLayerFooterDirective {}
 })
 export class MJLayerComponent implements OnDestroy {
   private readonly layerService = inject(MJLayerService);
+  private readonly injector = inject(Injector);
   private readonly layerId = `mj-layer-${++nextLayerId}`;
 
   private readonly layerPanel = viewChild<ElementRef<HTMLElement>>('layerPanel');
@@ -160,8 +165,7 @@ export class MJLayerComponent implements OnDestroy {
   public readonly Open = input(false, { transform: booleanAttribute });
   /**
    * How the layer presents on a phone viewport. When unset, defaults by `Kind`: `dialog`, `menu`,
-   * and `popover` open as a bottom sheet, a side `sheet` fills an upright phone, and `tooltip`
-   * and `toast` stay anchored.
+   * and `popover` open as a bottom sheet, and a side `sheet` fills an upright phone.
    */
   public readonly PhonePresentation = input<MJPhonePresentation | undefined>(undefined);
   public readonly Anchor = input<string | HTMLElement | null>(null);
@@ -279,10 +283,18 @@ export class MJLayerComponent implements OnDestroy {
         untracked(() => this.finishClose('programmatic'));
       }
     });
+
+    effect(() => {
+      const closeable = this.Closeable();
+      untracked(() => this.layerService.SetCloseable(this.layerId, closeable));
+    });
   }
 
-  /** Requests closing the layer, honoring cancelable `BeforeClose` guards. */
+  /** Requests closing the layer, honoring cancelable `BeforeClose` guards. Does nothing when closed. */
   public RequestClose(reason: MJLayerCloseReason = 'programmatic'): void {
+    if (!this.isCurrentlyOpen) {
+      return;
+    }
     const before = new MJBeforeLayerCloseEventArgs(reason);
     this.BeforeClose.emit(before);
     if (before.Cancel) {
@@ -342,8 +354,35 @@ export class MJLayerComponent implements OnDestroy {
       Title: this.resolveLayerName(panelEl),
       Anchor: this.Anchor(),
       OnRequestClose: (reason) => this.RequestClose(reason),
+      OnDisposed: () => {
+        this.isOpenState.set(false);
+        this.finishClose('programmatic');
+      },
     });
+    afterNextRender(() => this.warnIfUnnamed(panelEl), { injector: this.injector });
     this.AfterOpen.emit(new MJAfterLayerOpenEventArgs('open'));
+  }
+
+  /**
+   * Dev-mode guard, as `WarnIfUnnamed` is for form controls: a dialog or menu with no accessible
+   * name fails WCAG 2.1 4.1.2 without any visible sign.
+   */
+  private warnIfUnnamed(panelEl: HTMLElement): void {
+    const role = panelEl.getAttribute('role');
+    if (!isDevMode() || !this.isCurrentlyOpen || (role !== 'dialog' && role !== 'menu')) {
+      return;
+    }
+    const labelledBy = panelEl.getAttribute('aria-labelledby') ?? '';
+    const named =
+      panelEl.getAttribute('aria-label')?.trim() ||
+      labelledBy.split(/\s+/).some((id) => id && panelEl.ownerDocument.getElementById(id)?.textContent?.trim());
+    if (!named) {
+      console.warn(
+        '[mj-layer] has no accessible name, so it announces as its role alone, which fails WCAG 2.1 ' +
+          '4.1.2. Pass Label="…", or mark its heading with mjLayerTitle.',
+        panelEl
+      );
+    }
   }
 
   private resolveLayerName(panelEl: HTMLElement): string {
