@@ -855,4 +855,81 @@ describe('TimelineViewRendererComponent (DOM)', () => {
     expect(fieldVal(2, 'StartAt')).toBe('2026-06-02T09:30:00.000Z');
     expect(fieldVal(2, 'EndAt')).toBe('2026-06-06T10:15:00.000Z');
   });
+
+  it('S7A N-1: hides quick-add controls when CanDragReschedule is true and cancels progress nudges without unsaved state', () => {
+    const entity = new EntityInfo({
+      ID: 'ent-timeline-s7a-n1',
+      Name: 'Initiatives',
+      AllowUpdateAPI: true,
+      Fields: [
+        { ID: 'n1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+        { ID: 'n2', Name: 'Title', Type: 'nvarchar', AllowsNull: false, IsNameField: true, DefaultInView: true, AllowUpdateAPI: true },
+        { ID: 'n3', Name: 'StartDate', Type: 'date', SQLFullType: 'date', AllowsNull: false, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'n4', Name: 'EndDate', Type: 'date', SQLFullType: 'date', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+        { ID: 'n5', Name: 'PercentComplete', Type: 'int', AllowsNull: true, DefaultInView: true, AllowUpdateAPI: true, ReadOnly: false },
+      ],
+    });
+    const user = makeTimelineUser();
+    vi.spyOn(entity, 'GetUserPermisions').mockReturnValue({
+      ID: 'p-s7a-n1', Entity: entity, User: user, CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false,
+    });
+    vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
+
+    const getEntitySpy = vi.fn();
+    const provider = createFakeProvider({ entities: [entity] });
+    (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+    provider.GetEntityObject = getEntitySpy;
+
+    const fixture = renderComponentFixture(TimelineViewRendererComponent, {
+      imports: [EntityViewerModule],
+      setup: (c) => {
+        c.Provider = provider;
+        c.entity = entity;
+        c.records = [
+          {
+            ID: 'init-1',
+            Title: 'Roadmap Item',
+            StartDate: '2026-06-01',
+            EndDate: '2026-06-05',
+            PercentComplete: 40,
+          },
+        ];
+        c.config = {
+          layoutMode: 'gantt',
+          dateFieldName: 'StartDate',
+          endDateFieldName: 'EndDate',
+          progressField: 'PercentComplete',
+          swimlaneField: '',
+          zoomLevel: 'week',
+        };
+      },
+    });
+    fixture.detectChanges();
+
+    const comp = fixture.componentInstance;
+    const chart = fixture.debugElement.query(By.directive(MjGanttChartComponent)).componentInstance as MjGanttChartComponent;
+    expect(comp.CanDragReschedule).toBe(true);
+    expect(chart.ReadOnly).toBe(false);
+    expect(chart.EnableQuickAdd).toBe(false);
+
+    // No quick-add or subtask-add controls rendered
+    expect(query(fixture, '[data-testid="mj-gantt-quick-add-input"]')).toBeNull();
+    expect(query(fixture, '[data-testid="mj-gantt-quick-add-btn"]')).toBeNull();
+    expect(query(fixture, '.mj-gantt-add-subtask-btn')).toBeNull();
+
+    // Progress nudges via ] and [ must be canceled with zero phantom state and zero saves
+    const afterProgress = capture(chart.AfterProgressChange);
+    const rowEl = query(fixture, '.mj-gantt-grid-row') as HTMLElement;
+    rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+    fixture.detectChanges();
+    rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true }));
+    fixture.detectChanges();
+
+    expect(afterProgress).toHaveLength(0);
+    expect(getEntitySpy).not.toHaveBeenCalled();
+    expect(chart.Items[0].Progress).toBe(40);
+    expect(chart.VisibleRows[0].ProgressPct).toBe(40);
+    expect(comp.records[0]['PercentComplete']).toBe(40);
+    expect(query(fixture, '[data-testid="mj-gantt-live-region"]')?.textContent).toContain('Progress editing is not enabled');
+  });
 });

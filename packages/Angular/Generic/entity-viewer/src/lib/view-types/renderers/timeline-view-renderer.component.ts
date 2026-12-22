@@ -19,6 +19,7 @@ import {
 } from '@memberjunction/ng-timeline';
 import {
   AfterZoomChangeEventArgs,
+  BeforeProgressChangeEventArgs,
   ComputeGanttDisplayDurationDays,
   GanttColumnDef,
   GanttItemChangedEvent,
@@ -280,9 +281,11 @@ export interface TimelineViewConfig extends TimelineViewConfigSpec {
             [ShowProgress]="HasProgressField"
             [EnableZoom]="true"
             [EnableTooltips]="true"
+            [EnableQuickAdd]="false"
             (ItemClicked)="OnGanttItemClicked($event)"
             (ItemDoubleClicked)="OnGanttItemDoubleClicked($event)"
             (ItemChanged)="OnGanttItemChanged($event)"
+            (BeforeProgressChange)="OnGanttBeforeProgressChange($event)"
             (AfterZoomChange)="OnGanttAfterZoomChange($event)">
           </mj-gantt-chart>
         }
@@ -703,6 +706,12 @@ export class TimelineViewRendererComponent
     if (this.isTimelineZoomLevel(event.Level) && event.Level !== this.ZoomLevel) {
       this.SetZoomLevel(event.Level);
     }
+  }
+
+  /** Cancels in-chart progress edits so drags or keyboard nudges never leave unsaved state. */
+  public OnGanttBeforeProgressChange(event: BeforeProgressChangeEventArgs): void {
+    event.Cancel = true;
+    event.CancelReason = 'Progress editing is not enabled in this view.';
   }
 
   public async OnGanttItemChanged(event: GanttItemChangedEvent): Promise<boolean> {

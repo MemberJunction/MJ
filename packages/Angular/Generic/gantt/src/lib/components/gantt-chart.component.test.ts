@@ -486,4 +486,65 @@ describe('MjGanttChartComponent (Pure L1A Engine)', () => {
             URL.revokeObjectURL = origRevokeObjectURL;
         }
     });
+
+    it('N-2: uses exclusive working-day end on Friday-ending resize -1 and snaps Monday move -1 backward to Friday', () => {
+        // 1. Friday-ending task (Mon Jun 1 -> Mon Jun 8 exclusive = 5 working days, ending Fri Jun 5 inclusive)
+        const resizeFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Week Sprint', StartDate: new Date(2026, 5, 1), EndDate: new Date(2026, 5, 8) },
+                ],
+            },
+        });
+        const resizeComp = resizeFixture.componentInstance;
+        const resizeItemChanged = capture(resizeComp.ItemChanged);
+        const afterResize = capture(resizeComp.AfterTaskResize);
+        const sprintRow = resizeComp.VisibleRows.find((r) => r.ID === 'A')!;
+        (resizeComp as unknown as {
+            resizeTaskEdgeByDays: (row: typeof sprintRow, edge: 'start' | 'end', delta: number, method: 'keyboard') => void;
+        }).resizeTaskEdgeByDays(sprintRow, 'end', -1, 'keyboard');
+
+        // Exclusive end after Fri Jun 5 is Sat Jun 6 (NOT Mon Jun 8)
+        expect(afterResize).toHaveLength(1);
+        expect(afterResize[0].NewEndDate).toEqual(new Date(2026, 5, 6));
+        expect(resizeItemChanged).toHaveLength(1);
+        expect(resizeItemChanged[0].NewStartDate).toEqual(new Date(2026, 5, 1));
+        expect(resizeItemChanged[0].NewEndDate).toEqual(new Date(2026, 5, 6));
+        expect(resizeComp.Items[0].EndDate).toEqual(new Date(2026, 5, 6));
+
+        // 2. Monday move -1 snaps backward to Friday Jun 5 (NOT forward back to Monday Jun 8) and cascades successor
+        const moveFixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                AutoSchedule: true,
+                ReadOnly: false,
+                Items: [
+                    { ID: 'A', Name: 'Task A', StartDate: new Date(2026, 5, 8), EndDate: new Date(2026, 5, 11) },
+                    { ID: 'B', Name: 'Task B', StartDate: new Date(2026, 5, 11), EndDate: new Date(2026, 5, 13) },
+                ],
+                Links: [{ ID: 'l-ab', SourceID: 'A', TargetID: 'B', Type: 'FS' }],
+            },
+        });
+        const moveComp = moveFixture.componentInstance;
+        const moveItemChanged = capture(moveComp.ItemChanged);
+        const afterReschedule = capture(moveComp.AfterTaskReschedule);
+        const rowA = moveComp.VisibleRows.find((r) => r.ID === 'A')!;
+        (moveComp as unknown as {
+            rescheduleTaskByDays: (row: typeof rowA, delta: number, method: 'keyboard') => void;
+        }).rescheduleTaskByDays(rowA, -1, 'keyboard');
+
+        expect(afterReschedule).toHaveLength(1);
+        expect(afterReschedule[0].NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(afterReschedule[0].NewEndDate).toEqual(new Date(2026, 5, 10));
+        expect(afterReschedule[0].DeltaDays).toBe(-3);
+
+        const changedA = moveItemChanged.find((e) => e.Item.ID === 'A')!;
+        const changedB = moveItemChanged.find((e) => e.Item.ID === 'B')!;
+        expect(changedA.NewStartDate).toEqual(new Date(2026, 5, 5));
+        expect(changedA.NewEndDate).toEqual(new Date(2026, 5, 10));
+        // Successor B keeps its start constraint (Thu Jun 11) and reports exclusive end Sat Jun 13 (after Fri Jun 12)
+        expect(changedB.NewStartDate).toEqual(new Date(2026, 5, 11));
+        expect(changedB.NewEndDate).toEqual(new Date(2026, 5, 13));
+    });
 });

@@ -15,10 +15,12 @@ import {
 import { CommonModule } from '@angular/common';
 import {
     AddDays,
+    AddWorkingDays,
     CalendarDayDelta,
     FormatIsoDateLocal,
     GanttCpmEngine,
     GanttWbsEngine,
+    PreviousWorkingDay,
     StartOfDay,
     type GanttDependencyType,
     type GanttViewportScale,
@@ -1314,8 +1316,16 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
     // ── Internal Schedule Mutation & Event Dispatch ──
     private rescheduleTaskByDays(row: GanttComputedRow, deltaDays: number, method: 'pointer' | 'keyboard' | 'api'): void {
         if (this.ReadOnly || row.ReadOnly || deltaDays === 0) return;
-        const nextStart = AddDays(row.StartDate, deltaDays);
-        const nextEnd = row.IsMilestone ? nextStart : AddDays(row.EndDate, deltaDays);
+        const rawNextStart = AddDays(row.StartDate, deltaDays);
+        const nextStart =
+            this._autoSchedule && deltaDays < 0
+                ? PreviousWorkingDay(rawNextStart, this._calendar)
+                : rawNextStart;
+        const nextEnd = row.IsMilestone
+            ? nextStart
+            : this._autoSchedule && deltaDays < 0
+              ? AddDays(nextStart, CalendarDayDelta(row.StartDate, row.EndDate))
+              : AddDays(row.EndDate, deltaDays);
         const before = new BeforeTaskRescheduleEventArgs(
             row.Item,
             row.StartDate,
@@ -1475,6 +1485,12 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                         ConstraintMinStart: it.ConstraintMinStart ?? null,
                     };
                 });
+            const targetPrevNode = previousNodeByKey.get(GanttNormalizeIdKey(targetItem.ID));
+            const targetPrevStart = targetPrevNode ? targetPrevNode.StartDate : ResolveItemDates(targetItem).StartDate;
+            const effectiveNextStart =
+                nextStart.getTime() < targetPrevStart.getTime()
+                    ? PreviousWorkingDay(nextStart, this._calendar)
+                    : nextStart;
             const cascaded = GanttCpmEngine.CascadeReschedule(
                 cpmInputs,
                 this._links.map((l) => ({
@@ -1485,7 +1501,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                     LagDays: l.LagDays ?? 0,
                 })),
                 targetItem.ID,
-                nextStart,
+                effectiveNextStart,
                 this._calendar,
             );
             if (!cascaded.HasCycle) {
@@ -1500,17 +1516,23 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                     const prevDates = prevNode
                         ? { StartDate: prevNode.StartDate, EndDate: prevNode.EndDate }
                         : ResolveItemDates(item);
+                    const appliedEnd = scheduled.IsMilestone
+                        ? scheduled.EarlyStart
+                        : AddDays(
+                              AddWorkingDays(scheduled.EarlyStart, Math.max(1, scheduled.DurationDays) - 1, this._calendar),
+                              1,
+                          );
                     const appliedDuration = scheduled.IsMilestone
                         ? 0
-                        : Math.max(1, ComputeGanttDisplayDurationDays(scheduled.EarlyStart, scheduled.EarlyFinish));
+                        : Math.max(1, ComputeGanttDisplayDurationDays(scheduled.EarlyStart, appliedEnd));
                     const changed =
                         prevDates.StartDate.getTime() !== scheduled.EarlyStart.getTime() ||
-                        prevDates.EndDate.getTime() !== scheduled.EarlyFinish.getTime();
+                        prevDates.EndDate.getTime() !== appliedEnd.getTime();
                     if (isTarget || changed) {
                         changes.push({
                             Item: item,
                             NewStartDate: scheduled.EarlyStart,
-                            NewEndDate: scheduled.EarlyFinish,
+                            NewEndDate: appliedEnd,
                             NewDuration: appliedDuration,
                             IsTarget: isTarget,
                         });
@@ -1518,7 +1540,7 @@ export class MjGanttChartComponent implements AfterViewInit, OnDestroy {
                     return {
                         ...item,
                         StartDate: scheduled.EarlyStart,
-                        EndDate: scheduled.EarlyFinish,
+                        EndDate: appliedEnd,
                         Duration: appliedDuration,
                     };
                 });
