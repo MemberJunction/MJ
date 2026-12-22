@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import vm from 'node:vm';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FuseV1Options, FuseVersion } from '@electron/fuses';
 import {
@@ -815,5 +816,309 @@ describe('Slice 1E: Desktop Packaging, Fuses, Signing & Auto-Updater', () => {
         expect(content).toContain('OnApplyUpdate()');
         expect(content).toContain('var(--mj-status-info-bg)');
         expect(content).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+    });
+
+    it('supports optional MJ_DESKTOP_BUNDLED_EXPLORER_DIR in prepare-package.mjs and fails fast on invalid paths', async () => {
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            ResolveRendererSourceDir: (
+                root: string,
+                env?: Record<string, string | undefined>
+            ) => {
+                rendererSourceDir: string;
+                rendererIndexPath: string;
+                isBundledExplorer: boolean;
+            };
+        };
+
+        // Default lean local shell when env var is unset
+        const defaultResolved = prepareMod.ResolveRendererSourceDir(pkgRoot, {});
+        expect(defaultResolved.isBundledExplorer).toBe(false);
+        expect(defaultResolved.rendererSourceDir).toBe(join(pkgRoot, 'dist', 'renderer'));
+
+        // Valid bundled Explorer directory containing index.html
+        const validExplorerDir = mkdtempSync(join(tmpdir(), 'mj-desktop-bundled-explorer-'));
+        tempDirs.push(validExplorerDir);
+        writeFileSync(join(validExplorerDir, 'index.html'), '<!doctype html><title>Bundled Explorer</title>', 'utf8');
+
+        const bundledResolved = prepareMod.ResolveRendererSourceDir(pkgRoot, {
+            MJ_DESKTOP_BUNDLED_EXPLORER_DIR: validExplorerDir,
+        });
+        expect(bundledResolved.isBundledExplorer).toBe(true);
+        expect(bundledResolved.rendererSourceDir).toBe(validExplorerDir);
+        expect(bundledResolved.rendererIndexPath).toBe(join(validExplorerDir, 'index.html'));
+
+        // Missing directory fails fast with clear error
+        expect(() =>
+            prepareMod.ResolveRendererSourceDir(pkgRoot, {
+                MJ_DESKTOP_BUNDLED_EXPLORER_DIR: join(validExplorerDir, 'does-not-exist'),
+            })
+        ).toThrow(/Invalid MJ_DESKTOP_BUNDLED_EXPLORER_DIR/);
+
+        // Existing directory missing index.html fails fast with clear error
+        const emptyExplorerDir = mkdtempSync(join(tmpdir(), 'mj-desktop-bundled-empty-'));
+        tempDirs.push(emptyExplorerDir);
+        expect(() =>
+            prepareMod.ResolveRendererSourceDir(pkgRoot, {
+                MJ_DESKTOP_BUNDLED_EXPLORER_DIR: emptyExplorerDir,
+            })
+        ).toThrow(/index\.html/);
+    });
+
+    it('preserves sanitized explorerUrl and allowedExplorerOrigins (including fail-closed []) in BuildSafeDesktopBrandRuntimeConfig', async () => {
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const mod = (await import(configUrl)) as {
+            BuildSafeDesktopBrandRuntimeConfig: (loadedBrand?: { payload: Record<string, unknown> } | null) => {
+                api: {
+                    defaultServerUrl: string;
+                    allowServerSwitching: boolean;
+                    authDiscoveryMode: string;
+                    explorerUrl?: string;
+                    allowedExplorerOrigins?: string[];
+                };
+            };
+        };
+
+        const valid = mod.BuildSafeDesktopBrandRuntimeConfig({
+            payload: {
+                slug: 'acme-hub',
+                displayName: 'Acme Hub',
+                api: {
+                    defaultServerUrl: 'https://api.acme.org/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                    explorerUrl: 'https://App.Acme.org/portal/',
+                    allowedExplorerOrigins: [
+                        'https://app.acme.org/',
+                        'https://APP.acme.org',
+                        'http://localhost:4201/',
+                        'http://insecure.acme.org',
+                        'https://*.acme.org',
+                        'https://user:pass@app.acme.org',
+                        'https://app.acme.org/with-path',
+                    ],
+                },
+            },
+        });
+        expect(valid.api.explorerUrl).toBe('https://app.acme.org/portal');
+        expect(valid.api.allowedExplorerOrigins).toEqual(['https://app.acme.org', 'http://localhost:4201']);
+
+        // Fail-closed: explicit array with zero valid entries preserves [] and drops explorerUrl
+        const allInvalidAllowlist = mod.BuildSafeDesktopBrandRuntimeConfig({
+            payload: {
+                api: {
+                    explorerUrl: 'https://app.acme.org',
+                    allowedExplorerOrigins: ['https://*.acme.org', 'http://insecure.acme.org', 'javascript:alert(1)'],
+                },
+            },
+        });
+        expect(allInvalidAllowlist.api.allowedExplorerOrigins).toEqual([]);
+        expect(allInvalidAllowlist.api.explorerUrl).toBeUndefined();
+
+        // Omitted allowedExplorerOrigins stays undefined while preserving valid explorerUrl
+        const omittedAllowlist = mod.BuildSafeDesktopBrandRuntimeConfig({
+            payload: {
+                api: {
+                    explorerUrl: 'http://127.0.0.1:4201/',
+                },
+            },
+        });
+        expect(omittedAllowlist.api.explorerUrl).toBe('http://127.0.0.1:4201');
+        expect(omittedAllowlist.api.allowedExplorerOrigins).toBeUndefined();
+
+        // explorerUrl outside allowedExplorerOrigins is dropped fail-closed
+        const outsideAllowlist = mod.BuildSafeDesktopBrandRuntimeConfig({
+            payload: {
+                api: {
+                    explorerUrl: 'https://other.acme.org',
+                    allowedExplorerOrigins: ['https://app.acme.org'],
+                },
+            },
+        });
+        expect(outsideAllowlist.api.explorerUrl).toBeUndefined();
+        expect(outsideAllowlist.api.allowedExplorerOrigins).toEqual(['https://app.acme.org']);
+    });
+
+    it('stages screen-picker-preload.cjs, screen-picker.{html,js}, and branded explorerUrl/allowedExplorerOrigins in PrepareDesktopPackageStage', async () => {
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            PrepareDesktopPackageStage: (options?: {
+                pkgRoot?: string;
+                stageDir?: string;
+                brandConfigPath?: string;
+                env?: Record<string, string | undefined>;
+            }) => { stageDir: string };
+        };
+
+        const tempRoot = mkdtempSync(join(tmpdir(), 'mj-desktop-stage-h1-'));
+        tempDirs.push(tempRoot);
+        const stageDir = join(tempRoot, '.package-stage');
+        const brandPath = join(tempRoot, 'brand-stamped.json');
+        writeFileSync(
+            brandPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'acme-hub',
+                displayName: 'Acme Hub',
+                api: {
+                    defaultServerUrl: 'https://api.acme.org/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                    explorerUrl: 'https://app.acme.org/',
+                    allowedExplorerOrigins: ['https://app.acme.org', 'https://*.acme.org'],
+                },
+            }),
+            'utf8'
+        );
+
+        prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir,
+            brandConfigPath: brandPath,
+            env: {},
+        });
+
+        expect(existsSync(join(stageDir, 'dist', 'preload', 'electron-preload.cjs'))).toBe(true);
+        expect(existsSync(join(stageDir, 'dist', 'preload', 'screen-picker-preload.cjs'))).toBe(true);
+        expect(existsSync(join(stageDir, 'src', 'renderer', 'offline.html'))).toBe(true);
+        expect(existsSync(join(stageDir, 'src', 'renderer', 'offline.js'))).toBe(true);
+        expect(existsSync(join(stageDir, 'src', 'renderer', 'screen-picker.html'))).toBe(true);
+        expect(existsSync(join(stageDir, 'src', 'renderer', 'screen-picker.js'))).toBe(true);
+
+        const stagedBrand = JSON.parse(readFileSync(join(stageDir, 'assets', 'brand-config.json'), 'utf8')) as {
+            api: { explorerUrl?: string; allowedExplorerOrigins?: string[] };
+        };
+        expect(stagedBrand.api.explorerUrl).toBe('https://app.acme.org');
+        expect(stagedBrand.api.allowedExplorerOrigins).toEqual(['https://app.acme.org']);
+    });
+
+    it('validates ?retryUrl= and uses Shell.ConnectWorkspace/SwitchWorkspace cleanly in offline.js', () => {
+        const offlineScript = readFileSync(join(pkgRoot, 'src', 'renderer', 'offline.js'), 'utf8');
+
+        function runOfflineScript(options: {
+            readonly Search: string;
+            readonly ConnectWorkspace?: (url: string) => Promise<boolean>;
+            readonly SwitchWorkspace?: () => Promise<boolean>;
+        }): {
+            readonly ClickRetry: () => void;
+            readonly ClickShell: () => void;
+            readonly GetHref: () => string;
+            readonly GetReloadCount: () => number;
+        } {
+            const listeners = new Map<string, () => void>();
+            const makeButton = (id: string) => ({
+                addEventListener: (event: string, fn: () => void) => {
+                    if (event === 'click') {
+                        listeners.set(id, fn);
+                    }
+                },
+            });
+            const elements: Record<string, object> = {
+                'offline-diagnostics': { textContent: '' },
+                'offline-retry-btn': makeButton('offline-retry-btn'),
+                'offline-shell-btn': makeButton('offline-shell-btn'),
+                'offline-theme-btn': makeButton('offline-theme-btn'),
+            };
+            let href = `app://mj-shell/offline.html${options.Search}`;
+            let reloadCount = 0;
+            const shellBridge: Record<string, unknown> = {};
+            if (options.ConnectWorkspace) {
+                shellBridge['ConnectWorkspace'] = options.ConnectWorkspace;
+            }
+            if (options.SwitchWorkspace) {
+                shellBridge['SwitchWorkspace'] = options.SwitchWorkspace;
+            }
+            const fakeWindow = {
+                location: {
+                    search: options.Search,
+                    get href() {
+                        return href;
+                    },
+                    set href(value: string) {
+                        href = value;
+                    },
+                    reload: () => {
+                        reloadCount += 1;
+                    },
+                },
+                mjDesktopBridge: {
+                    Platform: 'darwin',
+                    BridgeVersion: '1.0.0',
+                    Shell: shellBridge,
+                },
+                matchMedia: () => ({ matches: false }),
+                addEventListener: () => undefined,
+            };
+            const fakeDocument = {
+                getElementById: (id: string) => elements[id] ?? null,
+                documentElement: {
+                    getAttribute: () => 'light',
+                    setAttribute: () => undefined,
+                },
+            };
+            vm.runInNewContext(offlineScript, {
+                window: fakeWindow,
+                document: fakeDocument,
+                navigator: { onLine: true },
+                URL,
+                URLSearchParams,
+                Promise,
+            });
+            return {
+                ClickRetry: () => listeners.get('offline-retry-btn')?.(),
+                ClickShell: () => listeners.get('offline-shell-btn')?.(),
+                GetHref: () => href,
+                GetReloadCount: () => reloadCount,
+            };
+        }
+
+        // Valid HTTPS retryUrl with ConnectWorkspace available
+        const connectSpy = vi.fn(async () => true);
+        const switchSpy = vi.fn(async () => true);
+        const withConnect = runOfflineScript({
+            Search: `?retryUrl=${encodeURIComponent('https://app.acme.org/dashboards?tab=1')}`,
+            ConnectWorkspace: connectSpy,
+            SwitchWorkspace: switchSpy,
+        });
+        withConnect.ClickRetry();
+        expect(connectSpy).toHaveBeenCalledWith('https://app.acme.org/dashboards?tab=1');
+        withConnect.ClickShell();
+        expect(switchSpy).toHaveBeenCalledTimes(1);
+        expect(withConnect.GetHref()).toContain('app://mj-shell/offline.html');
+
+        // Valid loopback HTTP retryUrl on older bridge without ConnectWorkspace falls back to location.href
+        const fallbackLoopback = runOfflineScript({
+            Search: `?retryUrl=${encodeURIComponent('http://localhost:4201/home')}`,
+            SwitchWorkspace: vi.fn(async () => true),
+        });
+        fallbackLoopback.ClickRetry();
+        expect(fallbackLoopback.GetHref()).toBe('http://localhost:4201/home');
+
+        // Dangerous / insecure / credentialed retryUrl values are rejected -> Retry calls SwitchWorkspace()
+        const badRetryUrls = [
+            'http://insecure.acme.org/home',
+            'https://user:pass@app.acme.org',
+            'https://@app.acme.org',
+            'javascript:alert(1)',
+            'file:///etc/passwd',
+            'https://app.acme.org/\r\nX-Injected: 1',
+        ];
+        for (const bad of badRetryUrls) {
+            const badSwitchSpy = vi.fn(async () => true);
+            const badConnectSpy = vi.fn(async () => true);
+            const harness = runOfflineScript({
+                Search: `?retryUrl=${encodeURIComponent(bad)}`,
+                ConnectWorkspace: badConnectSpy,
+                SwitchWorkspace: badSwitchSpy,
+            });
+            harness.ClickRetry();
+            expect(badConnectSpy, `expected rejection for ${bad}`).not.toHaveBeenCalled();
+            expect(badSwitchSpy, `expected SwitchWorkspace fallback for ${bad}`).toHaveBeenCalledTimes(1);
+        }
+
+        // Without retryUrl and without SwitchWorkspace, Retry reloads the page
+        const noBridge = runOfflineScript({ Search: '' });
+        noBridge.ClickRetry();
+        expect(noBridge.GetReloadCount()).toBe(1);
     });
 });

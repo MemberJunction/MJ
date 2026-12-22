@@ -74,6 +74,15 @@ export const DESKTOP_IPC_CHANNELS = Object.freeze({
     ShellNavigateEvent: 'mj:shell:navigate-event',
     ShellTearOffDashboard: 'mj:shell:tear-off-dashboard',
     ShellRecordOpenRequested: 'mj:shell:record-open-requested',
+    ShellHandshake: 'mj:shell:handshake',
+    ShellTearOffUrl: 'mj:shell:tear-off-url',
+    ShellSetTitleBarOverlayTheme: 'mj:shell:set-titlebar-overlay-theme',
+    ShellSwitchWorkspace: 'mj:shell:switch-workspace',
+    ShellConnectWorkspace: 'mj:shell:connect-workspace',
+    ShellManageWorkspaces: 'mj:shell:manage-workspaces',
+    ShellListWorkspaces: 'mj:shell:list-workspaces',
+    ShellRemoveWorkspace: 'mj:shell:remove-workspace',
+    ShellMenuAction: 'mj:shell:menu-action',
     WindowMinimize: 'mj:window:minimize',
     WindowToggleMaximize: 'mj:window:toggle-maximize',
     WindowClose: 'mj:window:close',
@@ -187,6 +196,26 @@ export interface DesktopPreloadDeepLinksBridge {
     Subscribe(listener: (url: string) => void): () => void;
 }
 
+/** Menu actions dispatched from native OS application menus to the connected MJ Explorer shell. */
+export type DesktopShellMenuAction =
+    | 'new-window'
+    | 'close-tab'
+    | 'reopen-tab'
+    | 'omnibar'
+    | 'back'
+    | 'forward'
+    | 'tear-off-active-tab'
+    | 'switch-workspace'
+    | 'manage-workspaces'
+    | 'check-for-updates';
+
+/** Theme colors and optional height applied to Windows/Linux native `titleBarOverlay` controls. */
+export interface DesktopTitleBarOverlayTheme {
+    readonly Color: string;
+    readonly SymbolColor: string;
+    readonly Height?: number;
+}
+
 /** Shell navigation, tear-off, window control, and widget intent bridge exposed on `window.mjDesktopBridge.Shell`. */
 export interface DesktopPreloadShellBridge {
     Navigate(route: 'chat' | 'dashboards' | 'explorer', params?: JsonObject): Promise<void>;
@@ -201,6 +230,15 @@ export interface DesktopPreloadShellBridge {
     CloseWindow(): Promise<void>;
     GetWindowState(): Promise<JsonObject>;
     OpenNewWindow(): Promise<void>;
+    Handshake(info?: JsonObject): Promise<JsonObject>;
+    TearOffUrl(relativePath: string, title?: string): Promise<boolean>;
+    SetTitleBarOverlayTheme(theme: DesktopTitleBarOverlayTheme): Promise<boolean>;
+    SwitchWorkspace(workspaceId?: string): Promise<boolean>;
+    ConnectWorkspace(url: string): Promise<JsonObject>;
+    ManageWorkspaces(): Promise<boolean>;
+    ListWorkspaces(): Promise<readonly JsonObject[]>;
+    RemoveWorkspace(workspaceId: string): Promise<boolean>;
+    OnMenuAction(listener: (action: DesktopShellMenuAction) => void): () => void;
 }
 
 /** Media permission & `desktopCapturer` display picker bridge exposed on `window.mjDesktopBridge.Media`. */
@@ -294,6 +332,58 @@ export function ValidateIpcChannel(channel: string): DesktopIpcChannel {
         throw new DesktopSecurityError(`Unauthorized IPC channel "${channel}" rejected by preload bridge.`);
     }
     return channel as DesktopIpcChannel;
+}
+
+const TEAR_OFF_CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+const TEAR_OFF_SCHEME_BEFORE_SLASH_PATTERN = /^[^/]*:/;
+const TEAR_OFF_VALIDATION_ORIGIN = 'https://mj-tearoff-origin.invalid';
+
+/**
+ * Validates that a tear-off target is a safe, same-origin relative path starting with a single `/`.
+ * Rejects protocol-relative `//`, backslashes, control characters, `..` / `%2e` traversal,
+ * and embedded or leading URL schemes (`javascript:`, `http://`, `https://`, `mj://`, or any scheme before `/`).
+ */
+export function ValidateTearOffRelativePath(relativePath: string): string {
+    if (typeof relativePath !== 'string' || TEAR_OFF_CONTROL_CHAR_PATTERN.test(relativePath)) {
+        throw new DesktopSecurityError('Tear-off relative path must be a string without control characters.');
+    }
+    const trimmed = relativePath.trim();
+    if (!trimmed) {
+        throw new DesktopSecurityError('Tear-off relative path must not be empty.');
+    }
+    if (TEAR_OFF_SCHEME_BEFORE_SLASH_PATTERN.test(trimmed)) {
+        throw new DesktopSecurityError(`Tear-off relative path must not include a URL scheme: "${trimmed}".`);
+    }
+    if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+        throw new DesktopSecurityError(`Tear-off relative path must start with a single "/" without backslashes: "${trimmed}".`);
+    }
+    const lower = trimmed.toLowerCase();
+    if (
+        trimmed.includes('..') ||
+        lower.includes('%2e') ||
+        lower.includes('javascript:') ||
+        lower.includes('http://') ||
+        lower.includes('https://') ||
+        lower.includes('mj://')
+    ) {
+        throw new DesktopSecurityError(`Disallowed sequence in tear-off relative path: "${trimmed}".`);
+    }
+    assertSameOriginRelativePath(trimmed);
+    return trimmed;
+}
+
+function assertSameOriginRelativePath(relativePath: string): void {
+    try {
+        const parsed = new URL(relativePath, TEAR_OFF_VALIDATION_ORIGIN);
+        if (parsed.origin !== TEAR_OFF_VALIDATION_ORIGIN) {
+            throw new DesktopSecurityError(`Tear-off relative path escaped origin boundary: "${relativePath}".`);
+        }
+    } catch (err) {
+        if (err instanceof DesktopSecurityError) {
+            throw err;
+        }
+        throw new DesktopSecurityError(`Malformed tear-off relative path: "${relativePath}".`);
+    }
 }
 
 /** Returns `true` when `parsed` is a loopback `http://` URL (`localhost`, `127.0.0.1`, or `[::1]`). */
@@ -582,7 +672,31 @@ export function CreateFrozenDesktopPreloadBridge(
             }),
     });
 
-    const shellBridge = Object.freeze<DesktopPreloadShellBridge>({
+    const shellBridge = createFrozenShellBridge(ipcRenderer, platform);
+    const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
+    const companionBridge = createFrozenCompanionBridge(ipcRenderer);
+    const controlBridge = createFrozenControlBridge(ipcRenderer);
+
+    return Object.freeze<DesktopPreloadBridgeApi>({
+        Platform: platform,
+        BridgeVersion: DESKTOP_BRIDGE_VERSION,
+        AllowedChannels: allowedChannels,
+        Auth: authBridge,
+        Updates: updatesBridge,
+        Notifications: notificationsBridge,
+        DeepLinks: deepLinksBridge,
+        Shell: shellBridge,
+        Media: mediaBridge,
+        Companion: companionBridge,
+        Control: controlBridge,
+    });
+}
+
+function createFrozenShellBridge(
+    ipcRenderer: ElectronIpcRendererHost,
+    platform: DesktopPlatform
+): Readonly<DesktopPreloadShellBridge> {
+    return Object.freeze<DesktopPreloadShellBridge>({
         Navigate: async (route, params) => {
             const payload: JsonObject = params ? { Route: route, Params: params } : { Route: route };
             await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellNavigate, payload);
@@ -630,24 +744,72 @@ export function CreateFrozenDesktopPreloadBridge(
         OpenNewWindow: async () => {
             await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.WindowOpenNew);
         },
-    });
-
-    const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
-    const companionBridge = createFrozenCompanionBridge(ipcRenderer);
-    const controlBridge = createFrozenControlBridge(ipcRenderer);
-
-    return Object.freeze<DesktopPreloadBridgeApi>({
-        Platform: platform,
-        BridgeVersion: DESKTOP_BRIDGE_VERSION,
-        AllowedChannels: allowedChannels,
-        Auth: authBridge,
-        Updates: updatesBridge,
-        Notifications: notificationsBridge,
-        DeepLinks: deepLinksBridge,
-        Shell: shellBridge,
-        Media: mediaBridge,
-        Companion: companionBridge,
-        Control: controlBridge,
+        Handshake: async (info?: JsonObject) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellHandshake, info ?? {});
+            return isPlainJsonObject(res) ? res : {};
+        },
+        TearOffUrl: async (relativePath: string, title?: string) => {
+            const validatedPath = ValidateTearOffRelativePath(relativePath);
+            const trimmedTitle = typeof title === 'string' && title.trim().length > 0 ? title.trim() : undefined;
+            const payload: JsonObject = trimmedTitle
+                ? { RelativePath: validatedPath, Title: trimmedTitle }
+                : { RelativePath: validatedPath };
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellTearOffUrl, payload);
+            return res === true;
+        },
+        SetTitleBarOverlayTheme: async (theme: DesktopTitleBarOverlayTheme) => {
+            const payload: JsonObject = {
+                Color: theme.Color,
+                SymbolColor: theme.SymbolColor,
+                ...(typeof theme.Height === 'number' && Number.isFinite(theme.Height) ? { Height: theme.Height } : {}),
+            };
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellSetTitleBarOverlayTheme, payload);
+            return res === true;
+        },
+        SwitchWorkspace: async (workspaceId?: string) => {
+            const trimmedId = typeof workspaceId === 'string' && workspaceId.trim().length > 0 ? workspaceId.trim() : undefined;
+            const payload: JsonObject = trimmedId ? { WorkspaceId: trimmedId } : {};
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellSwitchWorkspace, payload);
+            return res === true;
+        },
+        ConnectWorkspace: async (url: string) => {
+            const trimmedUrl = typeof url === 'string' ? url.trim() : '';
+            if (!trimmedUrl) {
+                return { Success: false, Error: 'Workspace URL must be a non-empty string.' };
+            }
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellConnectWorkspace, {
+                Url: trimmedUrl,
+            });
+            return isPlainJsonObject(res) ? res : { Success: false, Error: 'Workspace connection failed.' };
+        },
+        ManageWorkspaces: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellManageWorkspaces);
+            return res === true;
+        },
+        ListWorkspaces: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellListWorkspaces);
+            if (!Array.isArray(res)) {
+                return [];
+            }
+            return res.filter((item): item is JsonObject => isPlainJsonObject(item));
+        },
+        RemoveWorkspace: async (workspaceId: string) => {
+            const trimmedId = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+            if (!trimmedId) {
+                return false;
+            }
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellRemoveWorkspace, {
+                WorkspaceId: trimmedId,
+            });
+            return res === true;
+        },
+        OnMenuAction: (listener: (action: DesktopShellMenuAction) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.ShellMenuAction, (payload) => {
+                const action = parseShellMenuAction(payload);
+                if (action) {
+                    listener(action);
+                }
+            }),
     });
 }
 
@@ -993,6 +1155,32 @@ function serializeRecordRequest(request: WidgetOpenRecordRequest): JsonObject {
         serialized.openMode = request.openMode;
     }
     return serialized;
+}
+
+const VALID_SHELL_MENU_ACTION_MAP: Readonly<Record<DesktopShellMenuAction, true>> = {
+    'new-window': true,
+    'close-tab': true,
+    'reopen-tab': true,
+    omnibar: true,
+    back: true,
+    forward: true,
+    'tear-off-active-tab': true,
+    'switch-workspace': true,
+    'manage-workspaces': true,
+    'check-for-updates': true,
+};
+
+function parseShellMenuAction(value: RuntimeValue): DesktopShellMenuAction | null {
+    const candidate =
+        typeof value === 'string'
+            ? value
+            : isPlainJsonObject(value)
+              ? Reflect.get(value, 'Action')
+              : null;
+    if (typeof candidate === 'string' && Object.prototype.hasOwnProperty.call(VALID_SHELL_MENU_ACTION_MAP, candidate)) {
+        return candidate as DesktopShellMenuAction;
+    }
+    return null;
 }
 
 const VALID_UPDATE_STATUS_MAP: Readonly<Record<UpdateStatus, true>> = {

@@ -82,7 +82,7 @@ pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bu
 ```
 Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
 
-**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. Claude Code runs both via a hook in `.claude/settings.json`; all other agents must run both commands explicitly before pushing or opening a PR.
+**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. Claude Code runs both via a hook in `.claude/settings.json`; all other agents must run both commands explicitly before pushing or opening a PR. Touched a `@RegisterClass` or merged `next`: build, `mj:manifest`, commit.
 
 ---
 

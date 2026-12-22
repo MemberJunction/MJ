@@ -4,7 +4,7 @@ import { FormsModule, ReactiveFormsModule } from '@angular/forms';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { ListManagementModule } from '@memberjunction/ng-list-management';
-import { MJButtonDirective, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageSearchComponent, MJFilterChipComponent, MJFilterPopoverComponent, MJFilterPanelComponent, MJRefreshButtonComponent, MJEmptyStateComponent, MJLeftNavComponent, MJLeftNavContentComponent } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJDialogComponent, MJDialogTitlebarComponent, MJDialogActionsComponent, MjSlidePanelComponent, MJPageHeaderComponent, MJPageLayoutComponent, MJPageBodyComponent, MJPageSearchComponent, MJFilterChipComponent, MJFilterPopoverComponent, MJFilterPanelComponent, MJRefreshButtonComponent, MJEmptyStateComponent, MJLeftNavComponent, MJLeftNavContentComponent, MJAlertComponent, MJViewToggleComponent, MJPageHeaderInteriorComponent, MJPageBodyInteriorComponent } from '@memberjunction/ng-ui-components';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 
 // Communication Components
@@ -15,18 +15,21 @@ import { CommunicationProvidersResourceComponent } from './Communication/communi
 import { CommunicationRunsResourceComponent } from './Communication/communication-runs-resource.component';
 import { CommunicationTemplatesResourceComponent } from './Communication/communication-templates-resource.component';
 import { CommunicationsNewMessageResource } from './Communication/communication-new-message-resource.component';
+import { CommsSendTestModalComponent } from './Communication/comms-send-test-modal.component';
+import { CommsTestResultPreviewComponent } from './Communication/comms-test-result-preview.component';
 import { CommunicationsAdminDashboardComponent } from './Communication/compliance/communications-admin-dashboard.component';
 import { CommunicationComplianceAdminResourceComponent } from './Communication/compliance/communication-compliance-admin-resource.component';
 import { CommsGateSimulatorTabComponent } from './Communication/compliance/comms-gate-simulator-tab.component';
 import { CommsSendersPermissionsTabComponent } from './Communication/compliance/comms-senders-permissions-tab.component';
 import { CommsRegimesJurisdictionsTabComponent } from './Communication/compliance/comms-regimes-jurisdictions-tab.component';
 import { CommsEndpointsSuppressionsTabComponent } from './Communication/compliance/comms-endpoints-suppressions-tab.component';
+import { CommsPrincipalPreferencesTabComponent } from './Communication/compliance/comms-principal-preferences-tab.component';
 import { CommsPoliciesPrincipalsTabComponent } from './Communication/compliance/comms-policies-principals-tab.component';
 import { CommsSendingDomainsTabComponent } from './Communication/compliance/comms-sending-domains-tab.component';
 
 /**
  * CommunicationDashboardsModule — Communication feature area: dashboard,
- * monitor, logs, providers, runs, templates, and V2 Compliance Admin.
+ * new message, monitor, logs, providers, runs, templates, and Compliance & Admin.
  */
 @NgModule({
   declarations: [
@@ -49,6 +52,10 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     SharedDashboardWidgetsModule,
     ListManagementModule,
     MJButtonDirective,
+    MJDialogComponent,
+    MJDialogTitlebarComponent,
+    MJDialogActionsComponent,
+    MjSlidePanelComponent,
     MJEmptyStateComponent,
     MJPageHeaderComponent,
     MJPageLayoutComponent,
@@ -60,12 +67,19 @@ import { CommsSendingDomainsTabComponent } from './Communication/compliance/comm
     MJRefreshButtonComponent,
     MJLeftNavComponent,
     MJLeftNavContentComponent,
+    MJPageBodyInteriorComponent,
+    MJAlertComponent,
+    MJViewToggleComponent,
+    MJPageHeaderInteriorComponent,
     CommsGateSimulatorTabComponent,
     CommsSendersPermissionsTabComponent,
     CommsRegimesJurisdictionsTabComponent,
     CommsEndpointsSuppressionsTabComponent,
+    CommsPrincipalPreferencesTabComponent,
     CommsPoliciesPrincipalsTabComponent,
-    CommsSendingDomainsTabComponent
+    CommsSendingDomainsTabComponent,
+    CommsSendTestModalComponent,
+    CommsTestResultPreviewComponent
   ],
   exports: [
     CommunicationDashboardComponent,

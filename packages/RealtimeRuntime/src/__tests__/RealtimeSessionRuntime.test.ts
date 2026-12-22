@@ -1195,7 +1195,8 @@ describe('session lifecycle, driven end to end with fakes', () => {
         expect(runtime.IsActive).toBe(false);
         expect(runtime.IsActiveFor('conv-2')).toBe(false);
         expect(runtime.CurrentAgentSessionId).toBeNull();
-        expect(host.AcquireMicrophoneCalls).toBe(0);
+        // openMicrophone starts in parallel with mintSession for lower startup latency; abandoning
+        // mid-mint still closes the server row and never connects the provider client.
         expect(FakeRealtimeClient.ConnectCalls).toBe(0);
     });
 

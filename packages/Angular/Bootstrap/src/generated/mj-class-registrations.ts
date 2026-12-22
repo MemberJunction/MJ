@@ -38,7 +38,7 @@ import {
     SimpleVectorServiceProvider,
 } from '@memberjunction/ai-vectors-memory';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (644 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -584,6 +584,8 @@ import {
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -942,7 +944,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (165 classes)
+// @memberjunction/ng-dashboards (171 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1031,6 +1033,14 @@ import {
     HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
+    IntegrationActiveOpsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -1044,7 +1054,6 @@ import {
     LoginStudioResourceComponent,
     MCPDashboardComponent,
     MCPResourceComponent,
-    MappingWorkspaceComponent,
     ModelManagementComponent,
     NotetakerStudioResourceComponent,
     OverviewComponent,
@@ -1060,7 +1069,6 @@ import {
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
-    PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
@@ -1703,6 +1711,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -1742,12 +1752,12 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJTranscriptSegmentEntity,
     MJTranscriptionRunEntity,
     MJUserApplicationEntity,
-    MJUserApplicationEntityEntity,
-    MJUserConnectedAccountBindingEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJUserApplicationEntityEntity,
+    MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTokenEntity,
     MJUserConnectedAccountTypeEntity,
@@ -1946,12 +1956,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricCriterionFormComponentExtended,
     MJRubricEvaluationFormComponentExtended,
     MJRubricEvaluationScoreFormComponentExtended,
-    MJRubricFormComponentExtended,
-    MJRubricScaleFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJRubricFormComponentExtended,
+    MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
     MJSplitTestFormComponentExtended,
@@ -2078,6 +2088,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
+    IntegrationActiveOpsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -2091,7 +2109,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     LoginStudioResourceComponent,
     MCPDashboardComponent,
     MCPResourceComponent,
-    MappingWorkspaceComponent,
     ModelManagementComponent,
     NotetakerStudioResourceComponent,
     OverviewComponent,
@@ -2107,7 +2124,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
-    PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
     RealtimeRecordingsDashboardComponent,
@@ -2144,6 +2160,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     VersionHistoryLabelsResourceComponent,
     VersionHistoryRestoreResourceComponent,
     VideoStudioArchetypesResourceComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
     VisitorsResourceComponent,
@@ -2152,10 +2172,6 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WebStudioPagesWidgetComponent,
     WebStudioSplitTestsWidgetComponent,
     WebStudioVisitorsWidgetComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -2188,7 +2204,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1016;
+export const CLASS_REGISTRATIONS_COUNT = 1024;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
