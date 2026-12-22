@@ -1,7 +1,7 @@
 /**
  * Unit tests for `MJTaskTypeEntityServer`: the task graph's workflow type row is renamed or deleted, and another row
  * renamed to its name, only by the system user. The generated base is mocked to a settable stub whose `Save()` runs `Validate()` except for a
- * `ReplayOnly` save, as `BaseEntity.Save()` does.
+ * `ReplayOnly` save, as `BaseEntity.Save()` does. The database read of the stored and new name is mocked; by default it finds no match.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -12,9 +12,30 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
 
 type Field = { Dirty: boolean; OldValue: unknown; Value: unknown };
 
+type Read = { Success: boolean; Results: { ID: string }[] };
+/** What the mocked database read returns, and the filters it was called with. */
+const db: { result: Read; filters: string[] } = { result: { Success: true, Results: [] }, filters: [] };
+
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
+    class StubRunView {
+        public async RunView(params: { ExtraFilter: string }): Promise<Read> {
+            db.filters.push(params.ExtraFilter);
+            return db.result;
+        }
+    }
+    return { ...actual, RunView: StubRunView };
+});
+
+vi.mock('@memberjunction/generic-database-provider', () => ({
+    UserCache: { Instance: { GetSystemUser: () => ({ ID: 'system' }) } },
+}));
+
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core-entities')>();
     class StubTaskTypeEntity {
+        public ID = 'type-1';
+        public RunViewProviderToUse: unknown = null;
         public IsSaved = true;
         public ContextCurrentUser: unknown = { ID: 'user-1' };
         public TransactionGroup: unknown = null;
@@ -62,6 +83,8 @@ let systemCaller = false;
 
 beforeEach(() => {
     systemCaller = false;
+    db.result = { Success: true, Results: [] };
+    db.filters = [];
     vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(() => systemCaller);
 });
 
@@ -132,5 +155,41 @@ describe('MJTaskTypeEntityServer', () => {
     it('leaves other task types alone', async () => {
         expect(await taskType('Personal', 'Personal to-do').Save()).toBe(true);
         expect(await taskType('Personal').Delete()).toBe(true);
+    });
+
+    it('refuses a rename the database reads as the workflow type name', async () => {
+        db.result = { Success: true, Results: [{ ID: 'type-1' }] };
+        const row = taskType('Personal', 'Renamed');
+        expect(await row.Save()).toBe(false);
+        expect(row.Written).toBe(false);
+        expect(db.filters[0]).toContain("N'Renamed'");
+    });
+
+    it('saves a rename the database does not read as the workflow type name', async () => {
+        const row = taskType('Personal', 'Renamed');
+        expect(await row.Save()).toBe(true);
+        expect(db.filters).toHaveLength(1);
+    });
+
+    it('refuses a rename when the database read fails', async () => {
+        db.result = { Success: false, Results: [] };
+        const row = taskType('Personal', 'Renamed');
+        expect(await row.Save()).toBe(false);
+        expect(row.Written).toBe(false);
+    });
+
+    it('refuses saving a name set by a transaction variable', async () => {
+        const row = taskType('Personal');
+        row.TransactionGroup = { Variables: [{ EntityObject: row, Type: 'Use', FieldName: 'Name', Name: 'n' }] };
+        expect(await row.Save()).toBe(false);
+        expect(row.Written).toBe(false);
+        expect(db.filters).toHaveLength(0);
+    });
+
+    it('refuses deleting a type the database reads as the workflow type', async () => {
+        db.result = { Success: true, Results: [{ ID: 'type-1' }] };
+        const row = taskType('Personal');
+        expect(await row.Delete()).toBe(false);
+        expect(row.Deleted).toBe(false);
     });
 });

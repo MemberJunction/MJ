@@ -3,12 +3,14 @@ import {
     BaseEntityResult,
     EntityDeleteOptions,
     EntitySaveOptions,
+    RunView,
     ValidationErrorInfo,
     ValidationErrorType,
     ValidationResult,
     WellKnownUserSource,
 } from '@memberjunction/core';
-import { RegisterClass } from '@memberjunction/global';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJTaskTypeEntity } from '@memberjunction/core-entities';
 import { TASK_GRAPH_WORKFLOW_TYPE_NAME } from '@memberjunction/ai-core-plus';
 import { IsSetByTransactionVariable } from './anonymousOwnershipKeyGuard';
@@ -37,6 +39,13 @@ export class MJTaskTypeEntityServer extends MJTaskTypeEntity {
         if (options?.ReplayOnly && this.renamesWorkflowType()) {
             return this.refuse('update');
         }
+        if (this.IsSaved && !this.bySystemUser()) {
+            const byVariable = IsSetByTransactionVariable(this, ['Name']);
+            const dirty = this.GetFieldByName('Name')?.Dirty === true;
+            if (byVariable || (dirty && (await this.databaseMatchesWorkflowType(this.Name)))) {
+                return this.refuse('update');
+            }
+        }
         return super.Save(options);
     }
 
@@ -50,7 +59,7 @@ export class MJTaskTypeEntityServer extends MJTaskTypeEntity {
     }
 
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
-        if (this.isStoredWorkflowType() && !this.bySystemUser()) {
+        if (!this.bySystemUser() && (this.isStoredWorkflowType() || (await this.databaseMatchesWorkflowType()))) {
             return this.refuse('delete');
         }
         return super.Delete(options);
@@ -68,6 +77,24 @@ export class MJTaskTypeEntityServer extends MJTaskTypeEntity {
 
     private isStoredWorkflowType(): boolean {
         return this.IsSaved && IsWorkflowTaskTypeName(this.GetFieldByName('Name')?.OldValue);
+    }
+
+    /** Whether the database reads this row's stored name, or `newName`, as the workflow type's name. True when it can't be read. */
+    private async databaseMatchesWorkflowType(newName?: string): Promise<boolean> {
+        const target = `'${EscapeSQLString(TASK_GRAPH_WORKFLOW_TYPE_NAME)}'`;
+        const next = typeof newName === 'string' ? ` OR N'${EscapeSQLString(newName)}'=${target}` : '';
+        const read = await new RunView(this.RunViewProviderToUse).RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Task Types',
+                ExtraFilter: `ID='${EscapeSQLString(this.ID)}' AND (Name=${target}${next})`,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                MaxRows: 1,
+                BypassCache: true,
+            },
+            UserCache.Instance.GetSystemUser() ?? this.ContextCurrentUser,
+        );
+        return !read.Success || (read.Results?.length ?? 0) > 0;
     }
 
     private bySystemUser(): boolean {
