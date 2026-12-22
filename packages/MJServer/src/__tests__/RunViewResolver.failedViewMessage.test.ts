@@ -9,7 +9,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
   LogError: logError,
 }));
 
-import { FieldSecurityError, MarkFieldSecurityRefusal } from '@memberjunction/core';
+import { FieldSecurityError, MarkClientSafeRefusal } from '@memberjunction/core';
 import type { DatabaseProviderBase, EntityInfo, RunViewResult, UserInfo } from '@memberjunction/core';
 import { RunViewResolver } from '../generic/RunViewResolver.js';
 import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
@@ -119,10 +119,10 @@ describe('RunViewResolver — a field-security refusal keeps its own message', (
       Entities: [ENTITY],
       EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
       RunView: async () => { throw new FieldSecurityError('Secret', 'Items'); },
-      RunViews: async (params: unknown[]) => params.map(() => MarkFieldSecurityRefusal<RunViewResult>({ ...FAILED, ErrorMessage: REFUSAL })),
+      RunViews: async (params: unknown[]) => params.map(() => MarkClientSafeRefusal<RunViewResult>({ ...FAILED, ErrorMessage: REFUSAL })),
       RunViewsWithCacheCheck: async () => ({
         success: true,
-        results: [MarkFieldSecurityRefusal({ viewIndex: 0, status: 'error' as const, errorMessage: REFUSAL })],
+        results: [MarkClientSafeRefusal({ viewIndex: 0, status: 'error' as const, errorMessage: REFUSAL })],
       }),
     };
     const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
@@ -152,5 +152,60 @@ describe('RunViewResolver — a field-security refusal keeps its own message', (
       refusingContext(),
     );
     expect(output.results[0].errorMessage).toBe(REFUSAL);
+  });
+});
+
+describe('RunViewResolver — a read-permission refusal keeps its own message', () => {
+  // The entity data grid shows "Access denied" (and no Retry) when the message reads like this.
+  const DENIED = 'User tester@example.com does not have read permissions on Items';
+
+  function denyingContext(): AppContext {
+    const provider = {
+      Entities: [ENTITY],
+      EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
+      RunView: async () => MarkClientSafeRefusal<RunViewResult>({ ...FAILED, ErrorMessage: DENIED }),
+      RunViews: async (params: unknown[]) => params.map(() => MarkClientSafeRefusal<RunViewResult>({ ...FAILED, ErrorMessage: DENIED })),
+      RunViewsWithCacheCheck: async () => ({
+        success: true,
+        results: [MarkClientSafeRefusal({ viewIndex: 0, status: 'error' as const, errorMessage: DENIED })],
+      }),
+    };
+    const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
+    return { providers: [{ type: 'Read-Only', provider }], userPayload } as unknown as AppContext;
+  }
+
+  it('RunViews returns the permission message the grid recognises', async () => {
+    const results = await new RunViewResolver().RunViews(
+      [{ EntityName: 'Items' }] as never,
+      denyingContext(),
+      undefined as unknown as PubSubEngine,
+    );
+    expect(results[0].ErrorMessage).toBe(DENIED);
+  });
+
+  it('RunViewsWithCacheCheck returns the permission message the grid recognises', async () => {
+    const output = await new RunViewResolver().RunViewsWithCacheCheck(
+      [{ params: { EntityName: 'Items' } }] as never,
+      denyingContext(),
+    );
+    expect(output.results[0].errorMessage).toBe(DENIED);
+  });
+});
+
+describe('RunViewResolver — RunViewsWithCacheCheck batch-level failure', () => {
+  beforeEach(() => logError.mockClear());
+
+  it('replaces a returned top-level error message and logs it', async () => {
+    const provider = {
+      Entities: [ENTITY],
+      EntityByName: (name: string) => (name.toLowerCase() === 'items' ? ENTITY : undefined),
+      RunViewsWithCacheCheck: async () => ({ success: false, results: [], errorMessage: PROVIDER_DETAIL }),
+    };
+    const userPayload = { email: USER.Email, userRecord: USER } as UserPayload;
+    const context = { providers: [{ type: 'Read-Only', provider }], userPayload } as unknown as AppContext;
+
+    const output = await new RunViewResolver().RunViewsWithCacheCheck([{ params: { EntityName: 'Items' } }] as never, context);
+
+    expectDetailLoggedOnly(output, output.errorMessage);
   });
 });

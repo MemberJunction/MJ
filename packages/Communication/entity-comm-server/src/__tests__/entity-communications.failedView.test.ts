@@ -20,7 +20,7 @@ const CUSTOMERS = {
 
 vi.mock('@memberjunction/core', () => ({
     FieldSecurityError: { ErrorName: 'FieldSecurityError' },
-    IsFieldSecurityRefusal: () => false,
+    IsClientSafeRefusal: () => false,
     LogError: (...args: unknown[]) => logError(...args),
     LogStatus: vi.fn(),
     Metadata: vi.fn().mockImplementation(function () {

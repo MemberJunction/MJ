@@ -3,7 +3,7 @@
  * message is written to the server log.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { EntityInfo, UserInfo } from '@memberjunction/core';
+import { EntityInfo, FieldSecurityError, MarkClientSafeRefusal, UserInfo, type RunViewResult } from '@memberjunction/core';
 import type { MCPSessionContext, ToolConfig } from '../Server.js';
 
 const PROVIDER_DETAIL = 'provider detail 7f3a';
@@ -35,7 +35,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 vi.mock('@memberjunction/server', () => ({}));
 
 import { AddEntityRunViewTool } from '../tools/entityTools.js';
-import { VIEW_QUERY_FAILED_MESSAGE } from '../tools/viewQueryFailure.js';
+import { RunViewForClient, VIEW_QUERY_FAILED_MESSAGE } from '../tools/viewQueryFailure.js';
 
 const ENTITY_ID = 'B0000000-0000-4000-8000-000000000003';
 
@@ -72,5 +72,19 @@ describe.each(['returned', 'thrown'] as const)('MCP Run View tool — failed vie
         expect(out.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
         expect(text).not.toContain(PROVIDER_DETAIL);
         expect(logError.mock.calls.some((call) => String(call[0]).includes(PROVIDER_DETAIL))).toBe(true);
+    });
+});
+
+describe('RunViewForClient — refusals written for the client keep their message', () => {
+    const failed = (message: string): RunViewResult => ({ Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '', ErrorMessage: message });
+
+    it('rethrows a field-security refusal', async () => {
+        const refusal = new FieldSecurityError('Secret', 'Items');
+        await expect(RunViewForClient(Promise.reject(refusal), 'Items')).rejects.toBe(refusal);
+    });
+
+    it('keeps the message of a marked refusal', async () => {
+        const denied = MarkClientSafeRefusal(failed('User c@example.com does not have read permissions on Items'));
+        expect((await RunViewForClient(Promise.resolve(denied), 'Items')).ErrorMessage).toBe(denied.ErrorMessage);
     });
 });

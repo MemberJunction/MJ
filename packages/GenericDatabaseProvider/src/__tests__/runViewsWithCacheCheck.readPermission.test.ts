@@ -13,8 +13,8 @@ vi.mock('@memberjunction/encryption', () => ({
 }));
 
 import { GenericDatabaseProviderTestBase } from './helpers/GenericDatabaseProviderTestBase';
-import { EntityInfo, FieldSecurityError, InMemoryLocalStorageProvider, IsFieldSecurityRefusal, LocalCacheManager, RunViewParams, RunViewResult, UserInfo, UserRoleInfo } from '@memberjunction/core';
-import type { SaveSQLResult, DeleteSQLResult } from '../GenericDatabaseProvider';
+import { EntityInfo, FieldSecurityError, InMemoryLocalStorageProvider, IsClientSafeRefusal, LocalCacheManager, RunViewParams, RunViewResult, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { GenericDatabaseProvider, type SaveSQLResult, type DeleteSQLResult } from '../GenericDatabaseProvider';
 
 const READER_ROLE = 'a0000000-0000-0000-0000-000000000001';
 const OUTSIDER_ROLE = 'a0000000-0000-0000-0000-000000000002';
@@ -141,7 +141,7 @@ describe('RunViewsWithCacheCheck — entity Read is checked before the server ca
         expect(provider.DatabaseReads).toEqual(['outsider']);
     });
 
-    it('marks a field-security refusal, from the gate or the query, and not a read-permission refusal', async () => {
+    it('marks a field-security refusal, from the gate or the query, and a read-permission refusal', async () => {
         const result = await provider.RunViewsWithCacheCheck([
             { params: { ...view(), ExtraFilter: GATE_REFUSED } },
             { params: { ...view(), ExtraFilter: RUN_REFUSED } },
@@ -149,8 +149,19 @@ describe('RunViewsWithCacheCheck — entity Read is checked before the server ca
         const denied = await provider.RunViewsWithCacheCheck([{ params: view() }], OUTSIDER);
 
         expect(result.results.map(r => r.status)).toEqual(['error', 'error']);
-        expect(result.results.map(r => IsFieldSecurityRefusal(r))).toEqual([true, true]);
+        expect(result.results.map(r => IsClientSafeRefusal(r))).toEqual([true, true]);
         expect(denied.results[0].status).toBe('error');
-        expect(IsFieldSecurityRefusal(denied.results[0])).toBe(false);
+        expect(denied.results[0].errorMessage).toBe('User outsider@test.com does not have read permissions on Projects');
+        expect(IsClientSafeRefusal(denied.results[0])).toBe(true);
+    });
+
+    it('marks the read-permission refusal a plain RunView returns', async () => {
+        const internalRunView = GenericDatabaseProvider.prototype['InternalRunView' as keyof GenericDatabaseProvider] as unknown as
+            (this: GenericDatabaseProvider, params: RunViewParams, user: UserInfo) => Promise<RunViewResult>;
+        const result = await internalRunView.call(provider, view(), OUTSIDER);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toBe('User outsider@test.com does not have read permissions on Projects');
+        expect(IsClientSafeRefusal(result)).toBe(true);
     });
 });

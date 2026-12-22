@@ -31,7 +31,7 @@ import { RunQueryResult } from '../generic/runQuery';
 import { QueryExecutionSpec } from '../generic/queryExecutionSpec';
 import { CompositeKey } from '../generic/compositeKey';
 import { UserInfo, UserRoleInfo, RecordDependency } from '../generic/securityInfo';
-import { EntityInfo, RecordMergeRequest, RecordMergeResult, FieldPermissionAccess, FieldSecurityDenialMessage, IsFieldSecurityRefusal } from '../generic/entityInfo';
+import { EntityInfo, RecordMergeRequest, RecordMergeResult, FieldPermissionAccess, FieldSecurityDenialMessage, IsClientSafeRefusal } from '../generic/entityInfo';
 import { TransactionGroupBase } from '../generic/transactionGroup';
 import { RunViewParams } from '../views/runView';
 import { MockCacheStorageProvider } from './mocks/MockCacheStorageProvider';
@@ -189,7 +189,7 @@ function expectRefused(result: RunViewResult): void {
     expect(result.ErrorMessage).toBe(REFUSAL);
     expect(result.Results).toEqual([]);
     expect(result.RowCount).toBe(0);
-    expect(IsFieldSecurityRefusal(result)).toBe(true);
+    expect(IsClientSafeRefusal(result)).toBe(true);
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

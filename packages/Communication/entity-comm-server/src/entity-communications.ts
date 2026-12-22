@@ -1,6 +1,6 @@
 import { CommunicationEngine, ProcessedMessageServer } from "@memberjunction/communication-engine";
 import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
-import { EntityInfo, FieldSecurityError, IMetadataProvider, IRunViewProvider, IsFieldSecurityRefusal, LogError, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
+import { EntityInfo, FieldSecurityError, IMetadataProvider, IRunViewProvider, IsClientSafeRefusal, LogError, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { MJListDetailEntityType, MJListEntityType, MJTemplateEntityExtended, MJTemplateParamEntity } from "@memberjunction/core-entities";
 import { MJEntityCommunicationMessageTypeEntityExtended, EntityCommunicationParams, EntityCommunicationResult, EntityCommunicationResultItem, EntityCommunicationsEngineBase } from "@memberjunction/entity-communications-base";
@@ -190,7 +190,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
         });
         if (!result || !result.Success) {
             // The provider's message stays in the server log: this result goes back to the caller.
-            if (result && IsFieldSecurityRefusal(result)) throw new Error(result.ErrorMessage);
+            if (result && IsClientSafeRefusal(result)) throw new Error(result.ErrorMessage);
             if (result) LogError(`Failed to run view ${viewLabel}: ${result.ErrorMessage}`);
             throw new Error(`Failed to run view ${viewLabel}. Details are in the server log.`);
         }
