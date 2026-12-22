@@ -102,10 +102,12 @@ import {
   CommsCreateSendingDomainServerOperation,
   CommsDeleteSendingDomainServerOperation,
   CommsEraseEndpointPIIServerOperation,
+  CommsReinstateSendingDomainServerOperation,
   CommsRevokeSuppressionServerOperation,
   CommsSimulateComplianceGateServerOperation,
   CommsVerifySendingDomainServerOperation,
 } from '../operations/CommsAdminOperations.js';
+import { GetTrustedSendingDomainTransition, type TrustedSendingDomainTransition } from '@memberjunction/communication-engine';
 
 // ─── Users ───────────────────────────────────────────────────────────────────
 
@@ -171,6 +173,7 @@ function run<TInput, TOutput>(
 
 const create = (domainID: string, ...caller: Caller) => run(new CommsCreateSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const verify = (domainID: string, ...caller: Caller) => run(new CommsVerifySendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
+const reinstate = (domainID: string, ...caller: Caller) => run(new CommsReinstateSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const remove = (domainID: string, ...caller: Caller) => run(new CommsDeleteSendingDomainServerOperation(), { DomainID: domainID }, callerOf(caller), provider);
 const revoke = (suppressionID: string, ...caller: Caller) =>
   run(new CommsRevokeSuppressionServerOperation(), { SuppressionID: suppressionID }, callerOf(caller), provider);
@@ -180,7 +183,11 @@ const erase = (endpointID: string, dryRun?: boolean, ...caller: Caller) =>
 const simulate = (input: { SenderID: string; MessageClass: string; PrincipalID?: string; RecordID?: string }, ...caller: Caller) =>
   run(new CommsSimulateComplianceGateServerOperation(), input, callerOf(caller), provider);
 
+/** The trusted transition that was active each time a domain row was saved, in order. */
+const domainSaveTransitions: Array<TrustedSendingDomainTransition | undefined> = [];
+
 function makeDomain(overrides: Partial<DomainFields> = {}, behaviour: Partial<FakeEntityBehaviour> = {}): FakeEntity<DomainFields> {
+  domainSaveTransitions.length = 0;
   return MakeFakeEntity<DomainFields>(
     {
       ID: 'dom-1',
@@ -195,6 +202,7 @@ function makeDomain(overrides: Partial<DomainFields> = {}, behaviour: Partial<Fa
       ...overrides,
     },
     behaviour,
+    (entity) => domainSaveTransitions.push(GetTrustedSendingDomainTransition(entity as unknown as MJCommunicationSendingDomainEntity)),
   );
 }
 
@@ -237,6 +245,7 @@ describe('Communications admin operations: authorization', () => {
     ['Communications.CreateSendingDomain', (u) => create('dom-1', u)],
     ['Communications.VerifySendingDomain', (u) => verify('dom-1', u)],
     ['Communications.DeleteSendingDomain', (u) => remove('dom-1', u)],
+    ['Communications.ReinstateSendingDomain', (u) => reinstate('dom-1', u)],
     ['Communications.RevokeSuppression', (u) => revoke('supp-1', u)],
     ['Communications.BlockEndpoint', (u) => block('ep-1', u)],
     ['Communications.EraseEndpointPII', (u) => erase('ep-1', true, u)],
@@ -531,6 +540,8 @@ describe('Communications.VerifySendingDomain', () => {
     expect(JSON.parse(res.Output?.DNSRecordsJSON ?? '[]')).toEqual([{ ...DKIM_RECORD, Validated: true }]);
     expect(sendGrid.VerifyDomainAuthentication).toHaveBeenCalledWith({ ProviderDomainID: 'sg-dom-42', Domain: 'mail.example.com' }, undefined);
     expect(domain.SaveCalls).toBe(1);
+    // The entity accepts Verified only from a save made inside the verify scope.
+    expect(domainSaveTransitions).toEqual(['Verify']);
   });
 
   it('pairs two DKIM records by host, not by position, when the provider lists them in another order', async () => {
@@ -620,7 +631,83 @@ describe('Communications.VerifySendingDomain', () => {
 
 // ─── Communications.DeleteSendingDomain ──────────────────────────────────────
 
+describe('Communications.ReinstateSendingDomain', () => {
+  const VALIDATED = JSON.stringify([{ ...DKIM_RECORD, Validated: true }]);
+
+  it('moves a Revoked domain to Pending and clears what the old verification left behind', async () => {
+    const domain = makeDomain({
+      Status: 'Revoked',
+      ProviderDomainID: 'sg-dom-42',
+      VerifiedAt: new Date('2026-01-01T00:00:00Z'),
+      DNSRecords: VALIDATED,
+    });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output).toMatchObject({ Success: true, Verified: false, Status: 'Pending' });
+    expect(domain.Status).toBe('Pending');
+    expect(domain.VerifiedAt).toBeNull();
+    // Revoking deleted the registration at the provider, so its ID no longer names anything.
+    expect(domain.ProviderDomainID).toBeNull();
+    expect(JSON.parse(domain.DNSRecords ?? '[]')).toEqual([{ ...DKIM_RECORD, Validated: false }]);
+    expect(domain.SaveCalls).toBe(1);
+    expect(domainSaveTransitions).toEqual(['Reinstate']);
+  });
+
+  it('does not contact the provider: registering and verifying again are separate steps', async () => {
+    const domain = makeDomain({ Status: 'Revoked', ProviderDomainID: 'sg-dom-42' });
+    serveDomain(domain);
+
+    await reinstate('dom-1');
+
+    expect(sendGrid.CreateDomainAuthentication).not.toHaveBeenCalled();
+    expect(sendGrid.VerifyDomainAuthentication).not.toHaveBeenCalled();
+  });
+
+  it.each(['Pending', 'Verified', 'Failed'] as const)('refuses a %s domain and leaves it unsaved', async (status) => {
+    const domain = makeDomain({ Status: status, ProviderDomainID: 'sg-dom-42' });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output?.Success).toBe(false);
+    expect(res.Output?.ErrorMessage).toContain('is not revoked');
+    expect(domain.Status).toBe(status);
+    expect(domain.ProviderDomainID).toBe('sg-dom-42');
+    expect(domain.SaveCalls).toBe(0);
+  });
+
+  it('reports not-found for an unknown domain', async () => {
+    serveDomain(makeDomain({ Status: 'Revoked' }));
+
+    const res = await reinstate('dom-missing');
+
+    expect(res.Output).toEqual({ Success: false, ErrorMessage: "Sending domain 'dom-missing' not found" });
+  });
+
+  it('returns the save error and reports the domain as still Revoked when the save is refused', async () => {
+    const domain = makeDomain({ Status: 'Revoked' }, { SaveSucceeds: false, SaveError: 'row locked' });
+    serveDomain(domain);
+
+    const res = await reinstate('dom-1');
+
+    expect(res.Output).toMatchObject({ Success: false, ErrorMessage: 'row locked', Status: 'Revoked' });
+  });
+});
+
 describe('Communications.DeleteSendingDomain', () => {
+  it('reports success for a domain that is already Revoked, without saving or calling the provider', async () => {
+    const domain = makeDomain({ ProviderDomainID: 'sg-dom-42', Status: 'Revoked' });
+    serveDomain(domain);
+
+    const res = await remove('dom-1');
+
+    expect(res.Output).toEqual({ Success: true });
+    expect(sendGrid.DeleteDomainAuthentication).not.toHaveBeenCalled();
+    expect(domain.SaveCalls).toBe(0);
+  });
+
   it('deletes the provider-side domain and marks the row Revoked', async () => {
     const domain = makeDomain({ ProviderDomainID: 'sg-dom-42', Status: 'Verified' });
     serveDomain(domain);

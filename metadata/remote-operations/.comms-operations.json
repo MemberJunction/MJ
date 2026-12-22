@@ -105,6 +105,28 @@
   },
   {
     "fields": {
+      "Name": "Reinstate Communications Sending Domain",
+      "OperationKey": "Communications.ReinstateSendingDomain",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",
+      "Description": "Moves a Revoked CommunicationSendingDomain back to Pending and clears its earlier verification, so it can be registered with the provider and verified again.",
+      "InputTypeName": "CommsSendingDomainInput",
+      "InputTypeDefinition": "@file:types/comms-sending-domain.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "CommsSendingDomainAuthOutput",
+      "OutputTypeDefinition": "@file:types/comms-sending-domain-auth.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "F2FB0A86-ED42-44E5-B5C9-78C560AD025E"
+    }
+  },
+  {
+    "fields": {
       "Name": "Revoke Communications Suppression",
       "OperationKey": "Communications.RevokeSuppression",
       "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Communications",

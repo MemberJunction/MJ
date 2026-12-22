@@ -1,4 +1,5 @@
-import { BaseEntity, EntitySaveOptions } from '@memberjunction/core';
+import { BaseEntity, BaseEntityResult, EntitySaveOptions } from '@memberjunction/core';
+import { GetTrustedSendingDomainTransition, TrustedSendingDomainTransition } from '@memberjunction/communication-engine';
 import { MJCommunicationSendingDomainEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
@@ -7,6 +8,14 @@ import { RegisterClass } from '@memberjunction/global';
  * status is a statement about exactly this combination, so it cannot outlive a change to any of them.
  */
 const IDENTITY_FIELD_NAMES = ['Domain', 'CommunicationProviderID', 'CredentialID', 'ProviderDomainID'] as const satisfies ReadonlyArray<
+    keyof MJCommunicationSendingDomainEntity
+>;
+
+/**
+ * The columns a provider-side registration belongs to. A provider domain ID was issued for exactly
+ * this domain name, provider and account.
+ */
+const REGISTRATION_SCOPE_FIELD_NAMES = ['Domain', 'CommunicationProviderID', 'CredentialID'] as const satisfies ReadonlyArray<
     keyof MJCommunicationSendingDomainEntity
 >;
 
@@ -41,27 +50,109 @@ export function ClearDnsRecordValidation(dnsRecordsJSON: string | null): string 
  * Server-side subclass for `MJ: Communication Sending Domains`.
  *
  * The send pipeline accepts a sender's domain when a row with that domain, provider and credential
- * is `Verified`. So when a saved row's domain name, provider, credential or provider domain ID
- * changes, the earlier verification no longer describes the row: this class puts it back to
- * `Pending`, clears `VerifiedAt` and marks its DNS records as not validated, whatever the caller
- * set. `Verified` is then reached again only through `Communications.VerifySendingDomain`.
+ * is `Verified`, and `Revoked` is how an admin stops sends from a domain. This class keeps both
+ * statuses meaning what they say, whoever saves the row:
  *
- * A `Revoked` row stays `Revoked`: editing it must not bring it back into use.
+ * - **`Verified` is set only by a verification.** A save that creates a row as `Verified`, or
+ *   changes a row to it, is refused unless it runs inside the verify scope
+ *   (`Communications.VerifySendingDomain`).
+ * - **A verification does not outlive what it checked.** When a saved row's domain name, provider,
+ *   credential, provider domain ID or DNS records change, the row goes back to `Pending`, with
+ *   `VerifiedAt` cleared and its DNS records marked as not validated. When the name, provider or
+ *   credential changes, a provider domain ID the save did not itself supply is cleared too: it
+ *   names the registration of the old combination.
+ * - **`Revoked` is terminal.** A save that changes a `Revoked` row is refused. The one way back
+ *   is the reinstate scope (`Communications.ReinstateSendingDomain`), which moves the row to
+ *   `Pending`, so it sends again only after a fresh verification.
  */
 @RegisterClass(BaseEntity, 'MJ: Communication Sending Domains')
 export class MJCommunicationSendingDomainEntityServer extends MJCommunicationSendingDomainEntity {
     public override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        if (this.IsSaved && this.Status !== 'Revoked' && this.identityChanged()) {
-            this.Status = 'Pending';
-            this.VerifiedAt = null;
-            this.DNSRecords = ClearDnsRecordValidation(this.DNSRecords);
+        if (options?.ReplayOnly) {
+            return super.Save(options);
+        }
+        const transition = GetTrustedSendingDomainTransition(this);
+        const refusal = this.describeRefusal(transition);
+        if (refusal) {
+            this.recordOperationDenied(refusal);
+            return false;
+        }
+        if (transition === undefined && this.verificationIsStale()) {
+            this.resetVerification();
         }
         return super.Save(options);
     }
 
+    /** Why this save is refused, or `null` when it may go ahead. */
+    private describeRefusal(transition: TrustedSendingDomainTransition | undefined): string | null {
+        const priorStatus = this.priorStatus();
+        if (priorStatus === 'Revoked') {
+            return this.describeRevokedRefusal(transition);
+        }
+        if (this.Status === 'Verified' && priorStatus !== 'Verified' && transition !== 'Verify') {
+            return `Sending domain '${this.Domain}' cannot be saved as Verified. Run Verify DNS: a domain becomes Verified only when its verification succeeds.`;
+        }
+        return null;
+    }
+
+    private describeRevokedRefusal(transition: TrustedSendingDomainTransition | undefined): string | null {
+        if (transition === 'Reinstate') {
+            return this.Status === 'Pending'
+                ? null
+                : `Sending domain '${this.Domain}' can only be reinstated as Pending; it becomes Verified again through Verify DNS.`;
+        }
+        if (!this.Dirty) {
+            return null;
+        }
+        return `Sending domain '${this.Domain}' is revoked and cannot be changed. Use Reinstate to bring it back into use.`;
+    }
+
+    /**
+     * The status the row has in the database, or `null` for a new row. A saved row whose stored
+     * status cannot be read counts as `Revoked`, so the check fails closed.
+     */
+    private priorStatus(): MJCommunicationSendingDomainEntity['Status'] | null {
+        if (!this.IsSaved) {
+            return null;
+        }
+        const field = this.GetFieldByName('Status');
+        if (!field) {
+            return 'Revoked';
+        }
+        return field.Dirty ? (field.OldValue as MJCommunicationSendingDomainEntity['Status']) : this.Status;
+    }
+
+    /** True when an ordinary save changes something an earlier verification was a statement about. */
+    private verificationIsStale(): boolean {
+        if (!this.IsSaved || this.Status === 'Revoked') {
+            return false;
+        }
+        return this.anyChanged(IDENTITY_FIELD_NAMES) || this.anyChanged(['DNSRecords']);
+    }
+
+    private resetVerification(): void {
+        // A provider domain ID this save did not supply still names the old registration.
+        if (this.anyChanged(REGISTRATION_SCOPE_FIELD_NAMES) && !this.anyChanged(['ProviderDomainID'])) {
+            this.ProviderDomainID = null;
+        }
+        this.Status = 'Pending';
+        this.VerifiedAt = null;
+        this.DNSRecords = ClearDnsRecordValidation(this.DNSRecords);
+    }
+
     /** A field that cannot be looked up counts as changed, so the check fails closed. */
-    private identityChanged(): boolean {
-        return IDENTITY_FIELD_NAMES.some((name) => this.GetFieldByName(name)?.Dirty ?? true);
+    private anyChanged(names: ReadonlyArray<keyof MJCommunicationSendingDomainEntity & string>): boolean {
+        return names.some((name) => this.GetFieldByName(name)?.Dirty ?? true);
+    }
+
+    private recordOperationDenied(message: string): void {
+        const entry = new BaseEntityResult();
+        entry.Success = false;
+        entry.Type = this.IsSaved ? 'update' : 'create';
+        entry.Message = message;
+        entry.StartedAt = new Date();
+        entry.EndedAt = new Date();
+        this.RegisterResultHistoryEntry(entry);
     }
 }
 

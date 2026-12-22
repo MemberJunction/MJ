@@ -11,6 +11,7 @@ import { CopyTextToClipboard } from '../communication-ui.helpers';
 import {
   CommunicationsCreateSendingDomainOperation,
   CommunicationsDeleteSendingDomainOperation,
+  CommunicationsReinstateSendingDomainOperation,
   CommunicationsVerifySendingDomainOperation,
   type CommsSendingDomainAuthOutput,
   type CommsSendingDomainInput,
@@ -140,6 +141,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
   public IsSavingDomain = false;
   public IsSavingDns = false;
   public BusyDomainId: string | null = null;
+  public PendingReinstateDomain: MJCommunicationSendingDomainEntity | null = null;
   public PendingRevokeDomain: MJCommunicationSendingDomainEntity | null = null;
   public CopiedKey: string | null = null;
   public StatusMessage = '';
@@ -276,6 +278,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
    */
   public async SaveDomainSettings(): Promise<void> {
     if (!this.SelectedDomain) return;
+    if (this.refuseRevoked(this.SelectedDomain)) return;
     const domainName = this.EditDomain.trim().toLowerCase();
     if (!domainName || !this.EditProviderId) return;
 
@@ -316,6 +319,63 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       this.ErrorMessage = err instanceof Error ? err.message : 'Failed to save sending domain settings.';
     } finally {
       this.IsSavingDomain = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public RequestReinstateDomain(domain: MJCommunicationSendingDomainEntity): void {
+    this.PendingReinstateDomain = domain;
+    this.cdr.markForCheck();
+  }
+
+  public CancelReinstateDomain(): void {
+    this.PendingReinstateDomain = null;
+    this.cdr.markForCheck();
+  }
+
+  public async ConfirmReinstateDomain(): Promise<void> {
+    if (!this.PendingReinstateDomain) return;
+    const target = this.PendingReinstateDomain;
+    // The dialog stays open, showing its processing state, until the reinstate has finished.
+    try {
+      await this.ReinstateDomain(target);
+    } finally {
+      this.PendingReinstateDomain = null;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /**
+   * Brings a revoked domain back as Pending. The server clears its earlier verification and its
+   * provider domain ID, so it sends again only after it is registered and verified afresh.
+   */
+  public async ReinstateDomain(domain: MJCommunicationSendingDomainEntity): Promise<void> {
+    this.BusyDomainId = domain.ID;
+    this.ErrorMessage = '';
+    this.StatusMessage = '';
+    this.cdr.markForCheck();
+
+    try {
+      const payload = RequireCommsOpOutput(
+        await new CommunicationsReinstateSendingDomainOperation().Execute({ DomainID: domain.ID }, { provider: this.ProviderToUse }),
+        'Failed to reinstate sending domain.',
+      );
+      if (!payload.Success) {
+        throw new Error(payload.ErrorMessage || 'Failed to reinstate sending domain.');
+      }
+      domain.Status = 'Pending';
+      domain.VerifiedAt = null;
+      domain.ProviderDomainID = null;
+      if (payload.DNSRecordsJSON !== undefined) {
+        domain.DNSRecords = payload.DNSRecordsJSON;
+      }
+      this.SelectDomain(domain);
+      this.StatusMessage = `Reinstated ${domain.Domain} as Pending. Generate or check its DNS records, then click Verify DNS.`;
+      this.RefreshRequested.emit();
+    } catch (err) {
+      this.ErrorMessage = err instanceof Error ? err.message : 'Failed to reinstate sending domain.';
+    } finally {
+      this.BusyDomainId = null;
       this.cdr.markForCheck();
     }
   }
@@ -395,7 +455,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
       return false;
     }
     this.StatusMessage = '';
-    this.ErrorMessage = `${domain.Domain} is revoked and cannot be verified or provisioned.`;
+    this.ErrorMessage = `${domain.Domain} is revoked and cannot be changed, verified or provisioned. Reinstate it first.`;
     this.cdr.markForCheck();
     return true;
   }
@@ -594,6 +654,7 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
 
   public async SaveDnsRecords(): Promise<boolean> {
     if (!this.SelectedDomain) return false;
+    if (this.refuseRevoked(this.SelectedDomain)) return false;
     this.IsSavingDns = true;
     this.ErrorMessage = '';
     this.StatusMessage = '';
@@ -601,13 +662,19 @@ export class CommsSendingDomainsTabComponent extends BaseAngularComponent implem
 
     const domain = this.SelectedDomain;
     const priorDnsRecords = domain.DNSRecords;
+    const wasVerified = domain.Status === 'Verified';
     try {
       domain.DNSRecords = JSON.stringify(this.SelectedRecords);
       if (!(await domain.Save())) {
         throw new Error(domain.LatestResult?.CompleteMessage || 'Failed to save DNS records.');
       }
       this.DnsRecordsDirty = false;
-      this.StatusMessage = `Saved ${this.SelectedRecords.length} DNS record(s) for ${domain.Domain}.`;
+      // The server puts a verified domain whose DNS records changed back to Pending.
+      const savedCount = `Saved ${this.SelectedRecords.length} DNS record(s) for ${domain.Domain}.`;
+      this.StatusMessage =
+        wasVerified && domain.Status !== 'Verified'
+          ? `${savedCount} Its verification no longer applies: publish the records and click Verify DNS.`
+          : savedCount;
       this.RefreshRequested.emit();
       return true;
     } catch (err) {

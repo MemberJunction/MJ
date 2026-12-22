@@ -10,6 +10,7 @@ export * from './CommsActivityWorker';
 export * from './InboundCommsTypes';
 export * from './InboundCommsIngressGuard';
 export * from './CommsErasureScope';
+export * from './CommsSendingDomainScope';
 export * from './InboundCommsProcessor';
 export * from './compliance';
 export * from './ConsentService';

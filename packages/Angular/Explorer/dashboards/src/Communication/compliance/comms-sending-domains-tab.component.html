@@ -27,16 +27,29 @@
         >
           <i class="fa-solid fa-shield-check"></i> Verify DNS
         </button>
-        <button
-          type="button"
-          mjButton
-          variant="danger"
-          size="sm"
-          [disabled]="IsBusy(SelectedDomain.ID)"
-          (click)="RequestRevokeDomain(SelectedDomain)"
-        >
-          Revoke
-        </button>
+        @if (IsRevoked(SelectedDomain)) {
+          <button
+            type="button"
+            mjButton
+            variant="outline"
+            size="sm"
+            [disabled]="IsBusy(SelectedDomain.ID)"
+            (click)="RequestReinstateDomain(SelectedDomain)"
+          >
+            <i class="fa-solid fa-rotate-left"></i> Reinstate
+          </button>
+        } @else {
+          <button
+            type="button"
+            mjButton
+            variant="danger"
+            size="sm"
+            [disabled]="IsBusy(SelectedDomain.ID)"
+            (click)="RequestRevokeDomain(SelectedDomain)"
+          >
+            Revoke
+          </button>
+        }
       }
     </div>
   </div>
@@ -125,7 +138,7 @@
           mjButton
           variant="primary"
           size="sm"
-          [disabled]="IsSavingDomain || !EditDomain.trim() || !EditProviderId"
+          [disabled]="IsSavingDomain || !EditDomain.trim() || !EditProviderId || IsRevoked(SelectedDomain)"
           (click)="SaveDomainSettings()"
         >
           <i class="fa-solid fa-floppy-disk"></i> {{ IsSavingDomain ? 'Saving…' : 'Save Domain Settings' }}
@@ -251,7 +264,7 @@
           mjButton
           variant="secondary"
           size="sm"
-          [disabled]="!DnsRecordsDirty || IsSavingDns"
+          [disabled]="!DnsRecordsDirty || IsSavingDns || IsRevoked(SelectedDomain)"
           (click)="SaveDnsRecords()"
         >
           <i class="fa-solid fa-floppy-disk"></i> {{ IsSavingDns ? 'Saving…' : 'Save DNS Records' }}
@@ -410,6 +423,25 @@
     }
   </div>
 }
+
+<mj-confirm-dialog
+  [Visible]="!!PendingReinstateDomain"
+  [Processing]="PendingReinstateDomain ? IsBusy(PendingReinstateDomain.ID) : false"
+  Title="Reinstate Sending Domain"
+  ConfirmText="Reinstate Domain"
+  CancelText="Cancel"
+  (Confirmed)="ConfirmReinstateDomain()"
+  (Cancelled)="CancelReinstateDomain()">
+  @if (PendingReinstateDomain) {
+    <p>
+      Reinstating <strong>{{ PendingReinstateDomain.Domain }}</strong> moves it from <strong>Revoked</strong> back to
+      <strong>Pending</strong>. Its earlier verification and its provider domain ID are cleared.
+    </p>
+    <p>
+      It cannot be used for sending until it is verified again: generate or check its DNS records, then click Verify DNS.
+    </p>
+  }
+</mj-confirm-dialog>
 
 <mj-confirm-dialog
   [Visible]="!!PendingRevokeDomain"

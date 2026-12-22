@@ -2322,7 +2322,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (43 classes)
+// @memberjunction/server (44 classes)
 import {
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
@@ -2340,6 +2340,7 @@ import {
     CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
+    CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
@@ -4221,6 +4222,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommsGetLogAggregatesServerOperation,
     CommsInboundWorkHandler,
     CommsInspectJurisdictionServerOperation,
+    CommsReinstateSendingDomainServerOperation,
     CommsRenderWorkHandler,
     CommsRevokeSuppressionServerOperation,
     CommsSendTestMessageServerOperation,
@@ -4237,11 +4239,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
     MJTenantFilterMiddleware,
-    MessagingAppsBuildManifestOperationServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    MessagingAppsBuildManifestOperationServer,
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
@@ -4288,7 +4290,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1826;
+export const CLASS_REGISTRATIONS_COUNT = 1827;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

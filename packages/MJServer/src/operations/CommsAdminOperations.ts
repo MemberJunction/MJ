@@ -59,6 +59,7 @@ import {
   CommunicationsBlockEndpointOperation,
   CommunicationsCreateSendingDomainOperation,
   CommunicationsDeleteSendingDomainOperation,
+  CommunicationsReinstateSendingDomainOperation,
   CommunicationsEraseEndpointPIIOperation,
   CommunicationsGetLogAggregatesOperation,
   CommunicationsInspectJurisdictionOperation,
@@ -88,6 +89,7 @@ import {
   BuildErasableActivityFilter,
   BuildErasableLogFilter,
   ResolveErasureLogUser,
+  RunWithTrustedSendingDomainTransition,
   CommsActivityWorker,
   CommunicationEngine,
   ComplianceGate,
@@ -117,6 +119,8 @@ export const COMMS_CREATE_SENDING_DOMAIN_KEY = 'Communications.CreateSendingDoma
 export const COMMS_VERIFY_SENDING_DOMAIN_KEY = 'Communications.VerifySendingDomain';
 /** Operation key for deleting a sending domain from its provider and database. */
 export const COMMS_DELETE_SENDING_DOMAIN_KEY = 'Communications.DeleteSendingDomain';
+/** Operation key for bringing a revoked sending domain back to `Pending`. */
+export const COMMS_REINSTATE_SENDING_DOMAIN_KEY = 'Communications.ReinstateSendingDomain';
 /** Operation key for revoking an active communication suppression. */
 export const COMMS_REVOKE_SUPPRESSION_KEY = 'Communications.RevokeSuppression';
 /** Operation key for blocking a communication endpoint with an Admin Block suppression. */
@@ -506,7 +510,7 @@ function describeRevokedDomainRefusal(domain: MJCommunicationSendingDomainEntity
     Status: domain.Status,
     ProviderDomainID: domain.ProviderDomainID ?? undefined,
     DNSRecordsJSON: domain.DNSRecords ?? '[]',
-    ErrorMessage: `Sending domain '${domain.Domain}' is revoked. A revoked domain cannot be verified or given new DNS records.`,
+    ErrorMessage: `Sending domain '${domain.Domain}' is revoked. A revoked domain cannot be verified or given new DNS records. Reinstate it first.`,
   };
 }
 
@@ -524,6 +528,14 @@ function findProviderIssuingDnsRecords(domain: MJCommunicationSendingDomainEntit
   }
   const commProvider = CommunicationEngine.Instance.GetProvider(providerEntity.Name);
   return commProvider.SupportsOperation('CreateDomainAuthentication') ? providerEntity.Name : undefined;
+}
+
+/**
+ * Saves the outcome of a verification. The sending-domain entity accepts `Verified` only from a
+ * save made in this scope, so no other write can put a domain into use.
+ */
+function saveVerificationResult(domain: MJCommunicationSendingDomainEntity): Promise<boolean> {
+  return RunWithTrustedSendingDomainTransition(domain, 'Verify', () => domain.Save());
 }
 
 async function loadSendingDomain(
@@ -1028,7 +1040,7 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
     if (allValid) {
       domain.VerifiedAt = domain.VerifiedAt ?? now;
     }
-    if (!(await domain.Save())) {
+    if (!(await saveVerificationResult(domain))) {
       return {
         Success: false,
         ErrorMessage: domain.LatestResult?.CompleteMessage || 'Failed to save verification result',
@@ -1082,7 +1094,7 @@ export class CommsVerifySendingDomainServerOperation extends CommunicationsVerif
       domain.Status = 'Pending';
     }
 
-    if (!(await domain.Save())) {
+    if (!(await saveVerificationResult(domain))) {
       return {
         Success: false,
         ErrorMessage: domain.LatestResult?.CompleteMessage || 'Failed to save verification result',
@@ -1128,6 +1140,10 @@ export class CommsDeleteSendingDomainServerOperation extends CommunicationsDelet
     if (!domain) {
       return { Success: false, ErrorMessage: `Sending domain '${input.DomainID}' not found` };
     }
+    // Already revoked: its provider registration is gone and the row cannot be changed.
+    if (domain.Status === 'Revoked') {
+      return { Success: true };
+    }
 
     if (domain.ProviderDomainID) {
       const providerEntity = CommunicationEngine.Instance.Providers.find((p) =>
@@ -1154,6 +1170,72 @@ export class CommsDeleteSendingDomainServerOperation extends CommunicationsDelet
       };
     }
     return { Success: true };
+  }
+}
+
+/**
+ * Server implementation of `Communications.ReinstateSendingDomain`: the one way a `Revoked`
+ * sending domain comes back into use.
+ *
+ * It moves the row to `Pending` and clears what the old verification left behind: `VerifiedAt`,
+ * the validation flag on each stored DNS record, and the provider domain ID (revoking deleted that
+ * registration at the provider). It does not contact the provider. The admin then registers the
+ * domain again where the provider needs it, and verifies it; only that makes it `Verified`.
+ */
+@RegisterClass(BaseRemotableOperation, COMMS_REINSTATE_SENDING_DOMAIN_KEY)
+export class CommsReinstateSendingDomainServerOperation extends CommunicationsReinstateSendingDomainOperation {
+  protected override async Authorize(
+    _input: CommsSendingDomainInput,
+    user: UserInfo,
+    context?: RemoteOpServerContext,
+  ): Promise<boolean> {
+    assertCommsAdmin(user, context?.provider);
+    return true;
+  }
+
+  protected override async InternalExecute(
+    input: CommsSendingDomainInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<CommsSendingDomainAuthOutput> {
+    let domain: MJCommunicationSendingDomainEntity | undefined;
+    try {
+      domain = await loadSendingDomain(provider, input.DomainID, user);
+    } catch (err) {
+      return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
+    if (!domain) {
+      return { Success: false, ErrorMessage: `Sending domain '${input.DomainID}' not found` };
+    }
+    if (domain.Status !== 'Revoked') {
+      return {
+        Success: false,
+        Status: domain.Status,
+        ErrorMessage: `Sending domain '${domain.Domain}' is not revoked, so there is nothing to reinstate.`,
+      };
+    }
+
+    const reinstated = domain;
+    reinstated.Status = 'Pending';
+    reinstated.VerifiedAt = null;
+    reinstated.ProviderDomainID = null;
+    if (reinstated.DNSRecords) {
+      reinstated.DNSRecords = JSON.stringify(parseStoredDnsRecords(reinstated.DNSRecords).map((record) => ({ ...record, Validated: false })));
+    }
+    const saved = await RunWithTrustedSendingDomainTransition(reinstated, 'Reinstate', () => reinstated.Save());
+    if (!saved) {
+      return {
+        Success: false,
+        Status: 'Revoked',
+        ErrorMessage: reinstated.LatestResult?.CompleteMessage || 'Failed to reinstate sending domain',
+      };
+    }
+    return {
+      Success: true,
+      Verified: false,
+      Status: reinstated.Status,
+      DNSRecordsJSON: reinstated.DNSRecords ?? '[]',
+    };
   }
 }
 

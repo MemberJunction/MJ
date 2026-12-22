@@ -285,6 +285,112 @@ describe('CommsSendingDomainsTabComponent DOM', () => {
     expect(comp.ErrorMessage).toContain('revoked');
   });
 
+  it('locks a revoked domain: no settings or DNS save, and Reinstate in place of Revoke', async () => {
+    const domain = makeDomain({ Status: 'Revoked' });
+    const { provider } = buildProvider();
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.ShowRevoked = true;
+    comp.SelectDomain(domain);
+    comp.DnsRecordsDirty = true;
+    fixture.detectChanges();
+
+    const buttons = QueryAll(fixture, 'button') as HTMLButtonElement[];
+    const labelled = (pattern: RegExp) => buttons.filter((b) => pattern.test(b.textContent ?? ''));
+    expect(labelled(/Save Domain Settings/)[0].disabled).toBe(true);
+    expect(labelled(/Save DNS Records/)[0].disabled).toBe(true);
+    expect(labelled(/^\s*Revoke\s*$/)).toHaveLength(0);
+    expect(labelled(/Reinstate/)).toHaveLength(1);
+
+    comp.EditDomain = 'other.example.com';
+    await comp.SaveDomainSettings();
+    await comp.SaveDnsRecords();
+
+    expect(domain.Save).not.toHaveBeenCalled();
+    expect(domain.Domain).toBe('mail.example.com');
+    expect(comp.ErrorMessage).toContain('Reinstate');
+  });
+
+  it('reinstates a revoked domain after confirmation and shows it as Pending', async () => {
+    const domain = makeDomain({ Status: 'Revoked', VerifiedAt: new Date('2026-12-01T00:00:00Z') });
+    const reinstatedRecords = JSON.stringify([
+      { Purpose: 'DKIM', Type: 'CNAME', Host: 's1._domainkey.mail.example.com', Value: 'x', Validated: false },
+    ]);
+    const { provider, routeSpy } = buildProvider(async () => ({
+      Success: true,
+      Output: { Success: true, Verified: false, Status: 'Pending', DNSRecordsJSON: reinstatedRecords },
+    }));
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.ShowRevoked = true;
+    comp.SelectDomain(domain);
+
+    comp.RequestReinstateDomain(domain);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('Reinstate Sending Domain');
+    expect(routeSpy).not.toHaveBeenCalled();
+
+    await comp.ConfirmReinstateDomain();
+    fixture.detectChanges();
+
+    expect(routeSpy).toHaveBeenCalledWith('Communications.ReinstateSendingDomain', { DomainID: 'dom-1' }, expect.anything());
+    expect(domain.Status).toBe('Pending');
+    expect(domain.VerifiedAt).toBeNull();
+    expect(domain.ProviderDomainID).toBeNull();
+    expect(comp.PendingReinstateDomain).toBeNull();
+    expect(comp.SelectedDomain).toBe(domain);
+    expect(comp.SelectedRecords[0].Value).toBe('x');
+    expect(comp.StatusMessage).toContain('Verify DNS');
+  });
+
+  it('leaves a domain Revoked and shows the server message when the reinstate is refused', async () => {
+    const domain = makeDomain({ Status: 'Revoked' });
+    const { provider } = buildProvider(async () => ({
+      Success: true,
+      Output: { Success: false, Status: 'Revoked', ErrorMessage: 'row locked' },
+    }));
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.RequestReinstateDomain(domain);
+
+    await comp.ConfirmReinstateDomain();
+
+    expect(domain.Status).toBe('Revoked');
+    expect(comp.ErrorMessage).toBe('row locked');
+  });
+
+  it('tells the admin to verify again when saving DNS records reset a verified domain', async () => {
+    const domain = makeDomain({ Status: 'Verified', VerifiedAt: new Date('2026-12-01T00:00:00Z') });
+    domain.Save = vi.fn(async () => {
+      domain.Status = 'Pending';
+      return true;
+    });
+    const { provider } = buildProvider();
+
+    const fixture = await RenderComponentFixture(CommsSendingDomainsTabComponent, {
+      inputs: { Provider: provider, Metadata: makeMetadata([domain]) },
+    });
+    await fixture.whenStable();
+    const comp = fixture.componentInstance;
+    comp.SelectDomain(domain);
+
+    expect(await comp.SaveDnsRecords()).toBe(true);
+
+    expect(comp.StatusMessage).toContain('Verify DNS');
+  });
+
   it('tells the admin to verify again when saving settings reset a verified domain', async () => {
     const domain = makeDomain({ Status: 'Verified', VerifiedAt: new Date('2026-12-01T00:00:00Z') });
     // The server puts a domain whose identity changed back to Pending and clears record validation.

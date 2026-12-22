@@ -3346,6 +3346,22 @@ export class CommunicationsInspectJurisdictionOperation extends BaseRemotableOpe
 }
 
 // ============================================================
+// Communications.ReinstateSendingDomain — Reinstate Communications Sending Domain
+// ============================================================
+/**
+ * Reinstate Communications Sending Domain
+ * Moves a Revoked CommunicationSendingDomain back to Pending and clears its earlier verification, so it can be registered with the provider and verified again.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.ReinstateSendingDomain'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsReinstateSendingDomainOperation extends BaseRemotableOperation<CommsSendingDomainInput, CommsSendingDomainAuthOutput> {
+    public readonly OperationKey = "Communications.ReinstateSendingDomain";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ed97c0c9e56e72fa";
+}
+
+// ============================================================
 // Communications.RevokeSuppression — Revoke Communications Suppression
 // ============================================================
 /**
