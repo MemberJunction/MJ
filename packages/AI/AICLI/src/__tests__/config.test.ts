@@ -2,12 +2,14 @@
  * Unit tests for AICLI config
  */
 
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const mockSearch = vi.fn();
 
 // Mock cosmiconfig
 vi.mock('cosmiconfig', () => ({
     cosmiconfig: () => ({
-        search: vi.fn().mockResolvedValue(null),
+        search: (...args: unknown[]) => mockSearch(...args),
     }),
 }));
 
@@ -21,10 +23,11 @@ import type { AICliConfig } from '../config';
 describe('AICliConfig', () => {
     it('should accept a full config object', () => {
         const config: AICliConfig = {
+            dbPlatform: 'postgresql',
             dbHost: 'localhost',
             dbDatabase: 'testdb',
-            dbPort: 1433,
-            dbUsername: 'sa',
+            dbPort: 5432,
+            dbUsername: 'mj_runtime',
             dbPassword: 'password',
             coreSchema: '__mj',
             aiSettings: {
@@ -35,6 +38,7 @@ describe('AICliConfig', () => {
                 chatHistoryLimit: 50,
             },
         };
+        expect(config.dbPlatform).toBe('postgresql');
         expect(config.dbHost).toBe('localhost');
         expect(config.aiSettings?.outputFormat).toBe('json');
     });
@@ -56,9 +60,82 @@ describe('AICliConfig', () => {
     });
 });
 
-describe('loadAIConfig', () => {
+describe('LoadAIConfig', () => {
+    const savedEnv: Record<string, string | undefined> = {};
+    const envKeys = [
+        'DB_PLATFORM',
+        'DB_HOST',
+        'DB_PORT',
+        'DB_DATABASE',
+        'DB_USERNAME',
+        'DB_USER',
+        'DB_PASSWORD',
+        'CODEGEN_DB_USERNAME',
+        'CODEGEN_DB_PASSWORD',
+        'MJ_CORE_SCHEMA',
+    ];
+
+    beforeEach(() => {
+        mockSearch.mockReset();
+        for (const key of envKeys) {
+            savedEnv[key] = process.env[key];
+            delete process.env[key];
+        }
+    });
+
+    afterEach(() => {
+        for (const key of envKeys) {
+            if (savedEnv[key] === undefined) {
+                delete process.env[key];
+            } else {
+                process.env[key] = savedEnv[key];
+            }
+        }
+    });
+
     it('should throw when no config found', async () => {
+        mockSearch.mockResolvedValue(null);
         const { LoadAIConfig } = await import('../config');
         await expect(LoadAIConfig()).rejects.toThrow('No mj.config.cjs configuration found');
+    });
+
+    it('resolves dbPlatform from DB_PLATFORM=postgresql and defaults dbPort to 5432', async () => {
+        process.env.DB_PLATFORM = 'postgresql';
+        process.env.DB_HOST = '127.0.0.1';
+        process.env.DB_DATABASE = 'mj_pg';
+        process.env.DB_USERNAME = 'mj_runtime';
+        process.env.DB_PASSWORD = 'runtime-secret';
+        mockSearch.mockResolvedValue({ config: {}, filepath: '/tmp/mj.config.cjs' });
+
+        const { LoadAIConfig } = await import('../config');
+        const cfg = await LoadAIConfig();
+
+        expect(cfg.dbPlatform).toBe('postgresql');
+        expect(cfg.dbPort).toBe(5432);
+        expect(cfg.dbUsername).toBe('mj_runtime');
+        expect(cfg.dbPassword).toBe('runtime-secret');
+    });
+
+    it('prefers DB_USERNAME/DB_PASSWORD over CODEGEN_DB_* and falls back to codeGenLogin when runtime creds are absent', async () => {
+        process.env.DB_DATABASE = 'mj_db';
+        process.env.DB_USERNAME = 'runtime_user';
+        process.env.DB_PASSWORD = 'runtime_pass';
+        process.env.CODEGEN_DB_USERNAME = 'codegen_user';
+        process.env.CODEGEN_DB_PASSWORD = 'codegen_pass';
+        mockSearch.mockResolvedValue({
+            config: { codeGenLogin: 'cfg_codegen_user', codeGenPassword: 'cfg_codegen_pass' },
+            filepath: '/tmp/mj.config.cjs',
+        });
+
+        const { LoadAIConfig } = await import('../config');
+        const runtimeCfg = await LoadAIConfig();
+        expect(runtimeCfg.dbUsername).toBe('runtime_user');
+        expect(runtimeCfg.dbPassword).toBe('runtime_pass');
+
+        delete process.env.DB_USERNAME;
+        delete process.env.DB_PASSWORD;
+        const fallbackCfg = await LoadAIConfig();
+        expect(fallbackCfg.dbUsername).toBe('cfg_codegen_user');
+        expect(fallbackCfg.dbPassword).toBe('cfg_codegen_pass');
     });
 });

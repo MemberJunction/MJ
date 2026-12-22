@@ -17,9 +17,14 @@ import { BaseEngineSweeper, UserInfo, type DatabaseProviderBase } from '@memberj
 import { GetServerPrincipal, UserCache } from '@memberjunction/generic-database-provider';
 import { initializeProvider, cleanupProvider } from '@memberjunction/metadata-sync';
 import type { GitHubClientOptions, GitHubTokenSource } from '@memberjunction/open-app-engine';
-import { GetOptionalConfig, GetValidatedConfig, ResolvePostgresMigrationSecurity } from '../config.js';
+import { GetOptionalConfig, GetValidatedConfig, ResolvePostgresMigrationSecurity, type CredentialMode } from '../config.js';
 
 type ResolvedConfig = ReturnType<typeof GetValidatedConfig>;
+
+/** Options for initializing the shared CLI database provider. */
+export interface ProviderInitOptions {
+  CredentialMode?: CredentialMode;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Provider initialization — delegated to MetadataSync's shared, db-generic
@@ -33,26 +38,28 @@ type ResolvedConfig = ReturnType<typeof GetValidatedConfig>;
  * configured platform, by adapting MJCLI's config to the `MJConfig` shape that
  * MetadataSync's shared `initializeProvider` consumes.
  */
-export async function EnsureProviderInitialized(): Promise<DatabaseProviderBase> {
-  return initializeProvider(toMJConfig(GetValidatedConfig()));
+export async function EnsureProviderInitialized(options?: ProviderInitOptions): Promise<DatabaseProviderBase> {
+  const credentialMode: CredentialMode = options?.CredentialMode ?? 'codegen';
+  const config = options?.CredentialMode
+    ? GetValidatedConfig({ CredentialMode: credentialMode })
+    : GetValidatedConfig();
+  return initializeProvider(toMJConfig(config, credentialMode));
 }
 
 /**
- * Adapts MJCLI's `ResolvedConfig` to MetadataSync's `MJConfig`. The two carry the
- * same connection facts under different names (codeGenLogin/coreSchema vs
- * dbUsername/mjCoreSchema). `dbTrustServerCertificate` and `dbEncrypt` are passed as
- * the Y/N strings MetadataSync reads; encrypt preserves the prior behavior of
- * auto-detecting Azure SQL only (DB_ENCRYPT is not honored for local SQL Server,
- * where encrypt-on without a trusted cert would break the connection).
+ * Adapts MJCLI's `ResolvedConfig` to MetadataSync's `MJConfig`, selecting runtime
+ * (`dbUsername`/`dbPassword`) or DDL (`codeGenLogin`/`codeGenPassword`) credentials
+ * according to `credentialMode`.
  */
-function toMJConfig(config: ResolvedConfig) {
+function toMJConfig(config: ResolvedConfig, credentialMode: CredentialMode) {
+  const useRuntimeCreds = credentialMode === 'runtime' && Boolean(config.dbUsername);
   return {
     dbPlatform: config.dbPlatform,
     dbHost: config.dbHost,
     dbPort: config.dbPort,
     dbDatabase: config.dbDatabase,
-    dbUsername: config.codeGenLogin,
-    dbPassword: config.codeGenPassword,
+    dbUsername: useRuntimeCreds ? config.dbUsername! : config.codeGenLogin,
+    dbPassword: useRuntimeCreds ? (config.dbPassword ?? '') : config.codeGenPassword,
     dbEncrypt: config.dbHost.includes('.database.windows.net') ? 'Y' : 'N',
     dbTrustServerCertificate: config.dbTrustServerCertificate ? 'Y' : 'N',
     // Plumb the configured request timeout through to the shared provider pool so
@@ -114,17 +121,17 @@ function getSystemUserInfo(): UserInfo {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Builds a context user for read-only commands (list, info, check-updates).
+ * Builds a context user for CLI commands.
  * Initializes the MJ runtime and returns the system user.
  */
-export async function BuildContextUser(): Promise<UserInfo> {
-  await EnsureProviderInitialized();
+export async function BuildContextUser(options?: ProviderInitOptions): Promise<UserInfo> {
+  await EnsureProviderInitialized(options);
   return getSystemUserInfo();
 }
 
 /** @deprecated Use {@link BuildContextUser}. */
-export async function buildContextUser(): Promise<UserInfo> {
-  return BuildContextUser();
+export async function buildContextUser(options?: ProviderInitOptions): Promise<UserInfo> {
+  return BuildContextUser(options);
 }
 
 /**

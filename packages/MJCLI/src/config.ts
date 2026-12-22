@@ -11,6 +11,14 @@ import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS } from './lib/migration-timeout';
 
 export type MJConfig = z.infer<typeof mjConfigSchema>;
 
+/** Credential profile required by a CLI command: DDL/schema-owner (`codegen`) or runtime data access (`runtime`). */
+export type CredentialMode = 'codegen' | 'runtime';
+
+/** Options controlling credential validation in {@link GetValidatedConfig}. */
+export interface GetValidatedConfigOptions {
+  CredentialMode?: CredentialMode;
+}
+
 const MJ_REPO_URL = 'https://github.com/MemberJunction/MJ.git';
 
 // Resolve dbPlatform from env once, up-front, so dbPort can default sensibly
@@ -27,6 +35,8 @@ const DEFAULT_CLI_CONFIG = {
   dbDatabase: process.env.DB_DATABASE ?? '',
   dbEncrypt: process.env.DB_ENCRYPT !== undefined ? parseBooleanEnv(process.env.DB_ENCRYPT) : true,
   dbTrustServerCertificate: parseBooleanEnv(process.env.DB_TRUST_SERVER_CERTIFICATE),
+  dbUsername: process.env.DB_USERNAME ?? '',
+  dbPassword: process.env.DB_PASSWORD ?? '',
   codeGenLogin: process.env.CODEGEN_DB_USERNAME ?? '',
   codeGenPassword: process.env.CODEGEN_DB_PASSWORD ?? '',
   dbRequestTimeout: process.env.MJ_MIGRATION_REQUEST_TIMEOUT ? parseInt(process.env.MJ_MIGRATION_REQUEST_TIMEOUT) : undefined,
@@ -151,6 +161,8 @@ const mjConfigSchema = z.object({
   dbDatabase: z.string().min(1),
   dbPort: z.number({ coerce: true }).default(1433),
   dbPlatform: z.enum(['sqlserver', 'postgresql']).default('sqlserver'),
+  dbUsername: z.string().optional(),
+  dbPassword: z.string().optional(),
   codeGenLogin: z.string().min(1),
   codeGenPassword: z.string().min(1),
   migrationsLocation: z.string().optional().default('filesystem:./migrations'),
@@ -186,12 +198,20 @@ const mjConfigSchema = z.object({
   additionalSchemaInfo: z.string().optional(),
 });
 
+// Schema for runtime database commands (accepts runtime DB_USERNAME/DB_PASSWORD or CODEGEN_DB_* fallback)
+const mjRuntimeConfigSchema = mjConfigSchema.extend({
+  codeGenLogin: z.string().optional().default(''),
+  codeGenPassword: z.string().optional().default(''),
+});
+
 // Schema for non-database commands (all fields optional)
 const mjConfigSchemaOptional = z.object({
   dbHost: z.string().optional(),
   dbDatabase: z.string().optional(),
   dbPort: z.number({ coerce: true }).optional(),
   dbPlatform: z.enum(['sqlserver', 'postgresql']).optional(),
+  dbUsername: z.string().optional(),
+  dbPassword: z.string().optional(),
   codeGenLogin: z.string().optional(),
   codeGenPassword: z.string().optional(),
   migrationsLocation: z.string().optional().default('filesystem:./migrations'),
@@ -244,9 +264,88 @@ export const getRawConfig = GetRawConfig;
 
 /**
  * Get validated config for commands that require database connection.
- * Throws error if config is invalid.
+ *
+ * Defaults to `'codegen'` mode (requires `CODEGEN_DB_USERNAME` / `CODEGEN_DB_PASSWORD` for DDL).
+ * Pass `{ CredentialMode: 'runtime' }` for operational commands that prefer `DB_USERNAME` / `DB_PASSWORD`
+ * and fall back to `CODEGEN_DB_USERNAME` / `CODEGEN_DB_PASSWORD` when runtime credentials are unset.
  */
-export const GetValidatedConfig = (): MJConfig => {
+export const GetValidatedConfig = (options?: GetValidatedConfigOptions): MJConfig => {
+  const mode: CredentialMode = options?.CredentialMode ?? 'codegen';
+  if (mode === 'runtime') {
+    const parsedConfig = mjRuntimeConfigSchema.safeParse(result?.config);
+    const fieldEnvMap: Record<string, string> = {
+      dbHost: 'DB_HOST',
+      dbPort: 'DB_PORT',
+      dbDatabase: 'DB_DATABASE',
+      dbUsername: 'DB_USERNAME',
+      dbPassword: 'DB_PASSWORD',
+    };
+
+    if (!parsedConfig.success) {
+      const issues = parsedConfig.error.issues.map(i => {
+        const field = i.path.join('.');
+        const envVar = fieldEnvMap[field];
+        return envVar ? `  - ${field} (env: ${envVar})` : `  - ${field}`;
+      });
+      throw new Error(
+        `Database configuration is missing or empty. The following fields are required:\n` +
+        `${issues.join('\n')}\n\n` +
+        `Set these in your .env file or mj.config.cjs.`
+      );
+    }
+
+    const data = parsedConfig.data;
+    const isPgTokenAuth = data.dbPlatform === 'postgresql' && ResolvePgAuthMode() !== 'password';
+    const runtimeUser = data.dbUsername?.trim() || '';
+    const runtimePass = data.dbPassword || '';
+    const codegenUser = data.codeGenLogin?.trim() || '';
+    const codegenPass = data.codeGenPassword || '';
+
+    const missingCreds: string[] = [];
+    let resolvedUser = '';
+    let resolvedPass = '';
+
+    if (runtimeUser) {
+      resolvedUser = runtimeUser;
+      resolvedPass = runtimePass;
+      if (!isPgTokenAuth && !runtimePass) {
+        missingCreds.push('  - dbPassword (env: DB_PASSWORD)');
+      }
+    } else if (runtimePass) {
+      missingCreds.push('  - dbUsername (env: DB_USERNAME)');
+    } else if (codegenUser || codegenPass) {
+      resolvedUser = codegenUser;
+      resolvedPass = codegenPass;
+      if (!codegenUser) {
+        missingCreds.push('  - dbUsername (env: DB_USERNAME or CODEGEN_DB_USERNAME)');
+      }
+      if (!isPgTokenAuth && !codegenPass) {
+        missingCreds.push('  - dbPassword (env: DB_PASSWORD or CODEGEN_DB_PASSWORD)');
+      }
+    } else {
+      missingCreds.push('  - dbUsername (env: DB_USERNAME)');
+      if (!isPgTokenAuth) {
+        missingCreds.push('  - dbPassword (env: DB_PASSWORD)');
+      }
+    }
+
+    if (missingCreds.length > 0) {
+      throw new Error(
+        `Database credentials are missing or empty. The following fields are required:\n` +
+        `${missingCreds.join('\n')}\n\n` +
+        `Set DB_USERNAME and DB_PASSWORD (or CODEGEN_DB_USERNAME and CODEGEN_DB_PASSWORD as a fallback) in your .env file or mj.config.cjs.`
+      );
+    }
+
+    return {
+      ...data,
+      dbUsername: resolvedUser,
+      dbPassword: resolvedPass,
+      codeGenLogin: codegenUser,
+      codeGenPassword: codegenPass,
+    };
+  }
+
   const parsedConfig = mjConfigSchema.safeParse(result?.config);
   if (!parsedConfig.success) {
     const fieldEnvMap: Record<string, string> = {
