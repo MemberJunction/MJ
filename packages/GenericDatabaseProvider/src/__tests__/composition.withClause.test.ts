@@ -11,10 +11,17 @@ import { LexSQL, SignificantTokens, SplitLeadingCTEs } from '@memberjunction/sql
 import { GetDialect } from '@memberjunction/sql-dialect';
 
 const user = new UserInfo(undefined, { ID: 'u-1', Name: 'Test', Email: 'test@example.com', Type: 'User', IsActive: true, UserRoles: [] });
+const topN: QueryDependencySpec = { Name: 'TopN', CategoryPath: '/Lib/', SQL: 'SELECT a FROM t ORDER BY a DESC LIMIT 20' };
 const deps: QueryDependencySpec[] = [
     { Name: 'Dep', CategoryPath: '/Lib/', SQL: 'SELECT a FROM t' },
     { Name: 'RecDep', CategoryPath: '/Lib/', SQL: 'WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r' },
-    { Name: 'Shadow', CategoryPath: '/Lib/', SQL: 'WITH ActiveMembers AS (SELECT a FROM t WHERE a > 0) SELECT a FROM ActiveMembers' }
+    { Name: 'Shadow', CategoryPath: '/Lib/', SQL: 'WITH ActiveMembers AS (SELECT a FROM t WHERE a > 0) SELECT a FROM ActiveMembers' },
+    topN,
+    { Name: 'TopNOwnCTE', CategoryPath: '/Lib/', SQL: 'WITH Best AS (SELECT a FROM t ORDER BY a DESC LIMIT 5) SELECT a FROM Best' },
+    { Name: 'TopNDerived', CategoryPath: '/Lib/', SQL: 'SELECT d.a FROM (SELECT a FROM t ORDER BY a DESC FETCH FIRST 5 ROWS ONLY) d' },
+    { Name: 'TopNWrapper', CategoryPath: '/Lib/', SQL: 'SELECT w.a FROM {{query:"Lib/TopN"}} w WHERE w.a > 0', Dependencies: [topN] },
+    { Name: 'LimitInComment', CategoryPath: '/Lib/', SQL: '-- not a LIMIT 5\nSELECT a FROM t WHERE note = \'LIMIT 5\'' },
+    { Name: 'TopSQLServer', CategoryPath: '/Lib/', SQL: 'SELECT TOP 20 a FROM t ORDER BY a DESC' }
 ];
 const engine = new QueryCompositionEngine();
 const resolve = (sql: string, platform: DatabasePlatform): string => engine.ResolveComposition(sql, platform, user, {}, deps).ResolvedSQL;
@@ -97,5 +104,50 @@ describe('a composed dependency\'s CTE on PostgreSQL is NOT MATERIALIZED', () =>
         const out = resolve('SELECT x.a FROM {{query:"Lib/Dep"}} x WHERE EXISTS (SELECT 1 FROM {{query:"Lib/Dep"}} y WHERE y.a = x.a)', 'sqlserver');
         expect(out).toMatch(/^WITH \[__cte_Dep_\w+\] AS \(\nSELECT a FROM t\n\)\nSELECT x\.a FROM \[__cte_Dep_\w+\] x WHERE EXISTS/);
         expect(out).not.toMatch(/MATERIALIZED/i);
+    });
+});
+
+/** The definition text of the CTE composed for `dependencyName`. */
+function instanceText(sql: string, platform: DatabasePlatform, dependencyName: string): string {
+    const definitions = SplitLeadingCTEs(sql, GetDialect(platform))!.Definitions;
+    const found = definitions.find(d => d.Name.replace(/^["[]|["\]]$/g, '').startsWith(`__cte_${dependencyName}_`));
+    if (!found) throw new Error(`No CTE composed for ${dependencyName} in:\n${sql}`);
+    return found.Text;
+}
+
+describe('a composed dependency that caps its rows is MATERIALIZED on PostgreSQL', () => {
+    const opener = (sql: string, name: string): string => instanceText(sql, 'postgresql', name).split('(')[0].trim();
+
+    it('marks a dependency with a top-level LIMIT, so two references see the same tied rows', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/TopN"}} x WHERE x.a IN (SELECT y.a FROM {{query:"Lib/TopN"}} y)', 'postgresql');
+        expect(opener(out, 'TopN')).toMatch(/^"__cte_TopN_\w+" AS MATERIALIZED$/);
+    });
+
+    it('marks a dependency whose own CTE caps rows, and leaves that CTE as written', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/TopNOwnCTE"}} x', 'postgresql');
+        expect(opener(out, 'TopNOwnCTE')).toMatch(/ AS MATERIALIZED$/);
+        expect(SplitLeadingCTEs(out, GetDialect('postgresql'))!.Definitions[0].Text).toBe('Best AS (SELECT a FROM t ORDER BY a DESC LIMIT 5)');
+    });
+
+    it('marks a dependency that caps rows in a derived table', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/TopNDerived"}} x', 'postgresql');
+        expect(opener(out, 'TopNDerived')).toMatch(/ AS MATERIALIZED$/);
+    });
+
+    it('marks the capped dependency, not the dependency that wraps it, and marks every instance on its own', () => {
+        const out = resolve('SELECT w.a FROM {{query:"Lib/TopNWrapper"}} w JOIN {{query:"Lib/Dep"}} d ON d.a = w.a', 'postgresql');
+        expect(opener(out, 'TopN')).toMatch(/ AS MATERIALIZED$/);
+        expect(opener(out, 'TopNWrapper')).toMatch(/ AS NOT MATERIALIZED$/);
+        expect(opener(out, 'Dep')).toMatch(/ AS NOT MATERIALIZED$/);
+    });
+
+    it('ignores LIMIT in a comment or a string literal', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/LimitInComment"}} x', 'postgresql');
+        expect(opener(out, 'LimitInComment')).toMatch(/ AS NOT MATERIALIZED$/);
+    });
+
+    it('leaves a SQL Server TOP dependency unmarked', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/TopSQLServer"}} x', 'sqlserver');
+        expect(out).toMatch(/^WITH \[__cte_TopSQLServer_\w+\] AS \(\nSELECT TOP 20 a FROM t ORDER BY a DESC\n\)\n/);
     });
 });
