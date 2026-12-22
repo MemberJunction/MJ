@@ -293,6 +293,8 @@ export class CommsWebhookRouterCore {
         }
 
         try {
+            // Omit ctx.Headers: events are already verified and normalized at ingress, so
+            // Authorization / shared-secret headers must not be persisted into WorkQueue payloads.
             await ctx.PublishActivity({
                 Source: 'provider-webhook',
                 ProviderKey: ctx.ProviderKey,
@@ -300,9 +302,14 @@ export class CommsWebhookRouterCore {
                 ...(ctx.CredentialID ? { CredentialID: ctx.CredentialID } : {}),
                 RawBody: JSON.stringify(events),
                 SignatureVerifiedAtIngress: true,
-                Headers: ctx.Headers,
             });
-            return { Status: 202, Body: { accepted: true } };
+            const successStatus =
+                typeof parsed.SuggestedResponseStatus === 'number' &&
+                parsed.SuggestedResponseStatus >= 200 &&
+                parsed.SuggestedResponseStatus < 300
+                    ? parsed.SuggestedResponseStatus
+                    : 202;
+            return { Status: successStatus, Body: { accepted: true } };
         } catch (ex) {
             LogError(`[CommsWebhookRouter] Failed enqueuing webhook batch for '${ctx.ProviderKey}': ${ex instanceof Error ? ex.message : String(ex)}`);
             return { Status: 503, Body: { error: 'Failed to enqueue webhook batch' } };
@@ -410,7 +417,11 @@ async function defaultResolveDynamicProvider(
     credentialId?: string,
 ): Promise<DynamicWebhookProviderResolution | null> {
     if (!CommunicationEngine.Instance.Loaded) {
-        return null;
+        const systemUser = getSystemUser();
+        if (!systemUser) {
+            throw new Error('System user unavailable to initialize CommunicationEngine for dynamic webhook');
+        }
+        await CommunicationEngine.Instance.Config(false, systemUser);
     }
     const matchedEntity = CommunicationEngine.Instance.Providers.find((p) => {
         const slug = normalizeProviderToken(p.Name);
