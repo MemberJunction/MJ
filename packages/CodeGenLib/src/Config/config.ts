@@ -583,6 +583,25 @@ const newEntityPermissionDefaultsSchema = z.object({
  */
 export type NewEntityPermissionDefaults = z.infer<typeof newEntityPermissionDefaultsSchema>;
 
+const permissionDefaultsBySchemaSchema = z.object({
+  SchemaName: z.string(),
+  /**
+   * Optional per-schema toggle overriding `PermissionDefaults.AutoAddPermissionsForNewEntities`.
+   * When omitted, inherits the global setting.
+   */
+  AutoAddPermissionsForNewEntities: z.boolean().optional(),
+  /**
+   * Optional per-schema role permission list replacing `PermissionDefaults.Permissions`
+   * for new entities in this schema. When omitted, inherits the global list.
+   */
+  Permissions: entityPermissionSchema.array().optional(),
+});
+
+/**
+ * Per-schema override for default entity permissions applied when CodeGen creates a new entity.
+ */
+export type PermissionDefaultsBySchema = z.infer<typeof permissionDefaultsBySchemaSchema>;
+
 
 export type EntityNameRulesBySchema = z.infer<typeof newEntityNameRulesBySchema>;
 const newEntityNameRulesBySchema = z.object({
@@ -612,6 +631,15 @@ const newEntityDefaultsSchema = z.object({
   AddToApplicationWithSchemaName: z.boolean().default(true),
   IncludeFirstNFieldsAsDefaultInView: z.number().default(5),
   PermissionDefaults: newEntityPermissionDefaultsSchema,
+  /**
+   * Per-schema overrides for `PermissionDefaults`. When CodeGen creates a new
+   * entity (table-backed or virtual), the schema is matched (case-insensitive)
+   * against this list and any specified fields win over the global
+   * `PermissionDefaults`. Schema names support the `${mj_core_schema}` placeholder.
+   * Defaults to empty so core/system schemas and unconfigured schemas keep the
+   * global read-only `UI` role default.
+   */
+  PermissionDefaultsBySchema: permissionDefaultsBySchemaSchema.array().default([]),
   NameRulesBySchema: newEntityNameRulesBySchema.array().default([]),
   /**
    * Per-schema overrides for the AllowCaching default. When CodeGen creates a new
@@ -1169,6 +1197,7 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
         { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
       ],
     },
+    PermissionDefaultsBySchema: [],
     NameRulesBySchema: [
       {
         SchemaName: '${mj_core_schema}',
