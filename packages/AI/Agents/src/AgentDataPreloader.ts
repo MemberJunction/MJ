@@ -12,7 +12,7 @@
  */
 
 import { AIEngine } from '@memberjunction/aiengine';
-import { LogError, LogStatusEx, IsVerboseLoggingEnabled, Metadata, ProjectEntityValueRowsForUser, RunView, RunQuery, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatusEx, IsVerboseLoggingEnabled, Metadata, ProjectEntityValueRowsForUser, RunView, RunQuery, UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, BaseSingleton } from '@memberjunction/global';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { MJAIAgentDataSourceEntity } from '@memberjunction/core-entities'; 
@@ -106,6 +106,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      * @param {string} agentId - The ID of the agent to preload data for
      * @param {UserInfo} contextUser - The user context for data access permissions
      * @param {string} [runId] - Optional run ID for PerRun cache scoping
+     * @param {IMetadataProvider} [provider] - The caller's metadata provider; the global one when omitted
      *
      * @returns {Promise<PreloadedDataResult>} Object with preloaded data separated by destination
      *
@@ -126,7 +127,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     public async PreloadAgentData(
         agentId: string,
         contextUser: UserInfo,
-        runId?: string
+        runId?: string,
+        provider?: IMetadataProvider
     ): Promise<PreloadedDataResult> {
         try {
             LogStatusEx({
@@ -157,7 +159,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
 
             // Execute data sources in parallel with a bounded concurrency cap so a
             // long list of sources can't saturate the DB connection pool.
-            const preloadedResults = await this.resolveDataSources(dataSources, contextUser, runId);
+            const preloadedResults = await this.resolveDataSources(dataSources, contextUser, runId, provider);
 
             for (const item of preloadedResults) {
                 if (item.success) {
@@ -250,7 +252,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     private async resolveDataSources(
         dataSources: MJAIAgentDataSourceEntity[],
         contextUser: UserInfo,
-        runId?: string
+        runId?: string,
+        provider?: IMetadataProvider
     ): Promise<Array<
         | { success: true; source: MJAIAgentDataSourceEntity; sourceData: unknown; path: string }
         | { success: false; source: MJAIAgentDataSourceEntity; error: unknown }
@@ -270,7 +273,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
                     if (idx >= dataSources.length) return;
                     const source = dataSources[idx];
                     try {
-                        const sourceData = await this.executeDataSource(source, contextUser, runId);
+                        const sourceData = await this.executeDataSource(source, contextUser, runId, provider);
                         results[idx] = {
                             success: true as const,
                             source,
@@ -318,7 +321,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
     private async executeDataSource(
         source: MJAIAgentDataSourceEntity,
         contextUser: UserInfo,
-        runId?: string
+        runId?: string,
+        provider?: IMetadataProvider
     ): Promise<unknown> {
         // Check cache first
         const cachedData = this.getCachedData(source, runId);
@@ -335,7 +339,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
         let data: unknown;
 
         if (source.SourceType === 'RunView') {
-            data = await this.executeRunView(source, contextUser);
+            data = await this.executeRunView(source, contextUser, provider);
         } else if (source.SourceType === 'RunQuery') {
             data = await this.executeRunQuery(source, contextUser);
         } else {
@@ -355,7 +359,8 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
      */
     private async executeRunView(
         source: MJAIAgentDataSourceEntity,
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<unknown> {
         if (!source.EntityName) {
             throw new Error(`RunView data source '${source.Name}' missing EntityName`);
@@ -388,7 +393,7 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
 
         // Rows as the agent's user may receive them: encrypted fields follow the same API rule as the GraphQL resolvers
         const rows: Record<string, unknown>[] = result.Results || [];
-        const md = new Metadata();
+        const md = provider ?? new Metadata();
         return ProjectEntityValueRowsForUser(md, md.EntityByName(source.EntityName), rows, contextUser) ?? rows;
     }
 
