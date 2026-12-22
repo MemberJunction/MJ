@@ -342,12 +342,38 @@ describe('RealtimeSessionRuntime camera and screen share', () => {
                 vi.advanceTimersByTime(6000);
                 expect(runtime.GetSurfaceSnapshot().Media).toMatchObject({ Screen: 'stalled' });
                 expect(runtime.GetSurfaceSnapshot().ScreenShare).toMatchObject({ IsSending: false });
-                sampler.Push('private-frame');
+                sampler.Push('private-frame-2');
                 expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 2 });
                 expect(JSON.stringify(runtime.GetSurfaceSnapshot())).not.toContain('private-frame');
                 runtime.SetUserChannelExposure('ScreenShare', 'state');
                 runtime.SetUserChannelExposure('ScreenShare', 'pixels');
                 expect(sources()[0]).toMatchObject({ Delivery: 'waiting' });
+            } finally {
+                vi.useRealTimers();
+                await runtime.EndRealtimeSession();
+            }
+        });
+
+        it('keeps screen delivery transmitting across skipped unchanged frames and sends immediately on ForceSendScreenFrame', async () => {
+            const { runtime, start, host, sources } = build(both());
+            await start();
+            vi.useFakeTimers();
+            try {
+                await runtime.StartScreenShare();
+                const sampler = host.Samplers[0];
+                sampler.NextFrame = 'idle-frame';
+                sampler.Push('idle-frame');
+                expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 1 });
+                const firstFrameAt = sources()[0].LastFrameAt;
+
+                vi.advanceTimersByTime(3000);
+                sampler.Push('idle-frame');
+                vi.advanceTimersByTime(3000);
+                sampler.Push('idle-frame');
+                expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 1, LastFrameAt: firstFrameAt });
+
+                expect(runtime.ForceSendScreenFrame()).toBe(true);
+                expect(sources()[0]).toMatchObject({ Delivery: 'transmitting', FramesSent: 2 });
             } finally {
                 vi.useRealTimers();
                 await runtime.EndRealtimeSession();
