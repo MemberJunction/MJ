@@ -24,7 +24,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { EvaluateAuthorizationChecks } from '../custom/operations/EvaluateAuthorizationChecks';
-import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
+import { GetGraphPermissionProvider, HasCustomGraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
 import {
     IsCanonStateAdmitted,
     ResolveStaleMemberPolicy,
@@ -124,11 +124,50 @@ const UUID_EXACT_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-
 export const UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID = '462D8750-FF1F-4FEC-BF4B-074F1B451481';
 
 /**
+ * Row-level security filter ID for `UI: Accessible Graph Links` (`metadata/row-level-security-filters/.graph-rls-filters.json`).
+ * Filters `MJ: Graph Links` strictly by per-graph `Read` access on `GraphID` (`GraphPermission` / Admin role / `Owner`).
+ */
+export const UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID = '0BAC8673-B673-43D3-A1F1-3F5911A36626';
+
+/**
+ * Row-level security filter ID for `Graph: Accessible Concepts` (`metadata/row-level-security-filters/.graph-rls-filters.json`).
+ * Filters `MJ: Graph Concepts` strictly by per-graph `Read` access on `GraphID` (`GraphPermission` / Admin role / `Owner`).
+ */
+export const GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID = '9C3E7A14-5B28-4D9F-8E11-2F6A0C4D8B52';
+
+/**
  * Row-level security filter ID for `Graph: Accessible Edges` (`metadata/row-level-security-filters/.graph-rls-filters.json`).
  * Filters strictly by per-graph `Read` access on `GraphID` (`GraphPermission` / Admin role / `Owner`), never
  * by individual edge rows or columns.
  */
 export const GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID = '7F2A9D41-3E85-4C12-9A6B-5D0E8F1C3A74';
+
+/**
+ * Row-level security filter ID for `Graph: Accessible Contradiction Sweep Verdicts`
+ * (`metadata/row-level-security-filters/.graph-rls-filters.json`).
+ * Filters `MJ: Graph Contradiction Sweep Verdicts` strictly by per-graph `Read` access on `GraphID`
+ * (`GraphPermission` / Admin role / `Owner`).
+ */
+export const GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID = '9BAAE736-9CA5-4170-BC8D-41AEABC95D1A';
+
+/**
+ * Exact, frozen set of built-in `MJ: Row Level Security Filters.ID` UUIDs for graph data entities
+ * (`MJ: Graphs`, `MJ: Graph Links`, `MJ: Graph Concepts`, `MJ: Graph Edges`, and
+ * `MJ: Graph Contradiction Sweep Verdicts`) whose stock SQL filters query `[__mj].[GraphPermission]`
+ * directly. Downstream `PreRunView` security hooks enforcing a custom tenant/entitlement graph
+ * boundary when native DB RLS is off can pass this allow-list via
+ * `AttachServerSecurityPredicate(..., { ReplacesAppLayerRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS })`
+ * (or `{ SubsumesRoleFilter: true, SubsumedRoleFilterIDs: GRAPH_SUBSUMED_READ_RLS_FILTER_IDS }`
+ * when verified native DB RLS enforces the boundary) so custom roles carrying non-stock filters
+ * still fail closed onto app-layer role-filter enforcement.
+ */
+export const GRAPH_SUBSUMED_READ_RLS_FILTER_IDS: readonly string[] = Object.freeze([
+    UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
+    UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID,
+    GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID,
+    GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+    GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
+]);
 
 /** True when `principal` is a non-null active user record with an ID. */
 export function IsActivePrincipal(principal: UserInfo | null | undefined): principal is UserInfo {
@@ -1392,7 +1431,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         const hasPermissionsEntity = Boolean(resolvedProvider?.EntityByName(GRAPH_PERMISSIONS_ENTITY));
         if (hasPermissionsEntity) {
             try {
-                const permProvider = new GraphPermissionProvider();
+                const permProvider = GetGraphPermissionProvider();
                 const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, resolvedProvider);
                 if (res.MatchedPermission?.Effect === 'Deny') {
                     return false;
@@ -2662,6 +2701,9 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         principals: readonly UserInfo[],
         provider: GraphDataProvider,
     ): Promise<boolean> {
+        if (HasCustomGraphPermissionProvider()) {
+            return false;
+        }
         for (const p of principals) {
             if (!EntityReadRLSExemptOrMatchesFilterOnly(edgeEntity, p, GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID)) {
                 return false;
@@ -3710,7 +3752,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         try {
             // Finding 385: single batched RunView for explicit user-direct 'None' denies across all
             // distinct graph IDs instead of N per-graph CheckGraphPermission round-trips.
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const denied = await permProvider.GetDirectUserDeniedGraphIds(principal, ids, provider);
             return new UUIDSet(ids.filter((gid) => !denied.Has(gid)));
         } catch (err: unknown) {
@@ -3731,7 +3773,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return null;
         }
         try {
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const resources = await permProvider.GetUserResources(principal, 'Graphs', provider);
             return new UUIDSet(
                 resources

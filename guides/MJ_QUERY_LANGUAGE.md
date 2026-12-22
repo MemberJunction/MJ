@@ -993,3 +993,14 @@ Each generated `DefineTypedQuery` descriptor embeds a deterministic `Signature: 
 - **`'warn'` mode (default)**: logs a warning once per query per process if the live query metadata in `QueryEngine` (its `QueryParameters` and `QueryFields`) has drifted since CodeGen ran, then executes the query. A query `QueryEngine` does not hold (not loaded yet, or unknown) is not checked. Pass `metadataProvider` in the run options to check against the `QueryEngine` of another provider's connection.
 - **`'throw'` mode**: throws `TypedQueryDriftError` before executing the query. Configure via `databaseSettings.typedQueryDrift: 'warn' | 'throw'` in `mj.config.cjs`, `SetTypedQueryDriftMode('throw')` in tests/CI, or per call via `Run(params, { driftMode: 'throw' })`.
 - **Optional Zod row validation**: enable via `MJ_TYPED_QUERY_VALIDATE=1` or `SetTypedQueryRowValidation(true)` to validate the first `validateMaxRows` (default 10) result rows against the generated `RowSchema`.
+
+---
+
+## Related Guides & Package References
+
+- [Filter Builder and Evaluation](FILTER_BUILDER_AND_EVALUATION.md) — Translating filter state into executable queries
+- [Alternate Base Views Guide](ALTERNATE_BASE_VIEWS_GUIDE.md) — Selecting alternate base views in queries
+- [Search Overview Guide](SEARCH_OVERVIEW_GUIDE.md) — Choosing between structured queries and search APIs
+- [`packages/QueryProcessor/README.md`](../packages/QueryProcessor/README.md) — Runtime query parsing and execution
+- [`packages/QueryGen/README.md`](../packages/QueryGen/README.md) — Generating SQL queries from natural language
+- [`packages/SQLParser/README.md`](../packages/SQLParser/README.md) — SQL parsing and AST utilities

@@ -17535,9 +17535,9 @@
     "fields": {
       "Name": "GPT Realtime 2",
       "PowerRank": 11,
-      "Description": "OpenAI's second-generation speech-to-speech voice model (May 7, 2026). GPT-5-class reasoning surfaced through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool calls, spoken preambles, and recovery on failed tasks. 128K token context (4x the predecessor). Multi-channel pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input, $24/M text output, $5/M image input. Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
+      "Description": "DEPRECATED 2026-12-01: OpenAI deprecated gpt-realtime-2 with shutdown scheduled June 1, 2027 (https://developers.openai.com/api/docs/deprecations). Migrate to GPT Realtime 2.1 (gpt-realtime-2.1). Original description: OpenAI's second-generation speech-to-speech voice model (May 7, 2026). GPT-5-class reasoning surfaced through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool calls, spoken preambles, and recovery on failed tasks. 128K token context (4x the predecessor). Multi-channel pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input, $24/M text output, $5/M image input. Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 8,
       "InheritTypeModalities": true,
@@ -20014,9 +20014,9 @@
     "fields": {
       "Name": "AssemblyAI Voice Agent",
       "PowerRank": 9,
-      "Description": "AssemblyAI's Voice Agent API (launched April 2026) \u2014 a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update \u2014 no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
+      "Description": "DEPRECATED: AssemblyAI retires the hosted Voice Agent API on February 1, 2027. Migrate to AssemblyAI Voice (assemblyai-stt-3-7-realtime-agent). Original description: AssemblyAI's Voice Agent API (launched April 2026) \u2014 a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update \u2014 no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 5,
       "InheritTypeModalities": true
@@ -20058,9 +20058,9 @@
     "fields": {
       "Name": "Grok Voice",
       "PowerRank": 11,
-      "Description": "xAI's Grok Voice Agent API \u2014 a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
+      "Description": "DEPRECATED / SUPERSEDED: First-generation Grok Voice model superseded by Grok Voice Think Fast 2.0 (July 2026) and Grok Voice 3.0 (October 14, 2026; grok-voice-latest points to grok-voice-3.0). Migrate to Grok Voice 3.0. Original description: xAI's Grok Voice Agent API \u2014 a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 5,
       "InheritTypeModalities": true,
@@ -23911,9 +23911,9 @@
     "fields": {
       "Name": "Grok Voice Think Fast 2.0",
       "PowerRank": 12,
-      "Description": "xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think \u2014 ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
+      "Description": "DEPRECATED 2026-10-14: Per https://docs.x.ai/developers/release-notes, grok-voice-2.0 is deprecated (no shutdown date published yet). Migrate to Grok Voice 3.0 (grok-voice-3.0). Original description: xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think \u2014 ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 9,
       "CostRank": 4,
       "InheritTypeModalities": true,
@@ -26371,9 +26371,9 @@
     "fields": {
       "Name": "GPT-Live 1",
       "PowerRank": 14,
-      "Description": "OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 \u03bc-law, and A-law formats with per-minute billing ($0.05/min).",
+      "Description": "DEPRECATED 2026-12-01: OpenAI deprecated gpt-live-1 with shutdown scheduled June 1, 2027 (https://developers.openai.com/api/docs/deprecations). Migrate to GPT-Live 1.1 or GPT-Live 1.2. Original description: OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 \u03bc-law, and A-law formats with per-minute billing ($0.05/min).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 10,
       "CostRank": 5,
       "InheritTypeModalities": true,
@@ -33471,6 +33471,182 @@
   },
   {
     "fields": {
+      "Name": "Gemini Helium",
+      "PowerRank": 27,
+      "Description": "Google's efficiency-optimized Gemini Helium model (gemini-helium, released December 18, 2026), succeeding Gemini 4 Hydrogen for high-volume workflows, parallel subagents, coding, and agentic tasks. Matches or exceeds Gemini 4 Hydrogen quality using over 40% fewer output tokens with high throughput and lower latency. Unified 1,048,576-token context window, 65,536-token synchronous output, multimodal input (text, image, audio, video, PDF), tunable thinking levels (minimal, low, medium, high, xhigh), function calling, and structured JSON outputs. Standard global pricing: $1.50/1M input, $7.50/1M output, $0.075/1M cache read (batch $0.75/$3.75).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 12,
+      "CostRank": 7,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "A3A3362F-EF0D-420D-B900-7EF338AFF127"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7068D362-302A-48A2-9B25-F24C15537F57"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "791BD081-31C4-4063-8522-B1456E1289DC"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "BD21830B-F888-47DB-A3B5-142F3C51C843"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "google/gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B9369ED9-9492-43AF-82D6-E5487CA00BAB"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6773FC06-958D-4B7F-9A4D-0EA37F42C01A"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Google AI Studio as of 2026-12-18: $1.50/1M input, $7.50/1M output (includes reasoning tokens), $0.075/1M cache read (batch: $0.75/$3.75; non-global regional: $1.65/$8.25). Verified against generativelanguage.googleapis.com/v1beta/models on 2026-12-18.",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "4C349EEC-7319-44B8-83D7-6E72D3C6033D"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Vertex AI, mirrored at parity with Google direct ($1.50/1M input, $7.50/1M output, $0.075/1M cache read; regional non-global $1.65/$8.25).",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "A5106F5B-DF19-4863-B942-74AFFD8A4ED2"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "677D210C-6950-4883-8F7B-83A4A74D645D"
+    }
+  },
+  {
+    "fields": {
       "Name": "GPT-Live 1.1",
       "PowerRank": 15,
       "Description": "OpenAI's GPT-Live 1.1 speech-to-speech realtime model (released November 19, 2026), the successor to GPT-Live 1 on the same Live API (`v1/live/sessions`). Native full-duplex conversational audio over WebRTC and WebSocket, with more accurate speech transcription and improved pronunciation and accent consistency in multilingual conversations. Uses the same context events and per-minute billing as GPT-Live 1 ($0.05/min active, $0.02/min WebRTC standby); concurrent-session limits are separate from GPT-Live 1.",
@@ -35307,6 +35483,258 @@
     "sync": {
       "lastModified": "2026-12-14T19:03:56.629Z",
       "checksum": "be6bd721c703c233013c8dd5210fb22507d8e32e025f8e80830199a8950f5133"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GPT-Live 1.2",
+      "PowerRank": 16,
+      "Description": "OpenAI's GPT-Live 1.2 full-duplex voice and live video realtime model (released December 18, 2026), succeeding GPT-Live 1.1 on the same Live API (`v1/live/sessions`). Supports concurrent microphone audio and H.264 live video/screen input over WebRTC (toggleable mid-call), the `speech_eagerness` turn-timing parameter (`low`, `medium`, `high`), Instant Connect pre-negotiated WebRTC tickets, and an expanded voice catalog (38 additional voices alongside the legacy 10). Pricing (billed per second): $0.05/min active audio-only, $0.07/min active audio + video (+$0.02/min while video is shared), $0.02/min WebRTC standby; backend delegation model and tool usage billed separately.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 5,
+      "InheritTypeModalities": false,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "ModelConfiguration": {
+        "Realtime": {
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 3600,
+          "ReconnectBufferSeconds": 10,
+          "TrustNativeResumption": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer",
+            "ModelConfiguration": {
+              "Realtime": {
+                "FullDuplex": true
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "F0763F87-9A9B-4FED-94D5-B1FBDE60B3E0"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAILiveRealtime",
+            "APIName": "gpt-live-1.2",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "FullDuplex": true,
+                "Pricing": {
+                  "VideoInput": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  },
+                  "Standby": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  }
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "CF28F454-4515-4286-AA48-76AF47A48EFC"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.05,
+            "OutputPricePerUnit": 0,
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "GPT-Live 1.2 per-minute list pricing (as of 2026-12-18): $0.05/min active audio-only session duration (billed per second). Active audio + video bills $0.07/min (+$0.02/min surcharge only while video is shared, modeled via ModelConfiguration.Realtime.Pricing.VideoInput) and WebRTC standby bills $0.02/min (modeled via ModelConfiguration.Realtime.Pricing.Standby). Backend delegation model and tool usage is billed separately."
+          },
+          "primaryKey": {
+            "ID": "DB7F1A52-FDC1-4BD1-87B0-B84AB6EC4C55"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "91ABB786-5B7D-40BB-9E66-95BCD52EB522"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "040AD03F-44CF-4F73-A13B-C32BBD76DB26"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "EEDBFEBF-CD80-489E-8C5C-1641A846CE74"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "5584C262-8615-4B4E-8B29-4A2C0D386565"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "BED88C79-8458-4803-8B01-A00875DCF327"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "473CB4C7-560A-4EFA-929A-0F4C4837C15E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SubQ Savant 1.5",
+      "PowerRank": 19,
+      "Description": "Subquadratic's ultra-long-context reasoning model featuring a 4M-token (4,194,304) context window with flat-rate pricing ($0.10/1M input, $0.01/1M cached input, $0.50/1M output). Served via SubQ's OpenAI-compatible API (https://api.subq.ai/v1) with native tool calling, structured JSON outputs, streaming with usage accounting, automatic prefix prompt caching, and reasoning effort control.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 1,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "PrefixPromptCache": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "58CCD758-6E0C-419E-9EDB-7A486215575F"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAICompatibleLLM",
+            "APIName": "subq-savant-1.5",
+            "MaxInputTokens": 4194304,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "OpenAICompatible": {
+                  "FixedTemperature": 1
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "5CC41C39-72AE-4975-84E4-C9F908DE7F70"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.1,
+            "OutputPricePerUnit": 0.5,
+            "CacheReadPricePerUnit": 0.01,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "SubQ Savant 1.5 (subq-savant-1.5) pricing on Subquadratic as of December 2026: $0.10/1M input, $0.01/1M cached input (0.1x input, Family B published absolute), $0.50/1M output (reasoning tokens billed as output). Flat pricing across the 4M-token context window; no cache-write charge."
+          },
+          "primaryKey": {
+            "ID": "F0CD9B65-87A3-4343-A583-17E82A6FE7A6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FF33693E-DEDB-4DFA-9436-4AB8E8263645"
     }
   }
 ]

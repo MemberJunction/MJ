@@ -479,6 +479,21 @@ describe('RealtimeClientSessionService.PrepareClientSession', () => {
         expect(result.Success).toBe(true);
         expect(result.NarrationInstructionsTemplate).toContain('{{ progressMessage }}');
     });
+
+    it('omits DesktopControlNoteTemplate when the desktop-control note prompt is absent and surfaces it when resolved', async () => {
+        const absent = await new TestableService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(absent.Success).toBe(true);
+        expect(absent.DesktopControlNoteTemplate).toBeUndefined();
+
+        class DesktopNoteService extends TestableService {
+            protected override resolveDesktopControlNoteTemplate(): string | null {
+                return 'Use ControlDesktop with params.operation.';
+            }
+        }
+        const present = await new DesktopNoteService().PrepareClientSession(makePrepInput(), contextUser, provider);
+        expect(present.Success).toBe(true);
+        expect(present.DesktopControlNoteTemplate).toBe('Use ControlDesktop with params.operation.');
+    });
 });
 
 // ════════════════════════════════════════════════════════════════════

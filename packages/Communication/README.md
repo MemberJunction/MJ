@@ -21,5 +21,6 @@ Email and SMS delivery provider implementations.
 |---------|-----|-------------|
 | [gmail](./providers/gmail/README.md) | `@memberjunction/communication-gmail` | Gmail/Google Suite provider for MemberJunction Communication framework |
 | [MSGraph](./providers/MSGraph/README.md) | `@memberjunction/communication-ms-graph` | Microsoft Graph provider for the MJ Communication framework |
+| [postmark](./providers/postmark/README.md) | `@memberjunction/communication-postmark` | Postmark provider for the MJ Communication framework |
 | [sendgrid](./providers/sendgrid/README.md) | `@memberjunction/communication-sendgrid` | SendGrid provider for the MJ Communication framework |
 | [twilio](./providers/twilio/README.md) | `@memberjunction/communication-twilio` | Twilio provider for MemberJunction Communication framework |

@@ -18,6 +18,8 @@ export type {
   SyncErrorCode,
   ErrorSeverity,
   SyncProgress,
+  SyncProgressPhase,
+  MapProgressSummary,
   SyncProgressSnapshot,
   OnProgressCallback,
   SyncNotificationEvent,
@@ -97,6 +99,8 @@ export { SerializeKeyValue, serializeKeyValue } from './KeySerialization.js';
 
 // Services
 export { WatermarkService } from './WatermarkService.js';
+export { SyncProgressAggregator } from './SyncProgressAggregator.js';
+export type { PriorMapSeed, AggregatedProgressTotals } from './SyncProgressAggregator.js';
 
 // Action Metadata Generator
 export { ActionMetadataGenerator } from './ActionMetadataGenerator.js';

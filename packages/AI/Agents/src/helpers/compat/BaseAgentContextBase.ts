@@ -351,6 +351,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             ExecuteSkillStep: (params, config, previousDecision, stepCount) => self.executeSkillStep(params, config, previousDecision, stepCount),
             ExecuteWhileLoop: (params, config, previousDecision) => self.executeWhileLoop(params, config, previousDecision),
             FinalizeRun: (outcome) => self.finalizeRun(outcome),
+            OnPausePersistenceConfirmed: () => self.onPausePersistenceConfirmed(),
             FinishAfterSubAgent: (params, decision, result) => self.finishAfterSubAgent(params, decision, result),
             FlushPendingCheckpointPersistence: (agentRunId, provider) => self.FlushPendingCheckpointPersistence(agentRunId, provider),
             GetStorageAccountID: (params) => self.getStorageAccountID(params),

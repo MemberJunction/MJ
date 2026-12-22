@@ -246,7 +246,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'AI/RealtimeBridge/Base/src/turn-taking-policy.ts': 3,
     'AI/RealtimeBridge/Providers/LiveKitNative/src/media-worker-session.ts': 1,
     'AI/RealtimeClient/src/drivers/geminiRealtimeClient.ts': 3,
-    'AI/RealtimeClient/src/drivers/openAILiveClient.ts': 6,
     'AI/Vectors/Memory/src/models/VectorStore.ts': 1,
     'AI/VideoStudio/Engine/src/agents/critic-agent.ts': 1,
     'AI/VideoStudio/Engine/src/render/docker-render-driver.ts': 1,

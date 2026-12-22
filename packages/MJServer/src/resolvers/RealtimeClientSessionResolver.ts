@@ -409,6 +409,14 @@ export class StartRealtimeClientSessionResult {
     NarrationInstructionsTemplate?: string;
 
     /**
+     * DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control Note`).
+     * Null when that prompt is not present in this deployment's metadata — Electron desktop clients
+     * fall back to their concise built-in note.
+     */
+    @Field(() => String, { nullable: true })
+    DesktopControlNoteTemplate?: string;
+
+    /**
      * JSON object string keyed by channel NAME mapping to that channel's persisted state JSON from
      * the caller's PRIOR session (`lastSessionId`) — e.g. `{"Whiteboard":"{...board scene...}"}`.
      * Null when no `lastSessionId` was supplied, the prior session has no persisted channel state,
@@ -2432,6 +2440,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             ModelName: prep.ModelName,
             DriverClass: prep.DriverClass,
             NarrationInstructionsTemplate: prep.NarrationInstructionsTemplate,
+            DesktopControlNoteTemplate: prep.DesktopControlNoteTemplate,
             NarrationPaceMs: prep.NarrationPaceMs,
             EffectiveConfigJson: prep.EffectiveConfig ? JSON.stringify(prep.EffectiveConfig) : undefined,
             ClientPolicyJson: prep.ClientPolicy ? JSON.stringify(prep.ClientPolicy) : undefined,

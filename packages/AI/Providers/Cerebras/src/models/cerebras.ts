@@ -5,6 +5,26 @@ import { Cerebras } from '@cerebras/cerebras_cloud_sdk';
 import { Chat, ChatCompletion } from '@cerebras/cerebras_cloud_sdk/resources/chat';
 
 /**
+ * Narrow shape for OpenAI-compatible usage detail fields not declared on `@cerebras/cerebras_cloud_sdk`.
+ */
+interface CerebrasUsageWithDetails {
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    prompt_tokens_details?: {
+        cached_tokens?: number | null;
+    } | null;
+    completion_tokens_details?: {
+        reasoning_tokens?: number | null;
+    } | null;
+}
+
+/** Reads `completion_tokens_details.reasoning_tokens` when present and finite numeric. */
+function readCerebrasReasoningTokens(usage: CerebrasUsageWithDetails | null | undefined): number | undefined {
+    const raw = usage?.completion_tokens_details?.reasoning_tokens;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : undefined;
+}
+
+/**
  * Cerebras implementation of the BaseLLM class
  */
 @RegisterClass(BaseLLM, "CerebrasLLM")
@@ -285,17 +305,20 @@ export class CerebrasLLM extends BaseLLM {
         // member, and the reads below assume it is present. This package compiles without
         // strictNullChecks, so dropping the cast would look clean and merely hide that assumption
         // until the day strict is turned on. `choices` needs no such cast — it is a required field.
-        const usage = chatResponse.usage as ChatCompletion.ChatCompletionResponse.Usage
+        const usage = chatResponse.usage as ChatCompletion.ChatCompletionResponse.Usage;
+        const usageDetails = usage as CerebrasUsageWithDetails;
         // OpenAI-compatible cache reporting (if Cerebras enables prompt caching for the model): the
         // cache-read count is nested at prompt_tokens_details.cached_tokens and is INCLUDED in
         // prompt_tokens. Normalize to the uniform ModelUsage contract: promptTokens must be
         // UNCACHED/net-new only, so subtract the cache-read count (clamped at 0) and record it
         // disjointly. Cerebras does not bill cache writes separately, so cacheWriteTokens stays 0.
-        const cerebrasCached = (usage as { prompt_tokens_details?: { cached_tokens?: number } }).prompt_tokens_details?.cached_tokens ?? 0;
+        const cerebrasCached = usageDetails.prompt_tokens_details?.cached_tokens ?? 0;
+        const cerebrasReasoningTokens = readCerebrasReasoningTokens(usageDetails);
         const modelUsage = this.BuildNormalizedModelUsage({
             rawPromptTokens: usage.prompt_tokens ?? 0,
             completionTokens: usage.completion_tokens,
             cacheReadTokens: cerebrasCached,
+            thinkingTokens: cerebrasReasoningTokens,
         });
         return {
             success: true,
@@ -392,10 +415,15 @@ export class CerebrasLLM extends BaseLLM {
         
         // Cerebras sends usage metrics in the final chunk 
         if (chunk?.usage) {
-            usage = new ModelUsage(
-                chunk.usage.prompt_tokens,
-                chunk.usage.completion_tokens
-            );
+            const chunkUsage = chunk.usage as CerebrasUsageWithDetails;
+            const streamCached = chunkUsage.prompt_tokens_details?.cached_tokens ?? 0;
+            const streamReasoning = readCerebrasReasoningTokens(chunkUsage);
+            usage = this.BuildNormalizedModelUsage({
+                rawPromptTokens: chunkUsage.prompt_tokens ?? 0,
+                completionTokens: chunkUsage.completion_tokens ?? 0,
+                cacheReadTokens: streamCached,
+                thinkingTokens: streamReasoning,
+            });
         }
         
         return {
@@ -425,6 +453,17 @@ export class CerebrasLLM extends BaseLLM {
         // For Cerebras, usage metrics come in the final chunk
         const promptTokens = usage?.promptTokens || 0;
         const completionTokens = usage?.completionTokens || 0;
+        const cacheReadTokens = usage?.cacheReadTokens || 0;
+        const thinkingTokens = typeof usage?.thinkingTokens === 'number' && Number.isFinite(usage.thinkingTokens)
+            ? usage.thinkingTokens
+            : undefined;
+        const modelUsage = this.BuildNormalizedModelUsage({
+            rawPromptTokens: promptTokens,
+            completionTokens,
+            cacheReadTokens,
+            thinkingTokens,
+            promptTokensAlreadyExcludesCache: true,
+        });
         
         // Create dates (will be overridden by base class)
         const now = new Date();
@@ -442,7 +481,7 @@ export class CerebrasLLM extends BaseLLM {
                 finish_reason: finishReason,
                 index: 0
             }],
-            usage: new ModelUsage(promptTokens, completionTokens)
+            usage: modelUsage
         };
         
         result.statusText = 'success';

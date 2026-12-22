@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "e2efa98b",
-  "RecordedAt": "2026-12-03T07:32:52.295Z",
+  "RecordedAt": "2026-12-21T08:51:09.047Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,35 +14,36 @@
   ],
   "Steps": [
     {
-      "Instruction": "We are on the Home page. I will click 'Data Explorer' to go to Data Explorer where we can search for 'Employees' or 'Companies' in the left sidebar.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "We are on the Home page. I will click 'Open Data Explorer' (index 16) to navigate to Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "Name": "A–Z",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[2]/div[1]/button[3]",
+          "Scope": "group:Entity list grouping",
           "BoundingBox": {
-            "XMin": 364,
-            "YMin": 581,
-            "XMax": 634,
-            "YMax": 668
+            "XMin": -91,
+            "YMin": 158,
+            "XMax": -24,
+            "YMax": 178
           }
         }
       },
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
       }
     },
     {
-      "Instruction": "We are in Data Explorer -> Data. I will type 'Employees' into the 'Search your data...' box [13] to find the Employees entity.",
+      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box (index 13) to find the Employees entity.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
@@ -50,13 +51,13 @@
         "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search your data...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
+          "Name": "Filter 816 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 504,
-            "YMin": 222,
-            "XMax": 777,
-            "YMax": 273
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
           }
         }
       },
@@ -67,21 +68,21 @@
       }
     },
     {
-      "Instruction": "The search for 'Employees' succeeded and the Employees entity card [28] is visible under Admin (Deprecated). I will click it to open the Employees grid.",
+      "Instruction": "The sidebar filter shows 'Employees' under 'Admin (Deprecated)'. I will click on 'Employees' (index 23) to open its entity grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "mj-card",
+          "Role": "button",
           "Name": "A list of employees across all units of your organization",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
           "BoundingBox": {
-            "XMin": 141,
-            "YMin": 434,
-            "XMax": 393,
-            "YMax": 491
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
           }
         }
       },
@@ -95,7 +96,7 @@
       }
     },
     {
-      "Instruction": "We are on the Employees grid. I will click the first row (Samir Fofana, index 27) to open its record preview.",
+      "Instruction": "The Employees grid has finished loading with 120 records. I will click the first row (Samir Fofana, index 47) to open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -103,13 +104,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "row",
-          "Name": "D421C315-8249-508A-B7C6-066D9494490B\nSamir\nFofana\nCoordinator\nsamir.fofana@cobalt-manufacturing.example\n—\nSamir Fofana\nD",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]",
+          "Name": "BCMID\nFirst Name\nLast Name\nTitle\nEmail",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 50,
-            "YMin": 406,
-            "XMax": 1450,
-            "YMax": 446
+            "XMin": 288,
+            "YMin": 271,
+            "XMax": 1688,
+            "YMax": 319
           }
         }
       },
@@ -117,32 +118,18 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      },
-      "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       }
     },
     {
-      "Instruction": "The record preview for Samir Fofana is open on the right. I will click 'Open Full Record' [88] to open it as a tab in the workspace.",
+      "Instruction": "The preview pane for Samir Fofana is open. I will click 'Open full record' (index 96) to open the record as a tab in the workspace.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
@@ -151,7 +138,7 @@
       }
     },
     {
-      "Instruction": "Samir Fofana is now open as a workspace tab. Next, I will click the 'Home' button [1] in the top bar to switch back to Home.",
+      "Instruction": "The Samir Fofana record has finished loading and is open as a tab. I will now click the 'Home' button (index 1) in the top bar to switch back to Home.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -159,13 +146,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Home",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/button[1]",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
-            "XMin": 64,
-            "YMin": 10,
-            "XMax": 104,
-            "YMax": 50
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
           }
         }
       },
@@ -179,7 +166,7 @@
       }
     },
     {
-      "Instruction": "We are now on the Home tab. Next, I will click the 'Records 1' button [3] in the top bar to switch back to the open record (Samir Fofana).",
+      "Instruction": "We are currently on the Home page. Following the feedback, I will click the 'Records 1' tab (index 3, 'Open records (1)') in the top workspace bar to switch back to the open Samir Fofana employee reco",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",

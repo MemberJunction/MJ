@@ -1011,6 +1011,9 @@ server registers, or a step kind this server is too old to know.
 | A signal by key matched nothing | the key is a `payload.<path>` and the step is not reached yet, so `CorrelationKey` is still empty | signal by task ID, or use a literal key |
 | A Wait step is still `Pending` past its time | the graph is not being polled (no dispatcher), or `DueAt` was resolved later than expected | check the dispatcher is running; read `DueAt` on the row |
 | A provider-Human step failed at once | the provider is not registered on the dispatching server, or refused to raise | the step's `ErrorMessage` names which; fix and `TaskGraph.RetryTask` |
+| A Human step failed: "The request for a person to complete this step could not be created" | its `MJ: AI Agent Requests` row could not be saved. A failed save is tried again with a growing delay, up to `limits.resourceGuards.maxHumanRequestRaiseAttempts` (default 10, about twelve minutes); a database security policy or a broken reference fails the step at once. So does a save whose new row cannot be read back, because the request may be stored and another attempt would ask the person twice | the step's `ErrorMessage` has the reason; fix it and `TaskGraph.RetryTask`, which uses a stored request if there is one. The workflow's own row can still say `Failed` after the retry, while the step waits for its person |
+| The log says a Human step "is waiting for a person, but this server sees no request for it" | a security policy hides the request from the dispatcher's login, the request was deleted, or the workflow has no agent to ask on behalf of. The step is left waiting and nobody is asked twice | give the login access to the rows again; if there is no request, complete the step or cancel the workflow |
+| The log says `OrphanedInProgressReported` | the step is `In Progress` but no dispatcher holds a claim on it, for example because its `Status` was written directly. It is reported once per server process and never changed automatically | `TaskGraph.ForceCompleteTask` with its output, or `TaskGraph.Cancel` the workflow |
 
 ### Nothing is ever claimed — every task sits Pending
 
@@ -1577,10 +1580,13 @@ metadata; the WorkQueue must be enabled on nodes that process enrollments.
 
 ---
 
-## Related reading
+## Related Guides & Package References
 
 - [Workflows for Business Users](WORKFLOWS_FOR_BUSINESS_USERS.md) — the same concepts for people who
   configure workflows rather than write code
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — choosing between Flow agents, Loop agents, and AI Skills
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — governance, timeouts, and Flow/Custom step observability
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — scheduled and event-driven recurring agent runs
 - [`packages/AI/Agents/README.md`](../packages/AI/Agents/README.md) — the agent framework, agent
   types, and where `FlowAgentType` fits
 - [`packages/TaskGraph/README.md`](../packages/TaskGraph/README.md) — the durable execution package:
@@ -1588,6 +1594,8 @@ metadata; the WorkQueue must be enabled on nodes that process enrollments.
 - [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — step a live graph; drop-in wrap
 - [`@memberjunction/ng-task-graph-editor`](../packages/Angular/Generic/task-graph-editor/README.md) —
   canvas, run view, `<mj-task-graph-debugger>`
+- [`@memberjunction/ng-flow-editor`](../packages/Angular/Generic/flow-editor/README.md) — visual flow editor component
+- [`@memberjunction/scheduling-engine`](../packages/Scheduling/engine/README.md) — scheduling engine for deferred and recurring execution
 - [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — for "do X to many records", which
   is a different problem
 - [`packages/Actions/CLAUDE.md`](../packages/Actions/CLAUDE.md) — Actions are boundaries; when to

@@ -103,6 +103,13 @@ export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';
 export * from './custom/operations/ArtifactGuestShareOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
 export * from './custom/operations/WorkSurfaceRemoteOperations';
+export * from './custom/operations/OfficeTransferOperations';
+export * from './custom/office/OfficeRoundTripTypes';
+export * from './custom/office/OfficeZipUtil';
+export * from './custom/office/DocxOpenXmlAdapter';
+export * from './custom/office/OdfOpenDocumentAdapter';
+export * from './custom/office/PptxPatchAdapter';
+export * from './custom/office/XlsxCommentSyncAdapter';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
 
 export * from './artifact-extraction/artifact-extract-rules';

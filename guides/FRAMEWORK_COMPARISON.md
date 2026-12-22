@@ -136,3 +136,12 @@ Be honest about this in your own context: **Rails, Django, Next.js, and the Node
 > **Next.js** renders your frontend. **Supabase** gives you a backend. **Rails/Django** frame a full web app in Ruby/Python. **MemberJunction** generates the whole data-driven application — typed model, API, UI, security, and an AI-native substrate — from your schema, in one TypeScript object model that runs on every tier. Choose by which of those problems is actually yours.
 
 For the full picture of building on MJ, return to **[Building Applications on MemberJunction](BUILDING_APPS_ON_MJ.md)**.
+
+---
+
+## Related Guides & Package References
+
+- [Building Applications on MemberJunction](BUILDING_APPS_ON_MJ.md) — Architectural overview for building apps on MJ
+- [MemberJunction vs. Agent Frameworks](AGENT_FRAMEWORK_COMPARISON.md) — Comparison with LangGraph, CrewAI, and other agent stacks
+- [Naming Conventions Guide](NAMING_CONVENTIONS_GUIDE.md) — Conventions that keep the monorepo consistent
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Core platform abstractions and provider model

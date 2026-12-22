@@ -43,6 +43,7 @@ const NON_SECRET_OPERATIONAL_FIELD_ALLOWLIST: Record<string, readonly string[]> 
         'TotalCompletionTokensUsedRollup',
         'TotalCacheReadTokensUsed',
         'TotalCacheWriteTokensUsed',
+        'TotalThinkingTokensUsed',
     ],
     'MJ: AI Agent Types': ['ContextWindowMaxTokens'],
     'MJ: AI Agents': ['MaxTokensPerRun', 'ContextWindowMaxTokens'],
@@ -60,6 +61,8 @@ const NON_SECRET_OPERATIONAL_FIELD_ALLOWLIST: Record<string, readonly string[]> 
         'TokensCacheWrite',
         'TokensCacheReadRollup',
         'TokensCacheWriteRollup',
+        'TokensThinking',
+        'TokensThinkingRollup',
     ],
     'MJ: Calendar Sync States': ['SyncToken'],
     'MJ: Company Integration Runs': ['OwnerToken', 'FenceToken'],
@@ -67,6 +70,7 @@ const NON_SECRET_OPERATIONAL_FIELD_ALLOWLIST: Record<string, readonly string[]> 
     'MJ: Experiment Session Iterations': ['TokensUsed'],
     'MJ: ML Training Runs': ['TokensUsed'],
     'MJ: Scheduled Jobs': ['LockToken'],
+    'MJ: Split Test Run Scores': ['ClaimToken'],
     'MJ: Work Queue Deliveries': ['LeaseToken'],
 };
 

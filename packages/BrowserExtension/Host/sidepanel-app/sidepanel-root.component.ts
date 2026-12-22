@@ -110,6 +110,85 @@ import type {
 
 type SidePanelTabId = 'context' | 'chat' | 'playbooks';
 
+/** Name of the canonical `MJ: Templates` record holding active Side Panel instructions. */
+export const BROWSER_EXTENSION_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE_NAME =
+  'Browser Extension - Side Panel Active Instructions';
+
+/** Name of the canonical `MJ: Templates` record holding suppressed Side Panel instructions. */
+export const BROWSER_EXTENSION_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE_NAME =
+  'Browser Extension - Side Panel Suppressed Instructions';
+
+/**
+ * Built-in fallback matching
+ * `metadata/templates/templates/browser-extension-sidepanel-active-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE =
+  'You are {{ assistantDisplayName }}, operating inside the {{ brandName }} Side Panel alongside the user\'s active web browser tab. ' +
+  'Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and {{ matchedRecordContextKey }} below directly without asking the user what URL or page they are looking at. ' +
+  'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.';
+
+/**
+ * Built-in fallback matching
+ * `metadata/templates/templates/browser-extension-sidepanel-suppressed-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE =
+  'You are {{ assistantDisplayName }}, operating inside the {{ brandName }} Side Panel. {{ reasonSentence }}';
+
+/** Optional server-resolved template overrides for Side Panel base agent instructions. */
+export interface SidePanelInstructionTemplateOverrides {
+  ActiveTemplate?: string | null;
+  SuppressedTemplate?: string | null;
+}
+
+/** Inputs substituted into the Side Panel base instruction template. */
+export interface SidePanelBaseInstructionParams {
+  PerceptionSuppressed: boolean;
+  AssistantDisplayName: string;
+  BrandName: string;
+  MatchedRecordContextKey: string;
+  DisabledByPolicy: boolean;
+  DynamicInstructions?: readonly string[];
+}
+
+function renderSimpleMustache(template: string, values: Readonly<Record<string, string>>): string {
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_match, key: string) => values[key] ?? '');
+}
+
+/**
+ * Renders the Side Panel base agent instructions using optional server-loaded `MJ: Templates`
+ * overrides, falling back to the parity-tested built-in templates when absent or blank.
+ */
+export function RenderSidePanelBasePromptInstructions(
+  params: SidePanelBaseInstructionParams,
+  overrides?: SidePanelInstructionTemplateOverrides
+): string {
+  const dynamicParts = params.DynamicInstructions ?? [];
+  if (params.PerceptionSuppressed) {
+    const trimmed = overrides?.SuppressedTemplate?.trim();
+    const template = trimmed && trimmed.length > 0 ? trimmed : FALLBACK_SIDEPANEL_SUPPRESSED_INSTRUCTIONS_TEMPLATE;
+    const reasonSentence = params.DisabledByPolicy
+      ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
+      : 'Browser tab perception and tools are currently paused by the user (Exposure: none).';
+    const rendered = renderSimpleMustache(template, {
+      assistantDisplayName: params.AssistantDisplayName,
+      brandName: params.BrandName,
+      reasonSentence,
+    });
+    return [rendered, ...dynamicParts].join(' ');
+  }
+
+  const trimmed = overrides?.ActiveTemplate?.trim();
+  const template = trimmed && trimmed.length > 0 ? trimmed : FALLBACK_SIDEPANEL_ACTIVE_INSTRUCTIONS_TEMPLATE;
+  const rendered = renderSimpleMustache(template, {
+    assistantDisplayName: params.AssistantDisplayName,
+    brandName: params.BrandName,
+    matchedRecordContextKey: params.MatchedRecordContextKey,
+  });
+  return [rendered, ...dynamicParts].join(' ');
+}
+
 interface PendingOAuthPkceFlow {
   provider: ExtensionOAuthProviderKind;
   clientId: string;
@@ -385,8 +464,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
             id="mj-btn-toggle-settings"
             type="button"
             class="mj-icon-btn"
-            title="Page Perception &amp; Control Mode Settings"
-            aria-label="Page Perception and Control Mode Settings"
+            title="Settings"
+            aria-label="Settings"
             (click)="OnToggleSettingsDrawer()"
           >
             <i class="fa-solid fa-sliders" aria-hidden="true"></i>
@@ -421,7 +500,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
 
         @if (!IsSignedIn) {
           <p class="mj-drawer-copy">
-            Sign in with one click using your open <strong>{{ PortalDisplayName }}</strong> session (auto-detects your API endpoint &amp; active conversation).
+            Sign in once to chat and talk with <strong>{{ BrandProfile.AssistantDisplayName }}</strong> right alongside any tab.
           </p>
         } @else {
           <div id="mj-signed-in-user-bar" class="mj-signed-in-bar">
@@ -472,7 +551,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         }
 
         <details id="mj-auth-advanced-details" class="mj-advanced-details">
-          <summary class="mj-advanced-summary">Direct SSO &amp; Server Endpoint Options</summary>
+          <summary class="mj-advanced-summary">Advanced connection options</summary>
           <div class="mj-advanced-body">
             <div class="mj-toolbar-actions">
               <button id="mj-btn-discover-catalog" type="button" class="mj-ext-btn" (click)="OnDiscoverAuthProviders()">
@@ -518,54 +597,40 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </details>
       </section>
 
-      <!-- Collapsible Perception & Control Mode Settings Drawer -->
+      <!-- Collapsible Settings Drawer (plain-English controls; technical options tucked under Advanced) -->
       <section
         id="mj-settings-drawer"
         class="mj-drawer"
         [class.open]="SettingsDrawerOpen"
-        aria-label="Perception and Control Mode Settings"
+        aria-label="Assistant Settings"
       >
         <div class="mj-drawer-header">
           <strong class="mj-drawer-title">
-            Page Guidance &amp; Perception Controls
+            Assistant Settings
             @if (ManagedPolicyActive) {
-              <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">MDM Enforced</span>
+              <span id="mj-mdm-enforced-badge" class="mj-badge mj-badge-info">Managed by IT</span>
             }
           </strong>
-          <span class="mj-el-counter">Grounded Elements: <strong id="mj-el-count">{{ GroundedElementCount }}</strong></span>
         </div>
         <div class="mj-trust-row">
           <select
             id="mj-select-exposure"
             class="mj-select"
-            aria-label="Channel Exposure Ceiling"
+            aria-label="What the assistant can see on this tab"
             [value]="ExposureMode"
             (change)="OnExposureChange($event)"
           >
-            <option value="state" [disabled]="IsExposureOptionRestricted('state')">Exposure: DOM State</option>
-            <option value="pixels" [disabled]="IsExposureOptionRestricted('pixels')">Exposure: Pixels + DOM</option>
-            <option value="none">Exposure: Paused (None)</option>
-          </select>
-          <select
-            id="mj-select-backend"
-            class="mj-select"
-            aria-label="Browser Control Backend Mode"
-            [value]="ControlBackendMode"
-            (change)="OnBackendModeChange($event)"
-          >
-            <option value="content-script">Mode 1: Content Script</option>
-            <option value="auto" [disabled]="!AllowDebuggerCDP">Mode 3: Auto Escalation</option>
-            @if (BrandProfile.IncludeDebuggerPermission && AllowDebuggerCDP) {
-              <option value="debugger-cdp">Mode 2: Debugger CDP</option>
-            }
+            <option value="state" [disabled]="IsExposureOptionRestricted('state')">Read this page</option>
+            <option value="pixels" [disabled]="IsExposureOptionRestricted('pixels')">See &amp; read this page</option>
+            <option value="none">Paused (don't read)</option>
           </select>
         </div>
         <div class="mj-permission-row">
-          <label class="mj-field-label" for="mj-select-support-permission">Support Permission Ladder</label>
+          <label class="mj-field-label" for="mj-select-support-permission">How the assistant can help</label>
           <select
             id="mj-select-support-permission"
             class="mj-select"
-            aria-label="Support Permission Ladder"
+            aria-label="How the assistant can help"
             [value]="SupportPermissionLevel"
             (change)="OnSupportPermissionChange($event)"
           >
@@ -578,15 +643,35 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </div>
         <div class="mj-toolbar-actions">
           <button id="mj-btn-scan-tab" type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="ScanActiveTab()">
-            🔄 Rescan Page
+            <i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh Page
           </button>
           <button id="mj-btn-spotlight-main" type="button" class="mj-ext-btn" (click)="OnSpotlightPrimaryElement()">
-            🎯 Spotlight Header
+            <i class="fa-solid fa-bullseye" aria-hidden="true"></i> Highlight
           </button>
           <button id="mj-btn-clear-spotlight" type="button" class="mj-ext-btn" (click)="OnClearSpotlights()">
-            🧹 Clear Spotlight
+            Clear
           </button>
         </div>
+        <details id="mj-settings-advanced-details" class="mj-advanced-details">
+          <summary class="mj-advanced-summary">Advanced (Developers)</summary>
+          <div class="mj-advanced-body">
+            <div class="mj-el-counter">Interactive elements detected: <strong id="mj-el-count">{{ GroundedElementCount }}</strong></div>
+            <label class="mj-field-label" for="mj-select-backend">Browser action engine</label>
+            <select
+              id="mj-select-backend"
+              class="mj-select"
+              aria-label="Browser Control Backend Mode"
+              [value]="ControlBackendMode"
+              (change)="OnBackendModeChange($event)"
+            >
+              <option value="content-script">Standard (In-Page)</option>
+              <option value="auto" [disabled]="!AllowDebuggerCDP">Automatic</option>
+              @if (BrandProfile.IncludeDebuggerPermission && AllowDebuggerCDP) {
+                <option value="debugger-cdp">Deep Browser Control (CDP)</option>
+              }
+            </select>
+          </div>
+        </details>
       </section>
 
       <!-- Status Toast -->
@@ -596,17 +681,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         </div>
       }
 
-      <!-- Primary 3-Tab Strip -->
+      <!-- Primary 3-Tab Strip (opens straight to Agent chat) -->
       <nav class="mj-nav-tabs" aria-label="Extension Views">
-        <button
-          type="button"
-          class="mj-nav-tab"
-          [class.active]="ActiveTab === 'context'"
-          data-tab="context"
-          (click)="SwitchTab('context')"
-        >
-          Context
-        </button>
         <button
           type="button"
           class="mj-nav-tab"
@@ -619,11 +695,20 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         <button
           type="button"
           class="mj-nav-tab"
+          [class.active]="ActiveTab === 'context'"
+          data-tab="context"
+          (click)="SwitchTab('context')"
+        >
+          This Page
+        </button>
+        <button
+          type="button"
+          class="mj-nav-tab"
           [class.active]="ActiveTab === 'playbooks'"
           data-tab="playbooks"
           (click)="SwitchTab('playbooks')"
         >
-          Actions
+          Quick Help
         </button>
       </nav>
 
@@ -730,7 +815,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
 
               <details class="mj-card mj-signals-details">
                 <summary class="mj-signals-summary">
-                  Extracted Page Signals ({{ dossier.FieldEntries.length }} fields · {{ GroundedElementCount }} grounded elements)
+                  Page details ({{ dossier.FieldEntries.length }})
                 </summary>
                 <div class="mj-signals-list">
                   @for (entry of dossier.FieldEntries; track entry.Key) {
@@ -743,13 +828,13 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               </details>
             } @else {
               <section class="mj-card mj-muted-card">
-                <strong class="mj-card-kicker">Scanning Active Browser Tab</strong>
+                <strong class="mj-card-kicker">Ready for this page</strong>
                 <p class="mj-card-body-copy">
-                  Switch to any web page (such as LinkedIn, Wikipedia, or a customer website) or click <strong>🔄 Rescan Page</strong> to extract live DOM signals.
+                  Switch to any web page or tap <strong>Refresh Page</strong> to view details about what's open.
                 </p>
                 <div class="mj-toolbar-actions mj-top-gap">
                   <button type="button" class="mj-ext-btn mj-ext-btn-primary" (click)="ScanActiveTab()">
-                    🔄 Scan Active Tab
+                    <i class="fa-solid fa-rotate" aria-hidden="true"></i> Refresh Page
                   </button>
                 </div>
               </section>
@@ -769,13 +854,13 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               ></span>
               <span class="mj-agent-context-label" [title]="ActiveTabUrl">
                 @if (ExposureMode === 'none') {
-                  <strong>Context Paused</strong>
-                  <span class="mj-agent-tools-count"> · Perception Off</span>
+                  <strong>Paused</strong>
+                  <span class="mj-agent-tools-count"> · Not viewing this tab</span>
                 } @else {
-                  <strong>{{ PageDossier?.DisplayName || ActiveHostLabel }}</strong>
-                  <span class="mj-agent-tools-count">
-                    · {{ GroundedElementCount }} els · 5 Tools@if (PageDossier?.MatchedInMJ) { · ✓ {{ PlatformDisplayName }} Linked }
-                  </span>
+                  <strong>Viewing: {{ PageDossier?.DisplayName || ActiveHostLabel }}</strong>
+                  @if (PageDossier?.MatchedInMJ) {
+                    <span class="mj-agent-tools-count"> · Linked</span>
+                  }
                 }
               </span>
             </div>
@@ -876,9 +961,9 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           } @else {
             <div class="mj-agent-placeholder">
               <i class="fa-solid fa-comments mj-placeholder-icon" aria-hidden="true"></i>
-              <strong>Sign in to launch {{ BrandProfile.AssistantDisplayName }}</strong>
+              <strong>Meet {{ BrandProfile.AssistantDisplayName }}</strong>
               <p>
-                Click <strong>Sign In via {{ PortalDisplayName }}</strong> to mount the live {{ PlatformDisplayName }} Conversations workspace with text, artifacts, and realtime voice.
+                Sign in once to chat or talk by voice right alongside any webpage.
               </p>
               <button
                 type="button"
@@ -1933,7 +2018,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public BrandProfile: ExtensionBrandProfile = DEFAULT_BRAND_PROFILE;
   public IsBootstrapped = false;
-  public ActiveTab: SidePanelTabId = 'context';
+  public ActiveTab: SidePanelTabId = 'chat';
 
   // Enterprise MDM & Support Permission Ladder state (enforced via chrome.storage.managed + ControlModeCascade)
   public ManagedPolicy: EnterpriseManagedPolicy | null = null;
@@ -2013,6 +2098,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private dynamicContextRules: DynamicContextRuleEntry[] = [];
   private dynamicEntityFacets: DynamicEntityFacetEntry[] = [];
   private dynamicAgentPromptInstructions: string[] = [];
+  private instructionTemplateOverrides: SidePanelInstructionTemplateOverrides = {};
+
+  /**
+   * Applies optional server-resolved `MJ: Templates` overrides for Side Panel base instructions.
+   * Passing `null` or whitespace for either template restores its parity-tested built-in fallback.
+   */
+  public SetInstructionTemplateOverrides(overrides: SidePanelInstructionTemplateOverrides): void {
+    this.instructionTemplateOverrides = {
+      ActiveTemplate: overrides.ActiveTemplate ?? null,
+      SuppressedTemplate: overrides.SuppressedTemplate ?? null,
+    };
+  }
   private allConfiguredPlaybooks: DynamicPlaybookEntry[] = [];
   private pendingOAuthFlow: PendingOAuthPkceFlow | null = null;
   private boundForwardListener: ((ev: Event) => void) | null = null;
@@ -5988,20 +6085,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedSnapUrl = snap?.Url ? this.sanitizeUrlForPrivacy(snap.Url) : '';
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
-    const basePromptInstructions = perceptionSuppressed
-      ? [
-          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel.`,
-          this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled'
-            ? 'Browser tab perception and tools are currently disabled by Support Permission policy.'
-            : 'Browser tab perception and tools are currently paused by the user (Exposure: none).',
-          ...this.dynamicAgentPromptInstructions,
-        ].join(' ')
-      : [
-          `You are ${this.BrandProfile.AssistantDisplayName}, operating inside the ${this.BrandProfile.BrandName} Side Panel alongside the user's active web browser tab.`,
-          `Use ActiveBrowserTab, ExtractedPageSignals, TopGroundedElements, and ${matchedRecordContextKey} below directly without asking the user what URL or page they are looking at.`,
-          'Use Browser Extension client tools (GetActiveTabPageState, HighlightElementOnPage, ClearPageHighlights, ClickElementOnPage, FillInputOnPage) to inspect fresh DOM state, spotlight elements with Shadow-DOM Coach-Marks, click elements, or fill inputs; confirm with the user before destructive clicks or form submissions.',
-          ...this.dynamicAgentPromptInstructions,
-        ].join(' ');
+    const basePromptInstructions = RenderSidePanelBasePromptInstructions(
+      {
+        PerceptionSuppressed: perceptionSuppressed,
+        AssistantDisplayName: this.BrandProfile.AssistantDisplayName,
+        BrandName: this.BrandProfile.BrandName,
+        MatchedRecordContextKey: matchedRecordContextKey,
+        DisabledByPolicy: this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled',
+        DynamicInstructions: this.dynamicAgentPromptInstructions,
+      },
+      this.instructionTemplateOverrides
+    );
 
     const additionalContext: Record<string, unknown> = {
       Surface: 'BrowserExtensionSidePanel',

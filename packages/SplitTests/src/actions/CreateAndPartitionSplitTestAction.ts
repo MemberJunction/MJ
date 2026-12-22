@@ -3,6 +3,7 @@ import type { ActionResultSimple, RunActionParams } from '@memberjunction/action
 import type { MJSplitTestEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 
+import { AssertCanCreateSplitTestConfiguration } from '../aiCanaryGuards';
 import { SplitTestEngine } from '../SplitTestEngine';
 import type { CreateAndPartitionInput } from '../types';
 import {
@@ -94,6 +95,8 @@ export class CreateAndPartitionSplitTestAction extends BaseSplitTestAction {
 
       const optionsRes = this.ResolveExecutionOptions(params);
       if (!optionsRes.Ok) return optionsRes.Result;
+
+      AssertCanCreateSplitTestConfiguration(jsonRes.Value, optionsRes.Value.ContextUser);
 
       const result = await SplitTestEngine.Instance.CreateAndPartition(
         {

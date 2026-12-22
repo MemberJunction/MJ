@@ -337,6 +337,19 @@ LogError(`Error: ${entity.LatestResult?.Message}`); // Incomplete info
 - **Never** wrap `Save()`/`Delete()` in try/catch expecting them to throw on business logic failures
 - Save/Delete CAN still throw for infrastructure errors (network, connection), but logical failures (validation, permissions, FK violations) return `false`
 
+### The server's own bookkeeping is not the caller's edit — use `StampRecordAsSystem`
+
+`LastUsedAt`, a hit count, an access log: these record what the server did. Saved as `contextUser`,
+they are refused, on every use, for every caller who may not update the entity (#7920).
+
+- **A field on an existing record**: `StampRecordAsSystem()` (`@memberjunction/core`).
+- **A new log row**: create it as `WellKnownUserSource.Instance.GetSystemUserOr(provider, caller)`
+  and name the caller in `UserID`.
+
+Only for values the server itself produced and that nothing uses to make a decision. A `Status` that
+gates access or routing is not bookkeeping: written as the system user, it lets a caller change
+something their role does not allow.
+
 ### Saving a parent AND its children — use an entity graph, not a hand-rolled cascade
 
 **Do not hand-roll a parent/children save.** Declaring a child collection gets you atomicity,

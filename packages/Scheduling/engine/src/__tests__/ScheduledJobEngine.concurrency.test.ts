@@ -72,6 +72,8 @@ const sim = await vi.hoisted(async () => {
         ThrowOnAcquireLock?: boolean;
         BeforeSweepReads?: () => Promise<void>;
         BeforeRunRead?: () => Promise<void>;
+        BeforePermissionProbe?: () => Promise<void>;
+        DriverMissing?: boolean;
     } = {};
 
     let runSeq = 0;
@@ -119,6 +121,7 @@ const sim = await vi.hoisted(async () => {
                 ProcedureCallSyntax: (schema: string, name: string, params: string[]) =>
                     `EXEC [${schema}].[${name}] ${params.join(', ')}`,
             },
+            GetEntityObject: async (): Promise<RunEntity> => newRun(),
             ExecuteSQL: (_sql: string, params: unknown[], options?: { description?: string }) =>
                 executeSproc(options?.description ?? '', params),
         },
@@ -174,7 +177,9 @@ const sim = await vi.hoisted(async () => {
                     return [{ Acquired: 0 }];
                 }
                 const free = !row.LockToken || !row.ExpectedCompletionAt || row.ExpectedCompletionAt < now;
-                if (!free) {
+                const dueBefore = params[4] as Date | null;
+                const due = !dueBefore || (row.NextRunAt !== null && row.NextRunAt <= dueBefore);
+                if (!free || !due) {
                     return [{ Acquired: 0 }];
                 }
                 row.LockToken = String(params[1]);
@@ -216,6 +221,11 @@ const sim = await vi.hoisted(async () => {
                 return [];
             }
             default:
+                if (hooks.BeforePermissionProbe) {
+                    const fn = hooks.BeforePermissionProbe;
+                    hooks.BeforePermissionProbe = undefined;
+                    await fn();
+                }
                 return [{ permission_name: 'EXECUTE' }];
         }
     }
@@ -351,7 +361,7 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDMap, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
     const singletons: Record<string, unknown> = {};
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
@@ -364,9 +374,19 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     return {
         BaseSingleton,
         ToEpochMs,
+        UUIDMap,
         UUIDSet,
-        MJGlobal: { Instance: { ClassFactory: { CreateInstance: () => sim.plugin } } },
+        MJGlobal: {
+            Instance: {
+                ClassFactory: {
+                    GetRegistration: () => (sim.hooks.DriverMissing ? null : {}),
+                    TryCreateInstance: () => ({ Resolved: true, Instance: sim.plugin }),
+                    DescribeMissingRegistration: () => 'not registered',
+                },
+            },
+        },
         RegisterClass: () => (target: unknown) => target,
+        RequiresSubclass: () => (target: unknown) => target,
         UUIDsEqual: (a: string, b: string) => a?.toLowerCase() === b?.toLowerCase(),
     };
 });
@@ -475,6 +495,8 @@ beforeEach(async () => {
     sim.hooks.ThrowOnAcquireLock = false;
     sim.hooks.BeforeSweepReads = undefined;
     sim.hooks.BeforeRunRead = undefined;
+    sim.hooks.BeforePermissionProbe = undefined;
+    sim.hooks.DriverMissing = false;
     sim.base.ScheduledJobs = [];
     sim.base.ActivePollingInterval = 60_000;
 
@@ -791,5 +813,101 @@ describe('S3: StopPolling({ waitForInflight: true }) drains active dispatches an
         expect(dispatchResult.dispatched).toBe(0);
         expect(sim.executions.get(jobB)).toBeUndefined();
         expect(internals().inflightJobPromises.size).toBe(0);
+    });
+});
+
+// ============================================================================
+// S4: StopPolling during startup
+// ============================================================================
+
+/** Pause the next call of a simulator hook; resolves Entered once the engine reaches it. */
+function pauseAt(hook: 'BeforeConfig' | 'BeforePermissionProbe' | 'BeforeSweepReads' | 'BeforeAcquireLock'): { Entered: Promise<void>; Release: () => void } {
+    let markEntered: () => void = () => undefined;
+    let release: () => void = () => undefined;
+    const entered = new Promise<void>(resolve => { markEntered = resolve; });
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    sim.hooks[hook] = () => {
+        markEntered();
+        return gate;
+    };
+    return { Entered: entered, Release: release };
+}
+
+describe('S4: StopPolling during startup', () => {
+    it('starts polling when StartPolling is called after a stop that cancelled an unfinished startup', async () => {
+        await seedJob({ NextRunAt: new Date(Date.now() + HOUR_MS) });
+        const config = pauseAt('BeforeConfig');
+
+        const cancelled = engine().StartPolling(user);
+        await config.Entered;
+        await engine().StopPolling({ waitForInflight: true });
+        const restarted = engine().StartPolling(user);
+        config.Release();
+        await Promise.all([cancelled, restarted]);
+
+        expect(engine().IsPolling).toBe(true);
+        expect(internals().acceptingDispatches).toBe(true);
+    });
+
+    it('does not listen for job changes or restart after a shutdown that ran while startup was loading', async () => {
+        const id = await seedJob({ NextRunAt: null });
+        const config = pauseAt('BeforeConfig');
+
+        const startup = engine().StartPolling(user);
+        await config.Entered;
+        await engine().StopPolling({ waitForInflight: true });
+        config.Release();
+        await startup;
+        sim.base.EmitJobsChanged();
+        await flushMicrotasks();
+
+        expect(internals()._jobsChangedSubscription).toBeUndefined();
+        expect(engine().IsPolling).toBe(false);
+        expect(row(id).NextRunAt).toBeNull();
+    });
+
+    it('does not restart when a job-change reaction is still running at shutdown', async () => {
+        await seedJob({ NextRunAt: new Date(Date.now() + HOUR_MS) });
+        await engine().StartPolling(user);
+
+        sim.base.EmitJobsChanged();
+        await engine().StopPolling({ waitForInflight: true });
+        await flushMicrotasks();
+
+        expect(engine().IsPolling).toBe(false);
+    });
+
+    it('seeds NextRunAt for a job activated after startup has initialized the others', async () => {
+        await seedJob({ NextRunAt: new Date(Date.now() + HOUR_MS) });
+        const probe = pauseAt('BeforePermissionProbe');
+
+        const startup = engine().StartPolling(user);
+        await probe.Entered;
+        const activated = await seedJob({ NextRunAt: null });
+        sim.base.EmitJobsChanged();
+        await flushMicrotasks();
+        probe.Release();
+        await startup;
+
+        expect(row(activated).NextRunAt).not.toBeNull();
+        expect(liveEntry(activated).NextRunAt).toEqual(row(activated).NextRunAt);
+    });
+});
+
+describe('S5: missing-driver records during shutdown', () => {
+    it('does not lock a job to record its missing driver once shutdown has begun', async () => {
+        await seedJob({ NextRunAt: new Date(Date.now() - 1000) });
+        const lock = pauseAt('BeforeAcquireLock');
+        const dispatch = engine().DispatchScheduledJobs(user);
+        await lock.Entered;
+
+        const abandoned = await seedJob({ NextRunAt: new Date(Date.now() - 24 * HOUR_MS) });
+        sim.hooks.DriverMissing = true;
+        const stop = engine().StopPolling({ waitForInflight: true });
+        lock.Release();
+        await Promise.all([dispatch, stop]);
+
+        expect(sim.sprocLog.filter(c => c.JobID === abandoned)).toEqual([]);
+        expect(sim.runRows.size).toBe(0);
     });
 });
