@@ -40,6 +40,7 @@ export const ANSI_GRAMMAR: DialectGrammar = Object.freeze({
     SupportsNestedWith: true,
     RecursiveKeyword: 'RECURSIVE',
     InlineCTEKeyword: null,
+    MaterializeCTEKeyword: null,
     QueryHintKeyword: null,
     DocumentTailClauses: Object.freeze([]),
     SetOperatorKeywords: Object.freeze(['UNION', 'INTERSECT', 'EXCEPT']),
