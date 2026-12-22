@@ -331,9 +331,11 @@ Overlay primitive for sheets, popovers and menus, and for overlays that open ove
 </mj-layer>
 ```
 
-Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab out of an anchored popover or menu closes it and carries on from its anchor; in a menu, Tab leaves from any item, since arrow keys move between items. Tab stays inside a modal layer. On close, focus returns to whatever had it at open, or to `Anchor`, unless the user has already moved it elsewhere.
+Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab out of an anchored popover or menu closes it and carries on from its anchor; in a menu, Tab leaves from any item, since arrow keys move between items. Tab stays inside a modal layer, and a popover or menu opened from inside an `mj-dialog` hands Tab back to that dialog. On close, focus returns to whatever had it at open, or to `Anchor` when nothing did or when that element has since been removed, disabled or hidden, unless the user has already moved it elsewhere.
 
-Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself when the user navigates, and emits `AfterClose`.
+While a modal layer, popover or menu is open, its `Anchor` gets `aria-expanded="true"` and `aria-controls`; both are put back as they were on close. A menu's trigger still needs `aria-haspopup="menu"` from you. A popover or menu anchored to a control inside another layer closes when that layer does.
+
+Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself on browser back and forward, and emits `AfterClose`. It does not see a router link or a tab switch: set `Open` to false yourself when your view changes.
 
 ### `MJLayerService` — the shared overlay stack
 Orders open layers, sends Escape to the top one only, and holds the page scroll lock until the last modal closes. `mj-layer` uses it for you. An overlay that renders itself can join with `Register()` / `Unregister()` and keeps managing its own focus. `mj-dialog`, `mj-slide-panel` and `mj-bottom-sheet` do not join yet, so **do not open an `mj-dialog` (or `MJConfirmService`) over an `mj-layer`**: layers render in the browser's top layer, so the dialog draws underneath and Escape closes the layer first. The reverse, an `mj-layer` popover or menu inside an `mj-dialog`, works.

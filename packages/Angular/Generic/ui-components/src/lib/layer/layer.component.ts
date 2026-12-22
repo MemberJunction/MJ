@@ -3,14 +3,16 @@ import {
   Component,
   Directive,
   ElementRef,
+  InjectionToken,
   Injector,
   OnDestroy,
   ViewEncapsulation,
   afterNextRender,
   booleanAttribute,
   computed,
-  contentChild,
+  contentChildren,
   effect,
+  forwardRef,
   inject,
   input,
   isDevMode,
@@ -25,10 +27,19 @@ import {
   MJBeforeLayerCloseEventArgs,
   MJBeforeLayerOpenEventArgs,
   MJLayerCloseReason,
+  MJLayerKind,
+  MJLayerPlacement,
+  MJLayerSize,
   SanitizeLayerSlug,
 } from './layer-events';
 import { MJLayerService } from './layer.service';
 import { MJLayerPhoneMode, MJPhonePresentation } from './phone-presentation';
+
+/**
+ * The layer an element was declared in. A layer's parts ask for it, so a layer can tell its own
+ * title from the title of a layer declared inside its content.
+ */
+const MJ_LAYER_OWNER = new InjectionToken<MJLayerComponent>('MJ_LAYER_OWNER');
 
 let nextLayerId = 0;
 let nextLayerTitleId = 0;
@@ -66,6 +77,8 @@ export class MJLayerHeaderDirective {}
 })
 export class MJLayerTitleDirective {
   private readonly el = inject<ElementRef<HTMLElement>>(ElementRef);
+  /** The layer this title names: the nearest one it was declared in. */
+  public readonly Layer = inject(MJ_LAYER_OWNER, { optional: true });
   public readonly TitleId =
     this.el.nativeElement.getAttribute('id') || `mj-layer-title-${++nextLayerTitleId}`;
 }
@@ -82,6 +95,20 @@ export class MJLayerTitleDirective {
 export class MJLayerCloseDirective {}
 
 const LAYER_CLOSE_SELECTOR = '.mj-layer-close, [mj-layer-close], [mjlayerclose]';
+const LAYER_TITLE_SELECTOR = '.mj-layer-title, [mj-layer-title], [mjlayertitle]';
+
+/** What directly holds a layer's panel: its staging element while closed, its overlay pane while open. */
+const PANEL_HOLDER_SELECTOR = '.mj-layer-staging, .cdk-overlay-pane';
+
+/**
+ * The first match that belongs to this panel. A layer declared inside another layer's content keeps
+ * its closed panel inside the outer panel, so a plain descendant query would find its parts too.
+ */
+function ownMatch(panelEl: HTMLElement, selector: string): HTMLElement | null {
+  const holder = panelEl.closest(PANEL_HOLDER_SELECTOR);
+  const matches = Array.from(panelEl.querySelectorAll<HTMLElement>(selector));
+  return matches.find((el) => el.closest(PANEL_HOLDER_SELECTOR) === holder) ?? null;
+}
 
 /** Named body slot directive for `<mj-layer>`. */
 @Directive({
@@ -117,6 +144,7 @@ export class MJLayerFooterDirective {}
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./layer.component.css'],
+  providers: [{ provide: MJ_LAYER_OWNER, useExisting: forwardRef(() => MJLayerComponent) }],
   template: `
     <div class="mj-layer-staging" aria-hidden="true">
       <div
@@ -152,16 +180,17 @@ export class MJLayerComponent implements OnDestroy {
   private readonly layerId = `mj-layer-${++nextLayerId}`;
 
   private readonly layerPanel = viewChild<ElementRef<HTMLElement>>('layerPanel');
-  private readonly titleDirective = contentChild(MJLayerTitleDirective);
+  private readonly titleDirectives = contentChildren(MJLayerTitleDirective, { descendants: true });
+  private readonly titleDirective = computed(() => this.titleDirectives().find((title) => title.Layer === this));
   private readonly lightDomTitleId = signal<string | null>(null);
 
-  public readonly Kind = input<string>('dialog');
-  public readonly Placement = input<string>('center');
+  public readonly Kind = input<MJLayerKind>('dialog');
+  public readonly Placement = input<MJLayerPlacement>('center');
   public readonly Modal = input<boolean | undefined, BooleanInputValue>(undefined, {
     transform: optionalModalBoolean,
   });
   public readonly Closeable = input<boolean, BooleanInputValue>(true, { transform: closeableBoolean });
-  public readonly Size = input<string>('md');
+  public readonly Size = input<MJLayerSize>('md');
   public readonly Open = input(false, { transform: booleanAttribute });
   /**
    * How the layer presents on a phone viewport. When unset, defaults by `Kind`: `dialog`, `menu`,
@@ -340,7 +369,7 @@ export class MJLayerComponent implements OnDestroy {
     );
     this.SheetTitleText.set(this.Label() || this.layerService.AccessibleNameOf(this.Anchor()));
     this.hasConsumerClose.set(
-      panelEl.querySelector(`:is(${LAYER_CLOSE_SELECTOR}):not(.mj-layer-sheet-close)`) !== null
+      ownMatch(panelEl, `:is(${LAYER_CLOSE_SELECTOR}):not(.mj-layer-sheet-close)`) !== null
     );
 
     this.layerService.Open({
@@ -386,16 +415,12 @@ export class MJLayerComponent implements OnDestroy {
   }
 
   private resolveLayerName(panelEl: HTMLElement): string {
-    const consumerTitle = panelEl
-      .querySelector<HTMLElement>('.mj-layer-title, [mj-layer-title], [mjlayertitle]')
-      ?.textContent?.trim();
+    const consumerTitle = ownMatch(panelEl, LAYER_TITLE_SELECTOR)?.textContent?.trim();
     return this.Label() || consumerTitle || this.layerService.AccessibleNameOf(this.Anchor());
   }
 
   private syncLightDomTitleId(panelEl: HTMLElement): void {
-    const titleEl = panelEl.querySelector<HTMLElement>(
-      '.mj-layer-title, [mj-layer-title], [mjlayertitle]'
-    );
+    const titleEl = ownMatch(panelEl, LAYER_TITLE_SELECTOR);
     if (titleEl) {
       if (!titleEl.id) {
         titleEl.id = `${this.layerId}-title`;

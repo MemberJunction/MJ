@@ -45,7 +45,11 @@ export interface MJLayerOpenRequest {
   /** Base z-index for fallback `.cdk-overlay-container` stacking. Defaults to {@link MJLayerService.DEFAULT_BASE_Z_INDEX}. */
   BaseZIndex?: number;
   OnRequestClose: (reason: MJLayerCloseReason) => void;
-  /** Called after CDK disposes the overlay itself, which it does on navigation. The layer is already off the stack. */
+  /**
+   * Called when the layer is closed from outside: CDK disposed the overlay itself (it does on back
+   * and forward navigation, and the layer is already off the stack), or the layer holding this
+   * one's anchor closed. Finish the close here; it cannot be vetoed.
+   */
   OnDisposed?: () => void;
 }
 
@@ -75,10 +79,16 @@ interface ActiveLayerEntry {
   PreviousFocus: HTMLElement | null;
   RestoreFocus: boolean;
   FocusGuards: MJLayerFocusGuards | null;
-  /** Whether opening set `aria-expanded` and `aria-controls` on the anchor. */
-  MarksAnchor: boolean;
+  /** What the anchor's `aria-expanded` and `aria-controls` were before opening set them, or `null` when it did not. */
+  AnchorStateBefore: AnchorAriaState | null;
+  OnForcedClose: (() => void) | null;
   AnchorElement: HTMLElement | null;
   Subscriptions: Subscription | null;
+}
+
+interface AnchorAriaState {
+  Expanded: string | null;
+  Controls: string | null;
 }
 
 /**
@@ -126,7 +136,9 @@ export class MJLayerService implements OnDestroy {
       }
       return;
     }
-    if (event.defaultPrevented || this.handledEscapeEvents.has(event) || !topmost.Closeable) {
+    // Escape during composition cancels the input method's candidate window, not the layer.
+    const handled = event.defaultPrevented || event.isComposing || this.handledEscapeEvents.has(event);
+    if (handled || !topmost.Closeable) {
       return;
     }
     this.handledEscapeEvents.add(event);
@@ -151,9 +163,8 @@ export class MJLayerService implements OnDestroy {
     // A layer the user works in. Anything else (a status message, a hint) must not interrupt them,
     // and its anchor is not a control that "expands".
     const isWorkedIn = request.Modal || request.Kind === 'popover' || request.Kind === 'menu';
-    if (isWorkedIn) {
-      this.markAnchorExpanded(anchorEl, request.Id, request.PanelElement);
-    }
+    const anchorStateBefore =
+      isWorkedIn && anchorEl ? this.markAnchorExpanded(anchorEl, request.Id, request.PanelElement) : null;
     if (request.AutoFocus ?? isWorkedIn) {
       this.focusInitial(request.Id, overlayRef.overlayElement, request.PanelElement);
     }
@@ -173,7 +184,8 @@ export class MJLayerService implements OnDestroy {
       PreviousFocus: previousFocus,
       RestoreFocus: restoreFocus,
       FocusGuards: focusGuards,
-      MarksAnchor: isWorkedIn && anchorEl !== null,
+      AnchorStateBefore: anchorStateBefore,
+      OnForcedClose: request.OnDisposed ?? null,
       AnchorElement: anchorEl,
       Subscriptions: subscriptions,
     });
@@ -200,7 +212,8 @@ export class MJLayerService implements OnDestroy {
       PreviousFocus: null,
       RestoreFocus: false,
       FocusGuards: null,
-      MarksAnchor: false,
+      AnchorStateBefore: null,
+      OnForcedClose: null,
       AnchorElement: null,
       Subscriptions: null,
     });
@@ -344,7 +357,12 @@ export class MJLayerService implements OnDestroy {
    * `disposed` is for an overlay CDK has already disposed: only the bookkeeping is left to do.
    */
   private removeEntry(id: string, mode: 'close' | 'unregister' | 'disposed'): void {
-    const index = this.stack.findIndex((entry) => entry.Id === id);
+    const closing = this.stack.find((entry) => entry.Id === id);
+    if (!closing) {
+      return;
+    }
+    this.closeLayersAnchoredIn(closing);
+    const index = this.stack.indexOf(closing);
     if (index === -1) {
       return;
     }
@@ -356,9 +374,8 @@ export class MJLayerService implements OnDestroy {
     this.syncAfterStackChange();
 
     removed.Subscriptions?.unsubscribe();
-    if (removed.AnchorElement && removed.MarksAnchor) {
-      removed.AnchorElement.setAttribute('aria-expanded', 'false');
-      removed.AnchorElement.removeAttribute('aria-controls');
+    if (removed.AnchorElement && removed.AnchorStateBefore) {
+      this.restoreAnchorState(removed.AnchorElement, removed.AnchorStateBefore);
     }
     removed.FocusGuards?.Destroy();
     // BringToFront switches the open animation off. The panel is reused, so let it play next time.
@@ -370,16 +387,53 @@ export class MJLayerService implements OnDestroy {
       removed.OverlayRef.dispose();
     }
 
-    if (
-      mode === 'close' &&
-      wasTopmost &&
-      layerHoldsFocus &&
-      removed.RestoreFocus &&
-      removed.PreviousFocus &&
-      removed.PreviousFocus.isConnected
-    ) {
-      removed.PreviousFocus.focus();
+    if (mode === 'close' && wasTopmost && layerHoldsFocus && removed.RestoreFocus) {
+      this.focusReturnTarget(removed)?.focus();
     }
+  }
+
+  /**
+   * A popover or menu anchored to a control inside this layer cannot outlive it: its anchor is
+   * about to be hidden. Closed first, so its focus returns into this layer before this layer's does.
+   */
+  private closeLayersAnchoredIn(closing: ActiveLayerEntry): void {
+    const panel = closing.Portal?.element;
+    if (!panel) {
+      return;
+    }
+    const anchoredInside = this.stack.filter(
+      (entry) => entry !== closing && entry.AnchorElement !== null && panel.contains(entry.AnchorElement)
+    );
+    for (const child of anchoredInside.reverse()) {
+      if (child.OnForcedClose) {
+        child.OnForcedClose();
+      } else {
+        this.removeEntry(child.Id, 'close');
+      }
+    }
+  }
+
+  /**
+   * Where focus goes on close: the element that had it at open, or the anchor when that element was
+   * removed, disabled or hidden while the layer was open. Focusing such an element does nothing,
+   * which would leave focus on the body.
+   */
+  private focusReturnTarget(removed: ActiveLayerEntry): HTMLElement | undefined {
+    return [removed.PreviousFocus, removed.AnchorElement].find(
+      (el): el is HTMLElement => el !== null && el.isConnected && CanTakeFocus(el)
+    );
+  }
+
+  private restoreAnchorState(anchorEl: HTMLElement, before: AnchorAriaState): void {
+    const restore = (name: string, value: string | null): void => {
+      if (value === null) {
+        anchorEl.removeAttribute(name);
+      } else {
+        anchorEl.setAttribute(name, value);
+      }
+    };
+    restore('aria-expanded', before.Expanded);
+    restore('aria-controls', before.Controls);
   }
 
   private syncAfterStackChange(): void {
@@ -553,16 +607,22 @@ export class MJLayerService implements OnDestroy {
     return true;
   }
 
-  /** The stop Tab reaches from `anchor`: inside the layer that holds it, or on the page. */
+  /**
+   * The stop Tab reaches from `anchor`: inside the layer that holds it, inside the inline modal
+   * that holds it (an `mj-dialog`), or on the page. Tab wraps inside a modal and never leaves it.
+   */
   private tabStopAfter(anchor: HTMLElement): HTMLElement {
     const holder = this.stack.find((entry) => this.paneOf(entry)?.contains(anchor) === true);
     const holderPane = holder ? this.paneOf(holder) : null;
-    const stops = holderPane
-      ? TabStopsIn(holderPane)
+    const inlineModal = holderPane ? null : anchor.closest<HTMLElement>('[aria-modal="true"]');
+    const scope = holderPane ?? inlineModal;
+    const stops = scope
+      ? TabStopsIn(scope)
       : TabStopsIn(this.doc.body).filter((el) => !el.closest('.cdk-overlay-container'));
     const index = stops.indexOf(anchor);
     const next = index === -1 ? undefined : stops[index + 1];
-    return next ?? (holder?.Modal ? stops[0] : undefined) ?? anchor;
+    const wraps = holder?.Modal === true || inlineModal !== null;
+    return next ?? (wraps ? stops[0] : undefined) ?? anchor;
   }
 
   private topmostModal(): ActiveLayerEntry | undefined {
@@ -582,18 +642,17 @@ export class MJLayerService implements OnDestroy {
     );
   }
 
-  private markAnchorExpanded(
-    anchorEl: HTMLElement | null,
-    id: string,
-    panelElement: HTMLElement
-  ): void {
-    if (!anchorEl) {
-      return;
-    }
+  /** Marks the anchor as the control of an open layer, and returns what it said before. */
+  private markAnchorExpanded(anchorEl: HTMLElement, id: string, panelElement: HTMLElement): AnchorAriaState {
+    const before: AnchorAriaState = {
+      Expanded: anchorEl.getAttribute('aria-expanded'),
+      Controls: anchorEl.getAttribute('aria-controls'),
+    };
     anchorEl.setAttribute('aria-expanded', 'true');
     // The panel portals out of its host, so point aria-controls at the panel while open.
     panelElement.id ||= `${id}-panel`;
     anchorEl.setAttribute('aria-controls', panelElement.id);
+    return before;
   }
 
   private attachOverlaySubscriptions(
@@ -625,7 +684,10 @@ export class MJLayerService implements OnDestroy {
           return;
         }
         const unhandledEscape =
-          event.key === 'Escape' && !event.defaultPrevented && !this.handledEscapeEvents.has(event);
+          event.key === 'Escape' &&
+          !event.defaultPrevented &&
+          !event.isComposing &&
+          !this.handledEscapeEvents.has(event);
         if (unhandledEscape && this.isCloseable(request.Id)) {
           this.handledEscapeEvents.add(event);
           event.preventDefault();

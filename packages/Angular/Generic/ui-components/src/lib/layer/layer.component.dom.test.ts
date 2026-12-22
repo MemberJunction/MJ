@@ -144,6 +144,7 @@ function mockViewport(viewport: 'narrow' | 'short' | 'desktop'): void {
 function stubScrollableViewport(): () => void {
   const origScrollHeightDesc = Object.getOwnPropertyDescriptor(document.documentElement, 'scrollHeight');
   const origInnerHeightDesc = Object.getOwnPropertyDescriptor(window, 'innerHeight');
+  const origScroll = window.scroll;
   window.scroll = vi.fn();
   Object.defineProperty(document.documentElement, 'scrollHeight', {
     configurable: true,
@@ -154,6 +155,7 @@ function stubScrollableViewport(): () => void {
     value: SIMULATED_VIEWPORT_HEIGHT_PX,
   });
   return () => {
+    window.scroll = origScroll;
     if (origScrollHeightDesc) {
       Object.defineProperty(document.documentElement, 'scrollHeight', origScrollHeightDesc);
     } else {

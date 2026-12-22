@@ -1,5 +1,14 @@
 /** Lifecycle event args and open-axis slug sanitization for `<mj-layer>` and `MJLayerService`. */
 
+/** What a layer is. It sets the role, whether the layer is modal by default, and where it opens. */
+export type MJLayerKind = 'dialog' | 'sheet' | 'popover' | 'menu';
+
+/** Where a layer sits. `start`, `end` and `bottom` are the edges a sheet opens from. */
+export type MJLayerPlacement = 'center' | 'start' | 'end' | 'bottom';
+
+/** Width step of a layer. Without one, the layer takes the default width of its kind. */
+export type MJLayerSize = 'sm' | 'md' | 'lg' | 'full';
+
 /** Reason a layer opened. */
 export type MJLayerOpenReason = 'open';
 
@@ -44,12 +53,13 @@ const SAFE_SLUG_RE = /^[a-z0-9-]+$/;
 
 /**
  * Normalizes open-axis slug inputs (`Kind`, `Placement`, `Size`) to safe lowercase CSS token slugs,
- * returning `fallback` when the value is nullish or contains unexpected characters.
+ * so `Kind="Menu"` is a menu. Returns `fallback` when the value is nullish or contains unexpected
+ * characters.
  */
 export function SanitizeLayerSlug(value: string | null | undefined, fallback: string): string {
   if (value == null) {
     return fallback;
   }
-  const trimmed = value.trim();
+  const trimmed = value.trim().toLowerCase();
   return SAFE_SLUG_RE.test(trimmed) ? trimmed : fallback;
 }
