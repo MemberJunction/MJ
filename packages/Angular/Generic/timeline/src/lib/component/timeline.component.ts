@@ -206,6 +206,9 @@ export class TimelineComponent<T = Record<string, unknown>> implements OnInit, O
       const n = next[i];
       if (p.DateFieldName !== n.DateFieldName ||
           p.GroupLabel !== n.GroupLabel ||
+          p.EntityName !== n.EntityName ||
+          p.Filter !== n.Filter ||
+          p.DataLoader !== n.DataLoader ||
           p.EntityObjects !== n.EntityObjects) {
         return true;
       }
@@ -1650,6 +1653,10 @@ export class TimelineComponent<T = Record<string, unknown>> implements OnInit, O
   private async loadFromEntity(group: TimelineGroup<T>): Promise<T[]> {
     const loader = group.DataLoader ?? this.DataLoader;
     if (!loader) {
+      console.warn(
+        `Timeline: Group for entity "${group.EntityName}" has DataSourceType 'entity' but no DataLoader was supplied. ` +
+        `Supply a DataLoader callback or use <mj-entity-timeline> from @memberjunction/ng-entity-viewer.`,
+      );
       return [];
     }
     try {

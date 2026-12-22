@@ -25,6 +25,7 @@ import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
 
 import { EntityCardsComponent } from './lib/entity-cards/entity-cards.component';
+import { EntityTimelineComponent } from './lib/entity-timeline/entity-timeline.component';
 import { EntityViewerComponent } from './lib/entity-viewer/entity-viewer.component';
 import { EntityRecordDetailPanelComponent } from './lib/entity-record-detail-panel/entity-record-detail-panel.component';
 import { PillComponent } from './lib/pill/pill.component';
@@ -182,10 +183,12 @@ LoadEntityActionUX();
     MJDonutChartComponent,
     MJWordCloudComponent,
     ResourcePermissionsModule,
-    EntityActionUXHostComponent
+    EntityActionUXHostComponent,
+    EntityTimelineComponent
   ],
   exports: [
     EntityCardsComponent,
+    EntityTimelineComponent,
     EntityViewerComponent,
     EntityRecordDetailPanelComponent,
     PillComponent,

@@ -1,339 +1,72 @@
-<div class="scatter-container">
-    <!-- Loading overlay -->
-    @if (IsLoading) {
-        <div class="loading-overlay">
-            <div class="loading-spinner">
-                <i class="fa-solid fa-circle-nodes fa-spin"></i>
-                <span>Computing clusters...</span>
-            </div>
-        </div>
+<mj-cluster-scatter-canvas
+    #canvas
+    [Points]="Points"
+    [Clusters]="Clusters"
+    [ColorBy]="ColorBy"
+    [IsLoading]="IsLoading"
+    [DotRadius]="DotRadius"
+    [DotOpacity]="DotOpacity"
+    [HighlightRadius]="HighlightRadius"
+    [ShowLegend]="ShowLegend"
+    [ShowTooltip]="ShowTooltip"
+    [TooltipFields]="TooltipFields"
+    [FieldPriority]="FieldPriority"
+    [FieldDisplayNames]="FieldDisplayNames"
+    [ColorPalette]="ColorPalette"
+    [EnableZoom]="EnableZoom"
+    [EnablePan]="EnablePan"
+    [AnimateTransitions]="AnimateTransitions"
+    [SelectedPointIds]="SelectedPointIds"
+    [ShowConvexHulls]="ShowConvexHulls"
+    [ShowOutlierCallouts]="ShowOutlierCallouts"
+    [ShowSemanticLabels]="ShowSemanticLabels"
+    [NeighborHighlightCount]="NeighborHighlightCount"
+    [MinZoom]="MinZoom"
+    [MaxZoom]="MaxZoom"
+    [EmptyTemplate]="mjEmptyTpl"
+    [TooltipTemplate]="mjTooltipTpl"
+    [DetailCardTemplate]="mjDetailCardTpl"
+    (BeforePointClick)="OnCanvasBeforePointClick($event)"
+    (AfterPointClick)="OnCanvasAfterPointClick($event)"
+    (BeforePointHover)="OnCanvasBeforePointHover($event)"
+    (AfterPointHover)="OnCanvasAfterPointHover($event)"
+    (BeforeZoom)="OnCanvasBeforeZoom($event)"
+    (ViewportChanged)="OnCanvasViewportChanged($event)"
+    (SelectionChanged)="OnCanvasSelectionChanged($event)"
+    (ClusterSelected)="OnCanvasClusterSelected($event)"
+    (LabelEdited)="OnCanvasLabelEdited($event)"
+    (OpenRecordRequested)="OpenRecordRequested.emit($event)">
+</mj-cluster-scatter-canvas>
+
+<ng-template #mjEmptyTpl>
+    <mj-empty-state
+        class="empty-state-fill"
+        Icon="fa-solid fa-chart-simple"
+        Title="No data to display"
+        Message="Configure and run clustering to see results" />
+</ng-template>
+
+<ng-template #mjTooltipTpl let-point>
+    @if (TooltipTemplate) {
+        <ng-container *ngTemplateOutlet="TooltipTemplate; context: { $implicit: point, EntityName: EntityName }"></ng-container>
+    } @else {
+        <mj-entity-card
+            [EntityName]="EntityName"
+            [Record]="point.Metadata"
+            Variant="compact">
+        </mj-entity-card>
     }
+</ng-template>
 
-    <!-- Empty state -->
-    @if (!IsLoading && Points.length === 0) {
-        <mj-empty-state
-            class="empty-state-fill"
-            Icon="fa-solid fa-chart-simple"
-            Title="No data to display"
-            Message="Configure and run clustering to see results" />
+<ng-template #mjDetailCardTpl let-point>
+    @if (DetailCardTemplate) {
+        <ng-container *ngTemplateOutlet="DetailCardTemplate; context: { $implicit: point, EntityName: EntityName }"></ng-container>
+    } @else {
+        <mj-entity-card
+            [EntityName]="EntityName"
+            [Record]="point.Metadata"
+            Variant="detail"
+            CssClass="detail-entity-card">
+        </mj-entity-card>
     }
-
-    @let is3D = Is3D;
-    <!-- SVG scatter plot -->
-    @if (Points.length > 0) {
-        <svg #svgElement
-             class="scatter-svg"
-             [class.no-transitions]="!AnimateTransitions"
-             [attr.viewBox]="ViewBoxString"
-             preserveAspectRatio="xMidYMid meet"
-             (wheel)="OnWheel($event)"
-             (mousedown)="OnMouseDown($event)">
-
-            <!-- Gradient definitions for cluster glow -->
-            <defs>
-                @for (centroid of ClusterCentroids; track TrackCentroidBy($index, centroid)) {
-                    <radialGradient [attr.id]="'cluster-glow-' + centroid.ClusterId"
-                                    cx="50%" cy="50%" r="50%">
-                        <stop offset="0%" [attr.stop-color]="centroid.Color" stop-opacity="0.12"/>
-                        <stop offset="100%" [attr.stop-color]="centroid.Color" stop-opacity="0"/>
-                    </radialGradient>
-                }
-            </defs>
-
-            <!-- Background grid lines -->
-            <g class="grid-lines">
-                @for (y of HorizontalGridLines; track y) {
-                    <line [attr.x1]="0" [attr.y1]="y" [attr.x2]="1000" [attr.y2]="y"/>
-                }
-                @for (x of VerticalGridLines; track x) {
-                    <line [attr.x1]="x" [attr.y1]="0" [attr.x2]="x" [attr.y2]="700"/>
-                }
-            </g>
-
-            <!-- Cluster glow + convex hulls + floating semantic badges (2D only) -->
-            @if (!is3D) {
-                @for (centroid of ClusterCentroids; track TrackCentroidBy($index, centroid)) {
-                    <circle [attr.cx]="centroid.Cx"
-                            [attr.cy]="centroid.Cy"
-                            [attr.r]="centroid.R"
-                            [attr.fill]="'url(#cluster-glow-' + centroid.ClusterId + ')'"/>
-                }
-
-                @if (ShowConvexHulls) {
-                    @for (hull of ClusterHulls; track hull.ClusterId) {
-                        @if (hull.PointsAttr) {
-                            <polygon class="cluster-hull-polygon"
-                                     data-testid="cluster-hull-polygon"
-                                     [attr.points]="hull.PointsAttr"
-                                     [attr.fill]="hull.Color"
-                                     [attr.stroke]="hull.Color"
-                                     (click)="OnHullClick(hull.ClusterId, $event)"/>
-                        }
-                    }
-                }
-            }
-
-            <!-- k-NN hover similarity connector lines -->
-            @if (HoveredNeighborLines.length > 0) {
-                <g class="knn-connectors">
-                    @for (line of HoveredNeighborLines; track line.Key) {
-                        <line class="knn-connector-line"
-                              data-testid="cluster-knn-line"
-                              [attr.x1]="line.X1"
-                              [attr.y1]="line.Y1"
-                              [attr.x2]="line.X2"
-                              [attr.y2]="line.Y2"/>
-                    }
-                </g>
-            }
-
-            <!-- Data points (RenderPoints is depth-sorted in 3D) -->
-            @for (point of RenderPoints; track TrackPointBy($index, point)) {
-                <circle class="data-point"
-                        [attr.cx]="PX(point, is3D)"
-                        [attr.cy]="PY(point, is3D)"
-                        [attr.r]="GetPointRadius(point, is3D)"
-                        [attr.fill]="GetPointColor(point)"
-                        [attr.opacity]="GetPointOpacity(point, is3D)"
-                        (mouseenter)="OnPointMouseEnter(point, $event)"
-                        (mouseleave)="OnPointMouseLeave()"
-                        (click)="OnPointClick(point); $event.stopPropagation()"/>
-                @if (ShowOutlierCallouts && IsOutlier(point)) {
-                    <circle class="outlier-callout-ring"
-                            data-testid="cluster-outlier-ring"
-                            [attr.cx]="PX(point, is3D)"
-                            [attr.cy]="PY(point, is3D)"
-                            [attr.r]="GetPointRadius(point, is3D) + 4"/>
-                }
-                @if (IsHoveredNeighbor(point)) {
-                    <circle class="knn-neighbor-ring"
-                            data-testid="cluster-knn-neighbor-ring"
-                            [attr.cx]="PX(point, is3D)"
-                            [attr.cy]="PY(point, is3D)"
-                            [attr.r]="GetPointRadius(point, is3D) + 3"/>
-                }
-            }
-
-            <!-- Floating semantic cluster name badges positioned above each hull -->
-            @if (!is3D && ShowSemanticLabels) {
-                @for (hull of ClusterHulls; track hull.ClusterId) {
-                    <g class="cluster-semantic-badge"
-                       data-testid="cluster-semantic-badge"
-                       (click)="OnHullClick(hull.ClusterId, $event)">
-                        <title>{{ hull.FullBadgeText }}</title>
-                        <rect class="cluster-semantic-badge-bg"
-                              [attr.x]="hull.BadgeX - hull.BadgeWidth / 2"
-                              [attr.y]="hull.BadgeY - 12"
-                              [attr.width]="hull.BadgeWidth"
-                              height="22"
-                              rx="11"
-                              [attr.stroke]="hull.Color"/>
-                        <text class="cluster-semantic-badge-text"
-                              [attr.x]="hull.BadgeX"
-                              [attr.y]="hull.BadgeY + 3"
-                              text-anchor="middle">{{ hull.DisplayBadgeText }}</text>
-                    </g>
-                }
-            }
-
-            <!-- 3D cluster labels (at projected centroids; follow rotation) -->
-            @if (is3D && ColorBy !== 'entity') {
-                @for (lbl of ProjectedClusterLabels; track lbl.ClusterId) {
-                    @if (GetClusterLabelById(lbl.ClusterId); as text) {
-                        <text class="cluster-label cluster-label-3d"
-                              [attr.x]="lbl.X"
-                              [attr.y]="lbl.Y"
-                              text-anchor="middle"
-                              [attr.fill]="lbl.Color">{{ text }}</text>
-                    }
-                }
-            }
-
-            <!-- Selection rings for selected points -->
-            @for (point of Points; track TrackPointBy($index, point)) {
-                @if (IsSelected(point)) {
-                    <circle class="selection-ring"
-                            [attr.cx]="PX(point, is3D)"
-                            [attr.cy]="PY(point, is3D)"
-                            [attr.r]="HighlightRadius + 2"
-                            fill="none"
-                            [attr.stroke]="GetPointColor(point)"
-                            stroke-width="2"
-                            opacity="0.8"/>
-                }
-            }
-
-            <!-- Highlight ring for last-clicked point -->
-            @if (HighlightedKey) {
-                @for (point of Points; track TrackPointBy($index, point)) {
-                    @if (IsHighlighted(point)) {
-                        <circle [attr.cx]="PX(point, is3D)"
-                                [attr.cy]="PY(point, is3D)"
-                                [attr.r]="HighlightRadius + 4"
-                                fill="none"
-                                [attr.stroke]="GetPointColor(point)"
-                                stroke-width="2.5"
-                                opacity="0.9"/>
-                    }
-                }
-            }
-        </svg>
-    }
-
-    <!-- 3D orbit hint + reset -->
-    @if (Points.length > 0 && is3D) {
-        <div class="threed-hint">
-            <i class="fa-solid fa-cube"></i>
-            <span>3D · drag to rotate</span>
-            <button class="threed-reset" (click)="ResetRotation()" title="Reset view">
-                <i class="fa-solid fa-rotate-left"></i>
-            </button>
-        </div>
-    }
-
-    <!-- Entity legend (multi-entity color mode) -->
-    @if (ShowLegend && ColorBy === 'entity' && EntityLegend.length > 0) {
-        <div class="legend">
-            <div class="legend-title">Entities</div>
-            @for (ent of EntityLegend; track ent.Name) {
-                <div class="legend-item">
-                    <div class="legend-dot" [style.background]="ent.Color"></div>
-                    <span class="legend-label">{{ ent.Name }}</span>
-                    <span class="legend-count">{{ ent.Count }}</span>
-                </div>
-            }
-        </div>
-    }
-
-    <!-- Legend overlay (cluster color mode) -->
-    @if (ShowLegend && ColorBy !== 'entity' && Clusters.length > 0) {
-        <div class="legend">
-            <div class="legend-title">Clusters</div>
-            @for (cluster of Clusters; track TrackClusterBy($index, cluster)) {
-                <div class="legend-item" (click)="OnClusterLegendClick(cluster)">
-                    <div class="legend-dot" [style.background]="cluster.Color"></div>
-                    @if (EditingClusterId === cluster.Id) {
-                        <input class="legend-label-input"
-                               [(ngModel)]="EditingLabelDraft"
-                               (keydown)="OnLabelEditKeydown($event, cluster)"
-                               (blur)="CommitLabelEdit(cluster)"
-                               (click)="$event.stopPropagation()"
-                               autofocus />
-                    } @else {
-                        <span class="legend-label">{{ cluster.Label }}</span>
-                        <button class="legend-edit-btn"
-                                title="Edit label"
-                                (click)="StartLabelEdit(cluster, $event)">
-                            <i class="fa-solid fa-pencil"></i>
-                        </button>
-                    }
-                    <span class="legend-count">{{ cluster.MemberCount }}</span>
-                </div>
-            }
-        </div>
-    }
-
-    <!-- Tooltip -->
-    @if (ShowTooltip && HoveredPoint) {
-        <div class="tooltip"
-             [style.left.px]="TooltipX"
-             [style.top.px]="TooltipY">
-            @if (TooltipTemplate) {
-                <ng-container *ngTemplateOutlet="TooltipTemplate; context: { $implicit: HoveredPoint, EntityName: EntityName }"></ng-container>
-            } @else {
-                <mj-entity-card
-                    [EntityName]="EntityName"
-                    [Record]="HoveredPoint.Metadata"
-                    Variant="compact">
-                </mj-entity-card>
-            }
-            <div class="tt-cluster">
-                <i class="fa-solid fa-circle" style="font-size: 7px; vertical-align: middle"></i>
-                {{ GetClusterLabel(HoveredPoint) }}
-            </div>
-            <div class="tt-action">
-                <i class="fa-solid fa-arrow-up-right-from-square"></i> Click to view details
-            </div>
-        </div>
-    }
-
-    <!-- Detail Panel (slide-in from right) -->
-    <div class="detail-panel" [class.detail-panel-open]="ShowDetailPanel && SelectedPoint">
-        @if (SelectedPoint) {
-            <!-- Panel Header -->
-            <div class="detail-header">
-                <div class="detail-header-content">
-                    @if (SelectedPoint.Metadata?.['EntityIcon']) {
-                        <div class="detail-icon">
-                            <i [class]="SelectedPoint.Metadata['EntityIcon']"></i>
-                        </div>
-                    }
-                    <div class="detail-header-text">
-                        <div class="detail-name">{{ SelectedPoint.Label }}</div>
-                        @if (SelectedPoint.Metadata?.['Entity']) {
-                            <span class="detail-entity-badge">{{ SelectedPoint.Metadata['Entity'] }}</span>
-                        }
-                    </div>
-                </div>
-                <button class="detail-close" (click)="CloseDetailPanel()" title="Close">
-                    <i class="fa-solid fa-times"></i>
-                </button>
-            </div>
-
-            <!-- Cluster badge -->
-            <div class="detail-cluster">
-                <span class="detail-cluster-dot"
-                      [style.background]="GetClusterColor(SelectedPoint.ClusterId)"></span>
-                {{ GetClusterLabel(SelectedPoint) }}
-            </div>
-
-            <!-- Metadata fields via slot or default entity card -->
-            @if (DetailCardTemplate) {
-                <ng-container *ngTemplateOutlet="DetailCardTemplate; context: { $implicit: SelectedPoint, EntityName: EntityName }"></ng-container>
-            } @else {
-                <mj-entity-card
-                    [EntityName]="EntityName"
-                    [Record]="SelectedPoint.Metadata"
-                    Variant="detail"
-                    CssClass="detail-entity-card">
-                </mj-entity-card>
-            }
-
-            <!-- Cluster Members -->
-            <div class="detail-members-section">
-                <mj-accordion-panel
-                    Size="sm"
-                    [Fill]="true"
-                    [FlushBody]="true"
-                    [(Expanded)]="ClusterMembersExpanded">
-                    <ng-template mjAccordionTitle>
-                        Cluster Members
-                        <span class="mj-accordion-badge mj-accordion-badge--right">{{ ClusterMembers.length }}</span>
-                    </ng-template>
-                    <ng-template mjAccordionBody>
-                        <div class="detail-members-list">
-                            @for (member of ClusterMembers; track TrackMemberBy($index, member)) {
-                                <div class="detail-member-row"
-                                     [class.active]="member.VectorKey === SelectedPoint?.VectorKey"
-                                     (click)="OnClusterMemberClick(member)">
-                                    @if (member.Metadata?.['EntityIcon']) {
-                                        <i [class]="member.Metadata['EntityIcon']" class="member-icon"></i>
-                                    }
-                                    <span class="member-label">{{ member.Label }}</span>
-                                </div>
-                            }
-                        </div>
-                    </ng-template>
-                </mj-accordion-panel>
-            </div>
-
-            <!-- Open Record button -->
-            <div class="detail-footer">
-                <button class="detail-open-btn" (click)="OnOpenRecordClick()">
-                    <i class="fa-solid fa-arrow-up-right-from-square"></i>
-                    Open Record
-                </button>
-            </div>
-        }
-    </div>
-</div>
+</ng-template>

@@ -74,21 +74,77 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   }
   public set Records(value: Record<string, unknown>[]) {
     this._records = value ?? [];
-    this.accessibleRows = this.buildAccessibleRows();
+    this.refreshAccessibleRows();
     if (this.initialized) {
       this.scheduleRender();
     }
   }
 
-  @Input() LatitudeField: string = 'latitude';
-  @Input() LongitudeField: string = 'longitude';
+  private _latitudeField: string = 'latitude';
+  @Input()
+  public get LatitudeField(): string {
+    return this._latitudeField;
+  }
+  public set LatitudeField(value: string) {
+    if (this._latitudeField !== value) {
+      this._latitudeField = value;
+      this.refreshAccessibleRows();
+      if (this.initialized) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private _longitudeField: string = 'longitude';
+  @Input()
+  public get LongitudeField(): string {
+    return this._longitudeField;
+  }
+  public set LongitudeField(value: string) {
+    if (this._longitudeField !== value) {
+      this._longitudeField = value;
+      this.refreshAccessibleRows();
+      if (this.initialized) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
   @Input() BoundaryField: string = 'BoundaryGeoJSON';
   @Input() HasBoundaryField: boolean = false;
   @Input() TotalRecordCount: number = 0;
   @Input() MaxPopupRecords: number = MAX_POPUP_RECORDS_DEFAULT;
   @Input() GeoResolver?: MapCore.GeoResolver;
-  @Input() GetRecordId?: (record: Record<string, unknown>) => string;
-  @Input() GetRecordName?: (record: Record<string, unknown>) => string;
+
+  private _getRecordId?: (record: Record<string, unknown>) => string;
+  @Input()
+  public get GetRecordId(): ((record: Record<string, unknown>) => string) | undefined {
+    return this._getRecordId;
+  }
+  public set GetRecordId(value: ((record: Record<string, unknown>) => string) | undefined) {
+    if (this._getRecordId !== value) {
+      this._getRecordId = value;
+      this.refreshAccessibleRows();
+      if (this.initialized) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  private _getRecordName?: (record: Record<string, unknown>) => string;
+  @Input()
+  public get GetRecordName(): ((record: Record<string, unknown>) => string) | undefined {
+    return this._getRecordName;
+  }
+  public set GetRecordName(value: ((record: Record<string, unknown>) => string) | undefined) {
+    if (this._getRecordName !== value) {
+      this._getRecordName = value;
+      this.refreshAccessibleRows();
+      if (this.initialized) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
 
   // ---- Render Mode & Viewport Inputs ----
   private _renderMode: StandaloneMapRenderMode = 'point';
@@ -206,7 +262,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
 
   public ngOnInit(): void {
     this.initialized = true;
-    this.AccessibleRows = this.accessibleRows;
+    this.refreshAccessibleRows();
     if (this._renderMode === 'boundary' && !this.HasBoundaryField) {
       const prev = this._renderMode;
       this._renderMode = 'point';
@@ -254,8 +310,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
 
   /** Re-renders records against the active map engine. */
   public Refresh(): void {
-    this.accessibleRows = this.buildAccessibleRows();
-    this.AccessibleRows = this.accessibleRows;
+    this.refreshAccessibleRows();
     if (this.engine) {
       this.engine.invalidateSize();
       this.doRender();
@@ -613,6 +668,11 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       if (value != null && value !== '') return true;
     }
     return false;
+  }
+
+  private refreshAccessibleRows(): void {
+    this.accessibleRows = this.buildAccessibleRows();
+    this.AccessibleRows = this.accessibleRows;
   }
 
   private buildAccessibleRows(): AccessibleMapRow[] {

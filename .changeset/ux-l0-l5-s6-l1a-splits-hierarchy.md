@@ -5,6 +5,7 @@
 "@memberjunction/ng-clustering": patch
 "@memberjunction/ng-timeline": patch
 "@memberjunction/ng-entity-viewer": patch
+"@memberjunction/codegen-lib": patch
 "@memberjunction/ng-tree-view": patch
 "@memberjunction/ng-hierarchy-canvas": patch
 "@memberjunction/ng-hierarchy-tree": patch

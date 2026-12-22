@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import * as MapCore from '@memberjunction/geo-maps';
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { MapComponent } from '../lib/map.component';
@@ -101,5 +103,52 @@ describe('MapComponent (L1A standalone)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('rebuilds accessible rows when [Records] is bound before custom fields and resolvers (F-5)', () => {
+    @Component({
+      standalone: true,
+      imports: [MapComponent],
+      template: `
+        <mj-map
+          [Records]="records"
+          [LatitudeField]="latField"
+          [LongitudeField]="lngField"
+          [GetRecordId]="getId"
+          [GetRecordName]="getName">
+        </mj-map>
+      `,
+    })
+    class HostComponent {
+      records: Record<string, unknown>[] = [
+        { AccountKey: 'acct-1', CompanyName: 'Acme Corp', Lat: 37.7749, Lng: -122.4194 },
+        { AccountKey: 'acct-2', CompanyName: 'Beta LLC', Lat: 40.7128, Lng: -74.006 },
+      ];
+      latField = 'Lat';
+      lngField = 'Lng';
+      getId = (r: Record<string, unknown>) => String(r['AccountKey'] ?? '');
+      getName = (r: Record<string, unknown>) => String(r['CompanyName'] ?? '');
+    }
+
+    TestBed.configureTestingModule({ imports: [HostComponent] });
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+
+    const mapComp = fixture.debugElement.children[0].componentInstance as MapComponent;
+    expect(mapComp.AccessibleRows.map((r) => ({ id: r.RecordID, name: r.Name, lat: r.Latitude, lng: r.Longitude }))).toEqual([
+      { id: 'acct-1', name: 'Acme Corp', lat: 37.7749, lng: -122.4194 },
+      { id: 'acct-2', name: 'Beta LLC', lat: 40.7128, lng: -74.006 },
+    ]);
+
+    const emitted: Array<{ id: string; lat: number; lng: number }> = [];
+    mapComp.AfterMarkerSelect.subscribe((e) => emitted.push({ id: e.RecordID, lat: e.Latitude, lng: e.Longitude }));
+    expect(mapComp.SelectMarker('acct-1')).toBe(true);
+    expect(emitted).toEqual([{ id: 'acct-1', lat: 37.7749, lng: -122.4194 }]);
+
+    // Updating field/resolver inputs after mount also rebuilds rows
+    fixture.componentInstance.latField = 'AltLat';
+    fixture.componentInstance.records[0]['AltLat'] = 51.5074;
+    fixture.detectChanges();
+    expect(mapComp.AccessibleRows[0].Latitude).toBe(51.5074);
   });
 });

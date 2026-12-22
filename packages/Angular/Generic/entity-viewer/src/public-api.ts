@@ -15,6 +15,7 @@ export * from './lib/entity-record-detail-panel/record-drawer-driver';
 
 // Components
 export * from './lib/entity-cards/entity-cards.component';
+export * from './lib/entity-timeline/entity-timeline.component';
 export * from './lib/entity-viewer/entity-viewer.component';
 export * from './lib/entity-viewer/view-property-chips';
 export * from './lib/entity-record-detail-panel/entity-record-detail-panel.component';

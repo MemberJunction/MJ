@@ -90,4 +90,79 @@ describe('HierarchyCanvasComponent (L1A standalone)', () => {
     comp.ToggleAccessibleTable();
     expect(comp.ShowAccessibleTable).toBe(true);
   });
+
+  it('auto-fits once when Nodes arrive asynchronously after view init without emitting ZoomChange (F-1)', () => {
+    const fixture = renderComponentFixture(HierarchyCanvasComponent, {
+      imports: [HierarchyCanvasComponent],
+      inputs: { Nodes: [] },
+    });
+    const comp = fixture.componentInstance;
+    const zoomEmissions: number[] = [];
+    comp.ZoomChange.subscribe((z: number) => zoomEmissions.push(z));
+
+    expect(comp.CanvasTransform).toBe('translate(0, 0) scale(1)');
+    fixture.componentRef.setInput('Nodes', SAMPLE_NODES);
+    fixture.detectChanges();
+
+    expect(comp.CanvasTransform).not.toBe('translate(0, 0) scale(1)');
+    expect(zoomEmissions).toEqual([]);
+
+    const transformAfterFirstFit = comp.CanvasTransform;
+    comp.SetZoomLevel(0.6, false);
+    const customTransform = comp.CanvasTransform;
+    fixture.componentRef.setInput('Nodes', [
+      ...SAMPLE_NODES,
+      { ID: 'mobile', Name: 'Mobile', ParentID: 'eng' },
+    ]);
+    fixture.detectChanges();
+
+    // Auto-fit does not re-run after first non-empty fit
+    expect(comp.CanvasTransform).toBe(customTransform);
+    expect(comp.CanvasTransform).not.toBe(transformAfterFirstFit);
+    expect(zoomEmissions).toEqual([]);
+  });
+
+  it('preserves saved ZoomLevel during initial synchronous auto-fit and skips ZoomChange (F-1)', () => {
+    const zoomEmissions: number[] = [];
+    const fixture = renderComponentFixture(HierarchyCanvasComponent, {
+      imports: [HierarchyCanvasComponent],
+      inputs: { Nodes: SAMPLE_NODES, ZoomLevel: 0.75 },
+      setup: (instance: HierarchyCanvasComponent) => {
+        instance.ZoomChange.subscribe((z: number) => zoomEmissions.push(z));
+      },
+    });
+    const comp = fixture.componentInstance;
+    expect(comp.ZoomLevel).toBeCloseTo(0.75, 5);
+    expect(comp.CanvasTransform).toContain('scale(0.750)');
+    expect(comp.CanvasTransform).not.toBe('translate(0, 0) scale(1)');
+    expect(zoomEmissions).toEqual([]);
+  });
+
+  it('seeds collapsedIds once from InitialExpandDepth and allows expanding and selecting without re-applying depth (F-2)', () => {
+    const fixture = renderComponentFixture(HierarchyCanvasComponent, {
+      imports: [HierarchyCanvasComponent],
+      inputs: { Nodes: SAMPLE_NODES, InitialExpandDepth: 1 },
+    });
+    const comp = fixture.componentInstance;
+
+    // Depth 0 (root) expanded; depth 1 node with children (eng) collapsed -> web hidden
+    expect(comp.RenderedNodes.some((n) => n.ID === 'eng')).toBe(true);
+    expect(comp.RenderedNodes.some((n) => n.ID === 'web')).toBe(false);
+    expect(comp.RenderedNodes.find((n) => n.ID === 'eng')?.IsExpanded).toBe(false);
+
+    // Selecting a node must NOT suddenly expand collapsed branches
+    comp.OnNodeClick(comp.RenderedNodes.find((n) => n.ID === 'sales')!, new MouseEvent('click'));
+    expect(comp.RenderedNodes.some((n) => n.ID === 'web')).toBe(false);
+
+    // Expanding a node at InitialExpandDepth must work and show its children
+    expect(comp.ExpandNode('eng')).toBe(true);
+    expect(comp.RenderedNodes.find((n) => n.ID === 'eng')?.IsExpanded).toBe(true);
+    expect(comp.RenderedNodes.some((n) => n.ID === 'web')).toBe(true);
+
+    // CollapseAll + ExpandAll work purely via collapsedIds
+    comp.CollapseAll();
+    expect(comp.RenderedNodes.some((n) => n.ID === 'web')).toBe(false);
+    comp.ExpandAll();
+    expect(comp.RenderedNodes.some((n) => n.ID === 'web')).toBe(true);
+  });
 });

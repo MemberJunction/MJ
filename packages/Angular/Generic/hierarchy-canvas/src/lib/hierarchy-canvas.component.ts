@@ -9,6 +9,7 @@ import {
   HostListener,
   Input,
   OnDestroy,
+  OnInit,
   Output,
   TemplateRef,
   ViewChild,
@@ -86,7 +87,7 @@ function idsEqual(a: string | null | undefined, b: string | null | undefined): b
   styleUrls: ['./hierarchy-canvas.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class HierarchyCanvasComponent<TData = Record<string, unknown>> implements AfterViewInit, OnDestroy {
+export class HierarchyCanvasComponent<TData = Record<string, unknown>> implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
 
   @ViewChild('canvasContainer', { static: false })
@@ -105,7 +106,11 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     this._nodes = value ?? [];
     this.dataMap = new Map(this._nodes.map((n) => [n.ID, n]));
     this.applyActiveAutoFocus();
+    if (this.ngInitialized) {
+      this.seedInitialExpandIfNeeded();
+    }
     this.rebuildLayout();
+    this.maybeInitialAutoFit();
     this.cdr.markForCheck();
   }
 
@@ -118,7 +123,9 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     if (this._orientation !== value) {
       this._orientation = value;
       this.rebuildLayout();
-      this.FitToView();
+      if (this.hasInitialAutoFit) {
+        this.fitToView(false, false);
+      }
       this.cdr.markForCheck();
     }
   }
@@ -157,6 +164,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   }
   public set ZoomLevel(value: number | undefined) {
     if (value !== undefined && Number.isFinite(value) && value > 0) {
+      this.hasExplicitZoom = true;
       this._zoomLevel = this.clampZoom(value);
       this.updateTransformString();
       this.cdr.markForCheck();
@@ -250,6 +258,11 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   private panOriginY: number = 0;
   private resizeObserver: ResizeObserver | null = null;
   private autoFocusApplied: boolean = false;
+  private ngInitialized: boolean = false;
+  private viewInitialized: boolean = false;
+  private hasInitialAutoFit: boolean = false;
+  private hasExplicitZoom: boolean = false;
+  private initialExpandSeeded: boolean = false;
 
   public get EffectiveNodeTemplate(): TemplateRef<HierarchyNodeSlotContext<TData>> | undefined {
     return this.NodeTemplate ?? this.ContentNodeTemplate;
@@ -282,9 +295,17 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     return this.KeyboardMoveCandidateIds[this.KeyboardMoveCandidateIndex];
   }
 
-  public ngAfterViewInit(): void {
+  public ngOnInit(): void {
+    this.ngInitialized = true;
+    this.applyActiveAutoFocus();
+    this.seedInitialExpandIfNeeded();
     this.rebuildLayout();
-    this.FitToView();
+  }
+
+  public ngAfterViewInit(): void {
+    this.viewInitialized = true;
+    this.rebuildLayout();
+    this.maybeInitialAutoFit();
     if (typeof ResizeObserver !== 'undefined' && this.canvasContainer?.nativeElement) {
       this.resizeObserver = new ResizeObserver(() => {
         if (this.RenderedNodes.length > 0) this.cdr.markForCheck();
@@ -345,7 +366,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     const before = new BeforeHierarchyNodeExpandEventArgs(this, node);
     this.BeforeNodeExpand.emit(before);
     if (before.Cancel) return false;
-    this.collapsedIds.delete(id);
+    this.collapsedIds.delete(node.ID);
     this.rebuildLayout();
     const updated = this.RenderedNodes.find((n) => idsEqual(n.ID, id)) ?? node;
     this.AfterNodeExpand.emit(new AfterHierarchyNodeExpandEventArgs(this, updated));
@@ -479,22 +500,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
 
   /** Fits the visible hierarchy cleanly inside the viewport. */
   public FitToView(): void {
-    if (this.RenderedNodes.length === 0) return;
-    const bounds = this.computeVisualBounds();
-    const { Width, Height } = this.getViewportSize();
-    const availW = Math.max(Width - FIT_PADDING_PX * 2, 100);
-    const availH = Math.max(Height - FIT_PADDING_PX * 2, 100);
-    const treeW = Math.max(bounds.MaxX - bounds.MinX, 1);
-    const treeH = Math.max(bounds.MaxY - bounds.MinY, 1);
-    const scale = this.clampZoom(Math.min(availW / treeW, availH / treeH, 1.05));
-    const centerX = (bounds.MinX + bounds.MaxX) / 2;
-    const centerY = (bounds.MinY + bounds.MaxY) / 2;
-    this._zoomLevel = scale;
-    this.panX = Width / 2 - centerX * scale;
-    this.panY = Height / 2 - centerY * scale;
-    this.updateTransformString();
-    this.ZoomChange.emit(scale);
-    this.cdr.markForCheck();
+    this.fitToView(true, false);
   }
 
   /** Resets zoom and pan transform to fit all visible nodes. */
@@ -605,13 +611,25 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   /** Applies a previously saved canvas state snapshot. */
   public ApplyState(state: Partial<HierarchyCanvasState>): void {
     if (state.Orientation) this._orientation = state.Orientation;
-    if (state.CollapsedNodeIds) this.collapsedIds = new Set(state.CollapsedNodeIds);
+    if (state.CollapsedNodeIds) {
+      this.collapsedIds = new Set(state.CollapsedNodeIds);
+      this.initialExpandSeeded = true;
+    }
     if (state.FocusNodeId !== undefined) this._focusNodeId = state.FocusNodeId;
     if (state.SelectedNodeId !== undefined) this._selectedNodeId = state.SelectedNodeId;
     if (state.SearchQuery !== undefined) this.SearchQuery = state.SearchQuery;
-    if (state.ZoomLevel !== undefined) this._zoomLevel = this.clampZoom(state.ZoomLevel);
-    if (state.PanX !== undefined) this.panX = state.PanX;
-    if (state.PanY !== undefined) this.panY = state.PanY;
+    if (state.ZoomLevel !== undefined) {
+      this.hasExplicitZoom = true;
+      this._zoomLevel = this.clampZoom(state.ZoomLevel);
+    }
+    if (state.PanX !== undefined) {
+      this.panX = state.PanX;
+      this.hasInitialAutoFit = true;
+    }
+    if (state.PanY !== undefined) {
+      this.panY = state.PanY;
+      this.hasInitialAutoFit = true;
+    }
     this.rebuildLayout();
     this.updateTransformString();
     this.cdr.markForCheck();
@@ -852,7 +870,7 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
       LevelSpacing: this.LevelSpacing,
       RadialStepPx: this.RadialStepPx,
       CollapsedNodeIds: this.collapsedIds,
-      InitialExpandDepth: this._selectedNodeId ? 0 : this.InitialExpandDepth,
+      InitialExpandDepth: 0,
       FocusNodeId: this._focusNodeId,
       SearchQuery: this.SearchQuery,
     });
@@ -920,6 +938,54 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     const ty = link.Y2;
     const my = (sy + ty) / 2;
     return `M ${sx} ${sy} C ${sx} ${my}, ${tx} ${my}, ${tx} ${ty}`;
+  }
+
+  private seedInitialExpandIfNeeded(): void {
+    if (this.initialExpandSeeded || this._nodes.length === 0) return;
+    this.initialExpandSeeded = true;
+    if (this.InitialExpandDepth <= 0) return;
+    const fullLayout = HierarchyLayoutEngine.BuildLayout(this._nodes, {
+      FocusNodeId: this._focusNodeId,
+      InitialExpandDepth: 0,
+    });
+    for (const n of fullLayout.Nodes) {
+      if (n.Depth >= this.InitialExpandDepth && n.DirectChildCount > 0) {
+        this.collapsedIds.add(n.ID);
+      }
+    }
+    if (this._selectedNodeId) {
+      this.expandAncestorsForNode(this._selectedNodeId);
+    }
+  }
+
+  private maybeInitialAutoFit(): void {
+    if (this.hasInitialAutoFit || !this.viewInitialized || this.RenderedNodes.length === 0) return;
+    this.hasInitialAutoFit = true;
+    this.fitToView(false, this.hasExplicitZoom);
+  }
+
+  private fitToView(emit: boolean, preserveZoom: boolean): void {
+    if (this.RenderedNodes.length === 0) return;
+    const bounds = this.computeVisualBounds();
+    const { Width, Height } = this.getViewportSize();
+    let scale: number;
+    if (preserveZoom) {
+      scale = this._zoomLevel;
+    } else {
+      const availW = Math.max(Width - FIT_PADDING_PX * 2, 100);
+      const availH = Math.max(Height - FIT_PADDING_PX * 2, 100);
+      const treeW = Math.max(bounds.MaxX - bounds.MinX, 1);
+      const treeH = Math.max(bounds.MaxY - bounds.MinY, 1);
+      scale = this.clampZoom(Math.min(availW / treeW, availH / treeH, 1.05));
+      this._zoomLevel = scale;
+    }
+    const centerX = (bounds.MinX + bounds.MaxX) / 2;
+    const centerY = (bounds.MinY + bounds.MaxY) / 2;
+    this.panX = Width / 2 - centerX * scale;
+    this.panY = Height / 2 - centerY * scale;
+    this.updateTransformString();
+    if (emit) this.ZoomChange.emit(scale);
+    this.cdr.markForCheck();
   }
 
   private applyActiveAutoFocus(): void {
