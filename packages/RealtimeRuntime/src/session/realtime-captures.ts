@@ -251,6 +251,8 @@ export class RealtimeCaptures {
     private screenDedup: { LastData: string; LastMimeType: string; LastSentAtMs: number } | null = null;
     /** Set synchronously during {@link ForceSendScreenFrame} so the forced frame bypasses unchanged-frame deduplication. */
     private forceNextScreenFrame = false;
+    /** When true, periodic ambient screen-share frames are paused (e.g. while an autonomous desktop goal runs) while keeping the share live. */
+    private screenAmbientPaused = false;
     /** Tracks whether the most recent synchronous forced screen capture was accepted by the arbiter. */
     private lastForcedScreenAccepted = false;
     private disposed = false;
@@ -379,6 +381,14 @@ export class RealtimeCaptures {
     }
 
     /**
+     * Pauses or resumes periodic ambient screen-share frames without stopping the active display
+     * capture. Forced frames ({@link ForceSendScreenFrame}) still send immediately while paused.
+     */
+    public SetScreenAmbientPaused(paused: boolean): void {
+        this.screenAmbientPaused = paused;
+    }
+
+    /**
      * Immediately captures and sends one fresh screen-share frame without waiting for the next 3s
      * interval tick, bypassing unchanged-frame deduplication (still subject to provider rate pacing).
      *
@@ -404,6 +414,7 @@ export class RealtimeCaptures {
         this.generation[kind]++;
         if (kind === 'screen') {
             this.screenDedup = null;
+            this.screenAmbientPaused = false;
         }
         const live = this.live[kind];
         this.live[kind] = null;
@@ -545,6 +556,10 @@ export class RealtimeCaptures {
         mimeType: string
     ): void {
         if (this.generation[kind] !== generation) {
+            return;
+        }
+        if (kind === 'screen' && this.screenAmbientPaused && !this.forceNextScreenFrame) {
+            this.options.OnFrameSkipped?.(kind);
             return;
         }
         const now = Date.now();
