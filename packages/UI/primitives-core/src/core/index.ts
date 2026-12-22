@@ -4,6 +4,7 @@
  */
 
 export * from './types.js';
+export * from './events.js';
 export * from './axis.js';
 export * from './document-seam.js';
 export * from './roving-tabindex.js';

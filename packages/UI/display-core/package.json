@@ -1,0 +1,72 @@
+{
+  "name": "@memberjunction/display-core",
+  "version": "6.3.0-edge.6",
+  "description": "Pure L0 framework-free, MJ-free display core: canonical dataset schema, persisted display configuration, smart defaults, availability evaluator, 13 projection & layout engines (including deterministic CPM Gantt, Graph, and Hierarchy), CSS design tokens, and catalog gates G1-G7.",
+  "type": "module",
+  "mjUILayer": "runtime",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles",
+    "/catalog",
+    "/schemas",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./events": {
+      "types": "./dist/events/index.d.ts",
+      "default": "./dist/events/index.js"
+    },
+    "./catalog": {
+      "types": "./dist/catalog/index.d.ts",
+      "default": "./dist/catalog/index.js"
+    },
+    "./display-tokens.css": "./styles/display-tokens.css",
+    "./styles/*": "./styles/*",
+    "./displays.json": "./catalog/displays.json",
+    "./tokens.json": "./catalog/tokens.json"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit",
+    "catalog:generate": "node dist/catalog/cli.js generate",
+    "gates:run": "node dist/catalog/cli.js gates"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Display",
+    "DataVisualization",
+    "Gantt",
+    "CPM",
+    "Kanban",
+    "Pivot",
+    "Graph",
+    "Hierarchy"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.6",
+    "ajv": "^8.18.0",
+    "css-tree": "^3.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
