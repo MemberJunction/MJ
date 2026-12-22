@@ -680,7 +680,16 @@ describe('test.yml — intra-package sharding & read-only next test cache seed (
             expect(out.turbo_filter).toBe('');
         });
 
-        it.each(['scripts/run-class-manifests.mjs', 'vitest.shared.ts', 'pnpm-lock.yaml', 'turbo.json', 'tsconfig.json', '.github/workflows/test.yml'])(
+        it.each([
+            'scripts/run-class-manifests.mjs',
+            'packages/CodeGenLib/src/Manifest/GenerateClassRegistrationsManifest.ts',
+            'packages/MJCLI/src/commands/codegen/manifest.ts',
+            'vitest.shared.ts',
+            'pnpm-lock.yaml',
+            'turbo.json',
+            'tsconfig.json',
+            '.github/workflows/test.yml',
+        ])(
             'a PR touching %s runs the full suite (is_full_suite=true)',
             (file) => {
                 const out = runScope('pull_request', ['packages/MJCore/src/index.ts', file]);
