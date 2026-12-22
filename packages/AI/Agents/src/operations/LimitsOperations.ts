@@ -52,6 +52,7 @@ import {
     type MJAIAgentRunEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import { ActiveRunGovernanceRegistry, type ResumeContinuationDispatchResult } from '../ActiveRunGovernanceRegistry';
 import { InstallDefaultResumeContinuationDispatcher } from '../DefaultResumeContinuationDispatcher';
 import {
@@ -546,7 +547,24 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             };
         }
 
-        const agentRun = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', user);
+        return MetadataProviderCapabilities.RunIsolated(provider, (runProvider) =>
+            this.resumeRun(runId, input, provider, runProvider, user),
+        );
+    }
+
+    /**
+     * Claims the paused run, dispatches its worker and commits `Running`. The run is read and saved through
+     * `runProvider`, because the worker saves the same run on `provider` at the same time: on one provider both saves
+     * share a transaction, and the refusal of one also undoes the other.
+     */
+    private async resumeRun(
+        runId: string,
+        input: LimitsResumePausedRunInput,
+        provider: IMetadataProvider,
+        runProvider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<LimitsResumePausedRunOutput> {
+        const agentRun = await runProvider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', user);
         const loaded = await agentRun.Load(runId);
         if (!loaded) {
             throw new Error(`Could not load paused MJ: AI Agent Runs record '${runId}'`);
@@ -594,7 +612,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
                     ApprovedByUserID: user.ID,
                     BudgetExtension: input.BudgetExtension,
                     DecisionNotes: input.DecisionNotes ?? null,
-                    Provider: provider,
+                    Provider: runProvider,
                     ContextUser: user,
                 });
             return {
@@ -645,7 +663,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         const preparation: RunawayResumePreparation = await checkpointManager.BuildResumePreparation({
             AgentRun: agentRun,
             BaseBudgets: baseBudgets,
-            Provider: provider,
+            Provider: runProvider,
             ContextUser: user,
         });
 
@@ -672,7 +690,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         }
 
         if (claim.Attempted && !claim.Saved) {
-            return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, priorStatus, priorData ?? null, provider, user, dispatchError);
+            return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, priorStatus, priorData ?? null, runProvider, user, dispatchError);
         }
 
         if (dispatchError || !dispatchResult || !dispatchResult.Dispatched) {
@@ -729,7 +747,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         if (dispatchResult.Claimed !== false && !dispatchResult.Completed && agentRun.Status === 'Paused') {
             const committed = await checkpointManager.TryCommitResumeRunningState({ AgentRun: agentRun, Preparation: preparation });
             if (!committed) {
-                return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, 'Paused', claimedData, provider, user);
+                return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, 'Paused', claimedData, runProvider, user);
             }
         }
 

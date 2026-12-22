@@ -552,6 +552,9 @@ importers:
       '@memberjunction/graph':
         specifier: 6.3.0-edge.6
         version: link:../../Graph
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.6
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.6
         version: link:../../Rubrics/Engine

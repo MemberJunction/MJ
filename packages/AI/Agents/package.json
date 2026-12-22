@@ -34,6 +34,7 @@
     "@memberjunction/generic-database-provider": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/graph": "6.3.0-edge.6",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.6",
     "@memberjunction/rubrics": "6.3.0-edge.6",
     "@memberjunction/search-engine": "6.3.0-edge.6",
     "@memberjunction/storage": "6.3.0-edge.6",

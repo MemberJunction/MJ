@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CODE_FALLBACK_LIMITS, type EntitySaveOptions, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, DatabaseProviderBase, type EntitySaveOptions, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import {
     AttachRunawayCheckpointToRunData,
     ExtractRunawayCheckpointFromRunData,
@@ -41,29 +41,70 @@ function checkpoint(): RunawayCheckpointState {
     };
 }
 
-/** One stored row. Reads see the last committed values. Saves take a row lock, compare like DetectFieldConcurrencyConflicts, then commit. */
+interface StoredRow { Status: string; Data: string | null }
+
+/** The transaction that is open on one provider, shared by every save that began while it is open. */
+interface OpenTransaction { Row: StoredRow; Saves: number; Locked: Promise<void>; Unlock: () => void }
+interface Connection { Transaction: OpenTransaction | null }
+
+/**
+ * One stored row. Reads see the last committed values. A save locks the row, compares like DetectFieldConcurrencyConflicts,
+ * writes, then commits. As in the database providers, saves that overlap on one provider share its transaction, and a
+ * refused save undoes everything written there since it began.
+ */
 class Store {
-    /** Called after each committed save. */
-    public OnCommit: ((row: { Status: string; Data: string | null }) => void) | null = null;
-    public Row = { Status: 'Paused', Data: AttachRunawayCheckpointToRunData(null, checkpoint()) as string | null };
+    /** Called after each commit that changed the row. */
+    public OnCommit: ((row: StoredRow) => void) | null = null;
+    public Row: StoredRow = { Status: 'Paused', Data: AttachRunawayCheckpointToRunData(null, checkpoint()) };
     private lock: Promise<void> = Promise.resolve();
     constructor(private readonly readMs: number, private readonly saveMs: number) {}
 
     public Provider(): IMetadataProvider {
-        return {
+        const connection: Connection = { Transaction: null };
+        return Object.setPrototypeOf({
             Authorizations: [],
-            GetEntityObject: vi.fn(async () => this.entity()),
+            GetEntityObject: vi.fn(async () => this.entity(connection)),
             RunView: vi.fn(async (p: { EntityName: string }) => ({
                 Success: true, Results: p.EntityName === 'MJ: AI Agents' ? [{ ID: AGENT_ID, Name: 'A' }] : [],
             })),
-        } as Partial<IMetadataProvider> as IMetadataProvider;
+            CreateIndependentInstance: async () => this.Provider(),
+            ReleaseIndependentInstance: async () => undefined,
+        }, DatabaseProviderBase.prototype);
     }
 
     public Claim() {
         return ExtractRunawayCheckpointFromRunData(this.Row.Data)?.HumanApproval.ResumeClaim;
     }
 
-    private entity(): MJAIAgentRunEntityExtended {
+    private begin(connection: Connection): OpenTransaction {
+        if (connection.Transaction) {
+            connection.Transaction.Saves++;
+            return connection.Transaction;
+        }
+        let unlock = () => {};
+        const free = this.lock;
+        this.lock = new Promise<void>((resolve) => { unlock = resolve; });
+        const tx: OpenTransaction = { Row: this.Row, Saves: 1, Locked: free.then(() => { tx.Row = this.Row; }), Unlock: unlock };
+        connection.Transaction = tx;
+        return tx;
+    }
+
+    private end(connection: Connection, tx: OpenTransaction): void {
+        if (--tx.Saves > 0) return;
+        connection.Transaction = null;
+        if (tx.Row !== this.Row) {
+            this.Row = tx.Row;
+            this.OnCommit?.(this.Row);
+        }
+        tx.Unlock();
+    }
+
+    private static conflict(opts: EntitySaveOptions | undefined, stored: StoredRow, next: StoredRow): string | undefined {
+        const base = opts?.ConcurrencyCheck === 'enforce' ? opts.ConcurrencyBaseline : undefined;
+        return base && (['Status', 'Data'] as const).find((k) => base[k] !== next[k] && stored[k] !== base[k] && stored[k] !== next[k]);
+    }
+
+    private entity(connection: Connection): MJAIAgentRunEntityExtended {
         const store = this;
         const e = {
             ID: RUN_ID, AgentID: AGENT_ID, UserID: USER.ID, Status: '', Data: null as string | null, RunawayCheckpoint: null as RunawayCheckpointState | null,
@@ -76,24 +117,18 @@ class Store {
             },
             async Save(opts?: EntitySaveOptions) {
                 const next = { Status: e.Status, Data: e.Data };
-                const run = store.lock.then(async () => {
-                    await sleep(store.saveMs / 2);
-                    const base = opts?.ConcurrencyBaseline;
-                    if (opts?.ConcurrencyCheck === 'enforce' && base) {
-                        for (const k of ['Status', 'Data'] as const) {
-                            if (base[k] !== next[k] && store.Row[k] !== base[k] && store.Row[k] !== next[k]) {
-                                e.LatestResult.CompleteMessage = `Concurrent modification conflict for ${k}`;
-                                return false;
-                            }
-                        }
-                    }
-                    await sleep(store.saveMs / 2);
-                    store.Row = next;
-                    store.OnCommit?.(next);
-                    return true;
-                });
-                store.lock = run.then(() => undefined);
-                return run;
+                const tx = store.begin(connection);
+                await tx.Locked;
+                const savepoint = tx.Row;
+                await sleep(store.saveMs / 2);
+                const conflict = Store.conflict(opts, tx.Row, next);
+                if (conflict) {
+                    e.LatestResult.CompleteMessage = `Concurrent modification conflict for ${conflict}`;
+                }
+                tx.Row = conflict ? savepoint : next;
+                await sleep(conflict ? 0 : store.saveMs / 2);
+                store.end(connection, tx);
+                return !conflict;
             },
         };
         return e as Partial<MJAIAgentRunEntityExtended> as MJAIAgentRunEntityExtended;
