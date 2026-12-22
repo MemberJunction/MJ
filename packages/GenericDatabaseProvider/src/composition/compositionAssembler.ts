@@ -1,7 +1,7 @@
-import type { SQLDialect } from '@memberjunction/sql-dialect';
+import type { RowCapForm, SQLDialect } from '@memberjunction/sql-dialect';
 import {
     AnalyzePagingShape, AnalyzeTopLevelOrderBy, HoistCTEs, IsKeyword, LexSQL, RenameCTE, SignificantTokens, SplitLeadingCTEs,
-    SqlDocument, StripOrderBy,
+    SqlDocument, SqlTokens, StripOrderBy,
 } from '@memberjunction/sql-parser';
 import type { EditSet, QueryExpression } from '@memberjunction/sql-parser';
 import { SymbolTable } from '../symbolTable.js';
@@ -42,9 +42,11 @@ interface StatementParts {
  *   (only the declaration and the references the scope analysis binds to it). Its top-level ORDER
  *   BY is removed when the dialect forbids one in a CTE and it has no TOP / OFFSET / FETCH / FOR
  *   XML or JSON of its own. Its query hints move to the outer statement; semicolons are trimmed.
- *   Where the dialect has a keyword that keeps a CTE inline (PostgreSQL's `NOT MATERIALIZED`), the
- *   instance CTE carries it, so an instance read more than once is still filtered through its
- *   tables' indexes instead of being computed in full first. Hoisted CTEs keep their own text.
+ *   Where the dialect has the keywords, the instance CTE is marked to stay inline (PostgreSQL's
+ *   `NOT MATERIALIZED`), so an instance read more than once is still filtered through its tables'
+ *   indexes instead of being computed in full first. An instance whose own SQL caps rows anywhere
+ *   (`LIMIT`, `OFFSET`, `FETCH`, `TOP`) is marked to be computed once (`MATERIALIZED`) instead, so
+ *   every reference sees the same rows when its ORDER BY has ties. Hoisted CTEs keep their own text.
  * - One WITH clause: instances dependencies first, then the outer query's own CTEs, opened with
  *   the dialect's recursive keyword when any CTE needs it.
  * - A statement the structural parser cannot read completely (T-SQL `JOIN … JOIN … ON … ON`,
@@ -62,7 +64,7 @@ export class CompositionAssembler {
         for (const instance of instances) {
             const renamed = renameCollisions(withoutStatementSemicolons(instance.RenderedSQL, dialect), dialect, symbols);
             const parts = splitStatement(renamed, dialect, { TakeHints: true, StripOrderBy: !dialect.AllowsOrderByInCTE, Label: instance.Path.FullPath });
-            definitions.push(...parts.Definitions, instanceDefinition(instance.CTEName, parts.Body, dialect));
+            definitions.push(...parts.Definitions, instanceDefinition(instance.CTEName, parts.Body, capsRowsAnywhere(renamed, dialect), dialect));
             hints.push(...parts.Hints);
             recursive = recursive || parts.Recursive;
             assembled.push({ Instance: instance, OrderByStripped: parts.OrderByStripped, InnerCTEsHoisted: parts.Definitions.length });
@@ -73,10 +75,30 @@ export class CompositionAssembler {
     }
 }
 
-/** An instance's CTE definition, marked to stay inline where the dialect has a keyword for it. */
-function instanceDefinition(name: string, body: string, dialect: SQLDialect): string {
-    const inline = dialect.Grammar.InlineCTEKeyword;
-    return `${name} AS ${inline ? `${inline} ` : ''}(\n${body}\n)`;
+/**
+ * An instance's CTE definition. Where the dialect has the keywords, it is marked to stay inline so
+ * the outer query's filters reach its tables, unless its own SQL caps rows: a capped query run once
+ * per reference can pick different tied rows each time, so it is marked to be computed once.
+ */
+function instanceDefinition(name: string, body: string, rowCapped: boolean, dialect: SQLDialect): string {
+    const keyword = rowCapped ? dialect.Grammar.MaterializeCTEKeyword : dialect.Grammar.InlineCTEKeyword;
+    return `${name} AS ${keyword ? `${keyword} ` : ''}(\n${body}\n)`;
+}
+
+/** The keywords each row-cap form is written with. */
+const ROW_CAP_KEYWORDS: Readonly<Record<RowCapForm, readonly string[]>> = {
+    'top': ['TOP'],
+    'limit-offset': ['LIMIT', 'OFFSET'],
+    'offset-fetch': ['OFFSET', 'FETCH'],
+};
+
+/**
+ * Whether a statement caps rows anywhere, at any depth (its body, its own CTEs, derived tables and
+ * correlated subqueries), with a row-cap keyword of the dialect. Comments and literals do not count.
+ */
+function capsRowsAnywhere(text: string, dialect: SQLDialect): boolean {
+    const keywords = new Set(dialect.Grammar.RowCapForms.flatMap(form => ROW_CAP_KEYWORDS[form]));
+    return SqlTokens.Lex(text, dialect).Significant().some(t => t.Kind === 'Word' && keywords.has(t.Text.toUpperCase()));
 }
 
 /** The outer statement split for assembly, with the instances' hints merged into it. */
