@@ -43,6 +43,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
 import type { RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { ViewOperationsHandler } from '../rest/ViewOperationsHandler.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
 
 // ─── Fixtures ───────────────────────────────────────────────────────────────
 
@@ -77,6 +78,15 @@ describe('ViewOperationsHandler.runView', () => {
         expect(outcome.success).toBe(true);
         expect(outcome.result).toBe(OK_RESULT as unknown as RunViewResult);
         expect(mockRunViewFn).toHaveBeenCalledWith(params, user);
+    });
+
+    it('returns the fixed message for a failed view and logs the provider message', async () => {
+        mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: 'provider detail 7f3a' });
+
+        const outcome = await ViewOperationsHandler.runView({ EntityName: 'Customers' }, makeUser());
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
     });
 
     it('fails when the entity does not exist — and never executes the view', async () => {

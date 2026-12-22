@@ -4,6 +4,7 @@ import {
 } from '@memberjunction/core';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { ClientSafeViewResult } from '../generic/viewQueryFailure.js';
 
 /**
  * View Operations Implementation for REST endpoints
@@ -224,7 +225,7 @@ export class ViewOperationsHandler {
      */
     private static projectResult(result: RunViewResult, entity: EntityInfo, user: UserInfo, md: Metadata): RunViewResult {
         if (!result?.Results?.length) {
-            return result;
+            return ClientSafeViewResult(result, entity.Name);
         }
         const rows = ProjectEntityValueRowsForUser(md, entity, result.Results as Record<string, unknown>[], user) ?? result.Results;
         return rows === result.Results ? result : { ...result, Results: rows };
