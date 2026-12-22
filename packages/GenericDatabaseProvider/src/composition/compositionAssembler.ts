@@ -42,6 +42,9 @@ interface StatementParts {
  *   (only the declaration and the references the scope analysis binds to it). Its top-level ORDER
  *   BY is removed when the dialect forbids one in a CTE and it has no TOP / OFFSET / FETCH / FOR
  *   XML or JSON of its own. Its query hints move to the outer statement; semicolons are trimmed.
+ *   Where the dialect has a keyword that keeps a CTE inline (PostgreSQL's `NOT MATERIALIZED`), the
+ *   instance CTE carries it, so an instance read more than once is still filtered through its
+ *   tables' indexes instead of being computed in full first. Hoisted CTEs keep their own text.
  * - One WITH clause: instances dependencies first, then the outer query's own CTEs, opened with
  *   the dialect's recursive keyword when any CTE needs it.
  * - A statement the structural parser cannot read completely (T-SQL `JOIN … JOIN … ON … ON`,
@@ -59,7 +62,7 @@ export class CompositionAssembler {
         for (const instance of instances) {
             const renamed = renameCollisions(withoutStatementSemicolons(instance.RenderedSQL, dialect), dialect, symbols);
             const parts = splitStatement(renamed, dialect, { TakeHints: true, StripOrderBy: !dialect.AllowsOrderByInCTE, Label: instance.Path.FullPath });
-            definitions.push(...parts.Definitions, `${instance.CTEName} AS (\n${parts.Body}\n)`);
+            definitions.push(...parts.Definitions, instanceDefinition(instance.CTEName, parts.Body, dialect));
             hints.push(...parts.Hints);
             recursive = recursive || parts.Recursive;
             assembled.push({ Instance: instance, OrderByStripped: parts.OrderByStripped, InnerCTEsHoisted: parts.Definitions.length });
@@ -68,6 +71,12 @@ export class CompositionAssembler {
         const keyword = (recursive || outer.Recursive) && dialect.Grammar.RecursiveKeyword ? `WITH ${dialect.Grammar.RecursiveKeyword}` : 'WITH';
         return { SQL: `${keyword} ${[...definitions, ...outer.Definitions].join(',\n')}\n${outer.Main}`, Instances: assembled };
     }
+}
+
+/** An instance's CTE definition, marked to stay inline where the dialect has a keyword for it. */
+function instanceDefinition(name: string, body: string, dialect: SQLDialect): string {
+    const inline = dialect.Grammar.InlineCTEKeyword;
+    return `${name} AS ${inline ? `${inline} ` : ''}(\n${body}\n)`;
 }
 
 /** The outer statement split for assembly, with the instances' hints merged into it. */
