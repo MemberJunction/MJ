@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { Metadata, RunView, IRunViewProvider, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { DateCellDayKey } from '../../shared/date-cell';
 import {
   MJCompanyIntegrationEntityMapEntity,
@@ -281,13 +281,6 @@ export function ResolveIntegrationIcon(name: string, entityIcon?: string | null)
   // Fall back to pattern-based name matching
   const match = INTEGRATION_ICON_MAP.find(m => m.Pattern.test(name));
   return match ? match.Icon : 'fa-solid fa-plug';
-}
-
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Returns true when `value` is a syntactically valid UUID string safe for SQL filter interpolation. */
-export function IsValidUUID(value: string | null | undefined): value is string {
-  return typeof value === 'string' && UUID_REGEX.test(value.trim());
 }
 
 /**

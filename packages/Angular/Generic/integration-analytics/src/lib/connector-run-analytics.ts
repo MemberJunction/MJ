@@ -91,17 +91,7 @@ export function ParseConnectorRunAnalytics(json: string | null | undefined): MJC
     if (!isRecord(parsed) || !isRecord(parsed['Http']) || !Array.isArray(parsed['Objects'])) return null;
     const value = parsed as Partial<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics> &
         Pick<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics, 'Http' | 'Objects'>;
-    const rawHttp = value.Http as Partial<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics['Http']> & Record<string, unknown>;
-    const p50 = typeof rawHttp.ResponseTimeP50Ms === 'number'
-        ? rawHttp.ResponseTimeP50Ms
-        : typeof rawHttp['P50Ms'] === 'number'
-            ? (rawHttp['P50Ms'] as number)
-            : null;
-    const p95 = typeof rawHttp.ResponseTimeP95Ms === 'number'
-        ? rawHttp.ResponseTimeP95Ms
-        : typeof rawHttp['P95Ms'] === 'number'
-            ? (rawHttp['P95Ms'] as number)
-            : null;
+    const rawHttp = value.Http as Partial<MJCompanyIntegrationRunEntity_IConnectorRunAnalytics['Http']>;
     return {
         Http: {
             Calls: typeof rawHttp.Calls === 'number' ? rawHttp.Calls : 0,
@@ -110,8 +100,8 @@ export function ParseConnectorRunAnalytics(json: string | null | undefined): MJC
             RateLimitHits: typeof rawHttp.RateLimitHits === 'number' ? rawHttp.RateLimitHits : 0,
             RetryAfterSeen: typeof rawHttp.RetryAfterSeen === 'number' ? rawHttp.RetryAfterSeen : 0,
             AuthFailures: typeof rawHttp.AuthFailures === 'number' ? rawHttp.AuthFailures : 0,
-            ResponseTimeP50Ms: p50,
-            ResponseTimeP95Ms: p95,
+            ResponseTimeP50Ms: typeof rawHttp.ResponseTimeP50Ms === 'number' ? rawHttp.ResponseTimeP50Ms : null,
+            ResponseTimeP95Ms: typeof rawHttp.ResponseTimeP95Ms === 'number' ? rawHttp.ResponseTimeP95Ms : null,
         },
         Objects: value.Objects,
         FailureCause: value.FailureCause ?? null,
@@ -188,6 +178,36 @@ export function BuildConnectorDriftRows(analytics: MJCompanyIntegrationRunEntity
         UndeclaredFieldCount: typeof d.UndeclaredFieldCount === 'number' ? d.UndeclaredFieldCount : 0,
         MissingDeclaredFieldCount: Array.isArray(d.MissingDeclaredFieldIDs) ? d.MissingDeclaredFieldIDs.length : 0,
     }));
+}
+
+/** Aggregated drift counts for one run's analytics payload. */
+export interface ConnectorDriftCounts {
+    FieldDriftCount: number;
+    UndeclaredObjectCount: number;
+    TotalDriftCount: number;
+}
+
+/** Counts undeclared fields, missing declared fields, and undeclared objects for a single run. */
+export function CountConnectorRunDrift(
+    analytics: MJCompanyIntegrationRunEntity_IConnectorRunAnalytics | null | undefined
+): ConnectorDriftCounts {
+    if (!analytics) {
+        return { FieldDriftCount: 0, UndeclaredObjectCount: 0, TotalDriftCount: 0 };
+    }
+    const driftRows = BuildConnectorDriftRows(analytics);
+    const fieldDrift = driftRows.reduce(
+        (sum, d) =>
+            sum +
+            (Number.isFinite(d.UndeclaredFieldCount) ? d.UndeclaredFieldCount : 0) +
+            (Number.isFinite(d.MissingDeclaredFieldCount) ? d.MissingDeclaredFieldCount : 0),
+        0
+    );
+    const undeclaredObjects = Number.isFinite(analytics.UndeclaredObjectCount) ? analytics.UndeclaredObjectCount : 0;
+    return {
+        FieldDriftCount: fieldDrift,
+        UndeclaredObjectCount: undeclaredObjects,
+        TotalDriftCount: fieldDrift + undeclaredObjects,
+    };
 }
 
 /** Display label for a failure cause. A dash when there is no failure. */

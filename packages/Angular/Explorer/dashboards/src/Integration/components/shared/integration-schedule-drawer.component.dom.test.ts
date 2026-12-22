@@ -147,4 +147,22 @@ describe('IntegrationScheduleDrawerComponent (DOM)', () => {
     expect(mockData.DeleteIntegrationSchedule).toHaveBeenCalledWith(existing.ID, CONN_A);
     expect(deletedSpy).toHaveBeenCalledTimes(1);
   });
+
+  it('matches DefaultConnectionID case-insensitively via UUIDsEqual when deriving default schedule name', () => {
+    const fixture = RenderComponentFixture(IntegrationScheduleDrawerComponent, {
+      imports: [IntegrationScheduleDrawerComponent],
+      providers: [
+        { provide: IntegrationDataService, useValue: mockData },
+        { provide: IntegrationFeedbackService, useValue: feedback },
+      ],
+      setup: instance => {
+        instance.Connections = CONNECTIONS;
+        instance.DefaultConnectionID = CONN_A.toLowerCase();
+        instance.Open = true;
+        instance.ngOnChanges({ Open: new SimpleChange(false, true, true) });
+      },
+    });
+
+    expect(fixture.componentInstance.Name).toBe('HubSpot CRM Sync');
+  });
 });

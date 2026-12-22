@@ -84,18 +84,24 @@ describe('ExtractOverviewAnalyticsSignals', () => {
     expect(driftAlert?.ConnectionName).toBe('HubSpot CRM');
     // 3 undeclared fields + 1 missing declared field + 1 undeclared object = 5
     expect(driftAlert?.Count).toBe(5);
+    expect(driftAlert?.Subtitle).toBe('4 drifted fields · 1 undeclared object');
   });
 
-  it('falls back to legacy Objects[].Drift and shorthand Http.P95Ms payloads', () => {
-    const legacyPayload = JSON.stringify({
-      Http: { Calls: 10, RateLimitHits: 0, P50Ms: 80, P95Ms: 410 },
-      Objects: [
+  it('reports singular drifted field wording when only one missing declared field is present', () => {
+    const payload = JSON.stringify({
+      Http: { Calls: 10, RateLimitHits: 0, ResponseTimeP50Ms: 80, ResponseTimeP95Ms: 410 },
+      Objects: [],
+      FailureCause: null,
+      Drift: [
         {
           ObjectID: 'accounts',
-          Drift: { UndeclaredFieldCount: 2, MissingDeclaredFieldCount: 0 },
+          UndeclaredFieldNames: [],
+          UndeclaredFieldCount: 0,
+          MissingDeclaredFieldIDs: ['missing-1'],
         },
       ],
-      FailureCause: null,
+      UndeclaredObjectNames: [],
+      UndeclaredObjectCount: 0,
     });
 
     const runs: RawRunWithAnalytics[] = [
@@ -103,7 +109,7 @@ describe('ExtractOverviewAnalyticsSignals', () => {
         ID: 'R1000000-0000-4000-8000-000000000002',
         CompanyIntegrationID: CONN_STRIPE,
         Status: 'Success',
-        AnalyticsJSON: legacyPayload,
+        AnalyticsJSON: payload,
       }),
     ];
 
@@ -115,7 +121,8 @@ describe('ExtractOverviewAnalyticsSignals', () => {
 
     expect(httpSummary.MaxP95Ms).toBe(410);
     const driftAlert = driftAlerts.find(a => a.Kind === 'drift');
-    expect(driftAlert?.Count).toBe(2);
+    expect(driftAlert?.Count).toBe(1);
+    expect(driftAlert?.Subtitle).toBe('1 drifted field');
   });
 
   it('suppresses telemetry metrics and drift alerts when includeTelemetry is false while keeping latest-run error alerts', () => {

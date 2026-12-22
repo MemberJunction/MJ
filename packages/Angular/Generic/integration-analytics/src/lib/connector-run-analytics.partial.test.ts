@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BuildConnectorDriftRows,
+  CountConnectorRunDrift,
   HTTPStatusCounts,
   ParseConnectorRunAnalytics,
 } from './connector-run-analytics';
@@ -25,23 +26,34 @@ describe('connector-run-analytics partial payload resilience', () => {
     expect(parsed!.Http.ResponseTimeP95Ms).toBeNull();
   });
 
-  it('falls back to shorthand Http.P50Ms and Http.P95Ms while preferring canonical ResponseTimeP50Ms/P95Ms', () => {
-    const shorthand = ParseConnectorRunAnalytics(
+  it('reads canonical ResponseTimeP50Ms/P95Ms and aggregates drift counts via CountConnectorRunDrift', () => {
+    const parsed = ParseConnectorRunAnalytics(
       JSON.stringify({
-        Http: { Calls: 5, P50Ms: 42, P95Ms: 180 },
+        Http: { Calls: 5, ResponseTimeP50Ms: 99, ResponseTimeP95Ms: 900 },
         Objects: [],
+        Drift: [
+          {
+            ObjectID: 'obj-1',
+            UndeclaredFieldNames: ['a', 'b', 'c'],
+            UndeclaredFieldCount: 3,
+            MissingDeclaredFieldIDs: ['field-missing-1'],
+          },
+        ],
+        UndeclaredObjectNames: ['extra_obj'],
+        UndeclaredObjectCount: 1,
       })
     );
-    expect(shorthand?.Http.ResponseTimeP50Ms).toBe(42);
-    expect(shorthand?.Http.ResponseTimeP95Ms).toBe(180);
-
-    const canonicalWins = ParseConnectorRunAnalytics(
-      JSON.stringify({
-        Http: { Calls: 5, P50Ms: 42, P95Ms: 180, ResponseTimeP50Ms: 99, ResponseTimeP95Ms: 900 },
-        Objects: [],
-      })
-    );
-    expect(canonicalWins?.Http.ResponseTimeP50Ms).toBe(99);
-    expect(canonicalWins?.Http.ResponseTimeP95Ms).toBe(900);
+    expect(parsed?.Http.ResponseTimeP50Ms).toBe(99);
+    expect(parsed?.Http.ResponseTimeP95Ms).toBe(900);
+    expect(CountConnectorRunDrift(parsed)).toEqual({
+      FieldDriftCount: 4,
+      UndeclaredObjectCount: 1,
+      TotalDriftCount: 5,
+    });
+    expect(CountConnectorRunDrift(null)).toEqual({
+      FieldDriftCount: 0,
+      UndeclaredObjectCount: 0,
+      TotalDriftCount: 0,
+    });
   });
 });

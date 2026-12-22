@@ -225,11 +225,14 @@ describe('IntegrationDataService', () => {
 
     it('LoadRunHistory omits ProgressJSON from bulk query, fetches it only for In Progress runs, and resolves live TotalRecords', async () => {
       const svc = createService();
+      const ciId = 'C1000000-0000-4000-8000-000000000001';
+      const liveRunId = 'R1000000-0000-4000-8000-000000000001';
+      const oldRunId = 'R1000000-0000-4000-8000-000000000002';
       const { provider, calls } = makeRunViewProvider((params) => {
         if (params.Fields?.includes('ProgressJSON')) {
           return {
             Success: true,
-            Results: [{ ID: 'run-live', ProgressJSON: JSON.stringify({ RecordsProcessed: 777 }) }],
+            Results: [{ ID: liveRunId, ProgressJSON: JSON.stringify({ RecordsProcessed: 777 }) }],
             UserViewRunID: '',
             RowCount: 1,
             TotalRowCount: 1,
@@ -240,8 +243,8 @@ describe('IntegrationDataService', () => {
         return {
           Success: true,
           Results: [
-            createRun({ ID: 'run-live', CompanyIntegrationID: 'ci-1', Status: 'In Progress', TotalRecords: 0 }),
-            createRun({ ID: 'run-old', CompanyIntegrationID: 'ci-1', Status: 'Success', TotalRecords: 300 }),
+            createRun({ ID: liveRunId, CompanyIntegrationID: ciId, Status: 'In Progress', TotalRecords: 0 }),
+            createRun({ ID: oldRunId, CompanyIntegrationID: ciId, Status: 'Success', TotalRecords: 300 }),
           ],
           UserViewRunID: '',
           RowCount: 2,
@@ -251,24 +254,27 @@ describe('IntegrationDataService', () => {
         };
       });
 
-      const history = await svc.LoadRunHistory('ci-1', 10, provider);
+      const history = await svc.LoadRunHistory(ciId, 10, provider);
       expect(calls).toHaveLength(2);
       expect(calls[0].Fields).not.toContain('ProgressJSON');
       expect(calls[1].Fields).toEqual(['ID', 'ProgressJSON']);
       expect(calls[1].ExtraFilter).toContain("Status='In Progress'");
-      expect(calls[1].ExtraFilter).toContain('run-live');
-      expect(calls[1].ExtraFilter).not.toContain('run-old');
-      expect(history.find(r => r.ID === 'run-live')?.TotalRecords).toBe(777);
-      expect(history.find(r => r.ID === 'run-old')?.TotalRecords).toBe(300);
+      expect(calls[1].ExtraFilter).toContain(liveRunId);
+      expect(calls[1].ExtraFilter).not.toContain(oldRunId);
+      expect(history.find(r => r.ID === liveRunId)?.TotalRecords).toBe(777);
+      expect(history.find(r => r.ID === oldRunId)?.TotalRecords).toBe(300);
     });
 
     it('LoadRecentRuns, LoadDailyRecordCounts, and GetLastSyncForEntity omit ProgressJSON from primary queries', async () => {
       const svc = createService();
+      const ciId = 'C1000000-0000-4000-8000-000000000001';
+      const entityId = 'E1000000-0000-4000-8000-000000000001';
+      const runId = 'R1000000-0000-4000-8000-000000000003';
       const { provider, calls } = makeRunViewProvider((params) => {
         if (params.EntityName === 'MJ: Company Integration Run Details') {
           return {
             Success: true,
-            Results: [{ EntityID: 'ent-1' }],
+            Results: [{ EntityID: entityId }],
             UserViewRunID: '',
             RowCount: 1,
             TotalRowCount: 1,
@@ -278,7 +284,7 @@ describe('IntegrationDataService', () => {
         }
         return {
           Success: true,
-          Results: [createRun({ ID: 'run-1', Status: 'Success', TotalRecords: 120, StartedAt: new Date().toISOString() })],
+          Results: [createRun({ ID: runId, CompanyIntegrationID: ciId, Status: 'Success', TotalRecords: 120, StartedAt: new Date().toISOString() })],
           UserViewRunID: '',
           RowCount: 1,
           TotalRowCount: 1,
@@ -289,13 +295,30 @@ describe('IntegrationDataService', () => {
 
       await svc.LoadRecentRuns(10, provider);
       await svc.LoadDailyRecordCounts(7, provider);
-      await svc.GetLastSyncForEntity('ci-1', 'ent-1', provider);
+      await svc.GetLastSyncForEntity(ciId, entityId, provider);
 
       const runQueries = calls.filter(c => c.EntityName === 'MJ: Company Integration Runs');
       expect(runQueries).toHaveLength(3);
       for (const q of runQueries) {
         expect(q.Fields).not.toContain('ProgressJSON');
       }
+    });
+
+    it('LoadRunDetails rejects malformed non-UUID run IDs without issuing a RunView query', async () => {
+      const svc = createService();
+      const { provider, calls } = makeRunViewProvider(() => ({
+        Success: true,
+        Results: [],
+        UserViewRunID: '',
+        RowCount: 0,
+        TotalRowCount: 0,
+        ExecutionTime: 1,
+        ErrorMessage: '',
+      }));
+
+      const details = await svc.LoadRunDetails("not-a-uuid' OR 1=1--", provider);
+      expect(details).toEqual([]);
+      expect(calls).toHaveLength(0);
     });
   });
 });

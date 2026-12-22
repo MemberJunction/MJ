@@ -110,8 +110,7 @@ Registered in `metadata/applications/.integrations-application.json`:
 {
     "DefaultNavItems": [
         { "Label": "Overview", "DriverClass": "IntegrationOverview", "isDefault": true },
-        { "Label": "Pipelines", "DriverClass": "IntegrationPipelines" },
-        { "Label": "Connections", "DriverClass": "IntegrationConnections" },
+        { "Label": "Integrations", "DriverClass": "IntegrationConnections" },
         { "Label": "Activity", "DriverClass": "IntegrationActivity" },
         { "Label": "Schedules", "DriverClass": "IntegrationSchedules" }
     ]

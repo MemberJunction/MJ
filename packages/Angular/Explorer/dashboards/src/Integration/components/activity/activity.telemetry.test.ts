@@ -132,4 +132,102 @@ describe('ActivityComponent — consolidated telemetry mode, 90d range, canonica
     const runsCall = setAgentContext.mock.calls.at(-1)?.[1] as Record<string, unknown>;
     expect(runsCall?.['Surface']).toBe('Activity');
   });
+
+  it('applies the 90d date cutoff distinct from 30d', () => {
+    const { component } = createActivityHarness(true);
+    const dayMs = 24 * 60 * 60 * 1000;
+    const sixtyDaysAgo = new Date(Date.now() - 60 * dayMs).toISOString();
+    const hundredDaysAgo = new Date(Date.now() - 100 * dayMs).toISOString();
+
+    component.AllRuns = [
+      {
+        ID: 'R1000000-0000-4000-8000-000000000010',
+        CompanyIntegrationID: 'C1000000-0000-4000-8000-000000000001',
+        StartedAt: sixtyDaysAgo,
+        EndedAt: sixtyDaysAgo,
+        TotalRecords: 50,
+        Status: 'Success',
+        ErrorLog: null,
+        Integration: 'HubSpot',
+        Company: 'Acme',
+        RunByUser: 'System',
+      },
+      {
+        ID: 'R1000000-0000-4000-8000-000000000011',
+        CompanyIntegrationID: 'C1000000-0000-4000-8000-000000000001',
+        StartedAt: hundredDaysAgo,
+        EndedAt: hundredDaysAgo,
+        TotalRecords: 20,
+        Status: 'Success',
+        ErrorLog: null,
+        Integration: 'HubSpot',
+        Company: 'Acme',
+        RunByUser: 'System',
+      },
+    ];
+
+    component.DateFilter = '30d';
+    component.ApplyFilters();
+    expect(component.FilteredRuns).toHaveLength(0);
+
+    component.DateFilter = '90d';
+    component.ApplyFilters();
+    expect(component.FilteredRuns).toHaveLength(1);
+    expect(component.FilteredRuns[0].ID).toBe('R1000000-0000-4000-8000-000000000010');
+  });
+
+  it('issues a parallel AnalyticsJSON IS NOT NULL query when HasTelemetryAccess is true', async () => {
+    const { component } = createActivityHarness(true);
+    const internals = component as unknown as Record<string, unknown>;
+    internals['dataService'] = {
+      EnrichInProgressRuns: vi.fn(async (rows: unknown[]) => rows),
+      ResolveEffectiveTotalRecords: vi.fn((r: { TotalRecords: number }) => r.TotalRecords),
+      ComputeRelativeTime: vi.fn(() => '2m ago'),
+      ComputeKPIs: vi.fn(() => ({ TotalIntegrations: 1, ActiveSyncs: 0, RecordsSyncedToday: 0, ErrorRate: 0 })),
+    };
+
+    const capturedFilters: string[] = [];
+    const fakeRunViewProvider = {
+      RunView: vi.fn(async (params: { ExtraFilter?: string }) => {
+        capturedFilters.push(params.ExtraFilter ?? '');
+        if (params.ExtraFilter === 'AnalyticsJSON IS NOT NULL') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'R1000000-0000-4000-8000-000000000099',
+                CompanyIntegrationID: 'C1000000-0000-4000-8000-000000000001',
+                StartedAt: new Date().toISOString(),
+                EndedAt: new Date().toISOString(),
+                TotalRecords: 10,
+                Status: 'Success',
+                ErrorLog: null,
+                Integration: 'HubSpot',
+                Company: 'Acme',
+                RunByUser: 'System',
+                AnalyticsJSON: JSON.stringify({
+                  Http: { Calls: 4, RateLimitHits: 0, ResponseTimeP95Ms: 120 },
+                  Objects: [],
+                  FailureCause: null,
+                  Drift: [],
+                  UndeclaredObjectNames: [],
+                  UndeclaredObjectCount: 0,
+                }),
+              },
+            ],
+            ErrorMessage: '',
+          };
+        }
+        return { Success: true, Results: [], ErrorMessage: '' };
+      }),
+      RunViews: vi.fn(async () => []),
+    };
+
+    const loadAllRuns = internals['loadAllRuns'] as (provider: unknown) => Promise<unknown[]>;
+    await loadAllRuns.call(component, fakeRunViewProvider);
+
+    expect(capturedFilters).toContain('AnalyticsJSON IS NOT NULL');
+    expect(component.AllAnalyticsRows).toHaveLength(1);
+    expect(component.AllAnalyticsRows[0].RunID).toBe('R1000000-0000-4000-8000-000000000099');
+  });
 });

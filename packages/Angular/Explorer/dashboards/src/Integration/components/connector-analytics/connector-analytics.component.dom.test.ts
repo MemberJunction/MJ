@@ -187,4 +187,32 @@ describe('ConnectorAnalyticsComponent (DOM)', () => {
     expect(fixture.nativeElement.textContent).not.toContain('No connector runs would be sent');
     expect(Query(fixture, '.share-preview-error [data-action="close-share-preview"]')).not.toBeNull();
   });
+
+  it('computes TotalDriftCount from canonical top-level Drift and UndeclaredObjectCount', async () => {
+    const driftRun: ConnectorRunRecord = {
+      ID: 'R1000000-0000-4000-8000-000000000009',
+      CompanyIntegrationID: 'C1000000-0000-4000-8000-000000000001',
+      Integration: 'Apollo',
+      Status: 'Success',
+      StartedAt: new Date(Date.now() - HOUR).toISOString(),
+      AnalyticsJSON: JSON.stringify({
+        Http: { Calls: 9, StatusCodes: { '200': 9 }, Retries: 0, RateLimitHits: 0, RetryAfterSeen: 0, AuthFailures: 0, ResponseTimeP50Ms: 50, ResponseTimeP95Ms: 250 },
+        Objects: [],
+        FailureCause: null,
+        Drift: [
+          {
+            ObjectID: 'obj-contacts',
+            UndeclaredFieldNames: ['f1', 'f2'],
+            UndeclaredFieldCount: 2,
+            MissingDeclaredFieldIDs: ['missing-1'],
+          },
+        ],
+        UndeclaredObjectNames: ['extra_table'],
+        UndeclaredObjectCount: 1,
+      }),
+    };
+    const fixture = await renderLoaded([driftRun]);
+    expect(fixture.componentInstance.TotalDriftCount).toBe(4);
+    expect(fixture.componentInstance.MaxP95Ms).toBe(250);
+  });
 });

@@ -3,7 +3,7 @@ import { IRunViewProvider, RunView } from '@memberjunction/core';
 import { IndexByUUID } from '@memberjunction/global';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import {
-  BuildConnectorDriftRows,
+  CountConnectorRunDrift,
   ParseConnectorRunAnalytics,
   UserCanViewConnectorAnalytics,
 } from '@memberjunction/ng-integration-analytics';
@@ -138,27 +138,8 @@ export function ExtractOverviewAnalyticsSignals(
       causeCounts.set(parsed.FailureCause, (causeCounts.get(parsed.FailureCause) ?? 0) + 1);
     }
 
-    const driftRows = BuildConnectorDriftRows(parsed);
-    let driftFields = driftRows.reduce(
-      (sum, d) =>
-        sum +
-        (Number.isFinite(d.UndeclaredFieldCount) ? d.UndeclaredFieldCount : 0) +
-        (Number.isFinite(d.MissingDeclaredFieldCount) ? d.MissingDeclaredFieldCount : 0),
-      0
-    );
-    if (driftFields === 0) {
-      for (const obj of parsed.Objects as unknown as Array<Record<string, unknown>>) {
-        const legacyDrift = obj['Drift'] as Record<string, unknown> | undefined;
-        if (typeof legacyDrift?.['UndeclaredFieldCount'] === 'number' && Number.isFinite(legacyDrift['UndeclaredFieldCount'])) {
-          driftFields += legacyDrift['UndeclaredFieldCount'];
-        }
-        if (typeof legacyDrift?.['MissingDeclaredFieldCount'] === 'number' && Number.isFinite(legacyDrift['MissingDeclaredFieldCount'])) {
-          driftFields += legacyDrift['MissingDeclaredFieldCount'];
-        }
-      }
-    }
-    const undeclaredObjs = Number.isFinite(parsed.UndeclaredObjectCount) ? parsed.UndeclaredObjectCount : 0;
-    if (driftFields > 0 || undeclaredObjs > 0) {
+    const drift = CountConnectorRunDrift(parsed);
+    if (drift.TotalDriftCount > 0) {
       const ci = integrationById.Get(run.CompanyIntegrationID);
       const existing = driftByConn.get(connKey) ?? {
         id: ci?.ID ?? run.CompanyIntegrationID,
@@ -166,8 +147,8 @@ export function ExtractOverviewAnalyticsSignals(
         fields: 0,
         objects: 0,
       };
-      existing.fields = Math.max(existing.fields, driftFields);
-      existing.objects = Math.max(existing.objects, undeclaredObjs);
+      existing.fields = Math.max(existing.fields, drift.FieldDriftCount);
+      existing.objects = Math.max(existing.objects, drift.UndeclaredObjectCount);
       driftByConn.set(connKey, existing);
     }
   }
@@ -175,7 +156,7 @@ export function ExtractOverviewAnalyticsSignals(
   const driftAlerts: OverviewDriftAlertItem[] = [];
   for (const info of driftByConn.values()) {
     const parts: string[] = [];
-    if (info.fields > 0) parts.push(`${info.fields} undeclared field${info.fields === 1 ? '' : 's'}`);
+    if (info.fields > 0) parts.push(`${info.fields} drifted field${info.fields === 1 ? '' : 's'}`);
     if (info.objects > 0) parts.push(`${info.objects} undeclared object${info.objects === 1 ? '' : 's'}`);
     driftAlerts.push({
       CompanyIntegrationID: info.id,

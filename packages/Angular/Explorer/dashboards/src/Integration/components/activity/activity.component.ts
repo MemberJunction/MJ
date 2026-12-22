@@ -6,12 +6,12 @@ import { ResourceData } from '@memberjunction/core-entities';
 import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entities';
 import { CompositeKey, IRunViewProvider, RunView } from '@memberjunction/core';
 import {
-  BuildConnectorDriftRows,
   BuildConnectorRunAnalyticsRows,
   ConnectorRunAnalyticsRow,
   ConnectorRunRecord,
   ConnectorRunSelectedEventArgs,
   ConnectorRunsSummary,
+  CountConnectorRunDrift,
   FailureCauseLabel,
   SummarizeConnectorRuns,
   UserCanViewConnectorAnalytics,
@@ -433,13 +433,8 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   public get TelemetryMaxP95Ms(): number | null {
     let max: number | null = null;
     for (const row of this.FilteredAnalyticsRows) {
-      const http = (row.Analytics as Record<string, unknown> | null)?.['Http'] as Record<string, unknown> | undefined;
-      const p95 = typeof http?.['ResponseTimeP95Ms'] === 'number'
-        ? http['ResponseTimeP95Ms']
-        : typeof http?.['P95Ms'] === 'number'
-          ? http['P95Ms']
-          : null;
-      if (p95 != null) {
+      const p95 = row.Analytics?.Http?.ResponseTimeP95Ms ?? null;
+      if (typeof p95 === 'number' && Number.isFinite(p95)) {
         max = max == null ? p95 : Math.max(max, p95);
       }
     }
@@ -449,9 +444,9 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   public get TelemetryRateLimitHits(): number {
     let total = 0;
     for (const row of this.FilteredAnalyticsRows) {
-      const http = (row.Analytics as Record<string, unknown> | null)?.['Http'] as Record<string, unknown> | undefined;
-      if (typeof http?.['RateLimitHits'] === 'number' && Number.isFinite(http['RateLimitHits'])) {
-        total += http['RateLimitHits'];
+      const hits = row.Analytics?.Http?.RateLimitHits;
+      if (typeof hits === 'number' && Number.isFinite(hits)) {
+        total += hits;
       }
     }
     return total;
@@ -469,28 +464,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   }
 
   private countDriftForRow(row: ConnectorRunAnalyticsRow): number {
-    if (!row.Analytics) return 0;
-    let total = Number.isFinite(row.Analytics.UndeclaredObjectCount) ? row.Analytics.UndeclaredObjectCount : 0;
-    const driftRows = BuildConnectorDriftRows(row.Analytics);
-    let fieldDrift = driftRows.reduce(
-      (sum, d) =>
-        sum +
-        (Number.isFinite(d.UndeclaredFieldCount) ? d.UndeclaredFieldCount : 0) +
-        (Number.isFinite(d.MissingDeclaredFieldCount) ? d.MissingDeclaredFieldCount : 0),
-      0
-    );
-    if (fieldDrift === 0) {
-      for (const obj of row.Analytics.Objects as unknown as Array<Record<string, unknown>>) {
-        const objDrift = obj['Drift'] as Record<string, unknown> | undefined;
-        if (typeof objDrift?.['UndeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['UndeclaredFieldCount'])) {
-          fieldDrift += objDrift['UndeclaredFieldCount'];
-        }
-        if (typeof objDrift?.['MissingDeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['MissingDeclaredFieldCount'])) {
-          fieldDrift += objDrift['MissingDeclaredFieldCount'];
-        }
-      }
-    }
-    return total + fieldDrift;
+    return CountConnectorRunDrift(row.Analytics).TotalDriftCount;
   }
 
   public async OpenSharePreview(): Promise<void> {
