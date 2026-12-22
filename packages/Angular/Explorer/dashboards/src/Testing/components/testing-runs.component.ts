@@ -122,7 +122,7 @@ interface FilteredStats {
             <mj-stat-tile class="stat-card" Label="Total Runs" [Value]="stats.totalRuns" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="stat-card" Label="Pass Rate" [Value]="FormatPercent(stats.passRate)" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="stat-card" Label="Avg Duration" [Value]="FormatDuration(stats.avgDuration)" IconName="chart-line" IconTone="neutral" Size="sm" Level="elevated" Elevation="sm" />
-            <mj-stat-tile class="stat-card" Label="Total Cost" [Value]="FormatCostTotal(stats.totalCost)" IconName="activity" IconTone="warning" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="stat-card" Label="Total Cost" [Value]="FormatCostTotal(stats.totalCost)" IconName="dollar" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
           </div>
         </mj-surface>
       }
@@ -156,7 +156,7 @@ interface FilteredStats {
               (click)="SelectRun(run)"
             >
               <div class="col col-name">
-                <span class="test-name-link" (click)="NavigateToTest(run, $event)">
+                <span class="test-name-link" [attr.title]="run.testName" (click)="NavigateToTest(run, $event)">
                   {{ run.testName }}
                 </span>
               </div>
@@ -176,7 +176,7 @@ interface FilteredStats {
                 ></app-evaluation-badge>
               </div>
               <div class="col col-score">
-                <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                <app-score-indicator [score]="run.score" [showBar]="true" [decimals]="3"></app-score-indicator>
               </div>
               <div class="col col-duration">{{ FormatDuration(run.duration) }}</div>
               <div class="col col-cost">
@@ -351,11 +351,14 @@ interface FilteredStats {
        ========================================== */
 
     .runs-container {
-      padding: 24px;
+      padding: 16px;
       height: 100%;
       overflow-y: auto;
       background: var(--mj-bg-surface-card);
       position: relative;
+      box-sizing: border-box;
+      container-type: inline-size;
+      container-name: runs-pane;
     }
 
     /* Page Header */
@@ -441,20 +444,25 @@ interface FilteredStats {
     /* Filter Bar */
     .filter-bar {
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 16px;
-      margin-bottom: 20px;
-      padding: 14px 20px;
+      gap: 10px 12px;
+      margin-bottom: 16px;
+      padding: 12px 14px;
       background: var(--mj-bg-surface);
       border-radius: 12px;
       box-shadow: var(--mj-shadow-sm);
+      box-sizing: border-box;
     }
 
     .filter-left {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 16px;
+      gap: 8px 12px;
+      flex: 1 1 auto;
+      min-width: 0;
     }
 
     .filter-chips {
@@ -466,15 +474,16 @@ interface FilteredStats {
     .chip {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      padding: 7px 14px;
+      gap: 5px;
+      padding: 5px 11px;
       background: var(--mj-bg-surface-sunken);
-      border: 2px solid transparent;
+      border: 1px solid transparent;
       border-radius: 20px;
       font-size: 12px;
       font-weight: 600;
       color: var(--mj-text-muted);
       cursor: pointer;
+      white-space: nowrap;
       transition: all 0.2s ease;
     }
 
@@ -517,19 +526,24 @@ interface FilteredStats {
 
     .filter-right {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 12px;
+      gap: 8px;
+      flex: 1 1 240px;
+      justify-content: flex-end;
+      min-width: 0;
     }
 
     .time-select {
-      padding: 8px 12px;
-      border: 2px solid var(--mj-border-default);
+      padding: 6px 10px;
+      border: 1px solid var(--mj-border-default);
       border-radius: 8px;
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
       color: var(--mj-text-secondary);
       background: var(--mj-bg-surface);
       cursor: pointer;
+      flex-shrink: 0;
     }
 
     .time-select:focus {
@@ -541,11 +555,14 @@ interface FilteredStats {
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 14px;
+      padding: 6px 10px;
       background: var(--mj-bg-surface-card);
-      border: 2px solid var(--mj-border-default);
+      border: 1px solid var(--mj-border-default);
       border-radius: 8px;
-      min-width: 220px;
+      flex: 1 1 150px;
+      min-width: 0;
+      max-width: 100%;
+      box-sizing: border-box;
       transition: border-color 0.2s ease;
     }
 
@@ -557,14 +574,17 @@ interface FilteredStats {
     .search-box i {
       color: var(--mj-text-disabled);
       font-size: 13px;
+      flex-shrink: 0;
     }
 
     .search-box input {
       flex: 1;
+      min-width: 0;
+      width: 100%;
       border: none;
       background: transparent;
       outline: none;
-      font-size: 13px;
+      font-size: 12px;
       color: var(--mj-text-secondary);
     }
 
@@ -589,9 +609,9 @@ interface FilteredStats {
     /* Stats Row */
     .stats-row {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 14px;
-      margin-bottom: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
     }
 
     .stat-card {
@@ -644,14 +664,17 @@ interface FilteredStats {
       background: var(--mj-bg-surface);
       border-radius: 12px;
       box-shadow: var(--mj-shadow-sm);
-      overflow: hidden;
+      overflow-x: auto;
+      overflow-y: hidden;
     }
 
     .table-header {
       display: grid;
-      grid-template-columns: 2fr 140px 120px 100px 100px 120px 90px;
-      gap: 12px;
-      padding: 14px 24px;
+      grid-template-columns: minmax(170px, 2fr) minmax(108px, 124px) 136px 76px 88px 96px 76px;
+      gap: 10px;
+      padding: 12px 16px;
+      min-width: 810px;
+      box-sizing: border-box;
       background: var(--mj-bg-surface-card);
       border-bottom: 1px solid var(--mj-border-default);
       font-size: 11px;
@@ -663,9 +686,11 @@ interface FilteredStats {
 
     .table-row {
       display: grid;
-      grid-template-columns: 2fr 140px 120px 100px 100px 120px 90px;
-      gap: 12px;
-      padding: 14px 24px;
+      grid-template-columns: minmax(170px, 2fr) minmax(108px, 124px) 136px 76px 88px 96px 76px;
+      gap: 10px;
+      padding: 12px 16px;
+      min-width: 810px;
+      box-sizing: border-box;
       border-bottom: 1px solid var(--mj-bg-surface-sunken);
       cursor: pointer;
       transition: background 0.15s ease;
@@ -710,7 +735,16 @@ interface FilteredStats {
       align-items: center;
       font-size: 13px;
       color: var(--mj-text-secondary);
+      min-width: 0;
       overflow: hidden;
+    }
+
+    .col-duration,
+    .col-cost,
+    .col-time,
+    .col-score {
+      white-space: nowrap;
+      overflow: visible;
     }
 
     .test-name-link {
@@ -1029,13 +1063,41 @@ interface FilteredStats {
       align-self: flex-start;
     }
 
-    /* Responsive */
-    @media (max-width: 1400px) {
-      .stats-row {
-        grid-template-columns: repeat(2, 1fr);
+    /* Container-aware responsive layout for split-pane usage */
+    @container runs-pane (max-width: 829px) {
+      .filter-right {
+        justify-content: flex-start;
+      }
+
+      .table-header,
+      .table-row {
+        grid-template-columns: minmax(150px, 1.8fr) 108px 132px 84px 76px;
+        min-width: 590px;
+        padding: 10px 14px;
+      }
+
+      .col-duration,
+      .col-time {
+        display: none;
       }
     }
 
+    @container runs-pane (max-width: 599px) {
+      .table-header,
+      .table-row {
+        grid-template-columns: minmax(130px, 1.6fr) 130px 84px 74px;
+        min-width: 450px;
+        padding: 10px 12px;
+      }
+
+      .col-eval,
+      .col-duration,
+      .col-time {
+        display: none;
+      }
+    }
+
+    /* Responsive fallback */
     @media (max-width: 1200px) {
       .filter-bar {
         flex-direction: column;
@@ -1043,15 +1105,7 @@ interface FilteredStats {
       }
 
       .filter-left, .filter-right {
-        justify-content: center;
-      }
-
-      .table-header, .table-row {
-        grid-template-columns: 2fr 120px 100px 100px 80px;
-      }
-
-      .col-eval, .col-time {
-        display: none;
+        justify-content: flex-start;
       }
     }
 

@@ -107,7 +107,7 @@ describe('TestingDashboardTabComponent Overview DOM (PR-1, PR-2)', () => {
     vi.spyOn(TestEngineBase.Instance, 'Config').mockResolvedValue(undefined);
   });
 
-  function setupTestBed(): void {
+  function setupTestBed() {
     const isLoading$ = new BehaviorSubject<boolean>(false);
     const kpis$ = new BehaviorSubject({
       TotalTestsActive: 0,
@@ -164,6 +164,7 @@ describe('TestingDashboardTabComponent Overview DOM (PR-1, PR-2)', () => {
         },
       ],
     });
+    return { isLoading$, kpis$ };
   }
 
   it('hides flywheel and intelligence cards when rendered standalone without host inputs (PR-1)', () => {
@@ -174,6 +175,33 @@ describe('TestingDashboardTabComponent Overview DOM (PR-1, PR-2)', () => {
 
     expect(fixture.nativeElement.querySelector('mj-eval-flywheel-widget')).toBeNull();
     expect(fixture.nativeElement.querySelector('.intelligence-grid')).toBeNull();
+  });
+
+  it('maps KPI cards to semantic icons and non-warning/non-check tones for cost and pending review', async () => {
+    const { kpis$ } = setupTestBed();
+    const fixture = TestBed.createComponent(TestingDashboardTabComponent);
+    const comp = fixture.componentInstance;
+    comp.IsLoading = false;
+    await comp.ngOnInit();
+    kpis$.next({
+      TotalTestsActive: 8,
+      TotalTestRuns: 10,
+      PassRateThisMonth: 100,
+      PassRateTrend: 0,
+      FailedTests: 0,
+      SkippedTests: 0,
+      TotalCostThisMonth: 0,
+      AverageDuration: 1200,
+      TestsPendingReview: 5,
+    });
+    fixture.detectChanges();
+
+    const costCard = comp.KpiCards.find((k) => k.title === 'Total Cost')!;
+    const pendingCard = comp.KpiCards.find((k) => k.title === 'Pending Review')!;
+    expect(costCard.color).toBe('info');
+    expect(comp.GetKpiIconName(costCard)).toBe('dollar');
+    expect(pendingCard.color).toBe('info');
+    expect(comp.GetKpiIconName(pendingCard)).toBe('clipboard');
   });
 
   it('clicks Pause on Overview canary card and routes Testing.ControlCanary after confirmation (PR-2)', async () => {

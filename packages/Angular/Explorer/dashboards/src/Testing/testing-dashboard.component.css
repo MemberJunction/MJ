@@ -184,7 +184,7 @@
 }
 
 .canary-summary-row {
-  max-width: 480px;
+  width: 100%;
 }
 
 .calibration-pane {
@@ -263,7 +263,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 12px 96px;
   display: flex;
   flex-direction: column;
   gap: 14px;

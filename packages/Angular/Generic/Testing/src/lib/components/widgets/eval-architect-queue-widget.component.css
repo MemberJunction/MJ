@@ -2,6 +2,8 @@
   display: block;
   width: 100%;
   color: var(--mj-text-primary);
+  container-type: inline-size;
+  container-name: eaq-container;
 }
 
 .eaq-shell {
@@ -50,15 +52,17 @@
 }
 
 .eaq-filters {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
   gap: 8px;
 }
 
 .eaq-search {
-  flex: 1 1 180px;
-  min-width: 160px;
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 5px 10px;
   border-radius: var(--mj-radius-sm);
   border: 1px solid var(--mj-border-default);
@@ -68,6 +72,7 @@
 }
 
 .eaq-chip-group {
+  grid-column: 1 / -1;
   display: inline-flex;
   flex-wrap: wrap;
   gap: 4px;
@@ -90,12 +95,21 @@
 }
 
 .eaq-select {
-  padding: 4px 8px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 5px 8px;
   border-radius: var(--mj-radius-sm);
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-card);
   color: var(--mj-text-primary);
   font-size: var(--mj-text-xs);
+}
+
+@container eaq-container (max-width: 440px) {
+  .eaq-filters {
+    grid-template-columns: 1fr;
+  }
 }
 
 .eaq-badge {

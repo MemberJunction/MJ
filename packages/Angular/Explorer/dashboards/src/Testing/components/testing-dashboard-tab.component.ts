@@ -92,7 +92,7 @@ interface TestAlert {
               <mj-stat-tile
                 [Label]="kpi.title"
                 [Value]="kpi.loading ? '…' : kpi.value"
-                [IconName]="kpi.color === 'success' ? 'check' : kpi.color === 'danger' ? 'alert-triangle' : kpi.color === 'warning' ? 'alert-triangle' : 'activity'"
+                [IconName]="GetKpiIconName(kpi)"
                 [IconTone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'info' : kpi.color"
                 [Tone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'neutral' : kpi.color"
                 Size="sm"
@@ -294,7 +294,7 @@ interface TestAlert {
     }
 
     .dashboard-container {
-      padding: 24px;
+      padding: 20px;
       height: 100%;
       overflow-y: auto;
       background: var(--mj-bg-surface-card);
@@ -347,21 +347,27 @@ interface TestAlert {
     /* ===== KPI Row ===== */
     .kpi-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    @media (max-width: 1200px) {
+      .kpi-row {
+        grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      }
     }
 
     .overview-flywheel {
       display: block;
-      margin-bottom: 20px;
+      margin-bottom: 14px;
     }
 
     .intelligence-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      gap: 14px;
+      margin-bottom: 20px;
     }
 
     .intelligence-card {
@@ -928,6 +934,23 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
     });
   }
 
+  public GetKpiIconName(kpi: KPICardData): string {
+    switch (kpi.icon) {
+      case 'fa-vial':
+        return 'layers';
+      case 'fa-check-circle':
+        return kpi.color === 'danger' ? 'alert-triangle' : 'check';
+      case 'fa-dollar-sign':
+        return 'dollar';
+      case 'fa-clock':
+        return 'clock';
+      case 'fa-clipboard-check':
+        return 'clipboard';
+      default:
+        return kpi.color === 'danger' ? 'alert-triangle' : 'activity';
+    }
+  }
+
   private buildKpiCards(kpis: TestingDashboardKPIs): KPICardData[] {
     const trendDir = kpis.PassRateTrend > 0
       ? 'up' as const
@@ -958,7 +981,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
         title: 'Total Cost',
         value: `$${kpis.TotalCostThisMonth.toFixed(2)}`,
         icon: 'fa-dollar-sign',
-        color: 'warning',
+        color: 'info',
         subtitle: 'This period'
       },
       {
@@ -972,7 +995,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
         title: 'Pending Review',
         value: kpis.TestsPendingReview,
         icon: 'fa-clipboard-check',
-        color: kpis.TestsPendingReview > 10 ? 'warning' : 'success',
+        color: kpis.TestsPendingReview > 10 ? 'warning' : kpis.TestsPendingReview > 0 ? 'info' : 'success',
         subtitle: 'Tests need feedback'
       }
     ];

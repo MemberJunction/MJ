@@ -127,6 +127,22 @@ describe('EvalFlywheelWidgetComponent (DOM)', () => {
     expect(fixture.nativeElement.textContent).toContain('PAUSED 100% A');
   });
 
+  it('reports KILLED 100% A when CanaryStatus is Killed to match CanaryHealthWidget', () => {
+    TestBed.configureTestingModule({
+      imports: [EvalFlywheelWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(EvalFlywheelWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Mode = 'topology';
+    comp.Metrics = makeMetrics({ PendingProposals: 0, OpenConflicts: 0, CanaryStatus: 'Killed' });
+    fixture.detectChanges();
+
+    const content = fixture.nativeElement.textContent as string;
+    expect(comp.ComputedIntegrity).toBe(75);
+    expect(content).toContain('KILLED 100% A');
+    expect(content).not.toContain('PAUSED 100% A');
+  });
+
   it('does not claim healthy, PII Clean, or Eligible when data is absent (PR-6)', () => {
     TestBed.configureTestingModule({
       imports: [EvalFlywheelWidgetComponent],

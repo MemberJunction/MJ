@@ -90,7 +90,7 @@ interface ReviewFormState {
       @if (Metrics) {
         <mj-surface class="review-kpi-surface" Level="bare" [Frameless]="true" Padding="none" style="margin-bottom: 20px;">
           <div class="kpi-row" style="margin-bottom: 0;">
-            <mj-stat-tile class="kpi-card" Label="Pending Review" [Value]="Metrics.humanPendingCount" IconName="alert-triangle" [IconTone]="Metrics.humanPendingCount > 0 ? 'warning' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
+            <mj-stat-tile class="kpi-card" Label="Pending Review" [Value]="Metrics.humanPendingCount" IconName="clock" [IconTone]="Metrics.humanPendingCount > 0 ? 'warning' : 'neutral'" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="kpi-card" Label="Reviewed" [Value]="Metrics.humanReviewedCount" IconName="check" IconTone="success" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="kpi-card" Label="Avg Rating" [Value]="FormatDecimal(Metrics.humanAvgRating, 1) + '/10'" IconName="activity" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
             <mj-stat-tile class="kpi-card" Label="Agreement Rate" [Value]="FormatDecimal(Metrics.agreementRate, 0) + '%'" IconName="check" IconTone="info" Size="sm" Level="elevated" Elevation="sm" />
@@ -336,11 +336,14 @@ interface ReviewFormState {
     }
 
     .review-page {
-      padding: 20px;
+      padding: 16px;
       height: 100%;
       overflow-y: auto;
       background: var(--mj-bg-surface-card);
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      box-sizing: border-box;
+      container-type: inline-size;
+      container-name: review-pane;
     }
 
     /* Page Header */
@@ -433,9 +436,9 @@ interface ReviewFormState {
     /* KPI Row */
     .kpi-row {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 16px;
-      margin-bottom: 20px;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
     }
 
     .kpi-card {

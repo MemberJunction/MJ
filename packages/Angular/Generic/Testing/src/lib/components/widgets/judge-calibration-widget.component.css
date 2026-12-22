@@ -81,6 +81,10 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  --mj-button-bg-disabled: var(--mj-bg-surface-sunken);
+  --mj-button-text-disabled: var(--mj-text-secondary);
+  --mj-button-border-disabled: var(--mj-border-default);
+  --mj-button-opacity-disabled: 1;
 }
 
 .jcw-kpi-grid {

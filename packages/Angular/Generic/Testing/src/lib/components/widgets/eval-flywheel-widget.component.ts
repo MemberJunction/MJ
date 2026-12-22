@@ -340,7 +340,7 @@ export class EvalFlywheelWidgetComponent extends BaseAngularComponent implements
     let canaryBadge = 'None';
     if (canaryPaused) {
       canaryHealth = 'err';
-      canaryStat = 'PAUSED 100% A';
+      canaryStat = m?.CanaryStatus === 'Killed' ? 'KILLED 100% A' : 'PAUSED 100% A';
       canaryBadge = m?.CanaryStatus ?? 'Paused';
     } else if (srmTriggered) {
       canaryHealth = 'warn';
