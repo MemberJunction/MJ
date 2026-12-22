@@ -896,12 +896,7 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                         sections.push(`Report Summary: ${report.description.trim()}`);
                     }
                     if (typeof report.html === 'string' && report.html.trim()) {
-                        const plainReportText = report.html
-                            .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-                            .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-                            .replace(/<[^>]+>/g, ' ')
-                            .replace(/\s+/g, ' ')
-                            .trim();
+                        const plainReportText = stripHtmlToPlainTextLinear(report.html);
                         if (plainReportText) {
                             sections.push(`Report Excerpt: ${plainReportText.slice(0, 1000)}`);
                         }
@@ -972,4 +967,124 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
             default: return '•';
         }
     }
+}
+
+const SKIPPED_RAW_TEXT_TAGS = ['script', 'style'] as const;
+
+function isWhitespace(ch: string): boolean {
+    return /\s/.test(ch);
+}
+
+function isTagNameTerminator(ch: string): boolean {
+    return ch === '>' || ch === '/' || isWhitespace(ch);
+}
+
+function asciiLowerCharCode(code: number): number {
+    return code >= 65 && code <= 90 ? code + 32 : code; // ASCII 'A'..'Z' -> 'a'..'z'
+}
+
+function matchesAsciiTagPrefix(html: string, index: number, lowerTagName: string): boolean {
+    if (index + lowerTagName.length > html.length) {
+        return false;
+    }
+    for (let j = 0; j < lowerTagName.length; j++) {
+        if (asciiLowerCharCode(html.charCodeAt(index + j)) !== lowerTagName.charCodeAt(j)) {
+            return false;
+        }
+    }
+    const after = index + lowerTagName.length;
+    return after >= html.length || isTagNameTerminator(html[after]);
+}
+
+function findOpeningTagClose(html: string, from: number): number {
+    let quote: string | null = null;
+    for (let i = from; i < html.length; i++) {
+        const ch = html[i];
+        if (quote !== null) {
+            if (ch === quote) {
+                quote = null;
+            }
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function findRawTextElementEnd(html: string, contentStart: number, lowerTagName: string): number {
+    let searchFrom = contentStart;
+    while (searchFrom < html.length) {
+        const ltIndex = html.indexOf('<', searchFrom);
+        if (ltIndex === -1) {
+            return html.length;
+        }
+        if (html[ltIndex + 1] === '/' && matchesAsciiTagPrefix(html, ltIndex + 2, lowerTagName)) {
+            const closeEnd = html.indexOf('>', ltIndex + 2 + lowerTagName.length);
+            return closeEnd === -1 ? html.length : closeEnd + 1;
+        }
+        searchFrom = ltIndex + 1;
+    }
+    return html.length;
+}
+
+function matchRawTextTag(html: string, ltIndex: number): string | null {
+    for (const tagName of SKIPPED_RAW_TEXT_TAGS) {
+        if (matchesAsciiTagPrefix(html, ltIndex + 1, tagName)) {
+            return tagName;
+        }
+    }
+    return null;
+}
+
+function skipHtmlConstruct(html: string, ltIndex: number): number {
+    if (html.startsWith('<!--', ltIndex)) {
+        const closeIndex = html.indexOf('-->', ltIndex + 4);
+        return closeIndex === -1 ? html.length : closeIndex + 3;
+    }
+    const rawTag = matchRawTextTag(html, ltIndex);
+    if (rawTag !== null) {
+        const openEnd = findOpeningTagClose(html, ltIndex + 1 + rawTag.length);
+        return openEnd === -1 ? html.length : findRawTextElementEnd(html, openEnd + 1, rawTag);
+    }
+    const tagEnd = findOpeningTagClose(html, ltIndex + 1);
+    return tagEnd === -1 ? html.length : tagEnd + 1;
+}
+
+/**
+ * Converts HTML report content into single-line plain text in a single linear pass (`O(n)`)
+ * without backtracking regexes. Strips `<script>` and `<style>` blocks (including their bodies),
+ * HTML comments, and all remaining tags, while collapsing whitespace.
+ */
+function stripHtmlToPlainTextLinear(html: string): string {
+    const out: string[] = [];
+    let pendingSpace = false;
+    let i = 0;
+
+    while (i < html.length) {
+        const ch = html[i];
+        if (ch === '<') {
+            i = skipHtmlConstruct(html, i);
+            if (out.length > 0) {
+                pendingSpace = true;
+            }
+            continue;
+        }
+        if (isWhitespace(ch)) {
+            if (out.length > 0) {
+                pendingSpace = true;
+            }
+            i++;
+            continue;
+        }
+        if (pendingSpace) {
+            out.push(' ');
+            pendingSpace = false;
+        }
+        out.push(ch);
+        i++;
+    }
+
+    return out.join('');
 }
