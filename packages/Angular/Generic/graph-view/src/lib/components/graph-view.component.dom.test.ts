@@ -1,15 +1,26 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef } from '@angular/core';
-import { QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
+import { MJCancellableEventArgs, MJEventArgs } from '@memberjunction/display-core';
+import { ExpectNoAxeViolations, QueryAll, RenderComponentFixture } from '@memberjunction/ng-test-utils';
 import type { GraphEdge, GraphNode } from '../models/graph-models';
 import { GraphViewComponent } from './graph-view.component';
+import {
+    BeforeCategoryFilterEventArgs,
+    BeforeEdgeSelectEventArgs,
+    BeforeHopExpandEventArgs,
+    BeforeLayoutChangeEventArgs,
+    BeforeNodeActionEventArgs,
+    BeforeNodeSelectEventArgs,
+    LayoutChangedEventArgs,
+    NodeSelectedEventArgs,
+} from '../events/graph-events';
 
-function node(id: string, category = 'person'): GraphNode {
-    return { ID: id, Label: id, Category: category };
+function node(id: string, category = 'person', label = id): GraphNode {
+    return { ID: id, Label: label, Category: category };
 }
 
-function edge(id: string, source: string, target: string): GraphEdge {
-    return { ID: id, SourceID: source, TargetID: target, Label: id };
+function edge(id: string, source: string, target: string, label = id): GraphEdge {
+    return { ID: id, SourceID: source, TargetID: target, Label: label };
 }
 
 function graph(nodes: GraphNode[], edges: GraphEdge[]) {
@@ -20,6 +31,7 @@ function graph(nodes: GraphNode[], edges: GraphEdge[]) {
         element => attributes.map(name => Number(element.getAttribute(name)))
     );
     return {
+        fixture,
         view: fixture.componentInstance,
         refresh: () => {
             fixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
@@ -41,7 +53,6 @@ describe('GraphViewComponent edge geometry', () => {
         expect(chart.lines()).toEqual([[0, 16, 20, 44], [0, 16, 0, 0]]);
         expect(chart.labels()).toEqual([[10, 26], [0, 4]]);
 
-        // A new check must reflect both coordinate updates and an in-place reorder.
         nodes.reverse();
         nodes[0].Y = 12;
         chart.refresh();
@@ -117,5 +128,223 @@ describe('GraphViewComponent edge geometry', () => {
         expect(chart.lines()).toHaveLength(edges.length);
         expect(reads).toBeGreaterThan(0);
         expect(reads).toBeLessThan(nodes.length * edges.length);
+    });
+});
+
+describe('GraphViewComponent pure L1A engine, events & WCAG 2.1 AA', () => {
+    it('wires L0 GraphLayoutEngine across all 4 layouts and populates graph stats', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'organization', 'Acme'), node('n3', 'group', 'Board')];
+        const edges = [edge('e1', 'n1', 'n2', 'WorksAt'), edge('e2', 'n2', 'n3', 'ReportsTo'), edge('e3', 'n3', 'n1', 'Chairs')];
+        const chart = graph(nodes, edges);
+        for (const mode of ['force', 'circular', 'hierarchy', 'grid'] as const) {
+            chart.view.SetLayoutMode(mode);
+            expect(chart.view.LayoutMode).toBe(mode);
+            expect(nodes.every((n) => Number.isFinite(n.X) && Number.isFinite(n.Y))).toBe(true);
+        }
+        expect(chart.view.ConnectedComponentCount).toBe(1);
+        expect(chart.view.HasCycles).toBe(true);
+    });
+
+    it('filters N-hop neighborhood via L0 GraphLayoutEngine and clears cleanly', () => {
+        const nodes = [node('a'), node('b'), node('c'), node('d')];
+        const edges = [edge('e1', 'a', 'b'), edge('e2', 'b', 'c'), edge('e3', 'c', 'd')];
+        const chart = graph(nodes, edges);
+        chart.view.FilterByNeighborhood('a', 1);
+        expect(chart.view.FilteredNodes.map((n) => n.ID)).toEqual(['a', 'b']);
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('a');
+        chart.view.ClearNeighborhoodFilter();
+        expect(chart.view.FilteredNodes).toHaveLength(4);
+        expect(chart.view.NeighborhoodFocusNodeId).toBeNull();
+    });
+
+    it('emits canonical L0 MJCancellableEventArgs subclasses and supports synchronous veto', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const chart = graph(nodes, edges);
+
+        const selected = vi.fn();
+        chart.view.NodeSelected.subscribe(selected);
+        chart.view.BeforeNodeSelect.subscribe((e: BeforeNodeSelectEventArgs) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+            e.CancelReason = 'locked';
+        });
+        chart.view.OnNodeClick(nodes[0], new MouseEvent('click'));
+        expect(selected).not.toHaveBeenCalled();
+
+        const layoutAfter: LayoutChangedEventArgs[] = [];
+        chart.view.LayoutChanged.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJEventArgs);
+            layoutAfter.push(e);
+        });
+        chart.view.BeforeLayoutChange.subscribe((e: BeforeLayoutChangeEventArgs) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+        chart.view.SetLayoutMode('circular');
+        expect(layoutAfter).toHaveLength(0);
+        expect(chart.view.LayoutMode).toBe('grid');
+
+        expect(new BeforeEdgeSelectEventArgs(edges[0])).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeHopExpandEventArgs(nodes[0], 2, 1)).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeNodeActionEventArgs(nodes[0], 'approve')).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new BeforeCategoryFilterEventArgs('person', null)).toBeInstanceOf(MJCancellableEventArgs);
+        expect(new NodeSelectedEventArgs(nodes[0])).toBeInstanceOf(MJEventArgs);
+    });
+
+    it('supports keyboard interaction, screen-reader tables, and state export/restore', () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const chart = graph(nodes, edges);
+        chart.refresh();
+
+        const srTables = QueryAll(chart.fixture, '.mj-sr-only table');
+        expect(srTables.length).toBe(2);
+
+        const selected = vi.fn();
+        chart.view.NodeSelected.subscribe(selected);
+        chart.view.OnNodeKeyDown(nodes[0], new KeyboardEvent('keydown', { key: 'Enter' }));
+        expect(selected).toHaveBeenCalledTimes(1);
+        expect(chart.view.LiveAnnouncement).toContain('Alice');
+
+        chart.view.OnNodeKeyDown(nodes[0], new KeyboardEvent('keydown', { key: 'f' }));
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('n1');
+
+        const state = chart.view.GetState();
+        chart.view.ClearNeighborhoodFilter();
+        chart.view.ClearSelection();
+        chart.view.ApplyState(state);
+        expect(chart.view.SelectedNode?.ID).toBe('n1');
+        expect(chart.view.NeighborhoodFocusNodeId).toBe('n1');
+
+        const csv = chart.view.Export('csv');
+        expect(csv).toContain('Type,ID,Label,CategoryOrSource,StatusOrTarget');
+        const json = JSON.parse(chart.view.Export('json')) as { Nodes: unknown[]; Edges: unknown[] };
+        expect(json.Nodes).toHaveLength(2);
+        expect(json.Edges).toHaveLength(1);
+    });
+
+    it('uses role="group" for interactive SVGs, role="img" when empty, and passes axe checks', async () => {
+        const nodes = [node('n1', 'person', 'Alice'), node('n2', 'group', 'Core')];
+        const edges = [edge('e1', 'n1', 'n2', 'MemberOf')];
+        const interactive = graph(nodes, edges);
+        const svg = interactive.fixture.nativeElement.querySelector('svg.mj-graph-svg-canvas') as SVGSVGElement;
+        expect(svg.getAttribute('role')).toBe('group');
+        expect(svg.getAttribute('aria-label')).toBeTruthy();
+        await ExpectNoAxeViolations(interactive.fixture);
+
+        const empty = graph([], []);
+        const emptySvg = empty.fixture.nativeElement.querySelector('svg.mj-graph-svg-canvas') as SVGSVGElement;
+        expect(emptySvg.getAttribute('role')).toBe('img');
+        await ExpectNoAxeViolations(empty.fixture);
+    });
+
+    it('tiers hierarchy layout by ParentID, HopDistance, and keeps real-edge stats clean', () => {
+        const parentOnly: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'ROOT' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+        ];
+        const chart = graph(parentOnly, []);
+        chart.view.SetLayoutMode('hierarchy');
+
+        expect(parentOnly[0].Y).toBeLessThan(parentOnly[1].Y!);
+        expect(parentOnly[1].Y).toBeLessThan(parentOnly[2].Y!);
+        expect(parentOnly[1].Y! - parentOnly[0].Y!).toBeGreaterThanOrEqual(140);
+        expect(parentOnly[2].Y! - parentOnly[1].Y!).toBeGreaterThanOrEqual(140);
+        // Synthetic layout-only parent edges must not distort real graph metrics.
+        expect(chart.view.ConnectedComponentCount).toBe(3);
+        expect(chart.view.HasCycles).toBe(false);
+
+        // Shortcut edge must not collapse ParentID depth.
+        const shortcut = graph(parentOnly, [edge('shortcut', 'root', 'grandchild')]);
+        shortcut.view.SetLayoutMode('hierarchy');
+        expect(parentOnly[1].Y!).toBeGreaterThan(parentOnly[0].Y!);
+        expect(parentOnly[2].Y!).toBeGreaterThan(parentOnly[1].Y!);
+
+        // Explicit HopDistance tiers nodes with no edges or ParentID.
+        const hopNodes: GraphNode[] = [
+            { ID: 'h0', Label: 'H0', Category: 'person', HopDistance: 0 },
+            { ID: 'h1', Label: 'H1', Category: 'person', HopDistance: 1 },
+            { ID: 'h2', Label: 'H2', Category: 'person', HopDistance: 2 },
+        ];
+        const hopChart = graph(hopNodes, []);
+        hopChart.view.SetLayoutMode('hierarchy');
+        expect(hopNodes[0].Y).toBeLessThan(hopNodes[1].Y!);
+        expect(hopNodes[1].Y).toBeLessThan(hopNodes[2].Y!);
+
+        // ParentID cycles terminate cleanly.
+        const cyclic: GraphNode[] = [
+            { ID: 'c1', Label: 'C1', Category: 'person', ParentID: 'c2' },
+            { ID: 'c2', Label: 'C2', Category: 'person', ParentID: 'c1' },
+        ];
+        const cyclicChart = graph(cyclic, []);
+        cyclicChart.view.SetLayoutMode('hierarchy');
+        expect(cyclic.every((n) => Number.isFinite(n.X) && Number.isFinite(n.Y))).toBe(true);
+    });
+
+    it('keeps ParentID root at depth 0 when non-parent edges point into the root', () => {
+        const nodes: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'ROOT' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+            { ID: 'external', Label: 'External', Category: 'person' },
+        ];
+        const chart = graph(nodes, [
+            edge('ext-to-root', 'external', 'root'),
+            edge('grandchild-to-root', 'grandchild', 'root'),
+        ]);
+        chart.view.SetLayoutMode('hierarchy');
+
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes[1].Y! - nodes[0].Y!).toBeGreaterThanOrEqual(140);
+        expect(nodes[2].Y! - nodes[1].Y!).toBeGreaterThanOrEqual(140);
+    });
+
+    it('does not mutate host HopDistance during neighborhood focus, clear, or ApplyState(null)', () => {
+        const nodes: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'root' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+        ];
+        const edges = [edge('e1', 'root', 'child'), edge('e2', 'child', 'grandchild')];
+        const chart = graph(nodes, edges);
+
+        chart.view.FilterByNeighborhood('grandchild', 2);
+        expect(nodes[0].HopDistance).toBeUndefined();
+        expect(nodes[1].HopDistance).toBeUndefined();
+        expect(nodes[2].HopDistance).toBeUndefined();
+
+        // While focused around grandchild, hierarchy honors the focus hop distance.
+        chart.view.SetLayoutMode('hierarchy');
+        expect(nodes[2].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[0].Y!);
+
+        // Clearing the neighborhood restores ParentID hierarchy ordering.
+        chart.view.ClearNeighborhoodFilter();
+        chart.view.SetLayoutMode('hierarchy');
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes.every((n) => n.HopDistance === undefined)).toBe(true);
+
+        // ApplyState({ NeighborhoodFocusNodeId: null }) also clears internal focus hops.
+        chart.view.FilterByNeighborhood('grandchild', 2);
+        chart.view.ApplyState({ NeighborhoodFocusNodeId: null, LayoutMode: 'hierarchy' });
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes.every((n) => n.HopDistance === undefined)).toBe(true);
+    });
+
+    it('keeps non-overlapping minimum cell spacing in grid layout for 100 nodes', () => {
+        const nodes = Array.from({ length: 100 }, (_, i) => node(`n${i}`, 'person', `Node ${i}`));
+        const chart = graph(nodes, []);
+        chart.view.SetLayoutMode('grid');
+        const xs = Array.from(new Set(nodes.map((n) => n.X!))).sort((a, b) => a - b);
+        const ys = Array.from(new Set(nodes.map((n) => n.Y!))).sort((a, b) => a - b);
+        expect(xs.length).toBe(10);
+        expect(ys.length).toBe(10);
+        expect(xs[1] - xs[0]).toBeGreaterThanOrEqual(160);
+        expect(ys[1] - ys[0]).toBeGreaterThanOrEqual(130);
     });
 });

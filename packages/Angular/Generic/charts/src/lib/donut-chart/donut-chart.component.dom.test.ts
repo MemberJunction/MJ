@@ -1,15 +1,9 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { LogError } from '@memberjunction/core';
 import { OverlayQuery, ClearOverlayContainers, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MJDonutChartComponent } from './donut-chart.component';
 import { ChartSliceEvent } from '../chart.types';
 import { ChartSvg, CreateTouchEvent, RenderChart, Settle } from '../internal/testing/chart-test-utils';
-
-vi.mock('@memberjunction/core', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('@memberjunction/core')>();
-    return { ...actual, LogError: vi.fn() };
-});
 
 const defaults = {
     Slices: [{ Label: 'Healthy', Value: 30, Color: 'var(--mj-status-success)' }, { Label: 'Critical', Value: 10, Color: 'var(--mj-status-error)' }],
@@ -17,7 +11,7 @@ const defaults = {
 };
 const render = (inputs: Record<string, unknown> = {}): Promise<ComponentFixture<MJDonutChartComponent>> => RenderChart(MJDonutChartComponent, defaults, inputs);
 const arcs = (f: ComponentFixture<unknown>): SVGPathElement[] => Array.from(f.nativeElement.querySelectorAll('path.mj-chart-mark'));
-const logged = (needle: string): number => vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes(needle)).length;
+const logged = (needle: string): number => consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes(needle)).length;
 /** A point on the ring inside slice 0 (Healthy, 75% of the ring, so its mid-angle is 135 degrees clockwise from 12 o'clock). */
 const insideHealthy = (f: ComponentFixture<MJDonutChartComponent>): { x: number; y: number } => {
     const g = f.componentInstance.Controller.View.Geometry!;
@@ -33,7 +27,8 @@ const centerOffsets = (f: ComponentFixture<MJDonutChartComponent>): { Label: num
     return { Label: g.CenterY - y('text.mj-chart-center-label'), Value: y('text.mj-chart-center-value') - g.CenterY };
 };
 
-beforeEach(() => vi.mocked(LogError).mockClear());
+let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
+beforeEach(() => { consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {}); });
 afterEach(() => ClearOverlayContainers());
 
 describe('MJDonutChartComponent', () => {
@@ -221,7 +216,7 @@ describe('MJDonutChartComponent', () => {
         f.componentRef.setInput('AspectRatio', -1);
         await Settle(f);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('250px');
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
     });
 
     it('an out-of-range AspectRatio is clamped to [0.25, 8] and logged once', async () => {
@@ -229,7 +224,7 @@ describe('MJDonutChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBe(8);
         f.componentRef.setInput('AspectRatio', 100);
         await Settle(f);
-        expect(vi.mocked(LogError).mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
+        expect(consoleErrorSpy.mock.calls.filter((c) => String(c[0]).includes('AspectRatio'))).toHaveLength(1);
         f.componentRef.setInput('AspectRatio', 0.01);
         expect(f.componentInstance.AspectRatio).toBe(0.25);
     });
@@ -239,7 +234,7 @@ describe('MJDonutChartComponent', () => {
         expect(f.componentInstance.AspectRatio).toBeNull();
         expect(f.componentInstance.Height).toBe(300);
         expect((f.nativeElement.querySelector('.mj-chart') as HTMLElement).style.height).toBe('300px');
-        expect(LogError).not.toHaveBeenCalled();
+        expect(consoleErrorSpy).not.toHaveBeenCalled();
     });
 
     it('changing AspectRatio at runtime re-lays out without a resize', async () => {
@@ -281,7 +276,7 @@ describe('MJDonutChartComponent — clamp warnings (PR #5368 review)', () => {
         f.componentRef.setInput('AriaLabel', 'Mix');
         f.componentRef.setInput('Slices', [{ Label: 'a', Value: 1 }]);
         await Settle(f);
-        const ratioLogs = vi.mocked(LogError).mock.calls.map((c) => String(c[0])).filter((m) => m.includes('InnerRadiusRatio'));
+        const ratioLogs = consoleErrorSpy.mock.calls.map((c) => String(c[0])).filter((m) => m.includes('InnerRadiusRatio'));
         expect(ratioLogs).toEqual([expect.stringContaining('donut chart "Mix"')]);
     });
 });

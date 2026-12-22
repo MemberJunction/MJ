@@ -4,19 +4,24 @@ import {
     ChangeDetectorRef,
     Component,
     ContentChild,
+    ElementRef,
     EventEmitter,
     Input,
     Output,
     TemplateRef,
     inject,
 } from '@angular/core';
-import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { KanbanBoardStateMachine } from '@memberjunction/display-core';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { KanbanIdSet, KanbanIdsEqual } from '../utils/kanban-id.util';
 import {
     ComputeKanbanSelection,
     KanbanAfterCardMoveEvent,
     KanbanBeforeCardMoveEvent,
+    KanbanBeforeColumnCollapseEvent,
     KanbanBeforeQuickAddEvent,
+    KanbanBeforeSwimlaneCollapseEvent,
+    KanbanBoardViewState,
     KanbanCardBadgesTemplateContext,
     KanbanCardData,
     KanbanCardMovedEvent,
@@ -58,7 +63,13 @@ interface SwimlaneCards<T> {
         <div
             class="mj-kanban-shell"
             [class.has-selection]="SelectedIDs.length > 0"
-            [class.selection-enabled]="EnableSelection">
+            [class.selection-enabled]="EnableSelection"
+            [attr.aria-label]="AriaLabel || 'Kanban board'"
+            [attr.aria-describedby]="KeyboardHelpId">
+            <span class="mj-sr-only" [attr.id]="KeyboardHelpId">
+                Use Arrow Left and Arrow Right to move the focused card between columns, Arrow Up and Arrow Down to move focus between cards, Enter to open, and Space to toggle selection.
+            </span>
+            <div class="mj-sr-only" aria-live="polite">{{ LiveAnnouncement }}</div>
             @if (Swimlanes.length > 0) {
                 <div class="mj-kanban-swimlanes" role="region" aria-label="Kanban board swimlanes">
                     @for (lane of Swimlanes; track lane.Key) {
@@ -260,7 +271,10 @@ interface SwimlaneCards<T> {
                         }
                     </div>
 
-                    <div class="column-body">
+                    <div
+                        class="column-body"
+                        [attr.role]="colCards.length > 0 ? 'list' : null"
+                        [attr.aria-label]="colCards.length > 0 ? col.Label + ' cards' : null">
                         @for (card of colCards; track card.ID) {
                             @let cardSelected = selection && card.ID != null ? selection.Has(card.ID) : IsCardSelected(card.ID);
                             <div
@@ -268,6 +282,8 @@ interface SwimlaneCards<T> {
                                 [class.dragging]="IsDragging(card.ID)"
                                 [class.is-selected]="cardSelected"
                                 [attr.data-card-id]="card.ID"
+                                [attr.role]="'listitem'"
+                                [attr.aria-label]="card.Title + ' in ' + col.Label + (EnableSelection && cardSelected ? ', selected' : '')"
                                 [draggable]="!ReadOnly"
                                 tabindex="0"
                                 (dragstart)="OnDragStart($event, card, col.Key, lane?.Key)"
@@ -1059,6 +1075,28 @@ interface SwimlaneCards<T> {
             align-items: center;
             gap: 6px;
         }
+
+        .mj-sr-only {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .mj-kanban-column,
+            .mj-kanban-card,
+            .mj-kanban-card-checkbox,
+            .card-progress-fill {
+                transition: none !important;
+                animation: none !important;
+            }
+        }
     `],
 })
 export class MjKanbanBoardComponent<T = Record<string, unknown>> {
@@ -1103,6 +1141,12 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Empty column message when read-only. */
     @Input() EmptyColumnReadOnlyText = 'No items';
+
+    /** Accessible label for the board region. */
+    @Input() AriaLabel = 'Kanban board';
+
+    /** Enables keyboard card navigation and Left/Right column moves. */
+    @Input() KeyboardNavigation = true;
 
     /** Optional imperative template input overriding `#cardTemplate`. */
     @Input() CardTemplateInput: TemplateRef<KanbanCardTemplateContext<T>> | null = null;
@@ -1156,11 +1200,17 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
     /** Two-way bindable selection IDs change emitter. */
     @Output() SelectedIDsChange = new EventEmitter<string[]>();
 
+    /** Cancelable event fired BEFORE a column collapses or expands. */
+    @Output() BeforeColumnCollapse = new EventEmitter<KanbanBeforeColumnCollapseEvent<MjKanbanBoardComponent<T>>>();
+
     /** Two-way bindable collapsed columns list change emitter. */
     @Output() CollapsedColumnsChange = new EventEmitter<string[]>();
 
     /** Detailed column collapse toggle event. */
     @Output() ColumnCollapseToggle = new EventEmitter<KanbanColumnCollapseEvent>();
+
+    /** Cancelable event fired BEFORE a swimlane collapses or expands. */
+    @Output() BeforeSwimlaneCollapse = new EventEmitter<KanbanBeforeSwimlaneCollapseEvent<MjKanbanBoardComponent<T>>>();
 
     /** Two-way bindable collapsed swimlanes list change emitter. */
     @Output() CollapsedSwimlanesChange = new EventEmitter<string[]>();
@@ -1184,9 +1234,14 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
     public ActiveQuickAddCellKey: string | null = null;
     /** @internal */
     public QuickAddDraftTitle = '';
+    /** Polite screen-reader live-region message announcing moves, toggles, and selection. */
+    public LiveAnnouncement = '';
+    private static nextInstanceId = 0;
+    public readonly KeyboardHelpId = `mj-kanban-help-${++MjKanbanBoardComponent.nextInstanceId}`;
 
     private selectionAnchorID: string | null = null;
     private readonly cdr = inject(ChangeDetectorRef);
+    private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
     // --- Deprecated legacy accessors preserved for backward compatibility ---
     /** @deprecated Use {@link DragCardID}. */
@@ -1228,7 +1283,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Returns true if the given card is currently being dragged. */
     public IsDragging(cardID: string): boolean {
-        return this.DragCardID != null && UUIDsEqual(this.DragCardID, cardID);
+        return this.DragCardID != null && KanbanIdsEqual(this.DragCardID, cardID);
     }
 
     /** @deprecated Use {@link IsDragging}. */
@@ -1299,9 +1354,12 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
     public ToggleColumnCollapsed(columnKey: string): void {
         const lower = columnKey.toLowerCase();
         const currentlyCollapsed = this.CollapsedColumns.some((k) => k.toLowerCase() === lower);
-        const next = currentlyCollapsed
-            ? this.CollapsedColumns.filter((k) => k.toLowerCase() !== lower)
-            : [...this.CollapsedColumns, columnKey];
+        const before = new KanbanBeforeColumnCollapseEvent(columnKey, !currentlyCollapsed, this);
+        this.BeforeColumnCollapse.emit(before);
+        if (before.Cancel) {
+            return;
+        }
+        const next = KanbanBoardStateMachine.ToggleCollapsedKey(this.CollapsedColumns, columnKey);
 
         this.CollapsedColumns = next;
         this.CollapsedColumnsChange.emit(next);
@@ -1310,16 +1368,20 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
             Collapsed: !currentlyCollapsed,
             CollapsedColumns: next,
         });
-        this.cdr.markForCheck();
+        const label = this.Columns.find((c) => c.Key === columnKey)?.Label ?? columnKey;
+        this.announce(`${label} column ${!currentlyCollapsed ? 'collapsed' : 'expanded'}.`);
     }
 
     /** Toggles collapsed state for a horizontal swimlane row. */
     public ToggleSwimlaneCollapsed(swimlaneKey: string): void {
         const lower = swimlaneKey.toLowerCase();
         const currentlyCollapsed = this.CollapsedSwimlanes.some((k) => k.toLowerCase() === lower);
-        const next = currentlyCollapsed
-            ? this.CollapsedSwimlanes.filter((k) => k.toLowerCase() !== lower)
-            : [...this.CollapsedSwimlanes, swimlaneKey];
+        const before = new KanbanBeforeSwimlaneCollapseEvent(swimlaneKey, !currentlyCollapsed, this);
+        this.BeforeSwimlaneCollapse.emit(before);
+        if (before.Cancel) {
+            return;
+        }
+        const next = KanbanBoardStateMachine.ToggleCollapsedKey(this.CollapsedSwimlanes, swimlaneKey);
 
         this.CollapsedSwimlanes = next;
         this.CollapsedSwimlanesChange.emit(next);
@@ -1328,6 +1390,82 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
             Collapsed: !currentlyCollapsed,
             CollapsedSwimlanes: next,
         });
+        const label = this.Swimlanes.find((l) => l.Key === swimlaneKey)?.Label ?? swimlaneKey;
+        this.announce(`${label} swimlane ${!currentlyCollapsed ? 'collapsed' : 'expanded'}.`);
+    }
+
+    /** Triggers a change detection refresh. */
+    public Refresh(): void {
+        this.cdr.markForCheck();
+    }
+
+    /** Programmatically moves a card across columns and/or swimlanes through cancelable Before/After events. */
+    public MoveCard(cardID: string, toColumn: string, toSwimlane?: string): boolean {
+        const card = this.Cards.find((c) => KanbanIdsEqual(c.ID, cardID));
+        if (!card || this.ReadOnly || !this.canDropInColumn(toColumn)) {
+            return false;
+        }
+        const targetLane = toSwimlane ?? card.SwimlaneKey;
+        if (card.ColumnKey === toColumn && card.SwimlaneKey === targetLane) {
+            return false;
+        }
+        return this.executeCardMove(card, card.ColumnKey, toColumn, card.SwimlaneKey, targetLane);
+    }
+
+    /** Programmatically selects the specified card IDs. */
+    public SelectCards(ids: readonly string[]): void {
+        this.SelectedIDs = [...ids];
+        const selectedSet = new KanbanIdSet(this.SelectedIDs);
+        const selectedCards = this.Cards.filter((c) => selectedSet.Has(c.ID));
+        this.SelectedIDsChange.emit([...this.SelectedIDs]);
+        this.SelectionChange.emit({
+            SelectedIDs: [...this.SelectedIDs],
+            SelectedCards: selectedCards,
+            AnchorID: this.selectionAnchorID,
+        });
+        this.announce(`${this.SelectedIDs.length} card${this.SelectedIDs.length === 1 ? '' : 's'} selected.`);
+    }
+
+    /** Clears all selected cards. */
+    public ClearSelection(): void {
+        this.selectionAnchorID = null;
+        this.SelectCards([]);
+    }
+
+    /** Expands all collapsed columns and swimlanes. */
+    public ExpandAll(): void {
+        this.CollapsedColumns = [];
+        this.CollapsedSwimlanes = [];
+        this.CollapsedColumnsChange.emit([]);
+        this.CollapsedSwimlanesChange.emit([]);
+        this.announce('All columns and swimlanes expanded.');
+    }
+
+    /** Collapses all columns and swimlanes. */
+    public CollapseAll(): void {
+        const allCols = this.Columns.map((c) => c.Key);
+        const allLanes = this.Swimlanes.map((l) => l.Key);
+        this.CollapsedColumns = allCols;
+        this.CollapsedSwimlanes = allLanes;
+        this.CollapsedColumnsChange.emit(allCols);
+        this.CollapsedSwimlanesChange.emit(allLanes);
+        this.announce('All columns and swimlanes collapsed.');
+    }
+
+    /** Captures serializable selection and collapse state. */
+    public GetState(): KanbanBoardViewState {
+        return {
+            SelectedIDs: [...this.SelectedIDs],
+            CollapsedColumns: [...this.CollapsedColumns],
+            CollapsedSwimlanes: [...this.CollapsedSwimlanes],
+        };
+    }
+
+    /** Restores selection and collapse state. */
+    public ApplyState(state: Partial<KanbanBoardViewState>): void {
+        if (state.SelectedIDs) this.SelectedIDs = [...state.SelectedIDs];
+        if (state.CollapsedColumns) this.CollapsedColumns = [...state.CollapsedColumns];
+        if (state.CollapsedSwimlanes) this.CollapsedSwimlanes = [...state.CollapsedSwimlanes];
         this.cdr.markForCheck();
     }
 
@@ -1338,13 +1476,13 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Rebuild on each checked render so parent arrays can be edited in place.
      * UUIDSet maps nullish values to the empty string. Use UUIDsEqual for them. */
-    protected IndexSelection(): UUIDSet | undefined {
+    protected IndexSelection(): KanbanIdSet | undefined {
         const ids = this.SelectedIDs;
         if (ids.length < 2) return;
         for (const id of ids) {
             if (id == null) return;
         }
-        return new UUIDSet(ids);
+        return new KanbanIdSet(ids);
     }
 
     /** Group once for all visible cells. Hidden lanes only need their count,
@@ -1370,7 +1508,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
 
     /** Returns true if a card ID is currently selected. */
     public IsCardSelected(cardID: string): boolean {
-        return this.SelectedIDs.some((id) => UUIDsEqual(id, cardID));
+        return this.SelectedIDs.some((id) => KanbanIdsEqual(id, cardID));
     }
 
     /** Returns a bound selection toggle callback for `#cardTemplate` contexts. */
@@ -1400,6 +1538,9 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         columnKey: string,
         swimlaneKey?: string | null,
     ): void {
+        if (!this.KeyboardNavigation) {
+            return;
+        }
         const laneKey = swimlaneKey ?? undefined;
         const target = event.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'BUTTON')) {
@@ -1415,6 +1556,12 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         if (event.key === ' ' && this.EnableSelection) {
             event.preventDefault();
             this.applyCardSelectionToggle(card, Boolean(event.shiftKey));
+            return;
+        }
+
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            this.moveFocusToAdjacentCard(card.ID, columnKey, laneKey, event.key === 'ArrowDown' ? 1 : -1);
             return;
         }
 
@@ -1462,7 +1609,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         }
         const laneKey = swimlaneKey ?? undefined;
 
-        const before = new KanbanBeforeQuickAddEvent(columnKey, title, laneKey);
+        const before = new KanbanBeforeQuickAddEvent(columnKey, title, laneKey, this);
         this.BeforeQuickAdd.emit(before);
         if (before.Cancel) {
             return;
@@ -1477,7 +1624,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         this.QuickAdd.emit(payload);
         this.QuickAddDraftTitle = '';
         this.ActiveQuickAddCellKey = null;
-        this.cdr.markForCheck();
+        this.announce(`Added card "${title}" to ${columnKey}.`);
     }
 
     /** Cancels and closes the inline quick-add input. */
@@ -1620,14 +1767,15 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         toColumn: string,
         fromSwimlane?: string,
         toSwimlane?: string,
-    ): void {
-        const before = new KanbanBeforeCardMoveEvent<T>(card, fromColumn, toColumn, fromSwimlane, toSwimlane);
+    ): boolean {
+        const before = new KanbanBeforeCardMoveEvent<T>(card, fromColumn, toColumn, fromSwimlane, toSwimlane, this);
         this.BeforeCardMove.emit(before);
         if (before.Cancel) {
-            return;
+            this.announce(`Move canceled for ${card.Title}${before.CancelReason ? ': ' + before.CancelReason : '.'}`);
+            return false;
         }
 
-        const after = new KanbanAfterCardMoveEvent<T>(card, fromColumn, toColumn, fromSwimlane, toSwimlane);
+        const after = new KanbanAfterCardMoveEvent<T>(card, fromColumn, toColumn, fromSwimlane, toSwimlane, this);
         this.AfterCardMove.emit(after);
         this.CardMoved.emit({
             Card: card,
@@ -1636,6 +1784,10 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
             ...(fromSwimlane !== undefined ? { FromSwimlane: fromSwimlane } : {}),
             ...(toSwimlane !== undefined ? { ToSwimlane: toSwimlane } : {}),
         });
+        const toLabel = this.Columns.find((c) => c.Key === toColumn)?.Label ?? toColumn;
+        const fromLabel = this.Columns.find((c) => c.Key === fromColumn)?.Label ?? fromColumn;
+        this.announce(`Moved ${card.Title} from ${fromLabel} to ${toLabel}.`);
+        return true;
     }
 
     private applyCardSelectionToggle(card: KanbanCardData<T>, shiftKey: boolean): void {
@@ -1646,7 +1798,7 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
         });
         this.SelectedIDs = result.SelectedIDs;
         this.selectionAnchorID = result.NextAnchorID;
-        const selectedSet = new UUIDSet(result.SelectedIDs);
+        const selectedSet = new KanbanIdSet(result.SelectedIDs);
         const selectedCards = this.Cards.filter((c) => selectedSet.Has(c.ID));
 
         this.SelectedIDsChange.emit([...result.SelectedIDs]);
@@ -1655,6 +1807,26 @@ export class MjKanbanBoardComponent<T = Record<string, unknown>> {
             SelectedCards: selectedCards,
             AnchorID: this.selectionAnchorID,
         });
+        this.announce(`${result.SelectedIDs.length} card${result.SelectedIDs.length === 1 ? '' : 's'} selected.`);
+    }
+
+    private moveFocusToAdjacentCard(
+        cardID: string,
+        columnKey: string,
+        swimlaneKey: string | undefined,
+        delta: -1 | 1,
+    ): void {
+        const cellCards = this.GetCellCards(columnKey, swimlaneKey);
+        const idx = cellCards.findIndex((c) => KanbanIdsEqual(c.ID, cardID));
+        if (idx < 0) return;
+        const next = cellCards[idx + delta];
+        if (!next) return;
+        const el = this.hostRef.nativeElement.querySelector<HTMLElement>(`[data-card-id="${next.ID}"]`);
+        el?.focus();
+    }
+
+    private announce(message: string): void {
+        this.LiveAnnouncement = message;
         this.cdr.markForCheck();
     }
 

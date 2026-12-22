@@ -1,7 +1,7 @@
 import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { describe, it, expect } from 'vitest';
-import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
+import { renderComponentFixture, query, queryAll, capture, ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MjKanbanBoardComponent } from './kanban-board.component';
 import {
     ComputeKanbanSelection,
@@ -489,5 +489,68 @@ describe('MjKanbanBoardComponent (DOM)', () => {
         expect(query(f, '.custom-card-body')?.textContent?.trim()).toBe('Slotted Card :: Maya');
         expect(queryAll(f, '.custom-col-footer')).toHaveLength(2);
         expect(query(f, '.custom-empty')?.textContent?.trim()).toBe('Nothing in Done');
+    });
+
+    // --- Pure L1A MJCancellableEventArgs, imperative API & WCAG 2.1 AA -----
+
+    it('extends L0 MJCancellableEventArgs and supports cancelable column/swimlane collapse', async () => {
+        const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+        const f = render({ Columns: COLUMNS, Cards: CARDS });
+        const beforeMoves = capture(f.componentInstance.BeforeCardMove);
+
+        f.componentInstance.BeforeColumnCollapse.subscribe((e) => {
+            expect(e).toBeInstanceOf(MJCancellableEventArgs);
+            e.Cancel = true;
+        });
+        f.componentInstance.ToggleColumnCollapsed('done');
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
+
+        const moved = f.componentInstance.MoveCard('c1', 'done');
+        expect(moved).toBe(true);
+        expect(beforeMoves[0]).toBeInstanceOf(MJCancellableEventArgs);
+        expect(f.componentInstance.LiveAnnouncement).toContain('Moved First');
+    });
+
+    it('supports imperative SelectCards, ExpandAll/CollapseAll, GetState/ApplyState, and aria-describedby', () => {
+        const f = render({ Columns: COLUMNS, Cards: CARDS, EnableSelection: true });
+        f.componentInstance.SelectCards(['c1']);
+        f.componentInstance.CollapseAll();
+        const state = f.componentInstance.GetState();
+        expect(state.SelectedIDs).toEqual(['c1']);
+        expect(state.CollapsedColumns).toEqual(['todo', 'done']);
+
+        f.componentInstance.ClearSelection();
+        f.componentInstance.ExpandAll();
+        expect(f.componentInstance.SelectedIDs).toEqual([]);
+        expect(f.componentInstance.CollapsedColumns).toEqual([]);
+
+        f.componentInstance.ApplyState(state);
+        expect(f.componentInstance.SelectedIDs).toEqual(['c1']);
+        expect(f.componentInstance.CollapsedColumns).toEqual(['todo', 'done']);
+
+        const shell = query(f, '.mj-kanban-shell') as HTMLElement;
+        expect(shell.getAttribute('aria-describedby')).toBe(f.componentInstance.KeyboardHelpId);
+        expect(query(f, '[aria-live="polite"]')).not.toBeNull();
+    });
+
+    it('uses valid list/listitem ARIA with selection enabled and an empty column, passing axe checks', async () => {
+        const f = render({
+            Columns: COLUMNS,
+            Cards: CARDS,
+            EnableSelection: true,
+            SelectedIDs: ['c1'],
+            EnableQuickAdd: true,
+        });
+        const bodies = queryAll(f, '.column-body');
+        expect(bodies[0].getAttribute('role')).toBe('list');
+        expect(bodies[1].getAttribute('role')).toBeNull();
+
+        const cards = queryAll(f, '.mj-kanban-card');
+        expect(cards[0].getAttribute('aria-selected')).toBeNull();
+        expect(cards[0].getAttribute('aria-grabbed')).toBeNull();
+        expect(cards[0].getAttribute('aria-label')).toContain('selected');
+        expect(cards[1].getAttribute('aria-label')).not.toContain('selected');
+
+        await ExpectNoAxeViolations(f);
     });
 });

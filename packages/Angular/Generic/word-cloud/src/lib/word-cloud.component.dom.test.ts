@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { MJWordCloudComponent } from './word-cloud.component';
 import { WordCloudItem, WordCloudItemEvent } from './word-cloud.types';
 
@@ -187,6 +188,74 @@ describe('MJWordCloudComponent (DOM)', () => {
       textNodes(fixture)[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
 
       expect(spy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('L1A cancelable events, imperative API & WCAG 2.1 AA', () => {
+    it('vetoes word selection when BeforeWordSelect sets Cancel = true', async () => {
+      const { MJCancellableEventArgs } = await import('@memberjunction/display-core');
+      const fixture = renderWordCloud();
+      const clicked = vi.fn();
+      const after = vi.fn();
+      fixture.componentInstance.ItemClick.subscribe(clicked);
+      fixture.componentInstance.AfterWordSelect.subscribe(after);
+      fixture.componentInstance.BeforeWordSelect.subscribe((e) => {
+        expect(e).toBeInstanceOf(MJCancellableEventArgs);
+        e.Cancel = true;
+      });
+
+      textNodes(fixture)[0].dispatchEvent(new MouseEvent('click', { bubbles: true }));
+
+      expect(clicked).not.toHaveBeenCalled();
+      expect(after).not.toHaveBeenCalled();
+      expect(fixture.componentInstance.SelectedItem).toBeNull();
+    });
+
+    it('renders accessible fallback table, supports keyboard Enter, and exposes imperative state/export', () => {
+      const fixture = renderWordCloud();
+      const rows = fixture.nativeElement.querySelectorAll('.mj-sr-only table tbody tr');
+      expect(rows.length).toBe(2);
+
+      const node = textNodes(fixture)[0];
+      node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      fixture.detectChanges();
+      expect(fixture.componentInstance.SelectedItem?.Text).toBe(fixture.componentInstance.LayoutItems[0].Text);
+      expect(fixture.componentInstance.LiveAnnouncement).toContain('Selected');
+
+      const state = fixture.componentInstance.GetState();
+      fixture.componentInstance.FilterByCategory('A');
+      expect(fixture.componentInstance.LayoutItems).toHaveLength(1);
+      fixture.componentInstance.ApplyState(state);
+      expect(fixture.componentInstance.ActiveCategoryFilter).toBeNull();
+      expect(fixture.componentInstance.LayoutItems).toHaveLength(2);
+      expect(fixture.componentInstance.ExportCsv()).toContain('Text,Weight,Category');
+    });
+
+    it('uses role="group" when interactive, role="img" when static or empty, and passes axe checks', async () => {
+      const interactive = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', SAMPLE_ITEMS);
+        f.componentRef.setInput('Interactive', true);
+      });
+      const svg = interactive.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(svg.getAttribute('role')).toBe('group');
+      expect(svg.getAttribute('aria-label')).toBeTruthy();
+      await ExpectNoAxeViolations(interactive);
+
+      const nonInteractive = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', SAMPLE_ITEMS);
+        f.componentRef.setInput('Interactive', false);
+      });
+      const staticSvg = nonInteractive.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(staticSvg.getAttribute('role')).toBe('img');
+      await ExpectNoAxeViolations(nonInteractive);
+
+      const empty = renderWordCloud((f) => {
+        f.componentRef.setInput('Items', []);
+        f.componentRef.setInput('Interactive', true);
+      });
+      const emptySvg = empty.nativeElement.querySelector('svg.mj-word-cloud') as SVGSVGElement;
+      expect(emptySvg.getAttribute('role')).toBe('img');
+      await ExpectNoAxeViolations(empty);
     });
   });
 });

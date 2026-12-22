@@ -16,8 +16,13 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+    GraphLayoutEngine,
+    type GraphEdgeInput,
+    type GraphNodeInput,
+} from '@memberjunction/display-core';
 import * as d3 from 'd3';
+import { GraphIdMap, GraphIdsEqual, NormalizeGraphId } from '../utils/graph-id.util';
 import type {
     GraphNode,
     GraphEdge,
@@ -26,7 +31,9 @@ import type {
     GraphCategoryConfig,
     GraphViewportTransform,
     GraphPhysicsConfig,
-    GraphGroundingItem
+    GraphGroundingItem,
+    GraphViewState,
+    GraphNodeTemplateContext,
 } from '../models/graph-models';
 import {
     BeforeNodeSelectEventArgs,
@@ -42,7 +49,8 @@ import {
     ViewportTransformEventArgs,
     BeforeNodeActionEventArgs,
     NodeActionEventArgs,
-    GraphNodeActionKind
+    BeforeCategoryFilterEventArgs,
+    GraphNodeActionKind,
 } from '../events/graph-events';
 
 export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
@@ -410,6 +418,78 @@ const GRAPH_VIEW_CSS = `
     from { opacity: 0; transform: translateX(20px); }
     to { opacity: 1; transform: translateX(0); }
 }
+
+.mj-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+.mj-node-group:focus-visible,
+.mj-edge-path:focus-visible,
+.mj-graph-tool-btn:focus-visible,
+.mj-graph-legend-item:focus-visible {
+    outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+    outline-offset: 2px;
+}
+
+.mj-graph-empty-state {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--mj-text-secondary);
+    pointer-events: none;
+    font-size: 13px;
+}
+
+.mj-graph-node-tooltip {
+    position: absolute;
+    z-index: 30;
+    pointer-events: none;
+    background: var(--mj-bg-surface-elevated);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md, 8px);
+    padding: 8px 10px;
+    font-size: 11.5px;
+    color: var(--mj-text-primary);
+    box-shadow: var(--mj-shadow-md);
+}
+
+.mj-graph-neighborhood-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 9999px;
+    font-size: 11px;
+    font-weight: 600;
+    background: color-mix(in srgb, var(--mj-brand-primary) 16%, transparent);
+    color: var(--mj-brand-primary);
+    border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 35%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .mj-graph-inspector,
+    .mj-edge-animated,
+    .mj-node-group,
+    .mj-node-circle,
+    .mj-edge-path,
+    .mj-graph-tool-btn,
+    .mj-graph-legend-item {
+        animation: none !important;
+        transition: none !important;
+    }
+}
 `;
 
 /**
@@ -425,12 +505,23 @@ const GRAPH_VIEW_CSS = `
     imports: [CommonModule, FormsModule],
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <div class="mj-graph-wrapper" #wrapper>
+        <div
+            class="mj-graph-wrapper"
+            #wrapper
+            role="region"
+            [attr.aria-label]="AriaLabel || Title || 'Network Graph'"
+            [attr.aria-describedby]="KeyboardHelpId"
+            (keydown)="OnWrapperKeyDown($event)">
+            <span class="mj-sr-only" [attr.id]="KeyboardHelpId">
+                Use Tab and arrow keys to move between nodes. Press Enter or Space to select, E to expand 1-hop neighbors, O to open the entity record, and Escape to clear selection.
+            </span>
+            <div class="mj-sr-only" aria-live="polite">{{ LiveAnnouncement }}</div>
+
             <!-- 1. Floating Action Toolbar -->
             @if (ShowToolbar) {
-                <div class="mj-graph-toolbar">
+                <div class="mj-graph-toolbar" role="toolbar" aria-label="Graph controls">
                     <span style="font-size: 12px; font-weight: 700; color: var(--mj-text-primary, #fff); display: flex; align-items: center; gap: 6px;">
-                        <i class="fa-solid fa-circle-nodes" style="color: var(--mj-brand-primary);"></i>
+                        <i class="fa-solid fa-circle-nodes" style="color: var(--mj-brand-primary);" aria-hidden="true"></i>
                         {{ Title || 'Network Graph' }}
                     </span>
 
@@ -441,42 +532,73 @@ const GRAPH_VIEW_CSS = `
                         type="button"
                         class="mj-graph-tool-btn"
                         [class.active]="LayoutMode === 'force'"
+                        [attr.aria-pressed]="LayoutMode === 'force'"
                         (click)="SetLayoutMode('force')"
                         title="Force-Directed Physics">
-                        <i class="fa-solid fa-atom"></i> Force
+                        <i class="fa-solid fa-atom" aria-hidden="true"></i> Force
                     </button>
                     <button
                         type="button"
                         class="mj-graph-tool-btn"
                         [class.active]="LayoutMode === 'hierarchy'"
+                        [attr.aria-pressed]="LayoutMode === 'hierarchy'"
                         (click)="SetLayoutMode('hierarchy')"
                         title="Hierarchical Concept Tree">
-                        <i class="fa-solid fa-sitemap"></i> Hierarchy
+                        <i class="fa-solid fa-sitemap" aria-hidden="true"></i> Hierarchy
                     </button>
                     <button
                         type="button"
                         class="mj-graph-tool-btn"
                         [class.active]="LayoutMode === 'circular'"
+                        [attr.aria-pressed]="LayoutMode === 'circular'"
                         (click)="SetLayoutMode('circular')"
                         title="Circular Layout">
-                        <i class="fa-solid fa-circle-notch"></i> Circular
+                        <i class="fa-solid fa-circle-notch" aria-hidden="true"></i> Circular
+                    </button>
+                    <button
+                        type="button"
+                        class="mj-graph-tool-btn"
+                        [class.active]="LayoutMode === 'grid'"
+                        [attr.aria-pressed]="LayoutMode === 'grid'"
+                        (click)="SetLayoutMode('grid')"
+                        title="Grid Layout">
+                        <i class="fa-solid fa-table-cells" aria-hidden="true"></i> Grid
                     </button>
 
                     <div class="mj-graph-separator"></div>
 
                     <!-- Zoom Controls -->
-                    <button type="button" class="mj-graph-tool-btn" (click)="ZoomIn()" title="Zoom In">
-                        <i class="fa-solid fa-magnifying-glass-plus"></i>
+                    <button type="button" class="mj-graph-tool-btn" (click)="ZoomIn()" title="Zoom In" aria-label="Zoom in">
+                        <i class="fa-solid fa-magnifying-glass-plus" aria-hidden="true"></i>
                     </button>
-                    <button type="button" class="mj-graph-tool-btn" (click)="ZoomOut()" title="Zoom Out">
-                        <i class="fa-solid fa-magnifying-glass-minus"></i>
+                    <button type="button" class="mj-graph-tool-btn" (click)="ZoomOut()" title="Zoom Out" aria-label="Zoom out">
+                        <i class="fa-solid fa-magnifying-glass-minus" aria-hidden="true"></i>
                     </button>
-                    <button type="button" class="mj-graph-tool-btn" (click)="FitToView()" title="Fit View">
-                        <i class="fa-solid fa-expand"></i>
+                    <button type="button" class="mj-graph-tool-btn" (click)="FitToView()" title="Fit View" aria-label="Fit graph to view">
+                        <i class="fa-solid fa-expand" aria-hidden="true"></i>
                     </button>
-                    <button type="button" class="mj-graph-tool-btn" (click)="Rearrange()" title="Re-simulate Physics">
-                        <i class="fa-solid fa-arrows-rotate"></i>
+                    <button type="button" class="mj-graph-tool-btn" (click)="Rearrange()" title="Re-simulate Physics" aria-label="Recompute layout">
+                        <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i>
                     </button>
+
+                    @if (NeighborhoodFocusNodeId) {
+                        <div class="mj-graph-separator"></div>
+                        <span class="mj-graph-neighborhood-pill">
+                            <span>{{ NeighborhoodMaxHops }}-hop focus</span>
+                            <button
+                                type="button"
+                                class="mj-graph-inspector-close"
+                                aria-label="Clear neighborhood focus"
+                                (click)="ClearNeighborhoodFilter()">
+                                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                            </button>
+                        </span>
+                    }
+
+                    @if (ToolbarActionsTemplate) {
+                        <div class="mj-graph-separator"></div>
+                        <ng-container *ngTemplateOutlet="ToolbarActionsTemplate"></ng-container>
+                    }
 
                     @if (ConflictCount > 0 || ProposedCount > 0) {
                         <div class="mj-graph-separator"></div>
@@ -499,6 +621,7 @@ const GRAPH_VIEW_CSS = `
                             <i class="fa-solid fa-magnifying-glass" style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; color: var(--mj-text-muted);"></i>
                             <input
                                 class="mj-graph-search-input"
+                                aria-label="Search graph nodes"
                                 [(ngModel)]="SearchQuery"
                                 (ngModelChange)="SearchNodes($event)"
                                 placeholder="Search graph nodes..." />
@@ -686,9 +809,33 @@ const GRAPH_VIEW_CSS = `
                             class="mj-graph-tool-btn"
                             style="justify-content: center; width: 100%;"
                             (click)="ExpandHops(SelectedNode.ID, 1)">
-                            <i class="fa-solid fa-circle-nodes"></i> Expand 1-Hop Neighbors
+                            <i class="fa-solid fa-circle-nodes" aria-hidden="true"></i> Expand 1-Hop Neighbors
+                        </button>
+                        <button
+                            type="button"
+                            class="mj-graph-tool-btn"
+                            style="justify-content: center; width: 100%;"
+                            (click)="FilterByNeighborhood(SelectedNode.ID, MaxHopDistance)">
+                            <i class="fa-solid fa-bullseye" aria-hidden="true"></i> Focus {{ MaxHopDistance }}-Hop Neighborhood
                         </button>
                     </div>
+                </div>
+            }
+
+            @if (FilteredNodes.length === 0) {
+                <div class="mj-graph-empty-state" role="status">
+                    @if (EmptyStateTemplate) {
+                        <ng-container *ngTemplateOutlet="EmptyStateTemplate"></ng-container>
+                    } @else {
+                        <i class="fa-solid fa-circle-nodes" aria-hidden="true"></i>
+                        <span>No matching nodes to display.</span>
+                    }
+                </div>
+            }
+
+            @if (HoveredNode && NodeTooltipTemplate) {
+                <div class="mj-graph-node-tooltip" [style.left.px]="TooltipX" [style.top.px]="TooltipY" role="tooltip">
+                    <ng-container *ngTemplateOutlet="NodeTooltipTemplate; context: { $implicit: HoveredNode, Node: HoveredNode }"></ng-container>
                 </div>
             }
 
@@ -696,6 +843,8 @@ const GRAPH_VIEW_CSS = `
             <svg
                 #svgCanvas
                 class="mj-graph-svg-canvas"
+                [attr.role]="(FilteredNodes.length > 0 || VisibleEdges.length > 0) ? 'group' : 'img'"
+                [attr.aria-label]="AriaLabel || (Title + ' graph with ' + FilteredNodes.length + ' nodes and ' + VisibleEdges.length + ' edges')"
                 [class.is-panning]="IsPanning"
                 (mousedown)="OnCanvasMouseDown($event)"
                 (mousemove)="OnCanvasMouseMove($event)"
@@ -730,6 +879,9 @@ const GRAPH_VIEW_CSS = `
                                 class="mj-edge-path"
                                 [class.is-highlighted]="IsEdgeHighlighted(edge)"
                                 [class.mj-edge-animated]="edge.Animated"
+                                [attr.tabindex]="KeyboardNavigation ? 0 : null"
+                                role="button"
+                                [attr.aria-label]="'Relationship ' + edge.Label + ' from ' + edge.SourceID + ' to ' + edge.TargetID"
                                 [attr.x1]="lookup ? NodeX(source) : GetNodeX(edge.SourceID)"
                                 [attr.y1]="lookup ? NodeY(source) : GetNodeY(edge.SourceID)"
                                 [attr.x2]="lookup ? NodeX(target) : GetNodeX(edge.TargetID)"
@@ -738,7 +890,8 @@ const GRAPH_VIEW_CSS = `
                                 [attr.stroke-width]="GetEdgeStrokeWidth(edge)"
                                 [attr.stroke-dasharray]="GetEdgeDashArray(edge)"
                                 [attr.marker-end]="GetEdgeMarkerEnd(edge)"
-                                (click)="OnEdgeClick(edge, $event)">
+                                (click)="OnEdgeClick(edge, $event)"
+                                (keydown)="OnEdgeKeyDown(edge, $event)">
                             </line>
                             <text
                                 class="mj-edge-text"
@@ -754,9 +907,17 @@ const GRAPH_VIEW_CSS = `
                     @for (node of FilteredNodes; track node.ID) {
                         <g
                             class="mj-node-group"
+                            [attr.data-node-id]="node.ID"
+                            [attr.tabindex]="KeyboardNavigation ? 0 : null"
+                            role="button"
+                            [attr.aria-label]="BuildNodeAriaLabel(node)"
+                            [attr.aria-pressed]="IsNodeSelected(node)"
                             [attr.transform]="'translate(' + (node.X || 0) + ',' + (node.Y || 0) + ')'"
                             (mousedown)="OnNodeMouseDown(node, $event)"
+                            (mouseenter)="OnNodeMouseEnter(node, $event)"
+                            (mouseleave)="OnNodeMouseLeave()"
                             (click)="OnNodeClick(node, $event)"
+                            (keydown)="OnNodeKeyDown(node, $event)"
                             (dblclick)="NavigateToEntity(node)">
 
                             <!-- Outer Selection / Focal / Proposed Halo -->
@@ -813,6 +974,50 @@ const GRAPH_VIEW_CSS = `
                     }
                 </g>
             </svg>
+
+            <!-- 5. Screen-Reader Data Table Alternative (WCAG 2.1 AA) -->
+            <div class="mj-sr-only">
+                <table>
+                    <caption>{{ AriaLabel || Title }} — Nodes ({{ FilteredNodes.length }})</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Label</th>
+                            <th scope="col">Category</th>
+                            <th scope="col">Status</th>
+                            <th scope="col">Connections</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (node of FilteredNodes; track node.ID) {
+                            <tr>
+                                <th scope="row">{{ node.Label }}</th>
+                                <td>{{ GetCategoryLabel(node.Category) }}</td>
+                                <td>{{ node.Status || 'Active' }}</td>
+                                <td>{{ GetNodeEdgeCount(node.ID) }}</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <table>
+                    <caption>{{ AriaLabel || Title }} — Relationships ({{ VisibleEdges.length }})</caption>
+                    <thead>
+                        <tr>
+                            <th scope="col">Relationship</th>
+                            <th scope="col">Source</th>
+                            <th scope="col">Target</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (edge of VisibleEdges; track edge.ID) {
+                            <tr>
+                                <th scope="row">{{ edge.Label }}</th>
+                                <td>{{ edge.SourceID }}</td>
+                                <td>{{ edge.TargetID }}</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         </div>
     `,
     styles: [GRAPH_VIEW_CSS]
@@ -840,6 +1045,11 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     @Input() public ShowLegend = true;
     @Input() public ShowInspector = true;
     @Input() public InspectorCustomTemplate?: TemplateRef<{ $implicit: GraphNode }>;
+    @Input() public ToolbarActionsTemplate?: TemplateRef<void>;
+    @Input() public EmptyStateTemplate?: TemplateRef<void>;
+    @Input() public NodeTooltipTemplate?: TemplateRef<GraphNodeTemplateContext>;
+    @Input() public AriaLabel?: string;
+    @Input() public KeyboardNavigation = true;
     @Input() public Searchable = true;
     @Input() public AutoFitOnLoad = true;
     @Input() public Physics: GraphPhysicsConfig = {
@@ -870,6 +1080,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     @Output() public NodeAction = new EventEmitter<NodeActionEventArgs>();
 
     @Output() public CategoryFilterChanged = new EventEmitter<string | null>();
+    @Output() public BeforeCategoryFilter = new EventEmitter<BeforeCategoryFilterEventArgs<GraphViewComponent>>();
 
     @Output() public ViewportTransform = new EventEmitter<ViewportTransformEventArgs>();
 
@@ -877,7 +1088,17 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     public FilteredNodes: GraphNode[] = [];
     public SelectedNode: GraphNode | null = null;
     public SelectedEdge: GraphEdge | null = null;
+    public HoveredNode: GraphNode | null = null;
+    public TooltipX = 0;
+    public TooltipY = 0;
     public SearchQuery = '';
+    public NeighborhoodFocusNodeId: string | null = null;
+    public NeighborhoodMaxHops: number | null = null;
+    public ConnectedComponentCount = 0;
+    public HasCycles = false;
+    public LiveAnnouncement = '';
+    private static nextInstanceId = 0;
+    public readonly KeyboardHelpId = `mj-graph-help-${++GraphViewComponent.nextInstanceId}`;
 
     public Scale = 1.0;
     public PanX = 200;
@@ -888,6 +1109,8 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
 
     private draggedNode: GraphNode | null = null;
     private simulation: d3.Simulation<GraphNode, d3.SimulationLinkDatum<GraphNode>> | null = null;
+    private neighborhoodNodeIds: Set<string> | null = null;
+    private neighborhoodHopDistances: GraphIdMap<number> | null = null;
 
     public ngOnInit(): void {
         this.initializePositions();
@@ -905,7 +1128,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             this.ApplyFilters();
         }
         if (changes['SelectedNodeId'] && this.SelectedNodeId) {
-            const found = this.Nodes.find(n => UUIDsEqual(n.ID, this.SelectedNodeId));
+            const found = this.Nodes.find(n => GraphIdsEqual(n.ID, this.SelectedNodeId));
             if (found && this.AutoOpenInspector) {
                 this.SelectedNode = found;
             }
@@ -919,11 +1142,257 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         }
     }
 
-    // ── Positioning & D3 Physics Engine ──────────────────────────────────
+    // ── Positioning & L0 GraphLayoutEngine + D3 Drag Physics ────────────
+    private static readonly LAYOUT_PADDING = 56; // Outer margin around laid-out nodes matching the badge/label halo clearance
+    private static readonly GRID_CELL_WIDTH = 160; // Minimum horizontal spacing per grid cell (matches pre-L0 non-overlapping layout)
+    private static readonly GRID_CELL_HEIGHT = 130; // Minimum vertical spacing per grid cell (matches pre-L0 non-overlapping layout)
+    private static readonly HIERARCHY_COL_SPACING = 140; // Minimum horizontal spacing between sibling nodes in a hierarchy tier
+    private static readonly HIERARCHY_ROW_SPACING = 140; // Minimum vertical spacing between hierarchy tiers
+    private static readonly DEFAULT_CANVAS_WIDTH = 800; // Fallback viewport width when container dimensions are unavailable (e.g. SSR/jsdom)
+    private static readonly DEFAULT_CANVAS_HEIGHT = 420; // Fallback viewport height when container dimensions are unavailable (e.g. SSR/jsdom)
+    private static readonly DEFAULT_REPULSION = 420; // Default Coulomb repulsion constant for GraphLayoutEngine force simulation
+    private static readonly DEFAULT_LINK_DISTANCE = 120; // Default ideal edge length for GraphLayoutEngine force simulation
+    private static readonly DEFAULT_GRAVITY = 0.04; // Default centering gravity keeping disconnected components inside the viewport
+    private static readonly DEFAULT_DAMPING = 0.85; // Default velocity damping factor for deterministic force convergence
+    private static readonly DEFAULT_FORCE_SETTLE_STEPS = 160; // Tuning: default deterministic settling steps for GraphLayoutEngine force layout
+
+    private toLayoutInputs(): { Nodes: GraphNodeInput[]; Edges: GraphEdgeInput[] } {
+        const nodes: GraphNodeInput[] = this.Nodes.map((n) => ({
+            ID: n.ID,
+            Label: n.Label,
+            Category: n.Category,
+            Weight: n.Rank,
+            ParentID: n.ParentID ?? null,
+        }));
+        const edges: GraphEdgeInput[] = this.Edges.map((e) => ({
+            ID: e.ID,
+            SourceID: e.SourceID,
+            TargetID: e.TargetID,
+            Label: e.Label,
+            Weight: e.Weight,
+            Directed: e.Direction !== 'undirected',
+        }));
+        return { Nodes: nodes, Edges: edges };
+    }
+
+    private buildHierarchyLayoutEdges(realEdges: GraphEdgeInput[]): GraphEdgeInput[] {
+        const canonicalIdByNorm = new GraphIdMap<string>();
+        for (const n of this.Nodes) {
+            const norm = NormalizeGraphId(n.ID);
+            if (norm && !canonicalIdByNorm.Has(norm)) {
+                canonicalIdByNorm.Set(norm, n.ID);
+            }
+        }
+        const existingPairs = new Set<string>();
+        for (const e of realEdges) {
+            existingPairs.add(`${NormalizeGraphId(e.SourceID)}->${NormalizeGraphId(e.TargetID)}`);
+        }
+        const merged: GraphEdgeInput[] = [...realEdges];
+        for (const n of this.Nodes) {
+            if (!n.ParentID) continue;
+            const parentCanonicalId = canonicalIdByNorm.Get(n.ParentID);
+            const nodeCanonicalId = canonicalIdByNorm.Get(n.ID);
+            if (!parentCanonicalId || !nodeCanonicalId) continue;
+            if (GraphIdsEqual(parentCanonicalId, nodeCanonicalId)) continue;
+            const pairKey = `${NormalizeGraphId(parentCanonicalId)}->${NormalizeGraphId(nodeCanonicalId)}`;
+            if (existingPairs.has(pairKey)) continue;
+            existingPairs.add(pairKey);
+            merged.push({
+                ID: `__layout-parent__:${parentCanonicalId}->${nodeCanonicalId}`,
+                SourceID: parentCanonicalId,
+                TargetID: nodeCanonicalId,
+                Directed: true,
+            });
+        }
+        return merged;
+    }
+
+    private computeParentDepth(
+        node: GraphNode,
+        nodeById: GraphIdMap<GraphNode>,
+    ): number {
+        let depth = 0;
+        let curr: GraphNode | undefined = node;
+        const visited = new Set<string>();
+        const startNorm = NormalizeGraphId(node.ID);
+        if (startNorm) visited.add(startNorm);
+        while (curr?.ParentID) {
+            const pidNorm = NormalizeGraphId(curr.ParentID);
+            if (!pidNorm || visited.has(pidNorm)) break;
+            const parent = nodeById.Get(pidNorm);
+            if (!parent) break;
+            visited.add(pidNorm);
+            depth++;
+            curr = parent;
+        }
+        return depth;
+    }
+
+    private applyDeterministicLayout(mode: GraphLayoutMode): void {
+        const width = this.getContainerWidth() || GraphViewComponent.DEFAULT_CANVAS_WIDTH;
+        const height = this.getContainerHeight() || GraphViewComponent.DEFAULT_CANVAS_HEIGHT;
+        const padding = GraphViewComponent.LAYOUT_PADDING;
+        const { Nodes: nodeInputs, Edges: edgeInputs } = this.toLayoutInputs();
+
+        let layoutWidth = width;
+        let layoutHeight = height;
+        let layoutEdges = edgeInputs;
+
+        if (mode === 'grid' && this.Nodes.length > 0) {
+            const cols = Math.max(1, Math.ceil(Math.sqrt(this.Nodes.length)));
+            const rows = Math.max(1, Math.ceil(this.Nodes.length / cols));
+            const maxDiameter = this.Nodes.reduce((max, n) => Math.max(max, (n.Radius || 26) * 2), 0);
+            const cellW = Math.max(GraphViewComponent.GRID_CELL_WIDTH, maxDiameter + 40);
+            const cellH = Math.max(GraphViewComponent.GRID_CELL_HEIGHT, maxDiameter + 40);
+            layoutWidth = Math.max(width, padding * 2 + Math.max(0, cols - 1) * cellW);
+            layoutHeight = Math.max(height, padding * 2 + Math.max(0, rows - 1) * cellH);
+        } else if (mode === 'hierarchy' && this.Nodes.length > 0) {
+            layoutEdges = this.buildHierarchyLayoutEdges(edgeInputs);
+        }
+
+        const result = GraphLayoutEngine.ComputeLayout(nodeInputs, layoutEdges, {
+            Mode: mode,
+            Width: layoutWidth,
+            Height: layoutHeight,
+            Padding: padding,
+            Repulsion: Math.abs(this.Physics.Repulsion || GraphViewComponent.DEFAULT_REPULSION),
+            LinkDistance: this.Physics.LinkDistance || GraphViewComponent.DEFAULT_LINK_DISTANCE,
+            Gravity: this.Physics.Gravity || GraphViewComponent.DEFAULT_GRAVITY,
+            Damping: this.Physics.Damping || GraphViewComponent.DEFAULT_DAMPING,
+            Iterations: this.Physics.MaxIterations || GraphViewComponent.DEFAULT_FORCE_SETTLE_STEPS,
+        });
+
+        // Compute connected components and cycle stats from real edges only
+        // so synthetic layout-only parent edges never distort graph metrics.
+        if (layoutEdges === edgeInputs) {
+            this.ConnectedComponentCount = result.ConnectedComponents.length;
+            this.HasCycles = result.HasCycles;
+        } else {
+            this.ConnectedComponentCount = GraphLayoutEngine.FindConnectedComponents(nodeInputs, edgeInputs).length;
+            this.HasCycles = GraphLayoutEngine.DetectCycle(nodeInputs, edgeInputs);
+        }
+
+        const coordMap = new GraphIdMap<{ X: number; Y: number }>();
+        for (const p of result.Nodes) {
+            coordMap.Set(p.ID, { X: p.X, Y: p.Y });
+        }
+        for (const node of this.Nodes) {
+            const pt = coordMap.Get(node.ID);
+            if (pt) {
+                node.x = pt.X;
+                node.y = pt.Y;
+                node.X = pt.X;
+                node.Y = pt.Y;
+                node.vx = 0;
+                node.vy = 0;
+                node.VX = 0;
+                node.VY = 0;
+            }
+        }
+
+        if (mode === 'hierarchy' && this.Nodes.length > 0) {
+            this.applyHierarchyTieringAndSpacing(width, padding, layoutEdges);
+        }
+    }
+
+    /**
+     * Ensures hierarchy mode honours explicit `HopDistance`, `ParentID` depth chains
+     * (even when shortcut edges exist), and KnowledgeHub category tiers for isolated
+     * mixed-category nodes, while enforcing minimum node spacing so `AutoFitToView`
+     * handles zoom cleanly without overlapping nodes.
+     */
+    private applyHierarchyTieringAndSpacing(
+        width: number,
+        padding: number,
+        layoutEdges: GraphEdgeInput[],
+    ): void {
+        const nodeById = new GraphIdMap<GraphNode>();
+        const connectedIds = new Set<string>();
+        const parentIds = new Set<string>();
+        for (const n of this.Nodes) {
+            const norm = NormalizeGraphId(n.ID);
+            if (norm && !nodeById.Has(norm)) nodeById.Set(norm, n);
+        }
+        for (const n of this.Nodes) {
+            if (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID)) {
+                const normParent = NormalizeGraphId(n.ParentID);
+                if (normParent) parentIds.add(normParent);
+            }
+        }
+        for (const e of layoutEdges) {
+            connectedIds.add(NormalizeGraphId(e.SourceID));
+            connectedIds.add(NormalizeGraphId(e.TargetID));
+        }
+
+        // Preserve L0 BFS vertical ordering as the baseline for edge-driven nodes.
+        const distinctYs = Array.from(new Set(this.Nodes.map((n) => Math.round((n.Y ?? 0) * 100) / 100)))
+            .sort((a, b) => a - b);
+        const yToRank = new Map<number, number>();
+        distinctYs.forEach((y, idx) => yToRank.set(y, idx));
+
+        const hasMixedCategoryHints = this.Nodes.some(
+            (n) => n.Category === 'Domain' || n.Category === 'grounding' || n.Category === 'chunk',
+        );
+
+        const tiers = new Map<number, GraphNode[]>();
+        for (const n of this.Nodes) {
+            const normId = NormalizeGraphId(n.ID);
+            const hopDistance = this.getEffectiveHopDistance(n);
+            let depth: number;
+            if (typeof hopDistance === 'number' && Number.isFinite(hopDistance) && hopDistance >= 0) {
+                depth = Math.floor(hopDistance);
+            } else if (
+                (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID))
+                || parentIds.has(normId)
+            ) {
+                depth = this.computeParentDepth(n, nodeById);
+            } else if (connectedIds.has(normId)) {
+                const roundedY = Math.round((n.Y ?? 0) * 100) / 100;
+                depth = yToRank.get(roundedY) ?? 0;
+            } else if (hasMixedCategoryHints) {
+                if (n.Category === 'Domain') {
+                    depth = 0;
+                } else if (n.Category === 'grounding' || n.Category === 'chunk') {
+                    depth = 2;
+                } else {
+                    depth = 1;
+                }
+            } else {
+                const roundedY = Math.round((n.Y ?? 0) * 100) / 100;
+                depth = yToRank.get(roundedY) ?? 0;
+            }
+            const bucket = tiers.get(depth) ?? [];
+            bucket.push(n);
+            tiers.set(depth, bucket);
+        }
+
+        const sortedDepths = Array.from(tiers.keys()).sort((a, b) => a - b);
+        const maxDiameter = this.Nodes.reduce((max, n) => Math.max(max, (n.Radius || 26) * 2), 0);
+        const colSpacing = Math.max(GraphViewComponent.HIERARCHY_COL_SPACING, maxDiameter + 36);
+        const rowSpacing = Math.max(GraphViewComponent.HIERARCHY_ROW_SPACING, maxDiameter + 48);
+
+        sortedDepths.forEach((depth, rowIdx) => {
+            const row = tiers.get(depth) ?? [];
+            row.sort((a, b) => (a.X ?? 0) - (b.X ?? 0) || a.ID.localeCompare(b.ID));
+            const minSpan = Math.max(0, row.length - 1) * colSpacing;
+            const rowWidth = Math.max(width - padding * 2, minSpan);
+            const startX = (width - rowWidth) / 2;
+            const y = padding + rowIdx * rowSpacing;
+            row.forEach((node, colIdx) => {
+                const x = row.length === 1
+                    ? width / 2
+                    : startX + (colIdx / (row.length - 1)) * rowWidth;
+                node.x = Number(x.toFixed(2));
+                node.y = Number(y.toFixed(2));
+                node.X = node.x;
+                node.Y = node.y;
+            });
+        });
+    }
+
     private initializePositions(): void {
         const cx = this.getContainerWidth() / 2 || 400;
         const cy = this.getContainerHeight() / 2 || 250;
-        const count = this.Nodes.length || 1;
 
         this.Nodes.forEach((node, idx) => {
             if (node.x === undefined || node.y === undefined) {
@@ -931,8 +1400,9 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
                     node.x = node.X;
                     node.y = node.Y;
                 } else {
-                    const angle = (idx / count) * 2 * Math.PI;
-                    const r = 100 + Math.random() * 60;
+                    // Deterministic golden-angle seeding (zero Math.random())
+                    const angle = idx * 2.399963229728653;
+                    const r = 40 * Math.sqrt(idx + 1);
                     node.x = cx + r * Math.cos(angle);
                     node.y = cy + r * Math.sin(angle);
                     node.X = node.x;
@@ -952,26 +1422,10 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             this.simulation = null;
         }
 
-        if (this.LayoutMode === 'circular') {
-            this.applyCircularLayout();
-            if (this.AutoFitOnLoad) {
-                this.AutoFitToView();
-            }
-            this.cdr.markForCheck();
-            return;
-        }
+        // Compute deterministic L0 coordinates for ALL 4 layout modes via GraphLayoutEngine
+        this.applyDeterministicLayout(this.LayoutMode);
 
-        if (this.LayoutMode === 'hierarchy') {
-            this.applyHierarchyLayout();
-            if (this.AutoFitOnLoad) {
-                this.AutoFitToView();
-            }
-            this.cdr.markForCheck();
-            return;
-        }
-
-        if (this.LayoutMode === 'grid') {
-            this.applyGridLayout();
+        if (this.LayoutMode !== 'force') {
             if (this.AutoFitOnLoad) {
                 this.AutoFitToView();
             }
@@ -983,20 +1437,18 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         const cy = this.getContainerHeight() / 2 || 250;
 
         // Resolve endpoints to node objects so a case-skewed UUID or dangling
-        // edge cannot throw "node not found" out of ngOnInit. Raw-string
-        // .id(d => d.ID) compared with ===, which UUIDsEqual elsewhere
-        // deliberately does not.
-        const nodeById = new Map<string, GraphNode>();
+        // edge cannot throw "node not found" out of ngOnInit.
+        const nodeById = new GraphIdMap<GraphNode>();
         for (const node of this.Nodes) {
-            const key = NormalizeUUID(node.ID);
+            const key = NormalizeGraphId(node.ID);
             if (key) {
-                nodeById.set(key, node);
+                nodeById.Set(key, node);
             }
         }
         const links: d3.SimulationLinkDatum<GraphNode>[] = [];
         for (const edge of this.Edges) {
-            const source = nodeById.get(NormalizeUUID(edge.SourceID));
-            const target = nodeById.get(NormalizeUUID(edge.TargetID));
+            const source = nodeById.Get(edge.SourceID);
+            const target = nodeById.Get(edge.TargetID);
             if (source && target) {
                 links.push({ source, target });
             }
@@ -1011,20 +1463,23 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             .force('collide', d3.forceCollide<GraphNode>((d: GraphNode) => (d.Radius || 26) + 16).iterations(2))
             .force('center', d3.forceCenter<GraphNode>(cx, cy));
 
-        // Headless Pre-Warming: run 80 ticks synchronously in memory so the SVG renders resting immediately
+        // Respect prefers-reduced-motion: settle immediately without live animation jitter
         this.simulation.stop();
-        for (let i = 0; i < 90; ++i) {
-            this.simulation.tick();
+        const prefersReduced = typeof window !== 'undefined'
+            && typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (!prefersReduced) {
+            for (let i = 0; i < 60; ++i) {
+                this.simulation.tick();
+            }
         }
 
         this.syncCoordinates();
 
-        // Auto-center & fit into view
         if (this.AutoFitOnLoad) {
             this.AutoFitToView();
         }
 
-        // Attach live tick handler for interactive drag & drop
         this.simulation.on('tick', () => {
             this.syncCoordinates();
             this.cdr.markForCheck();
@@ -1040,94 +1495,6 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             n.VX = n.vx;
             n.VY = n.vy;
         }
-    }
-
-    private applyCircularLayout(): void {
-        const cx = this.getContainerWidth() / 2 || 400;
-        const cy = this.getContainerHeight() / 2 || 250;
-        const r = Math.min(cx, cy) * 0.7 || 160;
-        const count = this.Nodes.length || 1;
-
-        this.Nodes.forEach((node, idx) => {
-            const angle = (idx / count) * 2 * Math.PI;
-            node.x = cx + r * Math.cos(angle);
-            node.y = cy + r * Math.sin(angle);
-            node.X = node.x;
-            node.Y = node.y;
-        });
-    }
-
-    /**
-     * Arranges nodes in top-to-bottom horizontal tiers based on ParentID hierarchy,
-     * HopDistance, or ConceptType Rank.
-     */
-    private applyHierarchyLayout(): void {
-        const width = this.getContainerWidth() || 800;
-        const nodeById = new Map<string, GraphNode>();
-        for (const n of this.Nodes) {
-            nodeById.set(NormalizeUUID(n.ID), n);
-        }
-
-        const levels = new Map<number, GraphNode[]>();
-        for (const n of this.Nodes) {
-            let depth = 0;
-            if (n.HopDistance !== undefined) {
-                depth = n.HopDistance;
-            } else if (n.ParentID) {
-                let curr: GraphNode | undefined = n;
-                const visited = new Set<string>();
-                while (curr?.ParentID) {
-                    const pid = NormalizeUUID(curr.ParentID);
-                    if (!pid || visited.has(pid)) break;
-                    visited.add(pid);
-                    depth++;
-                    curr = nodeById.get(pid);
-                }
-            } else if (n.Category === 'Domain') {
-                depth = 0;
-            } else if (n.Category === 'grounding' || n.Category === 'chunk') {
-                depth = 2;
-            } else {
-                depth = 1;
-            }
-            const bucket = levels.get(depth) ?? [];
-            bucket.push(n);
-            levels.set(depth, bucket);
-        }
-
-        const sortedDepths = Array.from(levels.keys()).sort((a, b) => a - b);
-        const verticalSpacing = 140;
-        sortedDepths.forEach((depth, rowIdx) => {
-            const row = levels.get(depth) ?? [];
-            const rowWidth = Math.max(width - 120, row.length * 140);
-            const startX = (width - rowWidth) / 2;
-            row.forEach((node, colIdx) => {
-                const x = row.length === 1
-                    ? width / 2
-                    : startX + (colIdx / Math.max(row.length - 1, 1)) * rowWidth;
-                const y = 80 + rowIdx * verticalSpacing;
-                node.x = x;
-                node.y = y;
-                node.X = x;
-                node.Y = y;
-            });
-        });
-    }
-
-    private applyGridLayout(): void {
-        const count = this.Nodes.length || 1;
-        const cols = Math.max(Math.ceil(Math.sqrt(count)), 1);
-        const cellW = 160;
-        const cellH = 130;
-
-        this.Nodes.forEach((node, idx) => {
-            const col = idx % cols;
-            const row = Math.floor(idx / cols);
-            node.x = 100 + col * cellW;
-            node.y = 90 + row * cellH;
-            node.X = node.x;
-            node.Y = node.y;
-        });
     }
 
     // ── Public Programmatic Methods ───────────────────────────────────
@@ -1179,76 +1546,276 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         this.cdr.markForCheck();
     }
 
+    public ResetViewport(): void {
+        this.Scale = 1.0;
+        this.PanX = 200;
+        this.PanY = 150;
+        this.emitViewport();
+        this.announce('Viewport reset.');
+    }
+
+    public Refresh(): void {
+        this.ApplyFilters();
+        this.SimulatePhysics();
+        this.announce(`Graph refreshed: ${this.FilteredNodes.length} nodes visible.`);
+    }
+
     public Rearrange(): void {
         this.initializePositions();
         this.SimulatePhysics();
+        this.announce(`Layout recomputed using ${this.LayoutMode} mode.`);
     }
 
     public SetLayoutMode(mode: GraphLayoutMode): void {
-        const beforeEvent = new BeforeLayoutChangeEventArgs(mode, this.LayoutMode);
+        const beforeEvent = new BeforeLayoutChangeEventArgs(mode, this.LayoutMode, this);
         this.BeforeLayoutChange.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
         const prev = this.LayoutMode;
         this.LayoutMode = mode;
         this.SimulatePhysics();
-        this.LayoutChanged.emit(new LayoutChangedEventArgs(mode, prev));
+        this.LayoutChanged.emit(new LayoutChangedEventArgs(mode, prev, this));
+        this.announce(`Graph layout changed to ${mode}.`);
     }
 
     public SelectNode(id: string): void {
-        const node = this.Nodes.find(n => UUIDsEqual(n.ID, id));
+        const node = this.Nodes.find(n => GraphIdsEqual(n.ID, id));
         if (node) this.OnNodeClick(node, new MouseEvent('click'));
     }
 
     public ClearSelection(): void {
         this.SelectedNode = null;
         this.SelectedEdge = null;
+        this.announce('Selection cleared.');
         this.cdr.markForCheck();
     }
 
     public SearchNodes(query: string): void {
         this.SearchQuery = query;
         this.ApplyFilters();
+        this.announce(`${this.FilteredNodes.length} nodes match filter.`);
+    }
+
+    private getEffectiveHopDistance(node: GraphNode): number | undefined {
+        const focusHop = this.neighborhoodHopDistances?.Get(node.ID);
+        if (typeof focusHop === 'number' && Number.isFinite(focusHop) && focusHop >= 0) {
+            return focusHop;
+        }
+        return node.HopDistance;
+    }
+
+    /** Filters the visible subgraph to the N-hop neighborhood around `nodeId` using L0 `GraphLayoutEngine`. */
+    public FilterByNeighborhood(nodeId: string, maxHops: number = this.MaxHopDistance): void {
+        const focusNode = this.Nodes.find((n) => GraphIdsEqual(n.ID, nodeId));
+        if (!focusNode) return;
+        const safeHops = Math.max(0, Math.floor(maxHops));
+        const { Nodes: nodeInputs, Edges: edgeInputs } = this.toLayoutInputs();
+        const result = GraphLayoutEngine.FilterNeighborhood(nodeInputs, edgeInputs, focusNode.ID, safeHops);
+        this.NeighborhoodFocusNodeId = focusNode.ID;
+        this.NeighborhoodMaxHops = safeHops;
+        this.neighborhoodNodeIds = new Set(result.Nodes.map((n) => NormalizeGraphId(n.ID)));
+        const hopDistances = new GraphIdMap<number>();
+        for (const n of result.Nodes) {
+            if (typeof n.HopDistance === 'number' && Number.isFinite(n.HopDistance) && n.HopDistance >= 0) {
+                hopDistances.Set(n.ID, n.HopDistance);
+            }
+        }
+        this.neighborhoodHopDistances = hopDistances;
+        this.ApplyFilters();
+        this.announce(`Focused ${safeHops}-hop neighborhood around ${focusNode.Label}: ${result.Nodes.length} nodes.`);
+    }
+
+    /** Clears any active N-hop neighborhood focus filter. */
+    public ClearNeighborhoodFilter(): void {
+        this.NeighborhoodFocusNodeId = null;
+        this.NeighborhoodMaxHops = null;
+        this.neighborhoodNodeIds = null;
+        this.neighborhoodHopDistances = null;
+        this.ApplyFilters();
+        this.announce(`Neighborhood filter cleared. Showing ${this.FilteredNodes.length} nodes.`);
+    }
+
+    public GetState(): GraphViewState {
+        return {
+            LayoutMode: this.LayoutMode,
+            ActiveCategoryFilter: this.ActiveCategoryFilter,
+            SearchQuery: this.SearchQuery,
+            SelectedNodeId: this.SelectedNode?.ID ?? null,
+            NeighborhoodFocusNodeId: this.NeighborhoodFocusNodeId,
+            NeighborhoodMaxHops: this.NeighborhoodMaxHops,
+            Viewport: { Scale: this.Scale, PanX: this.PanX, PanY: this.PanY },
+        };
+    }
+
+    public ApplyState(state: Partial<GraphViewState>): void {
+        if (state.SearchQuery !== undefined) this.SearchQuery = state.SearchQuery;
+        if (state.ActiveCategoryFilter !== undefined) this.ActiveCategoryFilter = state.ActiveCategoryFilter;
+        if (state.LayoutMode !== undefined) this.LayoutMode = state.LayoutMode;
+        if (state.NeighborhoodFocusNodeId) {
+            this.FilterByNeighborhood(state.NeighborhoodFocusNodeId, state.NeighborhoodMaxHops ?? this.MaxHopDistance);
+        } else if (state.NeighborhoodFocusNodeId === null) {
+            this.NeighborhoodFocusNodeId = null;
+            this.NeighborhoodMaxHops = null;
+            this.neighborhoodNodeIds = null;
+            this.neighborhoodHopDistances = null;
+        }
+        if (state.SelectedNodeId) {
+            this.SelectedNode = this.Nodes.find((n) => GraphIdsEqual(n.ID, state.SelectedNodeId)) ?? null;
+        } else if (state.SelectedNodeId === null) {
+            this.SelectedNode = null;
+        }
+        if (state.Viewport) {
+            this.Scale = state.Viewport.Scale;
+            this.PanX = state.Viewport.PanX;
+            this.PanY = state.Viewport.PanY;
+        }
+        this.ApplyFilters();
+        this.SimulatePhysics();
+    }
+
+    public Export(format: 'json' | 'csv'): string {
+        if (format === 'json') {
+            return JSON.stringify(
+                {
+                    Nodes: this.FilteredNodes.map((n) => ({ ID: n.ID, Label: n.Label, Category: n.Category, Status: n.Status ?? 'Active', X: n.X, Y: n.Y })),
+                    Edges: this.VisibleEdges.map((e) => ({ ID: e.ID, SourceID: e.SourceID, TargetID: e.TargetID, Label: e.Label })),
+                },
+                null,
+                2,
+            );
+        }
+        const esc = (v: string): string => {
+            const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+            return `"${safe.replace(/"/g, '""')}"`;
+        };
+        const rows = ['Type,ID,Label,CategoryOrSource,StatusOrTarget'];
+        for (const n of this.FilteredNodes) {
+            rows.push(['node', esc(n.ID), esc(n.Label), esc(String(n.Category)), esc(String(n.Status ?? 'Active'))].join(','));
+        }
+        for (const e of this.VisibleEdges) {
+            rows.push(['edge', esc(e.ID), esc(e.Label), esc(e.SourceID), esc(e.TargetID)].join(','));
+        }
+        return rows.join('\n');
     }
 
     public ExpandHops(nodeId: string, depth: number): void {
-        const node = this.Nodes.find(n => UUIDsEqual(n.ID, nodeId));
+        const node = this.Nodes.find(n => GraphIdsEqual(n.ID, nodeId));
         if (!node) return;
 
-        const beforeEvent = new BeforeHopExpandEventArgs(node, (node.HopDistance || 0) + depth, node.HopDistance || 0);
+        const currentHop = this.getEffectiveHopDistance(node) || 0;
+        const beforeEvent = new BeforeHopExpandEventArgs(node, currentHop + depth, currentHop, this);
         this.BeforeHopExpand.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
         // Fire after event for host listener to fetch incremental relations
-        this.HopExpanded.emit(new HopExpandedEventArgs(node, [], [], (node.HopDistance || 0) + depth));
+        this.HopExpanded.emit(new HopExpandedEventArgs(node, [], [], currentHop + depth, this));
+        this.announce(`Requested ${depth}-hop expansion from ${node.Label}.`);
     }
 
     // ── Event Handlers ────────────────────────────────────────────────
     public OnNodeClick(node: GraphNode, event: MouseEvent): void {
         event.stopPropagation();
-        const beforeEvent = new BeforeNodeSelectEventArgs(node, this.SelectedNode);
+        const beforeEvent = new BeforeNodeSelectEventArgs(node, this.SelectedNode, this);
         this.BeforeNodeSelect.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
         const prev = this.SelectedNode;
         this.SelectedNode = node;
         this.SelectedEdge = null;
-        this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev));
+        this.NodeSelected.emit(new NodeSelectedEventArgs(node, prev, this));
+        this.announce(`Selected node ${node.Label}, ${this.GetCategoryLabel(node.Category)}.`);
         this.cdr.markForCheck();
     }
 
     public OnEdgeClick(edge: GraphEdge, event: MouseEvent): void {
         event.stopPropagation();
-        const src = this.Nodes.find(n => UUIDsEqual(n.ID, edge.SourceID)) || null;
-        const tgt = this.Nodes.find(n => UUIDsEqual(n.ID, edge.TargetID)) || null;
+        const src = this.Nodes.find(n => GraphIdsEqual(n.ID, edge.SourceID)) || null;
+        const tgt = this.Nodes.find(n => GraphIdsEqual(n.ID, edge.TargetID)) || null;
 
-        const beforeEvent = new BeforeEdgeSelectEventArgs(edge, src, tgt);
+        const beforeEvent = new BeforeEdgeSelectEventArgs(edge, src, tgt, this);
         this.BeforeEdgeSelect.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
         this.SelectedEdge = edge;
-        this.EdgeSelected.emit(new EdgeSelectedEventArgs(edge, src, tgt));
+        this.EdgeSelected.emit(new EdgeSelectedEventArgs(edge, src, tgt, this));
+        this.announce(`Selected relationship ${edge.Label}.`);
         this.cdr.markForCheck();
+    }
+
+    public OnNodeMouseEnter(node: GraphNode, event: MouseEvent): void {
+        this.HoveredNode = node;
+        const rect = this.WrapperRef?.nativeElement?.getBoundingClientRect();
+        this.TooltipX = rect ? event.clientX - rect.left + 12 : 16;
+        this.TooltipY = rect ? event.clientY - rect.top + 12 : 16;
+        this.cdr.markForCheck();
+    }
+
+    public OnNodeMouseLeave(): void {
+        this.HoveredNode = null;
+        this.cdr.markForCheck();
+    }
+
+    public OnWrapperKeyDown(event: KeyboardEvent): void {
+        if (!this.KeyboardNavigation) return;
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+        if (event.key === 'Escape') {
+            if (this.NeighborhoodFocusNodeId) {
+                this.ClearNeighborhoodFilter();
+            } else {
+                this.ClearSelection();
+            }
+        }
+    }
+
+    public OnNodeKeyDown(node: GraphNode, event: KeyboardEvent): void {
+        if (!this.KeyboardNavigation) return;
+        switch (event.key) {
+            case 'Enter':
+            case ' ':
+                event.preventDefault();
+                this.OnNodeClick(node, new MouseEvent('click'));
+                break;
+            case 'e':
+            case 'E':
+                event.preventDefault();
+                this.ExpandHops(node.ID, 1);
+                break;
+            case 'f':
+            case 'F':
+                event.preventDefault();
+                this.FilterByNeighborhood(node.ID, this.MaxHopDistance);
+                break;
+            case 'o':
+            case 'O':
+                event.preventDefault();
+                this.NavigateToEntity(node);
+                break;
+            case 'ArrowRight':
+            case 'ArrowDown':
+                event.preventDefault();
+                this.moveFocusToAdjacentNode(node, 1);
+                break;
+            case 'ArrowLeft':
+            case 'ArrowUp':
+                event.preventDefault();
+                this.moveFocusToAdjacentNode(node, -1);
+                break;
+        }
+    }
+
+    public OnEdgeKeyDown(edge: GraphEdge, event: KeyboardEvent): void {
+        if (!this.KeyboardNavigation) return;
+        if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            this.OnEdgeClick(edge, new MouseEvent('click'));
+        }
+    }
+
+    public BuildNodeAriaLabel(node: GraphNode): string {
+        const count = this.GetNodeEdgeCount(node.ID);
+        const status = node.Status ? `, ${node.Status}` : '';
+        return `${node.Label}, ${this.GetCategoryLabel(node.Category)}${status}, ${count} connection${count === 1 ? '' : 's'}`;
     }
 
     public NavigateToEntity(node: GraphNode): void {
@@ -1265,40 +1832,57 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
                 ? 'MJ_BizApps_Common: Organizations'
                 : 'MJ: Entities';
         const entityName = String(node.Data?.['EntityName'] || defaultEntity);
-        const beforeEvent = new BeforeNodeNavigateEventArgs(node, entityName, rawId);
+        const beforeEvent = new BeforeNodeNavigateEventArgs(node, entityName, rawId, this);
         this.BeforeNodeNavigate.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
-        // Hosts navigate. This widget is L1 and must not import Explorer's
+        // Hosts navigate. This widget is L1A and must not import Explorer's
         // NavigationService — emit the intent and let the surface open the record.
-        this.NodeNavigated.emit(new NodeNavigatedEventArgs(node, entityName, rawId));
+        this.NodeNavigated.emit(new NodeNavigatedEventArgs(node, entityName, rawId, this));
     }
 
     public NavigateToGrounding(node: GraphNode, grounding: GraphGroundingItem): void {
-        const beforeEvent = new BeforeNodeNavigateEventArgs(node, grounding.TargetEntityName, grounding.TargetRecordID);
+        const beforeEvent = new BeforeNodeNavigateEventArgs(node, grounding.TargetEntityName, grounding.TargetRecordID, this);
         this.BeforeNodeNavigate.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
-        this.NodeNavigated.emit(new NodeNavigatedEventArgs(node, grounding.TargetEntityName, grounding.TargetRecordID));
+        this.NodeNavigated.emit(new NodeNavigatedEventArgs(node, grounding.TargetEntityName, grounding.TargetRecordID, this));
     }
 
     public TriggerNodeAction(node: GraphNode, action: GraphNodeActionKind, payload?: Record<string, unknown>): void {
         if (action === 'approve' && !this.CanApproveNodes) {
             return;
         }
-        const beforeEvent = new BeforeNodeActionEventArgs(node, action, payload);
+        const beforeEvent = new BeforeNodeActionEventArgs(node, action, payload, this);
         this.BeforeNodeAction.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
-        this.NodeAction.emit(new NodeActionEventArgs(node, action, payload));
+        this.NodeAction.emit(new NodeActionEventArgs(node, action, payload, this));
     }
 
     public ToggleCategoryFilter(category: string | null): void {
-        if (!category || (this.ActiveCategoryFilter && this.ActiveCategoryFilter.toLowerCase() === category.toLowerCase())) {
-            this.ActiveCategoryFilter = null;
-        } else {
-            this.ActiveCategoryFilter = category;
-        }
+        const next = !category || (this.ActiveCategoryFilter && this.ActiveCategoryFilter.toLowerCase() === category.toLowerCase())
+            ? null
+            : category;
+        const beforeEvent = new BeforeCategoryFilterEventArgs(next, this.ActiveCategoryFilter, this);
+        this.BeforeCategoryFilter.emit(beforeEvent);
+        if (beforeEvent.Cancel) return;
+        this.ActiveCategoryFilter = next;
         this.ApplyFilters();
         this.CategoryFilterChanged.emit(this.ActiveCategoryFilter);
+        this.announce(next ? `Filtered to category ${this.GetCategoryLabel(next)}.` : 'Category filter cleared.');
+    }
+
+    private moveFocusToAdjacentNode(current: GraphNode, delta: -1 | 1): void {
+        const idx = this.FilteredNodes.findIndex((n) => GraphIdsEqual(n.ID, current.ID));
+        if (idx < 0 || this.FilteredNodes.length === 0) return;
+        const nextIdx = (idx + delta + this.FilteredNodes.length) % this.FilteredNodes.length;
+        const next = this.FilteredNodes[nextIdx];
+        const el = this.CanvasRef?.nativeElement?.querySelector<SVGGElement>(`[data-node-id="${next.ID}"]`);
+        el?.focus();
+    }
+
+    private announce(message: string): void {
+        this.LiveAnnouncement = message;
+        this.cdr.markForCheck();
     }
 
     public IsCategoryFilterActive(category: string): boolean {
@@ -1363,7 +1947,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     }
 
     private emitViewport(): void {
-        this.ViewportTransform.emit(new ViewportTransformEventArgs({ Scale: this.Scale, PanX: this.PanX, PanY: this.PanY }));
+        this.ViewportTransform.emit(new ViewportTransformEventArgs({ Scale: this.Scale, PanX: this.PanX, PanY: this.PanY }, this));
         this.cdr.markForCheck();
     }
 
@@ -1396,13 +1980,15 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     public ApplyFilters(): void {
         const q = this.SearchQuery.trim().toLowerCase();
         const catFilter = this.ActiveCategoryFilter ? this.ActiveCategoryFilter.trim().toLowerCase() : null;
+        const hopSet = this.neighborhoodNodeIds;
         this.FilteredNodes = this.Nodes.filter(n => {
             const matchesQuery = !q ||
                 n.Label.toLowerCase().includes(q) ||
                 Boolean(n.Sublabel && n.Sublabel.toLowerCase().includes(q)) ||
                 Boolean(n.Description && n.Description.toLowerCase().includes(q));
             const matchesCat = !catFilter || (n.Category && n.Category.toLowerCase() === catFilter);
-            return matchesQuery && matchesCat;
+            const matchesHop = !hopSet || hopSet.has(NormalizeGraphId(n.ID));
+            return matchesQuery && matchesCat && matchesHop;
         });
         this.cdr.markForCheck();
     }
@@ -1411,9 +1997,9 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         if (this.FilteredNodes.length === this.Nodes.length) {
             return this.Edges;
         }
-        const visibleIds = new Set(this.FilteredNodes.map(n => NormalizeUUID(n.ID)));
+        const visibleIds = new Set(this.FilteredNodes.map(n => NormalizeGraphId(n.ID)));
         return this.Edges.filter(
-            e => visibleIds.has(NormalizeUUID(e.SourceID)) && visibleIds.has(NormalizeUUID(e.TargetID)),
+            e => visibleIds.has(NormalizeGraphId(e.SourceID)) && visibleIds.has(NormalizeGraphId(e.TargetID)),
         );
     }
 
@@ -1457,13 +2043,13 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             return null;
         }
         if (edges.length < 2) {
-            return id => this.Nodes.find(node => UUIDsEqual(node.ID, id));
+            return id => this.Nodes.find(node => GraphIdsEqual(node.ID, id));
         }
 
         const nodes = this.Nodes;
-        const byID = new UUIDMap<GraphNode>();
+        const byID = new GraphIdMap<GraphNode>();
         let next = 0;
-        // UUIDsEqual distinguishes absent IDs from strings that normalize to empty.
+        // GraphIdsEqual distinguishes absent IDs from strings that normalize to empty.
         let missing: GraphNode | undefined;
         return id => {
             const cached = id == null ? missing : byID.Get(id);
@@ -1476,7 +2062,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
                 } else if (!byID.Has(nodeID)) {
                     byID.Set(nodeID, node);
                 }
-                if (UUIDsEqual(nodeID, id)) return node;
+                if (GraphIdsEqual(nodeID, id)) return node;
             }
             return undefined;
         };
@@ -1486,11 +2072,11 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     protected NodeY(node?: GraphNode): number { return node?.Y ?? node?.y ?? 0; }
 
     public GetNodeX(id: string): number {
-        return this.NodeX(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
+        return this.NodeX(this.Nodes.find(n => GraphIdsEqual(n.ID, id)));
     }
 
     public GetNodeY(id: string): number {
-        return this.NodeY(this.Nodes.find(n => UUIDsEqual(n.ID, id)));
+        return this.NodeY(this.Nodes.find(n => GraphIdsEqual(n.ID, id)));
     }
 
     public GetCategoryConfig(category?: string): GraphCategoryConfig {
@@ -1577,21 +2163,21 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     }
 
     public GetNodeEdgeCount(id: string): number {
-        return this.Edges.filter(e => UUIDsEqual(e.SourceID, id) || UUIDsEqual(e.TargetID, id)).length;
+        return this.Edges.filter(e => GraphIdsEqual(e.SourceID, id) || GraphIdsEqual(e.TargetID, id)).length;
     }
 
     public IsEdgeHighlighted(edge: GraphEdge): boolean {
-        return UUIDsEqual(this.SelectedEdge?.ID, edge.ID) ||
-            UUIDsEqual(this.SelectedNode?.ID, edge.SourceID) ||
-            UUIDsEqual(this.SelectedNode?.ID, edge.TargetID);
+        return GraphIdsEqual(this.SelectedEdge?.ID, edge.ID) ||
+            GraphIdsEqual(this.SelectedNode?.ID, edge.SourceID) ||
+            GraphIdsEqual(this.SelectedNode?.ID, edge.TargetID);
     }
 
     /**
      * Whether this node is the selected one. Exists as a method because the template cannot call
-     * an imported function directly, and the comparison must go through UUIDsEqual rather than ===.
+     * an imported function directly, and the comparison must go through GraphIdsEqual rather than ===.
      */
     public IsNodeSelected(node: GraphNode): boolean {
-        return UUIDsEqual(this.SelectedNode?.ID, node.ID);
+        return GraphIdsEqual(this.SelectedNode?.ID, node.ID);
     }
 
     public TruncateLabel(text: string, maxLen: number): string {
@@ -1604,7 +2190,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         const focalClean = this.stripCategoryPrefix(this.FocalNodeId).toLowerCase();
         const nodeClean = this.stripCategoryPrefix(node.ID).toLowerCase();
         const dataClean = node.Data?.['ID'] ? String(node.Data['ID']).toLowerCase() : '';
-        return UUIDsEqual(node.ID, this.FocalNodeId) || nodeClean === focalClean || dataClean === focalClean;
+        return GraphIdsEqual(node.ID, this.FocalNodeId) || nodeClean === focalClean || dataClean === focalClean;
     }
 
     /**

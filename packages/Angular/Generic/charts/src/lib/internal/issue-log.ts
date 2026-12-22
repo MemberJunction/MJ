@@ -1,17 +1,26 @@
-import { LogError } from '@memberjunction/core';
 import { ChartDataStatus } from './geometry.types';
 
 export type ChartLogSink = (message: string) => void;
 
 /**
- * Routes a chart's developer-facing problems to LogError without spamming it:
- * a resize recomputes layout many times, but each problem is reported once.
+ * Default zero-dependency log sink for pure L1A `@memberjunction/ng-charts`.
+ * Consumers may override via `ChartIssueLog` constructor injection.
+ */
+export const DefaultChartLogSink: ChartLogSink = (message: string): void => {
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+        console.error(message);
+    }
+};
+
+/**
+ * Routes a chart's developer-facing problems to a configurable sink (defaults to `console.error`)
+ * without spamming it: a resize recomputes layout many times, but each problem is reported once.
  */
 export class ChartIssueLog {
     private readonly onceKeys = new Set<string>();
     private lastStatusKey: string | null = null;
 
-    constructor(private readonly sink: ChartLogSink = (message: string) => LogError(message)) {}
+    constructor(private readonly sink: ChartLogSink = DefaultChartLogSink) {}
 
     /** Logs `message` the first time `key` is seen. Returns true when it logged. */
     public Once(key: string, message: string): boolean {
