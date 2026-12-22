@@ -33,18 +33,38 @@ export const TOUR_REALTIME_BRIDGE_STORE_KEY = '___MJ_TOUR_REALTIME_BRIDGE';
 /** Global store key holding late-binding listener callbacks notified when the tour bridge registers/unregisters. */
 export const TOUR_REALTIME_BRIDGE_LISTENERS_KEY = '___MJ_TOUR_REALTIME_BRIDGE_LISTENERS';
 
+/** Choice option exposed on Choice steps so Sage never has to guess `choiceKey`. */
+export interface TourChannelChoiceOption {
+  ChoiceKey: string;
+  Label: string;
+  Description?: string;
+}
+
+/** Outgoing target step exposed on `activeStep` so `goToStep` uses exact authored keys. */
+export interface TourChannelOutgoingStep {
+  StepKey: string;
+  Title: string;
+}
+
 /** Read-only snapshot of the active tour step exposed as the `activeStep` noun. */
 export interface TourChannelActiveStepState {
   TourKey: string;
   TourName: string;
   StepKey: string;
   StepTitle: string;
+  AnchorKey?: string;
+  StepBody?: string;
+  StepType?: string;
   StepIndex: number;
   StepCount: number;
+  CanGoBack?: boolean;
+  IsLastStep?: boolean;
   Mode: string;
   DirectorType: string;
   GuideNotes?: string;
   VoiceScript?: string;
+  Choices?: TourChannelChoiceOption[];
+  OutgoingSteps?: TourChannelOutgoingStep[];
 }
 
 /** Visible anchor entry exposed as the `visibleAnchors` noun. */
@@ -141,30 +161,62 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
   Version: REALTIME_CHANNEL_CONTRACT_VERSION,
   DisplayName: 'Guided Tour',
   Instructions:
-    'Headless Guided Tour voice-guide channel for Sage. When `step_entered` fires, speak naturally in 1–2 ' +
-    'conversational sentences using `VoiceScript` and `GuideNotes` rather than reading `Body` verbatim, then pause ' +
-    'for user questions or action. Only cite anchors currently present in `visibleAnchors`. Use `highlight` to ' +
-    'point at a visible anchor with a short caption, `prepareStep` to reveal or navigate to the step target, ' +
-    '`selectChoice` when the user picks a branch by voice, `advanceStep` or `goBack` for pacing, `goToStep` to ' +
-    'move strictly along authored edges or back to completed steps, and `demonstrateStep` when the user asks to ' +
-    'be shown.',
+    'Headless Guided Tour voice-guide channel for Sage. While `activeStep` is non-null, follow the authored Guided ' +
+    'Tour using these `Tour` channel verbs rather than opening ScreenShare or improvising an unscripted walkthrough. ' +
+    'When the user asks to advance, go back, or pick a choice, call the matching `Tour` verb immediately without ' +
+    'speaking a filler transition sentence first, then speak 1–2 natural conversational sentences about the returned ' +
+    '`activeStep` using `VoiceScript`, `GuideNotes`, or `StepBody` rather than reading text verbatim, and pause for ' +
+    'user questions or action. Only cite anchors currently present in `visibleAnchors`. Use `highlight` (param ' +
+    '`anchorKey`) to point at a visible anchor with a short caption, `prepareStep` to reveal or navigate to the step ' +
+    'target, `selectChoice` (param `choiceKey`, using the exact value from `activeStep.Choices[].ChoiceKey`) when the ' +
+    'user picks a branch by voice, `advanceStep` or `goBack` (when `activeStep.CanGoBack` is true) for pacing, ' +
+    '`goToStep` (param `stepKey`, using an exact value from `activeStep.OutgoingSteps[].StepKey` or completed steps), ' +
+    'and `demonstrateStep` when the user asks to be shown.',
   Nouns: [
     {
       Name: 'activeStep',
-      Description: 'Current Guided Tour session and active step state, or null when no tour is running.',
+      Description: 'Current Guided Tour session and active step state (including authored Choices and OutgoingSteps), or null when no tour is running.',
       Schema: {
-        type: 'object',
+        type: ['object', 'null'],
         properties: {
           TourKey: { type: 'string' },
           TourName: { type: 'string' },
           StepKey: { type: 'string' },
           StepTitle: { type: 'string' },
+          AnchorKey: { type: 'string' },
+          StepBody: { type: 'string' },
+          StepType: { type: 'string' },
           StepIndex: { type: 'number' },
           StepCount: { type: 'number' },
+          CanGoBack: { type: 'boolean' },
+          IsLastStep: { type: 'boolean' },
           Mode: { type: 'string' },
           DirectorType: { type: 'string' },
           GuideNotes: { type: 'string' },
           VoiceScript: { type: 'string' },
+          Choices: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                ChoiceKey: { type: 'string' },
+                Label: { type: 'string' },
+                Description: { type: 'string' },
+              },
+              required: ['ChoiceKey', 'Label'],
+            },
+          },
+          OutgoingSteps: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                StepKey: { type: 'string' },
+                Title: { type: 'string' },
+              },
+              required: ['StepKey', 'Title'],
+            },
+          },
         },
       },
     },
@@ -189,15 +241,18 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
   Verbs: [
     {
       Name: 'highlight',
-      Description: 'Spotlight a currently visible anchor with an optional short caption. Fails if the anchor is not visible.',
+      Description:
+        'Spotlight a currently visible anchor with an optional short caption. Defaults to the current step anchor when anchorKey is omitted. Fails if the anchor is not visible.',
       ParametersSchema: {
         type: 'object',
         properties: {
-          anchorKey: { type: 'string', description: 'AnchorKey from visibleAnchors.' },
+          anchorKey: {
+            type: 'string',
+            description: 'Optional AnchorKey from visibleAnchors; defaults to the active step anchor when omitted.',
+          },
           caption: { type: 'string', description: 'Optional concise caption to display.' },
           durationMs: { type: 'number', description: 'Optional spotlight duration in milliseconds.' },
         },
-        required: ['anchorKey'],
       },
       InvokableBy: 'agent',
     },
@@ -304,7 +359,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
   private fallbackActiveTour: AppContextActiveTourSnapshot | null = null;
   private lastNarratedStepKey: string | null = null;
   private pendingCompletedStepTitle: string | null = null;
-  private suppressNextStepEnteredPrompt = false;
+  private activeAgentNavigationDepth = 0;
+  private agentNavObservedBridgeEvent = false;
+  private agentNavEmittedStepEntered = false;
 
   /** Matches the seeded `MJ: AI Agent Channels` row's `Name`. */
   public get ChannelName(): string {
@@ -365,157 +422,226 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     const normalized = verb.trim().toLowerCase();
     const bridge = readTourRealtimeBridge();
 
-    if (normalized === 'highlight') {
-      const anchorKey = typeof args['anchorKey'] === 'string' ? args['anchorKey'] : '';
-      const caption = typeof args['caption'] === 'string' ? args['caption'] : undefined;
-      const durationMs = typeof args['durationMs'] === 'number' ? args['durationMs'] : undefined;
-      if (!anchorKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'highlight requires anchorKey.' };
-      }
-      if (bridge) {
-        const res = await bridge.Highlight(anchorKey, caption, durationMs);
-        return res.Success
-          ? { Success: true, Result: { highlighted: true, anchorKey } }
-          : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
-      }
-      return this.forwardToClientTool('TourHighlight', { AnchorKey: anchorKey, Caption: caption, DurationMs: durationMs });
-    }
-
-    if (normalized === 'gotostep') {
-      const stepKey = typeof args['stepKey'] === 'string' ? args['stepKey'] : '';
-      if (!stepKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'goToStep requires stepKey.' };
-      }
-      if (bridge) {
-        return this.runAgentNavigationVerb(
-          () => bridge.GoToStep(stepKey),
-          () => {
-            const changeId = this.RecordChange({ Author: 'agent' });
-            this.EmitChannelEvent('step_entered', { stepKey }, changeId);
-            const nextStep = bridge.GetActiveStep();
-            return {
-              movedToStepKey: stepKey,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-            };
-          },
-          'invalid_step_transition',
-          'Could not move to step.',
-        );
-      }
-      return this.forwardToClientTool('TourGoToStep', { StepKey: stepKey });
-    }
-
-    if (normalized === 'preparestep') {
-      const consentGranted = typeof args['consentGranted'] === 'boolean' ? args['consentGranted'] : undefined;
-      if (bridge) {
-        const res = await bridge.PrepareStep(consentGranted);
-        return res.Success
-          ? { Success: true, Result: { prepared: true } }
-          : { Success: false, ErrorCode: 'prepare_failed', Error: res.ErrorMessage ?? 'Could not prepare step.' };
-      }
-      return this.forwardToClientTool('TourPrepareStep', { ConsentGranted: consentGranted });
-    }
-
-    if (normalized === 'selectchoice') {
-      const choiceKey = typeof args['choiceKey'] === 'string' ? args['choiceKey'].trim() : '';
-      if (!choiceKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'selectChoice requires choiceKey.' };
-      }
-      if (bridge?.SelectChoice) {
-        return this.runAgentNavigationVerb(
-          () => bridge.SelectChoice!(choiceKey),
-          () => {
-            this.RecordChange({ Author: 'agent' });
-            const nextStep = bridge.GetActiveStep();
-            return {
-              selectedChoiceKey: choiceKey,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-            };
-          },
-          'select_choice_failed',
-          'Could not select choice.',
-        );
-      }
-      return this.forwardToClientTool('TourSelectChoice', { ChoiceKey: choiceKey });
-    }
-
-    if (normalized === 'advancestep') {
-      if (bridge?.AdvanceStep) {
-        return this.runAgentNavigationVerb(
-          () => bridge.AdvanceStep!(),
-          () => {
-            this.RecordChange({ Author: 'agent' });
-            const nextStep = bridge.GetActiveStep();
-            return {
-              advanced: true,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-            };
-          },
-          'advance_failed',
-          'Could not advance step.',
-        );
-      }
-      return this.forwardToClientTool('TourAdvanceStep', {});
-    }
-
-    if (normalized === 'goback') {
-      if (bridge?.GoBack) {
-        return this.runAgentNavigationVerb(
-          () => bridge.GoBack!(),
-          () => {
-            this.RecordChange({ Author: 'agent' });
-            const nextStep = bridge.GetActiveStep();
-            return {
-              movedBack: true,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-            };
-          },
-          'go_back_failed',
-          'Could not go back.',
-        );
-      }
-      return this.forwardToClientTool('TourGoBack', {});
-    }
-
-    if (normalized === 'demonstratestep') {
-      // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
-      if (bridge?.DemonstrateStep) {
-        const res = await bridge.DemonstrateStep(false);
-        if (res.Success) {
-          this.RecordChange({ Author: 'agent' });
-          return {
-            Success: true,
-            Result: {
-              demonstrated: true,
-              ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
-              ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-            },
-          };
-        }
-        if (res.RequiresConfirmation) {
-          return {
-            Success: false,
-            ErrorCode: 'confirmation_required',
-            Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
-            Result: {
-              requiresConfirmation: true,
-              ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-            },
-          };
-        }
+    switch (normalized) {
+      case 'highlight':
+        return this.applyHighlightVerb(args, bridge);
+      case 'gotostep':
+        return this.applyGoToStepVerb(args, bridge);
+      case 'preparestep':
+        return this.applyPrepareStepVerb(args, bridge);
+      case 'selectchoice':
+        return this.applySelectChoiceVerb(args, bridge);
+      case 'advancestep':
+        return this.applyAdvanceStepVerb(bridge);
+      case 'goback':
+        return this.applyGoBackVerb(bridge);
+      case 'demonstratestep':
+        return this.applyDemonstrateStepVerb(bridge);
+      default:
         return {
           Success: false,
-          ErrorCode: 'demonstrate_failed',
-          Error: res.ErrorMessage ?? 'Could not demonstrate step.',
+          ErrorCode: 'unknown_verb',
+          Error: `Unknown Tour channel verb '${verb}'.`,
         };
+    }
+  }
+
+  private async applyHighlightVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const rawAnchorKey = args['anchorKey'] ?? args['AnchorKey'];
+    const explicitAnchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
+    const activeStep = bridge?.GetActiveStep() ?? null;
+    const stepAnchorKey = activeStep?.AnchorKey?.trim() ?? '';
+    const anchorKey = explicitAnchorKey || stepAnchorKey;
+    const rawCaption = args['caption'] ?? args['Caption'];
+    const caption =
+      typeof rawCaption === 'string'
+        ? rawCaption
+        : !explicitAnchorKey && stepAnchorKey && activeStep?.StepTitle
+          ? activeStep.StepTitle
+          : undefined;
+    const rawDuration = args['durationMs'] ?? args['DurationMs'];
+    const durationMs = typeof rawDuration === 'number' ? rawDuration : undefined;
+
+    if (bridge) {
+      if (!anchorKey) {
+        const visible = bridge.GetVisibleAnchors();
+        const hint =
+          visible.length > 0
+            ? ` Visible anchors: ${visible
+                .slice(0, 12)
+                .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
+                .join(', ')}.`
+            : '';
+        return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
       }
-      return this.forwardToClientTool('TourDemonstrateStep', {});
+      const res = await bridge.Highlight(anchorKey, caption, durationMs);
+      return res.Success
+        ? {
+            Success: true,
+            Result: {
+              highlighted: true,
+              anchorKey,
+              ...(caption !== undefined ? { caption } : {}),
+              __mj_scheduling: 'WHEN_IDLE',
+            },
+          }
+        : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
     }
 
+    return this.forwardToClientTool('TourHighlight', {
+      ...(anchorKey ? { AnchorKey: anchorKey } : {}),
+      Caption: caption,
+      DurationMs: durationMs,
+    });
+  }
+
+  private async applyGoToStepVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const stepKey = typeof args['stepKey'] === 'string' ? args['stepKey'] : '';
+    if (!stepKey) {
+      return { Success: false, ErrorCode: 'invalid_params', Error: 'goToStep requires stepKey.' };
+    }
+    if (!bridge) {
+      return this.forwardToClientTool('TourGoToStep', { StepKey: stepKey });
+    }
+    return this.runAgentNavigationVerb(
+      () => bridge.GoToStep(stepKey),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          const changeId = this.RecordChange({ Author: 'agent' });
+          if (!this.agentNavEmittedStepEntered) {
+            this.EmitChannelEvent('step_entered', { stepKey }, changeId);
+          }
+        }
+        return this.buildNavigationVerbResult(bridge, { movedToStepKey: stepKey });
+      },
+      'invalid_step_transition',
+      'Could not move to step.',
+    );
+  }
+
+  private async applyPrepareStepVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const consentGranted = typeof args['consentGranted'] === 'boolean' ? args['consentGranted'] : undefined;
+    if (!bridge) {
+      return this.forwardToClientTool('TourPrepareStep', { ConsentGranted: consentGranted });
+    }
+    const res = await bridge.PrepareStep(consentGranted);
+    return res.Success
+      ? { Success: true, Result: { prepared: true, __mj_scheduling: 'WHEN_IDLE' } }
+      : { Success: false, ErrorCode: 'prepare_failed', Error: res.ErrorMessage ?? 'Could not prepare step.' };
+  }
+
+  private async applySelectChoiceVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const choiceKey = typeof args['choiceKey'] === 'string' ? args['choiceKey'].trim() : '';
+    if (!choiceKey) {
+      return { Success: false, ErrorCode: 'invalid_params', Error: 'selectChoice requires choiceKey.' };
+    }
+    if (!bridge?.SelectChoice) {
+      return this.forwardToClientTool('TourSelectChoice', { ChoiceKey: choiceKey });
+    }
+    return this.runAgentNavigationVerb(
+      () => bridge.SelectChoice!(choiceKey),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { selectedChoiceKey: choiceKey });
+      },
+      'select_choice_failed',
+      'Could not select choice.',
+    );
+  }
+
+  private async applyAdvanceStepVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    if (!bridge?.AdvanceStep) {
+      return this.forwardToClientTool('TourAdvanceStep', {});
+    }
+    return this.runAgentNavigationVerb(
+      () => bridge.AdvanceStep!(),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { advanced: true });
+      },
+      'advance_failed',
+      'Could not advance step.',
+    );
+  }
+
+  private async applyGoBackVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    if (!bridge?.GoBack) {
+      return this.forwardToClientTool('TourGoBack', {});
+    }
+    return this.runAgentNavigationVerb(
+      () => bridge.GoBack!(),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { movedBack: true });
+      },
+      'go_back_failed',
+      'Could not go back.',
+    );
+  }
+
+  private async applyDemonstrateStepVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
+    if (!bridge?.DemonstrateStep) {
+      return this.forwardToClientTool('TourDemonstrateStep', {});
+    }
+    return this.withAgentNavigationScope(async () => {
+      const res = await bridge.DemonstrateStep!(false);
+      if (res.Success) {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return {
+          Success: true,
+          Result: this.buildNavigationVerbResult(bridge, {
+            demonstrated: true,
+            ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
+            ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
+          }),
+        };
+      }
+      if (res.RequiresConfirmation) {
+        return {
+          Success: false,
+          ErrorCode: 'confirmation_required',
+          Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
+          Details: ['Ask the user to click Confirm in the tour UI to approve this demonstration.'],
+        };
+      }
+      return {
+        Success: false,
+        ErrorCode: 'demonstrate_failed',
+        Error: res.ErrorMessage ?? 'Could not demonstrate step.',
+      };
+    });
+  }
+
+  private buildNavigationVerbResult(bridge: TourRealtimeBridge, fields: JSONObject): JSONObject {
+    this.SyncPerceptionBaseline();
+    const nextStep = bridge.GetActiveStep();
     return {
-      Success: false,
-      ErrorCode: 'unknown_verb',
-      Error: `Unknown Tour channel verb '${verb}'.`,
+      ...fields,
+      activeStep: nextStep ? toActiveStepJson(nextStep) : null,
+      ...(nextStep === null ? { tourCompleted: true } : {}),
+      visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+      __mj_scheduling: 'WHEN_IDLE',
     };
   }
 
@@ -557,6 +683,19 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     }
   }
 
+  public override OnControlChannelLive(): void {
+    const liveStep = readTourRealtimeBridge()?.GetActiveStep() ?? this.fallbackActiveTour;
+    if (!liveStep) {
+      return;
+    }
+    // Initial RecordChange() from OnInitialize() may have flushed (and been dropped) while the
+    // control channel was still connecting. Clear the baseline and flush immediately now that
+    // the control channel is live so Sage receives activeStep + visibleAnchors before speaking.
+    this.ResetPerceptionBaseline();
+    this.RecordChange({ Author: 'system' });
+    this.FlushPerception();
+  }
+
   public override Dispose(): void {
     this.unregisterBridgeListener?.();
     this.unregisterBridgeListener = null;
@@ -566,7 +705,9 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     this.appContextSub = null;
     this.lastNarratedStepKey = null;
     this.pendingCompletedStepTitle = null;
-    this.suppressNextStepEnteredPrompt = false;
+    this.activeAgentNavigationDepth = 0;
+    this.agentNavObservedBridgeEvent = false;
+    this.agentNavEmittedStepEntered = false;
     super.Dispose();
   }
 
@@ -584,12 +725,32 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       currentStep.StepKey !== this.lastNarratedStepKey
     ) {
       this.lastNarratedStepKey = currentStep.StepKey;
-      const prompt =
+      const choiceHint = formatChoiceHint(currentStep.Choices);
+      const basePrompt =
         currentStep.VoiceScript ??
         (currentStep.GuideNotes
           ? `Guide the user on step "${currentStep.StepTitle}": ${currentStep.GuideNotes}`
-          : `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in one or two short sentences, then invite the user to proceed or ask a question.`);
-      this.Context.RequestSpokenResponse(prompt);
+          : currentStep.StepBody
+            ? `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in 1–2 short conversational sentences based on this context without reading word-for-word: ${currentStep.StepBody}. Then invite the user to proceed or ask a question.`
+            : `Briefly and warmly introduce the current tour step "${currentStep.StepTitle}" (${currentStep.StepIndex + 1} of ${currentStep.StepCount}) in one or two short sentences, then invite the user to proceed or ask a question.`);
+      this.Context.RequestSpokenResponse(choiceHint ? `${basePrompt} ${choiceHint}` : basePrompt);
+    }
+  }
+
+  private async withAgentNavigationScope<T>(fn: () => Promise<T>): Promise<T> {
+    this.activeAgentNavigationDepth += 1;
+    if (this.activeAgentNavigationDepth === 1) {
+      this.agentNavObservedBridgeEvent = false;
+      this.agentNavEmittedStepEntered = false;
+    }
+    try {
+      return await fn();
+    } finally {
+      this.activeAgentNavigationDepth = Math.max(0, this.activeAgentNavigationDepth - 1);
+      if (this.activeAgentNavigationDepth === 0) {
+        this.agentNavObservedBridgeEvent = false;
+        this.agentNavEmittedStepEntered = false;
+      }
     }
   }
 
@@ -599,20 +760,24 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     errorCode: string,
     defaultError: string,
   ): Promise<RealtimeChannelVerbResult> {
-    this.suppressNextStepEnteredPrompt = true;
-    try {
+    return this.withAgentNavigationScope(async () => {
       const res = await invoke();
       if (res.Success) {
         return { Success: true, Result: buildResult() };
       }
       return { Success: false, ErrorCode: errorCode, Error: res.ErrorMessage ?? defaultError };
-    } finally {
-      this.suppressNextStepEnteredPrompt = false;
-    }
+    });
   }
 
   private handleBridgeEvent(event: TourChannelBridgeEvent): void {
-    const changeId = this.RecordChange({ Author: 'user' });
+    const isAgentInitiated = this.activeAgentNavigationDepth > 0;
+    if (isAgentInitiated) {
+      this.agentNavObservedBridgeEvent = true;
+      if (event.Kind === 'step_entered') {
+        this.agentNavEmittedStepEntered = true;
+      }
+    }
+    const changeId = this.RecordChange({ Author: isAgentInitiated ? 'agent' : 'user' });
     this.EmitChannelEvent(
       event.Kind,
       {
@@ -622,6 +787,13 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       },
       changeId,
     );
+
+    if (event.Kind === 'tour_started') {
+      // Switching tours mid-flight or restarting the same tour should always narrate Step 1 fresh.
+      this.lastNarratedStepKey = null;
+      this.pendingCompletedStepTitle = null;
+      return;
+    }
 
     if (event.Kind === 'step_completed') {
       // Do not fire a separate RequestSpokenResponse here: step_entered arrives immediately
@@ -633,11 +805,17 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     if (event.Kind === 'tour_ended') {
       this.lastNarratedStepKey = null;
       this.pendingCompletedStepTitle = null;
-      this.suppressNextStepEnteredPrompt = false;
-      if (event.Outcome === 'Completed' && this.Context?.RequestSpokenResponse) {
+      if (event.Outcome !== 'Completed') {
+        this.cancelActiveSpeech();
+        this.FlushPerception();
+      } else if (!isAgentInitiated && this.Context?.RequestSpokenResponse) {
+        this.cancelActiveSpeech();
+        this.FlushPerception();
         this.Context.RequestSpokenResponse(
           'The user completed the guided tour. Offer a brief, warm one-sentence wrap-up and invite any follow-up questions.',
         );
+      } else if (!isAgentInitiated) {
+        this.FlushPerception();
       }
       return;
     }
@@ -646,8 +824,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       const completedTitle = this.pendingCompletedStepTitle;
       this.pendingCompletedStepTitle = null;
 
-      if (this.suppressNextStepEnteredPrompt) {
-        this.suppressNextStepEnteredPrompt = false;
+      if (isAgentInitiated) {
         this.lastNarratedStepKey = event.StepKey ?? null;
         return;
       }
@@ -658,20 +835,39 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
       this.lastNarratedStepKey = event.StepKey ?? null;
 
       if (this.Context?.RequestSpokenResponse) {
+        const liveStep = readTourRealtimeBridge()?.GetActiveStep();
+        const choiceHint = formatChoiceHint(liveStep?.Choices);
         const ackPrefix = completedTitle ? `Briefly acknowledge that the user finished "${completedTitle}", then ` : '';
-        const basePrompt =
-          event.VoiceScript ??
-          (event.GuideNotes
+        const basePrompt = event.VoiceScript
+          ? ackPrefix
+            ? `deliver this naturally in your own voice: ${event.VoiceScript}`
+            : event.VoiceScript
+          : event.GuideNotes
             ? `guide the user on step "${event.StepTitle ?? event.StepKey ?? 'this step'}": ${event.GuideNotes}`
             : event.StepBody
               ? `in 1–2 concise conversational sentences, guide the user through "${event.StepTitle ?? 'this step'}" (${event.StepBody}), without reading word-for-word.`
-              : `briefly introduce step "${event.StepTitle ?? event.StepKey ?? 'this step'}" in one short sentence.`);
+              : `briefly introduce step "${event.StepTitle ?? event.StepKey ?? 'this step'}" in one short sentence.`;
         const prompt = ackPrefix
           ? `${ackPrefix}${basePrompt}`
-          : basePrompt.charAt(0).toUpperCase() + basePrompt.slice(1);
-        this.Context.RequestSpokenResponse(prompt);
+          : event.VoiceScript
+            ? basePrompt
+            : basePrompt.charAt(0).toUpperCase() + basePrompt.slice(1);
+        // Stop stale narration from the previous step immediately, then flush fresh activeStep
+        // and visibleAnchors perception BEFORE starting the next spoken turn (on Gemini Live, a
+        // debounced context note fired after RequestSpokenUpdate queues behind the active turn).
+        this.cancelActiveSpeech();
+        this.FlushPerception();
+        this.Context.RequestSpokenResponse(choiceHint ? `${prompt} ${choiceHint}` : prompt);
       }
     }
+  }
+
+  private cancelActiveSpeech(): void {
+    if (this.Context?.CancelActiveResponse) {
+      this.Context.CancelActiveResponse();
+      return;
+    }
+    this.Context?.Client?.CancelActiveResponse?.();
   }
 
   private async forwardToClientTool(
@@ -694,11 +890,24 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         Error: result.ErrorMessage ?? `Tool ${toolName} failed.`,
       };
     }
+    const rawResult = result.Result as JSONValue | undefined;
+    const resultWithScheduling: JSONValue =
+      rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
+        ? { ...(rawResult as JSONObject), __mj_scheduling: 'WHEN_IDLE' }
+        : rawResult ?? { ok: true, __mj_scheduling: 'WHEN_IDLE' };
     return {
       Success: true,
-      Result: (result.Result as JSONValue) ?? { ok: true },
+      Result: resultWithScheduling,
     };
   }
+}
+
+function formatChoiceHint(choices: TourChannelChoiceOption[] | undefined): string {
+  if (!choices || choices.length === 0) {
+    return '';
+  }
+  const labels = choices.map((c) => `"${c.Label}" (choiceKey: "${c.ChoiceKey}")`).join(', ');
+  return `Present these authored options briefly and call selectChoice with the matching lowercase choiceKey parameter when the user chooses: ${labels}.`;
 }
 
 function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
@@ -712,11 +921,39 @@ function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
     Mode: step.Mode,
     DirectorType: step.DirectorType,
   };
-  if (step.GuideNotes !== undefined) {
+  if (step.AnchorKey != null) {
+    out['AnchorKey'] = step.AnchorKey;
+  }
+  if (step.StepType != null) {
+    out['StepType'] = step.StepType;
+  }
+  if (step.StepBody != null) {
+    out['StepBody'] = step.StepBody;
+  }
+  if (step.CanGoBack != null) {
+    out['CanGoBack'] = step.CanGoBack;
+  }
+  if (step.IsLastStep != null) {
+    out['IsLastStep'] = step.IsLastStep;
+  }
+  if (step.GuideNotes != null) {
     out['GuideNotes'] = step.GuideNotes;
   }
-  if (step.VoiceScript !== undefined) {
+  if (step.VoiceScript != null) {
     out['VoiceScript'] = step.VoiceScript;
+  }
+  if (step.Choices && step.Choices.length > 0) {
+    out['Choices'] = step.Choices.map((c) => ({
+      ChoiceKey: c.ChoiceKey,
+      Label: c.Label,
+      ...(c.Description != null ? { Description: c.Description } : {}),
+    }));
+  }
+  if (step.OutgoingSteps && step.OutgoingSteps.length > 0) {
+    out['OutgoingSteps'] = step.OutgoingSteps.map((s) => ({
+      StepKey: s.StepKey,
+      Title: s.Title,
+    }));
   }
   return out;
 }
@@ -727,7 +964,7 @@ function toVisibleAnchorJson(anchor: TourChannelVisibleAnchor): JSONObject {
     Strategy: anchor.Strategy,
     AccessibleName: anchor.AccessibleName,
   };
-  if (anchor.Role !== undefined) {
+  if (anchor.Role != null) {
     out['Role'] = anchor.Role;
   }
   return out;

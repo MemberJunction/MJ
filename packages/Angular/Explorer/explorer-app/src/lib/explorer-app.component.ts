@@ -395,6 +395,8 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
 
   private readonly tourHost = inject(ExplorerTourHost, { optional: true });
   private readonly uiCommandHandler = inject(UICommandHandlerService, { optional: true });
+  /** True while an active Guided Tour is docking the Sage voice bar inside the tour card. */
+  public TourVoiceGuideActive = false;
   private latestTourContext: TourActiveContextSnapshot | null = null;
   private tourGlobalToolNames: string[] = [];
   private tourSessionToolNames: string[] = [];
@@ -860,6 +862,12 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     if (this.tourHost) {
       this.tourHost.SetProvider(this.ProviderToUse);
       this.attachTourAgentBridge();
+      this.tourHost.VoiceGuideActive$
+        .pipe(takeUntil(this.destroy$))
+        .subscribe((active) => {
+          this.TourVoiceGuideActive = active;
+          this.cdr.markForCheck();
+        });
     }
     this.uiCommandHandler?.ActionableCommandRequested
       .pipe(takeUntil(this.destroy$))
