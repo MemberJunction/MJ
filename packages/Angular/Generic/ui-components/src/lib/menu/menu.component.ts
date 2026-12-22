@@ -74,6 +74,8 @@ export class MJMenuTriggerDirective {
         max-width: var(--mj-menu-max-width, 320px);
         box-sizing: border-box;
         padding: var(--mj-menu-padding, 4px 0);
+        /* Border, radius and shadow keep their current fallbacks so nothing shifts today. Wave 1 moves them to the
+           overlay role tier: --mj-surface-overlay-border, --mj-radius-overlay, --mj-surface-overlay-shadow. */
         background: var(--mj-menu-bg, var(--mj-surface-overlay-bg, var(--mj-bg-surface-elevated)));
         border: var(--mj-menu-border-width, 1px) solid var(--mj-menu-border, var(--mj-border-default));
         border-radius: var(--mj-menu-radius, var(--mj-radius-sm));
@@ -162,6 +164,13 @@ export class MJMenuComponent implements AfterViewInit {
       :host(:focus-visible) {
         box-shadow: var(--mj-menu-item-shadow-focus, inset 0 0 0 2px var(--mj-border-focus));
       }
+      /* Forced colors drops box-shadow, so the ring becomes an outline, inset so the menu edge does not clip it. */
+      @media (forced-colors: active) {
+        :host(:focus-visible) {
+          outline: var(--mj-ring-width, 2px) solid Highlight;
+          outline-offset: calc(-1 * var(--mj-ring-width, 2px));
+        }
+      }
       :host([aria-disabled='true']) {
         color: var(--mj-menu-item-text-disabled, var(--mj-text-disabled));
         cursor: default;
@@ -186,7 +195,10 @@ export class MJMenuComponent implements AfterViewInit {
       .mj-menu-item-submenu {
         flex-shrink: 0;
         font-size: 0.75em;
-        color: var(--mj-text-secondary);
+        color: var(--mj-menu-item-icon-text, var(--mj-text-secondary));
+      }
+      :host([aria-disabled='true']) .mj-menu-item-submenu {
+        color: var(--mj-menu-item-text-disabled, var(--mj-text-disabled));
       }
     `,
   ],

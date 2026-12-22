@@ -362,7 +362,7 @@ Themeable via unset Tier 3 CSS custom properties:
 - **Item (`menu-item`)**: `--mj-menu-item-min-height`, `--mj-menu-item-padding`, `--mj-menu-item-radius`, `--mj-menu-item-gap`, `--mj-menu-item-font-size`, `--mj-menu-item-line-height`, `--mj-menu-item-text`, `--mj-menu-item-text-disabled`, `--mj-menu-item-bg-hover`, `--mj-menu-item-bg-focus`, `--mj-menu-item-shadow-focus`, `--mj-menu-item-icon-text`, `--mj-menu-item-icon-size`
 - **Divider (`menu-divider`)**: `--mj-menu-divider-border`
 
-> The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger do not reach it yet. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
+> The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger (below `body`) do not reach it yet; tokens set on `:root` or `body` still do. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
 
 ### `mj-bottom-sheet` — MJBottomSheetComponent
 Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with a grab handle. Pure chrome, no breakpoint logic — the caller decides when a sheet is the right presentation. Fully modal: `role="dialog"` + `aria-modal`, focus moves in on open and is **trapped** (Tab/Shift+Tab cycle within), body scroll locks while open, focus returns to the opener on close. Owns enter/exit transitions (class-driven, dismissal animates), Escape, scrim-click close, `prefers-reduced-motion`. Inputs: `[(Visible)]` (two-way), `Title` (optional header), `AriaLabel`. Output: `Closed` (after the exit transition). Sits in the mobile-chrome z band (9998/9999, below `mj-window`); settled open state is `transform: none` so `position: fixed` descendants (dropdowns) aren't displaced.
@@ -395,9 +395,9 @@ Placeholder for empty, error, and no-results states. Inputs: `Variant: 'empty'|'
                 ActionText="Try Again" ActionIcon="fa-solid fa-rotate-right" (Action)="loadData()" />
 ```
 
-Themeable via unset Tier 3 CSS custom properties (a set token wins at every `Size`):
+Themeable via unset Tier 3 CSS custom properties (for now a set token applies at every `Size`, so set padding, icon size and title size on the instance, not on a page or `:root`; per-size tokens are a follow-up):
 
-- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`
+- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`. `-border-width` defaults to `0`, so set both `-border-width` and `-border` to draw a frame.
 - **Icon**: `--mj-empty-state-icon-size`, `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
 - **Title**: `--mj-empty-state-title-font-family`, `--mj-empty-state-title-font-size`, `--mj-empty-state-title-font-weight`, `--mj-empty-state-title-text`
 - **Message**: `--mj-empty-state-message-font-size`, `--mj-empty-state-message-text`, `--mj-empty-state-message-max-width`
