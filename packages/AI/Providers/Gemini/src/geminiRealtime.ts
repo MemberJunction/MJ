@@ -521,6 +521,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
     protected SessionPactFor(model: string, config: LiveConnectConfig, browserConfig: LiveConnectConfig = config): JSONObject {
         // The idle signal and tool facts follow the thinking level the session sends (deep thinking on gemini-4-live).
         const profile = ResolveGeminiLiveProfile(model, this.Endpoint, GeminiRealtime.ThinkingLevelOf(config));
+        const toolsNonBlocking = GeminiRealtime.resolveToolsNonBlocking(config);
         return JSON.parse(
             JSON.stringify({
                 model,
@@ -528,6 +529,7 @@ export class GeminiRealtime extends BaseRealtimeModel {
                 idleSignal: profile.IdleSignal,
                 supportsScheduling: profile.Tooling.SupportsScheduling,
                 supportsBlocking: profile.Tooling.SupportsBlockingExecution,
+                ...(toolsNonBlocking !== undefined ? { toolsNonBlocking } : {}),
                 ...(profile.UserOnlyHistory ? { userOnlyHistory: true } : {}),
                 // Per-model video legality travels with the mint so the browser driver never
                 // has to infer it from the model id. The client cannot import this profile
@@ -547,6 +549,35 @@ export class GeminiRealtime extends BaseRealtimeModel {
                 ...this.AvatarPactFor(config, profile),
             })
         ) as JSONObject;
+    }
+
+    /**
+     * Reports whether the session's built function declarations run asynchronously (`Behavior.NON_BLOCKING`).
+     * On models that allow both modes (e.g. `gemini-live-1` / `gemini-4-live` at minimal thinking),
+     * `supportsBlocking` reflects model legality (`true`), whereas the wire declarations default to
+     * `Behavior.NON_BLOCKING`. Stamping `toolsNonBlocking` on the session pact lets the browser driver
+     * align its response scheduling (`WHEN_IDLE`), queueing, and backstop behavior with the actual wire mode.
+     *
+     * @returns `true` when all declared functions carry `NON_BLOCKING`, `false` when any carries `BLOCKING`,
+     *   or `undefined` when `config.tools` declares no functions.
+     */
+    private static resolveToolsNonBlocking(config: LiveConnectConfig): boolean | undefined {
+        if (!config.tools || config.tools.length === 0) {
+            return undefined;
+        }
+        let sawDeclaration = false;
+        for (const toolGroup of config.tools) {
+            if ('functionDeclarations' in toolGroup && toolGroup.functionDeclarations) {
+                for (const fn of toolGroup.functionDeclarations) {
+                    sawDeclaration = true;
+                    const behavior = fn.behavior ? String(fn.behavior).trim().toUpperCase() : '';
+                    if (behavior !== Behavior.NON_BLOCKING) {
+                        return false;
+                    }
+                }
+            }
+        }
+        return sawDeclaration ? true : undefined;
     }
 
     /**

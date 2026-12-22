@@ -13,12 +13,26 @@
     "./browser-probe": {
       "types": "./dist/browser-probe/index.d.ts",
       "default": "./dist/browser-probe/index.js"
+    },
+    "./contracts": {
+      "types": "./dist/contracts/index.d.ts",
+      "default": "./dist/contracts/index.js"
+    },
+    "./controls": {
+      "types": "./dist/controls/index.d.ts",
+      "default": "./dist/controls/index.js"
     }
   },
   "typesVersions": {
     "*": {
       "browser-probe": [
         "dist/browser-probe/index.d.ts"
+      ],
+      "contracts": [
+        "dist/contracts/index.d.ts"
+      ],
+      "controls": [
+        "dist/controls/index.d.ts"
       ]
     }
   },

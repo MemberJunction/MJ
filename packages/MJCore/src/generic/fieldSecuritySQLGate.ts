@@ -733,10 +733,23 @@ export class FieldSecuritySQLGate {
         for (let i = 0; i < tokens.length; i++) {
             if (!FieldSecuritySQLGate.isRelationTarget(tokens, i)) continue;
             if (FieldSecuritySQLGate.isKnownRelation(tokens, i, index, cteNames)) continue;
+            if (context.AllowDeclaredRelations && FieldSecuritySQLGate.isSavedQueryOpenJson(tokens, i, context)) continue;
             if (context.AllowDeclaredRelations && FieldSecuritySQLGate.isCheckableDeclaredRelation(tokens, i, context)) continue;
             return tokens[i].Text;
         }
         return null;
+    }
+
+    /**
+     * SQL Server's OPENJSON expands the input value into rows. Recognize just the bare
+     * built-in in saved queries such as GetAgentRunTree. Keep scanning its argument
+     * tokens for denied fields, whole-row reads and nested relations.
+     */
+    private static isSavedQueryOpenJson(tokens: SQLScreeningToken[], i: number, context: FieldSecuritySQLContext): boolean {
+        return context.Dialect === 'sqlserver'
+            && FieldSecuritySQLGate.isWord(tokens[i], 'openjson')
+            && FieldSecuritySQLGate.isSymbol(tokens[i + 1], '(')
+            && !FieldSecuritySQLGate.isSymbol(tokens[i - 1], '.');
     }
 
     /**

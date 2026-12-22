@@ -18,6 +18,7 @@ export class MJTestRunOutputFormComponent extends BaseFormComponent {
             { sectionKey: 'testContext', sectionName: 'Test Context', isExpanded: true },
             { sectionKey: 'outputInformation', sectionName: 'Output Information', isExpanded: true },
             { sectionKey: 'dataAndMedia', sectionName: 'Data and Media', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

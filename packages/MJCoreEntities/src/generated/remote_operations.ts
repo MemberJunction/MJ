@@ -128,6 +128,159 @@ export interface ArtifactEvaluateAiFormulaOutput {
     Results: ArtifactAiFormulaCellResult[];
 }
 
+/** Input payload for `Artifact.ExportDocument`. */
+export interface ArtifactExportDocumentInput {
+    /** Target `MJ: Artifacts.ID` to export. */
+    ArtifactID: string;
+    /** Optional specific version number; defaults to the latest version. */
+    VersionNumber?: number | null;
+    /** Desired target format. When omitted, exports to the artifact's native or preserved source format. */
+    TargetFormat?: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv' | null;
+    /** Export fidelity mode: `'clean'` (default) or `'markup'` (native comments & tracked changes). */
+    ExportMode?: 'clean' | 'markup' | null;
+    /** When `true` (default in `'markup'` mode), includes anchored `MJ: Comments` threads as native comments. */
+    IncludeComments?: boolean | null;
+    /** When `true` (default in `'markup'` mode), includes pending suggestions as native tracked changes. */
+    IncludeSuggestions?: boolean | null;
+    /** Optional flag to include hidden slides when exporting presentations (defaults to `false`). */
+    IncludeHiddenSlides?: boolean | null;
+}
+
+/** Fidelity diagnostic notice returned by document export. */
+export interface ArtifactExportFidelityWarning {
+    Severity: 'info' | 'warning';
+    Code: string;
+    Count: number;
+    Message: string;
+}
+
+/** Fidelity and lossless pass-through summary for an exported artifact. */
+export interface ArtifactExportFidelityReport {
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    FileName: string;
+    UsedLosslessPatch: boolean;
+    PreservedPassThroughParts: string[];
+    HeadingsCount: number;
+    TablesCount: number;
+    ItemCount: number;
+    TrackedChangesCount: number;
+    CommentsCount: number;
+    RestoredMjBlocksCount: number;
+    RestoredDesignPresetID?: string | null;
+    Warnings: ArtifactExportFidelityWarning[];
+    SummaryText: string;
+}
+
+/** Output payload for `Artifact.ExportDocument`. */
+export interface ArtifactExportDocumentOutput {
+    /** Exported artifact ID. */
+    ArtifactID: string;
+    /** Exported version number. */
+    VersionNumber: number;
+    /** Suggested download filename including extension. */
+    FileName: string;
+    /** Canonical MIME type of the returned bytes. */
+    MimeType: string;
+    /** Resolved exported format. */
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** Base64-encoded exported file payload. */
+    Base64Bytes: string;
+    /** Raw payload byte length. */
+    SizeBytes: number;
+    /** True when the original source archive was patched losslessly instead of regenerated from scratch. */
+    UsedLosslessPatch: boolean;
+    /** Detailed fidelity and preserved pass-through summary. */
+    FidelityReport: ArtifactExportFidelityReport;
+}
+
+/** Input payload for `Artifact.ImportDocument`. */
+export interface ArtifactImportDocumentInput {
+    /** Original uploaded filename including extension (e.g., `'proposal.docx'`, `'model.xlsx'`, `'deck.odp'`). */
+    FileName: string;
+    /** Base64-encoded raw file bytes. */
+    Base64Bytes: string;
+    /** Optional MIME type hint; server detects format via magic bytes first. */
+    MimeType?: string | null;
+    /** Optional target collection ID to link the imported artifact into. */
+    CollectionID?: string | null;
+    /** Optional existing artifact ID to create a new version on (instead of creating a new artifact). */
+    ExistingArtifactID?: string | null;
+    /** Optional custom artifact title (defaults to filename stem). */
+    Title?: string | null;
+    /** Optional version comment recorded on the new `MJ: Artifact Versions` row. */
+    VersionComment?: string | null;
+    /** When `true` (default), imports native comments as `MJ: Comments` and tracked changes as `suggestions`. */
+    ImportCommentsAndSuggestions?: boolean;
+    /** When `true` (default), preserves original archive bytes for lossless `Patch*Bytes` round-trip export. */
+    PreserveSourceArchive?: boolean;
+}
+
+/** Fidelity diagnostic notice returned by document import/export operations. */
+export interface ArtifactTransferFidelityWarning {
+    /** Diagnostic severity (`'info' | 'warning'`). */
+    Severity: 'info' | 'warning';
+    /** Machine-readable diagnostic code. */
+    Code: string;
+    /** Number of affected elements or archive parts. */
+    Count: number;
+    /** Human-readable description. */
+    Message: string;
+}
+
+/** Fidelity and pass-through preservation summary for a single transferred document. */
+export interface ArtifactTransferFidelityReport {
+    /** Detected or exported format (`'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv'`). */
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** File name inspected or produced. */
+    FileName: string;
+    /** True when export patched an original preserved source archive byte-for-byte. */
+    UsedLosslessPatch: boolean;
+    /** Archive member paths preserved byte-for-byte from the source file. */
+    PreservedPassThroughParts: string[];
+    /** Heading count parsed or emitted. */
+    HeadingsCount: number;
+    /** Table count parsed or emitted. */
+    TablesCount: number;
+    /** Slide or worksheet count parsed or emitted. */
+    ItemCount: number;
+    /** Tracked changes / suggestions count imported or emitted. */
+    TrackedChangesCount: number;
+    /** Native comments count imported or emitted. */
+    CommentsCount: number;
+    /** Restored MJ live/frozen block count. */
+    RestoredMjBlocksCount: number;
+    /** Restored MJ design preset ID, if any. */
+    RestoredDesignPresetID?: string | null;
+    /** Detailed preservation notices and warnings. */
+    Warnings: ArtifactTransferFidelityWarning[];
+    /** Concise single-line human summary. */
+    SummaryText: string;
+}
+
+/** Output payload for `Artifact.ImportDocument`. */
+export interface ArtifactImportDocumentOutput {
+    /** Created or updated `MJ: Artifacts.ID`. */
+    ArtifactID: string;
+    /** Created `MJ: Artifact Versions.ID`. */
+    ArtifactVersionID: string;
+    /** Created version number. */
+    VersionNumber: number;
+    /** Resolved artifact display name. */
+    Name: string;
+    /** Resolved MJ Artifact Type name (`'Markdown Document' | 'Excel Spreadsheet' | 'Presentation'`). */
+    ArtifactTypeName: string;
+    /** Detected source file format. */
+    DetectedFormat: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** True when the original archive bytes were preserved for future lossless round-trip export. */
+    SourceArchivePreserved: boolean;
+    /** Number of anchored `MJ: Comments` threads created from native comments. */
+    ImportedCommentsCount: number;
+    /** Number of structured suggestions persisted from native tracked changes. */
+    ImportedSuggestionsCount: number;
+    /** Detailed fidelity summary. */
+    FidelityReport: ArtifactTransferFidelityReport;
+}
+
 export type ArtifactComplianceAuditDetailPrimitive = string | number | boolean | null | undefined;
 
 export type ArtifactComplianceAuditDetails = Record<
@@ -272,6 +425,16 @@ export interface CommsBlockEndpointOutput {
 /** Input for `Communications.CreateSendingDomain` / `VerifySendingDomain` / `DeleteSendingDomain`. */
 export interface CommsSendingDomainInput {
   DomainID: string;
+  /** Optional return-path subdomain when registering domain authentication with a provider. */
+  Subdomain?: string;
+  /** Whether to request provider-managed automated CNAME DKIM rotation (defaults to true). */
+  AutomaticSecurity?: boolean;
+  /** Optional custom DKIM selector (e.g., 3-char alphanumeric selector for SendGrid). */
+  CustomDkimSelector?: string;
+  /** Whether to request custom SPF instead of automated SPF when supported by the provider. */
+  CustomSpf?: boolean;
+  /** Whether to set this domain as the provider's default authenticated domain. */
+  Default?: boolean;
 }
 
 /** Output of `Communications.CreateSendingDomain` and `Communications.VerifySendingDomain`. */
@@ -291,9 +454,205 @@ export interface CommsAdminMutationOutput {
   WarningMessage?: string;
 }
 
+/** Input for `Communications.EraseEndpointPII`. */
+export interface CommsEraseEndpointPIIInput {
+  EndpointID: string;
+  DryRun?: boolean;
+}
+
+/** Output of `Communications.EraseEndpointPII`. */
+export interface CommsEraseEndpointPIIOutput {
+  Success: boolean;
+  Found?: boolean;
+  DryRun?: boolean;
+  CommunicationEndpointID?: string;
+  ScrubbedLogs?: number;
+  ScrubbedActivities?: number;
+  ScrubbedAuditLogs?: number;
+  ErrorMessage?: string;
+}
+
+/** Input for `Communications.GetLogAggregates` (server-side count_only aggregations for Monitor, Providers, and Bulk Runs). */
+export interface CommsGetLogAggregatesInput {
+  /** Which dashboard surface's aggregations to compute. */
+  Scope: 'Monitor' | 'Providers' | 'Runs';
+  /** Lookback window in hours for `Monitor` and `Providers` scopes (defaults to 24, clamped to 1..720). */
+  WindowHours?: number;
+  /** When true in `Monitor` scope, includes dry-run log rows; otherwise restricts to live rows (`IsDryRun = 0`). */
+  IncludeDryRun?: boolean;
+  /** Provider IDs to aggregate in `Monitor` or `Providers` scope. */
+  ProviderIDs?: string[];
+  /** Communication Run IDs to aggregate in `Runs` scope. */
+  RunIDs?: string[];
+}
+
+/** Hourly or daily trend bucket returned by `Communications.GetLogAggregates` (`Scope: 'Monitor'`). */
+export interface CommsLogTrendBucket {
+  TimestampISO: string;
+  TotalCount: number;
+  FailedCount: number;
+}
+
+/** Channel volume summary returned by `Communications.GetLogAggregates` (`Scope: 'Monitor'`). */
+export interface CommsChannelVolumeSummary {
+  EmailCount: number;
+  SmsCount: number;
+  PushCount: number;
+  TotalCount: number;
+}
+
+/** Per-provider log and ingress-event summary returned by `Communications.GetLogAggregates`. */
+export interface CommsProviderLogAggregate {
+  ProviderID: string;
+  SentCount: number;
+  FailedCount: number;
+  EventCount: number;
+}
+
+/** Per-run log status breakdown returned by `Communications.GetLogAggregates` (`Scope: 'Runs'`). */
+export interface CommsRunLogAggregate {
+  RunID: string;
+  Total: number;
+  Complete: number;
+  Failed: number;
+  Pending: number;
+}
+
+/** Monitor-scope KPI and engagement funnel metrics returned by `Communications.GetLogAggregates`. */
+export interface CommsMonitorLogMetrics {
+  OutboundCount: number;
+  OutboundFailedCount: number;
+  InboundCount: number;
+  ComplianceBlockedCount: number;
+  ProviderFailedCount: number;
+  TotalActivityCount: number;
+  MachineEventCount: number;
+  DeliveredCount: number;
+  OpenedCount: number;
+  ClickedCount: number;
+  UnsubscribedCount: number;
+  SoftBounceCount: number;
+  HardBounceCount: number;
+  SpamComplaintCount: number;
+}
+
+/** Output of `Communications.GetLogAggregates`. */
+export interface CommsGetLogAggregatesOutput {
+  Success: boolean;
+  Scope: 'Monitor' | 'Providers' | 'Runs';
+  WindowStartISO?: string;
+  MonitorMetrics?: CommsMonitorLogMetrics;
+  ChannelVolume?: CommsChannelVolumeSummary;
+  TrendBuckets?: CommsLogTrendBucket[];
+  ProviderAggregates?: CommsProviderLogAggregate[];
+  RunAggregates?: CommsRunLogAggregate[];
+  ErrorMessage?: string;
+}
+
+/** Input for `Communications.InspectJurisdiction`. */
+export interface CommsInspectJurisdictionInput {
+  /** Jurisdiction UUID or Code (e.g., 'US-CA') to inspect. */
+  JurisdictionID: string;
+}
+
+/** One compliance regime that applies to a jurisdiction (directly or via transitive parent rollup). */
+export interface CommsJurisdictionEffectiveRegime {
+  RegimeID: string;
+  RegimeName: string;
+  Status: string;
+  AppliesBy: string;
+  IsDirect: boolean;
+  MatchedJurisdictionID: string;
+  MatchedJurisdictionCode: string;
+  MatchedJurisdictionName: string;
+  ActiveRuleCount: number;
+}
+
+/** Output of `Communications.InspectJurisdiction`. */
+export interface CommsInspectJurisdictionOutput {
+  Success: boolean;
+  JurisdictionID?: string;
+  Code?: string;
+  Name?: string;
+  Type?: string;
+  Status?: string;
+  /** Ordered jurisdiction IDs from self upward through transitive parent groups. */
+  ExpandedJurisdictionIDs?: string[];
+  /** Corresponding jurisdiction codes for ExpandedJurisdictionIDs. */
+  ExpandedJurisdictionCodes?: string[];
+  /** Authoritative IANA timezones resolved by JurisdictionResolver for QuietHours evaluation. */
+  Timezones?: string[];
+  /** Compliance regimes applying directly or inherited via parent jurisdictions. */
+  EffectiveRegimes?: CommsJurisdictionEffectiveRegime[];
+  ErrorMessage?: string;
+}
+
 /** Input for `Communications.RevokeSuppression`. */
 export interface CommsRevokeSuppressionInput {
   SuppressionID: string;
+}
+
+/** Input for `Communications.SendTestMessage` (preview, dry-run, or live single-recipient test send). */
+export interface CommsSendTestMessageInput {
+  /** 'Preview' renders without sending or logging; 'DryRun' executes the full pipeline without external transport; 'Send' dispatches via the provider. */
+  Mode: 'Preview' | 'DryRun' | 'Send';
+  /** Destination address (e.g., email address, phone number, or push token). */
+  ToAddress: string;
+  /** Optional sender From address override (defaults to Sender.FromEmail or authenticated user email). */
+  FromAddress?: string;
+  /** Optional sender From display name override (defaults to Sender.FromName). */
+  FromName?: string;
+  /** Optional CommunicationSender ID supplying default From, Provider, Credential, and BrandKit context. */
+  SenderID?: string;
+  /** Optional CommunicationProvider ID (defaults to Sender.CommunicationProviderID or first active email provider). */
+  ProviderID?: string;
+  /** Optional CommunicationProviderMessageType ID (defaults to provider's Email/first active message type). */
+  ProviderMessageTypeID?: string;
+  /** Optional Credential ID override (defaults to Sender.CredentialID or Provider.DefaultCredentialID). */
+  CredentialID?: string;
+  /** Optional MJ Template ID to render Subject/Body/HTML using TemplateDataJSON and Sender BrandKit context. */
+  TemplateID?: string;
+  /** Message subject (overrides template subject when provided). */
+  Subject?: string;
+  /** Plain-text message body (used when TemplateID is omitted, or as text fallback). */
+  Body?: string;
+  /** HTML message body (used when TemplateID is omitted). */
+  HTMLBody?: string;
+  /** Optional JSON object of sample merge variables for template rendering. */
+  TemplateDataJSON?: string;
+  /** Optional compliance message class ('Marketing' | 'Operational' | 'Transactional', defaults to 'Transactional'). */
+  MessageClass?: 'Marketing' | 'Operational' | 'Transactional';
+  /** When true, runs pre-send endpoint/suppression compliance gate checks before sending. */
+  CheckComplianceGate?: boolean;
+  /** Optional entity ID of a person/principal record whose readable fields populate merge data for previewing personalization. Never changes ToAddress or binds live unsubscribe tokens. */
+  PreviewEntityID?: string;
+  /** Optional primary key value of the record in PreviewEntityID used to populate merge data for previewing personalization. */
+  PreviewRecordID?: string;
+}
+
+/** Output of `Communications.SendTestMessage`. */
+export interface CommsSendTestMessageOutput {
+  Success: boolean;
+  Mode: 'Preview' | 'DryRun' | 'Send';
+  DryRun?: boolean;
+  ProviderName?: string;
+  MessageTypeName?: string;
+  FromAddress?: string;
+  ToAddress?: string;
+  RenderedSubject?: string;
+  RenderedBody?: string;
+  RenderedHTMLBody?: string;
+  ProviderMessageID?: string;
+  CommunicationLogID?: string;
+  ComplianceBlocked?: boolean;
+  ComplianceReason?: string;
+  /** Sandboxed preview unsubscribe URL injected into the message (opens test preview mode without modifying real consent). */
+  UnsubscribeUrl?: string;
+  /** Sandboxed preview preference center URL injected into the message (opens test preview mode without modifying real consent). */
+  PreferenceCenterUrl?: string;
+  /** Human-readable summary of the optional preview person record used to populate merge fields. */
+  PreviewRecordSummary?: string;
+  ErrorMessage?: string;
 }
 
 /** Input for `Communications.SimulateComplianceGate`. */
@@ -313,6 +672,26 @@ export interface CommsSimulateComplianceGateOutput {
   Reason?: string;
   Detail?: string;
   ResultJSON?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Communications.TransitionPrincipalPreference` (atomic state transition + consent audit log write). */
+export interface CommsTransitionPrincipalPreferenceInput {
+  /** Primary key of the `MJ: Communication Principal Preferences` record to update. */
+  PrincipalPreferenceID: string;
+  /** Requested consent state transition (`Confirm`, `Revoke`, or `OptIn`). */
+  Action: 'Confirm' | 'Revoke' | 'OptIn';
+}
+
+/** Output of `Communications.TransitionPrincipalPreference`. */
+export interface CommsTransitionPrincipalPreferenceOutput {
+  Success: boolean;
+  PrincipalPreferenceID?: string;
+  State?: 'Opted In' | 'Opted Out' | 'Pending';
+  ConfirmedAt?: string | null;
+  ConsentSource?: string | null;
+  ChangedByUserID?: string | null;
+  ConsentAuditLogID?: string;
   ErrorMessage?: string;
 }
 
@@ -588,6 +967,147 @@ export interface GraphFindPathOutput {
     LimitReached?: boolean;
     /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
     EndpointUnavailable?: boolean;
+}
+
+/** Per-artifact-type target format selection for bulk Library/Collection ZIP export. */
+export interface LibraryExportTargetFormats {
+    /** Format for `Markdown Document` artifacts (`'docx' | 'odt' | 'md'`). Defaults to preserved source or `'docx'`. */
+    Doc?: 'docx' | 'odt' | 'md' | null;
+    /** Format for `Excel Spreadsheet` artifacts (`'xlsx' | 'ods' | 'csv'`). Defaults to preserved source or `'xlsx'`. */
+    Sheet?: 'xlsx' | 'ods' | 'csv' | null;
+    /** Format for `Presentation` artifacts (`'pptx' | 'odp'`). Defaults to preserved source or `'pptx'`. */
+    Slide?: 'pptx' | 'odp' | null;
+}
+
+/** Input payload for `Library.ExportCollection`. */
+export interface LibraryExportCollectionInput {
+    /** Root `MJ: Collections.ID` to export. Omit to export the entire readable Library. */
+    CollectionID?: string | null;
+    /** When `true` (default), recursively includes nested subcollections and preserves folder paths. */
+    IncludeSubcollections?: boolean | null;
+    /** Optional explicit list of `MJ: Artifacts.ID` values to export instead of walking a collection. */
+    ArtifactIDs?: string[] | null;
+    /** Per-type target export formats. */
+    TargetFormats?: LibraryExportTargetFormats | null;
+    /** `'clean'` (default) or `'markup'` (includes anchored comments & tracked changes). */
+    ExportMode?: 'clean' | 'markup' | null;
+    /** When `true` (default), writes `.mj-library-manifest.json` inside the ZIP root. */
+    IncludeManifest?: boolean | null;
+}
+
+/** Manifest record describing a single artifact exported inside a Library ZIP archive. */
+export interface LibraryExportItemSummary {
+    ArtifactID: string;
+    Name: string;
+    ArchivePath: string;
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    VersionNumber: number;
+    UsedLosslessPatch: boolean;
+    SizeBytes: number;
+    CommentsCount: number;
+    TrackedChangesCount: number;
+}
+
+/** Output payload for `Library.ExportCollection`. */
+export interface LibraryExportCollectionOutput {
+    /** Suggested ZIP download filename. */
+    FileName: string;
+    /** Always `'application/zip'`. */
+    MimeType: string;
+    /** Base64-encoded ZIP archive bytes. */
+    ZipBase64Bytes: string;
+    /** Raw ZIP archive byte length. */
+    SizeBytes: number;
+    /** Number of artifacts successfully exported. */
+    ExportedCount: number;
+    /** Number of artifacts exported via lossless `Patch*Bytes` round-trip. */
+    LosslessPatchedCount: number;
+    /** Number of unauthorized artifacts skipped safely under `ArtifactPermissionEngine`. */
+    SkippedUnauthorizedCount: number;
+    /** Number of artifacts that failed to export with a non-fatal error. */
+    FailedCount: number;
+    /** Number of nested collection folders represented inside the archive. */
+    CollectionsIncludedCount: number;
+    /** Per-artifact export details. */
+    Items: LibraryExportItemSummary[];
+    /** Non-fatal warnings (e.g., skipped artifacts or fallback conversions). */
+    Warnings: string[];
+}
+
+/** Single uploaded file entry for recursive folder import into MJ Library collections. */
+export interface LibraryImportFileEntry {
+    /** Folder-relative path inside the selected root (e.g., `'Q4 Plan/Finance/budget.xlsx'`). */
+    RelativePath: string;
+    /** Original filename including extension. */
+    FileName: string;
+    /** Base64-encoded raw file bytes. */
+    Base64Bytes: string;
+    /** Optional MIME type hint. */
+    MimeType?: string | null;
+}
+
+/** Input payload for `Library.ImportFolder`. */
+export interface LibraryImportFolderInput {
+    /** Optional parent `MJ: Collections.ID` under which imported folders are created. */
+    TargetCollectionID?: string | null;
+    /** Explicit list of files with relative folder paths (e.g. from `webkitdirectory` or drag-and-drop). */
+    Files?: LibraryImportFileEntry[] | null;
+    /** Optional base64-encoded ZIP archive containing nested folders and Office/ODF/text files. */
+    ZipBase64Bytes?: string | null;
+    /** Behavior when an artifact with the same name already exists in the destination collection. */
+    ConflictPolicy: 'Skip' | 'NewVersion' | 'Rename';
+    /** When `true` (default), imports native Office/ODF comments and tracked changes. */
+    ImportCommentsAndSuggestions?: boolean | null;
+    /** When `true` (default), preserves original archive bytes for future lossless round-trip export. */
+    PreserveSourceArchive?: boolean | null;
+}
+
+/** Per-file outcome returned by `Library.ImportFolder`. */
+export interface LibraryImportFileResult {
+    /** Normalized folder-relative source path. */
+    RelativePath: string;
+    /** Original filename. */
+    FileName: string;
+    /** Import outcome status. */
+    Status: 'Imported' | 'UpdatedVersion' | 'Renamed' | 'Skipped' | 'Failed';
+    /** Created or updated `MJ: Artifacts.ID` (when not skipped/failed). */
+    ArtifactID?: string | null;
+    /** Created `MJ: Artifact Versions.ID` (when not skipped/failed). */
+    ArtifactVersionID?: string | null;
+    /** Destination `MJ: Collections.ID` (when linked to a folder collection). */
+    CollectionID?: string | null;
+    /** Detected format. */
+    DetectedFormat?: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv' | null;
+    /** Number of imported native comments. */
+    ImportedCommentsCount: number;
+    /** Number of imported native tracked changes/suggestions. */
+    ImportedSuggestionsCount: number;
+    /** Number of preserved pass-through archive parts recorded. */
+    PreservedPartsCount: number;
+    /** Optional error or skip reason message. */
+    Message?: string | null;
+}
+
+/** Output payload for `Library.ImportFolder`. */
+export interface LibraryImportFolderOutput {
+    /** Total files discovered inside the upload or ZIP archive. */
+    TotalFiles: number;
+    /** Files created as new artifacts (including renamed copies). */
+    ImportedCount: number;
+    /** Existing artifacts updated with a new version under `'NewVersion'` policy. */
+    UpdatedVersionCount: number;
+    /** Files skipped cleanly (unsupported extension, manifest, or `'Skip'` conflict). */
+    SkippedCount: number;
+    /** Files that failed to import. */
+    FailedCount: number;
+    /** Number of new nested `MJ: Collections` rows created for folder paths. */
+    CollectionsCreated: number;
+    /** Number of existing `MJ: Collections` rows reused for folder paths. */
+    CollectionsReused: number;
+    /** Per-file transfer results in deterministic path order. */
+    Results: LibraryImportFileResult[];
+    /** Aggregate fidelity summary across all imported files. */
+    FidelitySummary: string;
 }
 
 /** Supported messaging platform names (matching CommunicationProvider.Name). */
@@ -2628,6 +3148,40 @@ export class ArtifactEvaluateAiFormulaOperation extends BaseRemotableOperation<A
 }
 
 // ============================================================
+// Artifact.ExportDocument — Export Artifact Document
+// ============================================================
+/**
+ * Export Artifact Document
+ * Exports an authorized MJ Artifact to Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv), using lossless surgical Patch*Bytes when a matching preserved source archive exists and emitting native comments/tracked changes in markup mode. Implemented by ArtifactExportDocumentServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Artifact.ExportDocument'. This generated base provides the typed contract only (client-safe).
+ */
+export class ArtifactExportDocumentOperation extends BaseRemotableOperation<ArtifactExportDocumentInput, ArtifactExportDocumentOutput> {
+    public readonly OperationKey = "Artifact.ExportDocument";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "artifact:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d1e0fe4c3b1b9ab7";
+}
+
+// ============================================================
+// Artifact.ImportDocument — Import Document Into Artifact
+// ============================================================
+/**
+ * Import Document Into Artifact
+ * Imports an Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv) file into a governed MJ Artifact, preserving the source binary archive for lossless round-trip export and importing native comments and tracked changes. Implemented by ArtifactImportDocumentServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Artifact.ImportDocument'. This generated base provides the typed contract only (client-safe).
+ */
+export class ArtifactImportDocumentOperation extends BaseRemotableOperation<ArtifactImportDocumentInput, ArtifactImportDocumentOutput> {
+    public readonly OperationKey = "Artifact.ImportDocument";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "artifact:edit";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_afbd7ea3a8b916c0";
+}
+
+// ============================================================
 // Artifact.LogComplianceAudit — Log Artifact Compliance Audit
 // ============================================================
 /**
@@ -2724,7 +3278,7 @@ export class CommunicationsCreateSendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.CreateSendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_c340bffa4c5d9203";
+    public readonly ContractFingerprint = "ro_fp_db35490e01be55cf";
 }
 
 // ============================================================
@@ -2740,7 +3294,71 @@ export class CommunicationsDeleteSendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.DeleteSendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_e07405023031b24e";
+    public readonly ContractFingerprint = "ro_fp_ef663c54acc57d70";
+}
+
+// ============================================================
+// Communications.EraseEndpointPII — Erase Communications Endpoint PII
+// ============================================================
+/**
+ * Erase Communications Endpoint PII
+ * Previews (DryRun=true) or executes GDPR PII erasure for a CommunicationEndpoint via CommsActivityWorker.EraseEndpointPII, scrubbing log and activity PII while preserving append-only CommunicationConsentAuditLog rows.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.EraseEndpointPII'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsEraseEndpointPIIOperation extends BaseRemotableOperation<CommsEraseEndpointPIIInput, CommsEraseEndpointPIIOutput> {
+    public readonly OperationKey = "Communications.EraseEndpointPII";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ab8d2b316288a8e1";
+}
+
+// ============================================================
+// Communications.GetLogAggregates — Get Communications Log Aggregates
+// ============================================================
+/**
+ * Get Communications Log Aggregates
+ * Computes server-side count_only log, activity, provider, and bulk-run aggregations for the Communications Monitor, Providers, and Runs dashboards without transferring raw log rows to the client.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.GetLogAggregates'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsGetLogAggregatesOperation extends BaseRemotableOperation<CommsGetLogAggregatesInput, CommsGetLogAggregatesOutput> {
+    public readonly OperationKey = "Communications.GetLogAggregates";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_35c8176eeb96105b";
+}
+
+// ============================================================
+// Communications.InspectJurisdiction — Inspect Communications Jurisdiction
+// ============================================================
+/**
+ * Inspect Communications Jurisdiction
+ * Expands a jurisdiction through JurisdictionMembers via JurisdictionResolver and returns its transitive parent rollup, effective compliance regimes, active rule counts, and quiet-hours IANA timezones.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.InspectJurisdiction'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsInspectJurisdictionOperation extends BaseRemotableOperation<CommsInspectJurisdictionInput, CommsInspectJurisdictionOutput> {
+    public readonly OperationKey = "Communications.InspectJurisdiction";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_94050dc7ef402cc7";
+}
+
+// ============================================================
+// Communications.ReinstateSendingDomain — Reinstate Communications Sending Domain
+// ============================================================
+/**
+ * Reinstate Communications Sending Domain
+ * Moves a Revoked CommunicationSendingDomain back to Pending and clears its earlier verification, so it can be registered with the provider and verified again.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.ReinstateSendingDomain'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsReinstateSendingDomainOperation extends BaseRemotableOperation<CommsSendingDomainInput, CommsSendingDomainAuthOutput> {
+    public readonly OperationKey = "Communications.ReinstateSendingDomain";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ed97c0c9e56e72fa";
 }
 
 // ============================================================
@@ -2760,6 +3378,22 @@ export class CommunicationsRevokeSuppressionOperation extends BaseRemotableOpera
 }
 
 // ============================================================
+// Communications.SendTestMessage — Send Communications Test Message
+// ============================================================
+/**
+ * Send Communications Test Message
+ * Previews, dry-runs, or sends a single-recipient test message using a selected CommunicationSender, Provider, Credential, and optional MJ Template.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.SendTestMessage'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsSendTestMessageOperation extends BaseRemotableOperation<CommsSendTestMessageInput, CommsSendTestMessageOutput> {
+    public readonly OperationKey = "Communications.SendTestMessage";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_22c4502c68ad0f04";
+}
+
+// ============================================================
 // Communications.SimulateComplianceGate — Simulate Communications Compliance Gate
 // ============================================================
 /**
@@ -2776,6 +3410,22 @@ export class CommunicationsSimulateComplianceGateOperation extends BaseRemotable
 }
 
 // ============================================================
+// Communications.TransitionPrincipalPreference — Transition Communications Principal Preference
+// ============================================================
+/**
+ * Transition Communications Principal Preference
+ * Atomically updates a CommunicationPrincipalPreference state and appends the corresponding CommunicationConsentAuditLog entry inside a single entity transaction.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Communications.TransitionPrincipalPreference'. This generated base provides the typed contract only (client-safe).
+ */
+export class CommunicationsTransitionPrincipalPreferenceOperation extends BaseRemotableOperation<CommsTransitionPrincipalPreferenceInput, CommsTransitionPrincipalPreferenceOutput> {
+    public readonly OperationKey = "Communications.TransitionPrincipalPreference";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_820f0d4478b66f54";
+}
+
+// ============================================================
 // Communications.VerifySendingDomain — Verify Communications Sending Domain
 // ============================================================
 /**
@@ -2788,7 +3438,7 @@ export class CommunicationsVerifySendingDomainOperation extends BaseRemotableOpe
     public readonly OperationKey = "Communications.VerifySendingDomain";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_ef30f58d04120ea0";
+    public readonly ContractFingerprint = "ro_fp_9934c17f00836838";
 }
 
 // ============================================================
@@ -2990,6 +3640,40 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
+}
+
+// ============================================================
+// Library.ExportCollection — Export Library Collection Archive
+// ============================================================
+/**
+ * Export Library Collection Archive
+ * Recursively exports a Library or nested MJ Collection tree (or explicit artifact list) into a single ZIP archive preserving folder hierarchy, lossless Patch*Bytes round-trip fidelity, permission filtering, and .mj-library-manifest.json with live progress updates. Implemented by LibraryExportCollectionServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Library.ExportCollection'. This generated base provides the typed contract only (client-safe).
+ */
+export class LibraryExportCollectionOperation extends BaseRemotableOperation<LibraryExportCollectionInput, LibraryExportCollectionOutput> {
+    public readonly OperationKey = "Library.ExportCollection";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "artifact:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_34ca03e9221b7b42";
+}
+
+// ============================================================
+// Library.ImportFolder — Import Folder Into Library
+// ============================================================
+/**
+ * Import Folder Into Library
+ * Recursively imports a folder tree of files or a ZIP archive into nested MJ Collections with conflict handling (Skip, NewVersion, Rename), lossless source archive preservation, native comments/tracked changes import, and live progress updates. Implemented by LibraryImportFolderServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Library.ImportFolder'. This generated base provides the typed contract only (client-safe).
+ */
+export class LibraryImportFolderOperation extends BaseRemotableOperation<LibraryImportFolderInput, LibraryImportFolderOutput> {
+    public readonly OperationKey = "Library.ImportFolder";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "artifact:edit";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_0beed79ef7b21067";
 }
 
 // ============================================================

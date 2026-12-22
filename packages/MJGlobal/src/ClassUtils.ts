@@ -19,6 +19,18 @@ export interface ClassInfo {
 export const MJ_CLASS_NAME_SYMBOL: unique symbol = Symbol.for('__mjClassName') as never;
 
 /**
+ * True when the class carries an explicit own-property unminified class name stamp
+ * (`StampClassName` / `RegisterClassEx({ className })`).
+ */
+export function HasStampedClassName(ClassRef: unknown): boolean {
+    if (!ClassRef || (typeof ClassRef !== 'function' && typeof ClassRef !== 'object')) {
+        return false;
+    }
+    return Object.prototype.hasOwnProperty.call(ClassRef, MJ_CLASS_NAME_SYMBOL)
+        || Object.prototype.hasOwnProperty.call(ClassRef, '__mjClassName');
+}
+
+/**
  * Stamps a class constructor with an unminified class name so that ClassFactory registration
  * and reflection can discover the true class name even under aggressive production minification.
  * Defines both `MJ_CLASS_NAME_SYMBOL` and `'__mjClassName'` as non-enumerable own properties.

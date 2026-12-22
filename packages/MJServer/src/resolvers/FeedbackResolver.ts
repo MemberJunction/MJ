@@ -5,24 +5,29 @@ import { LogError, LogStatus, UserInfo } from '@memberjunction/core';
 import { AppContext } from '../types.js';
 import { configInfo } from '../config.js';
 import { z } from 'zod';
-import { ChatParams, ChatMessage, ChatMessageRole, GetAIAPIKey, BaseLLM } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
-import { AIDecisionParams, ResolveDecisionUseMode, RunDecisionUse } from '@memberjunction/ai-prompts';
+import { AIPromptParams } from '@memberjunction/ai-core-plus';
+import { AIDecisionParams, AIPromptRunner, ResolveDecisionUseMode, RunDecisionUse } from '@memberjunction/ai-prompts';
 import {
   BuildFeedbackQuestions,
   BuildFeedbackState,
   CompareFeedbackClassification,
+  FEEDBACK_CATEGORIES,
   FEEDBACK_CLASSIFIER_USE,
+  FEEDBACK_SEVERITIES,
+  FeedbackCategory,
+  FeedbackSeverity,
   GetFeedbackDecisionRunner,
   ReadFeedbackClassification,
 } from '../services/FeedbackClassificationDecision.js';
-
-/** The decision prompt feedback classification asks. */
-const FEEDBACK_DECISION_PROMPT_NAME = 'Default Decision';
-import { MJGlobal } from '@memberjunction/global';
 import { readFileSync } from 'fs';
 import { resolve } from 'path';
 import { homedir } from 'os';
+
+/** The decision prompt feedback classification asks. */
+const FEEDBACK_DECISION_PROMPT_NAME = 'Default Decision';
+/** The chat-completion prompt feedback classification falls back to. */
+const FEEDBACK_CLASSIFIER_PROMPT_NAME = 'Feedback Classifier';
 
 // Module-level cache — survives across resolver instances (type-graphql creates a new instance per request)
 let cachedPrivateKey: string | null | undefined; // undefined = not yet read
@@ -365,7 +370,7 @@ export class FeedbackResolver {
           const classification = ReadFeedbackClassification(run.Answers);
           return classification ? { Success: true, Category: classification.Category, Severity: classification.Severity } : null;
         },
-        RunExisting: () => this.classifyWithChatModel(input),
+        RunExisting: () => this.classifyWithPrompt(input, contextUser),
         Compare: (answers, existing) => CompareFeedbackClassification(answers, existing.Success ? existing : null),
         Runner: GetFeedbackDecisionRunner(),
       });
@@ -396,92 +401,112 @@ export class FeedbackResolver {
   }
 
   /**
-   * The chat-completion classifier: the path that answered before decisions, kept as the fallback.
+   * The chat-completion classifier: executes the metadata-defined `Feedback Classifier` prompt via
+   * `AIPromptRunner`. Kept as the fallback when the decision fails or cannot be asked.
    * Never throws; a failure is a result with `Success: false`.
    */
-  private async classifyWithChatModel(input: ClassifyFeedbackInput): Promise<FeedbackClassificationResult> {
+  private async classifyWithPrompt(
+    input: ClassifyFeedbackInput,
+    contextUser: UserInfo | undefined
+  ): Promise<FeedbackClassificationResult> {
     try {
-      // Get active LLM models with valid API keys (guard against null DriverClass)
-      const allModels = AIEngine.Instance.Models.filter(m =>
-        m.AIModelType?.trim().toLowerCase() === 'llm' && m.IsActive && m.DriverClass
+      const prompt = AIEngine.Instance.Prompts?.find(
+        (p) => p.Name?.trim().toLowerCase() === FEEDBACK_CLASSIFIER_PROMPT_NAME.toLowerCase() && p.Status === 'Active'
       );
-      const models = allModels.filter(m => {
-        try {
-          const key = GetAIAPIKey(m.DriverClass);
-          return key && key.trim().length > 0;
-        } catch {
-          return false;
-        }
-      });
-
-      if (models.length === 0) {
-        return { Success: false, Error: 'No AI models configured' };
+      if (!prompt) {
+        return { Success: false, Error: 'Feedback classifier prompt is not configured' };
       }
 
-      // Pick a fast, cheap model — prefer Groq, then OpenAI, then any available
-      const model = models.find(m => m.DriverClass === 'GroqLLM')
-        || models.find(m => m.DriverClass === 'OpenAILLM')
-        || models[0];
+      const params = new AIPromptParams();
+      params.prompt = prompt;
+      params.contextUser = contextUser;
+      params.data = {
+        Title: input.Title,
+        Description: input.Description,
+      };
 
-      const apiKey = GetAIAPIKey(model.DriverClass);
-      const llm = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(
-        BaseLLM, model.DriverClass, apiKey
-      );
-
-      if (!llm) {
-        return { Success: false, Error: 'Failed to create LLM instance' };
+      const runResult = await new AIPromptRunner().ExecutePrompt<Record<string, unknown>>(params);
+      if (!runResult.success) {
+        return { Success: false, Error: runResult.errorMessage?.trim() || 'Classification failed' };
       }
 
-      const chatParams = new ChatParams();
-      chatParams.model = model.APIName;
-      chatParams.messages = [
-        {
-          role: ChatMessageRole.system,
-          content: `Classify this user feedback. Respond with ONLY a JSON object, no other text:
-{"category": "bug"|"feature"|"question"|"other", "severity": "critical"|"major"|"minor"|"trivial"}
-
-Step 1 — CATEGORY. Choose ONE. Read the intent, not just keywords:
-- "question" = user is SEEKING HELP or INFORMATION. Clues: "how do I", "where is", "can I", "is it possible", "I can't find", "where did ___ go", "used to see ___ but now", "help me". Even if they sound frustrated, if they're looking for guidance it's a question. A user who can't FIND something is asking a question, not reporting a bug.
-- "feature" = user WANTS something NEW: "it would be nice", "can you add", "I wish", "please add", "would love to see"
-- "bug" = something is OBJECTIVELY BROKEN: "error message", "crash", "500 error", "white screen", "data lost", "button does nothing when clicked", "stops responding". The system is malfunctioning, not just confusing.
-- "other" = doesn't fit the above
-
-Step 2 — SEVERITY. Strictly follow these rules:
-- If category is "question" → severity MUST be "trivial"
-- If category is "feature" → severity MUST be "minor"
-- If category is "other" → severity MUST be "minor"
-- If category is "bug":
-  - "critical" = data loss, security vulnerability, entire system unusable for ALL users
-  - "major" = user EXPLICITLY says words like "blocking me", "preventing me from", "can't complete my work", "unable to do my job". Without these exact phrases, do NOT use major.
-  - "trivial" = purely visual: typo, misspelling, alignment, spacing, colors, dark mode, theme, font, styling, cosmetic appearance
-  - "minor" = everything else. This is the DEFAULT for bugs. If unsure between trivial and minor, pick trivial. If unsure between minor and major, pick minor.`
-        },
-        {
-          role: ChatMessageRole.user,
-          content: `Title: ${input.Title}\nDescription: ${input.Description}`
-        }
-      ];
-
-      const result = await llm.ChatCompletion(chatParams);
-      const content = result?.data?.choices?.[0]?.message?.content?.trim();
-
-      if (!content) {
-        return { Success: false, Error: 'Empty response from AI' };
+      const parsed = this.parseClassificationOutput(runResult.result, runResult.rawResult);
+      if ('error' in parsed) {
+        return { Success: false, Error: parsed.error };
       }
-
-      // Parse JSON from response (handle potential markdown code fences)
-      const jsonStr = content.replace(/```json?\s*/g, '').replace(/```/g, '').trim();
-      const parsed = JSON.parse(jsonStr);
 
       return {
         Success: true,
         Category: parsed.category,
-        Severity: parsed.severity
+        Severity: parsed.severity,
       };
     } catch (error) {
-      LogError('Error classifying feedback with the chat model', undefined, error);
+      LogError('Error classifying feedback with the classifier prompt', undefined, error);
       return { Success: false, Error: 'Classification failed' };
     }
+  }
+
+  /**
+   * Parse and validate the JSON payload returned by the `Feedback Classifier` prompt.
+   * Accepts either an already-parsed object (`runResult.result`) or raw JSON text (with optional
+   * markdown code fences) from `runResult.result` / `runResult.rawResult`.
+   */
+  private parseClassificationOutput(
+    structuredResult: Record<string, unknown> | null | undefined,
+    rawResult: string | null | undefined
+  ):
+    | { category: FeedbackCategory; severity: FeedbackSeverity }
+    | { error: string } {
+    const candidate = this.extractClassificationObject(structuredResult, rawResult);
+    if ('error' in candidate) {
+      return { error: candidate.error };
+    }
+
+    const rawCategory = candidate.value['category'];
+    const rawSeverity = candidate.value['severity'];
+    const category = this.matchAllowedValue(rawCategory, FEEDBACK_CATEGORIES);
+    const severity = this.matchAllowedValue(rawSeverity, FEEDBACK_SEVERITIES);
+
+    if (!category || !severity) {
+      return { error: 'Classification failed' };
+    }
+
+    return { category, severity };
+  }
+
+  private extractClassificationObject(
+    structuredResult: Record<string, unknown> | null | undefined,
+    rawResult: string | null | undefined
+  ): { value: Record<string, unknown> } | { error: string } {
+    if (structuredResult && typeof structuredResult === 'object' && !Array.isArray(structuredResult)) {
+      return { value: structuredResult };
+    }
+
+    const textSource = typeof structuredResult === 'string'
+      ? structuredResult
+      : typeof rawResult === 'string'
+        ? rawResult
+        : '';
+    const content = textSource.trim();
+    if (!content) {
+      return { error: 'Empty response from AI' };
+    }
+
+    const jsonStr = content.replace(/```json?\s*/gi, '').replace(/```/g, '').trim();
+    const parsed: unknown = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { error: 'Classification failed' };
+    }
+
+    return { value: parsed as Record<string, unknown> };
+  }
+
+  private matchAllowedValue<T extends string>(raw: unknown, allowed: readonly T[]): T | null {
+    if (typeof raw !== 'string') {
+      return null;
+    }
+    const normalized = raw.trim().toLowerCase();
+    return allowed.find((item) => item === normalized) ?? null;
   }
 
   // ============================================================================

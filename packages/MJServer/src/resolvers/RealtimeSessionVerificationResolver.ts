@@ -70,9 +70,17 @@ export class RealtimeSessionVerificationResult {
     @Field(() => Int, { nullable: true })
     RetryAfterSeconds?: number;
 
+    /** Delivery channel (`email` or `sms`), when known. */
+    @Field(() => String, { nullable: true })
+    Channel?: string;
+
     /** The verified address, once verified. */
     @Field(() => String, { nullable: true })
     VerifiedEmail?: string;
+
+    /** Masked last 4 digits of the verified phone number (never the raw phone), when verified via SMS. */
+    @Field(() => String, { nullable: true })
+    VerifiedPhoneLast4?: string;
 
     /** ISO instant verification completed. */
     @Field(() => String, { nullable: true })

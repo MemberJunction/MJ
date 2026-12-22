@@ -17,6 +17,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { BaseEntity } from '../generic/baseEntity';
+import { IsAccessDenied } from '../generic/constraintViolationMessages';
 import { EntityInfo } from '../generic/entityInfo';
 import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
@@ -75,7 +76,7 @@ afterAll(() => {
  * A child wired to a parent whose Save() fails the way a validation failure does: returns false,
  * with the detail carried in the result's `Errors` (and, in the second case, in `Message`).
  */
-function createChildWithFailingParent(parentResult: { Message?: string; Errors?: { Message: string }[] }) {
+function createChildWithFailingParent(parentResult: { Message?: string; Errors?: { Message: string }[]; AccessDenied?: boolean }) {
     const parent = new MJTestEntity(productEntityInfo);
     parent.ContextCurrentUser = mockUser;
     parent.SetTestChildDiscoveryDone(true);
@@ -153,5 +154,13 @@ describe('BaseEntity IS-A: parent save failure is reported on the child', () => 
         expect(child.LatestResult.Message).toContain('db exploded');
         // The detail came from the parent's Message, not its Errors — nothing to mark.
         expect(child.LatestResult.MessageIncludesErrors).toBe(false);
+    });
+
+    it.each([true, false])('says whether the database refused the parent on security grounds (%s)', async (refused) => {
+        const { child } = createChildWithFailingParent({ Message: 'refused', Errors: [], AccessDenied: refused });
+
+        await child.Save();
+
+        expect(IsAccessDenied(child.LatestResult)).toBe(refused);
     });
 });

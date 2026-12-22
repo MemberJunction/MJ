@@ -116,9 +116,10 @@ import {
     OllamaLLM,
 } from '@memberjunction/ai-ollama';
 
-// @memberjunction/ai-openai (7 classes)
+// @memberjunction/ai-openai (8 classes)
 import {
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -235,7 +236,7 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (644 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -781,6 +782,8 @@ import {
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -1449,7 +1452,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (162 classes)
+// @memberjunction/core-entities-server (168 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1509,6 +1512,7 @@ import {
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -1549,6 +1553,7 @@ import {
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -1585,6 +1590,10 @@ import {
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -1998,6 +2007,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     OllamaEmbedding,
     OllamaLLM,
     OpenAIAudioGenerator,
+    OpenAICompatibleLLM,
     OpenAIDecision,
     OpenAIEmbedding,
     OpenAIImageGenerator,
@@ -2163,11 +2173,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIVendorEntity,
     MJAIVendorTypeDefinitionEntity,
     MJAIVendorTypeEntity,
-    MJAPIApplicationEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAPIApplicationEntity,
     MJAPIApplicationScopeEntity,
     MJAPIKeyApplicationEntity,
     MJAPIKeyEntity,
@@ -2367,11 +2377,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJEntityUniqueKeyEntity,
     MJEnvironmentEntity,
     MJEnvironmentEntityExtended,
-    MJErrorLogEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJErrorLogEntity,
     MJExperimentEntity,
     MJExperimentSessionEntity,
     MJExperimentSessionIterationEntity,
@@ -2571,11 +2581,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchProviderEntity,
     MJSearchScopeEntity,
     MJSearchScopeEntityEntity,
-    MJSearchScopeExternalIndexEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJSearchScopeExternalIndexEntity,
     MJSearchScopeGraphEntity,
     MJSearchScopePermissionEntity,
     MJSearchScopeProviderEntity,
@@ -2592,6 +2602,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -2773,13 +2785,13 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetLearnWorldsUserDetailsAction,
     GetLearnWorldsUserProgressAction,
     GetLearnWorldsUsersAction,
-    GetQuizResultsAction,
-    GetUserEnrollmentsAction,
-    OnboardLearnerAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetQuizResultsAction,
+    GetUserEnrollmentsAction,
+    OnboardLearnerAction,
     SSOLoginAction,
     UpdateUserAction,
     UpdateUserProgressAction,
@@ -2977,13 +2989,13 @@ const CLASS_REGISTRATIONS_4: any[] = [
     AgentSkillsHelper,
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
-    ArtifactWorkspaceChannelServer,
-    CSVToolLibrary,
-    CardsChannelServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ArtifactWorkspaceChannelServer,
+    CSVToolLibrary,
+    CardsChannelServer,
     ChatStepHandler,
     ClientContextChannelServer,
     ClientOnlyChannelServer,
@@ -3156,6 +3168,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
+    MJCommunicationSendingDomainEntityServer,
     MJCompanyIntegrationEntityServer,
     MJComponentEntityServer,
     MJContentSourceEntityServer,
@@ -3180,14 +3193,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJEntityFormOverrideEntityServer,
     MJFieldSuggestionEntityServer,
     MJFileEntityServer,
-    MJGraphConceptEntityServer,
-    MJGraphContradictionSweepVerdictEntityServer,
-    MJGraphDecisionClassEntityServer,
-    MJGraphEdgeEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJGraphConceptEntityServer,
+    MJGraphContradictionSweepVerdictEntityServer,
+    MJGraphDecisionClassEntityServer,
+    MJGraphEdgeEntityServer,
     MJGraphEdgeProviderEntityServer,
     MJGraphEdgeTypeEntityServer,
     MJGraphEntityServer,
@@ -3200,6 +3213,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJGraphScorecardMeasureEntityServer,
     MJGraphScorecardRunEntityServer,
     MJInteractionEventEntityServer,
+    MJJurisdictionMemberEntityServer,
     MJListDetailEntityServer,
     MJListEntityServer,
     MJMLEvaluationProtocolEntityServer,
@@ -3236,6 +3250,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3379,6 +3397,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubCommitFilesAndCreatePRAction,
     GitHubCommitFilesToBranchAction,
     GitHubCreateOrUpdateIssueAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     GitHubCreatePullRequestAction,
     GitHubGetPullRequestContextAction,
     GitHubGetRepositoryContextAction,
@@ -3388,10 +3410,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     GitHubReadRepositoryFileAction,
     GitHubSearchCodeAction,
     GitHubSearchIssuesAndPRsAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     GitHubSubmitPullRequestReviewAction,
     GoogleCustomSearchAction,
     GraphQLQueryAction,
@@ -3594,7 +3612,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1584;
+export const CLASS_REGISTRATIONS_COUNT = 1593;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

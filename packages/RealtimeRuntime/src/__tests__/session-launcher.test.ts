@@ -127,6 +127,8 @@ class MintProvider {
     public RejectAgentVideo = false;
     /** A server that predates the catalog timing fields: it rejects `ConnectionMaxSeconds` (the first one asked for). */
     public RejectTiming = false;
+    /** A server that predates `DesktopControlNoteTemplate`. */
+    public RejectDesktopControlNote = false;
     /** What the mint returns, over the defaults. */
     public MintOverrides: Partial<StartRealtimeClientSessionResult> = {};
     public Entities: unknown[] = [{ Name: 'MJ: AI Agent Channels' }];
@@ -148,6 +150,9 @@ class MintProvider {
                     : null,
                 this.RejectTiming && query.includes('ConnectionMaxSeconds')
                     ? 'Cannot query field "ConnectionMaxSeconds" on type "StartRealtimeClientSessionResult".'
+                    : null,
+                this.RejectDesktopControlNote && query.includes('DesktopControlNoteTemplate')
+                    ? 'Cannot query field "DesktopControlNoteTemplate" on type "StartRealtimeClientSessionResult".'
                     : null,
             ].filter((message): message is string => message !== null);
             if (rejections.length > 0) {
@@ -715,5 +720,23 @@ describe('RealtimeSessionRuntime.Launcher', () => {
         await start(runtime);
         expect(provider.mints()).toHaveLength(1);
         await runtime.EndRealtimeSession();
+    });
+
+    it('threads DesktopControlNoteTemplate onto the runtime and retries cleanly when an older server lacks it', async () => {
+        const { runtime, provider } = build();
+        provider.MintOverrides = { DesktopControlNoteTemplate: 'Metadata desktop control note.' };
+        await start(runtime);
+        expect(runtime.DesktopControlNoteTemplate).toBe('Metadata desktop control note.');
+        await runtime.EndRealtimeSession();
+        expect(runtime.DesktopControlNoteTemplate).toBeNull();
+
+        const legacy = build();
+        legacy.provider.RejectDesktopControlNote = true;
+        await start(legacy.runtime);
+        expect(legacy.provider.mints()).toHaveLength(2);
+        expect(legacy.provider.mints()[0].query).toContain('DesktopControlNoteTemplate');
+        expect(legacy.provider.mints()[1].query).not.toContain('DesktopControlNoteTemplate');
+        expect(legacy.runtime.DesktopControlNoteTemplate).toBeNull();
+        await legacy.runtime.EndRealtimeSession();
     });
 });

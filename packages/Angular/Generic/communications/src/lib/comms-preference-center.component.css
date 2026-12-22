@@ -11,6 +11,22 @@
   padding: 1.5rem;
 }
 
+.mj-comms-pc__preview-banner {
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--mj-status-warning-border, var(--mj-border-default, currentColor));
+  background: var(--mj-status-warning-bg, transparent);
+  color: var(--mj-status-warning-text, var(--mj-text-primary, inherit));
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.mj-comms-pc__preview-banner strong {
+  display: block;
+  margin-bottom: 0.125rem;
+}
+
 .mj-comms-pc__header {
   display: flex;
   align-items: center;

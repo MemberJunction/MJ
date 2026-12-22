@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { chromium } from 'playwright';
 import { HeadlessBrowserEngine } from '../browser/HeadlessBrowserEngine.js';
+import { BrowserConfig } from '../types/browser.js';
 
 /**
  * Real-browser integration test for attaching the singleton engine to an
@@ -22,6 +23,7 @@ describe.skipIf(!RUN)('HeadlessBrowserEngine real connect (integration)', () => 
         try {
             await HeadlessBrowserEngine.Instance.Initialize(true, wsEndpoint);
             const adapter = await HeadlessBrowserEngine.Instance.GetNew();
+            await adapter.Launch(new BrowserConfig());
             await adapter.Navigate('about:blank');
             expect(adapter.CurrentUrl).toMatch(/about:blank/);
             await HeadlessBrowserEngine.Instance.Shutdown();

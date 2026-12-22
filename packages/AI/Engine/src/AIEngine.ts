@@ -13,7 +13,8 @@ import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
-import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
+import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, NormalizeUUID, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
+import { CredentialEngine } from "@memberjunction/credentials";
 import { createHash } from "crypto";
 import { ImportFromHost } from "@memberjunction/dynamic-packages";
 import { MJAIActionEntity, MJActionEntity,
@@ -1103,10 +1104,124 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         if (!modelToUse) {
             throw new Error('No active LLM model found. Ensure AI Models are configured and the user has read permissions on MJ: AI Models.');
         }
-        const apiKeyToUse = apiKey ? apiKey : GetAIAPIKey(modelToUse.DriverClass);
-        const modelInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
+        const modelVendor = this.findPrimaryInferenceVendorRow(modelToUse);
+        const openAICompatibleConfig = this.GetEffectiveModelConfiguration(modelToUse.ID, modelVendor?.ID)?.LLM?.OpenAICompatible ?? undefined;
+
+        const apiKeyToUse = apiKey
+            ? apiKey
+            : await this.ResolveModelAPIKey(modelToUse, contextUser, modelVendor, openAICompatibleConfig?.APIKeyEnvSuffix);
+
+        const modelInstance = openAICompatibleConfig
+            ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig)
+            : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
 
         return { modelInstance, modelToUse };
+    }
+
+    /**
+     * Resolves an API key for a model using the platform's `MJ: Credentials` hierarchy first
+     * (`ModelVendor` bindings → `Vendor` bindings → vendor default credential), then falling back
+     * to `GetAIAPIKey`. For `OpenAICompatibleLLM`, the environment fallback keys off
+     * `apiKeyEnvSuffix` and fails closed when absent (never falling back to `OpenAILLM`).
+     */
+    public async ResolveModelAPIKey(
+        model: MJAIModelEntityExtended,
+        contextUser?: UserInfo,
+        modelVendor?: MJAIModelVendorEntity,
+        apiKeyEnvSuffix?: string | null
+    ): Promise<string | undefined> {
+        const resolvedVendor = modelVendor ?? this.findPrimaryInferenceVendorRow(model);
+        const platformCredential = await this.resolvePlatformCredentialForModel(resolvedVendor, contextUser);
+        if (platformCredential) {
+            return platformCredential;
+        }
+
+        if (model.DriverClass === 'OpenAICompatibleLLM') {
+            const suffix = apiKeyEnvSuffix?.trim();
+            return suffix ? GetAIAPIKey(suffix) : undefined;
+        }
+
+        return GetAIAPIKey(model.DriverClass);
+    }
+
+    private findPrimaryInferenceVendorRow(model: MJAIModelEntityExtended): MJAIModelVendorEntity | undefined {
+        const rows = (model.ModelVendors ?? []).filter(
+            mv => mv.DriverClass === model.DriverClass && mv.APIName === model.APIName
+        );
+        return rows.find(mv => this.IsInferenceProvider(mv)) ?? rows[0];
+    }
+
+    private async resolvePlatformCredentialForModel(
+        modelVendor: MJAIModelVendorEntity | undefined,
+        contextUser?: UserInfo
+    ): Promise<string | undefined> {
+        if (!modelVendor) {
+            return undefined;
+        }
+        try {
+            await CredentialEngine.Instance.Config(false, contextUser);
+
+            const mvBindings = this.GetCredentialBindingsForTarget('ModelVendor', modelVendor.ID);
+            const mvResolved = await this.tryResolveCredentialBindings(mvBindings, contextUser);
+            if (mvResolved) {
+                return mvResolved;
+            }
+
+            if (modelVendor.VendorID) {
+                const vendorBindings = this.GetCredentialBindingsForTarget('Vendor', modelVendor.VendorID);
+                const vendorResolved = await this.tryResolveCredentialBindings(vendorBindings, contextUser);
+                if (vendorResolved) {
+                    return vendorResolved;
+                }
+
+                const vendor = this.VendorsByID?.get(NormalizeUUID(modelVendor.VendorID));
+                if (vendor?.CredentialTypeID) {
+                    const defaultCred = CredentialEngine.Instance.Credentials.find(c =>
+                        UUIDsEqual(c.CredentialTypeID, vendor.CredentialTypeID) &&
+                        c.IsDefault === true &&
+                        c.IsActive === true &&
+                        CredentialEngine.Instance.GetExpirationStatus(c).usable
+                    );
+                    if (defaultCred) {
+                        const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
+                            credentialId: defaultCred.ID,
+                            contextUser,
+                            subsystem: 'AIEngine',
+                        });
+                        return JSON.stringify(resolved.values);
+                    }
+                }
+            }
+        } catch {
+            // Fall back cleanly to environment API key resolution when CredentialEngine is unavailable.
+        }
+        return undefined;
+    }
+
+    private async tryResolveCredentialBindings(
+        bindings: MJAICredentialBindingEntity[] | undefined,
+        contextUser?: UserInfo
+    ): Promise<string | undefined> {
+        if (!bindings || bindings.length === 0) {
+            return undefined;
+        }
+        for (const binding of bindings) {
+            const credential = CredentialEngine.Instance.getCredentialById(binding.CredentialID);
+            if (!credential || !credential.IsActive || !CredentialEngine.Instance.GetExpirationStatus(credential).usable) {
+                continue;
+            }
+            try {
+                const resolved = await CredentialEngine.Instance.getCredential(credential.Name, {
+                    credentialId: credential.ID,
+                    contextUser,
+                    subsystem: 'AIEngine',
+                });
+                return JSON.stringify(resolved.values);
+            } catch {
+                continue;
+            }
+        }
+        return undefined;
     }
 
     /**
@@ -1382,10 +1497,16 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             };
 
             // BaseEmbeddings used directly: AIEngine sits below @memberjunction/ai-prompts in the dependency hierarchy.
+            const modelVendor = apiKey ? undefined : this.findPrimaryInferenceVendorRow(model);
+            const effectiveApiKey = apiKey
+                ? apiKey
+                : modelVendor
+                    ? await this.ResolveModelAPIKey(model, this._contextUser, modelVendor)
+                    : GetAIAPIKey(model.DriverClass);
             const embedding = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
                 BaseEmbeddings,
                 model.DriverClass,
-                apiKey || GetAIAPIKey(model.DriverClass)
+                effectiveApiKey
             );
 
             if (!embedding) {
@@ -1447,10 +1568,11 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         }
 
         // BaseEmbeddings used directly: AIEngine sits below @memberjunction/ai-prompts in the dependency hierarchy.
+        const effectiveApiKey = apiKey || await this.ResolveModelAPIKey(model, this._contextUser);
         const embedding = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
             BaseEmbeddings,
             model.DriverClass,
-            apiKey || GetAIAPIKey(model.DriverClass)
+            effectiveApiKey
         );
 
         if (!embedding) {
@@ -1802,7 +1924,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
                 modelId: modelId,
                 systemPrompt: entityPrompt,
                 userMessage: userMessage,
-                apiKey: GetAIAPIKey(model!.DriverClass),
+                apiKey: await this.ResolveModelAPIKey(model!, this._contextUser),
                 result: null as BaseResult | null
             }
             if (!await params.entityRecord.BeforeEntityAIAction(entityParams))
@@ -1890,7 +2012,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         if (model.IsActive === false)
             throw new Error(`Model ${params.modelId} is not active.`);
 
-        const driver: BaseModel = await this.getDriver(model, GetAIAPIKey(model.DriverClass));
+        const driver: BaseModel = await this.getDriver(model, await this.ResolveModelAPIKey(model, this._contextUser));
         if (driver) {
             const modelParams = <ChatParams>{
                 model: params.modelName,

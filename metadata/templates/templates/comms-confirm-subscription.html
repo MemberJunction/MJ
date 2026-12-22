@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="robots" content="noindex" />
+  <title>{{ title }}</title>
+  <style nonce="{{ cspNonce }}">{{ pageCss | safe }}</style>
+</head>
+<body>
+{%- if confirmed %}
+  <main class="mj-pc">
+    <div class="mj-pc__card">
+      <h1>{{ brandHeading }}</h1>
+      <p class="mj-pc__ok" role="status">{{ statusMessage }}</p>
+    </div>
+  </main>
+{%- else %}
+  <main class="mj-pc" id="mj-pc-confirm" data-token="{{ token }}" data-api-root="{{ apiRoot }}">
+    <div class="mj-pc__card">
+      <h1>{{ brandHeading }}</h1>
+      <p>Please click the button below to confirm your communication subscription.</p>
+      <form method="POST" action="{{ actionUrl }}" id="mj-pc-confirm-form">
+        <button type="submit" class="mj-pc__btn mj-pc__btn--primary" id="mj-pc-confirm-btn">Confirm Subscription</button>
+      </form>
+      <p class="mj-pc__status" id="mj-pc-confirm-status" role="status" aria-live="polite"></p>
+    </div>
+  </main>
+  <script nonce="{{ cspNonce }}">{{ confirmBootScript | safe }}</script>
+{%- endif %}
+</body>
+</html>

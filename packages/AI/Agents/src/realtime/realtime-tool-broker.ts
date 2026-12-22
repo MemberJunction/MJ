@@ -22,9 +22,13 @@
  * @author MemberJunction.com
  */
 
-import { RealtimeToolCall } from '@memberjunction/ai';
+import { RealtimeToolCall, type RealtimeToolDefinition } from '@memberjunction/ai';
 import { AgentExecutionProgressCallback, type RealtimeToolPolicy } from '@memberjunction/ai-core-plus';
 import { RealtimeDisclosurePolicy } from './realtime-coagent-config';
+import {
+    RenderIdentityFramingFromMetadata,
+    RenderInteractiveSurfaceFramingFromMetadata,
+} from './realtime-prompts';
 
 /**
  * The stable name of the primary tool every Realtime Co-Agent registers with the realtime provider.
@@ -40,6 +44,7 @@ export const INVOKE_TARGET_AGENT_TOOL_NAME = 'invoke-target-agent';
 
 /** Prefer semantic client actions. Include only in a session that offers ContextTool. */
 export const REALTIME_APP_CONTROL_GUIDANCE =
+    `Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ` +
     `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
     `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
     `Use shared video for context. If an app action covers the request, call it directly without ` +
@@ -47,7 +52,118 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
     `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
-    `through another route. If the outcome is uncertain, check the current state before retrying. `;
+    `through another route. If the outcome is uncertain, check the current state before retrying. ` +
+    `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `;
+
+/** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
+export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
+    `If the user asks you to control or change something on their computer outside MemberJunction, ` +
+    `use 'ControlDesktop' when available: always pass params.operation (never empty {}), never set target, ` +
+    `and rely on pushed live desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) instead of redundant pre-speech { operation: "status" } calls (only call status when state is unknown). ` +
+    `Open channel 'ScreenShare' if needed, call { operation: "request_accessibility" } inside ControlDesktop if not granted, ` +
+    `and call { operation: "request_control", level: "ActSupervised" } only when ActiveLease.Status is not already "active". ` +
+    `Once control is active, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
+    `acknowledge briefly right away ("On it.") with no dead air, do NOT claim completion yet, and wait for the completion notification plus fresh screen frame to visually verify the outcome before confirming or retrying with visualGuidance. `;
+
+/** Builds app-control guidance, appending desktop-control instructions only when explicitly enabled by the host context. */
+export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): string {
+    const fromMetadata = RenderInteractiveSurfaceFramingFromMetadata({
+        InvokeTargetAgentToolName: INVOKE_TARGET_AGENT_TOOL_NAME,
+        HasOtherSurfaces: false,
+        HasContextTool: false,
+        SupportsDesktopControl: includeDesktopControl,
+        AppControlOnly: true,
+    });
+    if (fromMetadata !== null) {
+        return fromMetadata;
+    }
+    if (!includeDesktopControl) {
+        return REALTIME_APP_CONTROL_GUIDANCE;
+    }
+    return (
+        `Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ` +
+        `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
+        `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
+        `Use shared video for context. If an app action covers the request, call it directly without ` +
+        `waiting for a frame or requesting control. Respect an explicit request to demonstrate the visible steps. ` +
+        `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
+        `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
+        REALTIME_DESKTOP_CONTROL_GUIDANCE +
+        `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
+        `through another route. If the outcome is uncertain, check the current state before retrying. ` +
+        `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `
+    );
+}
+
+/**
+ * Builds the interactive-surface tool exception clause (browser/whiteboard + ContextTool +
+ * app-control / opt-in desktop-control guidance). Renders from the `Realtime Co-Agent - Interactive
+ * Surface Framing` metadata prompt when loaded in {@link AIEngine}, falling back to identical
+ * built-in wording when metadata is absent.
+ */
+export function BuildInteractiveSurfaceFraming(
+    extraTools?: RealtimeToolDefinition[],
+    supportsDesktopControl = false
+): string {
+    if (!extraTools || extraTools.length === 0) {
+        return '';
+    }
+    const hasContextTool = extraTools.some((t) => t.Name === 'ContextTool');
+    const hasOtherSurfaces = extraTools.some((t) => t.Name !== 'ContextTool');
+    const fromMetadata = RenderInteractiveSurfaceFramingFromMetadata({
+        InvokeTargetAgentToolName: INVOKE_TARGET_AGENT_TOOL_NAME,
+        HasOtherSurfaces: hasOtherSurfaces,
+        HasContextTool: hasContextTool,
+        SupportsDesktopControl: supportsDesktopControl,
+        AppControlOnly: false,
+    });
+    if (fromMetadata !== null) {
+        return fromMetadata;
+    }
+    return buildFallbackInteractiveSurfaceFraming(hasOtherSurfaces, hasContextTool, supportsDesktopControl);
+}
+
+/** Pure fallback mirroring `co-agent-interactive-surface-framing.template.md` when metadata is absent. */
+function buildFallbackInteractiveSurfaceFraming(
+    hasOtherSurfaces: boolean,
+    hasContextTool: boolean,
+    supportsDesktopControl: boolean
+): string {
+    let clause = '';
+    if (hasOtherSurfaces) {
+        clause +=
+            ` ONE EXCEPTION: besides '${INVOKE_TARGET_AGENT_TOOL_NAME}' you have been given ` +
+            `interactive-surface tools (for example 'browser_*' to drive a LIVE web browser the user can ` +
+            `watch, or 'Whiteboard_*' to draw on a shared board). Those surfaces are operated by YOU, ` +
+            `directly — when the user asks to use one (e.g. "open/show a browser", "go to a site", "add ` +
+            `to the whiteboard"), call the matching tool yourself immediately and narrate what you're ` +
+            `doing. NEVER route an interactive-surface request through '${INVOKE_TARGET_AGENT_TOOL_NAME}', ` +
+            `and never claim you lack a session — calling the tool is all that's needed.`;
+    }
+    if (hasContextTool) {
+        clause +=
+            ` You ALSO have a 'ContextTool' that lets you ACT IN THE APPLICATION the user is currently ` +
+            `in — navigate to apps and records, switch tabs/views, and run the actions available on the ` +
+            `current screen. The set of actions available RIGHT NOW (their names + what they do) is given to you ` +
+            `in your CURRENT APP CONTEXT and updated as the user moves around. To use one, call 'ContextTool' ` +
+            `with { "action": "<action name>", "params": { ... } } — it runs in the user's browser IMMEDIATELY. ` +
+            `Use 'ContextTool' YOURSELF for anything that navigates or acts in the app (e.g. "take me to ` +
+            `Knowledge Hub" → ContextTool with action 'NavigateToApp'; "open this record"; "switch to the X tab"). ` +
+            BuildRealtimeAppControlGuidance(supportsDesktopControl) +
+            `Do NOT route in-app navigation/actions through '${INVOKE_TARGET_AGENT_TOOL_NAME}', and NEVER say you ` +
+            `need an active session id or a screen snapshot to do them — calling 'ContextTool' is all that's ` +
+            `needed. Reserve '${INVOKE_TARGET_AGENT_TOOL_NAME}' for actual analysis / data / artifact creation work, not navigation. ` +
+            `When a channel note lists interactive channels you can use, 'ContextTool' also addresses ONE of ` +
+            `them: add "target": { "channel": "<channel name>" } and use that channel's action names (for example, ` +
+            `in 'ArtifactWorkspace' call ContextTool with action 'open' and params { "artifactId": "<id>" } or ` +
+            `{ "name": "<title>" }; call action 'navigate_to_anchor' with params { "artifactId"?: "<id>", ` +
+            `"sheet"?: "<sheet>", "range"?: "<A1:D10>", "heading"?: "<section>", "blockId"?: "<id>", ` +
+            `"slideNumber"?: <1-based n>, "elementId"?: "<id>", "highlightMs"?: <ms> } to jump the user's viewer straight to a cell, section, slide, ` +
+            `or element; and call action 'set_view_mode' with params { "artifactId"?: "<id>", "mode": "edit" | "suggest" | "diff" | "present" } to ` +
+            `switch viewer mode. Watch 'selection_changed' context events to see what the user highlighted).`;
+    }
+    return clause;
+}
 
 /** The shared description for the `invoke-target-agent` tool. */
 export const INVOKE_TARGET_AGENT_DESCRIPTION =
@@ -80,6 +196,20 @@ export function BuildRealtimeAgentFraming(
     colleagues: RealtimeColleague[] = [],
     hasDirectTools = false
 ): string {
+    const fromMetadata = RenderIdentityFramingFromMetadata({
+        TargetName: targetName,
+        InvokeTargetAgentToolName: INVOKE_TARGET_AGENT_TOOL_NAME,
+        HasDirectTools: hasDirectTools,
+        Colleagues: colleagues.map((c) => ({
+            Name: c.name,
+            Description: c.description,
+            Disclosure: c.disclosure,
+        })),
+        InteractiveSurfaceClause: interactiveSurfaceClause,
+    });
+    if (fromMetadata !== null) {
+        return fromMetadata;
+    }
     const workGuidance = hasDirectTools
         ? `When work is required that matches one of your directly-available tools, ` +
           `invoke it directly for fast execution. For complex, multi-step, or background work, call ` +

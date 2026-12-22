@@ -28,6 +28,17 @@ function describeOptions(options: string[]): string {
     return more > 0 ? `${listed} | (+${more} more)` : listed;
 }
 
+
+const SENSITIVE_FIELD_PATTERN = /(password|passcode|otp|one[-_ ]?time|pin|cvv|cvc|ssn|secret|token|api[-_ ]?key)/i;
+
+function isSensitiveElement(el: InteractiveElement): boolean {
+    if ((el.Role ?? '').toLowerCase() === 'password') {
+        return true;
+    }
+    const haystack = `${el.Name ?? ''} ${el.Selector ?? ''}`;
+    return SENSITIVE_FIELD_PATTERN.test(haystack);
+}
+
 /** Render one element's line (without the leading index/`*`, which the caller adds). */
 function describeElement(el: InteractiveElement): string {
     const parts: string[] = [];
@@ -37,9 +48,13 @@ function describeElement(el: InteractiveElement): string {
     parts.push(el.Role || 'element');
     // Name in quotes; empty name still renders "" so indices stay unambiguous.
     parts.push(`"${el.Name}"`);
-    // Inputs: surface the current value (or "(empty)") so the model knows field state.
+    // Inputs: surface the current value (or "(empty)") unless the field is sensitive/private (G19/G7).
     if (el.Value !== undefined) {
-        parts.push(el.Value.length > 0 ? `= "${el.Value}"` : '(empty)');
+        if (isSensitiveElement(el)) {
+            parts.push(el.Value.length > 0 ? '= "[REDACTED]"' : '(empty)');
+        } else {
+            parts.push(el.Value.length > 0 ? `= "${el.Value}"` : '(empty)');
+        }
     }
     if (el.Options && el.Options.length > 0) {
         parts.push(`options: ${describeOptions(el.Options)}`);
@@ -132,7 +147,16 @@ export function FormatDiagnosticsDigest(
         const label = e.type === 'console' ? 'console.error' : e.type;
         const line = `${label}: ${e.message}`;
         if (used + line.length + 1 > maxChars) {
-            lines.push('…');
+            if (lines.length === 0 && maxChars > 1) {
+                let prefix = line.slice(0, maxChars - 1);
+                const lastCode = prefix.charCodeAt(prefix.length - 1);
+                if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+                    prefix = prefix.slice(0, -1);
+                }
+                lines.push(`${prefix}…`);
+            } else {
+                lines.push('…');
+            }
             break;
         }
         lines.push(line);

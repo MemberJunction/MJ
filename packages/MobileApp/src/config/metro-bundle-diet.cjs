@@ -10,6 +10,7 @@
  * directly without booting a Metro bundler process.
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 
 const STUBS_DIR = path.resolve(__dirname, 'metro-stubs');
@@ -26,6 +27,22 @@ const LIMITS_DIAGNOSTICS_STUB = path.join(STUBS_DIR, 'limits-diagnostics-stub.cj
 const RUNAWAY_GOVERNANCE_STUB = path.join(STUBS_DIR, 'runaway-governance-stub.cjs');
 const ACORN_STUB = path.join(STUBS_DIR, 'acorn-stub.cjs');
 const REALTIME_DRIVERS_NOOP_STUB = path.join(STUBS_DIR, 'realtime-drivers-noop.cjs');
+const VIEWING_CORE_UNUSED_STUB = path.join(STUBS_DIR, 'viewing-core-unused.mjs');
+
+/**
+ * `@memberjunction/viewing-core` files the mobile Data Explorer actually executes.
+ * `explorer.ts` imports `FieldFormatterCore` and `ViewerQueryPlanner`. The planner
+ * pulls the filter-pill adapter and record-util. Everything else under `dist/` is
+ * reached only because `dist/index.js` is `export *`, and is replaced with
+ * {@link VIEWING_CORE_UNUSED_STUB}. The package specifier itself is never stubbed.
+ */
+const VIEWING_CORE_MOBILE_KEEP_FILES = new Set([
+  'index.js',
+  'filters/filter-pill.adapter.js',
+  'query/viewer-query-planner.js',
+  'utils/field-formatter.core.js',
+  'utils/record.util.js',
+]);
 
 /**
  * Exact normalized path suffixes under `packages/MJCoreEntities/dist/` that are strictly
@@ -155,6 +172,75 @@ function toPosix(filePath) {
 }
 
 /**
+ * Forces `rxjs` and `rxjs/operators` onto one build.
+ *
+ * Package exports send the bare specifier to `dist/esm5` and, under Metro's
+ * `require` condition, send `rxjs/operators` to `dist/cjs`. Both graphs were
+ * landing in the Hermes bundle (duplicate Observable / Subscriber / operators).
+ * The esm5 index already re-exports `buffer`, `debounceTime`, `filter`, and `map`,
+ * which are the only `rxjs/operators` symbols imported by kept runtime modules
+ * (`baseEngine.js`, `cards-state-engine.js`). Paths that already point inside
+ * `dist/` are left alone so this cannot recurse.
+ *
+ * @param {string} moduleName Raw import specifier.
+ * @returns {string | null} Replacement specifier, or `null` when not an rxjs entry.
+ */
+function CanonicalizeRxjsSpecifier(moduleName) {
+  if (moduleName === 'rxjs' || moduleName === 'rxjs/operators') {
+    return 'rxjs/dist/esm5/index.js';
+  }
+  return null;
+}
+
+let rxjsEsm5IndexPath;
+
+/**
+ * Absolute path of the single rxjs build the diet keeps.
+ * Resolving `rxjs/dist/esm5/index.js` as a package subpath warns, because that
+ * file is not an `exports` entry. The package root's `package.json` is, and the
+ * esm5 index sits next to it on disk.
+ *
+ * @returns {string | null}
+ */
+function ResolveRxjsEsm5IndexPath() {
+  if (rxjsEsm5IndexPath) {
+    return rxjsEsm5IndexPath;
+  }
+  const lookupRoots = [
+    // rxjs is not hoisted to the workspace root. MJCore depends on it, so its
+    // node_modules link is a stable place to resolve the real package.
+    path.resolve(__dirname, '../../../MJCore'),
+    path.resolve(__dirname, '../../../MJGlobal'),
+    path.resolve(__dirname, '../../../..'),
+  ];
+  for (const root of lookupRoots) {
+    try {
+      const pkgJson = require.resolve('rxjs/package.json', { paths: [root] });
+      const candidate = path.join(path.dirname(pkgJson), 'dist/esm5/index.js');
+      if (fs.existsSync(candidate)) {
+        rxjsEsm5IndexPath = candidate;
+        return rxjsEsm5IndexPath;
+      }
+    } catch {
+      // Try the next root.
+    }
+  }
+  return null;
+}
+
+/**
+ * @param {string} normalized Posix absolute path.
+ * @returns {boolean} True when the file is an unused viewing-core dist module.
+ */
+function IsUnusedViewingCoreDistFile(normalized) {
+  const match = normalized.match(/\/packages\/UI\/viewing-core\/dist\/(.+\.js)$/);
+  if (!match) {
+    return false;
+  }
+  return !VIEWING_CORE_MOBILE_KEEP_FILES.has(match[1]);
+}
+
+/**
  * Given a requested module specifier and its resolved absolute path (if available),
  * returns an override stub file path or `null` to keep normal Metro resolution.
  *
@@ -202,6 +288,9 @@ function ResolveMobileBundleDietStub(moduleName, resolvedFilePath) {
   if (/\/packages\/AI\/CorePlus\/dist\/runaway-governance\.js$/.test(normalized)) {
     return RUNAWAY_GOVERNANCE_STUB;
   }
+  if (IsUnusedViewingCoreDistFile(normalized)) {
+    return VIEWING_CORE_UNUSED_STUB;
+  }
   if (/\/node_modules\/acorn\//.test(normalized)) {
     return ACORN_STUB;
   }
@@ -238,6 +327,13 @@ function CreateMobileBundleDietResolver() {
       return { type: 'sourceFile', filePath: directStub };
     }
 
+    if (CanonicalizeRxjsSpecifier(moduleName)) {
+      const rxjsIndex = ResolveRxjsEsm5IndexPath();
+      if (rxjsIndex) {
+        return { type: 'sourceFile', filePath: rxjsIndex };
+      }
+    }
+
     const resolution = context.resolveRequest(context, moduleName, platform);
     if (resolution && resolution.type === 'sourceFile' && resolution.filePath) {
       const resolvedStub = ResolveMobileBundleDietStub(moduleName, resolution.filePath);
@@ -262,9 +358,13 @@ module.exports = {
   RUNAWAY_GOVERNANCE_STUB,
   ACORN_STUB,
   REALTIME_DRIVERS_NOOP_STUB,
+  VIEWING_CORE_UNUSED_STUB,
+  VIEWING_CORE_MOBILE_KEEP_FILES,
   MJ_CORE_ENTITIES_STUB_PATTERNS,
   REALTIME_DRIVER_NOOP_PATTERNS,
   TRANSITIVE_SERVER_STUB_PATTERNS,
+  CanonicalizeRxjsSpecifier,
+  ResolveRxjsEsm5IndexPath,
   ResolveMobileBundleDietStub,
   CreateMobileBundleDietResolver,
 };

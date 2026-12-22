@@ -10,7 +10,7 @@
 
 import type { Type } from '@angular/core';
 import { platformBrowser } from '@angular/platform-browser';
-import { TryStartPublicPage, type PublicPageEntry } from '@memberjunction/ng-public-host/bootstrap';
+import { TryStartPublicPage, type PublicHostConfig, type PublicPageEntry } from '@memberjunction/ng-public-host/bootstrap';
 
 /** The part of the host's environment that start-up reads. The auth preload reads more keys, such as `AUTH_TYPE`. */
 export interface ExplorerStartEnvironment {
@@ -24,17 +24,28 @@ export interface StartExplorerOptions {
   Environment: ExplorerStartEnvironment;
   /** The host's generated `PUBLIC_PAGES` list. */
   PublicPages: readonly PublicPageEntry[];
+  /** Optional bare-root (`/`) hostname-to-public-page routes forwarded to `TryStartPublicPage`. */
+  HostnameRoutes?: PublicHostConfig['HostnameRoutes'];
+  /** Optional pre-auth session check forwarded to `TryStartPublicPage` to bypass bare-root public routing for signed-in users. */
+  HasCachedSession?: PublicHostConfig['HasCachedSession'];
   /** Imports the host's root module. A function, so the module is evaluated only after the auth preload. */
   LoadAppModule: () => Promise<Type<unknown>>;
 }
 
 /**
- * Starts the app for the current address: the public host for a public page (`/p/<slug>`),
- * Explorer for every other address. It does not reject; a failed start is logged.
+ * Starts the app for the current address: the public host for a public page (`/p/<slug>`, or a
+ * bare-root visit matching `HostnameRoutes`), Explorer for every other address. It does not
+ * reject; a failed start is logged.
  */
 export async function StartExplorer(options: StartExplorerOptions): Promise<void> {
   try {
-    if (await TryStartPublicPage({ Environment: options.Environment, PublicPages: options.PublicPages })) {
+    const publicHostConfig: PublicHostConfig = {
+      Environment: options.Environment,
+      PublicPages: options.PublicPages,
+      ...(options.HostnameRoutes ? { HostnameRoutes: options.HostnameRoutes } : {}),
+      ...(options.HasCachedSession ? { HasCachedSession: options.HasCachedSession } : {}),
+    };
+    if (await TryStartPublicPage(publicHostConfig)) {
       return;
     }
     await preloadSignIn(options.Environment);
