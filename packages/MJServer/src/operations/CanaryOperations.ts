@@ -20,13 +20,14 @@
  */
 
 import { IsOwner } from '@memberjunction/actions-base';
+import { GetUnsupportedExperimentOverrides } from '@memberjunction/ai-core-plus';
 import {
-    AuthorizationEvaluator,
     BaseRemotableOperation,
     RemoteOperationError,
     RunInEntityTransaction,
     RunView,
     ServerOperationScopeManager,
+    WellKnownUserSource,
     type IEntityDataProvider,
     type IMetadataProvider,
     type IRunViewProvider,
@@ -54,8 +55,8 @@ export const TESTING_CREATE_CANARY_DRAFT_KEY = 'Testing.CreateCanaryDraft' as co
 /** Canonical Remote Operation key for controlling an AI-canary split test lifecycle. */
 export const TESTING_CONTROL_CANARY_KEY = 'Testing.ControlCanary' as const;
 
-/** Required API-key scope for mutating live AI canary experiments. */
-export const TESTING_CANARY_WRITE_SCOPE = 'testing:canary:write' as const;
+/** Required API-key scope for mutating live AI canary experiments (seeded `entity:update` scope). */
+export const TESTING_CANARY_WRITE_SCOPE = 'entity:update' as const;
 
 /** Schema version written on newly created canary `Configuration` objects. */
 const CANARY_CONFIG_SCHEMA_VERSION = 1;
@@ -71,12 +72,6 @@ const CANARY_ADMIN_ROLES: ReadonlySet<string> = new Set([
     'admin',
     'administration',
     'agent administrator',
-]);
-
-/** Authorization names granting live AI canary management capability. */
-const CANARY_AUTHORIZATION_NAMES: ReadonlySet<string> = new Set([
-    'testing: canary',
-    'testing: admin',
 ]);
 
 /** Allowed lifecycle control verbs for `Testing.ControlCanary`. */
@@ -157,8 +152,8 @@ function asTransactionalProvider(
     return undefined;
 }
 
-function isAuthorizedCanaryOperator(user: UserInfo | undefined, provider: IMetadataProvider | undefined): boolean {
-    if (!user?.ID || !provider) {
+function isAuthorizedCanaryOperator(user: UserInfo | undefined): boolean {
+    if (!user?.ID) {
         return false;
     }
     if (user.IsMagicLinkAnonymous || user.MagicLinkScope) {
@@ -168,17 +163,7 @@ function isAuthorizedCanaryOperator(user: UserInfo | undefined, provider: IMetad
         return true;
     }
     const userRoles = user.UserRoles ?? [];
-    if (userRoles.some((r) => CANARY_ADMIN_ROLES.has((r.Role ?? '').trim().toLowerCase()))) {
-        return true;
-    }
-    const authorizations = provider.Authorizations ?? [];
-    const matching = authorizations.find((a) =>
-        CANARY_AUTHORIZATION_NAMES.has((a.Name ?? '').trim().toLowerCase()),
-    );
-    if (matching && new AuthorizationEvaluator().UserCanExecuteWithAncestors(matching, user, authorizations)) {
-        return true;
-    }
-    return false;
+    return userRoles.some((r) => CANARY_ADMIN_ROLES.has((r.Role ?? '').trim().toLowerCase()));
 }
 
 function assertValidDraftInput(input: CreateCanaryDraftInput): void {
@@ -212,13 +197,28 @@ function assertValidDraftInput(input: CreateCanaryDraftInput): void {
     if (input.ChallengerModelID && !IsValidUUID(input.ChallengerModelID)) {
         throw new RemoteOperationError('INVALID_INPUT', 'ChallengerModelID must be a valid UUID when supplied.');
     }
+    const entryPoint = input.TargetType === 'Agent' ? 'AgentRunner' : 'AIPromptRunner';
+    const unsupportedOverrides = GetUnsupportedExperimentOverrides(entryPoint, {
+        ModelId: input.ChallengerModelID,
+        VendorId: input.ChallengerVendorID,
+        ConfigurationId: input.ChallengerConfigurationID,
+        EffortLevel: input.ChallengerEffortLevel,
+        MaxTokens: input.ChallengerMaxTokens,
+        PolicyOverrides: input.ChallengerPolicyOverrides,
+    });
+    if (unsupportedOverrides.length > 0) {
+        throw new RemoteOperationError(
+            'INVALID_INPUT',
+            `Unsupported challenger override field(s) for ${input.TargetType} canary: ${unsupportedOverrides.join(', ')}.`,
+        );
+    }
 }
 
 const VALID_CANARY_TRANSITIONS: Readonly<Record<CanaryControlAction, ReadonlySet<MJSplitTestEntity['Status']>>> = {
     Activate: new Set(['Draft', 'Scheduled']),
     Pause: new Set(['Running']),
     Resume: new Set(['Paused']),
-    Kill: new Set(['Draft', 'Scheduled', 'Running', 'Paused']),
+    Kill: new Set(['Draft', 'Scheduled', 'Running', 'Paused', 'Killed']),
     Complete: new Set(['Running', 'Paused']),
     Promote: new Set(['Running', 'Paused', 'Completed']),
 };
@@ -262,12 +262,12 @@ export class TestingCreateCanaryDraftOperation extends BaseRemotableOperation<
     protected override async Authorize(
         _input: CreateCanaryDraftInput,
         user: UserInfo,
-        context?: RemoteOpServerContext,
+        _context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!isAuthorizedCanaryOperator(user, context?.provider)) {
+        if (!isAuthorizedCanaryOperator(user)) {
             throw new RemoteOperationError(
                 'FORBIDDEN',
-                'Owner, Admin, or "Testing: Canary" authorization is required to create a live AI canary draft.',
+                'Owner or Admin role is required to create a live AI canary draft.',
             );
         }
         return true;
@@ -297,7 +297,6 @@ export class TestingCreateCanaryDraftOperation extends BaseRemotableOperation<
                     name: 'Control (Baseline)',
                     isControl: true,
                     trafficWeight: controlWeight,
-                    modelId: input.BaselineModelID,
                 });
                 const challenger = await this.createVariant(provider, user, {
                     splitTestId: splitTest.ID,
@@ -423,12 +422,13 @@ export class TestingCreateCanaryDraftOperation extends BaseRemotableOperation<
         variant.IsHoldout = false;
         variant.TrafficWeight = args.trafficWeight;
         const hasOverride =
-            args.modelId !== undefined ||
-            args.vendorId !== undefined ||
-            args.configurationId !== undefined ||
-            args.effortLevel !== undefined ||
-            args.maxTokens !== undefined ||
-            args.policyOverrides !== undefined;
+            !args.isControl &&
+            (args.modelId !== undefined ||
+                args.vendorId !== undefined ||
+                args.configurationId !== undefined ||
+                args.effortLevel !== undefined ||
+                args.maxTokens !== undefined ||
+                args.policyOverrides !== undefined);
         if (hasOverride) {
             variant.ConfigurationObject = {
                 schemaVersion: CANARY_CONFIG_SCHEMA_VERSION,
@@ -489,12 +489,12 @@ export class TestingControlCanaryOperation extends BaseRemotableOperation<
     protected override async Authorize(
         _input: ControlCanaryInput,
         user: UserInfo,
-        context?: RemoteOpServerContext,
+        _context?: RemoteOpServerContext,
     ): Promise<boolean> {
-        if (!isAuthorizedCanaryOperator(user, context?.provider)) {
+        if (!isAuthorizedCanaryOperator(user)) {
             throw new RemoteOperationError(
                 'FORBIDDEN',
-                'Owner, Admin, or "Testing: Canary" authorization is required to control a live AI canary.',
+                'Owner or Admin role is required to control a live AI canary.',
             );
         }
         return true;
@@ -534,6 +534,7 @@ export class TestingControlCanaryOperation extends BaseRemotableOperation<
         }
 
         const nextStatus = TARGET_STATUS_BY_ACTION[input.Action];
+        const isKillRetry = input.Action === 'Kill' && previousStatus === 'Killed';
         return await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
                 operationKey: TESTING_CONTROL_CANARY_KEY,
@@ -543,24 +544,26 @@ export class TestingControlCanaryOperation extends BaseRemotableOperation<
                 targetRecordId: authoritative.ID,
             },
             async () => {
-                authoritative.Status = nextStatus;
-                if (input.Action === 'Activate' && !authoritative.StartedAt) {
-                    authoritative.StartedAt = new Date();
-                }
-                if (input.Action === 'Kill') {
-                    authoritative.KillReason = input.Reason?.trim() || DEFAULT_KILL_REASON;
-                    authoritative.EndedAt = new Date();
-                } else if (input.Action === 'Complete' || input.Action === 'Promote') {
-                    authoritative.EndedAt = new Date();
-                    if (input.Action === 'Promote' && input.WinnerVariantID) {
-                        authoritative.WinnerVariantID = input.WinnerVariantID;
+                if (!isKillRetry) {
+                    authoritative.Status = nextStatus;
+                    if (input.Action === 'Activate' && !authoritative.StartedAt) {
+                        authoritative.StartedAt = new Date();
                     }
-                }
-                if (!(await authoritative.Save())) {
-                    throw new RemoteOperationError(
-                        'SAVE_FAILED',
-                        `Failed to update canary status: ${authoritative.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-                    );
+                    if (input.Action === 'Kill') {
+                        authoritative.KillReason = input.Reason?.trim() || DEFAULT_KILL_REASON;
+                        authoritative.EndedAt = new Date();
+                    } else if (input.Action === 'Complete' || input.Action === 'Promote') {
+                        authoritative.EndedAt = new Date();
+                        if (input.Action === 'Promote' && input.WinnerVariantID) {
+                            authoritative.WinnerVariantID = input.WinnerVariantID;
+                        }
+                    }
+                    if (!(await authoritative.Save())) {
+                        throw new RemoteOperationError(
+                            'SAVE_FAILED',
+                            `Failed to update canary status: ${authoritative.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                        );
+                    }
                 }
 
                 const cancelledCount =
@@ -644,49 +647,62 @@ export class TestingControlCanaryOperation extends BaseRemotableOperation<
 
     private async cancelUncompletedObservations(
         provider: IMetadataProvider,
-        user: UserInfo,
+        callerUser: UserInfo,
         splitTestId: string,
     ): Promise<number> {
-        const rv = new RunView(asRunViewProvider(provider));
-        const res = await rv.RunView<MJSplitTestRunObservationEntity>(
+        const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, callerUser);
+        return await ServerOperationScopeManager.Instance.RunWithAuthority(
             {
-                EntityName: 'MJ: Split Test Run Observations',
-                ExtraFilter: `SplitTestID='${EscapeSQLString(splitTestId)}' AND Status IN ('Reserved', 'Exposed')`,
-                ResultType: 'entity_object',
-                BypassCache: true,
+                operationKey: TESTING_CONTROL_CANARY_KEY,
+                source: 'RemotableOperation',
+                allowedEntities: ['MJ: Split Test Run Observations'],
+                userId: writeUser.ID,
+                targetRecordId: splitTestId,
             },
-            user,
+            async () => {
+                const rv = new RunView(asRunViewProvider(provider));
+                const res = await rv.RunView<MJSplitTestRunObservationEntity>(
+                    {
+                        EntityName: 'MJ: Split Test Run Observations',
+                        ExtraFilter: `SplitTestID='${EscapeSQLString(splitTestId)}' AND Status IN ('Reserved', 'Exposed')`,
+                        ResultType: 'entity_object',
+                        BypassCache: true,
+                        IgnoreMaxRows: true,
+                    },
+                    writeUser,
+                );
+                if (!res.Success) {
+                    throw new RemoteOperationError(
+                        'CANCELLATION_FAILED',
+                        `Canary '${splitTestId}' was marked Killed, but loading open observations for cancellation failed: ${res.ErrorMessage ?? 'unknown error'}`,
+                    );
+                }
+                if (!res.Results || res.Results.length === 0) {
+                    return 0;
+                }
+                let cancelled = 0;
+                const failedIds: string[] = [];
+                let firstError: string | undefined;
+                for (const obs of res.Results) {
+                    obs.Status = 'Cancelled';
+                    obs.CompletedAt = new Date();
+                    obs.ErrorCode = KILL_SWITCH_ERROR_CODE;
+                    if (await obs.Save()) {
+                        cancelled += 1;
+                    } else {
+                        failedIds.push(obs.ID);
+                        firstError ??= obs.LatestResult?.CompleteMessage ?? 'unknown error';
+                    }
+                }
+                if (failedIds.length > 0) {
+                    throw new RemoteOperationError(
+                        'CANCELLATION_FAILED',
+                        `Canary '${splitTestId}' was marked Killed, but cancelling ${failedIds.length} of ${res.Results.length} open observation(s) failed (${cancelled} cancelled; first error: ${firstError}).`,
+                    );
+                }
+                return cancelled;
+            },
         );
-        if (!res.Success) {
-            throw new RemoteOperationError(
-                'CANCELLATION_FAILED',
-                `Canary '${splitTestId}' was marked Killed, but loading open observations for cancellation failed: ${res.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-        if (!res.Results || res.Results.length === 0) {
-            return 0;
-        }
-        let cancelled = 0;
-        const failedIds: string[] = [];
-        let firstError: string | undefined;
-        for (const obs of res.Results) {
-            obs.Status = 'Cancelled';
-            obs.CompletedAt = new Date();
-            obs.ErrorCode = KILL_SWITCH_ERROR_CODE;
-            if (await obs.Save()) {
-                cancelled += 1;
-            } else {
-                failedIds.push(obs.ID);
-                firstError ??= obs.LatestResult?.CompleteMessage ?? 'unknown error';
-            }
-        }
-        if (failedIds.length > 0) {
-            throw new RemoteOperationError(
-                'CANCELLATION_FAILED',
-                `Canary '${splitTestId}' was marked Killed, but cancelling ${failedIds.length} of ${res.Results.length} open observation(s) failed (${cancelled} cancelled; first error: ${firstError}).`,
-            );
-        }
-        return cancelled;
     }
 }
 

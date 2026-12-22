@@ -102,7 +102,7 @@ describe('AgentRunner.RunAgent experiment interceptor instrumentation', () => {
                 IsControl: false,
                 Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 3 },
             })),
-            ConfirmExposure: vi.fn(async () => undefined),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
             CompleteObservation: vi.fn(async () => undefined),
         };
         AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
@@ -314,5 +314,72 @@ describe('AgentRunner.RunAgent experiment interceptor instrumentation', () => {
                 ErrorCode: AI_EXPERIMENT_UNSUPPORTED_OVERRIDE_ERROR_CODE,
             }),
         );
+    });
+
+    it('drops challenger override and unenrolls when ConfirmExposure does not return Confirmed=true (F2)', async () => {
+        const runner = new AgentRunner(PROVIDER);
+        const challengerDecision = {
+            Matched: true,
+            Enrolled: true,
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: VARIANT_ID,
+            ObservationId: OBS_ID,
+            IsControl: false,
+            Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 75 },
+        };
+
+        for (const confirmImpl of [
+            async () => ({ Confirmed: false }),
+            async () => undefined,
+            async () => { throw new Error('exposure save failed'); },
+        ]) {
+            vi.clearAllMocks();
+            const interceptor: IAIExperimentInterceptor = {
+                ResolveAndReserve: vi.fn(async () => challengerDecision),
+                ConfirmExposure: vi.fn(confirmImpl),
+                CompleteObservation: vi.fn(async () => undefined),
+            };
+            AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+            const res = await runner.RunAgent(makeParams());
+            expect(res.success).toBe(true);
+            expect(mockExecute.mock.calls[0][0].override).toBeUndefined();
+            expect(mockExecute.mock.calls[0][0].effortLevel).toBeUndefined();
+            expect(interceptor.CompleteObservation).not.toHaveBeenCalled();
+        }
+    });
+
+    it('skips enrollment when the caller specifies an explicit conflicting override, while allowing storageAccountId (F4)', async () => {
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: false, Enrolled: false })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+        const runner = new AgentRunner(PROVIDER);
+
+        let seenReason: string | undefined;
+        mockExecute.mockImplementation(async () => {
+            seenReason = AIExperimentContextManager.Instance.GetContext()?.OriginExcludedReason;
+            return { success: true, agentRun: { ID: '88888888-8888-4888-8888-888888888888', Status: 'Completed' } } as ExecuteAgentResult;
+        });
+
+        for (const overrides of [
+            { override: { modelId: 'caller-model' } },
+            { override: { vendorId: 'caller-vendor' } },
+            { configurationId: 'caller-config' },
+            { effortLevel: 42 },
+        ]) {
+            vi.mocked(interceptor.ResolveAndReserve).mockClear();
+            await runner.RunAgent(makeParams(overrides));
+            expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+            expect(seenReason).toBe('ExplicitCallerOverride');
+        }
+
+        // storageAccountId alone does not conflict with canary model/vendor routing
+        vi.mocked(interceptor.ResolveAndReserve).mockClear();
+        await runner.RunAgent(makeParams({ override: { storageAccountId: 'storage-1' } }));
+        expect(interceptor.ResolveAndReserve).toHaveBeenCalledTimes(1);
     });
 });

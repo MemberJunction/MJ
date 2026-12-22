@@ -128,6 +128,12 @@ describe('ai-experiment-interceptor contracts and registries', () => {
                     PromptRunType: 'ResultSelector',
                 }),
             ).toBe('ParallelChildOrSelector');
+            expect(
+                DetermineExperimentOriginExclusion({
+                    HasActiveExperimentContext: false,
+                    HasExplicitCallerOverride: true,
+                }),
+            ).toBe('ExplicitCallerOverride');
         });
     });
 

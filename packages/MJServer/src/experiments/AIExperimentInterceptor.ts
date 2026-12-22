@@ -216,6 +216,17 @@ function notMatchedDecision(
     return { Matched: false, Enrolled: false, OriginExcludedReason: reason };
 }
 
+function isPrimarySubjectUniqueConflict(message: string, hasRunLink: boolean): boolean {
+    const lower = message.toLowerCase();
+    if (lower.includes('ux_splittestrunobservation_primarysubject')) {
+        return true;
+    }
+    if (lower.includes('agentrun') || lower.includes('promptrun') || lower.includes('invocation')) {
+        return false;
+    }
+    return !hasRunLink && /unique|duplicate|2601|2627|23505/.test(lower);
+}
+
 /**
  * Authoritative live AI canary interceptor backed by MemberJunction entities.
  */
@@ -229,7 +240,7 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
 
         try {
             const writeUser = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
-            const candidate = await this.findAuthoritativeCandidateTest(provider, writeUser, request);
+            const candidate = await this.findCandidateTest(provider, writeUser, request);
             if (!candidate) {
                 return notMatchedDecision('NoActiveExperiment');
             }
@@ -320,7 +331,7 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                 configHash,
                 samplingDisposition,
                 bucketValue: samplingBucket,
-                effectiveConfig: chosenVariant.Configuration,
+                effectiveConfig: chosenVariant.IsControl ? null : chosenVariant.Configuration,
             });
             if (!observationId) {
                 return {
@@ -409,7 +420,17 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     }
                     const saved = await obs.Save();
                     if (!saved) {
-                        LogError(`ServerAIExperimentInterceptor.ConfirmExposure save failed: ${obs.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                        const errMsg = obs.LatestResult?.CompleteMessage ?? 'unknown error';
+                        const hasRunLink = Boolean(event.AgentRunId || event.PromptRunId);
+                        if (obs.IsPrimarySubjectObservation && isPrimarySubjectUniqueConflict(errMsg, hasRunLink)) {
+                            obs.IsPrimarySubjectObservation = false;
+                            if (await obs.Save()) {
+                                return { Confirmed: true };
+                            }
+                            LogError(`ServerAIExperimentInterceptor.ConfirmExposure retry save failed: ${obs.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+                            return { Confirmed: false };
+                        }
+                        LogError(`ServerAIExperimentInterceptor.ConfirmExposure save failed: ${errMsg}`);
                         return { Confirmed: false };
                     }
                     return { Confirmed: true };
@@ -489,10 +510,12 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
     }
 
     /**
-     * Loads candidate canary tests using `BypassCache: true` so kill-switch transitions
-     * (`Running` -> `Killed`/`Paused`) take effect immediately on the very next call.
+     * Discovers candidate canary tests using the cached read so root AI calls with no active
+     * canary avoid an uncached DB query. Once a candidate matches, verifies its live status with
+     * `BypassCache: true` so kill-switch transitions (`Running` -> `Killed`/`Paused`) take effect
+     * immediately on the very next call.
      */
-    private async findAuthoritativeCandidateTest(
+    private async findCandidateTest(
         provider: IMetadataProvider,
         user: UserInfo,
         request: AIExperimentRoutingRequest,
@@ -508,14 +531,13 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                 Fields: ['ID', 'Slug', 'Status', 'TargetKind', 'Configuration'],
                 OrderBy: '__mj_UpdatedAt DESC',
                 ResultType: 'simple',
-                BypassCache: true,
             },
             user,
         );
         if (!result.Success || !result.Results) {
             return null;
         }
-        let killedMatch: { test: CanarySplitTestRow; config: MJSplitTestEntity_ISplitTestConfiguration } | null = null;
+        let matched: { test: CanarySplitTestRow; config: MJSplitTestEntity_ISplitTestConfiguration } | null = null;
         for (const row of result.Results) {
             const config = parseSplitTestConfig(row.Configuration);
             const aiExp = config?.aiExperiment;
@@ -526,13 +548,21 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                 continue;
             }
             if (row.Status === 'Running') {
-                return { test: row, config };
+                matched = { test: row, config };
+                break;
             }
-            if (!killedMatch && (row.Status === 'Killed' || row.Status === 'Paused')) {
-                killedMatch = { test: row, config };
+            if (!matched && (row.Status === 'Killed' || row.Status === 'Paused')) {
+                matched = { test: row, config };
             }
         }
-        return killedMatch;
+        if (!matched) {
+            return null;
+        }
+        const liveStatus = await this.checkAuthoritativeTestStatus(provider, user, matched.test.ID);
+        if (liveStatus === null) {
+            return null;
+        }
+        return { test: { ...matched.test, Status: liveStatus }, config: matched.config };
     }
 
     private async isConversationSharedInDatabase(

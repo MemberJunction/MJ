@@ -52,6 +52,7 @@ export type AIExperimentOriginExclusionReason =
     | 'SharedConversationExcluded'
     | 'NoActiveExperiment'
     | 'KillSwitchActive'
+    | 'ExplicitCallerOverride'
     | 'InterceptorUnavailable';
 
 /** Terminal outcome passed to {@link IAIExperimentInterceptor.CompleteObservation}. */
@@ -342,6 +343,7 @@ export interface AIExperimentOriginCheckInput {
     readonly ParentPromptRunId?: string;
     readonly PromptRunType?: AIPromptParams['RunType'];
     readonly IsSubAgentExecution?: boolean;
+    readonly HasExplicitCallerOverride?: boolean;
 }
 
 /**
@@ -368,6 +370,9 @@ export function DetermineExperimentOriginExclusion(
     }
     if (input.PromptRunType === 'ParallelChild' || input.PromptRunType === 'ResultSelector') {
         return 'ParallelChildOrSelector';
+    }
+    if (input.HasExplicitCallerOverride) {
+        return 'ExplicitCallerOverride';
     }
     return null;
 }

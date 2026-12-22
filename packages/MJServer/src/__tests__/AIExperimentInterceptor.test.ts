@@ -264,8 +264,59 @@ describe('ServerAIExperimentInterceptor', () => {
         ServerOperationScopeManager.Instance.SetTracker(new StackServerOperationScopeTracker());
     });
 
-    it('uses BypassCache: true for kill-switch checks and falls back immediately when Killed', async () => {
-        currentTestStatus = 'Killed';
+    it('uses cached read for discovery and BypassCache: true for authoritative status check when a candidate matches (F6)', async () => {
+        let splitTestReadCount = 0;
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            runViewCalls.push(params);
+            if (params.EntityName === 'MJ: Split Tests') {
+                splitTestReadCount += 1;
+                // First call is cached discovery returning stale Running; second is authoritative returning Killed.
+                if (splitTestReadCount === 1) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: SPLIT_TEST_ID,
+                                Slug: 'prompt-canary',
+                                Status: 'Running',
+                                TargetKind: 'Prompt',
+                                Configuration: JSON.stringify({
+                                    schemaVersion: 1,
+                                    aiExperiment: {
+                                        targetType: 'Prompt',
+                                        targetId: PROMPT_ID,
+                                        eligibilitySuiteRunId: SUITE_RUN_ID,
+                                        sampleRatePct: 100,
+                                        stickinessScope: 'User',
+                                        excludeSharedConversations: excludeShared,
+                                        authoritativeKillCheck: true,
+                                    },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [{ ID: SPLIT_TEST_ID, Status: 'Killed' }] };
+            }
+            if (params.EntityName === 'MJ: Split Test Variants') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: CONTROL_VARIANT_ID,
+                            SplitTestID: SPLIT_TEST_ID,
+                            VariantKey: 'control',
+                            IsControl: true,
+                            IsHoldout: false,
+                            TrafficWeight: 50,
+                            Configuration: null,
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
         const interceptor = new ServerAIExperimentInterceptor();
         const decision = await interceptor.ResolveAndReserve({
             EntryPoint: 'AIPromptRunner',
@@ -277,13 +328,135 @@ describe('ServerAIExperimentInterceptor', () => {
             Provider: createProvider(),
         });
 
-        const splitTestRead = runViewCalls.find((c) => c.EntityName === 'MJ: Split Tests');
-        expect(splitTestRead?.BypassCache).toBe(true);
+        const splitTestReads = runViewCalls.filter((c) => c.EntityName === 'MJ: Split Tests');
+        expect(splitTestReads).toHaveLength(2);
+        expect(splitTestReads[0]?.BypassCache).toBeUndefined();
+        expect(splitTestReads[1]?.BypassCache).toBe(true);
         expect(decision.Matched).toBe(true);
         expect(decision.Enrolled).toBe(false);
         expect(decision.FallbackApplied).toBe(true);
         expect(decision.FallbackReason).toBe('KillSwitchFallback');
         expect(decision.Override).toBeUndefined();
+    });
+
+    it('uses only cached discovery and skips authoritative status read when no candidate matches (F6)', async () => {
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            runViewCalls.push(params);
+            return { Success: true, Results: [] };
+        });
+        const interceptor = new ServerAIExperimentInterceptor();
+        const decision = await interceptor.ResolveAndReserve({
+            EntryPoint: 'AIPromptRunner',
+            TargetType: 'Prompt',
+            TargetId: PROMPT_ID,
+            RootRunId: 'root-none',
+            InvocationId: INVOCATION_ID,
+            ContextUser: USER,
+            Provider: createProvider(),
+        });
+
+        const splitTestReads = runViewCalls.filter((c) => c.EntityName === 'MJ: Split Tests');
+        expect(splitTestReads).toHaveLength(1);
+        expect(splitTestReads[0]?.BypassCache).toBeUndefined();
+        expect(decision.Matched).toBe(false);
+        expect(decision.Enrolled).toBe(false);
+    });
+
+    it('retries ConfirmExposure without IsPrimarySubjectObservation after a unique-index conflict (F2)', async () => {
+        const interceptor = new ServerAIExperimentInterceptor();
+        const provider = createProvider();
+        const primaryFlagsSeen: boolean[] = [];
+
+        savedObservation.Save = vi.fn(async () => {
+            primaryFlagsSeen.push(savedObservation.IsPrimarySubjectObservation);
+            if (primaryFlagsSeen.length === 1) {
+                savedObservation.LatestResult = {
+                    CompleteMessage: "Cannot insert duplicate key row with unique index 'UX_SplitTestRunObservation_PrimarySubject'.",
+                };
+                return false;
+            }
+            return true;
+        });
+
+        const res = await interceptor.ConfirmExposure({
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: CHALLENGER_VARIANT_ID,
+            ObservationId: OBS_ID,
+            InvocationId: INVOCATION_ID,
+            IsControl: false,
+            ContextUser: USER,
+            Provider: provider,
+        });
+
+        expect(res).toEqual({ Confirmed: true });
+        expect(primaryFlagsSeen).toEqual([true, false]);
+    });
+
+    it('does not record control variant aiOverride as EffectiveConfiguration (F3)', async () => {
+        savedAssignment.SplitTestVariantID = CONTROL_VARIANT_ID;
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params: RunViewParams) => {
+            runViewCalls.push(params);
+            if (params.EntityName === 'MJ: Split Tests') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: SPLIT_TEST_ID,
+                            Slug: 'prompt-canary',
+                            Status: 'Running',
+                            TargetKind: 'Prompt',
+                            Configuration: JSON.stringify({
+                                schemaVersion: 1,
+                                aiExperiment: {
+                                    targetType: 'Prompt',
+                                    targetId: PROMPT_ID,
+                                    eligibilitySuiteRunId: SUITE_RUN_ID,
+                                    sampleRatePct: 100,
+                                    stickinessScope: 'User',
+                                    excludeSharedConversations: false,
+                                    authoritativeKillCheck: true,
+                                },
+                            }),
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Split Test Variants') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: CONTROL_VARIANT_ID,
+                            SplitTestID: SPLIT_TEST_ID,
+                            VariantKey: 'control',
+                            IsControl: true,
+                            IsHoldout: false,
+                            TrafficWeight: 100,
+                            // Even if a legacy control row carries aiOverride, it is never applied or recorded.
+                            Configuration: JSON.stringify({ schemaVersion: 1, aiOverride: { modelId: MODEL_B_ID } }),
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const interceptor = new ServerAIExperimentInterceptor();
+        const decision = await interceptor.ResolveAndReserve({
+            EntryPoint: 'AIPromptRunner',
+            TargetType: 'Prompt',
+            TargetId: PROMPT_ID,
+            RootRunId: 'root-control',
+            InvocationId: INVOCATION_ID,
+            ContextUser: USER,
+            Provider: createProvider(),
+        });
+
+        expect(decision.Enrolled).toBe(true);
+        expect(decision.IsControl).toBe(true);
+        expect(decision.Override).toBeUndefined();
+        expect(savedObservation.EffectiveConfiguration).toBeNull();
     });
 
     it('excludes shared conversations when excludeSharedConversations is true', async () => {

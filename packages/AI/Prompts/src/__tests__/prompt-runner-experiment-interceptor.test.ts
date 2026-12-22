@@ -100,7 +100,7 @@ describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', 
                 IsControl: false,
                 Override: { ModelId: CHALLENGER_MODEL_ID, VendorId: CHALLENGER_VENDOR_ID },
             })),
-            ConfirmExposure: vi.fn(async () => undefined),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
             CompleteObservation: vi.fn(async () => undefined),
         };
         AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
@@ -347,5 +347,82 @@ describe('AIPromptRunner.ExecutePrompt experiment interceptor instrumentation', 
         expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
         expect(nestedContextSeen).toBe('TestRunExecution');
         expect(AIExperimentContextManager.Instance.GetContext()).toBeUndefined();
+    });
+
+    it('drops challenger override and unenrolls when ConfirmExposure does not return Confirmed=true (F2)', async () => {
+        const runner = new AIPromptRunner();
+        const coreSpy = vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockResolvedValue({
+            success: true,
+            executionTimeMS: 10,
+            chatResult: { success: true },
+            tokensUsed: 5,
+            combinedTokensUsed: 5,
+        } as AIPromptRunResult);
+
+        const challengerDecision = {
+            Matched: true,
+            Enrolled: true,
+            SplitTestId: SPLIT_TEST_ID,
+            SplitTestAssignmentId: ASSIGNMENT_ID,
+            SplitTestVariantId: VARIANT_ID,
+            ObservationId: OBS_ID,
+            IsControl: false,
+            Override: { ModelId: CHALLENGER_MODEL_ID, EffortLevel: 80, MaxTokens: 1024 },
+        };
+
+        for (const confirmImpl of [
+            async () => ({ Confirmed: false }),
+            async () => undefined,
+            async () => { throw new Error('exposure save failed'); },
+        ]) {
+            coreSpy.mockClear();
+            const interceptor: IAIExperimentInterceptor = {
+                ResolveAndReserve: vi.fn(async () => challengerDecision),
+                ConfirmExposure: vi.fn(confirmImpl),
+                CompleteObservation: vi.fn(async () => undefined),
+            };
+            AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+            const res = await runner.ExecutePrompt(makeParams());
+            expect(res.success).toBe(true);
+            expect(coreSpy.mock.calls[0][0].override).toBeUndefined();
+            expect(coreSpy.mock.calls[0][0].effortLevel).toBeUndefined();
+            expect(coreSpy.mock.calls[0][0].additionalParameters).toBeUndefined();
+            expect(interceptor.CompleteObservation).not.toHaveBeenCalled();
+        }
+    });
+
+    it('skips enrollment when the caller specifies an explicit override (F4)', async () => {
+        const runner = new AIPromptRunner();
+        let seenReason: string | undefined;
+        vi.spyOn(runner as unknown as RunnerCoreSeam, 'executePromptCore').mockImplementation(async () => {
+            seenReason = AIExperimentContextManager.Instance.GetContext()?.OriginExcludedReason;
+            return {
+                success: true,
+                chatResult: { success: true },
+                tokensUsed: 0,
+                combinedTokensUsed: 0,
+            } as AIPromptRunResult;
+        });
+
+        const interceptor: IAIExperimentInterceptor = {
+            ResolveAndReserve: vi.fn(async () => ({ Matched: false, Enrolled: false })),
+            ConfirmExposure: vi.fn(async () => ({ Confirmed: true })),
+            CompleteObservation: vi.fn(async () => undefined),
+        };
+        AIExperimentInterceptorRegistry.Instance.SetInterceptor(interceptor);
+
+        for (const overrides of [
+            { override: { modelId: 'caller-model' } },
+            { override: { vendorId: 'caller-vendor' } },
+            { configurationId: 'caller-config' },
+            { effortLevel: 42 },
+            { additionalParameters: { maxOutputTokens: 2048 } },
+        ]) {
+            vi.mocked(interceptor.ResolveAndReserve).mockClear();
+            await runner.ExecutePrompt(makeParams(overrides));
+            expect(interceptor.ResolveAndReserve).not.toHaveBeenCalled();
+            expect(seenReason).toBe('ExplicitCallerOverride');
+        }
     });
 });

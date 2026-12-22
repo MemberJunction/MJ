@@ -452,12 +452,19 @@ export class AIPromptRunner extends BaseModelRunner {
       return await this.executePromptCore<T>(params, startTime);
     }
 
+    const hasExplicitCallerOverride =
+      Boolean(params.override?.modelId?.trim()) ||
+      Boolean(params.override?.vendorId?.trim()) ||
+      Boolean(params.configurationId?.trim()) ||
+      params.effortLevel !== undefined ||
+      params.additionalParameters?.maxOutputTokens !== undefined;
     const exclusion = DetermineExperimentOriginExclusion({
       HasActiveExperimentContext: AIExperimentContextManager.Instance.IsInsideExperimentContext(),
       TestRunId: params.TestRunID,
       AgentId: params.agentId,
       ParentPromptRunId: params.parentPromptRunId,
       PromptRunType: params.RunType,
+      HasExplicitCallerOverride: hasExplicitCallerOverride,
     });
     if (exclusion !== null) {
       if (!AIExperimentContextManager.Instance.IsInsideExperimentContext()) {
@@ -608,6 +615,7 @@ export class AIPromptRunner extends BaseModelRunner {
       };
     }
 
+    const isChallenger = decision.IsControl !== true;
     if (decision.SplitTestAssignmentId && decision.SplitTestVariantId) {
       const exposure = await this.safeConfirmExperimentExposure(interceptor, {
         SplitTestId: decision.SplitTestId,
@@ -615,7 +623,7 @@ export class AIPromptRunner extends BaseModelRunner {
         SplitTestVariantId: decision.SplitTestVariantId,
         ObservationId: decision.ObservationId,
         InvocationId: decision.InvocationId ?? invocationId,
-        IsControl: decision.IsControl === true,
+        IsControl: !isChallenger,
         ContextUser: params.contextUser,
         Provider: provider,
       });
@@ -627,6 +635,21 @@ export class AIPromptRunner extends BaseModelRunner {
           OriginExcludedReason: 'KillSwitchActive',
         };
       }
+      if (isChallenger && exposure?.Confirmed !== true) {
+        return {
+          EffectiveParams: params,
+          Enrolled: false,
+          IsControl: true,
+          OriginExcludedReason: 'InterceptorUnavailable',
+        };
+      }
+    } else if (isChallenger) {
+      return {
+        EffectiveParams: params,
+        Enrolled: false,
+        IsControl: true,
+        OriginExcludedReason: 'InterceptorUnavailable',
+      };
     }
 
     return {
