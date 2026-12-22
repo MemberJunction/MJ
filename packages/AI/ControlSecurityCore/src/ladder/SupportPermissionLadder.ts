@@ -83,6 +83,8 @@ const KNOWN_MUTATING_VERBS: ReadonlySet<string> = new Set([
     'keyup',
     'hotkey',
     'focuswindow',
+    'moveactivewindowtodisplay',
+    'setelementvalue',
 ]);
 
 /**

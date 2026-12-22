@@ -221,12 +221,16 @@ describe('OverlayTourPresenterComponent', () => {
   it('supports ArrowLeft/ArrowRight keyboard navigation while ignoring editable inputs and keeps mj-realtime-session-overlay active (non-inert)', async () => {
     const sibling = document.createElement('div');
     const realtimeOverlay = document.createElement('mj-realtime-session-overlay');
+    const chatOverlay = document.createElement('mj-chat-agents-overlay');
+    const chatOverlayBtn = document.createElement('button');
+    chatOverlayBtn.textContent = 'Mute';
+    chatOverlay.appendChild(chatOverlayBtn);
     const headerTourControl = document.createElement('button');
     headerTourControl.setAttribute('data-mj-tour-control', 'true');
     const target = document.createElement('button');
     const input = document.createElement('input');
     setElementRect(target, { left: 200, top: 180, width: 120, height: 40 });
-    document.body.append(sibling, realtimeOverlay, headerTourControl, target, input);
+    document.body.append(sibling, realtimeOverlay, chatOverlay, headerTourControl, target, input);
 
     const step = makeStep('Spotlight', 'bottom');
     const fixture = TestBed.createComponent(OverlayTourPresenterComponent);
@@ -237,10 +241,19 @@ describe('OverlayTourPresenterComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     fixture.detectChanges();
 
-    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay or [data-mj-tour-control="true"]
+    // Modal inert applies to normal sibling, NOT to realtime/chat overlays or [data-mj-tour-control="true"]
     expect(sibling.inert).toBe(true);
     expect(Boolean(realtimeOverlay.inert)).toBe(false);
+    expect(Boolean(chatOverlay.inert)).toBe(false);
     expect(Boolean(headerTourControl.inert)).toBe(false);
+
+    // Tabbing inside an expanded mj-chat-agents-overlay must NOT be hijacked back into the tour modal (WCAG 2.1.2)
+    chatOverlayBtn.focus();
+    const tabEvent = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    chatOverlayBtn.dispatchEvent(tabEvent);
+    expect(tabEvent.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(chatOverlayBtn);
+    (fixture.nativeElement.querySelector('[role="dialog"]') as HTMLElement | null)?.focus();
 
     const nextSpy = vi.fn();
     const backSpy = vi.fn();

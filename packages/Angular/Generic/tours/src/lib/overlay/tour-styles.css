@@ -601,9 +601,14 @@
   transition: border-color var(--mj-transition-fast, 150ms ease), background-color var(--mj-transition-fast, 150ms ease);
 }
 
-:where(.mjt-sage-launch-btn:hover:not(:disabled)) {
+:where(.mjt-sage-launch-btn:hover:not(:disabled):not([aria-disabled="true"])) {
   background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface-card));
   border-color: var(--mj-brand-primary);
+}
+
+:where(.mjt-sage-launch-btn:disabled, .mjt-sage-launch-btn[aria-disabled="true"]) {
+  opacity: 0.65;
+  cursor: progress;
 }
 
 :where(.mjt-confirm-bar) {

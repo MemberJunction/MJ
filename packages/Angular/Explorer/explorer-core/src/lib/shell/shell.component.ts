@@ -1649,6 +1649,7 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
   public readonly TourGuideModeOptions: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
   public TourVoiceGuideAvailable = false;
   public TourVoiceGuideActive = false;
+  public TourVoiceGuideConnecting = false;
   public PendingTourOffer: TourPendingOffer | null = null;
 
   public get TourVoiceAgentName(): string {
@@ -1848,14 +1849,20 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       this.subscriptions.push(
         this.tourHost.ActiveSessionView$.pipe(takeUntil(this.destroy$)).subscribe((view) => {
           this.ActiveTourView = view;
+          this.TourVoiceGuideAvailable = this.tourHost?.IsVoiceGuideAvailable ?? false;
           this.cdr.markForCheck();
         }),
         this.tourHost.VoiceGuideActive$.pipe(takeUntil(this.destroy$)).subscribe((active) => {
           this.TourVoiceGuideActive = active;
           this.cdr.markForCheck();
         }),
+        this.tourHost.VoiceGuideConnecting$.pipe(takeUntil(this.destroy$)).subscribe((connecting) => {
+          this.TourVoiceGuideConnecting = connecting;
+          this.cdr.markForCheck();
+        }),
         this.tourHost.PendingOffer$.pipe(takeUntil(this.destroy$)).subscribe((offer) => {
           this.PendingTourOffer = offer;
+          this.TourVoiceGuideAvailable = this.tourHost?.IsVoiceGuideAvailable ?? false;
           this.cdr.markForCheck();
         }),
         this.tourHost.Location$.pipe(takeUntil(this.destroy$)).subscribe(() => {

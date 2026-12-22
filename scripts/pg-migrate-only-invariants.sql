@@ -15,6 +15,9 @@
 --   4. Alternate base views missed columns of their base view (#6539).
 --   5. Anything else R__RefreshMetadata leaves for the next `mj codegen` to "fix" — the sync must
 --      be a no-op right after a migrate, or migrate-only metadata differs from CodeGen'd metadata.
+--   6. A fresh install skipped the default privileges that upgraded databases have, so a runtime
+--      login could hold Read permission on an entity whose view, or a view or table behind it, it
+--      could not select from.
 --
 -- The core schema is __mj, like every file in migrations-pg/v6.
 -- ============================================================================
@@ -124,6 +127,51 @@ BEGIN
          b."RelatedEntityFieldName", b."AllowUpdateAPI");
   IF v_detail IS NOT NULL THEN
     RAISE EXCEPTION 'The EntityField sync still changes fields after a migrate (R__RefreshMetadata left drift): %', left(v_detail, 2000);
+  END IF;
+END $$;
+ROLLBACK;
+
+-- 6. A runtime login, which holds all three cdp_* roles, can read every entity those roles have
+--    Read permission on. The exceptions are named: their base views are revoked on purpose, and an
+--    ACL cannot show whether a missing grant is deliberate. The read fetches a row, because functions
+--    a view calls run as the login and a zero-row query does not check them.
+BEGIN;
+CREATE ROLE _inv_runtime NOLOGIN IN ROLE "cdp_Developer", "cdp_Integration", "cdp_UI";
+DO $$
+DECLARE
+  v_rec RECORD;
+  v_failures TEXT[] := '{}';
+  v_read INT := 0;
+BEGIN
+  FOR v_rec IN
+    SELECT e."Name" AS entity_name, v.oid::regclass AS view_ref
+    FROM __mj."Entity" e
+    JOIN __mj."EntityPermission" ep ON ep."EntityID" = e."ID"
+    JOIN __mj."Role" r ON r."ID" = ep."RoleID"
+    JOIN pg_class v ON v.relnamespace = '__mj'::regnamespace AND v.relname = e."BaseView" AND v.relkind = 'v'
+    WHERE e."SchemaName" = '__mj'
+      AND btrim(r."SQLName") IN ('cdp_Developer', 'cdp_Integration', 'cdp_UI')
+      -- revoked by V202612150620 (Reassert Sensitive Entity Database Role Grants)
+      AND e."Name" NOT IN ('MJ: Communication Subscriptions')
+    GROUP BY e."Name", v.oid
+    HAVING bool_or(ep."CanRead" AND ep."Type" <> 'Deny') AND NOT bool_or(ep."CanRead" AND ep."Type" = 'Deny')
+    ORDER BY e."Name"
+  LOOP
+    BEGIN
+      SET LOCAL ROLE _inv_runtime;
+      EXECUTE format('SELECT * FROM %s LIMIT 1', v_rec.view_ref);
+      v_read := v_read + 1;
+    EXCEPTION WHEN insufficient_privilege THEN
+      v_failures := v_failures || format('%s (%s)', v_rec.entity_name, SQLERRM);
+    END;
+    RESET ROLE;
+  END LOOP;
+  RAISE NOTICE 'Runtime login read % entities', v_read;
+  IF v_read = 0 THEN
+    RAISE EXCEPTION 'The runtime login could not read any entity';
+  END IF;
+  IF cardinality(v_failures) > 0 THEN
+    RAISE EXCEPTION 'The runtime login cannot read entities its roles have Read permission on: %', left(array_to_string(v_failures, '; '), 4000);
   END IF;
 END $$;
 ROLLBACK;

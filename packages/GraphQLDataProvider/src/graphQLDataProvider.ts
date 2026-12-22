@@ -20,7 +20,8 @@ import { BaseEntity, BaseEntityEvent, IEntityDataProvider, IMetadataProvider, IR
          SearchEntityParams, EntitySearchResult, ScoredCandidate, RemoteOpInvokeOptions, RemoteOpResult, RemoteOpProgress,
          GetLocalTimeZone, TIME_ZONE_HEADER, ViewPropertyValues, ResolveMJAPIURL,
          GetEffectiveAlternateBaseViewName, TelemetryManager, GetDiagnosticContext, IsDiagnosticCaptureSuppressed,
-         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult } from "@memberjunction/core";
+         CompositeFilter, ReadConstraintViolation, CoalescedCaller, SettleCoalescedBatch, type ISAChildDiscoveryResult,
+         DEFAULT_DATABASE_PLATFORM, ResolvePlatformKey, type DatabasePlatform } from "@memberjunction/core";
 import { MJGlobal, MJEventType, UUIDsEqual, NormalizeUUID, GetGlobalObjectStore, DeserializeValidationErrors } from "@memberjunction/global";
 import { MJQueryEntityExtended, MJUserViewEntityExtended, QueryEngine, ViewInfo } from '@memberjunction/core-entities'
 
@@ -645,6 +646,17 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _aiClient: GraphQLAIClient;
     private _refreshPromise: Promise<void> | null = null;
     private _dynamicHeaders: Map<string, string> = new Map();
+    private _platformKey: DatabasePlatform = DEFAULT_DATABASE_PLATFORM;
+
+    /**
+     * Returns the database platform key reported by the connected server
+     * (e.g. `'sqlserver'` or `'postgresql'`), learned from the
+     * `CurrentDatabasePlatform` query batched into {@link GetCurrentUser}.
+     * Defaults to {@link DEFAULT_DATABASE_PLATFORM} until the first response.
+     */
+    public override get PlatformKey(): DatabasePlatform {
+        return this._platformKey;
+    }
 
     public get ConfigData(): GraphQLProviderConfigData {
         return this._configData;
@@ -819,7 +831,11 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
 
         // CRITICAL: Always set this instance's _configData first
         // This ensures BuildDatasetFilterFromConfig() can access ConfigData.IncludeSchemas
+        const previousUrl = this._configData?.URL;
         this._configData = configData;
+        if (previousUrl !== undefined && previousUrl !== configData.URL) {
+            this._platformKey = DEFAULT_DATABASE_PLATFORM;
+        }
         this.setTimeZoneHeader();
 
         // An instance that is not the global singleton (built while the global-store slot was
@@ -979,6 +995,13 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
             // This makes plugins stack-layer agnostic — no client-side code needed.
             if (d.CurrentUserTenantContext && typeof d.CurrentUserTenantContext === 'object') {
                 userInfo.TenantContext = d.CurrentUserTenantContext as TenantContext;
+            }
+
+            // Record the server's real database platform from the batched CurrentDatabasePlatform query
+            // so client-side PlatformSQL resolution (e.g., RunView params, entity grid OrderBy) selects
+            // the matching dialect variant instead of always falling back to sqlserver.
+            if (typeof d.CurrentDatabasePlatform === 'string' && d.CurrentDatabasePlatform.length > 0) {
+                this._platformKey = ResolvePlatformKey({ PlatformKey: d.CurrentDatabasePlatform });
             }
 
             return userInfo;
@@ -5286,6 +5309,7 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
     private _currentUserQuery = gql`query CurrentUserAndRoles {
         ${this._innerCurrentUserQueryString}
         CurrentUserTenantContext
+        CurrentDatabasePlatform
     }`
 
 
