@@ -115,10 +115,8 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
   useEffect(() => {
     if (!draggingEvent) return;
     window.addEventListener('dragend', clearDrag);
-    window.addEventListener('pointercancel', clearDrag);
     return () => {
       window.removeEventListener('dragend', clearDrag);
-      window.removeEventListener('pointercancel', clearDrag);
     };
   }, [Boolean(draggingEvent), clearDrag]);
 
@@ -278,7 +276,6 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
           }
         }}
         onDragEnd={clearDrag}
-        onPointerCancel={clearDrag}
       >
         {RenderEvent ? RenderEvent(it, key) : ReadFieldText(it.Record, titleField, key)}
       </button>

@@ -149,10 +149,8 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
   useEffect(() => {
     if (!draggingNodeId) return;
     window.addEventListener('dragend', clearDrag);
-    window.addEventListener('pointercancel', clearDrag);
     return () => {
       window.removeEventListener('dragend', clearDrag);
-      window.removeEventListener('pointercancel', clearDrag);
     };
   }, [Boolean(draggingNodeId), clearDrag]);
 
@@ -374,7 +372,6 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
                   }
                 }}
                 onDragEnd={clearDrag}
-                onPointerCancel={clearDrag}
                 onDragOver={(e) => {
                   if (AllowReparent && !ReadOnly) e.preventDefault();
                 }}

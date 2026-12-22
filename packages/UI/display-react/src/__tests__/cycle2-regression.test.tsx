@@ -522,7 +522,7 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
       });
     };
 
-    // --- CalendarDisplay: no conflicting pointer path, abort on dragend & pointercancel, real onDrop ---
+    // --- CalendarDisplay: no conflicting pointer path, abort on dragend (not pointercancel), real onDrop ---
     const onCalMove = vi.fn();
     const { container: cCont } = render(
       <CalendarDisplay
@@ -549,10 +549,11 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     fireEvent.drop(day12);
     expect(onCalMove).not.toHaveBeenCalled();
 
-    // dragStart -> pointerCancel (element) & window dragend/pointercancel -> must NOT move
+    // dragStart -> pointerCancel (element & window) -> dragEnd -> drop must NOT move
     fireEvent.dragStart(pill);
     fireEvent.pointerCancel(pill);
-    fireEvent.click(day12);
+    act(() => { window.dispatchEvent(new Event('pointercancel')); });
+    fireEvent.dragEnd(pill);
     fireEvent.drop(day12);
     expect(onCalMove).not.toHaveBeenCalled();
 
@@ -561,13 +562,11 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     fireEvent.drop(day12);
     expect(onCalMove).not.toHaveBeenCalled();
 
+    // Pointer Events L3: native drag emits pointercancel when drag begins;
+    // dragStart -> pointerCancel -> dragOver -> drop must still move once and clear state
     fireEvent.dragStart(pill);
+    fireEvent.pointerCancel(pill);
     act(() => { window.dispatchEvent(new Event('pointercancel')); });
-    fireEvent.drop(day12);
-    expect(onCalMove).not.toHaveBeenCalled();
-
-    // Real HTML5 dragStart -> dragOver -> drop moves once and clears state
-    fireEvent.dragStart(pill);
     fireEvent.dragOver(day14);
     fireEvent.drop(day14);
     expect(onCalMove).toHaveBeenCalledTimes(1);
@@ -575,7 +574,7 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     expect(onCalMove).toHaveBeenCalledTimes(1);
     cleanup();
 
-    // --- TreeView: no conflicting pointer path, abort on dragend & pointercancel, real onDrop ---
+    // --- TreeView: no conflicting pointer path, abort on dragend (not pointercancel), real onDrop ---
     const onTreeReparent = vi.fn();
     const { container: tCont } = render(
       <TreeView
@@ -604,10 +603,11 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     fireEvent.drop(itemY);
     expect(onTreeReparent).not.toHaveBeenCalled();
 
-    // dragStart -> pointerCancel (element) & window dragend/pointercancel -> must NOT reparent
+    // dragStart -> pointerCancel (element & window) -> dragEnd -> drop must NOT reparent
     fireEvent.dragStart(itemX);
     fireEvent.pointerCancel(itemX);
-    fireEvent.click(itemY);
+    act(() => { window.dispatchEvent(new Event('pointercancel')); });
+    fireEvent.dragEnd(itemX);
     fireEvent.drop(itemY);
     expect(onTreeReparent).not.toHaveBeenCalled();
 
@@ -616,13 +616,11 @@ describe('Cycle 2 Regression Suite (F-1..F-9)', () => {
     fireEvent.drop(itemY);
     expect(onTreeReparent).not.toHaveBeenCalled();
 
+    // Pointer Events L3: native drag emits pointercancel when drag begins;
+    // dragStart -> pointerCancel -> dragOver -> drop must still reparent once and clear state
     fireEvent.dragStart(itemX);
+    fireEvent.pointerCancel(itemX);
     act(() => { window.dispatchEvent(new Event('pointercancel')); });
-    fireEvent.drop(itemY);
-    expect(onTreeReparent).not.toHaveBeenCalled();
-
-    // Real HTML5 dragStart -> dragOver -> drop reparents once and clears state
-    fireEvent.dragStart(itemX);
     fireEvent.dragOver(itemY);
     fireEvent.drop(itemY);
     expect(onTreeReparent).toHaveBeenCalledTimes(1);
