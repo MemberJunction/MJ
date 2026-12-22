@@ -89,8 +89,8 @@ const PINNED_IMAGE_DIGEST_REGEX = /^[A-Za-z0-9][A-Za-z0-9._/:+-]*@sha256:[0-9a-f
 /** Safe relative path pattern for Harbor verifier scripts, reward paths, and output paths. */
 const SAFE_RELATIVE_PATH_REGEX = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._/-]{1,240}$/;
 
-/** Strict base64 character validation pattern (ignoring ASCII whitespace). */
-const STRICT_BASE64_REGEX = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Strict base64 character validation pattern without per-quantum backtracking. */
+const STRICT_BASE64_REGEX = /^[A-Za-z0-9+/]*={0,2}$/;
 
 /** Valid POSIX environment variable name pattern. */
 const ENV_NAME_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -139,39 +139,66 @@ const DEFAULT_VERIFIER_ENTRYPOINT = 'tests/test.sh';
 
 /** Static POSIX script exporting regular files (no symlinks/devices) as a base64-encoded tar archive. */
 const EXPORT_ARTIFACTS_SCRIPT = [
-    'set -eu',
+    'set -euf',
     'ws="$1"; shift',
     'max_bytes="$1"; shift',
     'max_files="$1"; shift',
     'cd "$ws"',
+    "nl=$(printf '\\n.')",
+    'nl=${nl%.}',
+    'old_ifs_set=0',
+    'if [ "${IFS+x}" = "x" ]; then old_ifs_set=1; old_ifs=$IFS; fi',
+    'restore_ifs() {',
+    '  if [ "$old_ifs_set" -eq 1 ]; then IFS=$old_ifs; else unset IFS; fi',
+    '}',
     'list=""',
     'count=0',
     'total=0',
     'add_file() {',
     '  rel="$1"',
+    '  discovered="$2"',
     '  [ -L "$rel" ] && exit 41',
-    '  [ -f "$rel" ] || return 0',
+    '  if [ ! -f "$rel" ]; then',
+    '    if [ "$discovered" -eq 1 ]; then',
+    '      printf \'artifact path cannot be exported: %s\\n\' "$rel" >&2',
+    '      exit 44',
+    '    fi',
+    '    return 0',
+    '  fi',
     '  case "$rel" in tests/*|logs/verifier/*|.git/*) return 0 ;; esac',
     '  sz=$(wc -c < "$rel" | tr -d " ")',
     '  total=$((total + sz))',
     '  count=$((count + 1))',
     '  [ "$count" -le "$max_files" ] || exit 42',
     '  [ "$total" -le "$max_bytes" ] || exit 43',
-    '  list="$list $rel"',
+    '  if [ -z "$list" ]; then list="$rel"; else list="${list}${nl}${rel}"; fi',
     '}',
     'if [ "$#" -gt 0 ]; then',
     '  for p in "$@"; do',
     '    if [ -d "$p" ]; then',
-    '      for f in $(find "$p" -type f ! -type l | sed "s|^\\./||" | sort); do add_file "$f"; done',
+    '      IFS=$nl',
+    '      for f in $(find "$p" -type f ! -type l | sed "s|^\\./||" | sort); do',
+    '        restore_ifs',
+    '        add_file "$f" 1',
+    '      done',
+    '      restore_ifs',
     '    else',
-    '      add_file "$p"',
+    '      add_file "$p" 0',
     '    fi',
     '  done',
     'else',
-    '  for f in $(find . -path "./.git" -prune -o -path "./tests" -prune -o -path "./logs/verifier" -prune -o -type f ! -type l -print | sed "s|^\\./||" | sort); do add_file "$f"; done',
+    '  IFS=$nl',
+    '  for f in $(find . -path "./.git" -prune -o -path "./tests" -prune -o -path "./logs/verifier" -prune -o -type f ! -type l -print | sed "s|^\\./||" | sort); do',
+    '    restore_ifs',
+    '    add_file "$f" 1',
+    '  done',
+    '  restore_ifs',
     'fi',
     'if [ "$count" -eq 0 ]; then exit 0; fi',
-    'tar -cf - -- $list | base64',
+    'IFS=$nl',
+    'set -- $list',
+    'restore_ifs',
+    'tar -cf - -- "$@" | base64',
 ].join('\n');
 
 /** Static POSIX script writing a single base64-encoded stdin payload to a safe relative path. */
@@ -1073,7 +1100,7 @@ function validateAndVerifyTaskBundle(
 
 function decodeStrictBase64(raw: string, label: string): Uint8Array {
     const compact = raw.replace(/\s+/g, '');
-    if (compact.length > 0 && !STRICT_BASE64_REGEX.test(compact)) {
+    if (compact.length > 0 && (compact.length % 4 !== 0 || !STRICT_BASE64_REGEX.test(compact))) {
         throw new HarborDriverError('isolation-policy', `Invalid base64 encoding in ${label}.`);
     }
     return new Uint8Array(Buffer.from(compact, 'base64'));

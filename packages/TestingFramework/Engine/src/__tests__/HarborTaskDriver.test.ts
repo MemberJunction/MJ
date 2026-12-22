@@ -1,11 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJTestEntity, MJTestRunEntity, MJTestRunEntity_ITestRunConfiguration } from '@memberjunction/core-entities';
 import {
     SubstrateActorRegistry,
+    SubstrateExecExecutor,
     SubstrateSandboxProvider,
     type CreateSubstrateActorTemplateInput,
     type HarnessProcess,
@@ -21,7 +25,9 @@ import {
 } from '@memberjunction/ai-agent-harness';
 import {
     ComputeTaskDigestSha256,
+    DecodeTarSafely,
     ImportHarborBundleFromFiles,
+    ResolveHarborSecurityLimits,
     type HarborBundleFile,
     type HarborSerializedBundleFile,
 } from '@memberjunction/testing-harbor';
@@ -1066,6 +1072,139 @@ describe('HarborTaskDriver', () => {
         ];
         for (const pattern of forbidden) {
             expect(source, `HarborTaskDriver.ts matched forbidden pattern ${pattern}`).not.toMatch(pattern);
+        }
+    });
+
+    it('MR-1: transfers an 8 MiB artifact intact without base64 regex stack overflow and runs verifier', async () => {
+        const artifactSizeBytes = 8 * 1024 * 1024;
+        const payload = Buffer.alloc(artifactSizeBytes);
+        for (let i = 0; i < payload.length; i += 4096) {
+            payload[i] = (i / 4096) & 0xff;
+            if (i + 1 < payload.length) {
+                payload[i + 1] = ((i / 4096) * 31) & 0xff;
+            }
+        }
+        const expectedSha256 = createHash('sha256').update(payload).digest('hex');
+
+        const harness = createFakeSubstrateProvider({
+            ScriptFor: (_actor, spec, actorFs) => {
+                if (spec.Environment.HARBOR_PHASE === 'agent') {
+                    actorFs.set('out/large.bin', payload);
+                    return { ExitCode: 0, Stdout: ['wrote 8 MiB artifact'] };
+                }
+                if (spec.Environment.HARBOR_PHASE === 'verifier') {
+                    const received = actorFs.get('out/large.bin');
+                    const actualSha256 = received ? createHash('sha256').update(received).digest('hex') : 'missing';
+                    const passed = actualSha256 === expectedSha256;
+                    actorFs.set('logs/verifier/reward.json', Buffer.from(JSON.stringify({ reward: passed ? 1 : 0 }), 'utf8'));
+                    return { ExitCode: passed ? 0 : 1 };
+                }
+                return undefined;
+            },
+        });
+
+        const res = await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(makeTestContext().Context);
+        expect(res.status).toBe('Passed');
+        expect(res.score).toBe(1);
+        expect(res.errorMessage ?? '').not.toContain('Maximum call stack size exceeded');
+        expect(harness.Provisions).toHaveLength(2);
+        const verifierFs = harness.ActorFiles.get(harness.Provisions[1].ActorName);
+        const transferred = verifierFs?.get('out/large.bin');
+        expect(transferred?.byteLength).toBe(artifactSizeBytes);
+        expect(createHash('sha256').update(transferred!).digest('hex')).toBe(expectedSha256);
+    });
+
+    it('MR-2: classifies HTTP 503 from SubstrateExecExecutor as infrastructure Error rather than agent failure', async () => {
+        const provisions: WorkspaceKey[] = [];
+        const finalizes: SandboxFinalizeOutcome[] = [];
+        const provider: ISandboxProvider = {
+            Name: 'substrate',
+            Provision: vi.fn(async (key: WorkspaceKey): Promise<SandboxHandle> => {
+                provisions.push(key);
+                return {
+                    Provider: 'substrate',
+                    WorkspacePath: '/workspace',
+                    Key: key,
+                    Ephemeral: true,
+                    CleanupToken: JSON.stringify({ atespace: 'mj-eval', actorName: `actor-${provisions.length}` }),
+                    Executor: new SubstrateExecExecutor({
+                        routerBaseUrl: 'http://mock.invalid',
+                        atespace: 'mj-eval',
+                        actorName: `actor-${provisions.length}`,
+                        fetchImpl: async (_url, init) => {
+                            const body = JSON.parse(String(init?.body ?? '{}')) as { env?: Record<string, string> };
+                            if (body.env?.HARBOR_PHASE === 'agent') {
+                                return new Response('router overloaded', { status: 503, statusText: 'Service Unavailable' });
+                            }
+                            return new Response(`${JSON.stringify({ type: 'exit', code: 0 })}\n`, { status: 200 });
+                        },
+                    }),
+                };
+            }),
+            Finalize: vi.fn(async (_handle: SandboxHandle, outcome: SandboxFinalizeOutcome): Promise<void> => {
+                finalizes.push(outcome);
+            }),
+        };
+
+        const res = await new HarborTaskDriver({ SandboxProvider: provider }).Execute(makeTestContext().Context);
+        expect(res.status).toBe('Error');
+        expect(res.failureClass).toBe('infrastructure');
+        expect(res.errorMessage).toContain('503');
+        expect(res.errorMessage).toContain('router overloaded');
+        expect(provisions).toHaveLength(1);
+        expect(finalizes).toHaveLength(1);
+    });
+
+    it('MR-4: real EXPORT_ARTIFACTS_SCRIPT preserves artifact filenames containing spaces and glob characters', async () => {
+        const harness = createFakeSubstrateProvider();
+        await new HarborTaskDriver({ SandboxProvider: harness.Provider }).Execute(
+            makeTestContext({ Config: { outputPaths: ['out'] } }).Context,
+        );
+        const exportCall = harness.ExecutedSpecs.find(r => r.Spec.Environment.HARBOR_PHASE === 'agent-artifact-export');
+        expect(exportCall).toBeDefined();
+        const script = exportCall!.Spec.Args[1];
+
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'harbor-export-space-'));
+        try {
+            const outDir = path.join(tmpDir, 'out');
+            const nestedDir = path.join(outDir, 'my dir');
+            fs.mkdirSync(nestedDir, { recursive: true });
+            const fileWithSpace = path.join(outDir, 'my file.txt');
+            const fileWithGlob = path.join(outDir, 'star*.txt');
+            const nestedFile = path.join(nestedDir, 'nested  file.txt');
+            fs.writeFileSync(fileWithSpace, 'hello space', 'utf8');
+            fs.writeFileSync(fileWithGlob, 'hello glob', 'utf8');
+            fs.writeFileSync(nestedFile, 'hello nested', 'utf8');
+
+            const limits = ResolveHarborSecurityLimits({ MaxFiles: 32, MaxTotalBytes: 1024 * 1024, MaxFileBytes: 1024 * 1024 });
+
+            // Explicit outputPaths ("out") branch
+            const stdoutWithPath = execFileSync(
+                'sh',
+                ['-c', script, 'mj-harbor-export', tmpDir, String(1024 * 1024), '32', 'out'],
+                { encoding: 'utf8' },
+            ).replace(/\s+/g, '');
+            const decodedWithPath = DecodeTarSafely(new Uint8Array(Buffer.from(stdoutWithPath, 'base64')), limits);
+            expect(decodedWithPath.Issues.filter(i => i.Severity === 'error')).toEqual([]);
+            const byPath1 = new Map(decodedWithPath.Files.map(f => [f.Path, Buffer.from(f.Content).toString('utf8')]));
+            expect(byPath1.get('out/my file.txt')).toBe('hello space');
+            expect(byPath1.get('out/star*.txt')).toBe('hello glob');
+            expect(byPath1.get('out/my dir/nested  file.txt')).toBe('hello nested');
+
+            // Full workspace scan (no outputPaths) branch
+            const stdoutAll = execFileSync(
+                'sh',
+                ['-c', script, 'mj-harbor-export', tmpDir, String(1024 * 1024), '32'],
+                { encoding: 'utf8' },
+            ).replace(/\s+/g, '');
+            const decodedAll = DecodeTarSafely(new Uint8Array(Buffer.from(stdoutAll, 'base64')), limits);
+            expect(decodedAll.Issues.filter(i => i.Severity === 'error')).toEqual([]);
+            const byPath2 = new Map(decodedAll.Files.map(f => [f.Path, Buffer.from(f.Content).toString('utf8')]));
+            expect(byPath2.get('out/my file.txt')).toBe('hello space');
+            expect(byPath2.get('out/star*.txt')).toBe('hello glob');
+            expect(byPath2.get('out/my dir/nested  file.txt')).toBe('hello nested');
+        } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
         }
     });
 });

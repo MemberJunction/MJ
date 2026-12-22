@@ -2382,33 +2382,12 @@ export class SubstrateSandboxProvider implements ISandboxProvider {
         }
 
         const limits = template?.resources?.limits;
+        const label = `${prefix} ${templateAtespace}/${templateName}`;
         if (cpuMillicores !== undefined) {
-            if (limits?.cpuMillicores === undefined) {
-                throw new Error(
-                    `${prefix} ${templateAtespace}/${templateName} omits resources.limits.cpuMillicores; ` +
-                        `cannot verify requested CPU limit ${cpuMillicores}m.`,
-                );
-            }
-            if (limits.cpuMillicores !== cpuMillicores) {
-                throw new Error(
-                    `${prefix} ${templateAtespace}/${templateName} has cpuMillicores=${limits.cpuMillicores}, ` +
-                        `which conflicts with requested cpuMillicores=${cpuMillicores}.`,
-                );
-            }
+            assertPositiveResourceLimit(limits?.cpuMillicores, cpuMillicores, 'cpuMillicores', 'm', label);
         }
         if (memoryBytes !== undefined) {
-            if (limits?.memoryBytes === undefined) {
-                throw new Error(
-                    `${prefix} ${templateAtespace}/${templateName} omits resources.limits.memoryBytes; ` +
-                        `cannot verify requested memory limit ${memoryBytes} bytes.`,
-                );
-            }
-            if (limits.memoryBytes !== memoryBytes) {
-                throw new Error(
-                    `${prefix} ${templateAtespace}/${templateName} has memoryBytes=${limits.memoryBytes}, ` +
-                        `which conflicts with requested memoryBytes=${memoryBytes}.`,
-                );
-            }
+            assertPositiveResourceLimit(limits?.memoryBytes, memoryBytes, 'memoryBytes', ' bytes', label);
         }
     }
 
@@ -2653,4 +2632,44 @@ function toPositiveMemoryBytes(memoryMb: number | undefined): number | undefined
         throw new Error(`Invalid Substrate MemoryMb limit: ${String(memoryMb)}. Must be a positive finite number.`);
     }
     return Math.round(memoryMb * BYTES_PER_MIB);
+}
+
+function normalizePositiveInt64(raw: unknown): number | undefined {
+    if (typeof raw === 'number') {
+        return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined;
+    }
+    if (typeof raw === 'string') {
+        const trimmed = raw.trim();
+        if (!/^[1-9]\d*$/.test(trimmed)) {
+            return undefined;
+        }
+        const parsed = Number(trimmed);
+        return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+    }
+    return undefined;
+}
+
+function assertPositiveResourceLimit(
+    raw: unknown,
+    expected: number,
+    fieldName: 'cpuMillicores' | 'memoryBytes',
+    unitSuffix: string,
+    label: string,
+): void {
+    if (raw === undefined || raw === null) {
+        throw new Error(
+            `${label} omits resources.limits.${fieldName}; cannot verify requested ${fieldName}=${expected}${unitSuffix}.`,
+        );
+    }
+    const actual = normalizePositiveInt64(raw);
+    if (actual === undefined) {
+        throw new Error(
+            `${label} has malformed resources.limits.${fieldName}=${String(raw)}; cannot verify requested ${fieldName}=${expected}${unitSuffix}.`,
+        );
+    }
+    if (actual !== expected) {
+        throw new Error(
+            `${label} has ${fieldName}=${actual}, which conflicts with requested ${fieldName}=${expected}.`,
+        );
+    }
 }
