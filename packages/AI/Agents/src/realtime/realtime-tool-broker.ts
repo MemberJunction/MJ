@@ -44,6 +44,7 @@ export const INVOKE_TARGET_AGENT_TOOL_NAME = 'invoke-target-agent';
 
 /** Prefer semantic client actions. Include only in a session that offers ContextTool. */
 export const REALTIME_APP_CONTROL_GUIDANCE =
+    `Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ` +
     `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
     `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
     `Use shared video for context. If an app action covers the request, call it directly without ` +
@@ -56,13 +57,13 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
 
 /** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
 export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
-    `If the user asks you to control or change something on their computer outside MemberJunction, check surfaceSnapshot.SessionActions ` +
-    `(via ContextTool get_workspace_state) for 'ControlDesktop' before saying you cannot. Only use 'ControlDesktop' when it is listed there: ` +
-    `always pass params.operation (never empty {}), never set target, start with { operation: "status" }, open channel 'ScreenShare' if needed, ` +
-    `call { operation: "request_accessibility" } inside ControlDesktop if not granted, and check status again — if ActiveLease.Status is already "active", ` +
-    `do NOT call request_control again; otherwise call { operation: "request_control", level: "ActSupervised" }. ` +
-    `Once control is active, prefer { operation: "run_goal", goal: "..." } so the vision planner drives the screen step-by-step and reports back real outcomes — ` +
-    `NEVER narrate clicks or claim a change is done unless the tool result actually confirms it. `;
+    `If the user asks you to control or change something on their computer outside MemberJunction, ` +
+    `use 'ControlDesktop' when available: always pass params.operation (never empty {}), never set target, ` +
+    `and rely on pushed live desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) instead of redundant pre-speech { operation: "status" } calls (only call status when state is unknown). ` +
+    `Open channel 'ScreenShare' if needed, call { operation: "request_accessibility" } inside ControlDesktop if not granted, ` +
+    `and call { operation: "request_control", level: "ActSupervised" } only when ActiveLease.Status is not already "active". ` +
+    `Once control is active, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
+    `acknowledge briefly right away ("On it.") with no dead air, do NOT claim completion yet, and wait for the completion notification plus fresh screen frame to visually verify the outcome before confirming or retrying with visualGuidance. `;
 
 /** Builds app-control guidance, appending desktop-control instructions only when explicitly enabled by the host context. */
 export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): string {
@@ -80,6 +81,7 @@ export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): 
         return REALTIME_APP_CONTROL_GUIDANCE;
     }
     return (
+        `Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ` +
         `Even during screen sharing, prefer the matching MemberJunction client or navigation action. ` +
         `It is usually faster and more accurate than inspecting and clicking visible controls. ` +
         `Use shared video for context. If an app action covers the request, call it directly without ` +
