@@ -1763,7 +1763,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // contain constructs the screen blocks. Auto-generated clauses (FilterState / SmartFilter /
                 // nested {%UserView%} templates) are written against entity base views, which the screen
                 // permits when the running user reads each of those entities unscoped.
-                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user);
+                this.ScreenStoredViewWhereClause(viewEntity, renderedWhere, user, entityInfo);
                 const isCustomWhereClause = !!viewEntity.CustomWhereClause; // truthy — the DB may hand back true or 1
                 // CustomWhereClause views too: an unbalanced clause would take row-level security
                 // out of force for everyone who runs the view. Only their admin-written text may
@@ -1861,7 +1861,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (orderBy.length > 0 && !usingKeyset) {
                 this.AssertClauseFragmentIsSingleStatement(orderBy, 'OrderBy');
                 // No caller OrderBy means the sort came from the saved view's stored sort state.
-                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user);
+                if (!params.OrderBy && viewEntity) this.ScreenStoredViewOrderBy(orderBy, user, entityInfo);
             }
 
             // View run logging (SQL Server-specific, others return null)
@@ -2355,13 +2355,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * SECURITY — the full client-clause screen ({@link ClientClauseScreen.AssertClauseUsesEntityBaseViews})
      * against this provider's entities and dialect, with `contextUser` as the acting user. With
      * `entityInfo`, the clause is screened in the form this provider runs a client clause for that
-     * entity ({@link TransformExternalSQLClause}). Server code that hands client SQL text to RunView
-     * outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
+     * entity ({@link TransformExternalSQLClause}) and checked against that entity's restricted
+     * columns ({@link ClientClauseScreen.AssertNoRestrictedColumns}). Server code that hands client
+     * SQL text to RunView outside the API entry points calls this: ad-hoc list sources (`ListOperations`) and the
      * saved-view save gate (`MJUserViewEntityServer`).
      */
     public ScreenClientClause(clause: string | null | undefined, label: string, contextUser?: UserInfo, entityInfo?: EntityInfo): void {
         const text = clause && entityInfo ? this.TransformExternalSQLClause(clause, entityInfo) : clause;
-        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(text, label, this.Entities, this.Dialect, contextUser, { TargetEntity: entityInfo });
     }
 
     /**
@@ -2372,18 +2373,18 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * request body, is not trusted. The exemption tests `instanceof BaseEntity`, so a second copy of
      * `@memberjunction/core` in the process makes loaded custom views fail closed, not open.
      */
-    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo): void {
+    protected ScreenStoredViewWhereClause(viewEntity: MJUserViewEntityExtended, renderedWhere: string, user: UserInfo, entityInfo: EntityInfo): void {
         if (viewEntity instanceof BaseEntity && !!viewEntity.CustomWhereClause) return; // truthy — the DB may hand back true or 1
         this.AssertClauseFragmentIsSingleStatement(renderedWhere, 'view WhereClause');
-        this.ScreenClientClause(renderedWhere, 'view WhereClause', user);
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(renderedWhere, 'view WhereClause', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**
      * SECURITY — screens the ORDER BY a saved view builds from its stored SortState / GridState with
      * the full client-clause screen. Any user who can save a view can write those.
      */
-    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo): void {
-        this.ScreenClientClause(orderBy, 'OrderBy', user);
+    protected ScreenStoredViewOrderBy(orderBy: string, user: UserInfo, entityInfo: EntityInfo): void {
+        ClientClauseScreen.AssertClauseUsesEntityBaseViews(orderBy, 'OrderBy', this.Entities, this.Dialect, user, { TargetEntity: entityInfo });
     }
 
     /**************************************************************************/

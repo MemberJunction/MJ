@@ -9,8 +9,8 @@ import {
     type UserInfo
 } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser } from '@memberjunction/sql-parser';
-import { PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
+import { FindForbiddenFunctionCalls, IsKeyword, LexSQL, SignificantTokens, SQLParser, type SQLLexToken } from '@memberjunction/sql-parser';
+import { IdentifierMatches, PostgreSQLDialect, SQLServerDialect, type SQLParserDialect } from '@memberjunction/sql-dialect';
 
 /** A client-supplied SQL fragment: plain text, or a set of per-platform variants. */
 export type ClientClauseText = string | PlatformSQL | null | undefined;
@@ -47,7 +47,18 @@ export interface ClientClauseScreenOptions {
      * provider checks again per item (an aggregate expression), that per-item check refuses it.
      */
     LeaveUnparseableToProvider?: boolean;
+    /**
+     * The entity whose view the clause filters or sorts. Its columns can be named without a
+     * qualifier, so {@link ClientClauseScreen.AssertNoRestrictedColumns} checks the clause against it.
+     */
+    TargetEntity?: EntityInfo | null;
 }
+
+/** The `MJ: Record Changes` columns a client filter or sort may not name. */
+const RECORD_CHANGE_PAYLOAD_COLUMNS: readonly string[] = ['ChangesJSON', 'FullRecordJSON', 'ChangesDescription'];
+
+/** A character other than printable ASCII, a tab or a line break. */
+const NON_PLAIN_ASCII = /[^\t\n\r\x20-\x7E]/;
 
 /** True when `provider` can screen client SQL clauses. */
 export function IsClientClauseScreeningProvider(provider: object | null | undefined): provider is ClientClauseScreeningProvider {
@@ -190,6 +201,7 @@ export class ClientClauseScreen {
         const fragment = ClientClauseScreen.toDialectQuoting(clause, dialect);
         ClientClauseScreen.AssertNoIdentifierAliasNames(fragment, dialect, label);
         ClientClauseScreen.AssertNoForbiddenFunctionCalls(fragment, dialect, label);
+        ClientClauseScreen.AssertNoRestrictedColumns(options?.TargetEntity, fragment, dialect, label, user);
         const wrapped =
             label === 'OrderBy'
                 ? `SELECT 1 FROM __mj_clause_screen ORDER BY ${fragment}`
@@ -220,7 +232,8 @@ export class ClientClauseScreen {
         clauses: ClientViewClauseSet,
         entities: readonly EntityInfo[],
         dialect: SQLParserDialect,
-        user?: UserInfo,
+        user: UserInfo | undefined,
+        targetEntity: EntityInfo | null | undefined,
     ): void {
         const labelled: Array<[string, ClientClauseText]> = [
             ['ExtraFilter', clauses.ExtraFilter],
@@ -229,7 +242,7 @@ export class ClientClauseScreen {
         ];
         for (const [label, value] of labelled) {
             for (const variant of ClientClauseScreen.clauseVariants(value, label, dialect)) {
-                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user);
+                ClientClauseScreen.AssertClauseUsesEntityBaseViews(variant.Text, label, entities, variant.Dialect, user, { TargetEntity: targetEntity });
             }
         }
     }
@@ -356,6 +369,63 @@ export class ClientClauseScreen {
         const systemUser = GetSystemUserLookup()?.();
         if (!systemUser || systemUser instanceof Promise) return false;
         return UUIDsEqual(systemUser.ID, user.ID);
+    }
+
+    /**
+     * Refuses a filter or sort on `MJ: Record Changes` that names `ChangesJSON`, `FullRecordJSON` or
+     * `ChangesDescription`, for every caller except the system user. A name is matched in any case,
+     * bracketed or quoted, and with or without a qualifier (`rc.FullRecordJSON`); text inside a
+     * string literal is not a name. Outside string literals the clause may use only printable ASCII
+     * characters, tabs and line breaks. Filter on Entity, EntityID, RecordID, Type or ChangedAt instead.
+     */
+    public static AssertNoRestrictedColumns(
+        target: EntityInfo | null | undefined,
+        clause: string,
+        dialect: SQLParserDialect,
+        label: string,
+        user: UserInfo | undefined,
+    ): void {
+        if (!target || !IsRecordChangesEntity(target) || (user && ClientClauseScreen.IsSystemUser(user))) return;
+        const names = [...RECORD_CHANGE_PAYLOAD_COLUMNS, target.BaseView].filter(Boolean);
+        const tokens = LexSQL(clause, dialect);
+        const refused = tokens.find(
+            (t, i) =>
+                ((t.Kind === 'word' || t.Kind === 'identifier') && names.some((n) => ClientClauseScreen.namesColumn(t.Text, n))) ||
+                (t.Kind !== 'string' && NON_PLAIN_ASCII.test(t.Text)) ||
+                (t.Kind === 'operator' && t.Text === '*') ||
+                (t.Kind === 'number' && label === 'OrderBy') ||
+                ClientClauseScreen.isUnicodeEscapePrefix(t, tokens[i + 1]),
+        );
+        if (refused) {
+            throw new Error(`Invalid ${label}: '${refused.Text}' cannot be used in a filter or sort on entity '${target.Name}'`);
+        }
+    }
+
+    /**
+     * Whether an identifier token may name `column`: by {@link IdentifierMatches}, or when both are
+     * equal after {@link foldIdentifier}.
+     */
+    private static namesColumn(token: string, column: string): boolean {
+        const name = ClientClauseScreen.StripIdentifierQuotes(token);
+        return IdentifierMatches(name, column) || ClientClauseScreen.foldIdentifier(name) === ClientClauseScreen.foldIdentifier(column);
+    }
+
+    /**
+     * An identifier reduced to the form a database collation may compare it in: Unicode
+     * compatibility decomposition, combining marks and control, format and default-ignorable
+     * characters removed, case folded through upper case, and surrounding spaces trimmed. The same
+     * folding as `FoldIdentifier` in `@memberjunction/core` on later lines.
+     */
+    private static foldIdentifier(name: string): string {
+        return name.normalize('NFKD').replace(/[\p{M}\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').toLowerCase().toUpperCase().toLowerCase().trim();
+    }
+
+    /**
+     * True for `U&` written directly before a quoted name or string (`U&"..."`, `U&'...'`), a
+     * form whose text the lexer does not decode. A clause on `MJ: Record Changes` may not use it.
+     */
+    private static isUnicodeEscapePrefix(token: SQLLexToken, next: SQLLexToken | undefined): boolean {
+        return token.Kind === 'word' && token.Text.toLowerCase() === 'u' && next?.Kind === 'operator' && next.Text.startsWith('&') && next.Start === token.End;
     }
 
     /**

@@ -72,6 +72,19 @@ describe('A2A queryEntity: caller filter and sort are screened like the GraphQL 
         expect(state.runViewCalls).toHaveLength(0);
     });
 
+    it('refuses a filter or sort on the change history columns of MJ: Record Changes', async () => {
+        entity = new EntityInfo({ ID: 'B0000000-0000-4000-8000-000000000007', Name: 'MJ: Record Changes', ClassName: 'MJRecordChanges', SchemaName: '__mj', BaseTable: 'RecordChange', BaseView: 'vwRecordChanges' });
+
+        const filtered = await new EntityOperations(provider()).queryEntity('MJ: Record Changes', { extraFilter: "ChangesJSON LIKE '%a%'" });
+        const sorted = await new EntityOperations(provider()).queryEntity('MJ: Record Changes', { orderBy: 'FullRecordJSON' });
+
+        expect(filtered.success).toBe(false);
+        expect(filtered.errorMessage).toMatch(/Invalid ExtraFilter: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(sorted.success).toBe(false);
+        expect(sorted.errorMessage).toMatch(/Invalid OrderBy: .* cannot be used in a filter or sort on entity 'MJ: Record Changes'/);
+        expect(state.runViewCalls).toHaveLength(0);
+    });
+
     it('passes a plain filter and sort through to the view as the A2A user', async () => {
         const out = await new EntityOperations(provider()).queryEntity(ENTITY_NAME, { extraFilter: "Body = 'open'", orderBy: 'Body DESC' });
 
