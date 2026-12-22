@@ -29,7 +29,7 @@
 import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { randomUUID } from 'node:crypto';
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
 import { MemoryManagerAgent, type FlowAgentExecuteParams } from '@memberjunction/ai-agents';
 import type {
@@ -388,11 +388,12 @@ async function assertAsked(
     AssertEqual(names.join(' | '), [...expected].sort().join(' | '), `${label}: Decision steps`);
     AssertEqual(obs.DecisionCalls, expected.length, `${label}: decision calls`);
     AssertEqual(obs.NewDecisionPromptRuns, expected.length, `${label}: new Default Decision prompt runs for the agent`);
+    const decisionPrompts = new UUIDSet(f.DecisionPromptIDs);
     for (const step of decisionSteps) {
         AssertEqual(step.Status, 'Completed', `${label}: status of the '${step.StepName}' step`);
         Assert(!!step.TargetLogID, `${label}: the '${step.StepName}' step links no prompt run`);
         const [run] = await readPromptRuns(ctx.Provider, ctx.User, `ID='${EscapeSQLString(step.TargetLogID!)}'`);
-        Assert(!!run && f.DecisionPromptIDs.some(id => UUIDsEqual(run.PromptID, id)) && UUIDsEqual(run.AgentID ?? '', agent.ID),
+        Assert(!!run && decisionPrompts.Has(run.PromptID) && UUIDsEqual(run.AgentID ?? '', agent.ID),
             `${label}: the '${step.StepName}' step's prompt run is not a Default Decision run for ${agent.Name}`);
     }
 }
