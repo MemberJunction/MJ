@@ -952,8 +952,8 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         hostsToDispose.push(host);
 
         const nowSeconds = Math.floor(Date.now() / 1000);
-        const expiredToken = makeTestJwt(nowSeconds - 3600, 'old-tab');
-        const freshToken = makeTestJwt(nowSeconds + 3600, 'new-tab');
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'user');
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'user');
 
         const oldTab = createTestTabProvider({
             sessionId: 'stale-token-old-tab',
@@ -986,8 +986,8 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         hostsToDispose.push(host);
 
         const nowSeconds = Math.floor(Date.now() / 1000);
-        const freshToken = makeTestJwt(nowSeconds + 3600, 'fresh-tab');
-        const expiredToken = makeTestJwt(nowSeconds - 3600, 'stale-tab');
+        const freshToken = makeTestJwt(nowSeconds + 3600, 'user');
+        const expiredToken = makeTestJwt(nowSeconds - 3600, 'user');
 
         const freshTab = createTestTabProvider({
             sessionId: 'fresh-first-tab',
@@ -1157,6 +1157,61 @@ describe('SharedTabKernel — Cross-Tab SharedWorker WS, Cache & IDB Multiplexin
         expect(wsRegistry.GetLatestClient()!.Config.ConnectionParams()).toMatchObject({
             Authorization: `Bearer ${loginToken}`,
         });
+    });
+
+    it('does not share a token between two users whose CurrentUser is not loaded yet', async () => {
+        const host = new SharedTabKernelHost({
+            CreateWsClient: new FakeWsServerRegistry().CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const firstUserToken = makeTestJwt(nowSeconds + 7200, 'user-a');
+        const secondUserToken = makeTestJwt(nowSeconds + 3600, 'User-A');
+        const tabs = [firstUserToken, secondUserToken].map((token, index) =>
+            createTestTabProvider({ sessionId: `two-user-tab-${index}`, token, kernelEnv: createKernelWorkerEnv(host) })
+        );
+        for (const tab of tabs) {
+            providersToDispose.push(tab);
+            tab.SubscribeToCacheInvalidation();
+            await tab.SharedTabKernel!.WaitUntilReady();
+        }
+        await flushMicrotasksAndTimers(20);
+
+        expect(tabs.map((tab) => tab.ConfigData.Token)).toEqual([firstUserToken, secondUserToken]);
+    });
+
+    it('moves to the new user\'s scope and keeps receiving cache invalidations after a login change', async () => {
+        const wsRegistry = new FakeWsServerRegistry();
+        const host = new SharedTabKernelHost({
+            CreateWsClient: wsRegistry.CreateFactory(),
+            CreateStorageProvider: () => new InstrumentedStorageProvider(),
+        });
+        hostsToDispose.push(host);
+
+        const nowSeconds = Math.floor(Date.now() / 1000);
+        const loginToken = makeTestJwt(nowSeconds + 3600, 'login-user');
+        const buildConfig = (token: string) =>
+            new GraphQLProviderConfigData(token, 'http://localhost:4000/graphql', 'ws://localhost:4000/graphql', async () => token);
+        ResetGraphQLProviderSingleton();
+        const tab = new WireTestGraphQLProvider();
+        providersToDispose.push(tab);
+        tab.InitForWire(buildConfig(makeTestJwt(nowSeconds + 86_400, 'guest')), 'login-change-tab');
+        tab.SetSharedTabKernelEnvironment(createKernelWorkerEnv(host));
+        tab.SubscribeToCacheInvalidation();
+        await tab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+        const guestScopeKey = tab.SharedTabKernel!.ScopeKey;
+
+        await tab.Connect(buildConfig(loginToken));
+        await tab.SharedTabKernel!.WaitUntilReady();
+        await flushMicrotasksAndTimers(20);
+
+        expect(tab.SharedTabKernel!.ScopeKey).not.toBe(guestScopeKey);
+        const active = Array.from(wsRegistry.ActiveClients);
+        expect(active.map((client) => client.Config.ConnectionParams().Authorization)).toEqual([`Bearer ${loginToken}`]);
+        expect(active[0].ActiveSubscriptions.size).toBe(1);
     });
 
     it('ignores stale JWT and out-of-order generation kernel_token_synced messages on the client', async () => {

@@ -859,6 +859,19 @@ export function ReadJwtExpiry(token: string): number | null {
 }
 
 /**
+ * Returns a key that is unique to a JWT's issuer and subject, or `null` when the token names no subject.
+ * The key is hex, so it stays unique when a scope key is lowercased.
+ */
+export function GetJwtIdentityKey(token: string): string | null {
+    const claims = readJwtClaims(token);
+    if (!claims?.sub) {
+        return null;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify([claims.iss ?? null, claims.sub]));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
  * Returns `true` when both tokens are readable JWTs whose issuer or subject differ.
  */
 export function AreJwtsForDifferentUsers(first: string, second: string): boolean {
