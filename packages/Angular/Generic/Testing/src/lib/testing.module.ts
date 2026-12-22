@@ -11,6 +11,8 @@ import { RubricScoringFormComponent } from '@memberjunction/ng-rubrics';
 import { TestingRubricResultComponent } from './components/testing-rubric-result.component';
 import { ParetoFrontierWidgetComponent } from './components/widgets/pareto-frontier-widget.component';
 import { JudgeCalibrationWidgetComponent } from './components/widgets/judge-calibration-widget.component';
+import { EvalProposalReviewComponent } from './components/widgets/eval-proposal-review.component';
+import { EvalArchitectQueueWidgetComponent } from './components/widgets/eval-architect-queue-widget.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -49,7 +51,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     RubricScoringFormComponent,
     TestingRubricResultComponent,
     ParetoFrontierWidgetComponent,
-    JudgeCalibrationWidgetComponent
+    JudgeCalibrationWidgetComponent,
+    EvalProposalReviewComponent,
+    EvalArchitectQueueWidgetComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -64,7 +68,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     ExecutionContextComponent,
     TestingRubricResultComponent,
     ParetoFrontierWidgetComponent,
-    JudgeCalibrationWidgetComponent
+    JudgeCalibrationWidgetComponent,
+    EvalProposalReviewComponent,
+    EvalArchitectQueueWidgetComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

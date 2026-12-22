@@ -24,6 +24,9 @@ export * from './drivers/calibration';
 // Replay & Run Tape
 export * from './replay';
 
+// Eval Architect, .mjdiag adapter, held-out enforcement, and atomic BoundApprovalRequest
+export * from './eval-architect';
+
 // Remote Operations
 export * from './operations/TestingInspectEvidenceServerOperation';
 

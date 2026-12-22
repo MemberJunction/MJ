@@ -34,6 +34,7 @@
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/credentials": "6.3.0-edge.6",
+    "@memberjunction/diagnostics": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/interactive-component-types": "6.3.0-edge.6",
     "@memberjunction/rubrics": "6.3.0-edge.6",

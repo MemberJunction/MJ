@@ -3180,6 +3180,17 @@
           "primaryKey": {
             "ID": "4EE77655-1ECF-4619-9B8A-DAAC38C0735F"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT248 - Eval Architect, .mjdiag Adapter, Held-Out Split and Bound Approvals",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "3865498D-A5A2-41E4-9AA4-9CD525C79C7B"
+          }
         }
       ]
     },

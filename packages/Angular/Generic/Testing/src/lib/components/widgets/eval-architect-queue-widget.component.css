@@ -1,0 +1,219 @@
+:host {
+  display: block;
+  width: 100%;
+  color: var(--mj-text-primary);
+}
+
+.eaq-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-md);
+}
+
+.eaq-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.eaq-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.eaq-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+
+.eaq-title-icon {
+  color: var(--mj-brand-primary);
+}
+
+.eaq-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.eaq-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.eaq-search {
+  flex: 1 1 180px;
+  min-width: 160px;
+  padding: 5px 10px;
+  border-radius: var(--mj-radius-sm);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+}
+
+.eaq-chip-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.eaq-chip {
+  padding: 3px 9px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-xs);
+  cursor: pointer;
+}
+
+.eaq-chip-active {
+  background: var(--mj-brand-primary);
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary);
+}
+
+.eaq-select {
+  padding: 4px 8px;
+  border-radius: var(--mj-radius-sm);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  font-size: var(--mj-text-xs);
+}
+
+.eaq-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--mj-radius-full);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+}
+
+.eaq-badge-muted {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
+.eaq-badge-info {
+  background: var(--mj-status-info-bg);
+  color: var(--mj-status-info-text);
+}
+
+.eaq-badge-warning {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+}
+
+.eaq-badge-error {
+  background: var(--mj-status-error-bg);
+  color: var(--mj-status-error-text);
+}
+
+.eaq-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.eaq-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--mj-radius-sm);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  cursor: pointer;
+}
+
+.eaq-row:hover {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-border-strong);
+}
+
+.eaq-row-selected {
+  border-color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+}
+
+.eaq-row-check {
+  padding-top: 2px;
+}
+
+.eaq-row-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.eaq-row-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.eaq-row-title {
+  font-size: var(--mj-text-sm);
+  color: var(--mj-text-primary);
+}
+
+.eaq-row-summary {
+  margin: 0;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+}
+
+.eaq-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}
+
+.eaq-meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.eaq-meta-pass {
+  color: var(--mj-status-success-text);
+}
+
+.eaq-meta-fail {
+  color: var(--mj-status-error-text);
+}
+
+.eaq-meta-warn {
+  color: var(--mj-status-warning-text);
+}
+
+.eaq-mono {
+  font-family: var(--mj-font-mono, monospace);
+}

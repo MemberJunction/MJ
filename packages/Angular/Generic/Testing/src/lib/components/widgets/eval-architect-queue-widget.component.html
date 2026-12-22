@@ -1,0 +1,150 @@
+<div class="eaq-shell">
+  <div class="eaq-header">
+    <div class="eaq-title-group">
+      <h3 class="eaq-title">
+        <i class="fa-solid fa-wand-magic-sparkles eaq-title-icon"></i>
+        <span>{{ Title }}</span>
+      </h3>
+      <span class="eaq-badge eaq-badge-info">{{ PendingCount }} Pending</span>
+      <span class="eaq-badge eaq-badge-muted">{{ FilteredProposals.length }} Shown</span>
+    </div>
+
+    <div class="eaq-header-actions">
+      @if (SelectedEligibleIds.length > 0) {
+        <button
+          mjButton
+          variant="success"
+          size="sm"
+          (click)="TriggerApproveBatch()">
+          <i class="fa-solid fa-check-double"></i>
+          Review Batch ({{ SelectedEligibleIds.length }})
+        </button>
+      }
+      <button
+        mjButton
+        variant="outline"
+        size="sm"
+        (click)="ResetFilters()">
+        Reset
+      </button>
+    </div>
+  </div>
+
+  <!-- Filter Bar -->
+  <div class="eaq-filters">
+    <input
+      type="search"
+      class="eaq-search"
+      aria-label="Search proposals"
+      placeholder="Search title, tag, or sha256…"
+      [ngModel]="SearchQuery"
+      (ngModelChange)="SetSearchQuery($event)" />
+
+    <div class="eaq-chip-group" role="group" aria-label="Filter by severity">
+      @for (severity of SeverityOptions; track severity) {
+        <button
+          type="button"
+          class="eaq-chip"
+          [class.eaq-chip-active]="SeverityFilter === severity"
+          (click)="SetSeverityFilter(severity)">
+          {{ severity }}
+        </button>
+      }
+    </div>
+
+    <select
+      class="eaq-select"
+      aria-label="Filter by origin"
+      [ngModel]="OriginFilter"
+      (ngModelChange)="SetOriginFilter($event)">
+      @for (origin of OriginOptions; track origin) {
+        <option [value]="origin">Origin: {{ origin }}</option>
+      }
+    </select>
+
+    <select
+      class="eaq-select"
+      aria-label="Filter by kind"
+      [ngModel]="KindFilter"
+      (ngModelChange)="SetKindFilter($event)">
+      @for (kind of KindOptions; track kind) {
+        <option [value]="kind">Kind: {{ kind }}</option>
+      }
+    </select>
+
+    <select
+      class="eaq-select"
+      aria-label="Filter by status"
+      [ngModel]="StatusFilter"
+      (ngModelChange)="SetStatusFilter($event)">
+      @for (status of StatusOptions; track status) {
+        <option [value]="status">Status: {{ status }}</option>
+      }
+    </select>
+  </div>
+
+  <!-- Queue Rows -->
+  @if (FilteredProposals.length === 0) {
+    <mj-empty-state
+      Icon="fa-solid fa-inbox"
+      Title="No Matching Proposals"
+      Message="Adjust severity, origin, or status filters to inspect other Eval Architect proposals." />
+  } @else {
+    <ul class="eaq-list" role="list" aria-label="Eval Architect proposals">
+      @for (proposal of FilteredProposals; track proposal.Id) {
+        <li
+          class="eaq-row"
+          [class.eaq-row-selected]="SelectedProposalId === proposal.Id"
+          [attr.data-proposal-id]="proposal.Id"
+          (click)="SelectRow(proposal)">
+          <div class="eaq-row-check">
+            <input
+              type="checkbox"
+              [attr.aria-label]="'Select ' + proposal.Title"
+              [checked]="IsChecked(proposal.Id)"
+              (click)="ToggleChecked(proposal, $event)" />
+          </div>
+
+          <div class="eaq-row-body">
+            <div class="eaq-row-top">
+              <strong class="eaq-row-title">{{ proposal.Title }}</strong>
+              <span [class]="SeverityClass(proposal.Severity)">{{ proposal.Severity }}</span>
+              <span class="eaq-badge eaq-badge-muted">{{ proposal.Kind }}</span>
+              <span class="eaq-badge eaq-badge-info">{{ PrimaryOrigin(proposal) }}</span>
+              <span class="eaq-badge eaq-badge-muted">{{ proposal.TargetScope.TargetCohort }}</span>
+            </div>
+
+            <p class="eaq-row-summary">{{ proposal.Summary }}</p>
+
+            <div class="eaq-row-meta">
+              <span
+                class="eaq-meta-item"
+                [class.eaq-meta-pass]="proposal.RedactionProof.VerifiedClean"
+                [class.eaq-meta-fail]="!proposal.RedactionProof.VerifiedClean">
+                <i [class]="proposal.RedactionProof.VerifiedClean ? 'fa-solid fa-user-shield' : 'fa-solid fa-ban'"></i>
+                {{ proposal.RedactionProof.VerifiedClean ? 'PII Clean' : 'PII Risk' }}
+              </span>
+
+              <span
+                class="eaq-meta-item"
+                [class.eaq-meta-pass]="!proposal.HeldOutSafety.OverfitRiskDetected"
+                [class.eaq-meta-fail]="proposal.HeldOutSafety.OverfitRiskDetected">
+                <i [class]="proposal.HeldOutSafety.OverfitRiskDetected ? 'fa-solid fa-triangle-exclamation' : 'fa-solid fa-shield-halved'"></i>
+                {{ proposal.HeldOutSafety.OverfitRiskDetected ? 'HeldOut Risk' : 'HeldOut Safe' }}
+              </span>
+
+              <span class="eaq-meta-item eaq-mono">
+                <i class="fa-solid fa-fingerprint"></i>
+                {{ DigestSnippet(proposal.PayloadDigestSha256) }}
+              </span>
+
+              <span class="eaq-meta-item" [class.eaq-meta-warn]="IsProposalExpired(proposal)">
+                {{ IsProposalExpired(proposal) ? 'Expired' : proposal.Status }}
+              </span>
+            </div>
+          </div>
+        </li>
+      }
+    </ul>
+  }
+</div>

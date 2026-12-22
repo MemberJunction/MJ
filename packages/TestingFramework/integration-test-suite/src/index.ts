@@ -368,5 +368,6 @@ export * from './checks/document-structure.checks';
 export * from './checks/document-structure-world';
 export * from './checks/credential-usage-stamps.checks';
 export * from './checks/eval-trials-pareto-calibration.checks';
+export * from './checks/eval-architect.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';
