@@ -20,12 +20,14 @@ export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }. ' +
   'run_goal starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") and do NOT claim success yet — wait for the completion notification + fresh screen frame, visually verify the screen, and if it does not yet match the goal or reports failure/needs_user, call run_goal again with visualGuidance describing exactly what you see on screen and what was off. ' +
   'Calling ControlDesktop { operation: "run_goal", goal: "<new goal>" } automatically cancels any in-flight desktop task and starts the new one immediately — NEVER say "let me wait for the previous command to finish"; if the user changes direction, corrects you, or asks for a new task while a prior task is still running, immediately call run_goal with the new goal (or call cancel_goal if the user simply says to stop). ' +
-  'Call ControlDesktop { operation: "stop_screen_share" } (or StopScreenShare) to stop sharing when done or when the user asks. ' +
-  'When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up.';
+  'ALWAYS favor what is visibly live on the shared screen RIGHT NOW as your primary source of truth — never narrate a step as "clicking now" or "in progress" if the live screen already shows the result, and never recite stale tool-step plans that contradict the current screen. ' +
+  'NEVER narrate actions you have not visibly seen happen on screen and never repeat filler phrases. ' +
+  'NEVER say you stopped sharing your screen without FIRST calling ControlDesktop { operation: "stop_screen_share" } (or ContextTool { action: "StopScreenShare" }) — speech alone does NOT stop sharing! ' +
+  'NEVER say goodbye or claim the call has ended without FIRST invoking ContextTool with { action: "EndVoiceCall" } (no target field) — speech alone does NOT hang up! Never tell the user you cannot hang up.';
 
 const DESKTOP_CONTROL_OWNER = 'realtime.desktop-control';
 const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
-const DEFAULT_LEASE_DURATION_MS = 300_000; // Default 5-minute opt-in lease duration matching ADR-6 consent modal
+const DEFAULT_LEASE_DURATION_MS = 900_000; // Default 15-minute opt-in lease duration matching ADR-6 consent modal
 const MIN_LEASE_DURATION_MS = 60_000; // Minimum 1-minute selectable lease duration matching ADR-6 consent modal
 const MAX_LEASE_DURATION_MS = 1_800_000; // Maximum 30-minute selectable lease duration matching ADR-6 consent modal
 
@@ -84,7 +86,7 @@ const TOOL_DESCRIPTION =
   'If accessibilityGranted is false, call operation "request_accessibility" inside ControlDesktop (not as a separate ContextTool action). ' +
   'When the user wants you to make changes directly, call operation "request_control" with level "ActSupervised" (ActWithApproval has no per-click prompt). ' +
   'Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) guesses across multi-monitor setups. ' +
-  'To request control, call "request_control" with level ("ActSupervised" | "SeeOnly"), durationMinutes (1–30, default 5), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
+  'To request control, call "request_control" with level ("ActSupervised" | "SeeOnly"), durationMinutes (1–30, default 15), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
   'Input operations (move_mouse, click, double_click, drag, scroll, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
   'Operation "run_goal" starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") without claiming completion yet, then wait for the completion notification and fresh screen frame before visually verifying the result. If the visible screen does not match the goal yet, call run_goal again with visualGuidance describing exactly what is on screen and what was off. ' +
   'Calling "run_goal" while a previous desktop task is still running automatically cancels the previous task and starts the new one immediately — NEVER tell the user to wait for the previous command to finish; immediately call run_goal with the new goal (or call "cancel_goal" if the user simply asks to stop). ' +
@@ -124,7 +126,7 @@ const TOOL_SCHEMA: JSONObject = {
     },
     durationMinutes: {
       type: 'number',
-      description: 'Requested lease duration in minutes (1–30, default 5) for request_control.',
+      description: 'Requested lease duration in minutes (1–30, default 15) for request_control.',
     },
     reason: {
       type: 'string',
@@ -332,7 +334,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
   }
 
-  private cancelActiveGoal(options?: { resumeAmbientCapture?: boolean }): boolean {
+  private cancelActiveGoal(): boolean {
     const hadActive = this.goalRunning || this.activeGoalAbort !== null;
     this.goalGeneration += 1;
     if (this.activeGoalAbort) {
@@ -341,9 +343,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     this.activeGoalId = null;
     this.goalRunning = false;
-    if (hadActive && options?.resumeAmbientCapture !== false && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-      this.session.ResumeAmbientScreenCapture();
-    }
     return hadActive;
   }
 
@@ -460,7 +459,14 @@ export class RealtimeDesktopControlService implements OnDestroy {
     );
   }
 
+  private supportsMidSessionWakeups(): boolean {
+    return this.session.SupportsTextInput !== false;
+  }
+
   private notifyLiveSession(instructions: string, stateKey: string): void {
+    if (!this.supportsMidSessionWakeups()) {
+      return;
+    }
     if (typeof this.session.RequestSpokenOpening === 'function' && this.session.RequestSpokenOpening(instructions)) {
       return;
     }
@@ -728,7 +734,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
 
     // Auto-preempt any in-flight goal immediately so the user's new request never waits behind a prior flow.
-    const replacedPriorGoal = this.cancelActiveGoal({ resumeAmbientCapture: false });
+    const replacedPriorGoal = this.cancelActiveGoal();
     const generation = ++this.goalGeneration;
 
     const bridgeState = await bridge.GetState();
@@ -741,9 +747,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
       };
     }
     if (bridgeState['AccessibilityGranted'] === false) {
-      if (replacedPriorGoal && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
       return {
         Success: false,
         ErrorCode: 'accessibility_required',
@@ -752,9 +755,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     const activeLease = bridgeState['ActiveLease'] as Record<string, unknown> | null | undefined;
     if (activeLease?.['Status'] !== 'active') {
-      if (replacedPriorGoal && typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
       const pendingLease = bridgeState['PendingLease'] as Record<string, unknown> | null | undefined;
       return {
         Success: false,
@@ -780,9 +780,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
     this.activeGoalAbort = controller;
     this.activeGoalId = goalId;
     this.goalRunning = true;
-    if (typeof this.session.PauseAmbientScreenCapture === 'function') {
-      this.session.PauseAmbientScreenCapture();
-    }
 
     const guardedBridge: DesktopControlBridgeLike = {
       ...bridge,
@@ -798,6 +795,22 @@ export class RealtimeDesktopControlService implements OnDestroy {
         return bridge.ExecuteAction(payload);
       },
     };
+
+    if (!this.supportsMidSessionWakeups()) {
+      return this.runGoalInFlight({
+        Generation: generation,
+        GoalId: goalId,
+        Goal: goal,
+        VisualGuidance: visualGuidance,
+        Bridge: guardedBridge,
+        Provider: rawProvider,
+        MaxSteps: rawMaxSteps,
+        EffortLevel: rawEffort,
+        PreferredModels: rawModels,
+        Controller: controller,
+        ReplacedPriorGoal: replacedPriorGoal,
+      });
+    }
 
     void this.runGoalInBackground({
       Generation: generation,
@@ -821,6 +834,98 @@ export class RealtimeDesktopControlService implements OnDestroy {
         ? 'Cancelled the previous desktop task and started the new goal immediately. Acknowledge briefly to the user right now in one short sentence; do not claim completion yet — you will be notified as soon as it finishes.'
         : 'Goal started in background. Acknowledge briefly to the user right now in one short sentence; do not claim completion yet — you will be notified as soon as it finishes.',
     };
+  }
+
+  /**
+   * For voice drivers that do not support mid-session text wakeups (e.g. Gemini Live Duplex 1),
+   * executes `run_goal` in-flight and returns the actual verified outcome directly as the tool response,
+   * eliminating dropped completion wakeups and hallucinated play-by-play while keeping preemption intact.
+   */
+  private async runGoalInFlight(args: {
+    Generation: number;
+    GoalId: string;
+    Goal: string;
+    VisualGuidance?: string;
+    Bridge: DesktopControlBridgeLike;
+    Provider: Parameters<typeof RunDesktopControlGoal>[0]['Provider'];
+    MaxSteps?: number;
+    EffortLevel?: string;
+    PreferredModels?: string[];
+    Controller: AbortController;
+    ReplacedPriorGoal: boolean;
+  }): Promise<Record<string, unknown>> {
+    try {
+      const goalResult = await RunDesktopControlGoal({
+        Goal: args.Goal,
+        ...(args.VisualGuidance ? { VisualGuidance: args.VisualGuidance } : {}),
+        Bridge: args.Bridge,
+        Provider: args.Provider,
+        MaxSteps: args.MaxSteps,
+        EffortLevel: args.EffortLevel,
+        PreferredModels: args.PreferredModels,
+        Signal: args.Controller.signal,
+        OnStepExecuted: () => {
+          if (args.Generation === this.goalGeneration && !args.Controller.signal.aborted && typeof this.session.ForceSendScreenFrame === 'function') {
+            this.session.ForceSendScreenFrame();
+          }
+        },
+      });
+      if (args.Generation !== this.goalGeneration || args.Controller.signal.aborted) {
+        return {
+          Success: false,
+          Superseded: true,
+          GoalId: args.GoalId,
+          ErrorMessage: 'Superseded or cancelled by a newer desktop control goal.',
+        };
+      }
+      if (typeof this.session.ForceSendScreenFrame === 'function') {
+        this.session.ForceSendScreenFrame();
+      }
+      const windowSummary = formatActiveWindowLabel(goalResult.LastActiveWindow);
+      const windowPart = windowSummary ? ` LastActiveWindow="${windowSummary}".` : '';
+      return {
+        Success: goalResult.Success,
+        Started: false,
+        Status: goalResult.Status,
+        GoalId: args.GoalId,
+        StepsExecuted: goalResult.StepsExecuted,
+        ...(args.ReplacedPriorGoal ? { ReplacedPriorGoal: true } : {}),
+        ...(goalResult.LastActiveWindow ? { LastActiveWindow: goalResult.LastActiveWindow } : {}),
+        Summary: goalResult.Summary,
+        Steps: goalResult.Steps,
+        Message:
+          `Desktop control goal finished: Status=${goalResult.Status}, Success=${goalResult.Success}, StepsExecuted=${goalResult.StepsExecuted}.${windowPart} ` +
+          `${goalResult.Summary} Verify the fresh screen frame before telling the user it is complete; ` +
+          'if the screen does NOT match the goal yet and does not require manual user input, call run_goal again with visualGuidance.',
+      };
+    } catch (error) {
+      if (args.Generation !== this.goalGeneration || args.Controller.signal.aborted) {
+        return {
+          Success: false,
+          Superseded: true,
+          GoalId: args.GoalId,
+          ErrorMessage: 'Superseded or cancelled by a newer desktop control goal.',
+        };
+      }
+      return {
+        Success: false,
+        Started: false,
+        Status: 'error',
+        GoalId: args.GoalId,
+        StepsExecuted: 0,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      };
+    } finally {
+      if (args.Generation === this.goalGeneration) {
+        if (this.activeGoalAbort === args.Controller) {
+          this.activeGoalAbort = null;
+        }
+        if (this.activeGoalId === args.GoalId) {
+          this.activeGoalId = null;
+        }
+        this.goalRunning = false;
+      }
+    }
   }
 
   /** Executes a desktop control goal in the background, then flushes a fresh screen frame and wakes the live session. */
@@ -847,6 +952,11 @@ export class RealtimeDesktopControlService implements OnDestroy {
         EffortLevel: args.EffortLevel,
         PreferredModels: args.PreferredModels,
         Signal: args.Controller.signal,
+        OnStepExecuted: () => {
+          if (args.Generation === this.goalGeneration && !args.Controller.signal.aborted && typeof this.session.ForceSendScreenFrame === 'function') {
+            this.session.ForceSendScreenFrame();
+          }
+        },
       });
       if (args.Generation !== this.goalGeneration || args.Controller.signal.aborted || !this.registered) {
         return;
@@ -880,9 +990,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
         this.activeGoalId = null;
       }
       this.goalRunning = false;
-      if (typeof this.session.ResumeAmbientScreenCapture === 'function') {
-        this.session.ResumeAmbientScreenCapture();
-      }
     }
 
     if (args.Generation !== this.goalGeneration || !wakeInstructions || !this.registered) {
