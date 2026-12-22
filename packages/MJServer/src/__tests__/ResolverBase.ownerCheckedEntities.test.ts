@@ -28,6 +28,10 @@ describe('ResolverBase.MustLoadTruthFromDatabase for entities with owner checks 
         expect(new Probe().MustLoad('MJ: User Routines')).toBe(true);
     });
 
+    it.each(['MJ: Task Dependencies', 'MJ: Task Types', 'MJ: AI Agent Requests'])('always loads %s, so its task-graph rule compares against the stored row', (name) => {
+        expect(new Probe().MustLoad(name)).toBe(true);
+    });
+
     it('always loads a conversation message, so its authorship rule compares against the stored row', () => {
         expect(new Probe().MustLoad('MJ: Conversation Details')).toBe(true);
     });

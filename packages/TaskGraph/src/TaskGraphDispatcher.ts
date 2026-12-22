@@ -2692,7 +2692,7 @@ export class TaskGraphDispatcher implements IShutdownable {
                 request.ExpiresAt = new Date(Date.now() + expiresInHours * 60 * 60 * 1000);
             }
 
-            if (await request.Save()) {
+            if (await SaveAsTaskGraph(request)) {
                 // INSERT-THEN-RESELECT (R3-5). The check above is read-then-write in a system whose
                 // every other cross-instance write is a CAS, and there is no unique index behind it —
                 // so two overlapping instances both read "none open", both insert, and both ping the
@@ -2977,7 +2977,7 @@ export class TaskGraphDispatcher implements IShutdownable {
 
         for (const request of overdue.Results ?? []) {
             request.Status = 'Expired';
-            if (!(await request.Save())) {
+            if (!(await SaveAsTaskGraph(request))) {
                 LogError(`[TaskGraphDispatcher] Could not expire request ${request.ID}.`);
             }
         }
@@ -3898,7 +3898,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             for (const duplicate of open.slice(1)) {
                 duplicate.Status = 'Canceled';
                 duplicate.Comments = 'A duplicate request for the same step; the earlier one stands.';
-                if (!(await duplicate.Save())) {
+                if (!(await SaveAsTaskGraph(duplicate))) {
                     LogError(
                         `[TaskGraphDispatcher] Could not withdraw duplicate request ${duplicate.ID}: ` +
                         `${duplicate.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -3945,7 +3945,7 @@ export class TaskGraphDispatcher implements IShutdownable {
             for (const request of open.Results ?? []) {
                 request.Status = 'Canceled';
                 request.Comments = reason;
-                if (!(await request.Save())) {
+                if (!(await SaveAsTaskGraph(request))) {
                     LogError(
                         `[TaskGraphDispatcher] Could not withdraw request ${request.ID}: ` +
                         `${request.LatestResult?.CompleteMessage ?? 'unknown error'}. It will keep showing ` +
