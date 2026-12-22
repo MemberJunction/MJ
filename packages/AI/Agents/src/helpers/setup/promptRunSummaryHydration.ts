@@ -15,7 +15,7 @@ import type {
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, IndexByUUID, UUIDSet } from '@memberjunction/global';
 
-const PROMPT_RUN_SUMMARY_FIELDS: Array<keyof PromptRunSummary> = [
+const PROMPT_RUN_SUMMARY_FIELDS: Array<Extract<keyof PromptRunSummary, string>> = [
     'ID',
     'TokensUsed',
     'TotalCost',
