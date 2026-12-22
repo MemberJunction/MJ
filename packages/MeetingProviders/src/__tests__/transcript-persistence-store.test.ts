@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type BaseEntity, type DatabaseProviderBase, type IMetadataProvider, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
+import { DatabaseProviderStub } from '@memberjunction/unit-testing';
 import { DefaultTranscriptPersistenceStore, type PersistTranscriptInput } from '../base/transcript-persistence-store.js';
 
 const OWNER_ID = '11111111-1111-4111-8111-111111111111';
@@ -60,6 +61,122 @@ function makePersistInput(transcriptId: string, text: string): PersistTranscript
             DurationMs: 5000,
         },
     };
+}
+
+/** One stored transcript with its runs, and the lock on the transcript's row that every connection to the database shares. */
+class TranscriptTable {
+    public readonly Row: SimTranscriptRow = {
+        ID: 'tr-1',
+        Title: 'Weekly Sync',
+        SourceKind: 'ExternalImport',
+        OwnerUserID: OWNER_ID,
+        VisibilityScope: 'Private',
+        LanguageCode: 'en',
+        Status: 'Failed',
+        DurationMs: null,
+        SegmentCount: 0,
+        WordCount: 0,
+        ActiveTranscriptionRunID: null,
+        MetadataJSON: null,
+    };
+    public readonly Runs: SimRunRow[] = [{ ID: 'run-1', TranscriptID: 'tr-1', RunNumber: 1, Status: 'Failed' }];
+    /** Every save of the transcript, in order. */
+    public readonly Saves: Array<{ Status: SimTranscriptRow['Status']; HeldRowLock: boolean }> = [];
+    public CanSaveSegments = true;
+    private locked = false;
+    private readonly waiting: Array<() => void> = [];
+
+    /** Takes the row's lock, after the connection that holds it has released it. */
+    public async Lock(): Promise<void> {
+        while (this.locked) {
+            await new Promise<void>((resolve) => this.waiting.push(resolve));
+        }
+        this.locked = true;
+    }
+
+    public Unlock(): void {
+        this.locked = false;
+        this.waiting.shift()?.();
+    }
+}
+
+/** One database connection to a {@link TranscriptTable}. The only SQL it accepts is the statement that locks the transcript's row. */
+class TranscriptConnection extends DatabaseProviderStub {
+    private holdsRowLock = false;
+
+    constructor(private readonly table: TranscriptTable) {
+        super();
+    }
+
+    public override async CreateIndependentInstance(): Promise<DatabaseProviderBase> { return new TranscriptConnection(this.table); }
+    public override async CommitTransaction(): Promise<void> { await super.CommitTransaction(); this.releaseRowLock(); }
+    public override async RollbackTransaction(): Promise<void> { await super.RollbackTransaction(); this.releaseRowLock(); }
+    public override EntityByName(name: string): EntityInfo | undefined {
+        return name === 'MJ: Transcripts'
+            ? new EntityInfo({ ID: 'ENT-TR', Name: name, SchemaName: '__mj', BaseTable: 'Transcript', Fields: [] })
+            : undefined;
+    }
+
+    public override async GetEntityObject<T extends BaseEntity>(entityName: string): Promise<T> {
+        const factories: Record<string, () => object> = {
+            'MJ: Transcripts': () => this.transcriptEntity(),
+            'MJ: Transcription Runs': () => this.runEntity(),
+            'MJ: Transcript Segments': () => ({ NewRecord: () => undefined, Save: async () => this.table.CanSaveSegments }),
+        };
+        return factories[entityName]() as T;
+    }
+
+    public override async RunView<T>(): Promise<RunViewResult<T>> {
+        const newestFirst = [...this.table.Runs].sort((a, b) => b.RunNumber - a.RunNumber);
+        return { Success: true, Results: newestFirst as T[], RowCount: newestFirst.length, TotalRowCount: newestFirst.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+    }
+
+    public override async ExecuteSQL<T>(query: string): Promise<Array<T>> {
+        if (!/^SELECT \[ID\] FROM \[__mj\]\.\[Transcript\] WITH \(UPDLOCK, ROWLOCK\)/.test(query) || this.Depth === 0) {
+            throw new Error(`Unexpected SQL: ${query}`);
+        }
+        await this.table.Lock();
+        this.holdsRowLock = true;
+        return [];
+    }
+
+    private transcriptEntity(): object {
+        const entity = Object.assign({ ...this.table.Row, ID: '' }, {
+            Load: async (id: string): Promise<boolean> => {
+                Object.assign(entity, id === this.table.Row.ID ? this.table.Row : {});
+                return id === this.table.Row.ID;
+            },
+            Save: async (): Promise<boolean> => {
+                // Lets another connection run while the save is under way
+                await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                const { Load: _load, Save: _save, ...changed } = entity;
+                Object.assign(this.table.Row, changed);
+                this.table.Saves.push({ Status: entity.Status, HeldRowLock: this.holdsRowLock });
+                return true;
+            },
+        });
+        return entity;
+    }
+
+    private runEntity(): object {
+        const run: SimRunRow = { ID: '', TranscriptID: '', RunNumber: 0, Status: 'Running' };
+        return Object.assign(run, {
+            NewRecord: () => { run.ID = `run-${this.table.Runs.length + 1}`; },
+            Save: async (): Promise<boolean> => {
+                if (!this.table.Runs.includes(run)) {
+                    this.table.Runs.push(run);
+                }
+                return true;
+            },
+        });
+    }
+
+    private releaseRowLock(): void {
+        if (this.holdsRowLock) {
+            this.holdsRowLock = false;
+            this.table.Unlock();
+        }
+    }
 }
 
 describe('DefaultTranscriptPersistenceStore concurrent Failed-transcript resume', () => {
@@ -193,168 +310,36 @@ describe('DefaultTranscriptPersistenceStore concurrent Failed-transcript resume'
         expect(dbTranscript.ActiveTranscriptionRunID).toBeTruthy();
     });
 
-    it('uses atomic SQL CAS across two separate store instances so concurrent resume cannot clobber Ready transcript', async () => {
-        const dbTranscript: SimTranscriptRow = {
-            ID: 'tr-sql-failed-1',
-            Title: 'Weekly Sync',
-            SourceKind: 'ExternalImport',
-            OwnerUserID: OWNER_ID,
-            VisibilityScope: 'Private',
-            LanguageCode: 'en',
-            Status: 'Failed',
-            DurationMs: null,
-            SegmentCount: 0,
-            WordCount: 0,
-            ActiveTranscriptionRunID: null,
-            MetadataJSON: null,
-        };
-        const dbRuns: SimRunRow[] = [{ ID: 'run-1', TranscriptID: 'tr-sql-failed-1', RunNumber: 1, Status: 'Failed' }];
-        let runSeq = 1;
-        let loadCount = 0;
-        let worker1FinalizedResolve!: () => void;
-        const worker1Finalized = new Promise<void>((r) => {
-            worker1FinalizedResolve = r;
-        });
-
-        const makeSqlProvider = () =>
-            ({
-                PlatformKey: 'postgresql',
-                ConfigData: { MJCoreSchemaName: '__mj' },
-                GetEntityObject: async <T>(entityName: string): Promise<T> => {
-                    if (entityName === 'MJ: Transcripts') {
-                        let myLoadNum = 0;
-                        return {
-                            ID: '',
-                            Title: '',
-                            SourceKind: 'ExternalImport',
-                            OwnerUserID: '',
-                            VisibilityScope: 'Private',
-                            LanguageCode: null as string | null,
-                            Status: 'Pending' as SimTranscriptRow['Status'],
-                            DurationMs: null as number | null,
-                            SegmentCount: 0,
-                            WordCount: 0,
-                            ActiveTranscriptionRunID: null as string | null,
-                            MetadataJSON: null as string | null,
-                            LatestResult: { Message: '' },
-                            NewRecord() {},
-                            async Load(id: string) {
-                                if (id !== dbTranscript.ID) return false;
-                                myLoadNum = ++loadCount;
-                                Object.assign(this, dbTranscript);
-                                return true;
-                            },
-                            async Save() {
-                                if (myLoadNum === 2 && this.Status === 'Processing') {
-                                    await worker1Finalized;
-                                }
-                                dbTranscript.Title = this.Title;
-                                dbTranscript.LanguageCode = this.LanguageCode;
-                                dbTranscript.Status = this.Status;
-                                dbTranscript.DurationMs = this.DurationMs;
-                                dbTranscript.SegmentCount = this.SegmentCount;
-                                dbTranscript.WordCount = this.WordCount;
-                                dbTranscript.ActiveTranscriptionRunID = this.ActiveTranscriptionRunID;
-                                dbTranscript.MetadataJSON = this.MetadataJSON;
-                                if (this.Status === 'Ready') {
-                                    worker1FinalizedResolve();
-                                }
-                                return true;
-                            },
-                        } as unknown as T;
-                    }
-                    if (entityName === 'MJ: Transcription Runs') {
-                        return {
-                            ID: '',
-                            TranscriptID: '',
-                            RunNumber: 0,
-                            Status: 'Running',
-                            LatestResult: { Message: '' },
-                            NewRecord() {
-                                this.ID = `run-${++runSeq}`;
-                            },
-                            async Save() {
-                                const existing = dbRuns.find((r) => r.ID === this.ID);
-                                if (existing) {
-                                    existing.Status = this.Status;
-                                } else {
-                                    dbRuns.push({
-                                        ID: this.ID,
-                                        TranscriptID: this.TranscriptID,
-                                        RunNumber: this.RunNumber,
-                                        Status: this.Status,
-                                    });
-                                }
-                                return true;
-                            },
-                        } as unknown as T;
-                    }
-                    return {
-                        NewRecord() {},
-                        async Save() {
-                            return true;
-                        },
-                    } as unknown as T;
-                },
-                RunView: async () => {
-                    const sorted = [...dbRuns].sort((a, b) => b.RunNumber - a.RunNumber);
-                    return { Success: true, Results: sorted.slice(0, 1) };
-                },
-                ExecuteSQL: async (query: string, params: unknown[] = []) => {
-                    const normalized = query.replace(/\s+/g, ' ').trim();
-                    if (normalized.includes('UPDATE ') && normalized.includes('Transcript') && normalized.includes("'Processing'")) {
-                        const [title, lang, duration, meta, id, owner] = params as [
-                            string,
-                            string | null,
-                            number | null,
-                            string | null,
-                            string,
-                            string,
-                        ];
-                        if (
-                            dbTranscript.ID !== id ||
-                            dbTranscript.OwnerUserID.toLowerCase() !== owner.toLowerCase() ||
-                            dbTranscript.Status !== 'Failed'
-                        ) {
-                            return [];
-                        }
-                        dbTranscript.Title = title;
-                        dbTranscript.LanguageCode = lang;
-                        dbTranscript.DurationMs = duration;
-                        dbTranscript.MetadataJSON = meta;
-                        dbTranscript.Status = 'Processing';
-                        return [{ ID: dbTranscript.ID }];
-                    }
-                    if (normalized.includes('UPDATE ') && normalized.includes('Transcript') && normalized.includes("'Failed'")) {
-                        const [id] = params as [string];
-                        if (
-                            dbTranscript.ID !== id ||
-                            dbTranscript.Status !== 'Processing' ||
-                            dbTranscript.ActiveTranscriptionRunID !== null
-                        ) {
-                            return [];
-                        }
-                        dbTranscript.Status = 'Failed';
-                        return [{ ID: dbTranscript.ID }];
-                    }
-                    return [];
-                },
-            }) as unknown as IMetadataProvider;
-
-        // Two separate store instances simulating two MJAPI servers sharing one database
-        const store1 = new DefaultTranscriptPersistenceStore(makeSqlProvider());
-        const store2 = new DefaultTranscriptPersistenceStore(makeSqlProvider());
-
-        const [r1, r2] = await Promise.allSettled([
-            store1.PersistTranscript(makePersistInput('tr-sql-failed-1', 'server one')),
-            store2.PersistTranscript(makePersistInput('tr-sql-failed-1', 'server two')),
+    it('resumes a Failed transcript in the database through its entity, under the lock on its row', async () => {
+        const table = new TranscriptTable();
+        await new DefaultTranscriptPersistenceStore(new TranscriptConnection(table)).PersistTranscript(makePersistInput('tr-1', 'hello'));
+        expect(table.Saves).toEqual([
+            { Status: 'Processing', HeldRowLock: true },
+            { Status: 'Ready', HeldRowLock: false },
         ]);
+    });
 
-        const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
-        const rejected = [r1, r2].filter((r) => r.status === 'rejected');
-        expect(fulfilled).toHaveLength(1);
-        expect(rejected).toHaveLength(1);
-        expect(dbTranscript.Status).toBe('Ready');
-        expect(dbTranscript.ActiveTranscriptionRunID).toBeTruthy();
+    it('marks the resumed transcript Failed through its entity, under the lock on its row, when a segment cannot be saved', async () => {
+        const table = new TranscriptTable();
+        table.CanSaveSegments = false;
+        const resumed = new DefaultTranscriptPersistenceStore(new TranscriptConnection(table)).PersistTranscript(makePersistInput('tr-1', 'hello'));
+        await expect(resumed).rejects.toThrow('Failed to create MJ: Transcript Segments row #0');
+        expect(table.Saves).toEqual([
+            { Status: 'Processing', HeldRowLock: true },
+            { Status: 'Failed', HeldRowLock: true },
+        ]);
+    });
+
+    it('refuses to resume a transcript that another server resumed while this one waited for the row', async () => {
+        const table = new TranscriptTable();
+        await table.Lock();
+        const resumed = new DefaultTranscriptPersistenceStore(new TranscriptConnection(table)).PersistTranscript(makePersistInput('tr-1', 'hello'));
+        const refused = expect(resumed).rejects.toThrow("Refusing to resume MJ: Transcripts 'tr-1'");
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        table.Row.Status = 'Processing';
+        table.Unlock();
+        await refused;
+        expect(table.Saves).toEqual([]);
+        expect(table.Runs).toHaveLength(1);
     });
 });
