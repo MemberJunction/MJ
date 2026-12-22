@@ -12935,7 +12935,7 @@
     "fields": {
       "Name": "MiniMax-M2.5",
       "PowerRank": 20,
-      "Description": "MiniMax's frontier MoE model released February 12, 2026. 230B total parameters (10B active) with 204K token context window and 128K output capacity. Achieves 80.2% on SWE-bench Verified, comparable to Claude Opus on coding benchmarks. Features built-in chain-of-thought reasoning (<think> tags), function calling, and agentic tool use. Extensively trained with RL across hundreds of thousands of real-world environments. Open-weights under MIT license.",
+      "Description": "MiniMax's frontier MoE model released February 12, 2026. 230B total parameters (10B active) with 204K token context window and 128K output capacity. Achieves 80.2% on SWE-bench Verified, comparable to Claude Opus on coding benchmarks. Features built-in chain-of-thought reasoning (<think> tags), function calling, and agentic tool use. Extensively trained with RL across hundreds of thousands of real-world environments. Open-weights under MIT license. MiniMax retired MiniMax-M2.5 on its own pay-as-you-go API on 2026-11-18 (recommended replacement: MiniMax-M3 / M3.1 Flash); the open weights remain available on OpenRouter and Fireworks.ai.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -12976,7 +12976,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.5",
             "MaxInputTokens": 204800,
@@ -13052,14 +13052,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-02-12T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.5 pricing on MiniMax as of February 2026. 230B MoE model (10B active) with 204K context and 128K output. Cached input available at $0.03/1M tokens.",
+            "Comments": "MiniMax-M2.5 pricing on MiniMax as of February 2026. 230B MoE model (10B active) with 204K context and 128K output. Cached input available at $0.03/1M tokens. EXPIRED 2026-11-18: MiniMax retired the M2.5 family on its pay-as-you-go API (closed to new users 2026-10-19). Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -13133,9 +13134,9 @@
     "fields": {
       "Name": "MiniMax-M2.5-highspeed",
       "PowerRank": 20,
-      "Description": "MiniMax's high-speed variant of M2.5, identical in capability but optimized for ~100 tokens/sec output (vs ~60 tps for standard M2.5). Same 230B MoE architecture (10B active) with 204K context and 128K output. Ideal for latency-sensitive agentic workflows where rapid iteration matters. 2x the price of standard M2.5 but still very cost-effective for frontier-class performance.",
+      "Description": "MiniMax's high-speed variant of M2.5, identical in capability but optimized for ~100 tokens/sec output (vs ~60 tps for standard M2.5). Same 230B MoE architecture (10B active) with 204K context and 128K output. Ideal for latency-sensitive agentic workflows where rapid iteration matters. 2x the price of standard M2.5 but still very cost-effective for frontier-class performance. RETIRED 2026-11-18: MiniMax retired the M2.5 family on its pay-as-you-go API, and MiniMax was the only provider serving the highspeed variant.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 10,
       "CostRank": 4,
       "InheritTypeModalities": true,
@@ -13174,7 +13175,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.5-highspeed",
             "MaxInputTokens": 204800,
@@ -13199,14 +13200,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-02-12T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.6,
             "OutputPricePerUnit": 2.4,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.5-highspeed pricing on MiniMax as of February 2026. 2x standard M2.5 pricing for ~100 tps output speed (vs ~60 tps standard). Same model capability, optimized for low-latency inference.",
+            "Comments": "MiniMax-M2.5-highspeed pricing on MiniMax as of February 2026. 2x standard M2.5 pricing for ~100 tps output speed (vs ~60 tps standard). Same model capability, optimized for low-latency inference. EXPIRED 2026-11-18: MiniMax retired the M2.5 family, including MiniMax-M2.5-highspeed, on its pay-as-you-go API. Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -15171,7 +15173,7 @@
     "fields": {
       "Name": "Gemini 3.1 Flash TTS",
       "PowerRank": 10,
-      "Description": "Google's expressive text-to-speech model (Preview, April 15, 2026). Supports 70+ languages, 200+ expressive audio tags for vocal style/pace/delivery control, native multi-speaker dialogue, and scene direction. 8,192 input tokens text, 16,384 output tokens audio. All audio watermarked with SynthID. Elo score 1,211 on Artificial Analysis TTS leaderboard. Knowledge cutoff January 2025.",
+      "Description": "Google's expressive text-to-speech model (Preview, April 15, 2026). Supports 70+ languages, 200+ expressive audio tags for vocal style/pace/delivery control, native multi-speaker dialogue, and scene direction. 8,192 input tokens text, 16,384 output tokens audio. All audio watermarked with SynthID. Elo score 1,211 on Artificial Analysis TTS leaderboard. Knowledge cutoff January 2025. Scheduled for shutdown on the Gemini API no earlier than January 30, 2027 (moved from an earlier December 2026 date); Google names gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts as replacements. Source: https://ai.google.dev/gemini-api/docs/deprecations",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=TTS",
       "IsActive": true,
       "SpeedRank": 10,
@@ -15437,7 +15439,7 @@
     "fields": {
       "Name": "MiniMax-M2.7",
       "PowerRank": 21,
-      "Description": "MiniMax's frontier self-evolving MoE model (March 18, 2026). 228B total parameters in a Mixture-of-Experts architecture with native chain-of-thought reasoning (no separate thinking variant). 196K token context, 128K output capacity. Supports image input and function calling. Ranks #1 on Artificial Analysis Intelligence Index (score 50). Benchmarks: 56.2% SWE-Pro, 57.0% Terminal Bench 2, 1495 ELO on GDPval-AA. Open-weights released April 12, 2026. Direct successor to M2.5.",
+      "Description": "MiniMax's frontier self-evolving MoE model (March 18, 2026). 228B total parameters in a Mixture-of-Experts architecture with native chain-of-thought reasoning (no separate thinking variant). 196K token context, 128K output capacity. Supports image input and function calling. Ranks #1 on Artificial Analysis Intelligence Index (score 50). Benchmarks: 56.2% SWE-Pro, 57.0% Terminal Bench 2, 1495 ELO on GDPval-AA. Open-weights released April 12, 2026. Direct successor to M2.5. MiniMax retired MiniMax-M2.7 on its own pay-as-you-go API on 2026-11-18 (recommended replacement: MiniMax-M3 / M3.1 Flash); the open weights remain available on OpenRouter and Fireworks.ai.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -15479,7 +15481,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.7",
             "MaxInputTokens": 196608,
@@ -15555,14 +15557,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-03-18T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.7 pricing on MiniMax direct API as of March 2026. 228B MoE with native chain-of-thought reasoning. Cached input available at $0.06/1M tokens.",
+            "Comments": "MiniMax-M2.7 pricing on MiniMax direct API as of March 2026. 228B MoE with native chain-of-thought reasoning. Cached input available at $0.06/1M tokens. EXPIRED 2026-11-18: MiniMax retired the M2.7 family on its pay-as-you-go API (closed to new users 2026-10-19). Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -16745,7 +16748,7 @@
     "fields": {
       "Name": "Kimi K2.6",
       "PowerRank": 18,
-      "Description": "Moonshot AI's open-weight flagship coding and agent model, released April 20, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, native INT4 quantization, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window with output ceiling matching the context. Multimodal (text/image/video in, text out). Top open-weights performer on the Artificial Analysis Intelligence Index (54). Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. Strong long-horizon coding and multi-agent orchestration with agent swarm scaling to hundreds of parallel sub-agents.",
+      "Description": "Moonshot AI's open-weight flagship coding and agent model, released April 20, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, native INT4 quantization, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window with output ceiling matching the context. Multimodal (text/image/video in, text out). Top open-weights performer on the Artificial Analysis Intelligence Index (54). Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. Strong long-horizon coding and multi-agent orchestration with agent swarm scaling to hundreds of parallel sub-agents. DEPRECATED on the Moonshot API: closed to new users since 2026-11-01, and Moonshot plans to retire all K2-series models by the end of December 2026 (no exact day published). Migrate to Kimi K3 / K3.1 Pro.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -16787,7 +16790,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Moonshot AI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "MoonshotLLM",
             "APIName": "kimi-k2.6",
             "MaxInputTokens": 262144,
@@ -20167,7 +20170,7 @@
     "fields": {
       "Name": "Kimi K2.7-Code",
       "PowerRank": 18,
-      "Description": "Moonshot AI's coding-specialist successor to Kimi K2.6, released June 12, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window. Purpose-built for software engineering: reports a +21.8 pp gain on Kimi Code Bench v2 over K2.6. Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai.",
+      "Description": "Moonshot AI's coding-specialist successor to Kimi K2.6, released June 12, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window. Purpose-built for software engineering: reports a +21.8 pp gain on Kimi Code Bench v2 over K2.6. Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. DEPRECATED on the Moonshot API: closed to new users since 2026-11-01, and Moonshot plans to retire all K2-series models by the end of December 2026 (no exact day published). Migrate to Kimi K3 / K3.1 Pro.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -20209,7 +20212,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Moonshot AI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "MoonshotLLM",
             "APIName": "kimi-k2.7-code",
             "MaxInputTokens": 262144,
@@ -35735,6 +35738,366 @@
     },
     "primaryKey": {
       "ID": "FF33693E-DEDB-4DFA-9436-4AB8E8263645"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Opus 5.6",
+      "PowerRank": 28,
+      "Description": "Anthropic's Opus-class flagship, released December 21, 2026 as the successor to Claude Opus 5.5, and the model Anthropic recommends starting with for most workloads. Built for long-running agentic coding and knowledge work: multi-hour autonomous coding agents, large-scale refactoring, complex systems engineering, vision-heavy workflows and computer use. 1M-token context, 128K max output. Adaptive thinking is always on, with an effort setting that defaults to medium. Text and image input, text output; reliable knowledge cutoff October 2026. Forced tool use, prefill and non-default sampling parameters can return a 400 (see the migration guide's request requirements). Requires 30-day data retention unless the organization is eligible for zero data retention; a non-compliant Claude API request returns a 400. Priced at $4/$20 per 1M - the same rate as Opus 5.5 - with cache reads $0.20 (0.05x base input), 5-minute cache writes $5 and 1-hour cache writes $8; Batch API is 50% off. Available on the Claude API, Amazon Bedrock (global.anthropic.claude-opus-5-6), Google Cloud, Microsoft Foundry (Hosted on Anthropic option only) and Claude Platform on AWS (all claude-opus-5-6); the Claude API, Bedrock and Claude Code CLI routes are modelled here. The Bedrock route is seeded at Preview because AWS offers Opus 5.6 to eligible customers only, billed through AWS Marketplace. Retirement not sooner than December 21, 2027. Source: https://platform.claude.com/docs/en/models/opus-5-6/overview",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 9,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Claude Opus 5.5",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "SupportsForcedToolChoice": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "8708A48E-5A05-4DBC-A15E-5B2EDE4604F8"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "AnthropicLLM",
+            "APIName": "claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7E898CAD-A9BE-425B-80D6-ACA8584CE645"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Preview",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.anthropic.claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "6E396308-681D-474F-B776-113B2C0421B5"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "D4C4B6C2-A888-4274-9CB9-FEF7D672A35F"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 4,
+            "OutputPricePerUnit": 20,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.2,
+            "CacheWritePricePerUnit": 5,
+            "Comments": "Claude Opus 5.6 launch pricing on Anthropic direct (2026-12-21), from Anthropic's model page: $4/$20 per 1M in/out, cache read $0.20/1M (0.05x base input), 5-minute cache write $5/1M, 1-hour cache write $8/1M (not representable in this schema). Batch API is half rate ($2/$10). Source: https://platform.claude.com/docs/en/models/opus-5-6/overview"
+          },
+          "primaryKey": {
+            "ID": "E6B8E009-8DA8-47C9-856A-5841F3E08573"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 4,
+            "OutputPricePerUnit": 20,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.2,
+            "CacheWritePricePerUnit": 5,
+            "Comments": "Claude Opus 5.6 on Amazon Bedrock, global cross-region profile (global.anthropic.claude-opus-5-6): Anthropic list price mirrored onto this route, consistent with every other Claude row for this vendor ($4/$20 per 1M, cache read $0.20, 5-minute cache write $5). AWS's pricing page shows $4/$20 Global and $4.40/$22 US cross-region in search results, but this session could not open it to confirm the model; US cross-region is not modelled. Bedrock access is limited to eligible customers via AWS Marketplace. Sources: Source: https://platform.claude.com/docs/en/models/opus-5-6/overview ; https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html"
+          },
+          "primaryKey": {
+            "ID": "E1B06470-3BD1-42CC-9298-3794711F9B3A"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "image/jpeg,image/png,image/gif,image/webp",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "B691A62A-047D-4638-999E-87F4894DE5F7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=File",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "application/pdf",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "07FD02DC-C586-47A7-9858-C1E270C6B192"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FD95D8A4-F0EB-46BE-AD50-3CEDFE02DF6C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Sonnet 5.6",
+      "PowerRank": 24,
+      "Description": "Anthropic's Sonnet-class model, released December 21, 2026 as the successor to Claude Sonnet 5.5. Built for well-scoped coding, agent and enterprise workloads: bug fixes, targeted code generation, data analysis, content creation, visual understanding and agentic tool use. 1M-token context, 128K max output. Adaptive thinking is always on, with an effort setting that defaults to medium. Text and image input, text output; reliable knowledge cutoff October 2026. Forced tool use, prefill and non-default sampling parameters can return a 400 (see the migration guide's request requirements). Priced at $2/$10 per 1M - the same rate as Sonnet 5.5 - with cache reads $0.10 (0.05x base input), 5-minute cache writes $2.50 and 1-hour cache writes $4; Batch API is 50% off. Available on the Claude API, Amazon Bedrock (global.anthropic.claude-sonnet-5-6), Google Cloud, Microsoft Foundry and Claude Platform on AWS (all claude-sonnet-5-6); the Claude API, Bedrock and Claude Code CLI routes are modelled here. Retirement not sooner than December 21, 2027. Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 7,
+      "CostRank": 5,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Claude Sonnet 5.5",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "SupportsForcedToolChoice": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "C07C6C80-E016-4E4D-AAA3-1D7A4A3CCE3E"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "AnthropicLLM",
+            "APIName": "claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "5DC7087C-0FEF-42A2-906C-953829F70E2F"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.anthropic.claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "6D5D8E1C-91ED-448A-9531-C778BF4E5518"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7E544275-E904-48FD-8C41-86241A2C7F6F"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 2,
+            "OutputPricePerUnit": 10,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.1,
+            "CacheWritePricePerUnit": 2.5,
+            "Comments": "Claude Sonnet 5.6 launch pricing on Anthropic direct (2026-12-21), from Anthropic's model page: $2/$10 per 1M in/out, cache read $0.10/1M (0.05x base input), 5-minute cache write $2.50/1M, 1-hour cache write $4/1M (not representable in this schema). Batch API is half rate ($1/$5). Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview"
+          },
+          "primaryKey": {
+            "ID": "AB1AEDCD-56D3-4B39-B55C-4D1935515210"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 2,
+            "OutputPricePerUnit": 10,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.1,
+            "CacheWritePricePerUnit": 2.5,
+            "Comments": "Claude Sonnet 5.6 on Amazon Bedrock, global cross-region profile (global.anthropic.claude-sonnet-5-6): Anthropic list price mirrored onto this route, consistent with every other Claude row for this vendor ($2/$10 per 1M, cache read $0.10, 5-minute cache write $2.50). Regional and US cross-region inference is typically priced 10% higher and is not modelled. Sources: Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview ; https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"
+          },
+          "primaryKey": {
+            "ID": "A6477D96-CB8B-403F-985B-22F8CE6C911B"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "image/jpeg,image/png,image/gif,image/webp",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "3E14EF35-DC7B-4BF6-A6C8-A482B11D9256"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=File",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "application/pdf",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "136A5EA7-4DD2-474D-94FF-D44508FD5A04"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "20AB8BCC-1271-454F-AEF8-4E84D5FE55AC"
     }
   }
 ]
