@@ -17,6 +17,7 @@ const oktaMock = vi.hoisted(() => {
         listeners.push(cb);
       }),
       getAuthState: vi.fn(async () => ({ isAuthenticated: false })),
+      updateAuthState: vi.fn(async (): Promise<unknown> => ({ isAuthenticated: false })),
     },
     tokenManager: {
       get: vi.fn(async (_key: string): Promise<unknown> => null),
@@ -199,6 +200,7 @@ describe('MJOktaProvider redirect deduplication and token refresh state', () => 
     // Simulate intermediate Okta authStateManager emission during token renewal
     oktaMock.listeners[0]({ isAuthenticated: false, idToken: undefined });
 
+    oktaMock.instance.authStateManager.updateAuthState.mockResolvedValue({ isAuthenticated: true, idToken: renewedIdToken });
     resolveRenew({ idToken: renewedIdToken, accessToken: { accessToken: 'access-token-v2' } });
     const [token1, token2] = await Promise.all([refresh1, refresh2]);
 
@@ -211,5 +213,16 @@ describe('MJOktaProvider redirect deduplication and token refresh state', () => 
     // Neither auth state nor user info should have dropped to false/null during renewal
     expect(observedAuthStates).not.toContain(false);
     expect(observedUsers).not.toContain(null);
+  });
+
+  it('login() starts a new sign-in after an earlier redirect was handled on the same page', async () => {
+    const MJOktaProvider = await importProvider();
+    let inUrl = true;
+    oktaMock.instance.isLoginRedirect.mockImplementation(() => inUrl);
+    oktaMock.instance.handleRedirect.mockImplementation(async () => { inUrl = false; return undefined; });
+    const provider = new MJOktaProvider({ clientId: 'client-1', domain: 'example.okta.com', issuer: 'https://example.okta.com/oauth2/default' });
+    await provider.initialize();
+    await firstValueFrom(provider.login(), { defaultValue: undefined });
+    expect(oktaMock.instance.signInWithRedirect).toHaveBeenCalledTimes(1);
   });
 });

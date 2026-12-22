@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
 
 const { state } = vi.hoisted(() => ({
     state: {
@@ -53,6 +53,8 @@ const BOB = { ID: 'B0000000-0000-0000-0000-00000000000B' } as UserInfo;
 
 describe('TokenManager token cache is scoped to the user', () => {
     beforeEach(() => {
+        // Token state is shared per provider, so each test gets its own
+        Metadata.Provider = {} as IMetadataProvider;
         state.lookups = [];
         state.credentialReads = [];
         state.visibleTo = new Set([ALICE.ID]);

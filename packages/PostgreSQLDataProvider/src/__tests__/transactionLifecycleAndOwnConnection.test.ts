@@ -121,6 +121,31 @@ describe('PostgreSQLDataProvider transaction lifecycle and own-connection execut
             expect(provider.IsInTransaction).toBe(false);
             expect(provider.ActiveTransactionClient).toBeNull();
         });
+
+        it('rejects a member statement issued while an ordinary ROLLBACK is pending, and accepts one after it', async () => {
+            let finish!: () => void;
+            const tx = createMockClient(async (sql: string) => {
+                if (sql === 'ROLLBACK') await new Promise<void>((r) => { finish = r; });
+                return { rows: [] };
+            });
+            const cm = (provider as unknown as { _connectionManager: { AcquireClient: () => Promise<unknown> } })._connectionManager;
+            cm.AcquireClient = vi.fn(async () => tx);
+            await provider.BeginTransaction();
+            const rollback = provider.RollbackTransaction();
+            await vi.waitFor(() => expect(tx.queries).toContain('ROLLBACK'));
+            await expect(provider.ExecuteSQL('SELECT 1 AS item_a')).rejects.toBeInstanceOf(DoomedTransactionError);
+            finish();
+            await rollback;
+            await provider.ExecuteSQL('SELECT 2 AS item_b');
+            expect(tx.queries.filter((q) => q.startsWith('SELECT'))).toEqual([]);
+            expect(pool.queries).toHaveLength(1);
+            expect(tx.release).toHaveBeenCalledTimes(1);
+
+            await provider.BeginTransaction();
+            await provider.CommitTransaction();
+            await provider.ExecuteSQL('SELECT 3 AS item_c');
+            expect(pool.queries).toHaveLength(2);
+        });
     });
 
     describe('own-connection timeout preservation and DescribeStatement rollback cleanup', () => {

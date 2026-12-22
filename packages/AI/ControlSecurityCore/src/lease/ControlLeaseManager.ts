@@ -79,7 +79,10 @@ export class ControlLeaseManager {
             });
     }
 
-    /** Monotonic generation counter incremented synchronously on every lease state transition. */
+    /**
+     * Monotonic generation counter incremented synchronously on every lease state transition, except when a pending
+     * request is denied while another lease is active.
+     */
     public get Generation(): number {
         return this.generation;
     }
@@ -125,7 +128,7 @@ export class ControlLeaseManager {
                 LastTransitionReason: 'lease-expired',
             };
             this.generation += 1;
-        this.activeLease = null;
+            this.activeLease = null;
             return null;
         }
         return { ...this.activeLease };
@@ -285,7 +288,10 @@ export class ControlLeaseManager {
         return { ...active };
     }
 
-    /** Explicitly denies a pending consent request. */
+    /**
+     * Explicitly denies a pending consent request. An active lease keeps its authority, so {@link Generation}
+     * does not move while one exists.
+     */
     public DenyLease(
         requestId: string,
         reason: ControlLeaseTransitionReason = 'user-denied',
@@ -308,7 +314,9 @@ export class ControlLeaseManager {
             EndedAtEpochMs: now,
             LastTransitionReason: reason,
         };
-        this.generation += 1;
+        if (!this.activeLease) {
+            this.generation += 1;
+        }
         this.pendingLease = null;
         this.lastEndedLease = denied;
         return { ...denied };

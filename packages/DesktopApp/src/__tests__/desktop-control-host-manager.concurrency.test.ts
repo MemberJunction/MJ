@@ -10,6 +10,8 @@ import type {
     DesktopCursorPoint,
     INativeDesktopInputBackend,
 } from '../control/desktop-control-contracts.js';
+import { DesktopRealtimeMiniBarController } from '../main/desktop-companion-windows.js';
+import { ToggleMiniBarDesktopControl } from '../main/electron-main.js';
 import {
     FakeBrowserWindow,
     FakeBrowserWindowFactory,
@@ -56,6 +58,50 @@ function createBaseBackend(overrides: Partial<INativeDesktopInputBackend> = {}):
         KeyPress: vi.fn(async () => undefined),
         ...overrides,
     };
+}
+
+function build(overrides: Partial<ConstructorParameters<typeof DesktopControlHostManager>[0]> = {}) {
+    const screenHost = new FakeScreenHost();
+    const manager = new DesktopControlHostManager({
+        Platform: 'darwin',
+        InputBackend: createBaseBackend(),
+        WindowFactory: new FakeBrowserWindowFactory(),
+        ScreenHost: screenHost,
+        GlobalShortcutHost: new FakeGlobalShortcutHost(),
+        TakeoverPollIntervalMs: 60_000,
+        ...overrides,
+    });
+    return { manager, screenHost };
+}
+
+function lease(RequestId: string) {
+    return { RequestId, SessionId: 's', RequesterName: 'agent', RequesterKind: 'agent' as const, RequestedLevel: 'ActSupervised' as const };
+}
+
+/** Starts a click that waits inside the target guard, runs `during`, then finishes it. */
+async function clickWith(during: (m: DesktopControlHostManager, s: FakeScreenHost) => Promise<void> | void) {
+    const started = createDeferred<void>();
+    const release = createDeferred<void>();
+    const { manager, screenHost } = build({
+        InputBackend: createBaseBackend({
+            GetTargetAtPoint: vi.fn(async () => {
+                started.resolve();
+                await release.promise;
+                return { AppName: 'Workspace App', BundleId: 'com.example.workspace', WindowTitle: 'Item 1', IsSecureDesktop: false };
+            }),
+        }),
+    });
+    await manager.SetScreenShareActive(true);
+    manager.SetSharedDisplayBounds(screenHost.Displays[0].Bounds);
+    await manager.RequestControlLease(lease('r1'));
+    await manager.RespondToConsentRequest('r1', true);
+    const action = manager.ExecuteAction({ Kind: 'click', X: 100, Y: 120, CoordinateSpace: 'shared-display' });
+    await started.promise;
+    await during(manager, screenHost);
+    release.resolve();
+    const result = await action;
+    manager.Dispose();
+    return result;
 }
 
 describe('DesktopControlHostManager concurrency and lifecycle state consistency', () => {
@@ -385,5 +431,89 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
             expect(win.IsDestroyed()).toBe(true);
             expect(win.IsVisible()).toBe(false);
         }
+    });
+
+    it('a picker grant denies the unanswered consent request with an audit entry and then activates', async () => {
+        const pendingIds: Array<string | null> = [];
+        const { manager, screenHost } = build({
+            OnStateChanged: (snapshot) => pendingIds.push(snapshot.PendingLease?.RequestId ?? null),
+        });
+        await manager.RequestControlLease(lease('r1'));
+        await manager.SetScreenShareActive(true);
+        manager.SetSharedDisplayBounds(screenHost.Displays[0].Bounds);
+        expect(pendingIds.at(-1)).toBe('r1');
+
+        const granted = await manager.GrantQuickControlFromPicker({ SessionId: 'picker-1' });
+
+        expect(granted?.Status).toBe('active');
+        expect(pendingIds.at(-1)).toBeNull();
+        expect(manager.GetAuditLog().map((e) => e.ActionVerb)).toEqual([
+            'requestControlLease',
+            'denyControlLease',
+            'approveControlLease',
+        ]);
+        manager.Dispose();
+    });
+
+    it('the mini-bar toggle keeps an unanswered consent request and shows control as inactive', async () => {
+        const { manager } = build();
+        const miniBar = new DesktopRealtimeMiniBarController({
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            DesktopControlEnabled: true,
+            OnAction: () => ToggleMiniBarDesktopControl(manager, miniBar),
+        });
+        await miniBar.UpdateState({ Active: true, Status: 'connected' });
+        await manager.RequestControlLease(lease('r1'));
+
+        await miniBar.DispatchAction('toggle-desktop-control');
+
+        expect(manager.GetStateSnapshot().PendingLease?.RequestId).toBe('r1');
+        expect(miniBar.CurrentState.DesktopControlActive).toBe(false);
+        manager.Dispose();
+    });
+
+    it('setting the same shared display bounds does not cancel a running action', async () => {
+        const result = await clickWith((m, s) => m.SetSharedDisplayBounds(s.Displays[0].Bounds));
+        expect(result).toMatchObject({ Allowed: true, Executed: true });
+    });
+
+    it('denying another request does not cancel a running action of the active lease', async () => {
+        const result = await clickWith(async (m) => {
+            await m.RequestControlLease(lease('r2'));
+            await m.RespondToConsentRequest('r2', false);
+        });
+        expect(result).toMatchObject({ Allowed: true, Executed: true });
+    });
+
+    it('stores an audit entry while an earlier Emit has not returned, then sends each entry once in order', async () => {
+        const store = new InMemoryDesktopStateStore();
+        const firstEmit = createDeferred<boolean>();
+        const emitted: string[] = [];
+        const { manager } = build({
+            StateStore: store,
+            AuditSink: {
+                Emit: (entry: ControlAuditLogEntry) => {
+                    emitted.push(entry.ActionVerb);
+                    return emitted.length === 1 ? firstEmit.promise : Promise.resolve(true);
+                },
+            },
+        });
+        const requested = manager.RequestControlLease(lease('r1'));
+        await vi.waitFor(() => expect(emitted).toHaveLength(1));
+        const stopped = manager.EmergencyStop('user-stop');
+
+        await vi.waitFor(async () => {
+            const persisted = await store.ReadItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY);
+            expect(persisted).toContain('requestControlLease');
+            expect(persisted).toContain('revokeControlLease');
+        });
+
+        firstEmit.resolve(true);
+        await Promise.all([requested, stopped]);
+        expect(emitted).toEqual(['requestControlLease', 'revokeControlLease']);
+        expect(manager.GetStateSnapshot().PendingAuditCount).toBe(0);
+        expect(await store.ReadItem(DESKTOP_CONTROL_AUDIT_BUFFER_KEY)).toBeNull();
+        manager.Dispose();
     });
 });

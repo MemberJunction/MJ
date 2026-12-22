@@ -284,20 +284,19 @@ export async function ReplayQueue(expectedUserId?: string): Promise<ReplayResult
         syncGen: syncGeneration,
     };
 
-    const run: InFlightReplay = {
-        promise: null as unknown as Promise<ReplayResult>,
+    const promise: Promise<ReplayResult> = drainQueue(ctx).finally(() => {
+        if (inFlight?.promise === promise) {
+            inFlight = null;
+        }
+    });
+    inFlight = {
+        promise,
         expectedUserId,
         queueGen: ctx.queueGen,
         syncGen: ctx.syncGen,
         liveUserId: currentLiveUserId,
     };
-    run.promise = drainQueue(ctx).finally(() => {
-        if (inFlight === run) {
-            inFlight = null;
-        }
-    });
-    inFlight = run;
-    return run.promise;
+    return promise;
 }
 
 /**

@@ -32,6 +32,12 @@
  * @module @memberjunction/realtime-runtime
  */
 
+/**
+ * Longest time one capture may take. Twice the whiteboard's own 5 s render limit, so a channel's own limit ends a slow
+ * capture first and this one only ends a capture that does not return.
+ */
+const MAX_CAPTURE_MS = 10_000;
+
 /** Why a frame was pushed. */
 export type VisualFrameReason = 'change' | 'settle' | 'confirmation';
 
@@ -124,20 +130,23 @@ export class VisualPerceptionPump {
      * An AGENT change succeeded: push exactly one confirmation frame immediately (cancelling any
      * pending settle — the confirmation IS the settled state) and tell the model not to narrate it.
      * No frame, no note, when nothing could be captured; no note when the sink refused the frame, since
-     * the model would be told to look at a change it was not shown.
+     * the model would be told to look at a change it was not shown. When there is no frame and the confirmation
+     * replaced a change capture or a pending settle, a trailing settle shows that change.
      */
     public async Confirm(): Promise<void> {
         try {
             if (!this.canPush()) {
                 return;
             }
+            const replacesChange = this.captureInFlight || this.pendingSettleAfterCapture || this.trailingTimer !== null;
             this.cancelTrailing();
             this.pendingSettleAfterCapture = false;
             const seq = ++this.captureSeq;
             this.captureInFlight = true;
+            let frame: string | null = null;
             try {
                 const changeId = this.host.GetChangeId();
-                const frame = await this.host.CaptureFrame();
+                frame = await this.captureFrame();
                 if (this.disposed || seq !== this.captureSeq || !this.canPush()) {
                     return;
                 }
@@ -147,6 +156,7 @@ export class VisualPerceptionPump {
             } finally {
                 if (seq === this.captureSeq) {
                     this.captureInFlight = false;
+                    this.pendingSettleAfterCapture ||= replacesChange && !frame;
                     this.schedulePendingSettle();
                 }
             }
@@ -197,13 +207,26 @@ export class VisualPerceptionPump {
         return this.host.IsPermitted ? this.host.IsPermitted() : true;
     }
 
+    /** Asks the host for the current frame; rejects when the host does not answer within {@link MAX_CAPTURE_MS}. */
+    private async captureFrame(): Promise<string | null> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeLimit = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`Frame capture did not return within ${MAX_CAPTURE_MS} ms`)), MAX_CAPTURE_MS);
+        });
+        try {
+            return await Promise.race([this.host.CaptureFrame(), timeLimit]);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     /** Captures the current frame and pushes it unless it duplicates the last one or was superseded. */
     private async captureAndPush(reason: VisualFrameReason): Promise<void> {
         const seq = ++this.captureSeq;
         this.captureInFlight = true;
         try {
             const changeId = this.host.GetChangeId();
-            const frame = await this.host.CaptureFrame();
+            const frame = await this.captureFrame();
             if (this.disposed || seq !== this.captureSeq || !this.canPush()) {
                 return;
             }

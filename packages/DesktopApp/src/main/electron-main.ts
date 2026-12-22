@@ -1674,6 +1674,34 @@ function injectDesktopSurfaceMeta(baseHtml: string, surfaceName: string, title: 
 }
 
 /**
+ * Handles the mini-bar desktop control button: stops an active lease, otherwise asks the user for consent.
+ * A consent request that waits for an answer stays open, and the mini-bar shows control as inactive.
+ */
+export async function ToggleMiniBarDesktopControl(
+    controlManager: Pick<DesktopControlHostManager, 'GetStateSnapshot' | 'EmergencyStop' | 'RequestControlLease'>,
+    miniBar: Pick<DesktopRealtimeMiniBarController, 'CurrentState' | 'UpdateState'>
+): Promise<void> {
+    const snap = controlManager.GetStateSnapshot();
+    if (snap.ActiveLease) {
+        await controlManager.EmergencyStop('user-stop');
+        return;
+    }
+    if (snap.PendingLease) {
+        await miniBar.UpdateState({ DesktopControlActive: false });
+        return;
+    }
+    const currentBar = miniBar.CurrentState;
+    await controlManager.RequestControlLease({
+        RequestId: `minibar-ctrl-${Date.now()}`,
+        SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
+        RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
+        RequesterKind: 'agent',
+        RequestedLevel: 'ActWithApproval',
+        Reason: 'Requested from Realtime Mini-Bar desktop control toggle.',
+    });
+}
+
+/**
  * Boots the real Electron desktop runtime: registers privileged `app://` scheme, constructs
  * typed host adapters, attaches `LocalAssetProtocolHandler`, wires `RegisterDesktopIpcHandlers`,
  * starts `DesktopAppShell`, and optionally captures a PNG smoke screenshot via `capturePage()`.
@@ -2151,20 +2179,7 @@ function wireDesktopShell(
                 if (!desktopControlEnabled) {
                     return;
                 }
-                const snap = controlManager.GetStateSnapshot();
-                if (snap.ActiveLease) {
-                    await controlManager.EmergencyStop('user-stop');
-                } else {
-                    const currentBar = miniBarController.CurrentState;
-                    await controlManager.RequestControlLease({
-                        RequestId: `minibar-ctrl-${Date.now()}`,
-                        SessionId: currentBar.RoomName ?? 'desktop-realtime-session',
-                        RequesterName: currentBar.AgentName ?? 'MemberJunction Agent',
-                        RequesterKind: 'agent',
-                        RequestedLevel: 'ActWithApproval',
-                        Reason: 'Requested from Realtime Mini-Bar desktop control toggle.',
-                    });
-                }
+                await ToggleMiniBarDesktopControl(controlManager, miniBarController);
             }
             routerRef?.EmitMiniBarAction(action);
         },

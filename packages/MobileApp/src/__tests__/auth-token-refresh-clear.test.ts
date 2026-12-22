@@ -62,12 +62,14 @@ vi.mock('@/config/env', () => ({
 
 import {
     ClearAuth0Tokens,
+    ExchangeAuth0Code,
     LoadAuth0Tokens,
     PersistAuth0Tokens,
     RefreshAuth0Tokens,
 } from '@/auth/auth0';
 import {
     ClearStoredTokens,
+    ExchangeCodeForTokens,
     LoadStoredTokens,
     PersistTokens,
     RefreshTokens,
@@ -280,5 +282,39 @@ describe('MSAL token refresh and clear ordering', () => {
         const sessionBTokens = await r3;
         expect(sessionBTokens.idToken).toBe('session-b-msal-fresh');
         expect((await LoadStoredTokens())?.idToken).toBe('session-b-msal-fresh');
+    });
+});
+
+describe('second user signs in during a refresh', () => {
+    it('Auth0: a refresh started for user A does not overwrite the tokens user B stored meanwhile', async () => {
+        await PersistAuth0Tokens({ idToken: 'a-old', accessToken: 'a', refreshToken: 'a-refresh', expiresAt: 1 });
+        const net = deferred<{ idToken: string; accessToken: string; refreshToken: string }>();
+        mocks.refreshAsync.mockReturnValueOnce(net.promise);
+        const refreshA = RefreshAuth0Tokens().catch(() => undefined);
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        expect(mocks.refreshAsync).toHaveBeenCalledTimes(1);
+        mocks.exchangeCodeAsync.mockResolvedValueOnce({ idToken: 'b-id', accessToken: 'b', refreshToken: 'b-refresh' });
+        await ExchangeAuth0Code('code-b', 'verifier-b');
+        mocks.refreshAsync.mockResolvedValueOnce({ idToken: 'b-id-2', accessToken: 'b2', refreshToken: 'b-refresh-2' });
+        expect((await RefreshAuth0Tokens()).idToken).toBe('b-id-2');
+        net.resolve({ idToken: 'a-new', accessToken: 'a2', refreshToken: 'a-refresh-2' });
+        await refreshA;
+        expect((await LoadAuth0Tokens())?.idToken).toBe('b-id-2');
+    });
+
+    it('MSAL: a refresh started for user A does not overwrite the tokens user B stored meanwhile', async () => {
+        await PersistTokens({ idToken: 'a-old', accessToken: 'a', refreshToken: 'a-refresh', expiresAt: 1 });
+        const net = deferred<{ idToken: string; accessToken: string; refreshToken: string }>();
+        mocks.refreshAsync.mockReturnValueOnce(net.promise);
+        const refreshA = RefreshTokens().catch(() => undefined);
+        for (let i = 0; i < 5; i++) await Promise.resolve();
+        expect(mocks.refreshAsync).toHaveBeenCalledTimes(1);
+        mocks.exchangeCodeAsync.mockResolvedValueOnce({ idToken: 'b-id', accessToken: 'b', refreshToken: 'b-refresh' });
+        await ExchangeCodeForTokens('code-b', 'verifier-b');
+        mocks.refreshAsync.mockResolvedValueOnce({ idToken: 'b-id-2', accessToken: 'b2', refreshToken: 'b-refresh-2' });
+        expect((await RefreshTokens()).idToken).toBe('b-id-2');
+        net.resolve({ idToken: 'a-new', accessToken: 'a2', refreshToken: 'a-refresh-2' });
+        await refreshA;
+        expect((await LoadStoredTokens())?.idToken).toBe('b-id-2');
     });
 });

@@ -50,6 +50,14 @@ const { harness } = vi.hoisted(() => ({
         onDeleteToken: null as null | (() => Promise<void>),
         saveCount: 0,
         deleteCount: 0,
+        /** Number of upcoming token Save() calls that return false. */
+        saveFalseCount: 0,
+        /** Number of upcoming token row reads that fail. */
+        readFailureCount: 0,
+        /** Entity whose Delete() returns false. */
+        undeletableEntity: null as null | string,
+        /** The process-wide default provider; token state is shared per provider. */
+        provider: {} as { InstanceConnectionString?: string },
     },
 }));
 
@@ -68,6 +76,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
         async RunView(params: { EntityName: string; ExtraFilter?: string }) {
             if (params.EntityName === 'MJ: O Auth Tokens') {
+                if (harness.readFailureCount > 0) {
+                    harness.readFailureCount--;
+                    return { Success: false, Results: [], ErrorMessage: 'deadlock victim' };
+                }
                 const connId = extractConnectionId(params.ExtraFilter);
                 const row = connId ? harness.tokenRows.get(connId) : undefined;
                 return {
@@ -128,6 +140,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
                 if (nextError) {
                     throw nextError;
                 }
+                if (harness.saveFalseCount > 0) {
+                    harness.saveFalseCount--;
+                    return false;
+                }
                 harness.saveCount++;
                 const connId = String(this.data['MCPServerConnectionID']);
                 const id = this.loadedId ?? `tok-${harness.nextId++}`;
@@ -148,6 +164,9 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
         }
 
         async Delete() {
+            if (this.entityName === harness.undeletableEntity) {
+                return false;
+            }
             if (this.entityName === 'MJ: O Auth Tokens') {
                 if (harness.onDeleteToken) {
                     await harness.onDeleteToken();
@@ -167,6 +186,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     }
 
     class FakeMetadata {
+        static get Provider() {
+            return harness.provider;
+        }
+
         async GetEntityObject(entityName: string) {
             return new FakeEntity(entityName);
         }
@@ -286,6 +309,10 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         harness.onDeleteToken = null;
         harness.saveCount = 0;
         harness.deleteCount = 0;
+        harness.saveFalseCount = 0;
+        harness.readFailureCount = 0;
+        harness.undeletableEntity = null;
+        harness.provider = {};
     });
 
     afterEach(() => {
@@ -615,5 +642,126 @@ describe('TokenManager refresh serialization and revocation coordination', () =>
         expect(result.success).toBe(true);
         expect(result.tokens?.accessToken).toBe('access-2');
         expect(fetchCalls).toBe(2);
+    });
+
+    /** Token endpoint that answers every request with a new token set. */
+    function stubTokenEndpoint() {
+        const fetchMock = vi.fn(
+            async (_url: string, _init: RequestInit) =>
+                new Response(
+                    JSON.stringify({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+                    { status: 200 }
+                )
+        );
+        globalThis.fetch = fetchMock as typeof fetch;
+        return fetchMock;
+    }
+
+    it('a revocation reaches the cache of every TokenManager on the same database, and only that database', async () => {
+        const stored = { accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 };
+        const databaseA = { InstanceConnectionString: 'mssql://a:1433/one' };
+        const databaseB = { InstanceConnectionString: 'mssql://b:1433/one' };
+        seedStoredToken(stored);
+        const manager = new TokenManager();
+        harness.provider = databaseA;
+        await manager.LoadTokens(CONNECTION_ID, USER_A);
+        harness.provider = databaseB;
+        await manager.LoadTokens(CONNECTION_ID, USER_A);
+
+        harness.provider = { ...databaseA };
+        await new TokenManager().RevokeCredentials(CONNECTION_ID.toUpperCase(), USER_A);
+        harness.tokenRows.clear();
+
+        harness.provider = databaseA;
+        expect(await manager.LoadTokens(CONNECTION_ID, USER_A)).toBeNull();
+        harness.provider = databaseB;
+        expect((await manager.LoadTokens(CONNECTION_ID, USER_A))?.accessToken).toBe('access-1');
+    });
+
+    it('a revocation through one TokenManager stops a refresh that runs in another from storing its tokens', async () => {
+        const expired = seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: -60 });
+        const started = createDeferred<void>();
+        const release = createDeferred<void>();
+        globalThis.fetch = vi.fn(async () => {
+            started.resolve();
+            await release.promise;
+            return new Response(
+                JSON.stringify({ access_token: 'access-2', refresh_token: 'refresh-2', expires_in: 3600 }),
+                { status: 200 }
+            );
+        }) as typeof fetch;
+
+        const refresh = new TokenManager().RefreshTokens(CONNECTION_ID, expired, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+        await started.promise;
+        const revoke = new TokenManager().RevokeCredentials(CONNECTION_ID, USER_A);
+        release.resolve();
+
+        expect((await refresh).success).toBe(false);
+        await revoke;
+        expect(harness.tokenRows.has(CONNECTION_ID)).toBe(false);
+        expect(harness.saveCount).toBe(0);
+    });
+
+    it('ends a token endpoint request at the time limit and tries again', async () => {
+        const expired = seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: -60 });
+        const timedOut = AbortSignal.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+        const timeoutSpy = vi
+            .spyOn(AbortSignal, 'timeout')
+            .mockReturnValueOnce(timedOut)
+            .mockReturnValue(new AbortController().signal);
+        const answer = stubTokenEndpoint();
+        const endpoint = vi.fn(async (url: string, init: RequestInit) => {
+            init.signal?.throwIfAborted();
+            return answer(url, init);
+        });
+        globalThis.fetch = endpoint as typeof fetch;
+
+        const result = await new TokenManager().RefreshTokens(CONNECTION_ID, expired, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+
+        expect(result.success).toBe(true);
+        expect(endpoint).toHaveBeenCalledTimes(2);
+        timeoutSpy.mockRestore();
+    });
+
+    it('retries the store when Save() returns false, without a second token exchange', async () => {
+        const expired = seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: -60 });
+        const endpoint = stubTokenEndpoint();
+        harness.saveFalseCount = 1;
+
+        const result = await new TokenManager().RefreshTokens(CONNECTION_ID, expired, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+
+        expect(result.success).toBe(true);
+        expect(endpoint).toHaveBeenCalledTimes(1);
+        expect(harness.saveCount).toBe(1);
+    });
+
+    it.each(['MJ: O Auth Tokens', 'MJ: Credentials'])('RevokeCredentials rejects when %s cannot be deleted', async (entityName) => {
+        seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 });
+        harness.undeletableEntity = entityName;
+        await expect(new TokenManager().RevokeCredentials(CONNECTION_ID, USER_A)).rejects.toThrow(/delete/i);
+    });
+
+    it('RevokeCredentials rejects when the stored token cannot be read', async () => {
+        seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 });
+        harness.readFailureCount = 1;
+        await expect(new TokenManager().RevokeCredentials(CONNECTION_ID, USER_A)).rejects.toThrow('deadlock victim');
+    });
+
+    it('refreshes with the tokens of the caller when the stored token cannot be read', async () => {
+        const expired = seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: -60 });
+        const endpoint = stubTokenEndpoint();
+        harness.readFailureCount = 1;
+
+        const result = await new TokenManager().RefreshTokens(CONNECTION_ID, expired, CLIENT_REG, TOKEN_ENDPOINT, USER_A);
+
+        expect(result).toMatchObject({ success: true, requiresReauthorization: false });
+        expect(String(endpoint.mock.calls[0][1].body)).toContain('refresh_token=refresh-1');
+    });
+
+    it('StoreTokens rejects when the existing row cannot be read', async () => {
+        const tokens = seedStoredToken({ accessToken: 'access-1', refreshToken: 'refresh-1', expiresInSeconds: 3600 });
+        harness.readFailureCount = 1;
+        await expect(new TokenManager().StoreTokens(CONNECTION_ID, tokens, USER_A)).rejects.toThrow('deadlock victim');
+        expect(harness.saveCount).toBe(0);
     });
 });

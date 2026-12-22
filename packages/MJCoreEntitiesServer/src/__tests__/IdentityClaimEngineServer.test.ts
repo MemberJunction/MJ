@@ -151,6 +151,8 @@ describe('IdentityClaimEngineServer', () => {
         testProvider = {
             PlatformKey: 'sqlserver',
             ExecuteSQL: vi.fn().mockResolvedValue([{ ID: 'claim-123' }]),
+            SupportsEntityTransactions: true,
+            BeginEntityTransaction: async () => ({ Commit: async () => undefined, Rollback: async () => undefined }),
             Entities: [],
             GetEntityObject: (entityName: string, user?: UserInfo) => new Metadata().GetEntityObject(entityName, user)
         } as unknown as IMetadataProvider;
@@ -511,7 +513,7 @@ describe('IdentityClaimEngineServer', () => {
 
         vi.spyOn(Metadata.prototype, 'GetEntityObject').mockResolvedValue(mockClaim as unknown as MJIdentityClaimEntity);
 
-        await engine.RevokeClaim('claim-123');
+        expect(await engine.RevokeClaim('claim-123')).toBe(true);
         expect(mockClaim.Status).toBe('Revoked');
         expect(mockDriver.onRevokeCalled).toBe(true);
     });
@@ -519,11 +521,11 @@ describe('IdentityClaimEngineServer', () => {
     it('should NOT invoke driver OnRevoke when the revocation save fails', async () => {
         const engine = IdentityClaimEngineServer.Instance;
         const mockClaim = createMockClaim({ Status: 'Pending' });
-        (testProvider as unknown as { ExecuteSQL: ReturnType<typeof vi.fn> }).ExecuteSQL = vi.fn().mockResolvedValue([]);
+        mockClaim.Save = vi.fn().mockResolvedValue(false);
 
         vi.spyOn(Metadata.prototype, 'GetEntityObject').mockResolvedValue(mockClaim as unknown as MJIdentityClaimEntity);
 
-        await engine.RevokeClaim('claim-123');
+        expect(await engine.RevokeClaim('claim-123')).toBe(false);
         // The claim is still live in the database — running teardown against it would be wrong.
         expect(mockDriver.onRevokeCalled).toBe(false);
     });

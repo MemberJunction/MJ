@@ -41,6 +41,9 @@ const PREFERRED_AUDIT_LOG_TYPE_NAMES: readonly string[] = Object.freeze([
     'record accessed',
 ]);
 
+/** Time limit of one sink request. Long enough for a slow connection, short because a desktop action waits for its audit entry. */
+const AUDIT_REQUEST_TIMEOUT_MS = 10_000;
+
 /** Configuration constructing {@link GraphQLDesktopControlAuditSink}. */
 export interface GraphQLDesktopControlAuditSinkOptions {
     readonly AuthAdapter: Pick<ShellAuthAdapter, 'GetSession'>;
@@ -279,6 +282,7 @@ function createDefaultFetchHttpClient(): AuthHttpClient {
             method: init.Method,
             headers: init.Headers,
             body: init.Body,
+            signal: AbortSignal.timeout(AUDIT_REQUEST_TIMEOUT_MS),
         });
         return {
             Ok: res.ok,

@@ -30,13 +30,16 @@ import { AssertAuth0Configured, Env } from '@/config/env';
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
 const STORE_KEY = 'mj-auth0-tokens';
 
-/** Monotonic counter incremented when stored tokens are cleared to cancel in-flight refreshes. */
+/** Monotonic counter incremented when stored tokens are cleared; cancels a sign-in in flight. */
 let clearEpoch = 0;
+
+/** Monotonic counter incremented when tokens are cleared or a sign-in stores new ones; cancels a refresh in flight. */
+let sessionEpoch = 0;
 
 /** Monotonic counter incremented on every persist call to distinguish newer sign-ins. */
 let writeEpoch = 0;
 
-/** Single-flight refresh promise scoped to the active clear epoch. */
+/** Single-flight refresh promise scoped to the active session epoch. */
 let inFlightRefresh: { epoch: number; promise: Promise<Auth0Tokens> } | null = null;
 
 /** Persisted Auth0 token bundle. `expiresAt` is epoch-ms of the idToken's `exp` (0 if unknown). */
@@ -138,6 +141,7 @@ export async function ExchangeAuth0Code(code: string, codeVerifier: string): Pro
         throw new Error('Auth0 sign-in cancelled because credentials were cleared.');
     }
     const tokens = bundleFromResponse(resp);
+    startNewSession();
     const myWriteEpoch = writeEpoch + 1;
     await PersistAuth0Tokens(tokens);
     if (clearEpoch !== epoch) {
@@ -152,6 +156,12 @@ export async function ExchangeAuth0Code(code: string, codeVerifier: string): Pro
 /** @deprecated Use {@link ExchangeAuth0Code}. */
 export async function exchangeAuth0Code(code: string, codeVerifier: string): Promise<Auth0Tokens> {
     return ExchangeAuth0Code(code, codeVerifier);
+}
+
+/** Detaches any refresh in flight from the stored credentials, which now belong to a new session or to none. */
+function startNewSession(): void {
+    sessionEpoch += 1;
+    inFlightRefresh = null;
 }
 
 /** Persist the token bundle to expo-secure-store (keychain on iOS). */
@@ -186,7 +196,7 @@ export async function loadAuth0Tokens(): Promise<Auth0Tokens | null> {
 /** Delete the persisted token bundle from secure-store (best-effort; swallows errors). */
 export async function ClearAuth0Tokens(): Promise<void> {
     clearEpoch += 1;
-    inFlightRefresh = null;
+    startNewSession();
     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
 }
 
@@ -198,13 +208,13 @@ export async function clearAuth0Tokens(): Promise<void> {
 /**
  * Exchange the stored refresh token for a fresh bundle (rotating refresh
  * tokens) and persist it. Concurrent calls within the same session share one
- * refresh request; clearing credentials cancels persistence.
+ * refresh request; clearing credentials or signing in again cancels it.
  * @returns The refreshed (and persisted) {@link Auth0Tokens}.
- * @throws If no refresh token is stored, credentials were cleared, or the refresh is rejected.
+ * @throws If no refresh token is stored, credentials were cleared or replaced, or the refresh is rejected.
  */
 export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
     AssertAuth0Configured();
-    const epoch = clearEpoch;
+    const epoch = sessionEpoch;
     if (inFlightRefresh && inFlightRefresh.epoch === epoch) {
         return inFlightRefresh.promise;
     }
@@ -212,8 +222,8 @@ export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
     const run = (async (): Promise<Auth0Tokens> => {
         try {
             const current = await LoadAuth0Tokens();
-            if (clearEpoch !== epoch) {
-                throw new Error('Auth0 token refresh cancelled because credentials were cleared.');
+            if (sessionEpoch !== epoch) {
+                throw new Error('Auth0 token refresh cancelled because credentials were cleared or replaced.');
             }
             if (!current?.refreshToken) {
                 throw new Error('No Auth0 refresh token — re-authentication required.');
@@ -226,17 +236,17 @@ export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
                 },
                 GetAuth0Discovery(),
             );
-            if (clearEpoch !== epoch) {
-                throw new Error('Auth0 token refresh cancelled because credentials were cleared.');
+            if (sessionEpoch !== epoch) {
+                throw new Error('Auth0 token refresh cancelled because credentials were cleared or replaced.');
             }
             const tokens = bundleFromResponse(resp);
             const myWriteEpoch = writeEpoch + 1;
             await PersistAuth0Tokens(tokens);
-            if (clearEpoch !== epoch) {
+            if (sessionEpoch !== epoch) {
                 if (writeEpoch === myWriteEpoch) {
                     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
                 }
-                throw new Error('Auth0 token refresh cancelled because credentials were cleared.');
+                throw new Error('Auth0 token refresh cancelled because credentials were cleared or replaced.');
             }
             return tokens;
         } finally {

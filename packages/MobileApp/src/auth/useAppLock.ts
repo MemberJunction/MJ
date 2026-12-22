@@ -8,12 +8,17 @@
  * loop). Enabling the lock mid-session does NOT lock the running app; it takes
  * effect on the next cold start / background return.
  *
+ * On Android the device-credential screen can be a separate activity, which
+ * reports the app as `background`. The first `background` while a prompt is open
+ * is taken as the prompt's own and does not invalidate its result; any other
+ * `background` locks the app.
+ *
  * Fail-open by design: if the `faceIdLock` preference is on but biometrics are
  * unavailable (e.g. the user removed their enrollment), the gate unlocks rather
  * than trapping the user out.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
 import { useMMKVBoolean } from 'react-native-mmkv';
 import { PrefsStorage, PrefKeys } from '@/data/preferences';
 import { authenticate, IsBiometricAvailable } from '@/auth/biometric';
@@ -53,6 +58,10 @@ export function UseAppLock(): AppLock {
     const lockEpochRef = useRef(0);
     const mountedRef = useRef(true);
     const needsPromptOnActiveRef = useRef(false);
+    /** A prompt is open on Android and has not reported a `background` of its own yet. */
+    const promptMayPauseAppRef = useRef(false);
+    /** The current `background` state comes from the app's own prompt. */
+    const pausedByPromptRef = useRef(false);
     const lockEnabledRef = useRef(Boolean(lockEnabled));
     lockEnabledRef.current = Boolean(lockEnabled);
 
@@ -77,7 +86,9 @@ export function UseAppLock(): AppLock {
         needsPromptOnActiveRef.current = false;
         setState('authenticating');
         const isStale = (): boolean =>
-            !mountedRef.current || lockEpochRef.current !== epoch || appState.current === 'background';
+            !mountedRef.current ||
+            lockEpochRef.current !== epoch ||
+            (appState.current === 'background' && !pausedByPromptRef.current);
         try {
             // Fail open: if biometrics vanished, never trap the user.
             const available = await IsBiometricAvailable();
@@ -86,11 +97,13 @@ export function UseAppLock(): AppLock {
                 setState('unlocked');
                 return;
             }
+            promptMayPauseAppRef.current = Platform.OS === 'android';
             const ok = await authenticate(UNLOCK_REASON);
             if (isStale()) return;
             setState(ok ? 'unlocked' : 'locked');
         } finally {
             authInFlight.current = false;
+            promptMayPauseAppRef.current = false;
             if (
                 mountedRef.current &&
                 needsPromptOnActiveRef.current &&
@@ -114,6 +127,11 @@ export function UseAppLock(): AppLock {
     useEffect(() => {
         const sub = AppState.addEventListener('change', (next: AppStateStatus) => {
             appState.current = next;
+            pausedByPromptRef.current = next === 'background' && promptMayPauseAppRef.current;
+            if (pausedByPromptRef.current) {
+                promptMayPauseAppRef.current = false;
+                return;
+            }
             if (!lockEnabled) return;
             if (next === 'background') {
                 lockEpochRef.current += 1;

@@ -3,7 +3,7 @@ import { RegisterClass } from '@memberjunction/global';
 import { Observable, BehaviorSubject, from } from 'rxjs';
 import { MJAuthBase } from '../mjexplorer-auth-base.service';
 import { AngularAuthProviderConfig } from '../IAuthProvider';
-import OktaAuth, { OktaAuthOptions, IDToken, AccessToken } from '@okta/okta-auth-js';
+import OktaAuth, { AuthState, OktaAuthOptions, IDToken, AccessToken } from '@okta/okta-auth-js';
 import {
   StandardUserInfo,
   StandardAuthToken,
@@ -11,6 +11,9 @@ import {
   AuthErrorType,
   TokenRefreshResult
 } from '../auth-types';
+
+type SdkAuthState = Pick<AuthState, 'isAuthenticated' | 'idToken'>;
+
 /**
  * Okta authentication provider implementation - v3.0.0
  *
@@ -84,16 +87,28 @@ export class MJOktaProvider extends MJAuthBase {
         return;
       }
 
-      const state = authState as { isAuthenticated?: boolean; idToken?: IDToken };
-      this.updateAuthState(state.isAuthenticated || false);
-
-      if (state.isAuthenticated && state.idToken) {
-        const userInfo = this.mapOktaTokenToStandard(state.idToken);
-        this.updateUserInfo(userInfo);
-      } else {
-        this.updateUserInfo(null);
-      }
+      this.applySdkAuthState(authState as SdkAuthState);
     });
+  }
+
+  private applySdkAuthState(state: SdkAuthState): void {
+    this.updateAuthState(state.isAuthenticated || false);
+
+    if (state.isAuthenticated && state.idToken) {
+      const userInfo = this.mapOktaTokenToStandard(state.idToken);
+      this.updateUserInfo(userInfo);
+    } else {
+      this.updateUserInfo(null);
+    }
+  }
+
+  /** Recomputes the SDK's auth state from its stored tokens and publishes it. */
+  private async publishCurrentAuthState(): Promise<void> {
+    try {
+      this.applySdkAuthState(await this.oktaAuth.authStateManager.updateAuthState());
+    } catch (error) {
+      console.warn('[Okta] Error reading the auth state after a token refresh:', error);
+    }
   }
 
   // ============================================================================
@@ -171,6 +186,7 @@ export class MJOktaProvider extends MJAuthBase {
     const redirectPromise = this.performLoginRedirect().then(
       () => {
         this._redirectHandled = true;
+        this._redirectPromise = null;
       },
       (err) => {
         if (this._redirectPromise === redirectPromise) {
@@ -414,6 +430,9 @@ export class MJOktaProvider extends MJAuthBase {
       };
     } finally {
       this._activeRefreshCount--;
+      if (this._activeRefreshCount === 0) {
+        await this.publishCurrentAuthState();
+      }
     }
   }
 

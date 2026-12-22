@@ -156,6 +156,7 @@ export class DesktopControlHostManager {
     private readonly auditLog: ControlAuditLogEntry[] = [];
     private readonly pendingAuditBuffer: ControlAuditLogEntry[] = [];
     private auditDrainChain: Promise<void> = Promise.resolve();
+    private auditPersistChain: Promise<void> = Promise.resolve();
     private auditHydrated = false;
     private auditHydrationPromise: Promise<void> | null = null;
     private disposed = false;
@@ -296,13 +297,18 @@ export class DesktopControlHostManager {
         return this.emitStateSnapshot();
     }
 
-    /** Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it. */
+    /**
+     * Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it.
+     * Bounds that differ from the current ones advance the control generation.
+     */
     public SetSharedDisplayBounds(bounds: DisplayBounds | null): void {
         if (this.disposed) {
             return;
         }
-        this.controlGeneration += 1;
         if (!bounds) {
+            if (this.sharedDisplayBounds) {
+                this.controlGeneration += 1;
+            }
             this.sharedDisplayBounds = null;
             this.activeOverlayDisplayId = null;
             this.emitStateSnapshot();
@@ -311,7 +317,7 @@ export class DesktopControlHostManager {
         const matched = this.findLiveDisplayForBounds(bounds);
         const displayId = bounds.DisplayId ?? matched.Id;
         const scaleFactor = bounds.ScaleFactor ?? matched.ScaleFactor;
-        this.sharedDisplayBounds = {
+        const next: DisplayBounds = {
             X: bounds.X,
             Y: bounds.Y,
             Width: bounds.Width,
@@ -319,6 +325,10 @@ export class DesktopControlHostManager {
             ...(displayId !== undefined ? { DisplayId: displayId } : {}),
             ...(scaleFactor !== undefined ? { ScaleFactor: scaleFactor } : {}),
         };
+        if (!this.sharedDisplayBounds || !areDisplayBoundsEqual(this.sharedDisplayBounds, next)) {
+            this.controlGeneration += 1;
+        }
+        this.sharedDisplayBounds = next;
         this.activeOverlayDisplayId = matched.Id;
         this.BorderWindow?.SetBounds(matched.Bounds);
         this.HudWindow?.SetBounds(this.computeHudBounds(matched));
@@ -361,7 +371,10 @@ export class DesktopControlHostManager {
         return this.sharedDisplayBounds;
     }
 
-    /** One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker. */
+    /**
+     * One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker.
+     * An unanswered consent request is denied, with its audit entry, before the grant.
+     */
     public async GrantQuickControlFromPicker(options?: {
         readonly SessionId?: string;
         readonly RequesterName?: string;
@@ -387,6 +400,8 @@ export class DesktopControlHostManager {
         const now = this.clock();
         const requestId = `picker-${now}-${this.instanceNonce}`;
         const durationMs = options?.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS;
+        // Not awaited before the grant: the denial takes effect synchronously, so no other request can come in between.
+        const denial = this.denyPendingRequest();
         const lease = this.leaseManager.RequestLease({
             RequestId: requestId,
             SessionId: options?.SessionId ?? `screen-share-${now}`,
@@ -397,13 +412,26 @@ export class DesktopControlHostManager {
             Reason: 'Granted from the screen-share picker for this shared display.',
         });
         if (lease.Status !== 'pending') {
+            await denial;
             return lease;
         }
-        return this.RespondToConsentRequest(requestId, true, {
-            ExpectedLeaseId: lease.LeaseId,
-            ApprovedLevel: 'ActSupervised',
-            DurationMs: durationMs,
-        });
+        const [granted] = await Promise.all([
+            this.RespondToConsentRequest(requestId, true, {
+                ExpectedLeaseId: lease.LeaseId,
+                ApprovedLevel: 'ActSupervised',
+                DurationMs: durationMs,
+            }),
+            denial,
+        ]);
+        return granted;
+    }
+
+    /** Denies the consent request that waits for an answer, if there is one. */
+    private async denyPendingRequest(): Promise<void> {
+        const pending = this.leaseManager.PendingLease;
+        if (pending) {
+            await this.RespondToConsentRequest(pending.RequestId, false, { ExpectedLeaseId: pending.LeaseId });
+        }
     }
 
     /**
@@ -1493,6 +1521,7 @@ export class DesktopControlHostManager {
         return snapshot;
     }
 
+    /** Stores the entry in the persistent buffer, then sends the buffered entries to the sink, oldest first. */
     private async recordAudit(params: {
         readonly SessionId: string;
         readonly LeaseId: string | null;
@@ -1533,25 +1562,9 @@ export class DesktopControlHostManager {
         await this.ensureAuditBufferHydrated();
         this.auditLog.push(entry);
 
-        await this.enqueueAuditWork(async () => {
-            let delivered = false;
-            if (this.auditSink) {
-                if (this.pendingAuditBuffer.length > 0) {
-                    await this.runAuditBufferDrain();
-                }
-                if (this.pendingAuditBuffer.length === 0) {
-                    try {
-                        delivered = await this.auditSink.Emit(entry);
-                    } catch {
-                        delivered = false;
-                    }
-                }
-            }
-            if (!delivered) {
-                this.pendingAuditBuffer.push(entry);
-                await this.persistAuditBuffer();
-            }
-        });
+        this.pendingAuditBuffer.push(entry);
+        await this.persistAuditBuffer();
+        await this.drainPendingAuditBuffer();
 
         this.onAuditEntry?.(entry);
         return entry;
@@ -1636,7 +1649,13 @@ export class DesktopControlHostManager {
         }
     }
 
-    private async persistAuditBuffer(): Promise<void> {
+    /** Writes the current buffer to the store. Writes run one after another, so the last one holds the newest buffer. */
+    private persistAuditBuffer(): Promise<void> {
+        this.auditPersistChain = this.auditPersistChain.then(() => this.writeAuditBuffer());
+        return this.auditPersistChain;
+    }
+
+    private async writeAuditBuffer(): Promise<void> {
         if (!this.stateStore) {
             return;
         }

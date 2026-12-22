@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
 import { UserCache } from '../UserCache.js';
-import { UserReadOrder } from '../userReadOrder.js';
 
 const USER_A = '11111111-1111-4111-8111-111111111111';
 const USER_B = '22222222-2222-4222-8222-222222222222';
@@ -156,11 +155,11 @@ describe('UserCache concurrent full reload and per-user tombstone ordering', () 
         const trailingFullReload = cache.RefreshUsers([]);
         const perUserReload = cache.RefreshUsers([USER_B]);
 
-        // Release full reload 1: it installs [user-a] and triggers the trailing full reload,
-        // which takes a snapshot containing [user-a, user-b] while _users still holds only [user-a].
+        // Release full reload 1: it installs [user-a]. The per-user read is then held, and the
+        // trailing full reload either waits for it or takes a snapshot containing user-b.
         firstFullGate.resolve();
         await fullReload1;
-        await trailingFullStarted.promise;
+        await Promise.race([trailingFullStarted.promise, flushMicrotasks(50)]);
 
         // Delete user-b in the database while the trailing full reload is held, then let the
         // per-user reload complete its filtered read (returning [] and recording a tombstone).
@@ -220,17 +219,29 @@ describe('UserCache concurrent full reload and per-user tombstone ordering', () 
         expect(cache.Users.map((u: UserInfo) => u.ID.toLowerCase())).toEqual([USER_A]);
     });
 
-    it('reports normalized IDs claimed after a given read sequence via UserReadOrder.IDsClaimedAfter', () => {
-        const order = new UserReadOrder();
-        const seq1 = order.BeginRead();
-        const seq2 = order.BeginRead();
-        const seq3 = order.BeginRead();
-
-        expect(order.Claim(USER_A.toUpperCase(), seq1)).toBe(true);
-        expect(order.Claim(USER_B.toUpperCase(), seq3)).toBe(true);
-
-        expect(order.IDsClaimedAfter(seq1)).toEqual([USER_B]);
-        expect(order.IDsClaimedAfter(seq2)).toEqual([USER_B]);
-        expect(order.IDsClaimedAfter(seq3)).toEqual([]);
+    it('a per-user reload applies after the full reload it met, without waiting for the trailing one', async () => {
+        const db = new ControlledUserDatabase();
+        db.PutUser(USER_A, 'user-a@example.com');
+        db.PutUser(USER_B, 'user-b@example.com');
+        await cache.Refresh(makeProvider(db));
+        const first = deferred();
+        const trailing = deferred();
+        const firstStarted = deferred();
+        const trailingStarted = deferred();
+        db.FullReadGates.push(first.promise, trailing.promise);
+        db.FullReadStartedCallbacks.push(() => firstStarted.resolve(), () => trailingStarted.resolve());
+        const full = cache.RefreshNow();
+        await firstStarted.promise;
+        const trailingReload = cache.RefreshUsers([]);
+        db.DeleteUser(USER_B); // access removed after the first snapshot
+        const perUser = cache.RefreshUsers([USER_B]);
+        first.resolve();
+        await full;
+        await trailingStarted.promise;
+        await flushMicrotasks(50);
+        const stillCached = cache.UserByID(USER_B) !== undefined;
+        trailing.resolve();
+        await Promise.all([trailingReload, perUser]);
+        expect(stillCached).toBe(false);
     });
 });

@@ -59,19 +59,6 @@ export class UserReadOrder {
         }
     }
 
-    /**
-     * Normalized IDs of users claimed by a read whose sequence number is greater than `readSeq`.
-     */
-    public IDsClaimedAfter(readSeq: number): string[] {
-        const ids: string[] = [];
-        for (const [id, seq] of this._applied) {
-            if (seq > readSeq) {
-                ids.push(id);
-            }
-        }
-        return ids;
-    }
-
     /** How many users carry an entry above the watermark. For tests and diagnostics. */
     public get TrackedUserCount(): number {
         return this._applied.size;

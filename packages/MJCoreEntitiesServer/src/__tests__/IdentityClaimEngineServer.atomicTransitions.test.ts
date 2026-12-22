@@ -34,7 +34,7 @@ class ControlledDriver extends BaseIdentityClaimDriver {
     public onRevokeCalled = false;
     public events: string[] = [];
 
-    constructor(pauseOnClaim = false) {
+    constructor(pauseOnClaim = false, private readonly claimSucceeds = true) {
         super();
         this.onClaimStarted = new Promise<void>((resolve) => {
             this.resolveOnClaimStarted = resolve;
@@ -56,6 +56,9 @@ class ControlledDriver extends BaseIdentityClaimDriver {
         this.events.push('onClaim:start');
         this.resolveOnClaimStarted();
         await this.onClaimGate;
+        if (!this.claimSucceeds) {
+            return { Success: false, ErrorMessage: 'provisioning failed' };
+        }
         this.entitlementGranted = true;
         this.events.push('onClaim:finish');
         return { Success: true, Data: { Granted: true } };
@@ -104,65 +107,97 @@ function createClaimObjectBackedByRow(row: SimulatedClaimRow): MJIdentityClaimEn
     return entity as unknown as MJIdentityClaimEntity;
 }
 
+/** A provider over one row. A locking read holds the row until its transaction scope settles. */
 function createRowBackedProvider(
     row: SimulatedClaimRow,
     platformKey: 'sqlserver' | 'postgresql' = 'sqlserver'
 ): {
     provider: IMetadataProvider;
     executeSQL: ReturnType<typeof vi.fn>;
+    claims: MJIdentityClaimEntity[];
 } {
+    let rowLock: Promise<void> | null = null;
+    let releaseRowLock: () => void = () => undefined;
+    const settle = async (): Promise<void> => {
+        rowLock = null;
+        releaseRowLock();
+    };
+
     const executeSQL = vi.fn(async (sql: string, params: unknown[]) => {
-        const claimId = params[0];
-        if (claimId !== row.ID) {
+        while (rowLock) {
+            await rowLock;
+        }
+        if (params[0] !== row.ID) {
             return [];
         }
-        // Conditional transition: Pending -> Claimed
-        if (sql.includes("= 'Claimed'") && sql.includes("= 'Pending'")) {
-            if (row.Status === 'Pending' && row.ExpiresAt.getTime() > Date.now()) {
-                row.Status = 'Claimed';
-                row.ClaimedAt = new Date();
-                row.ClaimedByUserID = String(params[1] ?? '');
-                return [{ ID: row.ID }];
-            }
-            return [];
+        if (sql.includes('FOR UPDATE') || sql.includes('UPDLOCK')) {
+            rowLock = new Promise<void>((resolve) => {
+                releaseRowLock = resolve;
+            });
+            return [{ ID: row.ID }];
         }
-        // Conditional transition: Claimed -> Pending (revert)
-        if (sql.includes("= 'Pending'") && sql.includes("= 'Claimed'")) {
-            if (row.Status === 'Claimed') {
-                row.Status = 'Pending';
-                row.ClaimedAt = null;
-                row.ClaimedByUserID = null;
-                return [{ ID: row.ID }];
-            }
-            return [];
+        const target = /SET \W?Status\W? = '(\w+)'/.exec(sql)?.[1];
+        if (target === 'Claimed' && row.Status === 'Pending' && row.ExpiresAt.getTime() > Date.now()) {
+            row.Status = 'Claimed';
+            row.ClaimedAt = new Date();
+            row.ClaimedByUserID = String(params[1] ?? '');
+            return [{ ID: row.ID }];
         }
-        // Conditional transition: Pending -> Revoked
-        if (sql.includes("= 'Revoked'") && sql.includes("= 'Pending'")) {
-            if (row.Status === 'Pending') {
-                row.Status = 'Revoked';
-                return [{ ID: row.ID }];
-            }
-            return [];
-        }
-        // Conditional transition: Pending -> Expired (when ExpiresAt <= now)
-        if (sql.includes("= 'Expired'") && sql.includes("= 'Pending'")) {
-            if (row.Status === 'Pending' && row.ExpiresAt.getTime() <= Date.now()) {
-                row.Status = 'Expired';
-                return [{ ID: row.ID }];
-            }
-            return [];
+        if (target === 'Pending' && row.Status === 'Claimed') {
+            row.Status = 'Pending';
+            row.ClaimedAt = null;
+            row.ClaimedByUserID = null;
+            return [{ ID: row.ID }];
         }
         return [];
     });
 
+    const claims: MJIdentityClaimEntity[] = [];
     const provider = {
         PlatformKey: platformKey,
         ExecuteSQL: executeSQL,
+        SupportsEntityTransactions: true,
+        BeginEntityTransaction: async () => ({ Commit: settle, Rollback: settle }),
         Entities: [{ Name: 'MJ: Identity Claims', SchemaName: '__mj', BaseTable: 'IdentityClaim' }],
-        GetEntityObject: vi.fn(async () => createClaimObjectBackedByRow(row))
+        GetEntityObject: vi.fn(async () => {
+            const claim = createClaimObjectBackedByRow(row);
+            claims.push(claim);
+            return claim;
+        })
     } as unknown as IMetadataProvider;
 
-    return { provider, executeSQL };
+    return { provider, executeSQL, claims };
+}
+
+function createRow(initial: Partial<SimulatedClaimRow> = {}): SimulatedClaimRow {
+    return {
+        ID: 'claim-item-1',
+        ClaimTypeID: '11111111-1111-1111-1111-111111111111',
+        Status: 'Pending',
+        ExpiresAt: new Date(Date.now() + 60_000),
+        NormalizedEmail: 'user-a@example.com',
+        MagicLinkInviteID: null,
+        MetadataJSON: null,
+        ClaimedAt: null,
+        ClaimedByUserID: null,
+        ...initial
+    };
+}
+
+/** Another caller claims the row right after the first load returns. */
+function claimRowAfterFirstLoad(provider: IMetadataProvider, row: SimulatedClaimRow): MJIdentityClaimEntity {
+    const entity = createClaimObjectBackedByRow(row);
+    const load = entity.Load;
+    let loads = 0;
+    entity.Load = vi.fn(async (id: string) => {
+        const loaded = await load(id);
+        if (++loads === 1) {
+            row.Status = 'Claimed';
+        }
+        return loaded;
+    });
+    (provider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi.fn(async () => entity);
+    return entity;
 }
 
 function createUser(id = 'user-a', email = 'user-a@example.com'): UserInfo {
@@ -189,141 +224,109 @@ describe('IdentityClaimEngineServer atomic state transitions', () => {
         } as unknown as MJIdentityClaimTypeEntity);
     });
 
-    it('keeps a Claimed row intact and skips OnRevoke when RevokeClaim runs during an in-flight RedeemClaim', async () => {
-        const engine = IdentityClaimEngineServer.Instance;
-        const driver = new ControlledDriver(true);
+    function useDriver(driver: ControlledDriver): ControlledDriver {
         vi.spyOn(IdentityClaimEngine.Instance, 'GetDriverInstance').mockReturnValue(driver);
+        return driver;
+    }
+    const admin = createUser('user-b', 'user-b@example.com');
 
-        const row: SimulatedClaimRow = {
-            ID: 'claim-item-1',
-            ClaimTypeID: claimTypeId,
-            Status: 'Pending',
-            ExpiresAt: new Date(Date.now() + 60_000),
-            NormalizedEmail: 'user-a@example.com',
-            MagicLinkInviteID: null,
-            MetadataJSON: null,
-            ClaimedAt: null,
-            ClaimedByUserID: null
-        };
+    it('keeps a claim revoked when the redemption in flight fails afterwards', async () => {
+        const engine = IdentityClaimEngineServer.Instance;
+        const driver = useDriver(new ControlledDriver(true, false));
+        const row = createRow();
         const { provider } = createRowBackedProvider(row);
-        (Metadata as unknown as { Provider: unknown }).Provider = provider;
 
-        const redeemPromise = engine.RedeemClaim('claim-item-1', createUser(), provider);
+        const redeemPromise = engine.RedeemClaim(row.ID, createUser(), provider);
         await driver.onClaimStarted;
-
-        // Row is now Claimed while driver.OnClaim is still running
         expect(row.Status).toBe('Claimed');
 
-        // Concurrent RevokeClaim must not overwrite Claimed -> Revoked or run OnRevoke
-        await engine.RevokeClaim('claim-item-1', createUser('user-b', 'user-b@example.com'), provider);
-
+        expect(await engine.RevokeClaim(row.ID, admin, provider)).toBe(true);
         driver.ReleaseOnClaim();
-        const redeemResult = await redeemPromise;
 
-        expect(redeemResult.Success).toBe(true);
-        expect(driver.entitlementGranted).toBe(true);
-        expect(row.Status).toBe('Claimed');
-        expect(driver.onRevokeCalled).toBe(false);
+        expect((await redeemPromise).Success).toBe(false);
+        expect(row.Status).toBe('Revoked');
+        expect(driver.events.filter((e) => e === 'onRevoke')).toHaveLength(1);
     });
 
-    it('uses conditional SQL transition in RevokeClaim when another caller claims the row after Load', async () => {
-        const engine = IdentityClaimEngineServer.Instance;
-        const driver = new ControlledDriver(false);
-        vi.spyOn(IdentityClaimEngine.Instance, 'GetDriverInstance').mockReturnValue(driver);
+    it.each(['Pending', 'Claimed'] as const)('revokes a %s claim through Save() and runs OnRevoke', async (status) => {
+        const driver = useDriver(new ControlledDriver());
+        const row = createRow({ Status: status });
+        const { provider, claims } = createRowBackedProvider(row);
 
-        const row: SimulatedClaimRow = {
-            ID: 'claim-item-2',
-            ClaimTypeID: claimTypeId,
-            Status: 'Pending',
-            ExpiresAt: new Date(Date.now() + 60_000),
-            NormalizedEmail: 'user-a@example.com',
-            MagicLinkInviteID: null,
-            MetadataJSON: null,
-            ClaimedAt: null,
-            ClaimedByUserID: null
-        };
+        expect(await IdentityClaimEngineServer.Instance.RevokeClaim(row.ID, admin, provider)).toBe(true);
+
+        expect(row.Status).toBe('Revoked');
+        expect(claims[0].Save).toHaveBeenCalledTimes(1);
+        expect(driver.onRevokeCalled).toBe(true);
+    });
+
+    it('revokes a claim that another caller claims after the first load', async () => {
+        const driver = useDriver(new ControlledDriver());
+        const row = createRow();
+        const { provider } = createRowBackedProvider(row);
+        claimRowAfterFirstLoad(provider, row);
+
+        expect(await IdentityClaimEngineServer.Instance.RevokeClaim(row.ID, admin, provider)).toBe(true);
+
+        expect(row.Status).toBe('Revoked');
+        expect(driver.onRevokeCalled).toBe(true);
+    });
+
+    it('runs OnRevoke once when two callers revoke the same claim', async () => {
+        const engine = IdentityClaimEngineServer.Instance;
+        const driver = useDriver(new ControlledDriver());
+        const row = createRow({ Status: 'Claimed' });
         const { provider } = createRowBackedProvider(row);
 
-        // Simulate Load reading Pending right before another worker transitions the DB row to Claimed
-        const staleEntity = createClaimObjectBackedByRow(row);
-        staleEntity.Load = vi.fn(async () => {
-            staleEntity.Status = 'Pending';
-            row.Status = 'Claimed';
-            return true;
-        });
-        (provider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi.fn(
-            async () => staleEntity
-        );
+        const results = await Promise.all([
+            engine.RevokeClaim(row.ID, admin, provider),
+            engine.RevokeClaim(row.ID, admin, provider)
+        ]);
 
-        await engine.RevokeClaim('claim-item-2', createUser('user-b', 'user-b@example.com'), provider);
-
-        expect(row.Status).toBe('Claimed');
-        expect(driver.onRevokeCalled).toBe(false);
-        expect(staleEntity.Save).not.toHaveBeenCalled();
+        expect([...results].sort()).toEqual([false, true]);
+        expect(driver.events).toEqual(['onRevoke']);
     });
 
     it('does not overwrite a concurrently Claimed row to Expired when RedeemClaim sees a stale expired load', async () => {
-        const engine = IdentityClaimEngineServer.Instance;
-        const driver = new ControlledDriver(false);
-        vi.spyOn(IdentityClaimEngine.Instance, 'GetDriverInstance').mockReturnValue(driver);
+        useDriver(new ControlledDriver());
+        const row = createRow({ ExpiresAt: new Date(Date.now() - 5_000) });
+        const { provider } = createRowBackedProvider(row);
+        const staleEntity = claimRowAfterFirstLoad(provider, row);
 
-        const row: SimulatedClaimRow = {
-            ID: 'claim-item-3',
-            ClaimTypeID: claimTypeId,
-            Status: 'Pending',
-            ExpiresAt: new Date(Date.now() - 5_000),
-            NormalizedEmail: 'user-a@example.com',
-            MagicLinkInviteID: null,
-            MetadataJSON: null,
-            ClaimedAt: null,
-            ClaimedByUserID: null
-        };
-        const { provider, executeSQL } = createRowBackedProvider(row);
-
-        // Simulate Load observing Pending with past ExpiresAt, while DB row concurrently became Claimed
-        const staleEntity = createClaimObjectBackedByRow(row);
-        staleEntity.Load = vi.fn(async () => {
-            staleEntity.Status = 'Pending';
-            staleEntity.ExpiresAt = new Date(Date.now() - 5_000);
-            row.Status = 'Claimed';
-            return true;
-        });
-        (provider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi.fn(
-            async () => staleEntity
-        );
-
-        const result = await engine.RedeemClaim('claim-item-3', createUser(), provider);
+        const result = await IdentityClaimEngineServer.Instance.RedeemClaim(row.ID, createUser(), provider);
 
         expect(result.Success).toBe(false);
         expect(row.Status).toBe('Claimed');
         expect(staleEntity.Save).not.toHaveBeenCalled();
-        expect(executeSQL).toHaveBeenCalled();
     });
 
-    it('transitions a Pending expired claim to Expired via conditional PostgreSQL update', async () => {
-        const engine = IdentityClaimEngineServer.Instance;
-        const driver = new ControlledDriver(false);
-        vi.spyOn(IdentityClaimEngine.Instance, 'GetDriverInstance').mockReturnValue(driver);
+    it.each([
+        ['postgresql', 'FOR UPDATE'],
+        ['sqlserver', 'WITH (UPDLOCK, ROWLOCK)']
+    ] as const)('expires a Pending claim through Save() under a row lock on %s', async (platform, lockClause) => {
+        useDriver(new ControlledDriver());
+        const row = createRow({ ExpiresAt: new Date(Date.now() - 5_000) });
+        const { provider, executeSQL, claims } = createRowBackedProvider(row, platform);
 
-        const row: SimulatedClaimRow = {
-            ID: 'claim-item-4',
-            ClaimTypeID: claimTypeId,
-            Status: 'Pending',
-            ExpiresAt: new Date(Date.now() - 5_000),
-            NormalizedEmail: 'user-a@example.com',
-            MagicLinkInviteID: null,
-            MetadataJSON: null,
-            ClaimedAt: null,
-            ClaimedByUserID: null
-        };
-        const { provider, executeSQL } = createRowBackedProvider(row, 'postgresql');
+        const result = await IdentityClaimEngineServer.Instance.RedeemClaim(row.ID, createUser(), provider);
 
-        const result = await engine.RedeemClaim('claim-item-4', createUser(), provider);
-
-        expect(result.Success).toBe(false);
+        expect(result).toEqual({ Success: false, ErrorMessage: 'Claim has expired' });
         expect(row.Status).toBe('Expired');
+        expect(claims[0].Save).toHaveBeenCalledTimes(1);
         expect(executeSQL).toHaveBeenCalledTimes(1);
-        expect(executeSQL.mock.calls[0][0]).toContain(`"Status" = 'Expired'`);
-        expect(executeSQL.mock.calls[0][0]).toContain(`"Status" = 'Pending'`);
+        expect(executeSQL.mock.calls[0][0]).toContain(lockClause);
+    });
+
+    it('compares and stores claim times as instants on PostgreSQL', async () => {
+        useDriver(new ControlledDriver());
+        const { provider, executeSQL } = createRowBackedProvider(createRow(), 'postgresql');
+
+        const result = await IdentityClaimEngineServer.Instance.RedeemClaim('claim-item-1', createUser(), provider);
+
+        expect(result.Success).toBe(true);
+        const sql = String(executeSQL.mock.calls[0][0]);
+        expect(sql).toContain('"ClaimedAt" = now()');
+        expect(sql).toContain('"ExpiresAt" > now()');
+        expect(sql).not.toContain('AT TIME ZONE');
     });
 });

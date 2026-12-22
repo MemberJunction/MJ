@@ -282,7 +282,7 @@ describe('VisualPerceptionPump', () => {
             await vi.advanceTimersByTimeAsync(1000);
             expect(h.captures.count).toBe(2);
             pending[1].resolve('f2');
-            await Promise.resolve();
+            await vi.advanceTimersByTimeAsync(0);
             expect(h.pushed).toEqual(['f1', 'f2']);
             expect(h.reports[1]).toEqual({ frame: 'f2', reason: 'settle', changeId: 2 });
         });
@@ -463,5 +463,51 @@ describe('VisualPerceptionPump', () => {
             await second;
             expect(h.pushed).toEqual(['f2']);
         });
+    });
+
+    it('a capture that never returns does not stop later changes from being shown', async () => {
+        vi.setSystemTime(10_000);
+        let calls = 0;
+        const h = makeHarness({
+            CaptureFrame: () => (++calls === 1 ? new Promise<string | null>(() => undefined) : Promise.resolve('f2')),
+        });
+        void h.pump.OnChange();
+        void h.pump.OnChange(); // arrives while the capture hangs
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(h.pushed).toEqual(['f2']);
+        expect(h.errors).toEqual(['change']);
+    });
+
+    it('sends the change frame when the confirmation that replaced its capture gets no frame', async () => {
+        vi.setSystemTime(10_000);
+        let calls = 0;
+        let release!: (v: string) => void;
+        const h = makeHarness({
+            CaptureFrame: () => {
+                calls++;
+                if (calls === 1) {
+                    return new Promise<string | null>((r) => { release = r; });
+                }
+                return Promise.resolve(calls === 2 ? null : 'f3');
+            },
+        });
+        const change = h.pump.OnChange();
+        await h.pump.Confirm();
+        release('f1');
+        await change;
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.pushed).toEqual(['f3']);
+        expect(h.notes).toEqual([]);
+    });
+
+    it('sends the change frame when the confirmation that cancelled its settle gets no frame', async () => {
+        vi.setSystemTime(10_000);
+        const frames: Array<string | null> = ['f1', null, 'f3'];
+        const h = makeHarness({ CaptureFrame: async () => frames.shift() ?? null });
+        await h.pump.OnChange();
+        await h.pump.OnChange(); // arms the settle
+        await h.pump.Confirm();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(h.pushed).toEqual(['f1', 'f3']);
     });
 });

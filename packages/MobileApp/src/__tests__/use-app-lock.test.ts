@@ -26,6 +26,8 @@ const harness = vi.hoisted(() => {
     let pendingEffects: Array<() => void> = [];
     let currentRender: (() => void) | null = null;
     let mounted = false;
+    let runningEffects = false;
+    let renderRequested = false;
 
     const appState = {
         currentState: 'active' as AppStateStatus,
@@ -42,8 +44,11 @@ const harness = vi.hoisted(() => {
         return next.some((v, i) => !Object.is(v, prev[i]));
     };
 
+    const platform = { OS: 'ios' };
+
     return {
         appState,
+        platform,
         bio,
         reset() {
             stateSlots.length = 0;
@@ -53,7 +58,10 @@ const harness = vi.hoisted(() => {
             pendingEffects = [];
             currentRender = null;
             mounted = false;
+            runningEffects = false;
+            renderRequested = false;
             appState.currentState = 'active';
+            platform.OS = 'ios';
             appState.listeners.clear();
             bio.isAvailable.mockReset();
             bio.authenticate.mockReset();
@@ -70,7 +78,13 @@ const harness = vi.hoisted(() => {
             pendingEffects = [];
             const result = renderFn();
             const toRun = pendingEffects.splice(0);
+            runningEffects = true;
             for (const run of toRun) run();
+            runningEffects = false;
+            if (renderRequested) {
+                renderRequested = false;
+                currentRender();
+            }
             return result;
         },
         unmount() {
@@ -98,7 +112,9 @@ const harness = vi.hoisted(() => {
                 const value = typeof next === 'function' ? (next as (p: T) => T)(prev) : next;
                 if (!Object.is(prev, value)) {
                     stateSlots[idx] = value;
-                    if (mounted && currentRender) {
+                    if (runningEffects) {
+                        renderRequested = true; // React renders again once every effect of this pass has run
+                    } else if (mounted && currentRender) {
                         currentRender();
                     }
                 }
@@ -157,7 +173,11 @@ vi.mock('react-native', () => ({
             };
         },
     },
-    Platform: { OS: 'ios' },
+    Platform: {
+        get OS() {
+            return harness.platform.OS;
+        },
+    },
 }));
 
 const prefStore = vi.hoisted(() => {
@@ -338,5 +358,77 @@ describe('UseAppLock lifecycle state transitions', () => {
         await flushMicrotasks();
 
         expect(latest.State).toBe('authenticating');
+    });
+});
+
+describe('UseAppLock on Android, where the credential prompt pauses the app', () => {
+    function renderWithPrompt(): { prompt: ReturnType<typeof deferred<boolean>>; lock: () => AppLock } {
+        harness.platform.OS = 'android';
+        const prompt = deferred<boolean>();
+        harness.bio.isAvailable.mockResolvedValue(true);
+        harness.bio.authenticate.mockReturnValueOnce(prompt.promise).mockReturnValue(new Promise<boolean>(() => undefined));
+        let latest!: AppLock;
+        harness.runRender(() => {
+            latest = UseAppLock();
+            return latest;
+        });
+        return { prompt, lock: () => latest };
+    }
+
+    it.each(['before', 'after'] as const)('unlocks when the prompt succeeds %s the app is active again', async (order) => {
+        const { prompt, lock } = renderWithPrompt();
+        await flushMicrotasks();
+        harness.emitAppState('background');
+        expect(lock().State).not.toBe('unlocked');
+
+        if (order === 'after') harness.emitAppState('active');
+        prompt.resolve(true);
+        await flushMicrotasks();
+        if (order === 'before') harness.emitAppState('active');
+        await flushMicrotasks();
+
+        expect(lock().State).toBe('unlocked');
+        expect(harness.bio.authenticate).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not prompt again by itself when the user cancels the prompt', async () => {
+        const { prompt, lock } = renderWithPrompt();
+        await flushMicrotasks();
+        harness.emitAppState('background');
+        prompt.resolve(false);
+        await flushMicrotasks();
+        harness.emitAppState('active');
+        await flushMicrotasks();
+
+        expect(lock().State).toBe('locked');
+        expect(harness.bio.authenticate).toHaveBeenCalledTimes(1);
+    });
+
+    it('stays locked when the app goes to background again after returning from the prompt', async () => {
+        const { prompt, lock } = renderWithPrompt();
+        await flushMicrotasks();
+        harness.emitAppState('background');
+        harness.emitAppState('active');
+        harness.emitAppState('background');
+        prompt.resolve(true);
+        await flushMicrotasks();
+
+        expect(lock().State).toBe('locked');
+    });
+
+    it('locks and prompts again after a background that follows a successful unlock', async () => {
+        const { prompt, lock } = renderWithPrompt();
+        await flushMicrotasks();
+        harness.emitAppState('background');
+        prompt.resolve(true);
+        await flushMicrotasks();
+        harness.emitAppState('active');
+        expect(lock().State).toBe('unlocked');
+
+        harness.emitAppState('background');
+        expect(lock().State).toBe('locked');
+        harness.emitAppState('active');
+        await flushMicrotasks();
+        expect(harness.bio.authenticate).toHaveBeenCalledTimes(2);
     });
 });
