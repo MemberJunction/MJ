@@ -3,7 +3,13 @@
   "version": "6.3.0-edge.6",
   "description": "Pure L0 framework-free, MJ-free display core: canonical dataset schema, persisted display configuration, smart defaults, availability evaluator, 13 projection & layout engines (including deterministic CPM Gantt, Graph, and Hierarchy), CSS design tokens, and catalog gates G1-G7.",
   "type": "module",
-  "mjUILayer": "runtime",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./events": "L0",
+    "./catalog": "L0",
+    "./dom": "L1"
+  },
   "sideEffects": false,
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
@@ -28,6 +34,10 @@
       "types": "./dist/catalog/index.d.ts",
       "default": "./dist/catalog/index.js"
     },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    },
     "./display-tokens.css": "./styles/display-tokens.css",
     "./styles/*": "./styles/*",
     "./displays.json": "./catalog/displays.json",
@@ -35,10 +45,10 @@
   },
   "scripts": {
     "clean": "rimraf dist",
-    "build": "pnpm run clean && tsc",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:types": "tsc --noEmit",
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json",
     "catalog:generate": "node dist/catalog/cli.js generate",
     "gates:run": "node dist/catalog/cli.js gates"
   },
