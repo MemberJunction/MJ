@@ -278,6 +278,7 @@ export class ViewOperationsHandler {
             md.Entities,
             ClientClauseScreen.DialectFor(provider),
             user,
+            md.Entities.find((e) => e.Name.trim().toLowerCase() === params.EntityName.trim().toLowerCase()),
         );
     }
 }

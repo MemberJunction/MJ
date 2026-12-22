@@ -2873,7 +2873,7 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             const sessionUser = sessionContext.user;
             const extraFilter = props.extraFilter ? props.extraFilter as string : undefined;
             const orderBy = props.orderBy ? props.orderBy as string : undefined;
-            const refusal = clientClauseRefusal(extraFilter, orderBy, sessionUser);
+            const refusal = clientClauseRefusal(extraFilter, orderBy, sessionUser, entity);
             if (refusal) {
                 return JSON.stringify({ Success: false, Results: [], ErrorMessage: refusal });
             }
@@ -2895,7 +2895,7 @@ export function addEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
  * Screens a caller's filter and sort as the GraphQL and REST view routes do. Returns the refusal
  * message, or null when both clauses pass.
  */
-function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo): string | null {
+function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | undefined, user: UserInfo, entity: EntityInfo): string | null {
     const md = new Metadata(); // global-provider-ok: MCP server bootstrap
     try {
         ClientClauseScreen.ScreenViewClauses(
@@ -2903,6 +2903,7 @@ function clientClauseRefusal(extraFilter: string | undefined, orderBy: string | 
             md.Entities,
             ClientClauseScreen.DialectFor(Metadata.Provider), // global-provider-ok: MCP server bootstrap
             user,
+            entity,
         );
         return null;
     } catch (error) {
