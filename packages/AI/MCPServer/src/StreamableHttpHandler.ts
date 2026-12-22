@@ -17,7 +17,12 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { SendAuthErrorResponse, ToSessionContext } from './auth/AuthGate.js';
 import type { AuthResult, MCPSessionContext } from './auth/types.js';
-import { AdmitToSession, SendSessionNotFound } from './SessionAccess.js';
+import {
+    AdmitToSession,
+    CreateRequestScopedSessionContext,
+    RunWithSessionContext,
+    SendSessionNotFound,
+} from './SessionAccess.js';
 import { ReleaseUnstoredStreamableSession, StreamableSessionStore } from './StreamableSessionStore.js';
 
 /** The largest request body read while deciding whether a request opens a session; the MCP SDK's own limit. */
@@ -67,7 +72,7 @@ export function CreateStreamableHttpHandler(options: StreamableHttpHandlerOption
                 SendSessionNotFound(res);
                 return;
             }
-            await forwardToSession(transport, sessionId, req, res);
+            await RunWithSessionContext(caller, () => forwardToSession(transport, sessionId, req, res));
             return;
         }
 
@@ -158,20 +163,36 @@ async function startSession(
     let mcpServer: McpServer | null = null;
     let transport: StreamableHTTPServerTransport | null = null;
     let sessionStored = false;
+    let closed = false;
+    let registeredSessionId: string | null = null;
 
     try {
         // Create a new MCP server for this session
-        mcpServer = new McpServer({
+        const createdServer = new McpServer({
             name: "MemberJunction",
             version: "1.0.0"
         });
+        mcpServer = createdServer;
 
-        // Register all tools with user-scoped context
-        await options.RegisterTools(mcpServer, sessionContext);
+        // Register all tools with a request-scoped context view so concurrent calls read their own credentials
+        const scopedSessionContext = CreateRequestScopedSessionContext(sessionContext);
+        await options.RegisterTools(createdServer, scopedSessionContext);
 
-        // Create Streamable HTTP transport with session ID generation
+        // Register the session in onsessioninitialized so the store has it before the SDK writes
+        // the HTTP 200 response headers containing Mcp-Session-Id.
         const newTransport = new StreamableHTTPServerTransport({
-            sessionIdGenerator: () => randomUUID()
+            sessionIdGenerator: () => randomUUID(),
+            onsessioninitialized: (newSessionId: string) => {
+                if (closed) {
+                    return;
+                }
+                registeredSessionId = newSessionId;
+                sessionContexts.set(newTransport, sessionContext);
+                options.Sessions.Add(newSessionId, { Transport: newTransport, Server: createdServer });
+                sessionStored = true;
+                // Log only a truncated session ID prefix — the full ID is a credential-like token
+                console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId.substring(0, 8)}…`);
+            },
         });
         transport = newTransport;
 
@@ -180,33 +201,33 @@ async function startSession(
         // already set with its own close handling, so assigning afterwards replaces that
         // chain and the McpServer never learns its transport closed.
         newTransport.onclose = () => {
-            const sid = newTransport.sessionId;
+            closed = true;
+            const sid = registeredSessionId ?? newTransport.sessionId;
             if (sid) {
                 options.Sessions.Remove(sid);
             }
+            sessionContexts.delete(newTransport);
         };
 
         // Connect the server to the transport
-        await mcpServer.connect(newTransport);
+        await createdServer.connect(newTransport);
 
-        // Handle the current request
-        // Pass the parsed body to help the SDK recognize the initialize request
-        await newTransport.handleRequest(req, res, body);
+        // Handle the current request within the caller's request-scoped context
+        await RunWithSessionContext(sessionContext, () => newTransport.handleRequest(req, res, body));
 
-        // Store the session after successful request handling
-        const newSessionId = newTransport.sessionId;
-        if (newSessionId) {
-            options.Sessions.Add(newSessionId, { Transport: newTransport, Server: mcpServer });
-            sessionContexts.set(newTransport, sessionContext);
-            sessionStored = true;
-            // Log only a truncated session ID prefix — the full ID is a credential-like token
-            console.log(`[StreamableHTTP] New session for ${sessionContext.user.Email}: ${newSessionId.substring(0, 8)}…`);
-        } else {
+        if (!sessionStored && !closed) {
             console.warn(`[StreamableHTTP] WARNING: No session ID assigned after handleRequest`);
         }
     } catch (error) {
         console.error('[StreamableHTTP] Connection error:', error);
         if (!res.headersSent) {
+            if (registeredSessionId) {
+                options.Sessions.Remove(registeredSessionId);
+                if (transport) {
+                    sessionContexts.delete(transport);
+                }
+                sessionStored = false;
+            }
             res.status(500).json({
                 error: 'internal_error',
                 message: error instanceof Error ? error.message : 'Connection failed'
