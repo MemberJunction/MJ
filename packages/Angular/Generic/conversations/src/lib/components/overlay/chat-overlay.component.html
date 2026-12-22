@@ -2,6 +2,7 @@
     @let onCall = RealtimeSession.Active$ | async;
     @if (State === 'collapsed' && onCall) {
         @let controlling = (TabControl.State$ | async)?.Enabled;
+        @if (!SuppressLiveCallPill || controlling) {
         <div #callPill class="chat-overlay-live-call" data-mj-tab-control-exclude
              [class.chat-overlay-live-call--controlling]="controlling"
              [style.--call-header]="TopBoundaryPx + 'px'"
@@ -46,6 +47,7 @@
                         (click)="TabControl.Revoke()">Stop control</button>
             }
         </div>
+        }
     } @else if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
              data-mj-tour-anchor="core.shell.chat"
