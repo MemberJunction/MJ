@@ -658,12 +658,6 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
         if (this.tourHost) {
           this.tourHost.SetProvider(this.ProviderToUse);
           void this.tourHost.EnsureToolkit();
-          this.tourHost.VoiceGuideActive$
-            .pipe(takeUntil(this.destroy$))
-            .subscribe((active) => {
-              this.TourVoiceGuideActive = active;
-              this.cdr.markForCheck();
-            });
         }
         this.cdr.detectChanges();
 
@@ -868,6 +862,12 @@ export class MJExplorerAppComponent extends BaseAngularComponent implements OnIn
     if (this.tourHost) {
       this.tourHost.SetProvider(this.ProviderToUse);
       this.attachTourAgentBridge();
+      this.tourHost.VoiceGuideActive$
+        .pipe(takeUntil(this.destroy$))
+        .subscribe((active) => {
+          this.TourVoiceGuideActive = active;
+          this.cdr.markForCheck();
+        });
     }
     this.uiCommandHandler?.ActionableCommandRequested
       .pipe(takeUntil(this.destroy$))

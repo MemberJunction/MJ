@@ -695,11 +695,13 @@ export class MJTourHostComponent
               }))
           : undefined;
         const outgoingSteps = this.activeSession?.GetOutgoingSteps() ?? [];
+        const anchorKey = step.Anchor?.Key?.trim() || undefined;
         return {
           TourKey: view.TourKey,
           TourName: view.TourName,
           StepKey: step.StepKey,
           StepTitle: step.Title,
+          ...(anchorKey ? { AnchorKey: anchorKey } : {}),
           StepBody: step.Body,
           StepType: step.StepType,
           StepIndex: step.StepIndex,

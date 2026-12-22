@@ -186,7 +186,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     | null
     | undefined = undefined;
   private activeTourIsPreview = false;
-  private replacingActiveTour = false;
+  private readonly replacingRunIds = new Set<string>();
   private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
   private sessionViewSub: Subscription | null = null;
@@ -983,7 +983,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         view.Status === 'Abandoned' ||
         view.Status === 'Failed'
       ) {
-        const isReplacement = this.replacingActiveTour;
+        const isReplacement = this.replacingRunIds.has(view.RunID);
         if (
           view.Status === 'Dismissed' &&
           !isReplacement &&
@@ -1140,7 +1140,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     if (this.tourHostComponent) {
       this.simulatedRolesOverride = options.SimulatedRoles ?? null;
       const eligibleTours = await this.GetEligibleTours(false);
-      this.replacingActiveTour = true;
+      const priorRunId =
+        this.activeSessionSubject.getValue()?.RunID ??
+        this.tourHostComponent.ActiveSession?.RunID ??
+        null;
+      if (priorRunId) {
+        this.replacingRunIds.add(priorRunId);
+      }
       let started = false;
       try {
         started = await this.tourHostComponent.Start(tour, {
@@ -1151,16 +1157,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
           EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
         });
       } finally {
-        this.replacingActiveTour = false;
+        if (priorRunId) {
+          this.replacingRunIds.delete(priorRunId);
+        }
       }
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {
-        this.activeTourIsPreview = false;
-        this.simulatedRolesOverride = null;
-        if (!this.isTourInProgress()) {
-          this.agentBridge?.ClearSessionTools();
-          this.voiceStartedByTour = false;
-        }
+        this.handleFailedTourStartCleanup(options.LaunchSource);
         return null;
       }
       toolkit.SetActiveSession(session, this.tourHostComponent.ActiveDirectorToken ?? undefined);
@@ -1171,11 +1174,11 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
     const priorSession = this.activeSessionSubject.getValue();
     if (priorSession && priorSession.SessionView.Status === 'In Progress') {
-      this.replacingActiveTour = true;
+      this.replacingRunIds.add(priorSession.RunID);
       try {
         await priorSession.Dismiss('replaced');
       } finally {
-        this.replacingActiveTour = false;
+        this.replacingRunIds.delete(priorSession.RunID);
       }
     }
 
@@ -1198,18 +1201,33 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     const directorToken = session.AttachDirector(preferredMode);
     const started = await session.Start();
     if (!started) {
-      this.activeTourIsPreview = false;
-      this.simulatedRolesOverride = null;
-      if (!this.isTourInProgress()) {
-        this.agentBridge?.ClearSessionTools();
-        this.voiceStartedByTour = false;
-      }
+      this.handleFailedTourStartCleanup(options.LaunchSource);
       return null;
     }
 
     toolkit.SetActiveSession(session, directorToken);
     this.syncRealtimeSessionOnTourStart(preferredMode);
     return session;
+  }
+
+  private handleFailedTourStartCleanup(launchSource?: TourLaunchSource): void {
+    this.activeTourIsPreview = false;
+    this.simulatedRolesOverride = null;
+    if (!this.isTourInProgress()) {
+      this.agentBridge?.ClearSessionTools();
+      if (this.voiceStartedByTour) {
+        // When an agent-triggered tour switch fails, transfer the call to the normal overlay
+        // so Sage can explain why the next tour could not start; for non-agent switches, end
+        // the tour-launched call so the microphone is not left open with no tour card.
+        const shouldEnd =
+          launchSource !== 'Agent' &&
+          (this.isRealtimeActive || this.voiceGuideConnectingSubject.getValue());
+        this.voiceStartedByTour = false;
+        if (shouldEnd) {
+          void this.realtimeSession?.EndRealtimeSession('explicit');
+        }
+      }
+    }
   }
 
   private syncRealtimeSessionOnTourStart(preferredMode: TourSessionGuideMode): void {
@@ -1707,8 +1725,28 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 function formatVoiceStartError(error: unknown): string {
   const errName = error instanceof Error ? error.name : '';
   const errMsg = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
-  if (errName === 'NotAllowedError' || /permission denied|microphone.*denied|notallowederror/i.test(errMsg)) {
+  const lower = errMsg.toLowerCase();
+  if (
+    errName === 'NotAllowedError' ||
+    lower.includes('permission denied') ||
+    lower.includes('notallowederror') ||
+    (lower.includes('microphone') && lower.includes('denied'))
+  ) {
     return 'Microphone permission is required for Sage Voice Guide. Allow mic access in your browser and try again.';
+  }
+  if (
+    errName === 'NotFoundError' ||
+    lower.includes('notfounderror') ||
+    lower.includes('requested device not found')
+  ) {
+    return 'No microphone was found for Sage Voice Guide. Connect a microphone and try again.';
+  }
+  if (
+    errName === 'NotReadableError' ||
+    lower.includes('notreadableerror') ||
+    lower.includes('device in use')
+  ) {
+    return 'Your microphone is currently in use by another app or tab. Close it and try Sage Voice Guide again.';
   }
   if (errMsg.trim().length > 0) {
     return `Could not start Sage Voice Guide: ${errMsg}`;

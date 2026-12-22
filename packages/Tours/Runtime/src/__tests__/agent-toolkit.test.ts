@@ -249,10 +249,13 @@ describe('TourAgentToolkit', () => {
         expect(needConfirm['Success']).toBe(false);
         expect(needConfirm['RequiresConfirmation']).toBe(true);
         expect(needConfirm['ConfirmationPrompt']).toBe('Update stage to Closed Won?');
+        expect(needConfirm['Error']).toBe('Update stage to Closed Won?');
+        expect(needConfirm['ErrorMessage']).toBe('Update stage to Closed Won?');
 
         const selfConfirmBlocked = await byName.get('TourDemonstrateStep')!.Handler({ ConfirmedMutation: true });
         expect(selfConfirmBlocked['Success']).toBe(false);
         expect(selfConfirmBlocked['RequiresConfirmation']).toBe(true);
+        expect(selfConfirmBlocked['ErrorMessage']).toBe('Update stage to Closed Won?');
         expect(byName.get('TourDemonstrateStep')!.InputSchema.properties).toEqual({});
 
         // UI-driven confirmation directly on TourSession succeeds and advances to done-step
@@ -360,5 +363,58 @@ describe('TourAgentToolkit', () => {
         expect(unanchoredHighlight['Success']).toBe(false);
         expect(String(unanchoredHighlight['ErrorMessage'])).toContain('AnchorKey is required');
         expect(String(unanchoredHighlight['ErrorMessage'])).toContain('sales.deals.stage');
+    });
+
+    it('does not carry a stale prior director token when a custom StartTour callback returns a new session without calling SetActiveSession', async () => {
+        const { host, anchorBridge, store } = makeToolkitFixture();
+        const tourA: TourDefinition = {
+            TourKey: 'tour.a',
+            Name: 'Tour A',
+            Status: 'Active',
+            Steps: [{ StepKey: 'a1', Sequence: 10, StepType: 'Modal', Title: 'A1' }],
+            Paths: [],
+        };
+        const tourB: TourDefinition = {
+            TourKey: 'tour.b',
+            Name: 'Tour B',
+            Status: 'Active',
+            Steps: [
+                { StepKey: 'b1', Sequence: 10, StepType: 'Modal', Title: 'B1' },
+                { StepKey: 'b2', Sequence: 20, StepType: 'Modal', Title: 'B2' },
+            ],
+            Paths: [{ FromStepKey: 'b1', ToStepKey: 'b2' }],
+        };
+        const source = new InlineTourSource([tourA, tourB]);
+
+        let currentStarter: ((req: { TourKey: string }) => Promise<TourSession | null>) | null = null;
+        const toolkit = new TourAgentToolkit({
+            Host: host,
+            DefinitionSource: source,
+            ProgressStore: store,
+            AnchorBridge: anchorBridge,
+            StartTour: async (req) => (currentStarter ? currentStarter(req) : null),
+        });
+
+        // First tour registers its director token on the toolkit
+        const sessionA = new TourSession({ Tour: tourA, Host: host, ProgressStore: store, GuideMode: 'Voice' });
+        const tokenA = sessionA.AttachDirector('Voice');
+        await sessionA.Start();
+        toolkit.SetActiveSession(sessionA, tokenA);
+
+        // Custom StartTour for Tour B returns sessionB WITHOUT calling toolkit.SetActiveSession
+        currentStarter = async () => {
+            const sessionB = new TourSession({ Tour: tourB, Host: host, ProgressStore: store, GuideMode: 'Voice' });
+            sessionB.AttachDirector('Voice');
+            await sessionB.Start();
+            return sessionB;
+        };
+        const startRes = await toolkit.GetGlobalTools().find((t) => t.Name === 'StartTour')!.Handler({ TourKey: 'tour.b' });
+        expect(startRes['Success']).toBe(true);
+        expect(toolkit.ActiveSession?.Tour.TourKey).toBe('tour.b');
+
+        // Director-only TourGoToStep must fail rather than reusing tokenA from sessionA
+        const goToRes = await toolkit.GetSessionTools().find((t) => t.Name === 'TourGoToStep')!.Handler({ StepKey: 'b2' });
+        expect(goToRes['Success']).toBe(false);
+        expect(String(goToRes['ErrorMessage'])).toBeTruthy();
     });
 });

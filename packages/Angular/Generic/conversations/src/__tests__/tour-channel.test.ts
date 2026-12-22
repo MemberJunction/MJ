@@ -677,4 +677,144 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('tracks demonstrateStep as agent-initiated so step transitions attribute to agent without cancelling speech or double-narrating', async () => {
+    vi.useFakeTimers();
+    try {
+      RegisterTourRealtimeBridge(null);
+      const notes: string[] = [];
+      const spoken: string[] = [];
+      const cancelCalls: number[] = [];
+      let demoListeners: Array<(evt: TourChannelBridgeEvent) => void> = [];
+      let currentStep: TourChannelActiveStepState = {
+        TourKey: 'core.welcome',
+        TourName: 'Welcome',
+        StepKey: 'demo-step',
+        StepTitle: 'Try the filter',
+        AnchorKey: 'core.views.filter',
+        StepIndex: 1,
+        StepCount: 3,
+        Mode: 'Show',
+        DirectorType: 'Voice',
+      };
+
+      RegisterTourRealtimeBridge({
+        GetActiveStep: () => currentStep,
+        GetVisibleAnchors: () => [
+          { AnchorKey: 'core.views.filter', Strategy: 'Registered', AccessibleName: 'Filter bar' },
+        ],
+        Highlight: async () => ({ Success: true }),
+        GoToStep: async () => ({ Success: true }),
+        PrepareStep: async () => ({ Success: true }),
+        DemonstrateStep: async () => {
+          demoListeners.forEach((l) =>
+            l({ Kind: 'step_completed', TourKey: 'core.welcome', StepKey: 'demo-step', StepTitle: 'Try the filter' }),
+          );
+          currentStep = {
+            ...currentStep,
+            StepKey: 'wrap-up',
+            StepTitle: 'Wrap up',
+            AnchorKey: undefined,
+            StepIndex: 2,
+          };
+          demoListeners.forEach((l) =>
+            l({ Kind: 'step_entered', TourKey: 'core.welcome', StepKey: 'wrap-up', StepTitle: 'Wrap up' }),
+          );
+          return { Success: true };
+        },
+        SubscribeEvents: (listener) => {
+          demoListeners.push(listener);
+          return () => {
+            demoListeners = demoListeners.filter((l) => l !== listener);
+          };
+        },
+      });
+
+      const channel = new TourChannel();
+      channel.Initialize({
+        ...createChannelContext(spoken),
+        SendContextNote: (text) => notes.push(text),
+        CancelActiveResponse: () => cancelCalls.push(1),
+      });
+      channel.OnControlChannelLive();
+      notes.length = 0;
+      spoken.length = 0;
+      cancelCalls.length = 0;
+
+      const res = await channel.ApplyVerb('demonstrateStep', {}, 'agent');
+      expect(res.Success).toBe(true);
+      expect(res.Result).toMatchObject({
+        demonstrated: true,
+        activeStep: { StepKey: 'wrap-up', StepTitle: 'Wrap up' },
+        visibleAnchors: [{ AnchorKey: 'core.views.filter', AccessibleName: 'Filter bar' }],
+        __mj_scheduling: 'WHEN_IDLE',
+      });
+      expect(cancelCalls).toEqual([]);
+      expect(spoken).toEqual([]);
+      vi.advanceTimersByTime(2000);
+      expect(notes).toEqual([]);
+
+      channel.Dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows omitting anchorKey on highlight to spotlight the active step anchor and surfaces visible anchors when unanchored', async () => {
+    const channel = new TourChannel();
+    const highlightVerb = channel.GetDescriptor().Verbs.find((v) => v.Name === 'highlight');
+    expect(highlightVerb).toBeDefined();
+    expect(highlightVerb?.ParametersSchema['required']).toBeUndefined();
+
+    const highlightCalls: Array<{ anchorKey: string; caption?: string }> = [];
+    let currentStep: TourChannelActiveStepState = {
+      TourKey: 'core.welcome',
+      TourName: 'Welcome',
+      StepKey: 'app-switcher',
+      StepTitle: 'Switch Apps',
+      AnchorKey: 'core.shell.app-switcher',
+      StepIndex: 1,
+      StepCount: 3,
+      Mode: 'Guide',
+      DirectorType: 'Voice',
+    };
+
+    RegisterTourRealtimeBridge({
+      GetActiveStep: () => currentStep,
+      GetVisibleAnchors: () => [
+        { AnchorKey: 'core.shell.app-switcher', Strategy: 'Registered', AccessibleName: 'Application switcher' },
+      ],
+      Highlight: async (anchorKey, caption) => {
+        highlightCalls.push({ anchorKey, caption });
+        return { Success: true };
+      },
+      GoToStep: async () => ({ Success: true }),
+      PrepareStep: async () => ({ Success: true }),
+      SubscribeEvents: () => () => undefined,
+    });
+
+    channel.Initialize(createChannelContext([]));
+
+    // Omitting anchorKey defaults to activeStep.AnchorKey and StepTitle caption
+    const fallbackRes = await channel.ApplyVerb('highlight', {}, 'agent');
+    expect(fallbackRes.Success).toBe(true);
+    expect(fallbackRes.Result).toMatchObject({
+      highlighted: true,
+      anchorKey: 'core.shell.app-switcher',
+      caption: 'Switch Apps',
+      __mj_scheduling: 'WHEN_IDLE',
+    });
+    expect(highlightCalls[0]).toEqual({ anchorKey: 'core.shell.app-switcher', caption: 'Switch Apps' });
+    expect(channel.ValidateState()).toEqual([]);
+
+    // On an unanchored step with omitted anchorKey, returns invalid_params listing visible anchors
+    currentStep = { ...currentStep, StepKey: 'modal-intro', AnchorKey: undefined };
+    const missingRes = await channel.ApplyVerb('highlight', {}, 'agent');
+    expect(missingRes.Success).toBe(false);
+    expect(missingRes.ErrorCode).toBe('invalid_params');
+    expect(missingRes.Error).toContain('Visible anchors:');
+    expect(missingRes.Error).toContain('core.shell.app-switcher');
+
+    channel.Dispose();
+  });
 });

@@ -52,6 +52,7 @@ export interface TourChannelActiveStepState {
   TourName: string;
   StepKey: string;
   StepTitle: string;
+  AnchorKey?: string;
   StepBody?: string;
   StepType?: string;
   StepIndex: number;
@@ -182,6 +183,7 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
           TourName: { type: 'string' },
           StepKey: { type: 'string' },
           StepTitle: { type: 'string' },
+          AnchorKey: { type: 'string' },
           StepBody: { type: 'string' },
           StepType: { type: 'string' },
           StepIndex: { type: 'number' },
@@ -239,15 +241,18 @@ const TOUR_CHANNEL_DESCRIPTOR: RealtimeChannelDescriptor = {
   Verbs: [
     {
       Name: 'highlight',
-      Description: 'Spotlight a currently visible anchor with an optional short caption. Fails if the anchor is not visible.',
+      Description:
+        'Spotlight a currently visible anchor with an optional short caption. Defaults to the current step anchor when anchorKey is omitted. Fails if the anchor is not visible.',
       ParametersSchema: {
         type: 'object',
         properties: {
-          anchorKey: { type: 'string', description: 'AnchorKey from visibleAnchors.' },
+          anchorKey: {
+            type: 'string',
+            description: 'Optional AnchorKey from visibleAnchors; defaults to the active step anchor when omitted.',
+          },
           caption: { type: 'string', description: 'Optional concise caption to display.' },
           durationMs: { type: 'number', description: 'Optional spotlight duration in milliseconds.' },
         },
-        required: ['anchorKey'],
       },
       InvokableBy: 'agent',
     },
@@ -419,29 +424,41 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
 
     if (normalized === 'highlight') {
       const rawAnchorKey = args['anchorKey'] ?? args['AnchorKey'];
-      const anchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
+      const explicitAnchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
+      const activeStep = bridge?.GetActiveStep() ?? null;
+      const stepAnchorKey = activeStep?.AnchorKey?.trim() ?? '';
+      const anchorKey = explicitAnchorKey || stepAnchorKey;
       const rawCaption = args['caption'] ?? args['Caption'];
-      const caption = typeof rawCaption === 'string' ? rawCaption : undefined;
+      const caption =
+        typeof rawCaption === 'string'
+          ? rawCaption
+          : !explicitAnchorKey && stepAnchorKey && activeStep?.StepTitle
+            ? activeStep.StepTitle
+            : undefined;
       const rawDuration = args['durationMs'] ?? args['DurationMs'];
       const durationMs = typeof rawDuration === 'number' ? rawDuration : undefined;
-      if (!anchorKey) {
-        const visible = bridge?.GetVisibleAnchors() ?? [];
-        const hint =
-          visible.length > 0
-            ? ` Visible anchors: ${visible
-                .slice(0, 12)
-                .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
-                .join(', ')}.`
-            : '';
-        return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
-      }
       if (bridge) {
+        if (!anchorKey) {
+          const visible = bridge.GetVisibleAnchors();
+          const hint =
+            visible.length > 0
+              ? ` Visible anchors: ${visible
+                  .slice(0, 12)
+                  .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
+                  .join(', ')}.`
+              : '';
+          return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
+        }
         const res = await bridge.Highlight(anchorKey, caption, durationMs);
         return res.Success
-          ? { Success: true, Result: { highlighted: true, anchorKey, __mj_scheduling: 'WHEN_IDLE' } }
+          ? { Success: true, Result: { highlighted: true, anchorKey, ...(caption !== undefined ? { caption } : {}), __mj_scheduling: 'WHEN_IDLE' } }
           : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
       }
-      return this.forwardToClientTool('TourHighlight', { AnchorKey: anchorKey, Caption: caption, DurationMs: durationMs });
+      return this.forwardToClientTool('TourHighlight', {
+        ...(anchorKey ? { AnchorKey: anchorKey } : {}),
+        Caption: caption,
+        DurationMs: durationMs,
+      });
     }
 
     if (normalized === 'gotostep') {
@@ -565,38 +582,43 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     if (normalized === 'demonstratestep') {
       // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
       if (bridge?.DemonstrateStep) {
-        const res = await bridge.DemonstrateStep(false);
-        if (res.Success) {
-          this.RecordChange({ Author: 'agent' });
-          this.SyncPerceptionBaseline();
-          const nextStep = bridge.GetActiveStep();
-          return {
-            Success: true,
-            Result: {
-              demonstrated: true,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-              ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
-              ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-              __mj_scheduling: 'WHEN_IDLE',
-            },
-          };
-        }
-        if (res.RequiresConfirmation) {
+        return this.withAgentNavigationScope(async () => {
+          const res = await bridge.DemonstrateStep!(false);
+          if (res.Success) {
+            if (!this.agentNavObservedBridgeEvent) {
+              this.RecordChange({ Author: 'agent' });
+            }
+            this.SyncPerceptionBaseline();
+            const nextStep = bridge.GetActiveStep();
+            return {
+              Success: true,
+              Result: {
+                demonstrated: true,
+                ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
+                visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+                ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
+                ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
+                __mj_scheduling: 'WHEN_IDLE',
+              },
+            };
+          }
+          if (res.RequiresConfirmation) {
+            return {
+              Success: false,
+              ErrorCode: 'confirmation_required',
+              Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
+              Result: {
+                requiresConfirmation: true,
+                ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
+              },
+            };
+          }
           return {
             Success: false,
-            ErrorCode: 'confirmation_required',
-            Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
-            Result: {
-              requiresConfirmation: true,
-              ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-            },
+            ErrorCode: 'demonstrate_failed',
+            Error: res.ErrorMessage ?? 'Could not demonstrate step.',
           };
-        }
-        return {
-          Success: false,
-          ErrorCode: 'demonstrate_failed',
-          Error: res.ErrorMessage ?? 'Could not demonstrate step.',
-        };
+        });
       }
       return this.forwardToClientTool('TourDemonstrateStep', {});
     }
@@ -700,23 +722,14 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     }
   }
 
-  private async runAgentNavigationVerb(
-    invoke: () => Promise<{ Success: boolean; ErrorMessage?: string }>,
-    buildResult: () => JSONObject,
-    errorCode: string,
-    defaultError: string,
-  ): Promise<RealtimeChannelVerbResult> {
+  private async withAgentNavigationScope<T>(fn: () => Promise<T>): Promise<T> {
     this.activeAgentNavigationDepth += 1;
     if (this.activeAgentNavigationDepth === 1) {
       this.agentNavObservedBridgeEvent = false;
       this.agentNavEmittedStepEntered = false;
     }
     try {
-      const res = await invoke();
-      if (res.Success) {
-        return { Success: true, Result: buildResult() };
-      }
-      return { Success: false, ErrorCode: errorCode, Error: res.ErrorMessage ?? defaultError };
+      return await fn();
     } finally {
       this.activeAgentNavigationDepth = Math.max(0, this.activeAgentNavigationDepth - 1);
       if (this.activeAgentNavigationDepth === 0) {
@@ -724,6 +737,21 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         this.agentNavEmittedStepEntered = false;
       }
     }
+  }
+
+  private async runAgentNavigationVerb(
+    invoke: () => Promise<{ Success: boolean; ErrorMessage?: string }>,
+    buildResult: () => JSONObject,
+    errorCode: string,
+    defaultError: string,
+  ): Promise<RealtimeChannelVerbResult> {
+    return this.withAgentNavigationScope(async () => {
+      const res = await invoke();
+      if (res.Success) {
+        return { Success: true, Result: buildResult() };
+      }
+      return { Success: false, ErrorCode: errorCode, Error: res.ErrorMessage ?? defaultError };
+    });
   }
 
   private handleBridgeEvent(event: TourChannelBridgeEvent): void {
@@ -873,6 +901,9 @@ function toActiveStepJson(step: TourChannelActiveStepState): JSONObject {
     Mode: step.Mode,
     DirectorType: step.DirectorType,
   };
+  if (step.AnchorKey != null) {
+    out['AnchorKey'] = step.AnchorKey;
+  }
   if (step.StepType != null) {
     out['StepType'] = step.StepType;
   }

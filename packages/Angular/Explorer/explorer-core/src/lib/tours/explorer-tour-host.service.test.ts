@@ -745,6 +745,114 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     host.ngOnDestroy();
   });
 
+  it('ends a tour-launched voice call on non-agent failed tour switches, hands off on agent failed switches, and formats NotFoundError/NotReadableError mic errors', async () => {
+    mocks.mockTourEngine.IsSageVoiceGuideEnabled = true;
+    const tourA: TourDefinition = {
+      ID: 'tour-fail-a',
+      TourKey: 'core.welcome',
+      Name: 'Welcome Tour',
+      Status: 'Active',
+      Steps: [{ StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: 'Welcome' }],
+      Paths: [],
+    };
+    const tourB: TourDefinition = {
+      ID: 'tour-fail-b',
+      TourKey: 'core.broken',
+      Name: 'Broken Tour',
+      Status: 'Active',
+      Steps: [{ StepKey: 'b1', Sequence: 1, StepType: 'Modal', Title: 'Broken' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockImplementation(async (key: string) =>
+      key === 'core.welcome' ? tourA : key === 'core.broken' ? tourB : null,
+    );
+    mocks.mockTourEngine.GetTours.mockResolvedValue([tourA, tourB]);
+
+    const host = new ExplorerTourHost();
+    let mountedSession: TourSession | null = null;
+    const hostStart = vi.fn(
+      async (
+        tour: string | TourDefinition,
+        opts?: { GuideMode?: 'Visual' | 'Chat' | 'Voice'; LaunchSource?: string },
+      ) => {
+        if (mountedSession) {
+          await mountedSession.Dismiss('replaced');
+          mountedSession = null;
+        }
+        const def = typeof tour === 'string' ? (tour === 'core.welcome' ? tourA : tourB) : tour;
+        if (def.TourKey === 'core.broken') {
+          return false;
+        }
+        mountedSession = new TourSession({
+          Tour: def,
+          Host: host,
+          GuideMode: opts?.GuideMode ?? 'Visual',
+          LaunchSource: (opts?.LaunchSource as 'Agent' | 'Launcher') ?? 'Launcher',
+          ProgressStore: new MemoryProgressStore(),
+        });
+        mountedSession.AttachDirector(opts?.GuideMode ?? 'Visual');
+        return mountedSession.Start();
+      },
+    );
+    const stubHostComponent: Pick<
+      MJTourHostComponent,
+      'Start' | 'Stop' | 'SetGuideMode' | 'ActiveSession' | 'ActiveDirectorToken'
+    > = {
+      Start: hostStart,
+      Stop: vi.fn(async (reason?: string) => {
+        await mountedSession?.Dismiss(reason);
+        mountedSession = null;
+      }),
+      SetGuideMode: vi.fn((mode) => mountedSession?.AttachDirector(mode) ?? null),
+      get ActiveSession() {
+        return mountedSession;
+      },
+      ActiveDirectorToken: 'dir-token-fail',
+    };
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+
+    // 1. Non-agent failed switch closes tour-launched voice call so the mic is not left open
+    await host.StartTour('core.welcome', { LaunchSource: 'Launcher' });
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    mocks.endRealtimeSession.mockClear();
+    expect(await host.StartTour('core.broken', { LaunchSource: 'Launcher' })).toBeNull();
+    expect(mocks.endRealtimeSession).toHaveBeenCalledWith('explicit');
+
+    // 2. Agent-initiated failed switch preserves the call (handing off to normal overlay so Sage can explain)
+    active$.next(false);
+    await host.StartTour('core.welcome', { LaunchSource: 'Launcher' });
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    mocks.endRealtimeSession.mockClear();
+    expect(await host.StartTour('core.broken', { LaunchSource: 'Agent', Mode: 'Voice' })).toBeNull();
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+
+    // 3. NotFoundError and NotReadableError surface clear microphone guidance
+    active$.next(false);
+    mocks.createSimpleNotification.mockClear();
+    const notFoundErr = new Error('Requested device not found');
+    notFoundErr.name = 'NotFoundError';
+    mocks.startRealtimeSession.mockRejectedValueOnce(notFoundErr);
+    expect(await host.RequestVoiceGuide(true)).toBe(false);
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      expect.stringContaining('No microphone was found'),
+      'error',
+      6000,
+    );
+
+    mocks.createSimpleNotification.mockClear();
+    const busyErr = new Error('Could not start audio source');
+    busyErr.name = 'NotReadableError';
+    mocks.startRealtimeSession.mockRejectedValueOnce(busyErr);
+    expect(await host.RequestVoiceGuide(true)).toBe(false);
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      expect.stringContaining('currently in use'),
+      'error',
+      6000,
+    );
+
+    host.ngOnDestroy();
+  });
+
   it('emits PendingOffer$ on FirstVisit to Home, launches with Trigger on AcceptPendingOffer, and suppresses repeats on DismissPendingOffer', async () => {
     const homeFirstVisitTour: TourDefinition = {
       ID: 'tour-home-1',

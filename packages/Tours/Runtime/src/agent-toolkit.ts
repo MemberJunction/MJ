@@ -491,7 +491,7 @@ export class TourAgentToolkit {
                 return this.fail(`Tour '${tour.TourKey}' could not be started on the current screen.`);
             }
             if (this._activeSession !== session) {
-                this.SetActiveSession(session, this._activeDirectorToken);
+                this.SetActiveSession(session, undefined);
             }
             return {
                 Success: true,
@@ -774,13 +774,18 @@ export class TourAgentToolkit {
         const result = await session.DemonstrateCurrentStep({
             ConfirmedMutation: false,
         });
+        const errorMsg =
+            result.ErrorMessage ??
+            (result.RequiresConfirmation
+                ? result.ConfirmationPrompt ?? 'User confirmation is required to demonstrate this step.'
+                : null);
         return {
             Success: result.Success,
             ErrorCode: result.ErrorCode ?? null,
             RequiresConfirmation: result.RequiresConfirmation ?? false,
             ConfirmationPrompt: result.ConfirmationPrompt ?? null,
-            Error: result.ErrorMessage ?? null,
-            ErrorMessage: result.ErrorMessage ?? null,
+            Error: errorMsg,
+            ErrorMessage: errorMsg,
             CurrentStepKey: session.CurrentStepKey,
         };
     }
