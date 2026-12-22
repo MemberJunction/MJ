@@ -257,6 +257,72 @@ describe('DesktopControlHostManager concurrency and lifecycle state consistency'
         }
     });
 
+    it('blocks pointer dispatch when the shared display is rescaled while the target guard is running', async () => {
+        const hitTestStarted = createDeferred<void>();
+        const releaseHitTest = createDeferred<void>();
+        const clickSpy = vi.fn(async () => undefined);
+
+        const backend = createBaseBackend({
+            Click: clickSpy,
+            GetTargetAtPoint: vi.fn(async () => {
+                hitTestStarted.resolve();
+                await releaseHitTest.promise;
+                return {
+                    AppName: 'Workspace App',
+                    BundleId: 'com.example.workspace',
+                    WindowTitle: 'Item 1',
+                    IsSecureDesktop: false,
+                };
+            }),
+        });
+        const screenHost = new FakeScreenHost();
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: screenHost,
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+
+        try {
+            await manager.SetScreenShareActive(true);
+            manager.SetSharedDisplayBounds(screenHost.Displays[0].Bounds);
+            await manager.RequestControlLease({
+                RequestId: 'req-rescale-1',
+                SessionId: 'session-a',
+                RequesterName: 'user-a',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await manager.RespondToConsentRequest('req-rescale-1', true);
+
+            const actionPromise = manager.ExecuteAction({
+                Kind: 'click',
+                X: 100,
+                Y: 120,
+                CoordinateSpace: 'shared-display',
+            });
+            await hitTestStarted.promise;
+
+            // No display-metrics event reaches the manager, only the live geometry changes
+            screenHost.Displays[0] = {
+                ...screenHost.Displays[0],
+                Bounds: { X: 0, Y: 0, Width: 1280, Height: 720 },
+                ScaleFactor: 3,
+            };
+
+            releaseHitTest.resolve();
+            const result = await actionPromise;
+
+            expect(result.Allowed).toBe(false);
+            expect(result.Executed).toBe(false);
+            expect(clickSpy).not.toHaveBeenCalled();
+        } finally {
+            manager.Dispose();
+        }
+    });
+
     it('prevents queued overlay sync from creating or showing overlay windows after Dispose', async () => {
         const firstLoadStarted = createDeferred<void>();
         const releaseFirstLoad = createDeferred<void>();

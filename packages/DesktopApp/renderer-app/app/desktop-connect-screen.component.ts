@@ -32,9 +32,58 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
           </div>
         </div>
 
+        @if (State.SavedWorkspaces.length > 0) {
+          <div class="mj-connect-section" data-testid="desktop-saved-workspaces">
+            <span class="mj-connect-label">Saved Workspaces</span>
+            <div class="mj-connect-workspace-list">
+              @for (ws of State.SavedWorkspaces; track ws.Id) {
+                <div
+                  class="mj-connect-workspace-item"
+                  [class.is-active]="ws.IsActive"
+                  [attr.data-workspace-id]="ws.Id"
+                  data-testid="desktop-saved-workspace-item"
+                >
+                  <div class="mj-connect-workspace-meta">
+                    <div class="mj-connect-workspace-name-row">
+                      <span class="mj-connect-workspace-name">{{ ws.Name }}</span>
+                      @if (ws.IsActive) {
+                        <span class="mj-connect-workspace-badge">Active</span>
+                      }
+                    </div>
+                    <span class="mj-connect-workspace-url" [title]="ws.ExplorerUrl">{{ ws.ExplorerUrl }}</span>
+                  </div>
+                  <div class="mj-connect-workspace-actions">
+                    <button
+                      type="button"
+                      class="mj-connect-btn mj-connect-btn-sm mj-connect-btn-primary"
+                      data-testid="desktop-workspace-open-btn"
+                      (click)="WorkspaceSelected.emit(ws.Id)"
+                    >
+                      <span>{{ ws.IsActive ? 'Open' : 'Switch' }}</span>
+                    </button>
+                    @if (State.BrandConfig?.api?.allowServerSwitching !== false) {
+                      <button
+                        type="button"
+                        class="mj-connect-btn mj-connect-btn-sm mj-connect-btn-danger-ghost"
+                        [attr.aria-label]="'Remove workspace ' + ws.Name"
+                        title="Remove workspace"
+                        data-testid="desktop-workspace-remove-btn"
+                        (click)="WorkspaceRemoved.emit(ws.Id)"
+                      >
+                        <i class="fa-solid fa-trash-can" aria-hidden="true"></i>
+                        <span>Remove</span>
+                      </button>
+                    }
+                  </div>
+                </div>
+              }
+            </div>
+          </div>
+        }
+
         <div class="mj-connect-section">
-          <label class="mj-connect-label" for="mj-desk-server-url">MJAPI Server URL</label>
-          <div class="mj-connect-url-row">
+          <label class="mj-connect-label" for="mj-desk-server-url">Workspace or MJAPI Server URL</label>
+          <div class="mj-connect-url-stack">
             <input
               id="mj-desk-server-url"
               type="url"
@@ -42,19 +91,32 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
               [value]="ServerUrlDraft"
               [readonly]="State.BrandConfig?.api?.allowServerSwitching === false"
               (input)="OnServerUrlInput($event)"
-              placeholder="http://localhost:4000/graphql"
+              (keydown.enter)="OnConnectWorkspace()"
+              placeholder="https://app.acme.com or https://api.acme.com"
               data-testid="desktop-server-url-input"
             />
-            <button
-              type="button"
-              class="mj-connect-btn"
-              [disabled]="State.ConnectionStatus === 'discovering'"
-              data-testid="desktop-discover-btn"
-              (click)="DiscoverRequested.emit(ServerUrlDraft)"
-            >
-              <i class="fa-solid fa-rotate" aria-hidden="true"></i>
-              <span>Discover</span>
-            </button>
+            <div class="mj-connect-url-actions">
+              <button
+                type="button"
+                class="mj-connect-btn mj-connect-btn-primary mj-connect-btn-grow"
+                [disabled]="State.IsConnectingWorkspace || State.ConnectionStatus === 'connecting'"
+                data-testid="desktop-connect-workspace-btn"
+                (click)="OnConnectWorkspace()"
+              >
+                <i class="fa-solid fa-arrow-right-to-bracket" aria-hidden="true"></i>
+                <span>{{ State.IsConnectingWorkspace ? 'Connecting...' : 'Connect Workspace' }}</span>
+              </button>
+              <button
+                type="button"
+                class="mj-connect-btn"
+                [disabled]="State.ConnectionStatus === 'discovering' || State.IsConnectingWorkspace"
+                data-testid="desktop-discover-btn"
+                (click)="DiscoverRequested.emit(ServerUrlDraft)"
+              >
+                <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                <span>Discover</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -226,10 +288,20 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       color: var(--mj-text-secondary);
     }
 
-    .mj-connect-url-row,
+    .mj-connect-url-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mj-connect-url-actions,
     .mj-connect-dev-row {
       display: flex;
       gap: 8px;
+    }
+
+    .mj-connect-btn-grow {
+      flex: 1;
     }
 
     .mj-connect-input {
@@ -253,6 +325,93 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+
+    .mj-connect-workspace-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mj-connect-workspace-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+    }
+
+    .mj-connect-workspace-item.is-active {
+      border-color: var(--mj-brand-primary);
+      background: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface-card));
+    }
+
+    .mj-connect-workspace-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .mj-connect-workspace-name-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .mj-connect-workspace-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mj-connect-workspace-badge {
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+      flex-shrink: 0;
+    }
+
+    .mj-connect-workspace-url {
+      font-size: 11px;
+      color: var(--mj-text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .mj-connect-workspace-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .mj-connect-btn-sm {
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    .mj-connect-btn-danger-ghost {
+      color: var(--mj-text-secondary);
+    }
+
+    .mj-connect-btn-danger-ghost:hover:not(:disabled) {
+      color: var(--mj-status-error-text);
+      background: var(--mj-status-error-bg);
+      border-color: var(--mj-status-error-border);
     }
 
     .mj-connect-btn {
@@ -387,11 +546,14 @@ export class DesktopConnectScreenComponent {
     return this._state;
   }
 
+  @Output() ConnectWorkspaceRequested = new EventEmitter<string>();
   @Output() DiscoverRequested = new EventEmitter<string>();
   @Output() ProviderLoginRequested = new EventEmitter<PublicAuthProviderInfo>();
   @Output() LocalDevSignInRequested = new EventEmitter<{ ServerUrl: string; Email: string }>();
   @Output() BearerSignInRequested = new EventEmitter<{ ServerUrl: string; Token: string }>();
   @Output() OpenOfflineRequested = new EventEmitter<void>();
+  @Output() WorkspaceSelected = new EventEmitter<string>();
+  @Output() WorkspaceRemoved = new EventEmitter<string>();
 
   public get WorkspaceHeadline(): string {
     const effective = this.State.EffectiveDisplayName?.trim();
@@ -419,6 +581,13 @@ export class DesktopConnectScreenComponent {
       return `Sign in to your ${brandName} workspace with OS keychain security.`;
     }
     return 'Sign in to your MemberJunction API workspace with OS keychain security.';
+  }
+
+  public OnConnectWorkspace(): void {
+    if (this.State?.IsConnectingWorkspace || this.State?.ConnectionStatus === 'connecting') {
+      return;
+    }
+    this.ConnectWorkspaceRequested.emit(this.ServerUrlDraft);
   }
 
   public OnServerUrlInput(event: Event): void {

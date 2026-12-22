@@ -28,7 +28,15 @@ import {
   type DesktopBridgeAuthSessionChangedEvent,
   type DesktopBridgePkceStartRequest,
   type DesktopBridgeUpdateSnapshot,
+  type DesktopCompanionSummaryPayload,
+  type DesktopConnectWorkspaceResult,
+  type DesktopMiniBarStatePatch,
   type DesktopPreloadBridgeContract,
+  type DesktopShellHandshakeInfo,
+  type DesktopShellHandshakeResponse,
+  type DesktopShellMenuAction,
+  type DesktopTitleBarOverlayTheme,
+  type DesktopWorkspaceSummary,
 } from '../desktop-bridge.types';
 import { MJLocalDevProvider } from '../providers/mjexplorer-local-dev-provider.service';
 
@@ -157,6 +165,10 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
     expect(await service.HasAuthSession()).toBe(false);
     expect(await service.TearOffDashboard('dash-1')).toBe(false);
     expect(await service.OpenExternalUrl('https://docs.memberjunction.org')).toBe(false);
+    expect(await service.ConnectWorkspace('https://explorer.northstar.example')).toEqual({
+      Success: false,
+      Error: 'Desktop bridge is not available in this environment.',
+    });
     service.ngOnDestroy();
   });
 
@@ -206,9 +218,14 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
       AgentId: 'agent-ops',
       AgentName: 'Northstar Ops',
     });
+    fake.emitNavigate({
+      Route: 'explorer',
+      WebPath: '/app/crm/accounts?view=all',
+    });
     expect(navEvents).toEqual([
       {
         Route: 'chat',
+        WebPath: undefined,
         ChatConversationId: undefined,
         DashboardId: undefined,
         EntityName: undefined,
@@ -219,6 +236,20 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
         PromptText: 'Summarize Q4 pipeline health',
         AgentId: 'agent-ops',
         AgentName: 'Northstar Ops',
+      },
+      {
+        Route: 'explorer',
+        WebPath: '/app/crm/accounts?view=all',
+        ChatConversationId: undefined,
+        DashboardId: undefined,
+        EntityName: undefined,
+        RecordKey: undefined,
+        ApprovalId: undefined,
+        AppSlug: undefined,
+        VoiceSessionActive: undefined,
+        PromptText: undefined,
+        AgentId: undefined,
+        AgentName: undefined,
       },
     ]);
     navSub.unsubscribe();
@@ -266,5 +297,207 @@ describe('DesktopBridgeService & MJAuthBase safeStorage delegation', () => {
     await provider.logout();
     expect(fake.getStoredSession()).toBeNull();
     expect(await firstValueFrom(provider.isAuthenticated())).toBe(false);
+  });
+
+  it('remains backwards-compatible with older Electron hosts lacking Phase 1-4 optional Shell and Companion methods', async () => {
+    const legacy = createFakeBridge();
+    Reflect.set(window, DESKTOP_BRIDGE_WINDOW_KEY, legacy.bridge);
+
+    expect(DetectDesktopBridge()).toBe(legacy.bridge);
+    const service = new DesktopBridgeService();
+    expect(service.IsElectron).toBe(true);
+    expect(await service.Handshake({ ExplorerVersion: '6.3.0' })).toBeNull();
+    expect(await service.TearOffUrl('/app/home', 'Home')).toBe(false);
+    expect(await service.SetTitleBarOverlayTheme({ Color: '#ffffff', SymbolColor: '#111111' })).toBe(false);
+    expect(await service.SwitchWorkspace('ws-1')).toBe(false);
+    expect(await service.ManageWorkspaces()).toBe(false);
+    expect(await service.ListWorkspaces()).toEqual([]);
+    expect(await service.RemoveWorkspace('ws-1')).toBe(false);
+    expect(await service.ConnectWorkspace('https://app.northstar.example')).toEqual({
+      Success: false,
+      Error: 'Connecting workspaces is not supported by this version of MemberJunction Desktop.',
+    });
+    expect(await service.UpdateCompanionSummary({ Theme: 'dark', UnreadNotificationCount: 2 })).toBe(false);
+    expect(await service.UpdateMiniBarState({ Active: true, MicrophoneEnabled: true })).toBe(false);
+
+    const actions: DesktopShellMenuAction[] = [];
+    const sub = service.MenuAction$.subscribe((a) => actions.push(a));
+    expect(actions).toEqual([]);
+    sub.unsubscribe();
+    service.ngOnDestroy();
+  });
+
+  it('delegates unified Phase 1-4 Shell, Workspace, Companion, and MenuAction$ methods cleanly', async () => {
+    const legacy = createFakeBridge();
+    const listeners: { menuAction: ((action: DesktopShellMenuAction) => void) | null } = { menuAction: null };
+    const handshakeCalls: Array<DesktopShellHandshakeInfo | undefined> = [];
+    const tearOffCalls: Array<{ path: string; title?: string }> = [];
+    const themeCalls: DesktopTitleBarOverlayTheme[] = [];
+    const switchCalls: Array<string | undefined> = [];
+    const removedIds: string[] = [];
+    const connectedUrls: string[] = [];
+    const companionSummaries: DesktopCompanionSummaryPayload[] = [];
+    const miniBarPatches: DesktopMiniBarStatePatch[] = [];
+    let manageCalls = 0;
+
+    const unifiedBridge: DesktopPreloadBridgeContract = Object.freeze({
+      ...legacy.bridge,
+      Shell: Object.freeze({
+        ...legacy.bridge.Shell,
+        Handshake: async (info?: DesktopShellHandshakeInfo): Promise<DesktopShellHandshakeResponse> => {
+          handshakeCalls.push(info);
+          return {
+            Accepted: true,
+            DesktopVersion: '6.3.0-edge.6',
+            Platform: 'darwin',
+            WorkspaceId: 'ws-prod',
+            WorkspaceName: 'Northstar',
+            ExplorerUrl: 'https://app.northstar.example',
+            SupportsTitleBarOverlay: false,
+            SupportsTearOffUrl: true,
+            TitleBarOverlayEnabled: false,
+            HandshakeAt: '2026-12-22T04:00:00.000Z',
+          };
+        },
+        TearOffUrl: async (relativePath: string, title?: string) => {
+          tearOffCalls.push({ path: relativePath, title });
+          return true;
+        },
+        SetTitleBarOverlayTheme: async (theme: DesktopTitleBarOverlayTheme) => {
+          themeCalls.push(theme);
+          return true;
+        },
+        SwitchWorkspace: async (workspaceId?: string) => {
+          switchCalls.push(workspaceId);
+          return true;
+        },
+        ManageWorkspaces: async () => {
+          manageCalls += 1;
+          return true;
+        },
+        ListWorkspaces: async (): Promise<readonly DesktopWorkspaceSummary[]> => [
+          { Id: 'ws-prod', Name: 'Northstar', ExplorerUrl: 'https://app.northstar.example', IsActive: true },
+          { Id: '', Name: 'Invalid', ExplorerUrl: 'https://broken.example' },
+        ],
+        RemoveWorkspace: async (workspaceId: string) => {
+          removedIds.push(workspaceId);
+          return true;
+        },
+        ConnectWorkspace: async (url: string): Promise<DesktopConnectWorkspaceResult> => {
+          connectedUrls.push(url);
+          if (url === 'https://error.example') {
+            throw new Error('Server unreachable');
+          }
+          return {
+            Success: true,
+            Workspace: {
+              Id: 'ws-new',
+              Name: 'Connected Workspace',
+              ExplorerUrl: url,
+              IsActive: true,
+            },
+          };
+        },
+        OnMenuAction: (listener: (action: DesktopShellMenuAction) => void) => {
+          listeners.menuAction = listener;
+          return () => {
+            listeners.menuAction = null;
+          };
+        },
+      }),
+      Companion: Object.freeze({
+        UpdateSummary: async (payload: DesktopCompanionSummaryPayload) => {
+          companionSummaries.push(payload);
+          return { Ok: true };
+        },
+        UpdateMiniBarState: async (patch: DesktopMiniBarStatePatch) => {
+          miniBarPatches.push(patch);
+          return { Ok: true };
+        },
+      }),
+    });
+
+    Reflect.set(window, DESKTOP_BRIDGE_WINDOW_KEY, unifiedBridge);
+    const service = new DesktopBridgeService();
+
+    const handshake = await service.Handshake({ ExplorerVersion: '6.3.0', UserAgent: 'MJExplorer' });
+    expect(handshake).toEqual({
+      Accepted: true,
+      DesktopVersion: '6.3.0-edge.6',
+      Platform: 'darwin',
+      WorkspaceId: 'ws-prod',
+      WorkspaceName: 'Northstar',
+      ExplorerUrl: 'https://app.northstar.example',
+      SupportsTitleBarOverlay: false,
+      SupportsTearOffUrl: true,
+      TitleBarOverlayEnabled: false,
+      HandshakeAt: '2026-12-22T04:00:00.000Z',
+    });
+    expect(handshakeCalls).toEqual([{ ExplorerVersion: '6.3.0', UserAgent: 'MJExplorer' }]);
+
+    expect(await service.TearOffUrl('  /resource/record/Users/42  ', 'User 42')).toBe(true);
+    expect(await service.TearOffUrl('   ')).toBe(false);
+    expect(tearOffCalls).toEqual([{ path: '/resource/record/Users/42', title: 'User 42' }]);
+
+    expect(await service.SetTitleBarOverlayTheme({ Color: '#0f172a', SymbolColor: '#f8fafc', Height: 60 })).toBe(true);
+    expect(themeCalls).toEqual([{ Color: '#0f172a', SymbolColor: '#f8fafc', Height: 60 }]);
+
+    expect(await service.SwitchWorkspace(' ws-prod ')).toBe(true);
+    expect(await service.SwitchWorkspace()).toBe(true);
+    expect(switchCalls).toEqual(['ws-prod', undefined]);
+
+    expect(await service.ManageWorkspaces()).toBe(true);
+    expect(manageCalls).toBe(1);
+
+    expect(await service.ListWorkspaces()).toEqual([
+      { Id: 'ws-prod', Name: 'Northstar', ExplorerUrl: 'https://app.northstar.example', IsActive: true },
+    ]);
+
+    expect(await service.RemoveWorkspace('   ')).toBe(false);
+    expect(await service.RemoveWorkspace(' ws-prod ')).toBe(true);
+    expect(removedIds).toEqual(['ws-prod']);
+
+    expect(await service.ConnectWorkspace('   ')).toEqual({
+      Success: false,
+      Error: 'Workspace URL is required.',
+    });
+    expect(await service.ConnectWorkspace('  https://app.new.example  ')).toEqual({
+      Success: true,
+      Workspace: {
+        Id: 'ws-new',
+        Name: 'Connected Workspace',
+        ExplorerUrl: 'https://app.new.example',
+        IsActive: true,
+      },
+    });
+    expect(await service.ConnectWorkspace('https://error.example')).toEqual({
+      Success: false,
+      Error: 'Server unreachable',
+    });
+    expect(connectedUrls).toEqual(['https://app.new.example', 'https://error.example']);
+
+    expect(
+      await service.UpdateCompanionSummary({
+        ConnectionStatus: 'connected',
+        Theme: 'dark',
+        UserName: 'Alex Rivera',
+        UnreadNotificationCount: 4,
+      })
+    ).toBe(true);
+    expect(companionSummaries).toHaveLength(1);
+
+    expect(await service.UpdateMiniBarState({ Active: true, MicrophoneEnabled: false, AudioLevel: 0.4 })).toBe(true);
+    expect(miniBarPatches).toEqual([{ Active: true, MicrophoneEnabled: false, AudioLevel: 0.4 }]);
+
+    const receivedMenuActions: DesktopShellMenuAction[] = [];
+    const sub = service.MenuAction$.subscribe((a) => receivedMenuActions.push(a));
+    listeners.menuAction?.('omnibar');
+    listeners.menuAction?.('tear-off-active-tab');
+    listeners.menuAction?.('invalid-action' as DesktopShellMenuAction);
+    expect(receivedMenuActions).toEqual(['omnibar', 'tear-off-active-tab']);
+
+    service.ngOnDestroy();
+    expect(listeners.menuAction).toBeNull();
+    sub.unsubscribe();
   });
 });

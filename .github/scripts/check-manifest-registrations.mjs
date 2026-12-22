@@ -15,7 +15,7 @@
  * Non-bootstrap families loaded by other mechanisms (`BaseFormComponent`, `BaseLintRule`,
  * `BaseCLIPlugin`, `BaseTransportDriverFactory`, `BaseResourceComponent`, `BaseDashboard`,
  * `BaseWorkHandler`) and helper scripts under `scripts/` are skipped. Ordering/whitespace drift
- * and `lazy-feature-config.ts` remain covered by the full-suite manifest freshness gate.
+ * and `lazy-feature-config.ts` are covered by the manifest freshness gate, which runs after the build.
  *
  * ## Escape hatch
  *
@@ -329,8 +329,7 @@ function main() {
       for (const s of regenerationScripts(p.missingFrom)) scriptsToRun.add(s);
    }
    console.error('\nA class missing here compiles and tests green, then the app instantiates the BASE class at runtime.');
-   console.error('PR CI cannot catch this any other way: the freshness gate that regenerates and diffs the manifests');
-   console.error("needs a fully built tree, so it runs only on full-suite builds (a push to `next`), never on a PR.\n");
+   console.error('');
    if (scriptsToRun.size > 0) {
       console.error('Regenerate with:');
       for (const s of [...scriptsToRun].sort()) console.error(`  pnpm run ${s}`);

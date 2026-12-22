@@ -74,7 +74,7 @@ Every discovery-gated check (RLS1–RLS5) and every seed-gated check (RLS8–RLS
 
 #### Role filter edits (RF1–RF3, `src/checks/rolerowfilter.checks.ts`)
 
-Registered into `rls-isolation` after the KF checks and **mutation-gated** (`RUN_MUTATION_TESTS=1`). Each check builds its own fixture — a throwaway role, two users whose ONLY role it is, a membership-subquery filter stamped as `ReadRLSFilterID` on `MJ: Query Categories` and `MJ: User Settings`, and one row per user per entity — and removes it in its own `finally`. They pin the save-time validation in `MJRowLevelSecurityFilterEntityServer`: a filter referenced only by role permission rows is compiled against each referencing entity's base view; a filter any API-key or API-application scope rule references keeps the strict API-key rules.
+Registered into `rls-isolation` after the KF checks and **mutation-gated** (`RUN_MUTATION_TESTS=1`). Each check builds its own fixture — a throwaway role, two users whose ONLY role it is, a membership-subquery filter stamped as `ReadRLSFilterID` on `MJ: Query Categories` and `MJ: List Categories` (neither has a native row-level-security policy), and one row per user per entity — and removes it in its own `finally`. They pin the save-time validation in `MJRowLevelSecurityFilterEntityServer`: a filter referenced only by role permission rows is compiled against each referencing entity's base view; a filter any API-key or API-application scope rule references keeps the strict API-key rules.
 
 | Check | What it proves | Assertion | Failure it catches |
 |---|---|---|---|
