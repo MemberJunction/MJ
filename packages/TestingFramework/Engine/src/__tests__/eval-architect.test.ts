@@ -142,4 +142,196 @@ describe('EvalArchitectOrchestrator', () => {
         expect(result.BlockedProposals.length).toBe(1);
         expect(result.BlockedProposals[0].DraftTitle).toBe('Overfitted draft');
     });
+
+    it('PR-1: drops HeldOut failing runs, disagreements, canary losses, and leaking bundles before Synthesize() and fails closed if SuiteMembers is missing', async () => {
+        const heldOutTestId = '22222222-2222-4222-8222-222222222222';
+        let capturedContext: unknown = null;
+        const synthesizer: IEvalProposalSynthesizer = {
+            async Synthesize(ctx) {
+                capturedContext = ctx;
+                return [];
+            },
+        };
+
+        const orchestrator = new EvalArchitectOrchestrator({ Synthesizer: synthesizer });
+        const result = await orchestrator.Analyze({
+            SuiteId: 'suite-1',
+            CreatedByUserId: 'creator-1',
+            SuiteMembers: SUITE_MEMBERS,
+            FailingRuns: [
+                {
+                    RunId: 'run-heldout-fail',
+                    TestId: heldOutTestId.toUpperCase(),
+                    Title: 'Secret HeldOut Run',
+                    FailureSummary: 'Should never reach synthesizer',
+                    InputPayload: { prompt: 'secret heldout payload XYZ' },
+                },
+                {
+                    RunId: 'run-active-fail',
+                    TestId: '11111111-1111-4111-8111-111111111111',
+                    Title: 'Active Run Regression',
+                    FailureSummary: 'Rounding mismatch',
+                },
+            ],
+            OracleDisagreements: [
+                {
+                    RunId: 'disagree-heldout',
+                    TestId: heldOutTestId,
+                    Disagreement: {
+                        hasDisagreement: true,
+                        decisionScore: 0.9,
+                        llmJudgeScore: 0.1,
+                        delta: 0.8,
+                        flaggedForCalibration: true,
+                    },
+                },
+            ],
+            CanaryLosses: [
+                {
+                    SplitTestId: 'split-1',
+                    RunId: 'canary-heldout',
+                    TestId: heldOutTestId,
+                    Title: 'HeldOut Canary',
+                    LossReason: 'Must be dropped',
+                },
+            ],
+            MjdiagBundles: [
+                {
+                    Data: {
+                        environment: { mjVersion: '6.3.0-edge.6' },
+                        repro: { breadcrumbs: [] },
+                        clientLogs: [],
+                        clientWaterfall: [],
+                        clientTelemetry: [],
+                        serverTraces: [],
+                        serverSql: [],
+                        serverLogs: [],
+                        findings: [
+                            {
+                                id: 'f-leak',
+                                severity: 'warning',
+                                category: 'slow_sql',
+                                title: 'Contains UniqueHeldOutSentinelToken98765',
+                                summary: 'Leaked held-out sentinel',
+                                evidence: {},
+                                recommendation: 'Do not emit',
+                            },
+                        ],
+                    },
+                },
+            ],
+        });
+
+        const ctxJson = JSON.stringify(capturedContext);
+        expect(ctxJson).not.toContain('run-heldout-fail');
+        expect(ctxJson).not.toContain('secret heldout payload XYZ');
+        expect(ctxJson).not.toContain('disagree-heldout');
+        expect(ctxJson).not.toContain('canary-heldout');
+        expect(ctxJson).not.toContain('UniqueHeldOutSentinelToken98765');
+        expect(ctxJson).toContain('run-active-fail');
+
+        expect(result.Proposals.length).toBe(1);
+        expect(result.Proposals[0].Evidence[0].SourceId).toBe('run-active-fail');
+        expect(result.BlockedProposals.length).toBe(4);
+
+        // Missing SuiteMembers must fail closed at runtime
+        await expect(
+            orchestrator.Analyze({
+                SuiteId: 'suite-1',
+                CreatedByUserId: 'creator-1',
+                SuiteMembers: undefined as unknown as SuiteMemberCohortSnapshot[],
+            })
+        ).rejects.toThrow(/SuiteMembers/i);
+    });
+
+    it('PR-3 & PR-12: validates synthesizer SourceIds provenance, scrubs/checks Evidence, and rejects invalid enum/weight fields', async () => {
+        const heldOutTestId = '22222222-2222-4222-8222-222222222222';
+        const synthesizer: IEvalProposalSynthesizer = {
+            async Synthesize() {
+                return [
+                    {
+                        Kind: 'NewTestCase',
+                        Title: 'Bad SourceIds with PII and HeldOut ID',
+                        Summary: 'Must be blocked',
+                        Rationale: 'Untrusted source IDs',
+                        Severity: 'High',
+                        TargetCohort: 'Active',
+                        SourceIds: ['alice@example.com', `ref ${heldOutTestId}`],
+                    },
+                    {
+                        Kind: 'NewTestCase',
+                        Title: 'Valid matched canary provenance',
+                        Summary: 'Derived from allowed canary loss',
+                        Rationale: 'Valid source ID',
+                        Severity: 'Medium',
+                        TargetCohort: 'Active',
+                        SourceIds: ['canary-ok-1'],
+                    },
+                    {
+                        Kind: 'NotAKind' as 'NewTestCase',
+                        Title: 'Invalid kind draft',
+                        Summary: 'Should be blocked',
+                        Rationale: 'Bad enum',
+                        Severity: 'High',
+                        TargetCohort: 'Active',
+                    },
+                    {
+                        Kind: 'NewTestCase',
+                        Title: 'Negative weight draft',
+                        Summary: 'Should be blocked',
+                        Rationale: 'Bad weight',
+                        Severity: 'High',
+                        TargetCohort: 'Active',
+                        Weight: -1,
+                    },
+                    {
+                        Kind: 'NewTestCase',
+                        Title: 'Invalid cohort draft',
+                        Summary: 'Should be blocked',
+                        Rationale: 'Bad cohort',
+                        Severity: 'High',
+                        TargetCohort: 'Shadow' as 'Active',
+                    },
+                ];
+            },
+        };
+
+        const orchestrator = new EvalArchitectOrchestrator({ Synthesizer: synthesizer });
+        const result = await orchestrator.Analyze({
+            SuiteId: 'suite-1',
+            CreatedByUserId: 'creator-1',
+            SuiteMembers: SUITE_MEMBERS,
+            CanaryLosses: [
+                {
+                    SplitTestId: 'split-1',
+                    RunId: 'canary-ok-1',
+                    Title: 'Canary decimal loss',
+                    LossReason: 'Dropped decimal separator',
+                },
+            ],
+        });
+
+        // Expect 1 deterministic canary proposal + 1 valid synthesized proposal referencing canary-ok-1
+        expect(result.Proposals.length).toBe(2);
+        const synthesizedProposal = result.Proposals.find((p) => p.Title === 'Valid matched canary provenance');
+        expect(synthesizedProposal).toBeDefined();
+        expect(synthesizedProposal!.Evidence.length).toBe(1);
+        expect(synthesizedProposal!.Evidence[0].SourceKind).toBe('CanaryLoss');
+        expect(synthesizedProposal!.Evidence[0].Origin).toBe('CanaryLoss');
+        expect(synthesizedProposal!.Evidence[0].SourceId).toBe('canary-ok-1');
+        // Digest matches the matched signal's digest, not sha256('canary-ok-1')
+        const deterministicCanary = result.Proposals.find((p) => p.Title === '[Canary] Canary decimal loss');
+        expect(synthesizedProposal!.Evidence[0].SourceDigestSha256).toBe(
+            deterministicCanary!.Evidence[0].SourceDigestSha256
+        );
+
+        // Bad SourceIds, invalid Kind, negative Weight, and invalid TargetCohort must all be blocked
+        expect(result.BlockedProposals.length).toBe(4);
+        const blockedTitles = result.BlockedProposals.map((b) => b.DraftTitle);
+        expect(blockedTitles).toContain('Invalid kind draft');
+        expect(blockedTitles).toContain('Negative weight draft');
+        expect(blockedTitles).toContain('Invalid cohort draft');
+        expect(JSON.stringify(result.Proposals)).not.toContain('alice@example.com');
+        expect(JSON.stringify(result.BlockedProposals)).not.toContain('alice@example.com');
+    });
 });

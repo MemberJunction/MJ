@@ -95,8 +95,7 @@
         <li
           class="eaq-row"
           [class.eaq-row-selected]="SelectedProposalId === proposal.Id"
-          [attr.data-proposal-id]="proposal.Id"
-          (click)="SelectRow(proposal)">
+          [attr.data-proposal-id]="proposal.Id">
           <div class="eaq-row-check">
             <input
               type="checkbox"
@@ -105,18 +104,22 @@
               (click)="ToggleChecked(proposal, $event)" />
           </div>
 
-          <div class="eaq-row-body">
-            <div class="eaq-row-top">
+          <button
+            type="button"
+            class="eaq-row-body eaq-row-open-btn"
+            [attr.aria-label]="'Open proposal ' + proposal.Title"
+            (click)="SelectRow(proposal)">
+            <span class="eaq-row-top">
               <strong class="eaq-row-title">{{ proposal.Title }}</strong>
               <span [class]="SeverityClass(proposal.Severity)">{{ proposal.Severity }}</span>
               <span class="eaq-badge eaq-badge-muted">{{ proposal.Kind }}</span>
               <span class="eaq-badge eaq-badge-info">{{ PrimaryOrigin(proposal) }}</span>
               <span class="eaq-badge eaq-badge-muted">{{ proposal.TargetScope.TargetCohort }}</span>
-            </div>
+            </span>
 
-            <p class="eaq-row-summary">{{ proposal.Summary }}</p>
+            <span class="eaq-row-summary">{{ proposal.Summary }}</span>
 
-            <div class="eaq-row-meta">
+            <span class="eaq-row-meta">
               <span
                 class="eaq-meta-item"
                 [class.eaq-meta-pass]="proposal.RedactionProof.VerifiedClean"
@@ -141,8 +144,8 @@
               <span class="eaq-meta-item" [class.eaq-meta-warn]="IsProposalExpired(proposal)">
                 {{ IsProposalExpired(proposal) ? 'Expired' : proposal.Status }}
               </span>
-            </div>
-          </div>
+            </span>
+          </button>
         </li>
       }
     </ul>

@@ -22,7 +22,9 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import type { IMetadataProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
 import { MJButtonDirective, MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import {
   IsApprovalExpired,
@@ -67,7 +69,10 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
   private _proposals: readonly EvalProposal[] = [];
   private _selectedProposalId: string | null = null;
   private _nowMs: number | null = null;
+  private _suiteId: string | null = null;
+  private _categories: readonly string[] | null = null;
   private readonly checkedIds = new Set<string>();
+  private initialized = false;
 
   /** Full list of proposals supplied by the host dashboard or service. */
   @Input()
@@ -84,6 +89,29 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
     }
     this.applyFilters();
   }
+
+  /** Optional suite scope filter matching `TargetScope.SuiteId` (case-insensitive UUID match). */
+  @Input()
+  public get SuiteId(): string | null {
+    return this._suiteId;
+  }
+  public set SuiteId(value: string | null) {
+    this._suiteId = value;
+    this.applyFilters();
+  }
+
+  /** Optional category filter matching proposal `Kind`, tags, or evidence `FindingCategory`. */
+  @Input()
+  public get Categories(): readonly string[] | null {
+    return this._categories;
+  }
+  public set Categories(value: readonly string[] | null) {
+    this._categories = value;
+    this.applyFilters();
+  }
+
+  /** Optional multi-provider metadata context (matches sibling `@memberjunction/ng-testing` widgets). */
+  @Input() Provider: IMetadataProvider | null = null;
 
   /** Currently focused/active proposal ID. */
   @Input()
@@ -108,9 +136,9 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
     this.applyFilters();
   }
 
-  /** Emitted when a reviewer clicks a row to open/inspect a proposal. */
-  @Output() OpenProposal = new EventEmitter<EvalProposal>();
-  /** Emitted when the active focused proposal changes. */
+  /** Emitted when a reviewer activates a row to open/inspect a proposal (emits proposal ID). */
+  @Output() OpenProposal = new EventEmitter<string>();
+  /** Emitted when the active focused proposal changes (carries the full proposal object). */
   @Output() ProposalSelected = new EventEmitter<EvalProposal | null>();
   /** Emitted whenever the multi-select checkbox selection changes. */
   @Output() SelectionChanged = new EventEmitter<EvalProposal[]>();
@@ -156,18 +184,21 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
   public FilteredProposals: EvalProposal[] = [];
 
   public ngOnInit(): void {
+    this.initialized = true;
     this.restorePreferences();
     this.applyFilters();
   }
 
-  /** Count of pending, unexpired proposals across the full input list. */
+  /** Count of pending, unexpired proposals matching the current suite/category scope. */
   public get PendingCount(): number {
-    return this._proposals.filter((p) => p.Status === 'Pending' && !this.IsProposalExpired(p)).length;
+    return this._proposals.filter(
+      (p) => this.matchesScopeInputs(p) && p.Status === 'Pending' && !this.IsProposalExpired(p)
+    ).length;
   }
 
-  /** Checked proposal IDs that are still eligible for safe approval. */
+  /** Checked proposal IDs currently visible after filters that are eligible for safe approval. */
   public get SelectedEligibleIds(): string[] {
-    return this._proposals
+    return this.FilteredProposals
       .filter((p) => this.checkedIds.has(p.Id) && this.IsBatchEligible(p))
       .map((p) => p.Id);
   }
@@ -230,11 +261,11 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
     this.applyFilters();
   }
 
-  /** Selects and opens a proposal row. */
+  /** Selects and opens a proposal row, emitting its ID via `OpenProposal` and object via `ProposalSelected`. */
   public SelectRow(proposal: EvalProposal): void {
     this._selectedProposalId = proposal.Id;
     this.ProposalSelected.emit(proposal);
-    this.OpenProposal.emit(proposal);
+    this.OpenProposal.emit(proposal.Id);
     this.cdr.markForCheck();
   }
 
@@ -303,6 +334,30 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
     this.SelectionChanged.emit(selected);
   }
 
+  private matchesScopeInputs(proposal: EvalProposal): boolean {
+    if (this._suiteId && this._suiteId.trim().length > 0) {
+      if (!proposal.TargetScope.SuiteId || !UUIDsEqual(proposal.TargetScope.SuiteId, this._suiteId)) {
+        return false;
+      }
+    }
+    if (this._categories && this._categories.length > 0) {
+      const wanted = new Set(this._categories.map((c) => c.trim().toLowerCase()).filter((c) => c.length > 0));
+      if (wanted.size > 0) {
+        const candidates = [
+          proposal.Kind.toLowerCase(),
+          ...proposal.Payload.Tags.map((t) => t.toLowerCase()),
+          ...proposal.Evidence
+            .map((e) => e.FindingCategory?.toLowerCase() ?? '')
+            .filter((c) => c.length > 0),
+        ];
+        if (!candidates.some((c) => wanted.has(c))) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   private matchesOrigin(proposal: EvalProposal): boolean {
     if (this.OriginFilter === 'All') {
       return true;
@@ -317,6 +372,9 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
     const query = this.SearchQuery.trim().toLowerCase();
     this.FilteredProposals = this._proposals
       .filter((p) => {
+        if (!this.matchesScopeInputs(p)) {
+          return false;
+        }
         if (this.SeverityFilter !== 'All' && p.Severity !== this.SeverityFilter) {
           return false;
         }
@@ -347,6 +405,19 @@ export class EvalArchitectQueueWidgetComponent extends BaseAngularComponent impl
         }
         return b.CreatedAt.localeCompare(a.CreatedAt);
       });
+
+    // Prune checked selections hidden by active filters so batch approval never touches off-screen rows
+    const visibleIds = new Set(this.FilteredProposals.map((p) => p.Id));
+    let pruned = false;
+    for (const id of Array.from(this.checkedIds)) {
+      if (!visibleIds.has(id)) {
+        this.checkedIds.delete(id);
+        pruned = true;
+      }
+    }
+    if (pruned && this.initialized) {
+      this.emitSelectionChanged();
+    }
     this.cdr.markForCheck();
   }
 

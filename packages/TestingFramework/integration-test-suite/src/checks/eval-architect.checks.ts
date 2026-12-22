@@ -169,7 +169,7 @@ async function checkEa3AtomicBoundApprovalClaim(_ctx: IntegrationCheckContext): 
     Assert(proposal != null && proposal.ApprovalRequest != null, 'EA3: bound proposal expected');
     AssertEqual(proposal.Status, 'Pending', 'EA3: proposal must start Pending');
 
-    const review = store.Review({
+    const review = await store.Review({
         ProposalId: proposal.Id,
         ReviewerUserId: 'reviewer-it248',
         Decision: 'Approve',
@@ -178,7 +178,7 @@ async function checkEa3AtomicBoundApprovalClaim(_ctx: IntegrationCheckContext): 
     });
     AssertEqual(review.Success, true, 'EA3: authorized reviewer approval must succeed');
 
-    const tampered = store.AtomicClaim({
+    const tampered = await store.AtomicClaim({
         ApprovalRequestId: proposal.ApprovalRequest!.Id,
         PresentedProposal: {
             Kind: proposal.Kind,
@@ -195,21 +195,19 @@ async function checkEa3AtomicBoundApprovalClaim(_ctx: IntegrationCheckContext): 
 
     const claims = await Promise.all(
         Array.from({ length: 4 }, () =>
-            Promise.resolve().then(() =>
-                store.AtomicClaim({
-                    ApprovalRequestId: proposal.ApprovalRequest!.Id,
-                    PresentedProposal: {
-                        Kind: proposal.Kind,
-                        TargetScope: proposal.TargetScope,
-                        Payload: proposal.Payload,
-                        SourceAttribution: proposal.SourceAttribution,
-                        VerifiedClean: true,
-                    },
-                    PresentedScope: proposal.TargetScope,
-                    ClaimingUserId: 'reviewer-it248',
-                    NowMs: nowMs + 2000,
-                })
-            )
+            store.AtomicClaim({
+                ApprovalRequestId: proposal.ApprovalRequest!.Id,
+                PresentedProposal: {
+                    Kind: proposal.Kind,
+                    TargetScope: proposal.TargetScope,
+                    Payload: proposal.Payload,
+                    SourceAttribution: proposal.SourceAttribution,
+                    VerifiedClean: true,
+                },
+                PresentedScope: proposal.TargetScope,
+                ClaimingUserId: 'reviewer-it248',
+                NowMs: nowMs + 2000,
+            })
         )
     );
     AssertEqual(claims.filter((c) => c.Success).length, 1, 'EA3: exactly one concurrent claim must win');

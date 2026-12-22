@@ -97,4 +97,56 @@ describe('held-out-split-guard', () => {
         );
         expect(directTarget.OverfitRiskDetected).toBe(true);
     });
+
+    it('PR-4: detects leakage in escaped multi-line JSON and long plain text answers', () => {
+        const longMultiLineExpected = [
+            'First paragraph explains the sovereign treasury escalation procedure in complete detail for reviewers.',
+            'Second paragraph states that quarterly reconciliation balances exceeding forty thousand euros require dual approval.',
+            'Third paragraph mandates archiving the signed cryptographic audit receipt for seven calendar years without alteration.',
+        ].join('\n');
+
+        const membersWithLongText: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '55555555-5555-4555-8555-555555555555',
+                TestName: 'Long Multi-line HeldOut Case',
+                Configuration: { cohort: 'HeldOut' },
+                ExpectedOutcomes: JSON.stringify({ expectedAnswer: longMultiLineExpected }),
+            },
+        ];
+
+        // Exact verbatim copy embedded inside a JSON string (escaped newlines)
+        const escapedLeak = EvaluateHeldOutSafety(
+            JSON.stringify({ answer: longMultiLineExpected }),
+            null,
+            membersWithLongText
+        );
+        expect(escapedLeak.OverfitRiskDetected).toBe(true);
+
+        // Paraphrased / whitespace-collapsed slice from the end of a long plain text value
+        const tailSliceLeak = EvaluateHeldOutSafety(
+            'Always enforce archiving the signed cryptographic audit receipt for seven calendar years.',
+            null,
+            membersWithLongText
+        );
+        expect(tailSliceLeak.OverfitRiskDetected).toBe(true);
+
+        // Long plain-text (non-JSON) HeldOut input
+        const plainMembers: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '66666666-6666-4666-8666-666666666666',
+                TestName: 'Plain text HeldOut',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition:
+                    'Line one describes baseline configuration parameters for regional deployments.\n' +
+                    'Line two specifies the confidential fallback route prefix delta-bravo-seven-nine for failover.\n' +
+                    'Line three concludes the operational runbook with standard monitoring instructions for operators.',
+            },
+        ];
+        const plainLeak = EvaluateHeldOutSafety(
+            'Route traffic to confidential fallback route prefix delta-bravo-seven-nine when primary fails.',
+            null,
+            plainMembers
+        );
+        expect(plainLeak.OverfitRiskDetected).toBe(true);
+    });
 });

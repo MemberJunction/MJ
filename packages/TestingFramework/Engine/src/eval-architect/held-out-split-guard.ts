@@ -51,8 +51,16 @@ export interface EvalArchitectVisibleSuiteView {
 
 /** Minimum normalized string length considered distinctive for leakage fingerprinting. */
 const MIN_FINGERPRINT_LENGTH = 16; // Avoids false positives on common short words or generic JSON tokens
-/** Minimum unique held-out fingerprint tokens to scan per test entry. */
-const MAX_FINGERPRINTS_PER_TEST = 40; // Caps scanning cost on very large test fixtures
+/** Maximum whole-string length stored directly before relying on sentence/shingle fingerprints. */
+const MAX_WHOLE_FINGERPRINT_LENGTH = 240; // Caps single literal match length while sentence/shingle coverage handles longer text
+/** Word window size for sliding n-gram shingles over long plain text. */
+const SHINGLE_WORD_COUNT = 5; // 5-word overlap balances recall on copied passages against prose false positives
+/** Character window length for unbroken long tokens (no spaces, e.g. identifiers or encoded blobs). */
+const LONG_TOKEN_CHUNK_LENGTH = 32; // Matches distinctive substring length for unbroken tokens
+/** Step size between sliding character windows on unbroken long tokens. */
+const LONG_TOKEN_CHUNK_STEP = 16; // 50% overlap guarantees any 32-char copied slice contains a full window
+/** Maximum JSON recursion depth when walking decoded leaf strings in test fixtures. */
+const MAX_JSON_WALK_DEPTH = 24; // Bounds recursive parsing depth for untrusted or deeply nested fixtures
 
 const GENERIC_JSON_MARKERS: ReadonlySet<string> = new Set([
     'expectedoutcomes',
@@ -197,28 +205,123 @@ export function IsHeldOutTest(
     );
 }
 
+function normalizeWhitespace(text: string): string {
+    return text.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function normalizeCorpusText(text: string): string {
+    return text
+        .replace(/\\(?:r\\n|n|r|t)/g, ' ')
+        .replace(/\\(["'\\])/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+}
+
+function collectDecodedStringLeaves(
+    value: unknown,
+    depth: number,
+    seen: WeakSet<object>,
+    out: string[]
+): void {
+    if (value === null || value === undefined || depth > MAX_JSON_WALK_DEPTH) {
+        return;
+    }
+    if (typeof value === 'string') {
+        out.push(value);
+        return;
+    }
+    if (typeof value !== 'object') {
+        return;
+    }
+    if (seen.has(value)) {
+        return;
+    }
+    seen.add(value);
+    try {
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                collectDecodedStringLeaves(item, depth + 1, seen, out);
+            }
+            return;
+        }
+        const record = value as Record<string, unknown>;
+        for (const key of Object.keys(record)) {
+            collectDecodedStringLeaves(record[key], depth + 1, seen, out);
+        }
+    } finally {
+        seen.delete(value);
+    }
+}
+
+function addTextFingerprints(text: string, candidates: Set<string>): void {
+    const normalizedFull = normalizeWhitespace(text);
+    if (normalizedFull.length < MIN_FINGERPRINT_LENGTH || GENERIC_JSON_MARKERS.has(normalizedFull)) {
+        return;
+    }
+    if (normalizedFull.length <= MAX_WHOLE_FINGERPRINT_LENGTH) {
+        candidates.add(normalizedFull);
+    }
+
+    const segments = text.split(/[.!?;:\r\n]+/);
+    for (const seg of segments) {
+        const normalizedSeg = normalizeWhitespace(seg);
+        if (normalizedSeg.length < MIN_FINGERPRINT_LENGTH || GENERIC_JSON_MARKERS.has(normalizedSeg)) {
+            continue;
+        }
+        if (normalizedSeg.length <= MAX_WHOLE_FINGERPRINT_LENGTH) {
+            candidates.add(normalizedSeg);
+        }
+        addShinglesForSegment(normalizedSeg, candidates);
+    }
+
+    if (normalizedFull.length > MAX_WHOLE_FINGERPRINT_LENGTH) {
+        addShinglesForSegment(normalizedFull, candidates);
+    }
+}
+
+function addShinglesForSegment(normalized: string, candidates: Set<string>): void {
+    const words = normalized.split(' ').filter((w) => w.length > 0);
+    if (words.length >= SHINGLE_WORD_COUNT) {
+        for (let i = 0; i <= words.length - SHINGLE_WORD_COUNT; i++) {
+            const shingle = words.slice(i, i + SHINGLE_WORD_COUNT).join(' ');
+            if (shingle.length >= MIN_FINGERPRINT_LENGTH && !GENERIC_JSON_MARKERS.has(shingle)) {
+                candidates.add(shingle);
+            }
+        }
+    }
+    // Cover long unbroken tokens (no spaces, e.g., identifiers or encoded payloads)
+    for (const word of words) {
+        if (word.length <= LONG_TOKEN_CHUNK_LENGTH) {
+            continue;
+        }
+        for (let i = 0; i <= word.length - LONG_TOKEN_CHUNK_LENGTH; i += LONG_TOKEN_CHUNK_STEP) {
+            candidates.add(word.slice(i, i + LONG_TOKEN_CHUNK_LENGTH));
+        }
+        candidates.add(word.slice(word.length - LONG_TOKEN_CHUNK_LENGTH));
+    }
+}
+
 function extractFingerprintsFromText(raw: string | null | undefined): string[] {
     if (!raw || typeof raw !== 'string') {
         return [];
     }
     const candidates = new Set<string>();
-    const quotedMatches = raw.match(/"([^"\\]{16,160})"/g) ?? [];
-    for (const quoted of quotedMatches) {
-        const inner = quoted.slice(1, -1).trim().toLowerCase();
-        if (inner.length >= MIN_FINGERPRINT_LENGTH && !GENERIC_JSON_MARKERS.has(inner)) {
-            candidates.add(inner);
-            if (candidates.size >= MAX_FINGERPRINTS_PER_TEST) {
-                return Array.from(candidates);
-            }
+    const trimmed = raw.trim();
+    const leaves: string[] = [];
+    if (trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"')) {
+        try {
+            const parsed: unknown = JSON.parse(trimmed);
+            collectDecodedStringLeaves(parsed, 0, new WeakSet<object>(), leaves);
+        } catch {
+            leaves.push(raw);
         }
+    } else {
+        leaves.push(raw);
     }
-    const normalizedWhole = raw.trim().toLowerCase();
-    if (
-        normalizedWhole.length >= MIN_FINGERPRINT_LENGTH &&
-        normalizedWhole.length <= 240 &&
-        !GENERIC_JSON_MARKERS.has(normalizedWhole)
-    ) {
-        candidates.add(normalizedWhole);
+
+    for (const leaf of leaves) {
+        addTextFingerprints(leaf, candidates);
     }
     return Array.from(candidates);
 }
@@ -233,7 +336,8 @@ export function EvaluateHeldOutSafety(
     members: readonly SuiteMemberCohortSnapshot[]
 ): EvalProposalHeldOutSafety {
     const partition = PartitionSuiteTestsByCohort(members);
-    const normalizedCorpus = proposalCorpus.toLowerCase();
+    const normalizedCorpus = normalizeCorpusText(proposalCorpus);
+    const rawLowerCorpus = proposalCorpus.toLowerCase();
     const reasons: string[] = [];
 
     if (targetTestId && partition.HeldOut.some((m) => UUIDsEqual(m.TestId, targetTestId))) {
@@ -241,15 +345,22 @@ export function EvaluateHeldOutSafety(
     }
 
     for (const heldOutMember of partition.HeldOut) {
-        if (heldOutMember.TestId && normalizedCorpus.includes(heldOutMember.TestId.toLowerCase())) {
-            reasons.push('Proposal references a HeldOut test identifier.');
+        if (heldOutMember.TestId) {
+            const idLower = heldOutMember.TestId.toLowerCase();
+            if (rawLowerCorpus.includes(idLower) || normalizedCorpus.includes(idLower)) {
+                reasons.push('Proposal references a HeldOut test identifier.');
+            }
         }
         const fingerprints = [
             ...extractFingerprintsFromText(heldOutMember.TestName),
             ...extractFingerprintsFromText(heldOutMember.InputDefinition),
             ...extractFingerprintsFromText(heldOutMember.ExpectedOutcomes),
         ];
-        if (fingerprints.some((fp) => normalizedCorpus.includes(fp))) {
+        if (
+            fingerprints.some(
+                (fp) => normalizedCorpus.includes(fp) || rawLowerCorpus.includes(fp)
+            )
+        ) {
             reasons.push('Proposal overlaps with HeldOut test input or expected outcome content.');
         }
     }

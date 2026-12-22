@@ -143,6 +143,8 @@ export interface BoundEvalApprovalRequest {
     CreatedByUserId: string;
     ApprovedByUserId: string | null;
     AllowedApproverUserIds: string[] | null;
+    /** When true (default), the proposal creator cannot approve or claim their own request. */
+    BlockSelfApproval?: boolean;
     CreatedAt: string;
     ExpiresAt: string;
     Status: BoundEvalApprovalStatus;

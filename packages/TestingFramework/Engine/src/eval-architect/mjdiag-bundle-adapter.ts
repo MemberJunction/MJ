@@ -21,6 +21,8 @@ import {
     type DiagnosticBundleData,
     type DiagnosticBundleManifest,
     type DiagnosticFinding,
+    type DiagnosticFindingCategory,
+    type DiagnosticFindingSeverity,
     type DiagnosticLogEntry,
     type DiagnosticServerSpanEntry,
     type DiagnosticSqlEntry,
@@ -154,6 +156,193 @@ export type MjdiagAdapterResult =
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 const SLOW_SQL_THRESHOLD_MS = 1000; // 1s SQL duration cutoff when selecting non-error SQL anomalies
 
+const VALID_FINDING_SEVERITIES: ReadonlySet<DiagnosticFindingSeverity> = new Set([
+    'info',
+    'warning',
+    'critical',
+]);
+
+const VALID_FINDING_CATEGORIES: ReadonlySet<DiagnosticFindingCategory> = new Set([
+    'n_plus_one_sql',
+    'slow_sql',
+    'graphql_error_rate',
+    'failed_entity_save',
+    'memory_pressure',
+    'db_pool_exhaustion',
+    'clock_skew',
+    'event_loop_stall',
+    'websocket_reconnect_storm',
+]);
+
+const VALID_SPAN_LAYERS: ReadonlySet<DiagnosticServerSpanEntry['layer']> = new Set([
+    'http',
+    'auth',
+    'graphql',
+    'resolver',
+    'entity',
+    'sql',
+    'action',
+    'agent',
+    'custom',
+]);
+
+const VALID_SPAN_STATUSES: ReadonlySet<DiagnosticServerSpanEntry['status']> = new Set([
+    'ok',
+    'error',
+]);
+
+const VALID_LOG_SEVERITIES: ReadonlySet<DiagnosticLogEntry['severity']> = new Set([
+    'debug',
+    'info',
+    'warn',
+    'error',
+]);
+
+const VALID_LOG_SOURCES: ReadonlySet<DiagnosticLogEntry['source']> = new Set([
+    'client',
+    'server',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isOptionalString(value: unknown): boolean {
+    return value === undefined || typeof value === 'string';
+}
+
+function isValidFindingElement(item: unknown): boolean {
+    if (!isPlainObject(item)) {
+        return false;
+    }
+    if (
+        typeof item.id !== 'string' ||
+        typeof item.severity !== 'string' ||
+        !VALID_FINDING_SEVERITIES.has(item.severity as DiagnosticFindingSeverity) ||
+        typeof item.category !== 'string' ||
+        !VALID_FINDING_CATEGORIES.has(item.category as DiagnosticFindingCategory) ||
+        typeof item.title !== 'string' ||
+        typeof item.summary !== 'string' ||
+        typeof item.recommendation !== 'string'
+    ) {
+        return false;
+    }
+    if (item.evidence !== undefined && !isPlainObject(item.evidence)) {
+        return false;
+    }
+    if (
+        item.relatedTraceIds !== undefined &&
+        (!Array.isArray(item.relatedTraceIds) || !item.relatedTraceIds.every((t) => typeof t === 'string'))
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function isValidTraceSpanElement(item: unknown): boolean {
+    if (!isPlainObject(item)) {
+        return false;
+    }
+    return (
+        typeof item.traceId === 'string' &&
+        typeof item.spanId === 'string' &&
+        isOptionalString(item.parentSpanId) &&
+        typeof item.name === 'string' &&
+        typeof item.layer === 'string' &&
+        VALID_SPAN_LAYERS.has(item.layer as DiagnosticServerSpanEntry['layer']) &&
+        typeof item.durationMs === 'number' &&
+        Number.isFinite(item.durationMs) &&
+        typeof item.status === 'string' &&
+        VALID_SPAN_STATUSES.has(item.status as DiagnosticServerSpanEntry['status']) &&
+        isOptionalString(item.errorMessage) &&
+        (item.attributes === undefined || isPlainObject(item.attributes))
+    );
+}
+
+function isValidLogElement(item: unknown): boolean {
+    if (!isPlainObject(item)) {
+        return false;
+    }
+    return (
+        typeof item.timestamp === 'string' &&
+        typeof item.severity === 'string' &&
+        VALID_LOG_SEVERITIES.has(item.severity as DiagnosticLogEntry['severity']) &&
+        typeof item.source === 'string' &&
+        VALID_LOG_SOURCES.has(item.source as DiagnosticLogEntry['source']) &&
+        isOptionalString(item.category) &&
+        typeof item.message === 'string' &&
+        isOptionalString(item.traceId) &&
+        isOptionalString(item.errorStack) &&
+        isOptionalString(item.stack) &&
+        (item.data === undefined || isPlainObject(item.data))
+    );
+}
+
+function isValidSqlElement(item: unknown): boolean {
+    if (!isPlainObject(item)) {
+        return false;
+    }
+    return (
+        typeof item.timestamp === 'string' &&
+        isOptionalString(item.traceId) &&
+        typeof item.sql === 'string' &&
+        typeof item.durationMs === 'number' &&
+        Number.isFinite(item.durationMs) &&
+        isOptionalString(item.errorMessage)
+    );
+}
+
+function isValidBreadcrumbElement(item: unknown): boolean {
+    if (!isPlainObject(item)) {
+        return false;
+    }
+    return (
+        typeof item.timestamp === 'string' &&
+        isOptionalString(item.type) &&
+        isOptionalString(item.kind) &&
+        typeof item.target === 'string' &&
+        isOptionalString(item.detail)
+    );
+}
+
+function validateArrayElements(
+    value: unknown,
+    name: string,
+    validator: (item: unknown) => boolean
+): string | null {
+    if (!Array.isArray(value)) {
+        return `Expected "${name}" to be an array.`;
+    }
+    for (let i = 0; i < value.length; i++) {
+        if (!validator(value[i])) {
+            return `Invalid element at "${name}[${i}]".`;
+        }
+    }
+    return null;
+}
+
+function validateBundleDataShape(data: unknown): string | null {
+    if (!isPlainObject(data)) {
+        return 'DiagnosticBundleData must be a non-null object.';
+    }
+    if (!isPlainObject(data.environment) || typeof data.environment.mjVersion !== 'string') {
+        return 'DiagnosticBundleData.environment.mjVersion must be a string.';
+    }
+    if (!isPlainObject(data.repro)) {
+        return 'DiagnosticBundleData.repro must be an object.';
+    }
+    return (
+        validateArrayElements(data.repro.breadcrumbs, 'repro.breadcrumbs', isValidBreadcrumbElement) ??
+        validateArrayElements(data.clientLogs, 'clientLogs', isValidLogElement) ??
+        validateArrayElements(data.clientWaterfall, 'clientWaterfall', isPlainObject) ??
+        validateArrayElements(data.clientTelemetry, 'clientTelemetry', isPlainObject) ??
+        validateArrayElements(data.serverTraces, 'serverTraces', isValidTraceSpanElement) ??
+        validateArrayElements(data.serverSql, 'serverSql', isValidSqlElement) ??
+        validateArrayElements(data.serverLogs, 'serverLogs', isValidLogElement) ??
+        validateArrayElements(data.findings, 'findings', isValidFindingElement)
+    );
+}
+
 function sha256Hex(input: Uint8Array | string): string {
     return createHash('sha256').update(input).digest('hex');
 }
@@ -218,36 +407,14 @@ function containsUnsafeKeysOrExcessDepth(
     }
 }
 
-function isValidBundleDataShape(data: unknown): data is DiagnosticBundleData {
-    if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        return false;
-    }
-    const candidate = data as Partial<DiagnosticBundleData>;
-    return (
-        typeof candidate.environment === 'object' &&
-        candidate.environment !== null &&
-        typeof candidate.environment.mjVersion === 'string' &&
-        typeof candidate.repro === 'object' &&
-        candidate.repro !== null &&
-        Array.isArray(candidate.repro.breadcrumbs) &&
-        Array.isArray(candidate.clientLogs) &&
-        Array.isArray(candidate.clientWaterfall) &&
-        Array.isArray(candidate.clientTelemetry) &&
-        Array.isArray(candidate.serverTraces) &&
-        Array.isArray(candidate.serverSql) &&
-        Array.isArray(candidate.serverLogs) &&
-        Array.isArray(candidate.findings)
-    );
-}
-
 function isValidManifestShape(manifest: DiagnosticBundleManifest): boolean {
     return (
+        isPlainObject(manifest) &&
         manifest.schemaVersion === '1.0' &&
         typeof manifest.bundleId === 'string' &&
         manifest.bundleId.trim().length > 0 &&
         typeof manifest.createdAt === 'string' &&
-        typeof manifest.files === 'object' &&
-        manifest.files !== null
+        isPlainObject(manifest.files)
     );
 }
 
@@ -362,10 +529,14 @@ function sanitizeRepro(
 function verifySanitizedBundleClean(scrubber: PIIScrubber, bundle: Omit<AdaptedMjdiagBundle, 'RedactionProof'>): boolean {
     const findingsClean = bundle.Findings.every(
         (f) =>
+            scrubber.VerifyClean(f.Id) &&
+            scrubber.VerifyClean(f.Severity) &&
+            scrubber.VerifyClean(f.Category) &&
             scrubber.VerifyClean(f.Title) &&
             scrubber.VerifyClean(f.Summary) &&
             scrubber.VerifyClean(f.Recommendation) &&
-            scrubber.VerifyClean(f.Evidence)
+            scrubber.VerifyClean(f.Evidence) &&
+            f.RelatedTraceIds.every((id) => scrubber.VerifyClean(id))
     );
     const tracesClean = bundle.ErrorTraces.every(
         (t) =>
@@ -472,11 +643,12 @@ export function AdaptMjdiagBundleData(
     const maxDepth = options?.MaxJsonDepth ?? DEFAULT_MJDIAG_MAX_JSON_DEPTH;
     const maxItems = options?.MaxExtractedItems ?? DEFAULT_MJDIAG_MAX_EXTRACTED_ITEMS;
 
-    if (!isValidBundleDataShape(data)) {
+    const shapeError = validateBundleDataShape(data);
+    if (shapeError) {
         return {
             Success: false,
             ErrorCode: 'SCHEMA_INVALID',
-            Message: 'DiagnosticBundleData failed structural schema validation.',
+            Message: `DiagnosticBundleData failed structural schema validation: ${shapeError}`,
         };
     }
 

@@ -11,7 +11,7 @@
  * @module @memberjunction/testing-engine
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type {
     DiagnosticBundleData,
     DiagnosticBundleManifest,
@@ -39,8 +39,19 @@ import {
     type IBoundApprovalStore,
 } from './bound-approval-store';
 import {
+    BuildProposalCorpus,
+    BuildProvenanceRegistry,
+    ComputeSha256Hex,
+    FilterSignalsAgainstHeldOut,
+    IsValidProposalKind,
+    ValidateSynthesizedDraftFields,
+    VerifyEvidenceClean,
+} from './eval-architect-guards';
+import {
     AssertNoHeldOutAccess,
     EvaluateHeldOutSafety,
+    HeldOutLeakError,
+    IsHeldOutTest,
     ProjectVisibleTestsForEvalArchitect,
     type EvalArchitectVisibleSuiteView,
     type SuiteMemberCohortSnapshot,
@@ -67,6 +78,8 @@ export interface FailingRunSignal {
 /** Signal describing an `oracleDisagreement` flag emitted by A-S3 calibration. */
 export interface OracleDisagreementSignal {
     RunId: string;
+    /** Optional originating test ID checked against the HeldOut cohort guard. */
+    TestId?: string;
     RubricId?: string;
     CriterionKey?: string;
     Disagreement: OracleDisagreementPayload;
@@ -78,6 +91,8 @@ export interface OracleDisagreementSignal {
 export interface CanaryLossSignal {
     SplitTestId: string;
     RunId: string;
+    /** Optional originating test ID checked against the HeldOut cohort guard. */
+    TestId?: string;
     Title: string;
     LossReason: string;
     InputPayload?: RunTapeValue;
@@ -131,7 +146,8 @@ export interface IEvalProposalSynthesizer {
 export interface EvalArchitectInput {
     SuiteId: string;
     CreatedByUserId: string;
-    SuiteMembers?: readonly SuiteMemberCohortSnapshot[];
+    /** Required suite membership snapshot used for fail-closed HeldOut cohort enforcement. */
+    SuiteMembers: readonly SuiteMemberCohortSnapshot[];
     /** Optional explicit test IDs requested for inspection (checked against HeldOut guard). */
     RequestedTestIds?: readonly string[];
     FailingRuns?: readonly FailingRunSignal[];
@@ -142,7 +158,10 @@ export interface EvalArchitectInput {
     NowMs?: number;
     RedactionProfile?: RedactionProfile;
     MjdiagOptions?: MjdiagAdapterOptions;
-    AllowedApproverUserIds?: readonly string[];
+    /** Explicit allowlist (`[]` = deny-all; `null`/`undefined` = unrestricted). */
+    AllowedApproverUserIds?: readonly string[] | null;
+    /** Policy forbidding creator from approving/claiming their own proposals (defaults to `true`). */
+    BlockSelfApproval?: boolean;
 }
 
 /** Result returned by {@link EvalArchitectOrchestrator.Analyze}. */
@@ -156,30 +175,6 @@ export interface EvalArchitectRunResult {
 const EVAL_PROPOSAL_SCHEMA_VERSION = 1; // Initial EvalProposal JSON schema version
 const DEFAULT_CALIBRATION_WEIGHT = 1; // Standard equal weight for drafted calibration cases
 const DISAGREEMENT_HIGH_DELTA = 0.4; // Normalized [0, 1] delta classifying disagreement severity as High
-
-function sha256Hex(text: string): string {
-    return createHash('sha256').update(text, 'utf8').digest('hex');
-}
-
-function buildProposalCorpus(draft: {
-    Title: string;
-    Summary: string;
-    Rationale: string;
-    BeforeJson: string;
-    AfterJson: string;
-    ProposedFields: Record<string, RunTapeValue>;
-    Tags: string[];
-}): string {
-    return [
-        draft.Title,
-        draft.Summary,
-        draft.Rationale,
-        draft.BeforeJson,
-        draft.AfterJson,
-        JSON.stringify(draft.ProposedFields),
-        draft.Tags.join(' '),
-    ].join('\n');
-}
 
 function mapFindingSeverity(severity: 'info' | 'warning' | 'critical'): EvalProposalSeverity {
     switch (severity) {
@@ -277,7 +272,13 @@ export class EvalArchitectOrchestrator {
 
     /** Runs the full fail-closed Eval Architect proposal pipeline without mutating active tests or suites. */
     public async Analyze(input: EvalArchitectInput): Promise<EvalArchitectRunResult> {
-        const members = input.SuiteMembers ?? [];
+        if (!Array.isArray(input.SuiteMembers)) {
+            throw new HeldOutLeakError(
+                'EvalArchitect requires SuiteMembers for fail-closed HeldOut cohort enforcement.',
+                []
+            );
+        }
+        const members = input.SuiteMembers;
         if (input.RequestedTestIds && input.RequestedTestIds.length > 0) {
             AssertNoHeldOutAccess(input.RequestedTestIds, members);
         }
@@ -287,6 +288,7 @@ export class EvalArchitectOrchestrator {
         const nowIso = new Date(nowMs).toISOString();
         const profile = input.RedactionProfile ?? CreateDefaultRedactionProfile();
         const scrubber = new PIIScrubber(profile);
+        const blockedProposals: BlockedEvalProposalSummary[] = [];
 
         // Stage 1: Adapt and strictly PII-scrub all .mjdiag bundles
         const adaptedBundles: AdaptedMjdiagBundle[] = [];
@@ -311,10 +313,61 @@ export class EvalArchitectOrchestrator {
             }
         }
 
-        // Stage 2: Scrub all non-bundle signals
-        const scrubbed = scrubEvidenceSignals(input, scrubber);
+        // Stage 2: Scrub all non-bundle signals, then drop ANY HeldOut/leaking signal or bundle
+        // BEFORE building candidates or synthesizer context.
+        const rawFailingRunsToScrub: FailingRunSignal[] = [];
+        for (const run of input.FailingRuns ?? []) {
+            if (IsHeldOutTest(run.TestId, members)) {
+                blockedProposals.push({
+                    DraftTitle: 'Blocked HeldOut failing run signal',
+                    Kind: 'NewTestCase',
+                    SourceIds: [run.RunId],
+                    Reasons: ['Signal originates from a HeldOut cohort test.'],
+                });
+                continue;
+            }
+            rawFailingRunsToScrub.push(run);
+        }
+        const rawDisagreementsToScrub: OracleDisagreementSignal[] = [];
+        for (const item of input.OracleDisagreements ?? []) {
+            if (IsHeldOutTest(item.TestId, members)) {
+                blockedProposals.push({
+                    DraftTitle: 'Blocked HeldOut oracle disagreement signal',
+                    Kind: item.RubricId ? 'RubricAdjustment' : 'CalibrationCase',
+                    SourceIds: [item.RunId],
+                    Reasons: ['Signal originates from a HeldOut cohort test.'],
+                });
+                continue;
+            }
+            rawDisagreementsToScrub.push(item);
+        }
+        const rawCanaryLossesToScrub: CanaryLossSignal[] = [];
+        for (const loss of input.CanaryLosses ?? []) {
+            if (IsHeldOutTest(loss.TestId, members)) {
+                blockedProposals.push({
+                    DraftTitle: 'Blocked HeldOut canary loss signal',
+                    Kind: 'NewTestCase',
+                    SourceIds: [loss.RunId],
+                    Reasons: ['Signal originates from a HeldOut cohort test.'],
+                });
+                continue;
+            }
+            rawCanaryLossesToScrub.push(loss);
+        }
 
-        // Stage 3: Build deterministic candidate drafts
+        const scrubbed = scrubEvidenceSignals(
+            {
+                ...input,
+                FailingRuns: rawFailingRunsToScrub,
+                OracleDisagreements: rawDisagreementsToScrub,
+                CanaryLosses: rawCanaryLossesToScrub,
+            },
+            scrubber
+        );
+        const filtered = FilterSignalsAgainstHeldOut(scrubbed, adaptedBundles, members, blockedProposals);
+        const provenanceRegistry = BuildProvenanceRegistry(filtered, nowIso);
+
+        // Stage 3: Build deterministic candidate drafts solely from allowed, scrubbed signals
         const candidates: Array<{
             Kind: EvalProposalKind;
             Title: string;
@@ -337,7 +390,7 @@ export class EvalArchitectOrchestrator {
             SourceRunId?: string;
         }> = [];
 
-        for (const run of scrubbed.failingRuns) {
+        for (const run of filtered.FailingRuns) {
             const severity = run.Severity ?? 'High';
             const isGate = severity === 'Critical' || severity === 'High';
             const proposedFields: Record<string, RunTapeValue> = {
@@ -367,7 +420,7 @@ export class EvalArchitectOrchestrator {
                         Origin: 'EvalArchitect',
                         SourceKind: 'FailingRun',
                         SourceId: run.RunId,
-                        SourceDigestSha256: sha256Hex(JSON.stringify(run)),
+                        SourceDigestSha256: ComputeSha256Hex(JSON.stringify(run)),
                         Summary: run.FailureSummary,
                         Timestamp: run.Timestamp ?? nowIso,
                     },
@@ -378,7 +431,7 @@ export class EvalArchitectOrchestrator {
             });
         }
 
-        for (const bundle of adaptedBundles) {
+        for (const bundle of filtered.Bundles) {
             const coveredTraceIds = new Set<string>();
             for (const finding of bundle.Findings) {
                 for (const tid of finding.RelatedTraceIds) {
@@ -468,7 +521,7 @@ export class EvalArchitectOrchestrator {
             }
         }
 
-        for (const item of scrubbed.disagreements) {
+        for (const item of filtered.Disagreements) {
             const delta = Math.abs(item.Disagreement.delta ?? 0);
             const severity: EvalProposalSeverity = delta >= DISAGREEMENT_HIGH_DELTA ? 'High' : 'Medium';
             const kind: EvalProposalKind = item.RubricId ? 'RubricAdjustment' : 'CalibrationCase';
@@ -503,7 +556,7 @@ export class EvalArchitectOrchestrator {
                         Origin: 'EvalArchitect',
                         SourceKind: 'OracleDisagreement',
                         SourceId: item.RunId,
-                        SourceDigestSha256: sha256Hex(JSON.stringify(item)),
+                        SourceDigestSha256: ComputeSha256Hex(JSON.stringify(item)),
                         Summary: item.Summary ?? `Delta ${delta.toFixed(2)}`,
                         Timestamp: item.Timestamp ?? nowIso,
                     },
@@ -514,7 +567,7 @@ export class EvalArchitectOrchestrator {
             });
         }
 
-        for (const loss of scrubbed.canaryLosses) {
+        for (const loss of filtered.CanaryLosses) {
             const severity = loss.Severity ?? 'High';
             const proposedFields: Record<string, RunTapeValue> = {
                 name: loss.Title,
@@ -544,7 +597,7 @@ export class EvalArchitectOrchestrator {
                         Origin: 'CanaryLoss',
                         SourceKind: 'CanaryLoss',
                         SourceId: loss.RunId,
-                        SourceDigestSha256: sha256Hex(JSON.stringify(loss)),
+                        SourceDigestSha256: ComputeSha256Hex(JSON.stringify(loss)),
                         Summary: loss.LossReason,
                         Timestamp: loss.Timestamp ?? nowIso,
                     },
@@ -555,7 +608,7 @@ export class EvalArchitectOrchestrator {
             });
         }
 
-        // Stage 4: Optional pluggable LLM synthesizer (output is ALWAYS re-scrubbed & held-out checked)
+        // Stage 4: Optional pluggable LLM synthesizer (output is ALWAYS validated, re-scrubbed & held-out checked)
         if (this.synthesizer) {
             const draftPreview: EvalProposal[] = candidates.map((c) => {
                 const payload = {
@@ -610,16 +663,55 @@ export class EvalArchitectOrchestrator {
             const synthesized = await this.synthesizer.Synthesize({
                 SuiteId: input.SuiteId,
                 VisibleSuite: visibleSuite,
-                FailingRuns: scrubbed.failingRuns,
-                MjdiagBundles: adaptedBundles,
-                OracleDisagreements: scrubbed.disagreements,
-                CanaryLosses: scrubbed.canaryLosses,
+                FailingRuns: filtered.FailingRuns,
+                MjdiagBundles: filtered.Bundles,
+                OracleDisagreements: filtered.Disagreements,
+                CanaryLosses: filtered.CanaryLosses,
                 DraftProposals: draftPreview,
             });
 
             for (let idx = 0; idx < synthesized.length; idx++) {
                 const draft = synthesized[idx];
                 const scrubbedTitle = scrubber.ScrubString(draft.Title, `synthesized[${idx}].title`);
+                const fieldErrors = ValidateSynthesizedDraftFields(draft);
+                const resolvedEvidence: EvalProposalSourceEvidence[] = [];
+                const unknownSourceIds: string[] = [];
+
+                if (draft.SourceIds !== undefined) {
+                    if (!Array.isArray(draft.SourceIds)) {
+                        fieldErrors.push('Invalid proposal SourceIds; must be an array of strings.');
+                    } else {
+                        for (let sIdx = 0; sIdx < draft.SourceIds.length; sIdx++) {
+                            const rawId = draft.SourceIds[sIdx];
+                            if (typeof rawId !== 'string') {
+                                fieldErrors.push(`Invalid SourceIds[${sIdx}]; must be a string.`);
+                                continue;
+                            }
+                            const matched = provenanceRegistry.get(rawId);
+                            if (!matched) {
+                                unknownSourceIds.push(scrubber.ScrubString(rawId, `synthesized[${idx}].sourceIds[${sIdx}]`));
+                            } else {
+                                resolvedEvidence.push({ ...matched });
+                            }
+                        }
+                    }
+                }
+
+                if (unknownSourceIds.length > 0) {
+                    fieldErrors.push(`Synthesized draft references ${unknownSourceIds.length} unknown or blocked SourceId(s).`);
+                }
+
+                if (fieldErrors.length > 0) {
+                    const safeKind = IsValidProposalKind(draft.Kind) ? draft.Kind : 'NewTestCase';
+                    blockedProposals.push({
+                        DraftTitle: scrubbedTitle,
+                        Kind: safeKind,
+                        SourceIds: resolvedEvidence.map((e) => e.SourceId),
+                        Reasons: fieldErrors,
+                    });
+                    continue;
+                }
+
                 const scrubbedSummary = scrubber.ScrubString(draft.Summary, `synthesized[${idx}].summary`);
                 const scrubbedRationale = scrubber.ScrubString(draft.Rationale, `synthesized[${idx}].rationale`);
                 const scrubbedBefore = scrubber.ScrubString(draft.BeforeJson ?? '', `synthesized[${idx}].beforeJson`);
@@ -648,14 +740,7 @@ export class EvalArchitectOrchestrator {
                     IsGate: draft.IsGate,
                     IsAdvisory: draft.IsAdvisory,
                     Weight: draft.Weight,
-                    Evidence: (draft.SourceIds ?? ['synthesizer']).map((sourceId) => ({
-                        Origin: 'EvalArchitect',
-                        SourceKind: 'FailingRun',
-                        SourceId: sourceId,
-                        SourceDigestSha256: sha256Hex(sourceId),
-                        Summary: scrubbedSummary,
-                        Timestamp: nowIso,
-                    })),
+                    Evidence: resolvedEvidence,
                     ExtraRedactedCount: 0,
                     ExtraRedactedPaths: [],
                 });
@@ -664,7 +749,6 @@ export class EvalArchitectOrchestrator {
 
         // Stage 5 & 6: Final PII verify, held-out leakage gate, and atomic BoundApprovalRequest wrapping
         const proposals: EvalProposal[] = [];
-        const blockedProposals: BlockedEvalProposalSummary[] = [];
 
         for (const candidate of candidates) {
             const payload = {
@@ -683,7 +767,8 @@ export class EvalArchitectOrchestrator {
                 scrubber.VerifyClean(candidate.Rationale) &&
                 scrubber.VerifyClean(candidate.BeforeJson) &&
                 scrubber.VerifyClean(candidate.AfterJson) &&
-                scrubber.VerifyClean(candidate.ProposedFields);
+                scrubber.VerifyClean(candidate.ProposedFields) &&
+                VerifyEvidenceClean(scrubber, candidate.Evidence);
 
             const redactionProof = buildRedactionProof(
                 scrubber,
@@ -692,7 +777,7 @@ export class EvalArchitectOrchestrator {
                 isClean
             );
 
-            const corpus = buildProposalCorpus(candidate);
+            const corpus = BuildProposalCorpus(candidate);
             const heldOutSafety = EvaluateHeldOutSafety(corpus, candidate.TargetTestId, members);
 
             if (!isClean || heldOutSafety.OverfitRiskDetected) {
@@ -747,11 +832,12 @@ export class EvalArchitectOrchestrator {
                 HeldOutSafety: heldOutSafety,
             };
 
-            const bound = this.store.SaveProposalWithApproval(draftProposal, {
+            const bound = await this.store.SaveProposalWithApproval(draftProposal, {
                 CreatedByUserId: input.CreatedByUserId,
                 TtlMs: input.ApprovalTtlMs ?? DEFAULT_APPROVAL_TTL_MS,
                 NowMs: nowMs,
                 AllowedApproverUserIds: input.AllowedApproverUserIds,
+                BlockSelfApproval: input.BlockSelfApproval,
             });
             proposals.push(bound);
         }

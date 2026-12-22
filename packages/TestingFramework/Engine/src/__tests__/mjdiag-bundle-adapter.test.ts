@@ -161,4 +161,48 @@ describe('mjdiag-bundle-adapter', () => {
         expect(depthRes.Success).toBe(false);
         if (!depthRes.Success) expect(depthRes.ErrorCode).toBe('UNTRUSTED_PAYLOAD');
     });
+
+    it('PR-7 & PR-12: returns SCHEMA_INVALID instead of throwing on null/primitive elements or invalid enums', () => {
+        const withNullFinding = {
+            ...sampleBundleData(),
+            findings: [null],
+        } as unknown as DiagnosticBundleData;
+        const findingRes = AdaptMjdiagBundleData(withNullFinding);
+        expect(findingRes.Success).toBe(false);
+        if (!findingRes.Success) expect(findingRes.ErrorCode).toBe('SCHEMA_INVALID');
+
+        const withNullTrace = {
+            ...sampleBundleData(),
+            serverTraces: [null],
+        } as unknown as DiagnosticBundleData;
+        const traceRes = AdaptMjdiagBundleData(withNullTrace);
+        expect(traceRes.Success).toBe(false);
+        if (!traceRes.Success) expect(traceRes.ErrorCode).toBe('SCHEMA_INVALID');
+
+        const withNullBreadcrumb = {
+            ...sampleBundleData(),
+            repro: { breadcrumbs: [null] },
+        } as unknown as DiagnosticBundleData;
+        const bcRes = AdaptMjdiagBundleData(withNullBreadcrumb);
+        expect(bcRes.Success).toBe(false);
+        if (!bcRes.Success) expect(bcRes.ErrorCode).toBe('SCHEMA_INVALID');
+
+        const withPrimitiveLog = {
+            ...sampleBundleData(),
+            clientLogs: ['not-an-object'],
+        } as unknown as DiagnosticBundleData;
+        const logRes = AdaptMjdiagBundleData(withPrimitiveLog);
+        expect(logRes.Success).toBe(false);
+        if (!logRes.Success) expect(logRes.ErrorCode).toBe('SCHEMA_INVALID');
+
+        const withEmailInEnums = sampleBundleData();
+        withEmailInEnums.findings[0] = {
+            ...withEmailInEnums.findings[0],
+            severity: 'alice@example.com' as 'critical',
+            category: 'bob@example.org' as 'failed_entity_save',
+        };
+        const enumRes = AdaptMjdiagBundleData(withEmailInEnums);
+        expect(enumRes.Success).toBe(false);
+        if (!enumRes.Success) expect(enumRes.ErrorCode).toBe('SCHEMA_INVALID');
+    });
 });

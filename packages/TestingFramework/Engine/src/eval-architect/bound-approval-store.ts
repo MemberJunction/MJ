@@ -14,21 +14,42 @@
 
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { UUIDsEqual } from '@memberjunction/global';
+import type {
+    ApprovalClaimReceipt,
+    ApprovalClaimResult,
+    BoundEvalApprovalRequest,
+    BoundEvalApprovalStatus,
+    EvalProposal,
+    EvalProposalPayload,
+    EvalProposalReviewDecision,
+    EvalProposalSourceAttribution,
+    EvalProposalTargetScope,
+} from '@memberjunction/testing-engine-base';
 import {
     BuildEvalApprovalScopeKey,
     IsApprovalExpired,
-    type ApprovalClaimReceipt,
-    type ApprovalClaimResult,
-    type BoundEvalApprovalRequest,
-    type EvalProposal,
-    type EvalProposalPayload,
-    type EvalProposalReviewDecision,
-    type EvalProposalSourceAttribution,
-    type EvalProposalTargetScope,
 } from '@memberjunction/testing-engine-base';
 
 /** Default approval request lifetime (7 days) when no explicit TTL is provided. */
 export const DEFAULT_APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7-day human review window before failing closed as expired
+
+/**
+ * Explicit review state transition table.
+ * - `Pending` / `ChangesRequested`: allow Approve, RequestChanges, or Reject.
+ * - `Approved`: allow deliberate revocation via Reject before claim.
+ * - `Rejected` / `Expired` / `Claimed`: strictly terminal (zero outgoing transitions).
+ */
+const ALLOWED_REVIEW_TRANSITIONS: Record<
+    BoundEvalApprovalStatus,
+    ReadonlySet<EvalProposalReviewDecision>
+> = {
+    Pending: new Set<EvalProposalReviewDecision>(['Approve', 'RequestChanges', 'Reject']),
+    ChangesRequested: new Set<EvalProposalReviewDecision>(['Approve', 'RequestChanges', 'Reject']),
+    Approved: new Set<EvalProposalReviewDecision>(['Reject']),
+    Rejected: new Set<EvalProposalReviewDecision>(),
+    Expired: new Set<EvalProposalReviewDecision>(),
+    Claimed: new Set<EvalProposalReviewDecision>(),
+};
 
 /** Input payload hashed into the immutable SHA-256 proposal digest. */
 export interface DigestableProposalContent {
@@ -44,7 +65,17 @@ export interface CreateBoundApprovalOptions {
     CreatedByUserId: string;
     TtlMs?: number;
     NowMs?: number;
-    AllowedApproverUserIds?: readonly string[];
+    /**
+     * Explicit reviewer/claimer allowlist.
+     * - `null` or `undefined`: unrestricted (any user allowed unless blocked by self-approval policy).
+     * - `[]` (empty array): deny-all (fails closed).
+     */
+    AllowedApproverUserIds?: readonly string[] | null;
+    /**
+     * Policy forbidding the proposal creator from approving or claiming their own proposal.
+     * Stored immutably on the approval request at creation; defaults to `true` (fail-closed).
+     */
+    BlockSelfApproval?: boolean;
 }
 
 /** Input to {@link IBoundApprovalStore.Review}. */
@@ -53,6 +84,7 @@ export interface ReviewBoundApprovalInput {
     ReviewerUserId: string;
     Decision: EvalProposalReviewDecision;
     Notes?: string;
+    /** Optional stricter check; cannot weaken a `BlockSelfApproval: true` policy stored on the request. */
     BlockSelfApproval?: boolean;
     NowMs?: number;
 }
@@ -68,19 +100,32 @@ export interface AtomicClaimApprovalInput {
     ClaimingUserId: string;
     /** Optional expected creator check. */
     ExpectedCreatorUserId?: string;
-    /** Optional policy forbidding creator from approving/claiming their own proposal. */
+    /** Optional stricter check; cannot weaken a `BlockSelfApproval: true` policy stored on the request. */
     BlockSelfApproval?: boolean;
     NowMs?: number;
 }
 
-/** Storage contract enabling both deterministic in-memory and durable server-backed stores. */
+/**
+ * Storage contract enabling both deterministic in-memory and durable server-backed stores.
+ *
+ * Every method is Promise-based so database-backed implementations can satisfy it directly.
+ * Durable implementations MUST enforce single-use claiming with a single conditional
+ * compare-and-set (CAS) statement (e.g., `UPDATE ... SET Status = 'Claimed', ClaimNonce = @nonce
+ * WHERE Id = @id AND Status = 'Approved' AND ExpiresAt > @now AND ProposalDigestSha256 = @digest`)
+ * and require affected row count === 1 so single-use guarantees hold across concurrent processes.
+ */
 export interface IBoundApprovalStore {
-    SaveProposalWithApproval(proposal: EvalProposal, options: CreateBoundApprovalOptions): EvalProposal;
-    GetProposal(proposalId: string): EvalProposal | undefined;
-    GetApprovalRequest(approvalRequestId: string): BoundEvalApprovalRequest | undefined;
-    ListProposals(): EvalProposal[];
-    Review(input: ReviewBoundApprovalInput): { Success: boolean; Message: string; Proposal?: EvalProposal };
-    AtomicClaim(input: AtomicClaimApprovalInput): ApprovalClaimResult;
+    SaveProposalWithApproval(proposal: EvalProposal, options: CreateBoundApprovalOptions): Promise<EvalProposal>;
+    GetProposal(proposalId: string): Promise<EvalProposal | undefined>;
+    GetApprovalRequest(approvalRequestId: string): Promise<BoundEvalApprovalRequest | undefined>;
+    ListProposals(): Promise<EvalProposal[]>;
+    Review(input: ReviewBoundApprovalInput): Promise<{ Success: boolean; Message: string; Proposal?: EvalProposal }>;
+    /**
+     * Atomically verifies and consumes an approved request using compare-and-set (CAS) semantics.
+     * Durable implementations MUST execute a conditional CAS update scoped to the exact approval
+     * ID, `Status = 'Approved'`, unexpired timestamp, and bound SHA-256 digest.
+     */
+    AtomicClaim(input: AtomicClaimApprovalInput): Promise<ApprovalClaimResult>;
 }
 
 /** Produces deterministic canonical JSON with recursively sorted object keys. */
@@ -158,8 +203,11 @@ function isUserAllowed(
     userId: string,
     allowedList: readonly string[] | null
 ): boolean {
-    if (!allowedList || allowedList.length === 0) {
-        return true;
+    if (allowedList === null) {
+        return true; // null explicitly means unrestricted
+    }
+    if (allowedList.length === 0) {
+        return false; // Empty allowlist fails closed (deny-all)
     }
     return allowedList.some((allowedId) => UUIDsEqual(allowedId, userId));
 }
@@ -177,7 +225,7 @@ function extractDigestableContent(proposal: EvalProposal): DigestableProposalCon
 /**
  * Atomic in-memory {@link IBoundApprovalStore} providing compare-and-set single-use claim
  * guarantees within a single Node event loop and full fail-closed validation on expired,
- * tampered, already-claimed, wrong-user, or wrong-scope approval requests.
+ * tampered, already-claimed, rejected, wrong-user, wrong-scope, or stale approval requests.
  */
 export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
     private readonly proposals = new Map<string, EvalProposal>();
@@ -185,12 +233,17 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
 
     /**
      * Persists a draft proposal together with a brand-new `'Pending'` digest-bound approval
-     * request. Always forces initial status to `'Pending'` (never `'Approved'` or `'Claimed'`).
+     * request. Always forces initial status to `'Pending'` (never `'Approved'` or `'Claimed'`)
+     * and refuses to overwrite an existing proposal ID so prior approvals cannot stay claimable.
      */
-    public SaveProposalWithApproval(
+    public async SaveProposalWithApproval(
         proposal: EvalProposal,
         options: CreateBoundApprovalOptions
-    ): EvalProposal {
+    ): Promise<EvalProposal> {
+        if (this.proposals.has(proposal.Id)) {
+            throw new Error(`Proposal "${proposal.Id}" already exists and cannot be overwritten.`);
+        }
+
         const nowMs = options.NowMs ?? Date.now();
         const ttlMs = options.TtlMs ?? DEFAULT_APPROVAL_TTL_MS;
         if (!Number.isFinite(ttlMs) || ttlMs <= 0) {
@@ -212,9 +265,10 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             TargetScopeKey: scopeKey,
             CreatedByUserId: options.CreatedByUserId,
             ApprovedByUserId: null,
-            AllowedApproverUserIds: options.AllowedApproverUserIds
-                ? [...options.AllowedApproverUserIds]
-                : null,
+            AllowedApproverUserIds: options.AllowedApproverUserIds === undefined || options.AllowedApproverUserIds === null
+                ? null
+                : [...options.AllowedApproverUserIds],
+            BlockSelfApproval: options.BlockSelfApproval ?? true,
             CreatedAt: createdAtIso,
             ExpiresAt: expiresAtIso,
             Status: 'Pending',
@@ -240,26 +294,30 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
         return cloneProposal(storedProposal);
     }
 
-    public GetProposal(proposalId: string): EvalProposal | undefined {
+    public async GetProposal(proposalId: string): Promise<EvalProposal | undefined> {
         const proposal = this.proposals.get(proposalId);
         return proposal ? cloneProposal(proposal) : undefined;
     }
 
-    public GetApprovalRequest(approvalRequestId: string): BoundEvalApprovalRequest | undefined {
+    public async GetApprovalRequest(approvalRequestId: string): Promise<BoundEvalApprovalRequest | undefined> {
         const approval = this.approvals.get(approvalRequestId);
         return approval ? cloneApproval(approval) : undefined;
     }
 
-    public ListProposals(): EvalProposal[] {
+    public async ListProposals(): Promise<EvalProposal[]> {
         return Array.from(this.proposals.values()).map((p) => cloneProposal(p));
     }
 
-    /** Records an explicit human review decision (`Approve`, `RequestChanges`, or `Reject`). */
-    public Review(input: ReviewBoundApprovalInput): {
+    /**
+     * Records an explicit human review decision (`Approve`, `RequestChanges`, or `Reject`).
+     * Enforces {@link ALLOWED_REVIEW_TRANSITIONS} so `Rejected`, `Expired`, and `Claimed`
+     * are strictly terminal.
+     */
+    public async Review(input: ReviewBoundApprovalInput): Promise<{
         Success: boolean;
         Message: string;
         Proposal?: EvalProposal;
-    } {
+    }> {
         const proposal = this.proposals.get(input.ProposalId);
         if (!proposal || !proposal.ApprovalRequest) {
             return { Success: false, Message: `Proposal "${input.ProposalId}" was not found.` };
@@ -273,18 +331,32 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
         if (approval.Status === 'Claimed') {
             return { Success: false, Message: 'Approval request has already been claimed and is immutable.' };
         }
+        if (approval.Status === 'Rejected') {
+            return { Success: false, Message: 'Approval request has been rejected and is terminal.' };
+        }
+        if (approval.Status === 'Expired') {
+            return { Success: false, Message: 'Approval request has expired and is terminal.' };
+        }
         if (IsApprovalExpired(approval.ExpiresAt, nowMs)) {
             approval.Status = 'Expired';
             proposal.Status = 'Expired';
             proposal.ApprovalRequest = cloneApproval(approval);
             return { Success: false, Message: 'Approval request has expired and cannot be reviewed.' };
         }
+        if (!ALLOWED_REVIEW_TRANSITIONS[approval.Status].has(input.Decision)) {
+            return {
+                Success: false,
+                Message: `Transition "${input.Decision}" is not allowed from status "${approval.Status}".`,
+            };
+        }
         if (!isUserAllowed(input.ReviewerUserId, approval.AllowedApproverUserIds)) {
             return { Success: false, Message: 'Reviewer is not authorized for this approval request.' };
         }
+
+        const blockSelfApproval = Boolean(approval.BlockSelfApproval || input.BlockSelfApproval);
         if (
             input.Decision === 'Approve' &&
-            input.BlockSelfApproval &&
+            blockSelfApproval &&
             UUIDsEqual(approval.CreatedByUserId, input.ReviewerUserId)
         ) {
             return { Success: false, Message: 'Self-approval is blocked for this proposal.' };
@@ -309,6 +381,7 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             proposal.Status = 'ChangesRequested';
         } else {
             approval.Status = 'Rejected';
+            approval.ApprovedByUserId = null;
             proposal.Status = 'Rejected';
         }
 
@@ -325,10 +398,10 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
 
     /**
      * Atomically verifies and consumes an approved {@link BoundEvalApprovalRequest}.
-     * Synchronous critical section guarantees at most one caller succeeds even under
-     * concurrent `Promise.all` invocations.
+     * Contains zero `await` points inside the check-and-set critical section so at most
+     * one caller succeeds even under concurrent `Promise.all` invocations.
      */
-    public AtomicClaim(input: AtomicClaimApprovalInput): ApprovalClaimResult {
+    public async AtomicClaim(input: AtomicClaimApprovalInput): Promise<ApprovalClaimResult> {
         const approval = this.approvals.get(input.ApprovalRequestId);
         if (!approval) {
             return { Success: false, ErrorCode: 'NOT_FOUND', Message: 'Approval request not found.' };
@@ -336,6 +409,14 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
         const proposal = this.proposals.get(approval.ProposalId);
         if (!proposal) {
             return { Success: false, ErrorCode: 'NOT_FOUND', Message: 'Bound proposal not found.' };
+        }
+
+        if (!proposal.ApprovalRequest || !UUIDsEqual(proposal.ApprovalRequest.Id, approval.Id)) {
+            return {
+                Success: false,
+                ErrorCode: 'NOT_APPROVED',
+                Message: 'Approval request is no longer bound to the current proposal.',
+            };
         }
 
         if (approval.Status === 'Claimed') {
@@ -347,7 +428,7 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
         }
 
         const nowMs = input.NowMs ?? Date.now();
-        if (IsApprovalExpired(approval.ExpiresAt, nowMs)) {
+        if (approval.Status !== 'Rejected' && approval.Status !== 'Expired' && IsApprovalExpired(approval.ExpiresAt, nowMs)) {
             approval.Status = 'Expired';
             proposal.Status = 'Expired';
             proposal.ApprovalRequest = cloneApproval(approval);
@@ -358,7 +439,15 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             };
         }
 
-        if (approval.Status !== 'Approved') {
+        if (approval.Status === 'Expired') {
+            return {
+                Success: false,
+                ErrorCode: 'EXPIRED',
+                Message: 'Approval request has expired.',
+            };
+        }
+
+        if (approval.Status !== 'Approved' || proposal.Status !== 'Approved') {
             return {
                 Success: false,
                 ErrorCode: 'NOT_APPROVED',
@@ -385,8 +474,9 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             };
         }
 
+        const blockSelfApproval = Boolean(approval.BlockSelfApproval || input.BlockSelfApproval);
         if (
-            input.BlockSelfApproval &&
+            blockSelfApproval &&
             approval.ApprovedByUserId &&
             UUIDsEqual(approval.CreatedByUserId, approval.ApprovedByUserId)
         ) {
@@ -422,6 +512,14 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             };
         }
 
+        if (!digestsEqualConstantTime(proposal.PayloadDigestSha256, approval.ProposalDigestSha256)) {
+            return {
+                Success: false,
+                ErrorCode: 'TAMPERED_PAYLOAD',
+                Message: 'Stored proposal SHA-256 digest does not match bound approval digest.',
+            };
+        }
+
         const presentedDigest = ComputeProposalDigestSha256(input.PresentedProposal);
         if (!digestsEqualConstantTime(presentedDigest, approval.ProposalDigestSha256)) {
             return {
@@ -431,7 +529,7 @@ export class InMemoryBoundApprovalStore implements IBoundApprovalStore {
             };
         }
 
-        // Atomic CAS transition (no await points above or here)
+        // Atomic CAS transition (zero await points inside this method)
         const claimedAtIso = new Date(nowMs).toISOString();
         const claimNonce = randomUUID();
         approval.Status = 'Claimed';

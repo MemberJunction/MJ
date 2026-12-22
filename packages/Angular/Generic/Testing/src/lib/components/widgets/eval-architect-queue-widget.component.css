@@ -169,6 +169,25 @@
   flex: 1;
 }
 
+.eaq-row-open-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.eaq-row-open-btn:focus-visible {
+  outline: 2px solid var(--mj-brand-primary);
+  outline-offset: 2px;
+  border-radius: var(--mj-radius-sm);
+}
+
 .eaq-row-top {
   display: flex;
   flex-wrap: wrap;
