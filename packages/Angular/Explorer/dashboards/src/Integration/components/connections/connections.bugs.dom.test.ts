@@ -3,9 +3,10 @@ import { ConnectionsComponent } from './connections.component';
 import { EntityMapRow, IntegrationSummary } from '../../services/integration-data.service';
 
 function makeConnectionsHarness(): ConnectionsComponent {
-  const c = Object.create(ConnectionsComponent.prototype) as ConnectionsComponent & Record<string, unknown>;
-  c['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
-  c['dataService'] = {
+  const c = Object.create(ConnectionsComponent.prototype) as ConnectionsComponent;
+  const internals = c as unknown as Record<string, unknown>;
+  internals['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
+  internals['dataService'] = {
     ToggleEntityMapEnabled: vi.fn().mockResolvedValue(false),
     UpdateSyncDirection: vi.fn().mockResolvedValue(false)
   };

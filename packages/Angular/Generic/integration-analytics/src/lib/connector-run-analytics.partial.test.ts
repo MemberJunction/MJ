@@ -24,4 +24,24 @@ describe('connector-run-analytics partial payload resilience', () => {
     expect(parsed!.Http.ResponseTimeP50Ms).toBeNull();
     expect(parsed!.Http.ResponseTimeP95Ms).toBeNull();
   });
+
+  it('falls back to shorthand Http.P50Ms and Http.P95Ms while preferring canonical ResponseTimeP50Ms/P95Ms', () => {
+    const shorthand = ParseConnectorRunAnalytics(
+      JSON.stringify({
+        Http: { Calls: 5, P50Ms: 42, P95Ms: 180 },
+        Objects: [],
+      })
+    );
+    expect(shorthand?.Http.ResponseTimeP50Ms).toBe(42);
+    expect(shorthand?.Http.ResponseTimeP95Ms).toBe(180);
+
+    const canonicalWins = ParseConnectorRunAnalytics(
+      JSON.stringify({
+        Http: { Calls: 5, P50Ms: 42, P95Ms: 180, ResponseTimeP50Ms: 99, ResponseTimeP95Ms: 900 },
+        Objects: [],
+      })
+    );
+    expect(canonicalWins?.Http.ResponseTimeP50Ms).toBe(99);
+    expect(canonicalWins?.Http.ResponseTimeP95Ms).toBe(900);
+  });
 });

@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, In
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { BaseDashboardPart, BuildWidgetDiscoveryFromCompiledClass, WidgetDiscoveryMetadata } from '@memberjunction/ng-dashboard-viewer';
+import { UserCanViewConnectorAnalytics } from '@memberjunction/ng-integration-analytics';
 import { Subscription } from 'rxjs';
 import { INTEGRATION_CONNECTOR_HEALTH_WIDGET_CLASS } from '../integration-constants';
 import { IntegrationOverviewDataService, IntegrationOverviewSnapshot } from '../services/integration-overview-data.service';
@@ -18,7 +19,9 @@ import { IntegrationOverviewDataService, IntegrationOverviewSnapshot } from '../
   imports: [CommonModule],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    @if (IsLoading && !Snapshot) {
+    @if (!HasTelemetryAccess) {
+      <div class="http-empty">Connector telemetry requires the Diagnostics: Run Sessions authorization.</div>
+    } @else if (IsLoading && !Snapshot) {
       <div class="http-empty">Loading connector telemetry...</div>
     } @else if (ErrorMessage) {
       <div class="http-error" role="alert">{{ ErrorMessage }}</div>
@@ -117,6 +120,7 @@ export class IntegrationConnectorHealthWidgetComponent extends BaseDashboardPart
   @Output() UserSettingsChanged = new EventEmitter<JsonObject>();
 
   public Snapshot: IntegrationOverviewSnapshot | null = null;
+  public HasTelemetryAccess = false;
   private readonly overviewService = inject(IntegrationOverviewDataService);
   private readonly subs = new Subscription();
 
@@ -125,6 +129,12 @@ export class IntegrationConnectorHealthWidgetComponent extends BaseDashboardPart
   }
 
   protected override initialize(): void {
+    this.HasTelemetryAccess = UserCanViewConnectorAnalytics(this.ProviderToUse);
+    if (!this.HasTelemetryAccess) {
+      this.IsLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
     this.subs.add(
       this.overviewService.Snapshot$.subscribe(snap => {
         this.Snapshot = snap;

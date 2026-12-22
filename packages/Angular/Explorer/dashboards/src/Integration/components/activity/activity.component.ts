@@ -1,16 +1,18 @@
 import { ChangeDetectorRef, Component, OnInit, OnDestroy, AfterViewInit, inject } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { ResourceData } from '@memberjunction/core-entities';
 import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entities';
 import { CompositeKey, IRunViewProvider, RunView } from '@memberjunction/core';
 import {
+  BuildConnectorDriftRows,
   BuildConnectorRunAnalyticsRows,
   ConnectorRunAnalyticsRow,
   ConnectorRunRecord,
   ConnectorRunSelectedEventArgs,
   ConnectorRunsSummary,
+  FailureCauseLabel,
   SummarizeConnectorRuns,
   UserCanViewConnectorAnalytics,
 } from '@memberjunction/ng-integration-analytics';
@@ -31,6 +33,8 @@ import {
 } from '../../services/integration-feedback.service';
 import {
   BuildActivityAgentContext,
+  BuildConnectorAnalyticsAgentContext,
+  ConnectorAnalyticsRunSummary,
   ResolveIntegrationSurface,
   NavLabelForSurface,
   ResolveIntegrationRecord,
@@ -46,7 +50,7 @@ import { AgentToolResult, ValidateEnumParam, ValidateStringParam } from '../../.
  * replaces had already fallen behind — 'Queued' rows existed and were unfilterable.
  */
 type StatusFilterType = 'All' | MJCompanyIntegrationRunEntity['Status'];
-type DateFilterType = 'today' | '7d' | '30d' | 'all';
+type DateFilterType = 'today' | '7d' | '30d' | '90d' | 'all';
 type ActivityViewMode = 'runs' | 'telemetry';
 type ActivityDetailTab = 'entities' | 'telemetry' | 'api' | 'events' | 'watermarks';
 
@@ -87,7 +91,9 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   // Data
   AllRuns: IntegrationRunRowWithAnalytics[] = [];
   FilteredRuns: IntegrationRunRowWithAnalytics[] = [];
+  AllAnalyticsRows: ConnectorRunAnalyticsRow[] = [];
   AnalyticsRowByRunID = new Map<string, ConnectorRunAnalyticsRow>();
+  private runLookupByID = new Map<string, IntegrationRunRowWithAnalytics>();
   FilteredAnalyticsRows: ConnectorRunAnalyticsRow[] = [];
   AnalyticsSummary: ConnectorRunsSummary = SummarizeConnectorRuns([]);
   HasTelemetryAccess = false;
@@ -134,10 +140,11 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   StatusOptions: StatusFilterType[] = ['All', 'Success', 'Failed', 'Cancelled', 'In Progress', 'Queued', 'Pending'];
   DateOptions: { Value: DateFilterType; Label: string }[] = [
-    { Value: 'all', Label: 'All' },
     { Value: 'today', Label: 'Today' },
     { Value: '7d', Label: '7 Days' },
-    { Value: '30d', Label: '30 Days' }
+    { Value: '30d', Label: '30 Days' },
+    { Value: '90d', Label: '90 Days' },
+    { Value: 'all', Label: 'All' }
   ];
 
   private dataService = inject(IntegrationDataService);
@@ -218,19 +225,30 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   private async loadAllRuns(provider: IRunViewProvider | null): Promise<IntegrationRunRowWithAnalytics[]> {
     const rv = provider ? new RunView(provider) : RunView.FromMetadataProvider(this.ProviderToUse);
-    const fields = ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
+    const baseFields = ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
       'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'];
-    if (this.HasTelemetryAccess) {
-      fields.push('AnalyticsJSON');
-    }
-    const result = await rv.RunView<IntegrationRunRowWithAnalytics>({
-      EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: '',
-      OrderBy: 'StartedAt DESC',
-      MaxRows: 500,
-      Fields: fields,
-      ResultType: 'simple'
-    });
+    const fields = this.HasTelemetryAccess ? [...baseFields, 'AnalyticsJSON'] : baseFields;
+
+    const [result, analyticsResult] = await Promise.all([
+      rv.RunView<IntegrationRunRowWithAnalytics>({
+        EntityName: 'MJ: Company Integration Runs',
+        ExtraFilter: '',
+        OrderBy: 'StartedAt DESC',
+        MaxRows: 500,
+        Fields: fields,
+        ResultType: 'simple'
+      }),
+      this.HasTelemetryAccess
+        ? rv.RunView<IntegrationRunRowWithAnalytics>({
+            EntityName: 'MJ: Company Integration Runs',
+            ExtraFilter: 'AnalyticsJSON IS NOT NULL',
+            OrderBy: 'StartedAt DESC',
+            MaxRows: 500,
+            Fields: fields,
+            ResultType: 'simple'
+          })
+        : Promise.resolve({ Success: true, Results: [] as IntegrationRunRowWithAnalytics[], ErrorMessage: '' })
+    ]);
     if (!result.Success) {
       throw new Error(result.ErrorMessage || 'Failed to load sync run history.');
     }
@@ -239,8 +257,20 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
       ...r,
       TotalRecords: this.dataService.ResolveEffectiveTotalRecords(r),
     }));
+
+    this.runLookupByID = new Map(runs.map(r => [r.ID.toLowerCase(), r]));
+
     if (this.HasTelemetryAccess) {
-      const records: ConnectorRunRecord[] = runs
+      const analyticsSource = analyticsResult.Success && analyticsResult.Results.length > 0
+        ? analyticsResult.Results
+        : runs.filter(r => !!r.AnalyticsJSON);
+      for (const r of analyticsSource) {
+        const key = r.ID.toLowerCase();
+        if (!this.runLookupByID.has(key)) {
+          this.runLookupByID.set(key, r);
+        }
+      }
+      const records: ConnectorRunRecord[] = analyticsSource
         .filter(r => !!r.AnalyticsJSON)
         .map(r => ({
           ID: r.ID,
@@ -251,8 +281,10 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
           AnalyticsJSON: r.AnalyticsJSON ?? null,
         }));
       const parsed = BuildConnectorRunAnalyticsRows(records);
+      this.AllAnalyticsRows = parsed;
       this.AnalyticsRowByRunID = new Map(parsed.map(row => [row.RunID.toLowerCase(), row]));
     } else {
+      this.AllAnalyticsRows = [];
       this.AnalyticsRowByRunID = new Map();
     }
     return runs;
@@ -291,7 +323,9 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     const entityMaps = await this.dataService.LoadEntityMaps(companyIntegrationID, this.RunViewToUse);
     if (entityMaps.length === 0) return [];
 
-    const entityMapIDs = entityMaps.map(m => `'${m.ID}'`).join(',');
+    const validIDs = entityMaps.map(m => m.ID).filter(id => IsValidUUID(id));
+    if (validIDs.length === 0) return [];
+    const entityMapIDs = validIDs.map(id => `'${id.trim()}'`).join(',');
     const rv = this.RunViewToUse ? new RunView(this.RunViewToUse) : RunView.FromMetadataProvider(this.ProviderToUse);
     const result = await rv.RunView<WatermarkRow>({
       EntityName: 'MJ: Company Integration Sync Watermarks',
@@ -325,9 +359,20 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     filtered = this.filterBySearch(filtered);
     this.FilteredRuns = filtered;
     if (this.HasTelemetryAccess) {
-      this.FilteredAnalyticsRows = filtered
-        .map(r => this.AnalyticsRowByRunID.get(r.ID.toLowerCase()))
-        .filter((row): row is ConnectorRunAnalyticsRow => row !== undefined);
+      const cutoff = this.getDateCutoff(this.DateFilter);
+      const query = this.SearchQuery.toLowerCase().trim();
+      this.FilteredAnalyticsRows = this.AllAnalyticsRows.filter(row => {
+        if (this.StatusFilter !== 'All' && row.Status !== this.StatusFilter) return false;
+        if (this.IntegrationFilter && !UUIDsEqual(row.CompanyIntegrationID, this.IntegrationFilter)) return false;
+        if (cutoff && (!row.StartedAt || row.StartedAt < cutoff)) return false;
+        if (query) {
+          const linked = this.runLookupByID.get(row.RunID.toLowerCase());
+          const matchesConnector = row.Connector.toLowerCase().includes(query);
+          const matchesCompany = linked?.Company?.toLowerCase().includes(query) ?? false;
+          if (!matchesConnector && !matchesCompany) return false;
+        }
+        return true;
+      });
       this.AnalyticsSummary = SummarizeConnectorRuns(this.FilteredAnalyticsRows);
     } else {
       this.FilteredAnalyticsRows = [];
@@ -355,6 +400,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     }
     this.savePreferences();
     this.syncQueryParams();
+    this.emitAgentContext();
     this.cdr.markForCheck();
   }
 
@@ -423,25 +469,28 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
   }
 
   private countDriftForRow(row: ConnectorRunAnalyticsRow): number {
-    const analytics = row.Analytics as Record<string, unknown> | null;
-    if (!analytics) return 0;
-    let total = 0;
-    if (typeof analytics['UndeclaredObjectCount'] === 'number' && Number.isFinite(analytics['UndeclaredObjectCount'])) {
-      total += analytics['UndeclaredObjectCount'];
-    }
-    const objects = analytics['Objects'];
-    if (Array.isArray(objects)) {
-      for (const obj of objects as Array<Record<string, unknown>>) {
+    if (!row.Analytics) return 0;
+    let total = Number.isFinite(row.Analytics.UndeclaredObjectCount) ? row.Analytics.UndeclaredObjectCount : 0;
+    const driftRows = BuildConnectorDriftRows(row.Analytics);
+    let fieldDrift = driftRows.reduce(
+      (sum, d) =>
+        sum +
+        (Number.isFinite(d.UndeclaredFieldCount) ? d.UndeclaredFieldCount : 0) +
+        (Number.isFinite(d.MissingDeclaredFieldCount) ? d.MissingDeclaredFieldCount : 0),
+      0
+    );
+    if (fieldDrift === 0) {
+      for (const obj of row.Analytics.Objects as unknown as Array<Record<string, unknown>>) {
         const objDrift = obj['Drift'] as Record<string, unknown> | undefined;
         if (typeof objDrift?.['UndeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['UndeclaredFieldCount'])) {
-          total += objDrift['UndeclaredFieldCount'];
+          fieldDrift += objDrift['UndeclaredFieldCount'];
         }
         if (typeof objDrift?.['MissingDeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['MissingDeclaredFieldCount'])) {
-          total += objDrift['MissingDeclaredFieldCount'];
+          fieldDrift += objDrift['MissingDeclaredFieldCount'];
         }
       }
     }
-    return total;
+    return total + fieldDrift;
   }
 
   public async OpenSharePreview(): Promise<void> {
@@ -498,16 +547,41 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   private emitAgentContext(): void {
     const kpis = this.dataService.ComputeKPIs(this.Summaries);
+    const sharedKpis = {
+      TotalIntegrations: kpis.TotalIntegrations,
+      ActiveSyncs: kpis.ActiveSyncs,
+      RecordsSyncedToday: kpis.RecordsSyncedToday,
+      SyncErrorRate: kpis.ErrorRate,
+      PipelineCount: 0,
+      ScheduledSyncCount: 0,
+    };
+
+    if (this.ViewMode === 'telemetry' && this.HasTelemetryAccess) {
+      const selectedAnalytics = this.SelectedAnalyticsRow;
+      const context = BuildConnectorAnalyticsAgentContext({
+        KPIs: sharedKpis,
+        IsLoading: this.IsLoading,
+        HasAccess: this.HasTelemetryAccess,
+        DateFilter: this.DateFilter,
+        ConnectorFilterName: this.resolveIntegrationFilterName(),
+        FilteredRunCount: this.FilteredAnalyticsRows.length,
+        TotalRunCount: this.AllAnalyticsRows.length,
+        FailedRunCount: this.AnalyticsSummary.FailedRunCount,
+        ConnectorFailureCount: this.AnalyticsSummary.ConnectorFailureCount,
+        ConnectorSuccessRate: this.AnalyticsSummary.ConnectorSuccessRate,
+        HTTPCallCount: this.AnalyticsSummary.HTTPCallCount,
+        VisibleRuns: this.FilteredAnalyticsRows.map(r => this.buildTelemetryRunSummary(r)),
+        SelectedRunId: this.SelectedRunID,
+        SelectedRunName: selectedAnalytics ? this.telemetryRunLabel(selectedAnalytics) : null,
+        AvailableConnectorNames: this.Integrations.map(i => i.Name),
+      });
+      this.navigationService.SetAgentContext(this, context);
+      return;
+    }
+
     const selectedRun = this.GetSelectedRun();
     const context = BuildActivityAgentContext({
-      KPIs: {
-        TotalIntegrations: kpis.TotalIntegrations,
-        ActiveSyncs: kpis.ActiveSyncs,
-        RecordsSyncedToday: kpis.RecordsSyncedToday,
-        SyncErrorRate: kpis.ErrorRate,
-        PipelineCount: 0,
-        ScheduledSyncCount: 0,
-      },
+      KPIs: sharedKpis,
       IsLoading: this.IsLoading,
       StatusFilter: this.StatusFilter,
       DateFilter: this.DateFilter,
@@ -526,6 +600,22 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     this.navigationService.SetAgentContext(this, context);
   }
 
+  private telemetryRunLabel(row: ConnectorRunAnalyticsRow): string {
+    const when = this.dataService.ComputeRelativeTime(row.StartedAt);
+    return `${row.Connector} · ${when}`;
+  }
+
+  private buildTelemetryRunSummary(row: ConnectorRunAnalyticsRow): ConnectorAnalyticsRunSummary {
+    return {
+      ID: row.RunID,
+      Name: this.telemetryRunLabel(row),
+      Status: row.Status,
+      Cause: FailureCauseLabel(row.FailureCause),
+      HTTPCalls: row.HTTPCalls,
+      When: this.dataService.ComputeRelativeTime(row.StartedAt),
+    };
+  }
+
   private registerAgentTools(): void {
     this.navigationService.SetAgentClientTools(this, [
       {
@@ -542,7 +632,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
       },
       {
         Name: 'FilterActivityByTimeRange',
-        Description: 'Filter the run-activity list by time range. Valid: today, 7d, 30d, all.',
+        Description: 'Filter the run-activity list by time range. Valid: today, 7d, 30d, 90d, all.',
         ParameterSchema: { type: 'object', properties: { range: { type: 'string' } }, required: ['range'] },
         Handler: async (params: Record<string, unknown>) => this.toolFilterByTimeRange(params),
       },
@@ -761,7 +851,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
       today.setHours(0, 0, 0, 0);
       return today;
     }
-    const days = range === '7d' ? 7 : 30;
+    const days = range === '7d' ? 7 : range === '30d' ? 30 : 90;
     const cutoff = new Date(now);
     cutoff.setDate(cutoff.getDate() - days);
     return cutoff;
@@ -1054,7 +1144,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
         if (typeof obj['IntegrationFilter'] === 'string' || obj['IntegrationFilter'] === null) {
           out.IntegrationFilter = (obj['IntegrationFilter'] as string | null) ?? null;
         }
-        if (obj['DateFilter'] === 'today' || obj['DateFilter'] === '7d' || obj['DateFilter'] === '30d' || obj['DateFilter'] === 'all') {
+        if (obj['DateFilter'] === 'today' || obj['DateFilter'] === '7d' || obj['DateFilter'] === '30d' || obj['DateFilter'] === '90d' || obj['DateFilter'] === 'all') {
           out.DateFilter = obj['DateFilter'];
         }
         if (obj['ViewMode'] === 'runs' || obj['ViewMode'] === 'telemetry') {
@@ -1100,12 +1190,12 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
     if ('integration' in params) {
       this.IntegrationFilter = params['integration'] || null;
     }
-    if (params['dateRange'] === 'today' || params['dateRange'] === '7d' || params['dateRange'] === '30d' || params['dateRange'] === 'all') {
+    if (params['dateRange'] === 'today' || params['dateRange'] === '7d' || params['dateRange'] === '30d' || params['dateRange'] === '90d' || params['dateRange'] === 'all') {
       this.DateFilter = params['dateRange'];
     }
     if (params['view'] === 'runs' || params['view'] === 'telemetry') {
-      this.ViewMode = params['view'];
-      if (params['view'] === 'telemetry' && this.HasTelemetryAccess && !params['detailTab']) {
+      this.ViewMode = params['view'] === 'telemetry' && !this.HasTelemetryAccess ? 'runs' : params['view'];
+      if (this.ViewMode === 'telemetry' && !params['detailTab']) {
         this.ActiveDetailTab = 'telemetry';
       }
     }
@@ -1134,7 +1224,7 @@ export class ActivityComponent extends BaseResourceComponent implements OnInit, 
 
   private findRunByID(runID: string | null): IntegrationRunRow | null {
     if (!runID) return null;
-    return this.AllRuns.find(r => UUIDsEqual(r.ID, runID)) ?? null;
+    return this.runLookupByID.get(runID.toLowerCase()) ?? this.AllRuns.find(r => UUIDsEqual(r.ID, runID)) ?? null;
   }
 
   // ── Formatting Helpers ────────────────────────────────────

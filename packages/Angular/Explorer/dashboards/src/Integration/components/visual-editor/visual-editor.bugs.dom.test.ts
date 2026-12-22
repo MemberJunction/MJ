@@ -18,17 +18,18 @@ function makeConn(id: string, src: string, dst: string, markedForDelete = false)
 
 describe('VisualFieldEditorComponent — selection mismatch and false save success', () => {
   it('selects the actual visible connection even when earlier connections are marked for deletion', () => {
-    const c = Object.create(VisualFieldEditorComponent.prototype) as VisualFieldEditorComponent & Record<string, unknown>;
-    c['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
+    const c = Object.create(VisualFieldEditorComponent.prototype) as VisualFieldEditorComponent;
+    const internals = c as unknown as Record<string, unknown>;
+    internals['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
     c.EditorSearchSource = '';
     c.EditorSearchDest = '';
     c.EditorSourceFields = [
-      { Name: 'deleted_src', Label: 'deleted_src', Type: 'string', IsPK: false, IsRequired: false, IsMapped: false },
-      { Name: 'account_code', Label: 'account_code', Type: 'string', IsPK: false, IsRequired: false, IsMapped: true }
+      { Name: 'deleted_src', Label: 'deleted_src', Type: 'string', IsPrimaryKey: false, IsRequired: false },
+      { Name: 'account_code', Label: 'account_code', Type: 'string', IsPrimaryKey: false, IsRequired: false }
     ];
     c.EditorDestFields = [
-      { Name: 'DeletedDst', Type: 'nvarchar', IsRequired: false, IsMapped: false },
-      { Name: 'Code', Type: 'nvarchar', IsRequired: false, IsMapped: true }
+      { Name: 'DeletedDst', Type: 'nvarchar', IsRequired: false },
+      { Name: 'Code', Type: 'nvarchar', IsRequired: false }
     ];
     c.EditorConnections = [
       makeConn('fm-1', 'deleted_src', 'DeletedDst', true),
@@ -44,9 +45,10 @@ describe('VisualFieldEditorComponent — selection mismatch and false save succe
   });
 
   it('does not set EditorSaveSuccess=true when UpdateFieldMap fails (returns false)', async () => {
-    const c = Object.create(VisualFieldEditorComponent.prototype) as VisualFieldEditorComponent & Record<string, unknown>;
-    c['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
-    c['dataService'] = {
+    const c = Object.create(VisualFieldEditorComponent.prototype) as VisualFieldEditorComponent;
+    const internals = c as unknown as Record<string, unknown>;
+    internals['cdr'] = { detectChanges: vi.fn(), markForCheck: vi.fn() };
+    internals['dataService'] = {
       UpdateFieldMap: vi.fn().mockResolvedValue(false),
       CreateFieldMap: vi.fn().mockResolvedValue(null),
       DeleteFieldMap: vi.fn().mockResolvedValue(false)

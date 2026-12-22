@@ -1005,7 +1005,7 @@
                        [class.picker-selected]="IsSelectedIntegration(def)"
                        (click)="SelectIntegration(def)">
                     <div class="picker-icon-circle" [style.background-color]="GetIconBrandColor(def.Name)">
-                      <i [class]="GetIntegrationIcon(def.Name, def.Get('Icon'))"></i>
+                      <i [class]="GetIntegrationIcon(def.Name, def.Icon)"></i>
                     </div>
                     <div class="picker-name">{{ def.Name }}</div>
                     @if (def.Description) {

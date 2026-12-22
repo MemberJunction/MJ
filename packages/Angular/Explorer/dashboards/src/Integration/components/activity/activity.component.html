@@ -210,7 +210,7 @@
         <div class="loading-area">
           <mj-loading text="Loading activity..." size="medium"></mj-loading>
         </div>
-      } @else if (FilteredRuns.length === 0 && !IsSharePreviewOpen) {
+      } @else if ((ViewMode === 'telemetry' && HasTelemetryAccess ? FilteredAnalyticsRows.length === 0 : FilteredRuns.length === 0) && !IsSharePreviewOpen) {
         <mj-empty-state Variant="no-results" Icon="fa-solid fa-inbox"
           Title="No runs found for the selected filters." />
       } @else {

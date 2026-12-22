@@ -283,6 +283,13 @@ export function ResolveIntegrationIcon(name: string, entityIcon?: string | null)
   return match ? match.Icon : 'fa-solid fa-plug';
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Returns true when `value` is a syntactically valid UUID string safe for SQL filter interpolation. */
+export function IsValidUUID(value: string | null | undefined): value is string {
+  return typeof value === 'string' && UUID_REGEX.test(value.trim());
+}
+
 /**
  * Check if the Icon field contains an image URL or base64 data URI
  * (as opposed to a Font Awesome class). Used by templates to decide
@@ -356,10 +363,11 @@ export class IntegrationDataService {
   }
 
   async LoadRunHistory(companyIntegrationID: string, limit: number = 10, provider?: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
+    if (!IsValidUUID(companyIntegrationID)) return [];
     const rv = this.createRunView(provider);
     const result = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
@@ -373,10 +381,11 @@ export class IntegrationDataService {
   }
 
   async LoadRunDetails(runID: string, provider?: IRunViewProvider | null): Promise<RunDetailRow[]> {
+    if (!IsValidUUID(runID)) return [];
     const rv = this.createRunView(provider);
     const result = await rv.RunView<RawRunDetailRecord>({
       EntityName: 'MJ: Company Integration Run Details',
-      ExtraFilter: `CompanyIntegrationRunID='${runID}'`,
+      ExtraFilter: `CompanyIntegrationRunID='${runID.trim()}'`,
       OrderBy: 'Entity',
       Fields: ['ID', 'CompanyIntegrationRunID', 'EntityID', 'RecordID',
                'Action', 'IsSuccess', 'Entity'],
@@ -964,11 +973,12 @@ export class IntegrationDataService {
     entityID: string,
     provider?: IRunViewProvider | null
   ): Promise<{ StartedAt: Date | string | null; EndedAt: Date | string | null; Status: string; TotalRecords: number } | null> {
+    if (!IsValidUUID(companyIntegrationID) || !IsValidUUID(entityID)) return null;
     const rv = this.createRunView(provider);
     // Get runs for this integration, most recent first
     const runsResult = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: 5,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status'],
@@ -1134,10 +1144,11 @@ export class IntegrationDataService {
 
   /** Load HTTP API logs recorded for a specific sync run. */
   async LoadRunAPILogs(runID: string, provider?: IRunViewProvider | null): Promise<RunAPILogRow[]> {
+    if (!IsValidUUID(runID)) return [];
     const rv = this.createRunView(provider);
     const result = await rv.RunView<RunAPILogRow>({
       EntityName: 'MJ: Company Integration Run API Logs',
-      ExtraFilter: `CompanyIntegrationRunID='${runID}'`,
+      ExtraFilter: `CompanyIntegrationRunID='${runID.trim()}'`,
       OrderBy: 'ExecutedAt DESC',
       MaxRows: 100,
       Fields: ['ID', 'CompanyIntegrationRunID', 'ExecutedAt', 'IsSuccess', 'RequestMethod', 'URL', 'Parameters'],
@@ -1392,7 +1403,7 @@ export class IntegrationDataService {
     const sourceType = this.resolveSourceType(integration, sourceTypes);
     const integrationName = integration.Integration ?? '';
     const def = integrationDefs.find(d => d.Name === integrationName);
-    const icon = (def?.Get('Icon') as string | null) ?? null;
+    const icon = def?.Icon ?? null;
 
     return {
       Integration: integration,

@@ -5,6 +5,7 @@ import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
 import { ResourceData } from '@memberjunction/core-entities';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import {
+  BuildConnectorDriftRows,
   BuildConnectorRunAnalyticsRows,
   ConnectorRunAnalyticsRow,
   ConnectorRunRecord,
@@ -143,23 +144,30 @@ export class ConnectorAnalyticsComponent extends BaseResourceComponent implement
   public get TotalDriftCount(): number {
     let total = 0;
     for (const row of this.FilteredRows) {
-      const analytics = row.Analytics as Record<string, unknown> | null;
-      if (!analytics) continue;
-      if (typeof analytics['UndeclaredObjectCount'] === 'number' && Number.isFinite(analytics['UndeclaredObjectCount'])) {
-        total += analytics['UndeclaredObjectCount'];
+      if (!row.Analytics) continue;
+      if (Number.isFinite(row.Analytics.UndeclaredObjectCount)) {
+        total += row.Analytics.UndeclaredObjectCount;
       }
-      const objects = analytics['Objects'];
-      if (Array.isArray(objects)) {
-        for (const obj of objects as Array<Record<string, unknown>>) {
+      const driftRows = BuildConnectorDriftRows(row.Analytics);
+      let fieldDrift = driftRows.reduce(
+        (sum, d) =>
+          sum +
+          (Number.isFinite(d.UndeclaredFieldCount) ? d.UndeclaredFieldCount : 0) +
+          (Number.isFinite(d.MissingDeclaredFieldCount) ? d.MissingDeclaredFieldCount : 0),
+        0
+      );
+      if (fieldDrift === 0) {
+        for (const obj of row.Analytics.Objects as unknown as Array<Record<string, unknown>>) {
           const objDrift = obj['Drift'] as Record<string, unknown> | undefined;
           if (typeof objDrift?.['UndeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['UndeclaredFieldCount'])) {
-            total += objDrift['UndeclaredFieldCount'];
+            fieldDrift += objDrift['UndeclaredFieldCount'];
           }
           if (typeof objDrift?.['MissingDeclaredFieldCount'] === 'number' && Number.isFinite(objDrift['MissingDeclaredFieldCount'])) {
-            total += objDrift['MissingDeclaredFieldCount'];
+            fieldDrift += objDrift['MissingDeclaredFieldCount'];
           }
         }
       }
+      total += fieldDrift;
     }
     return total;
   }

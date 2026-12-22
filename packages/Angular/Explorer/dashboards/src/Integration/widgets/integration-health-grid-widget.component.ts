@@ -282,11 +282,11 @@ export class IntegrationHealthGridWidgetComponent extends BaseDashboardPart impl
   }
 
   public GetInstanceCode(summary: IntegrationSummary): string | null {
-    return (summary.Integration.Get('InstanceCode') as string | null) ?? null;
+    return summary.Integration.InstanceCode ?? null;
   }
 
   public GetStorageMode(summary: IntegrationSummary): string {
-    return (summary.Integration.Get('StorageMode') as string | null) ?? 'Shared';
+    return summary.Integration.StorageMode ?? 'Shared';
   }
 
   public GetMapCountsLabel(ciId: string): string {

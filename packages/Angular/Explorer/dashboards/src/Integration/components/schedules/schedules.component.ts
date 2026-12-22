@@ -1,7 +1,7 @@
 import { AfterViewInit, ChangeDetectorRef, Component, OnDestroy, OnInit, inject } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import { ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { AgentToolResult, ValidateStringParam } from '../../../shared/agent-tool-validation';
@@ -202,10 +202,11 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
       }
 
       const cis = engine.CompanyIntegrations;
+      const ciById = IndexByUUID(cis, c => c.ID);
       this.Connections = cis.map(ci => ({
         ID: ci.ID,
         Name: ci.Name,
-        InstanceCode: (ci.Get('InstanceCode') as string | null) ?? null
+        InstanceCode: ci.InstanceCode ?? null
       }));
 
       const parsed: FleetScheduleRow[] = [];
@@ -221,7 +222,7 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
         }
         if (!ciId) continue;
 
-        const ci = cis.find(c => UUIDsEqual(c.ID, ciId));
+        const ci = ciById.Get(ciId);
         const isDiscovery = /discovery/i.test(job.JobType ?? '') || /discovery/i.test(job.Name);
         let hour24: number | null = null;
         if (job.NextRunAt) {
@@ -235,7 +236,7 @@ export class SchedulesComponent extends BaseResourceComponent implements OnInit,
           ID: job.ID,
           CompanyIntegrationID: ciId,
           ConnectionName: ci?.Name ?? job.Name,
-          InstanceCode: (ci?.Get('InstanceCode') as string | null) ?? null,
+          InstanceCode: ci?.InstanceCode ?? null,
           Company: ci?.Company ?? '',
           Name: job.Name,
           JobKind: isDiscovery ? 'discovery' : 'sync',

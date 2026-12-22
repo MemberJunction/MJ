@@ -1,5 +1,5 @@
 import { ChangeDetectorRef, Component, ElementRef, OnInit, OnDestroy, AfterViewInit, inject, ViewChild } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
@@ -1603,10 +1603,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   private async loadEntityMapsForIntegration(companyIntegrationID: string): Promise<EntityMapRow[]> {
+    if (!IsValidUUID(companyIntegrationID)) return [];
     const rv = new RunView(this.RunViewToUse ?? null);
     const result = await rv.RunView<EntityMapRow>({
       EntityName: 'MJ: Company Integration Entity Maps',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'Priority, ExternalObjectName',
       Fields: ['ID', 'CompanyIntegrationID', 'ExternalObjectName', 'ExternalObjectLabel',
                'EntityID', 'SyncDirection', 'SyncEnabled', 'MatchStrategy',
@@ -1782,8 +1783,8 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.cdr.detectChanges();
 
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const filter = this.IntegrationCredentialTypeID
-      ? `CredentialTypeID='${this.IntegrationCredentialTypeID}' AND IsActive=1`
+    const filter = this.IntegrationCredentialTypeID && IsValidUUID(this.IntegrationCredentialTypeID)
+      ? `CredentialTypeID='${this.IntegrationCredentialTypeID.trim()}' AND IsActive=1`
       : 'IsActive=1';
     const result = await rv.RunView<MJCredentialEntity>({
       EntityName: 'MJ: Credentials',

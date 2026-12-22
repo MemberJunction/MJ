@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, inject } from '@angular/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { IntegrationDataService } from '../../services/integration-data.service';
 import { IntegrationFeedbackService } from '../../services/integration-feedback.service';
 
@@ -502,7 +503,7 @@ export class IntegrationScheduleDrawerComponent implements OnChanges {
       this.IsEnabled = this.ExistingJob.Status === 'Active';
     } else {
       this.SelectedConnectionID = this.DefaultConnectionID || this.Connections[0]?.ID || '';
-      const conn = this.Connections.find(c => c.ID === this.SelectedConnectionID);
+      const conn = this.Connections.find(c => UUIDsEqual(c.ID, this.SelectedConnectionID));
       this.JobKind = 'sync';
       this.Name = conn ? `${conn.Name} Sync` : 'Integration Sync';
       this.CronExpression = '0 19 * * *';

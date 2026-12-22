@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, In
 import { RegisterClass } from '@memberjunction/global';
 import type { JsonObject, WidgetHostProps } from '@memberjunction/interactive-component-types';
 import { BaseDashboardPart, BuildWidgetDiscoveryFromCompiledClass, WidgetDiscoveryMetadata } from '@memberjunction/ng-dashboard-viewer';
+import { UserCanViewConnectorAnalytics } from '@memberjunction/ng-integration-analytics';
 import { Subscription } from 'rxjs';
 import { INTEGRATION_DRIFT_ALERTS_WIDGET_CLASS } from '../integration-constants';
 import {
@@ -26,17 +27,17 @@ import {
       <div class="drift-empty">Checking schema drift and alerts...</div>
     } @else if (ErrorMessage) {
       <div class="drift-error" role="alert">{{ ErrorMessage }}</div>
-    } @else if (!Snapshot || Snapshot.DriftAlerts.length === 0) {
+    } @else if (!Snapshot || VisibleAlerts.length === 0) {
       <div class="drift-clean">
         <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
         <div>
-          <strong>All schemas aligned</strong>
-          <div>No undeclared fields, overflow alerts, or recent failures detected.</div>
+          <strong>{{ HasTelemetryAccess ? 'All schemas aligned' : 'No recent sync failures' }}</strong>
+          <div>{{ HasTelemetryAccess ? 'No undeclared fields, overflow alerts, or recent failures detected.' : 'Recent sync runs completed without errors.' }}</div>
         </div>
       </div>
     } @else {
       <div class="drift-list">
-        @for (alert of Snapshot.DriftAlerts; track alert.CompanyIntegrationID + '-' + alert.Kind) {
+        @for (alert of VisibleAlerts; track alert.CompanyIntegrationID + '-' + alert.Kind) {
           <button
             type="button"
             class="drift-row"
@@ -128,14 +129,21 @@ export class IntegrationDriftAlertsWidgetComponent extends BaseDashboardPart imp
   @Output() UserSettingsChanged = new EventEmitter<JsonObject>();
 
   public Snapshot: IntegrationOverviewSnapshot | null = null;
+  public HasTelemetryAccess = false;
   private readonly overviewService = inject(IntegrationOverviewDataService);
   private readonly subs = new Subscription();
+
+  public get VisibleAlerts(): OverviewDriftAlertItem[] {
+    const alerts = this.Snapshot?.DriftAlerts ?? [];
+    return this.HasTelemetryAccess ? alerts : alerts.filter(a => a.Kind !== 'drift');
+  }
 
   constructor(cdr: ChangeDetectorRef) {
     super(cdr);
   }
 
   protected override initialize(): void {
+    this.HasTelemetryAccess = UserCanViewConnectorAnalytics(this.ProviderToUse);
     this.subs.add(
       this.overviewService.Snapshot$.subscribe(snap => {
         this.Snapshot = snap;

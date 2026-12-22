@@ -1,16 +1,15 @@
 # Integration Dashboard
 
-The Integration dashboard is a 5-tab Angular application built as custom MJ resource components, providing a world-class integration management suite.
+The Integration dashboard is a 4-tab Angular application built as custom MJ resource components on the composable Card Grid dashboard architecture.
 
 ## Tab Overview
 
 | Tab | Component | Purpose |
 |-----|-----------|---------|
-| **Overview** | `OverviewComponent` | Health dashboard with KPIs, pipeline cards, sparklines, activity feed, 7-day bar chart |
-| **Pipelines** | `PipelinesComponent` | Visual SVG canvas showing data flow as connected node graphs with animated flow dots |
-| **Connections** | `ConnectionsComponent` | Connection card grid with test/configure/sync actions, 4-step wizard for new integrations |
-| **Activity** | `ActivityComponent` | Filterable sync history with expandable entity breakdowns and watermark tracking |
-| **Schedules** | `SchedulesComponent` | Per-integration schedule management with 24-hour timeline, interval/cron configuration |
+| **Overview** | `OverviewComponent` | Composable Card Grid command center with 5 header KPI cards and 8 standalone `BaseDashboardPart` widgets |
+| **Integrations** | `ConnectionsComponent` | Compact connection directory (Cards/Table toggle), wizard, and 4-subtab detail view (Entity Maps, Schema/Drift/Actions, Schedules, Tuning & Settings) |
+| **Activity** | `ActivityComponent` | Unified Activity & Telemetry workspace (`All Runs` and `Connector Telemetry` modes) with 4-tab Run Inspector (`Entities`, `Telemetry`, `API Logs`, `Live Tail`) and Share Preview |
+| **Schedules** | `SchedulesComponent` | Fleet-wide Sync and Discovery schedule matrix backed by `MJ: Scheduled Jobs`, dynamic-lane 24-hour timeline, and shared schedule drawer |
 
 ## Architecture
 
@@ -18,14 +17,14 @@ The Integration dashboard is a 5-tab Angular application built as custom MJ reso
 ┌──────────────────────────────────────────────────────┐
 │                 IntegrationModule                    │
 │                                                      │
-│  ┌─────────────┐  ┌──────────────┐  ┌────────────┐  │
-│  │  Overview   │  │  Pipelines   │  │ Connections│  │
-│  │  (tab 1)    │  │  (tab 2)     │  │  (tab 3)   │  │
-│  └─────────────┘  └──────────────┘  └────────────┘  │
-│  ┌─────────────┐  ┌──────────────┐  ┌────────────┐  │
-│  │  Mapping    │  │  Activity    │  │ Schedules  │  │
-│  │ Workspace   │  │  (tab 4)     │  │  (tab 5)   │  │
-│  └─────────────┘  └──────────────┘  └────────────┘  │
+│  ┌─────────────┐  ┌──────────────┐                   │
+│  │  Overview   │  │ Integrations │                   │
+│  │  (tab 1)    │  │  (tab 2)     │                   │
+│  └─────────────┘  └──────────────┘                   │
+│  ┌─────────────┐  ┌──────────────┐                   │
+│  │  Activity   │  │  Schedules   │                   │
+│  │  (tab 3)    │  │  (tab 4)     │                   │
+│  └─────────────┘  └──────────────┘                   │
 │                                                      │
 │  ┌──────────────────────────────────────────────┐    │
 │  │          IntegrationDataService              │    │
@@ -38,29 +37,12 @@ The Integration dashboard is a 5-tab Angular application built as custom MJ reso
 
 ## Overview
 
-The default landing tab showing integration health at a glance:
+The default landing tab uses `<mj-dashboard-editor>` in `card-grid` mode backed by the `Integrations Overview` dashboard metadata:
 
-- **Metric Strip** — 5 KPI cards: Total Pipelines, Records Today, Success Rate (conic-gradient ring), Active Now (pulse dot), Avg Duration
-- **Pipeline Health Grid** — Responsive card grid, one per CompanyIntegration:
-  - Integration icon + name + status dot
-  - Visual flow: Source → X entity maps → MJ
-  - Stats: last sync, records, duration, errors
-  - Sparkline dots for last 5 runs
-  - Sync Now button
-- **Bottom Split** — 7-day bar chart (left) + activity feed (right)
+- **Header Metric Strip** — 5 live clickable KPI cards: Active Connections, Records Synced, Success Rate, Running / Queued, and Avg Sync Duration
+- **Composable Widgets** — 8 standalone compiled `BaseDashboardPart` widgets (`IntegrationKpiSummaryWidget`, `IntegrationHealthGridWidget`, `IntegrationRecentActivityWidget`, `IntegrationSyncVolumeWidget`, `IntegrationScheduleTimelineWidget`, `IntegrationDriftAlertsWidget`, `IntegrationConnectorHealthWidget`, `IntegrationActiveOpsWidget`) backed by a shared `IntegrationOverviewDataService`
 
-## Pipelines
-
-Visual SVG canvas showing data pipelines as connected node graphs:
-
-- **Source Nodes** (blue) — Integration icon + name
-- **Entity Map Nodes** (purple) — ExternalObject → Entity with field count
-- **Destination Nodes** (green) — MJ entity group
-- **SVG Bezier Connections** — Animated flow dots traveling along paths
-- **Click entity map node** — Slides in detail panel (420px) with field mapping table, transform badges, key/required indicators
-- **Zoom controls** — In/Out/Fit with scale range 0.5x–2.0x
-
-## Connections
+## Integrations (Connections)
 
 Card grid layout for managing integration connections:
 
