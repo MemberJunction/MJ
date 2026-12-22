@@ -346,7 +346,9 @@ function buildVariantSummaries(
         const assignedCount = countDistinctAssignments(list);
         const primaryExposedObs = getPrimaryExposedObservations(list);
         const evaluatedCount = referenceScoredByObs
-            ? primaryExposedObs.filter((o) => referenceScoredByObs.has(o.ID.toLowerCase())).length
+            ? primaryExposedObs.filter(
+                  (o) => o.SamplingDisposition !== 'Not Sampled' && referenceScoredByObs.has(o.ID.toLowerCase()),
+              ).length
             : 0;
         const failedCount = list.filter((o) => o.Status === 'Failed').length;
         const durations = list.map((o) => o.DurationMS).filter((d): d is number => d !== null && Number.isFinite(d));
@@ -455,6 +457,9 @@ function buildGoalComparisons(
             let conversionsCount = 0;
             let valueSum = 0;
             for (const obs of primaryExposedObs) {
+                if (obs.SamplingDisposition === 'Not Sampled') {
+                    continue;
+                }
                 const sc = scoredByObs.get(obs.ID.toLowerCase());
                 if (!sc) {
                     continue;
@@ -501,8 +506,9 @@ function buildGoalComparisons(
 
 function buildLosingRuns(
     variants: readonly ReportVariantRow[],
+    goals: readonly ReportGoalRow[],
     observations: readonly ReportObservationRow[],
-    scores: readonly ReportScoreRow[],
+    scoresByGoal: ReturnType<typeof GroupByUUID<ReportScoreRow>>,
     maxRows: number,
 ): CanaryLosingRunItem[] {
     const variantKeyById = new Map<string, string>();
@@ -510,14 +516,17 @@ function buildLosingRuns(
         variantKeyById.set(v.ID.toLowerCase(), v.VariantKey);
     }
     const worstScoreByObs = new Map<string, ReportScoreRow>();
-    for (const sc of scores) {
-        if (sc.Status !== 'Scored') {
-            continue;
-        }
-        const key = sc.ObservationID.toLowerCase();
-        const prev = worstScoreByObs.get(key);
-        if (!prev || isWorseScore(sc, prev)) {
-            worstScoreByObs.set(key, sc);
+    for (const goal of goals) {
+        const expectedScorerHash = ComputeScorerHash(goal.ID, goal.Configuration);
+        const scoredByObs = selectCurrentScoredByObservation(
+            scoresByGoal.Get(goal.ID) ?? [],
+            expectedScorerHash,
+        );
+        for (const [key, sc] of scoredByObs) {
+            const prev = worstScoreByObs.get(key);
+            if (!prev || isWorseScore(sc, prev)) {
+                worstScoreByObs.set(key, sc);
+            }
         }
     }
 
@@ -733,7 +742,7 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             WorkQueueLag: buildWorkQueueLag(scores),
             Variants: buildVariantSummaries(variants, goals, obsByVariant, scoresByGoal),
             Goals: buildGoalComparisons(splitTest.ID, confidenceThreshold, variants, goals, obsByVariant, scoresByGoal),
-            LosingRuns: buildLosingRuns(variants, includedObservations, scores, maxLosing),
+            LosingRuns: buildLosingRuns(variants, goals, includedObservations, scoresByGoal, maxLosing),
             LatestSnapshotAt: snapshots.length > 0 ? toIsoStringOrNull(snapshots[0].SnapshotAt) : null,
         };
     }

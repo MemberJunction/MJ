@@ -509,6 +509,7 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
                     if (
                         (obs.Status === 'Completed' || obs.Status === 'Failed') &&
                         obs.SamplingDisposition !== 'Excluded' &&
+                        obs.SamplingDisposition !== 'Not Sampled' &&
                         IsValidUUID(obs.SplitTestID)
                     ) {
                         completedSplitTestId = obs.SplitTestID;

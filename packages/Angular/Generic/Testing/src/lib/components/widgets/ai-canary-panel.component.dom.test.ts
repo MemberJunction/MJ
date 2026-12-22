@@ -212,4 +212,65 @@ describe('AICanaryPanelComponent (DOM)', () => {
     expect(text(fixture, '.cp-policy-toggle')).toContain('All Exposed');
     expect(text(fixture, '.cp-policy-toggle')).not.toContain('All Assigned');
   });
+
+  it('updates variant evaluated count and coverage when switching to a secondary goal (PR-6)', () => {
+    const report = makeSampleReport();
+    report.Goals.push({
+      GoalID: '99999999-9999-4999-8999-999999999999',
+      GoalName: 'Secondary Rubric',
+      GoalRole: 'Secondary',
+      Direction: 'Maximize',
+      IsAIManaged: true,
+      EvaluatedStats: [
+        {
+          VariantID: '44444444-4444-4444-8444-444444444444',
+          VariantKey: 'control',
+          AssignedCount: 160,
+          ExposedCount: 155,
+          ConversionsCount: 20,
+          ValueSum: 20,
+          ConversionRate: 0.5,
+          PosteriorAlpha: 21,
+          PosteriorBeta: 21,
+          BayesianProbBeatBest: 0.4,
+          ExpectedLoss: 0.04,
+          FrequentistPValue: null,
+          CredibleIntervalLow: 0.35,
+          CredibleIntervalHigh: 0.65,
+          EvaluatedDenominator: 40,
+        },
+        {
+          VariantID: '55555555-5555-4555-8555-555555555555',
+          VariantKey: 'challenger',
+          AssignedCount: 40,
+          ExposedCount: 38,
+          ConversionsCount: 8,
+          ValueSum: 8,
+          ConversionRate: 0.8,
+          PosteriorAlpha: 9,
+          PosteriorBeta: 3,
+          BayesianProbBeatBest: 0.6,
+          ExpectedLoss: 0.02,
+          FrequentistPValue: 0.12,
+          CredibleIntervalLow: 0.5,
+          CredibleIntervalHigh: 0.95,
+          EvaluatedDenominator: 10,
+        },
+      ],
+      FullCohortStats: [],
+    });
+
+    const fixture = renderComponentFixture(AICanaryPanelComponent, {
+      inputs: { Report: report },
+    });
+    expect(text(fixture, '.cp-variant-grid')).toContain('160 / 120');
+    expect(text(fixture, '.cp-variant-grid')).toContain('75%');
+
+    fixture.componentInstance.SelectGoal('99999999-9999-4999-8999-999999999999');
+    fixture.detectChanges();
+    expect(text(fixture, '.cp-variant-grid')).toContain('160 / 40');
+    expect(text(fixture, '.cp-variant-grid')).toContain('25%');
+    expect(text(fixture, '.cp-variant-grid')).toContain('40 / 10');
+    expect(text(fixture, '.cp-variant-grid')).not.toContain('160 / 120');
+  });
 });

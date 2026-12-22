@@ -183,7 +183,7 @@ import { CanaryPreferencesService } from '../../services/canary-preferences.serv
               <div class="cp-variant-stats">
                 <div>
                   <span class="cp-stat-label">Assigned / Eval</span>
-                  <strong>{{ variant.AssignedCount }} / {{ variant.EvaluatedDenominator }}</strong>
+                  <strong>{{ variant.AssignedCount }} / {{ EvaluatedCountForVariant(variant) }}</strong>
                   ({{ FormatCoverage(variant) }})
                 </div>
                 <div>
@@ -682,9 +682,23 @@ export class AICanaryPanelComponent extends BaseAngularComponent implements OnIn
     return ms >= 1000 ? `${(ms / 1000).toFixed(2)}s` : `${Math.round(ms)}ms`;
   }
 
+  public EvaluatedCountForVariant(variant: CanaryVariantSummaryDTO): number {
+    const evalStat = this.ActiveGoal?.EvaluatedStats.find(
+      (s) => s.VariantID.toLowerCase() === variant.VariantID.toLowerCase(),
+    );
+    if (
+      evalStat?.EvaluatedDenominator !== null &&
+      evalStat?.EvaluatedDenominator !== undefined &&
+      Number.isFinite(evalStat.EvaluatedDenominator)
+    ) {
+      return evalStat.EvaluatedDenominator;
+    }
+    return variant.EvaluatedDenominator;
+  }
+
   public FormatCoverage(variant: CanaryVariantSummaryDTO): string {
     if (variant.AssignedCount <= 0) return '100%';
-    return `${Math.round((variant.EvaluatedDenominator / variant.AssignedCount) * 100)}%`;
+    return `${Math.round((this.EvaluatedCountForVariant(variant) / variant.AssignedCount) * 100)}%`;
   }
 
   public FormatLift(): string {
