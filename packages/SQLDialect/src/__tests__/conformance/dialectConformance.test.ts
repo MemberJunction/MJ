@@ -30,6 +30,8 @@ interface ExpectedFacts {
     ParserGrammar: string | null;
     RowCapForms: RowCapForm[];
     RecursiveKeyword: string | null;
+    InlineCTEKeyword: string | null;
+    MaterializeCTEKeyword: string | null;
     QueryHintKeyword: string | null;
     HasDDL: boolean;
 }
@@ -38,32 +40,32 @@ const EXPECTED_FACTS: Record<string, ExpectedFacts> = {
     sqlserver: {
         IdentifierOpeners: ['"', '['], LineCommentOpeners: ['--'], NestedBlockComments: true, Dollar: 'none',
         AlternativeQuoting: false, CaseFolding: 'none', DoubleQuoteIsString: false, ParserGrammar: 'TransactSQL',
-        RowCapForms: ['top', 'offset-fetch'], RecursiveKeyword: null, QueryHintKeyword: 'OPTION', HasDDL: true,
+        RowCapForms: ['top', 'offset-fetch'], RecursiveKeyword: null, InlineCTEKeyword: null, MaterializeCTEKeyword: null, QueryHintKeyword: 'OPTION', HasDDL: true,
     },
     postgresql: {
         IdentifierOpeners: ['"'], LineCommentOpeners: ['--'], NestedBlockComments: true, Dollar: 'tagged',
         AlternativeQuoting: false, CaseFolding: 'lower', DoubleQuoteIsString: false, ParserGrammar: 'PostgresQL',
-        RowCapForms: ['limit-offset', 'offset-fetch'], RecursiveKeyword: 'RECURSIVE', QueryHintKeyword: null, HasDDL: true,
+        RowCapForms: ['limit-offset', 'offset-fetch'], RecursiveKeyword: 'RECURSIVE', InlineCTEKeyword: 'NOT MATERIALIZED', MaterializeCTEKeyword: 'MATERIALIZED', QueryHintKeyword: null, HasDDL: true,
     },
     mysql: {
         IdentifierOpeners: ['`'], LineCommentOpeners: ['#', '--'], NestedBlockComments: false, Dollar: 'none',
         AlternativeQuoting: false, CaseFolding: 'none', DoubleQuoteIsString: true, ParserGrammar: 'MySQL',
-        RowCapForms: ['limit-offset'], RecursiveKeyword: 'RECURSIVE', QueryHintKeyword: null, HasDDL: false,
+        RowCapForms: ['limit-offset'], RecursiveKeyword: 'RECURSIVE', InlineCTEKeyword: null, MaterializeCTEKeyword: null, QueryHintKeyword: null, HasDDL: false,
     },
     oracle: {
         IdentifierOpeners: ['"'], LineCommentOpeners: ['--'], NestedBlockComments: false, Dollar: 'none',
         AlternativeQuoting: true, CaseFolding: 'upper', DoubleQuoteIsString: false, ParserGrammar: null,
-        RowCapForms: ['offset-fetch'], RecursiveKeyword: null, QueryHintKeyword: null, HasDDL: false,
+        RowCapForms: ['offset-fetch'], RecursiveKeyword: null, InlineCTEKeyword: null, MaterializeCTEKeyword: null, QueryHintKeyword: null, HasDDL: false,
     },
     snowflake: {
         IdentifierOpeners: ['"'], LineCommentOpeners: ['--', '//'], NestedBlockComments: false, Dollar: 'untagged',
         AlternativeQuoting: false, CaseFolding: 'upper', DoubleQuoteIsString: false, ParserGrammar: 'Snowflake',
-        RowCapForms: ['top', 'limit-offset', 'offset-fetch'], RecursiveKeyword: 'RECURSIVE', QueryHintKeyword: null, HasDDL: false,
+        RowCapForms: ['top', 'limit-offset', 'offset-fetch'], RecursiveKeyword: 'RECURSIVE', InlineCTEKeyword: null, MaterializeCTEKeyword: null, QueryHintKeyword: null, HasDDL: false,
     },
     databricks: {
         IdentifierOpeners: ['`'], LineCommentOpeners: ['--'], NestedBlockComments: true, Dollar: 'none',
         AlternativeQuoting: false, CaseFolding: 'none', DoubleQuoteIsString: true, ParserGrammar: 'Hive',
-        RowCapForms: ['limit-offset'], RecursiveKeyword: 'RECURSIVE', QueryHintKeyword: null, HasDDL: false,
+        RowCapForms: ['limit-offset'], RecursiveKeyword: 'RECURSIVE', InlineCTEKeyword: null, MaterializeCTEKeyword: null, QueryHintKeyword: null, HasDDL: false,
     },
 };
 
@@ -125,6 +127,8 @@ describe.each(KEYS)('dialect conformance: %s', key => {
         expect(dialect.Grammar.ParserGrammar).toBe(facts.ParserGrammar);
         expect([...dialect.Grammar.RowCapForms]).toEqual(facts.RowCapForms);
         expect(dialect.Grammar.RecursiveKeyword).toBe(facts.RecursiveKeyword);
+        expect(dialect.Grammar.InlineCTEKeyword).toBe(facts.InlineCTEKeyword);
+        expect(dialect.Grammar.MaterializeCTEKeyword).toBe(facts.MaterializeCTEKeyword);
         expect(dialect.Grammar.QueryHintKeyword).toBe(facts.QueryHintKeyword);
         expect(dialect instanceof SQLDialect).toBe(facts.HasDDL);
     });

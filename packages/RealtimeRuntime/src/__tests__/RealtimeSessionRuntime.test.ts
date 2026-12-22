@@ -1593,6 +1593,16 @@ describe('surface client tools run through the channel context', () => {
         });
     });
 
+    it('falls back to Error when a failed handler result omits ErrorMessage', async () => {
+        const failed = { Success: false, Error: 'TourKey is required. Available tours: core.welcome.' };
+
+        await expect(executeAppClientTool(runtimeWithTool(failed), 'AddPanel')).resolves.toEqual({
+            Success: false,
+            ErrorMessage: 'TourKey is required. Available tours: core.welcome.',
+            Result: failed,
+        });
+    });
+
     it('says "Tool failed" for a failed handler result without a message', async () => {
         const failed = { Success: false, ErrorMessage: '  ' };
 

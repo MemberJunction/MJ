@@ -764,3 +764,19 @@ describe('PostProcess — long index names in DROP INDEX (issue #5955)', () => {
     expect(dropped).toBe(created);
   });
 });
+
+describe('PostProcess — ;WITH inside string literals', () => {
+  it('preserves "; with" inside single-quoted string literals', () => {
+    const input = `INSERT INTO __mj."Action" ("Code") VALUES ('// bridge; with allowAnyEntity=true in the config');`;
+    const out = PostProcess(input);
+    expect(out).toContain('// bridge; with allowAnyEntity=true in the config');
+    expect(out).not.toContain('bridgeWITH');
+  });
+
+  it('still removes the leading semicolon from a T-SQL ;WITH CTE in SQL code', () => {
+    const input = ';WITH cte AS (SELECT 1 AS x) SELECT * FROM cte;';
+    const out = PostProcess(input);
+    expect(out).toContain('WITH cte AS (SELECT 1 AS x)');
+    expect(out).not.toContain(';WITH');
+  });
+});

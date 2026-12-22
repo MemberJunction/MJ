@@ -109,6 +109,10 @@ vi.mock('@memberjunction/core', () => {
     RunQuery: vi.fn(),
     EntitySaveOptions: vi.fn(),
     EntityMergeOptions: vi.fn(),
+    DEFAULT_DATABASE_PLATFORM: 'sqlserver',
+    ResolvePlatformKey: vi.fn((provider: { PlatformKey?: string } | null | undefined, fallback = 'sqlserver') =>
+      provider?.PlatformKey === 'postgresql' || provider?.PlatformKey === 'sqlserver' ? provider.PlatformKey : fallback
+    ),
   };
 });
 

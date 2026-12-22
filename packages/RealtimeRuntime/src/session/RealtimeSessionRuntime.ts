@@ -434,6 +434,7 @@ function trackKeyFromJSON(raw: JSONValue): string | null {
 interface FailedClientToolHandlerResult {
   Success: false;
   ErrorMessage?: unknown;
+  Error?: unknown;
 }
 
 /** Whether a surface client tool handler's result is an object whose `Success` is `false`. */
@@ -441,10 +442,14 @@ function reportsFailure(result: unknown): result is FailedClientToolHandlerResul
   return typeof result === 'object' && result !== null && 'Success' in result && result.Success === false;
 }
 
-/** The failed result's `ErrorMessage` when it is text that is not blank, else `'Tool failed'`. */
+/** The failed result's `ErrorMessage` (or `Error`) when it is non-blank text, else `'Tool failed'`. */
 function failureMessage(result: FailedClientToolHandlerResult): string {
-  const message = result.ErrorMessage;
-  return typeof message === 'string' && message.trim() ? message : 'Tool failed';
+  const primary = result.ErrorMessage;
+  if (typeof primary === 'string' && primary.trim()) {
+    return primary;
+  }
+  const fallback = result.Error;
+  return typeof fallback === 'string' && fallback.trim() ? fallback : 'Tool failed';
 }
 
 /**
@@ -2248,6 +2253,7 @@ export class RealtimeSessionRuntime {
       this.catalogNotePending = true;
       this.flushChannelCatalogNote();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
 
       // Start browser-side recording (mic + agent mix) when consented. Best-effort: an
       // unsupported browser / missing remote stream degrades gracefully (mic-only or off)
@@ -3711,6 +3717,9 @@ export class RealtimeSessionRuntime {
   /** Whether the channel catalog note still has to be sent (see {@link flushChannelCatalogNote}). */
   private catalogNotePending = false;
 
+  /** Latest channel-requested spoken prompt queued while the realtime control channel is still connecting. */
+  private pendingChannelSpokenResponse: string | null = null;
+
   /** Plugins resolved for the current start but not yet initialized. Consumed by {@link activateChannels}. */
   private preparedChannels: PreparedChannel[] = [];
 
@@ -4551,6 +4560,13 @@ export class RealtimeSessionRuntime {
     if (note) {
       this.SendContextNote(note, { StateKey: 'channel-catalog' });
     }
+    for (const channel of this._activeChannels$.value) {
+      try {
+        channel.OnControlChannelLive?.();
+      } catch (err) {
+        console.error(`[RealtimeSession] Error in channel '${channel.ChannelName}' OnControlChannelLive:`, err);
+      }
+    }
   }
 
   /** One catalog entry: a channel's descriptor, whether it is open, and whether its tools were declared natively. */
@@ -4583,6 +4599,7 @@ export class RealtimeSessionRuntime {
       SendContextNote: (text: string, options?: RealtimeContextNoteOptions) => this.SendContextNote(text, options),
       GetSurfaceSnapshot: () => this.GetSurfaceSnapshot(),
       RequestSpokenResponse: (instructions: string) => this.requestChannelSpokenResponse(instructions),
+      CancelActiveResponse: () => this.cancelChannelActiveResponse(),
       RequestSave: (stateJson: string) => this.scheduleChannelSave(plugin.ChannelName, stateJson),
       SaveAsArtifact: (name: string, contentJson: string) => this.saveChannelArtifact(plugin.ChannelName, name, contentJson),
       SetFocusMode: (on: boolean) => this._channelFocus$.next({ Channel: plugin, Focused: on }),
@@ -4864,15 +4881,38 @@ export class RealtimeSessionRuntime {
 
   /**
    * A channel asked the live model to SPEAK in reaction to channel input (e.g. a widget
-   * submission) — routed through the client's spoken-update channel. No-op when the
-   * session isn't live; empty instructions are dropped.
+   * submission or initial tour step) — routed through the client's spoken-update channel.
+   * When called before the session reaches `listening`/`isSessionLive()` (for example during
+   * channel `OnInitialize()` or `OnSessionStarted()`), queues the latest prompt and flushes it
+   * once live right after the channel catalog note; empty instructions are dropped.
    */
   private requestChannelSpokenResponse(instructions: string): void {
     const trimmed = instructions?.trim() ?? '';
-    if (trimmed.length === 0 || !this.client || !this.isSessionLive()) {
+    if (trimmed.length === 0) {
       return;
     }
+    if (!this.client || !this.isSessionLive()) {
+      this.pendingChannelSpokenResponse = trimmed;
+      return;
+    }
+    this.pendingChannelSpokenResponse = null;
     this.client.RequestSpokenUpdate(trimmed);
+  }
+
+  /** Flushes a channel spoken response queued while the session was still connecting. */
+  private flushPendingChannelSpokenResponse(): void {
+    if (!this.pendingChannelSpokenResponse || !this.client || !this.isSessionLive()) {
+      return;
+    }
+    const instructions = this.pendingChannelSpokenResponse;
+    this.pendingChannelSpokenResponse = null;
+    this.client.RequestSpokenUpdate(instructions);
+  }
+
+  /** Cancels any active provider speech and clears a pre-live queued channel spoken prompt. */
+  private cancelChannelActiveResponse(): void {
+    this.pendingChannelSpokenResponse = null;
+    this.client?.CancelActiveResponse();
   }
 
   /**
@@ -5040,6 +5080,7 @@ export class RealtimeSessionRuntime {
     // nothing to dispose — only the bookkeeping to forget.
     this.discardUnmountedChannels();
     this.catalogNotePending = false;
+    this.pendingChannelSpokenResponse = null;
     this.focusedChannelKey = null;
     this.lastNotedFocusedChannel = undefined;
     this.focusedChannelNotePending = false;
@@ -5387,6 +5428,7 @@ export class RealtimeSessionRuntime {
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
     }
   }
 

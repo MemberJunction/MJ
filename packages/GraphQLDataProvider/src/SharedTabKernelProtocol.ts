@@ -221,6 +221,8 @@ export interface KernelTokenSyncedMessage {
     Token: string;
     Generation: number;
     OriginTabId: string;
+    /** True when the token is a refresh result that expires sooner than the token it replaces. */
+    AcceptEarlierExpiry?: boolean;
 }
 
 export interface KernelRefreshTokenRequestMessage {
@@ -825,6 +827,79 @@ function canonicalSerialize(value: unknown): string {
         return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalSerialize(record[k])}`).join(',')}}`;
     }
     return JSON.stringify(String(value));
+}
+
+interface JwtClaims {
+    exp?: number;
+    iss?: string;
+    sub?: string;
+}
+
+/** Returns the claims of a JWT, or `null` when the token is not a readable JWT. */
+function readJwtClaims(token: string): JwtClaims | null {
+    const payload = token.split('.')[1];
+    if (!payload) {
+        return null;
+    }
+    try {
+        const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        return JSON.parse(atob(padded)) as JwtClaims | null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Returns the `exp` claim (epoch seconds) of a JWT, or `null` when the token is not a readable JWT.
+ */
+export function ReadJwtExpiry(token: string): number | null {
+    const expiry = readJwtClaims(token)?.exp;
+    return typeof expiry === 'number' && Number.isFinite(expiry) ? expiry : null;
+}
+
+/**
+ * Returns a key that is unique to a JWT's issuer and subject, or `null` when the token names no subject.
+ * The key is hex, so it stays unique when a scope key is lowercased.
+ */
+export function GetJwtIdentityKey(token: string): string | null {
+    const claims = readJwtClaims(token);
+    if (!claims?.sub) {
+        return null;
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify([claims.iss ?? null, claims.sub]));
+    return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs whose issuer or subject differ.
+ */
+export function AreJwtsForDifferentUsers(first: string, second: string): boolean {
+    const firstClaims = readJwtClaims(first);
+    const secondClaims = readJwtClaims(second);
+    return (
+        firstClaims !== null &&
+        secondClaims !== null &&
+        (firstClaims.iss !== secondClaims.iss || firstClaims.sub !== secondClaims.sub)
+    );
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs and `candidate` expires strictly later than `current`.
+ */
+export function IsJwtNewerThan(candidate: string, current: string): boolean {
+    const candidateExpiry = ReadJwtExpiry(candidate);
+    const currentExpiry = ReadJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry > currentExpiry;
+}
+
+/**
+ * Returns `true` when both tokens are readable JWTs and `candidate` expires strictly earlier than `current`.
+ */
+export function IsJwtOlderThan(candidate: string, current: string): boolean {
+    const candidateExpiry = ReadJwtExpiry(candidate);
+    const currentExpiry = ReadJwtExpiry(current);
+    return candidateExpiry !== null && currentExpiry !== null && candidateExpiry < currentExpiry;
 }
 
 /**

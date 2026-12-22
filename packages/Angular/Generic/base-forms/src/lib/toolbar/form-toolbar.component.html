@@ -24,6 +24,7 @@
     <div class="mj-forms-edit-banner-actions">
       @for (item of ResolvedEditBeforeSaveItems; track item.Key) {
         <button class="mj-forms-btn"
+          [attr.data-form-toolbar-action]="item.Key"
           [class.mj-forms-btn--primary]="item.Variant === 'primary'"
           [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
           [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -46,16 +47,17 @@
           }
         </button>
       }
-      <button class="mj-forms-btn mj-forms-btn--primary" (click)="OnSave()" [disabled]="IsSaving" title="Save Changes">
+      <button class="mj-forms-btn mj-forms-btn--primary" data-form-toolbar-action="save" (click)="OnSave()" [disabled]="IsSaving" title="Save Changes">
         <i class="fa-solid fa-floppy-disk"></i>
         <span class="mj-forms-btn-text">Save Changes</span>
       </button>
-      <button class="mj-forms-btn" (click)="OnCancel()" [disabled]="IsSaving" title="Discard Changes">
+      <button class="mj-forms-btn" data-form-toolbar-action="cancel" (click)="OnCancel()" [disabled]="IsSaving" title="Discard Changes">
         <i class="fa-solid fa-rotate-left"></i>
         <span class="mj-forms-btn-text">Discard</span>
       </button>
       @for (item of ResolvedEditAfterSaveItems; track item.Key) {
         <button class="mj-forms-btn"
+          [attr.data-form-toolbar-action]="item.Key"
           [class.mj-forms-btn--primary]="item.Variant === 'primary'"
           [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
           [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -98,6 +100,7 @@
       @if (EditActionItem; as editItem) {
         <button type="button"
           class="mj-forms-collapsed-btn mj-forms-collapsed-btn--edit"
+          [attr.data-form-toolbar-action]="editItem.Key"
           [disabled]="editItem.Disabled || editItem.IsLoading"
           [title]="editItem.Description"
           (click)="OnToolbarItemClick(editItem, $event)">
@@ -152,6 +155,7 @@
               @for (item of MoreMenuItems; track item.Key) {
                 <div class="mj-forms-menu-row" [class.disabled]="item.Disabled">
                   <button class="mj-forms-menu-item" type="button"
+                    [attr.data-form-toolbar-action]="item.Key"
                     [class.mj-forms-btn--comments]="item.Key === 'comments'"
                     [class.mj-forms-btn--links]="item.Key === 'links'"
                     [class.mj-forms-btn--ask-ai]="item.Key === 'ask-ai'"
@@ -189,6 +193,7 @@
               @if (DeleteMenuItem; as del) {
                 @if (MoreMenuItems.length > 0 || FormModeSwitch) { <div class="mj-forms-menu-sep"></div> }
                 <button class="mj-forms-menu-item mj-forms-menu-item--danger" type="button"
+                  [attr.data-form-toolbar-action]="del.Key"
                   [disabled]="del.Disabled" [title]="del.Description" (click)="OnMenuItemClick(del, $event)">
                   <span class="mj-forms-menu-icon"><i [class]="del.Icon"></i></span>
                   <span class="mj-forms-menu-label">{{ del.MenuLabel }}</span>
@@ -223,6 +228,7 @@
       <div class="mj-forms-toolbar-group">
         @for (item of ResolvedRightItems; track item.Key) {
           <button class="mj-forms-btn"
+            [attr.data-form-toolbar-action]="item.Key"
             [class.mj-forms-btn--primary]="item.Variant === 'primary'"
             [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
             [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -460,6 +466,7 @@
 <!-- One read-mode action button (inline or pinned) -->
 <ng-template #actionButtonTpl let-item="item">
   <button class="mj-forms-btn"
+    [attr.data-form-toolbar-action]="item.Key"
     [class.mj-forms-btn--primary]="item.Variant === 'primary'"
     [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
     [class.mj-forms-btn--accent]="item.Variant === 'accent'"
