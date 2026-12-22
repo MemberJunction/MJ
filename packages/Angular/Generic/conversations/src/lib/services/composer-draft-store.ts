@@ -36,6 +36,7 @@ export class ComposerDraftStore {
 
     private drafts = new Map<string, string>(); // insertion order = LRU order
     private loaded = false;
+    private dirty = false;
 
     /** Normalizes a conversation id (null = the new-conversation composer) to its map key. */
     public static KeyFor(conversationId: string | null | undefined): string {
@@ -70,6 +71,7 @@ export class ComposerDraftStore {
             this.drafts.set(key, text);
             this.evictBeyondCap();
         }
+        this.dirty = true;
         // verboseOnly: this runs on EVERY character typed into the composer, so it is the single
         // largest source of console noise in the app. Still available with verbose logging on.
         LogStatusEx({ message: `[Drafts] SetDraft('${key}'): ${text.length} chars → debounced persist (${this.drafts.size} draft(s))`, verboseOnly: true });
@@ -80,15 +82,17 @@ export class ComposerDraftStore {
     public ClearDraft(conversationId: string | null | undefined): void {
         this.ensureLoaded();
         if (this.drafts.delete(ComposerDraftStore.KeyFor(conversationId))) {
+            this.dirty = false;
             void UserInfoEngine.Instance.SetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, this.serialize());
         }
     }
 
-    /** Persists the current map immediately (blur / conversation switch / teardown). */
+    /** Persists the current map immediately when local draft mutations are pending. */
     public Flush(): void {
-        if (!this.loaded) {
-            return; // nothing ever read or written
+        if (!this.loaded || !this.dirty) {
+            return;
         }
+        this.dirty = false;
         LogStatusEx({ message: `[Drafts] Flush: persisting ${this.drafts.size} draft(s) immediately`, verboseOnly: true });
         void UserInfoEngine.Instance.SetSetting(ComposerDraftStore.COMPOSER_DRAFTS_SETTING, this.serialize())
             .then((ok) => { if (!ok) console.warn('[Drafts] Flush: SetSetting reported failure'); })

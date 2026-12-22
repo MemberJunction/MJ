@@ -84,6 +84,36 @@ import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
 
 const UUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
+const connectionLifecycleLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serializes pause and resume mutations for the same CompanyIntegration ID so concurrent
+ * calls cannot interleave their CompanyIntegration and ScheduledJob reads and writes.
+ */
+async function withConnectionLifecycleLock<T>(
+    companyIntegrationID: string,
+    fn: () => Promise<T>
+): Promise<T> {
+    const key = companyIntegrationID.trim().toLowerCase();
+    const prev = connectionLifecycleLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const tail = prev.then(() => next, () => next);
+    connectionLifecycleLocks.set(key, tail);
+
+    await prev.catch(() => undefined);
+    try {
+        return await fn();
+    } finally {
+        release();
+        if (connectionLifecycleLocks.get(key) === tail) {
+            connectionLifecycleLocks.delete(key);
+        }
+    }
+}
+
 /**
  * Validates that a caller-supplied record id is a UUID before it is interpolated into a SQL
  * filter, and returns it unchanged. Every id this resolver family accepts is a UNIQUEIDENTIFIER,
@@ -3702,6 +3732,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("companyIntegrationID") companyIntegrationID: string,
         @Ctx() ctx: AppContext
     ): Promise<DeactivateConnectionOutput> {
+        return withConnectionLifecycleLock(companyIntegrationID, async () => {
         const empty = { SchedulesPaused: 0, CancelRequested: false, CancelScope: 'none' as CancelScope };
         try {
             const user = this.getAuthenticatedUser(ctx);
@@ -3785,6 +3816,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             LogError(`IntegrationDeactivateConnection error: ${e}`);
             return { Success: false, Message: this.formatError(e), ...empty };
         }
+        });
     }
 
     /**
@@ -3837,39 +3869,50 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         try {
             const user = this.getAuthenticatedUser(ctx);
             const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-            const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', user);
-            const loaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
-            if (!loaded) return { Success: false, Message: 'CompanyIntegration not found' };
-            ci.IsActive = true;
-            if (!await ci.Save()) return { Success: false, Message: `Failed to reactivate: ${ci.LatestResult?.Message ?? 'Unknown error'}` };
+            const stateOutcome = await withConnectionLifecycleLock(companyIntegrationID, async (): Promise<{
+                earlyReturn?: MutationResultOutput;
+                scheduleNote: string;
+            }> => {
+                const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', user);
+                const loaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
+                if (!loaded) return { earlyReturn: { Success: false, Message: 'CompanyIntegration not found' }, scheduleNote: '' };
+                ci.IsActive = true;
+                if (!await ci.Save()) return { earlyReturn: { Success: false, Message: `Failed to reactivate: ${ci.LatestResult?.Message ?? 'Unknown error'}` }, scheduleNote: '' };
 
-            // Put back EXACTLY what the pause took. Not "set every schedule Active": a connection
-            // can be paused while one of its schedules was already off because the operator turned
-            // it off, and inferring would silently restart work nobody asked for. The record
-            // written at pause is the only thing that can tell those apart.
-            let schedulesResumed = 0;
-            let scheduleNote = '';
-            try {
-                const stored = ReadPausedSchedules(ci.Configuration);
-                if (stored.length > 0) {
-                    const jobs = await this.findScheduledJobsForConnection(companyIntegrationID, user);
-                    for (const id of DecideSchedulesToResume(stored, jobs)) {
-                        if (await this.setScheduledJobStatus(id, 'Active', user, md)) schedulesResumed++;
+                // Put back EXACTLY what the pause took. Not "set every schedule Active": a connection
+                // can be paused while one of its schedules was already off because the operator turned
+                // it off, and inferring would silently restart work nobody asked for. The record
+                // written at pause is the only thing that can tell those apart.
+                let schedulesResumed = 0;
+                let scheduleNote = '';
+                try {
+                    const stored = ReadPausedSchedules(ci.Configuration);
+                    if (stored.length > 0) {
+                        const jobs = await this.findScheduledJobsForConnection(companyIntegrationID, user);
+                        for (const id of DecideSchedulesToResume(stored, jobs)) {
+                            if (await this.setScheduledJobStatus(id, 'Active', user, md)) schedulesResumed++;
+                        }
+                        // Consume the record whether or not every job came back: a job that was
+                        // deleted while paused is never coming back, and keeping the record would make
+                        // the next pause a no-op via DecidePauseWrite's already-paused guard. That is
+                        // also why a record that will not clear is said out loud rather than logged.
+                        ci.Configuration = WritePausedSchedules(ci.Configuration, []);
+                        if (schedulesResumed > 0) ci.ScheduleEnabled = true;
+                        if (!await ci.Save()) {
+                            LogError(`IntegrationReactivateConnection: clearing the paused-schedule record failed — ${ci.LatestResult?.Message ?? 'unknown error'}`);
+                            scheduleNote = ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
+                        }
                     }
-                    // Consume the record whether or not every job came back: a job that was
-                    // deleted while paused is never coming back, and keeping the record would make
-                    // the next pause a no-op via DecidePauseWrite's already-paused guard. That is
-                    // also why a record that will not clear is said out loud rather than logged.
-                    ci.Configuration = WritePausedSchedules(ci.Configuration, []);
-                    if (schedulesResumed > 0) ci.ScheduleEnabled = true;
-                    if (!await ci.Save()) {
-                        LogError(`IntegrationReactivateConnection: clearing the paused-schedule record failed — ${ci.LatestResult?.Message ?? 'unknown error'}`);
-                        scheduleNote = ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
-                    }
+                } catch (resumeErr) {
+                    LogError(`IntegrationReactivateConnection: restoring schedules failed — ${resumeErr}`);
                 }
-            } catch (resumeErr) {
-                LogError(`IntegrationReactivateConnection: restoring schedules failed — ${resumeErr}`);
+                return { scheduleNote };
+            });
+
+            if (stateOutcome.earlyReturn) {
+                return stateOutcome.earlyReturn;
             }
+            const { scheduleNote } = stateOutcome;
 
             if (runSchemaRefresh && !awaitSchemaRefresh) {
                 const detached = this.startSchemaRefreshPipelineDetached(companyIntegrationID, user, md);

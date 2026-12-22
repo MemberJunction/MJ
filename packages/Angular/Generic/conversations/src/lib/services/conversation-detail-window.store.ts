@@ -110,8 +110,11 @@ export class ConversationDetailWindowStore {
     private peripherals: ConversationDetailWindowPeripherals = emptyPeripherals();
     private cursor: ConversationDetailWindowCursor = emptyCursor();
     private generation = 0;
+    private windowEpoch = 0;
     private isLoadingLatest = false;
     private isLoadingOlder = false;
+    private activeLoadLatest: Promise<void> | null = null;
+    private activeLoadOlder: Promise<void> | null = null;
     private loadFailed = false;
     /** The newest `Sequence` the window may hold; null for no bound. */
     private upToSequence: number | null = null;
@@ -128,6 +131,7 @@ export class ConversationDetailWindowStore {
      */
     public Reset(conversationId: string | null, branchId: string | null = null): void {
         this.generation++;
+        this.windowEpoch++;
         this.conversationId = conversationId;
         this.branchId = branchId;
         this.loadedDetails = [];
@@ -137,6 +141,8 @@ export class ConversationDetailWindowStore {
         this.cursor = emptyCursor();
         this.isLoadingLatest = false;
         this.isLoadingOlder = false;
+        this.activeLoadLatest = null;
+        this.activeLoadOlder = null;
         this.loadFailed = false;
         this.upToSequence = null;
         this.serverAssignedZeroSequenceIds.clear();
@@ -220,54 +226,61 @@ export class ConversationDetailWindowStore {
         const generation = this.generation;
         this.isLoadingLatest = true;
 
-        try {
-            const before = this.newestReadBound();
-            const result = await this.fetchPageFillingTimeline(
-                {
-                    ConversationID: conversationId,
-                    BranchID: this.branchId,
-                    PageSize: DEFAULT_TRANSCRIPT_PAGE_SIZE,
-                    ...(before === undefined ? {} : { BeforeSequence: before })
-                },
-                contextUser
-            );
+        const task = (async () => {
+            try {
+                const before = this.newestReadBound();
+                const result = await this.fetchPageFillingTimeline(
+                    {
+                        ConversationID: conversationId,
+                        BranchID: this.branchId,
+                        PageSize: DEFAULT_TRANSCRIPT_PAGE_SIZE,
+                        ...(before === undefined ? {} : { BeforeSequence: before })
+                    },
+                    contextUser
+                );
 
-            if (generation !== this.generation) {
-                return;   // user switched conversations mid-flight
-            }
-            // The engine OVER-READS raw rows (a page of N rows can collapse to one session
-            // card), so the fetch returns more than a page's worth. Slice to the newest
-            // `pageSize` TIMELINE ITEMS here — this is what actually bounds the transcript.
-            const page = SelectLatestTimelinePage(result.Details, DEFAULT_TRANSCRIPT_PAGE_SIZE);
-            const droppedOlderRows = page.Page.length < result.Details.length;
+                if (generation !== this.generation) {
+                    return;   // user switched conversations mid-flight
+                }
+                // The engine OVER-READS raw rows (a page of N rows can collapse to one session
+                // card), so the fetch returns more than a page's worth. Slice to the newest
+                // `pageSize` TIMELINE ITEMS here — this is what actually bounds the transcript.
+                const page = SelectLatestTimelinePage(result.Details, DEFAULT_TRANSCRIPT_PAGE_SIZE);
+                const droppedOlderRows = page.Page.length < result.Details.length;
 
-            this.recordServerZeroSequences(page.Page);
-            this.mergeDetails(page.Page);
-            this.peripherals = peripheralsFrom(result);
-            // A failed first read leaves the window empty. `LoadFailed` is what stops that
-            // rendering as "this conversation has no messages" — there is no cursor to
-            // protect here (an empty window cannot page), so the flag IS the whole remedy.
-            this.loadFailed = result.Failed;
-            this.cursor = {
-                // A local send may have beaten the first read. Use the merged bounds so
-                // the next refresh bridges back to that send even if the read was empty.
-                OldestSequence: oldestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
-                NewestSequence: newestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
-                // Rows the slice discarded are older content that IS available — the engine's
-                // probe only knows about rows below what it fetched, not below what we kept.
-                HasMoreAbove: result.HasMoreAbove || droppedOlderRows
-            };
-        } catch (error) {
-            if (generation === this.generation) {
-                this.loadFailed = true;
+                this.recordServerZeroSequences(page.Page);
+                this.mergeDetails(page.Page);
+                this.peripherals = peripheralsFrom(result);
+                // A failed first read leaves the window empty. `LoadFailed` is what stops that
+                // rendering as "this conversation has no messages" — there is no cursor to
+                // protect here (an empty window cannot page), so the flag IS the whole remedy.
+                this.loadFailed = result.Failed;
+                this.cursor = {
+                    // A local send may have beaten the first read. Use the merged bounds so
+                    // the next refresh bridges back to that send even if the read was empty.
+                    OldestSequence: oldestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
+                    NewestSequence: newestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds),
+                    // Rows the slice discarded are older content that IS available — the engine's
+                    // probe only knows about rows below what it fetched, not below what we kept.
+                    HasMoreAbove: result.HasMoreAbove || droppedOlderRows
+                };
+            } catch (error) {
+                if (generation === this.generation) {
+                    this.loadFailed = true;
+                }
+                throw error;
+            } finally {
+                // Guarded: a stale load must not clear a newer load's flag.
+                if (generation === this.generation) {
+                    this.isLoadingLatest = false;
+                }
+                if (this.activeLoadLatest === task) {
+                    this.activeLoadLatest = null;
+                }
             }
-            throw error;
-        } finally {
-            // Guarded: a stale load must not clear a newer load's flag.
-            if (generation === this.generation) {
-                this.isLoadingLatest = false;
-            }
-        }
+        })();
+        this.activeLoadLatest = task;
+        await task;
     }
 
     /**
@@ -282,55 +295,63 @@ export class ConversationDetailWindowStore {
             return;
         }
         const generation = this.generation;
+        const epoch = this.windowEpoch;
         const conversationId = this.conversationId as string;
         const before = this.cursor.OldestSequence as number;
         this.isLoadingOlder = true;
 
-        try {
-            const result = await this.fetchPageFillingTimeline(
-                {
-                    ConversationID: conversationId,
-                    BranchID: this.branchId,
-                    BeforeSequence: before,
-                    PageSize: DEFAULT_TRANSCRIPT_PAGE_SIZE
-                },
-                contextUser
-            );
+        const task = (async () => {
+            try {
+                const result = await this.fetchPageFillingTimeline(
+                    {
+                        ConversationID: conversationId,
+                        BranchID: this.branchId,
+                        BeforeSequence: before,
+                        PageSize: DEFAULT_TRANSCRIPT_PAGE_SIZE
+                    },
+                    contextUser
+                );
 
-            if (generation !== this.generation) {
-                return;
-            }
-            this.loadFailed = result.Failed;
-            if (result.Failed) {
-                // Leave the cursor EXACTLY as it was. Folding a failed read's `HasMoreAbove:
-                // false` into it would retire the "earlier messages" sentinel permanently —
-                // the template unmounts it, the observer disconnects, and no later call ever
-                // sets the flag back, so one transport blip costs the reader the rest of the
-                // conversation's history with nothing said. The next sentinel fire retries.
-                return;
-            }
+                if (generation !== this.generation || epoch !== this.windowEpoch) {
+                    return;
+                }
+                this.loadFailed = result.Failed;
+                if (result.Failed) {
+                    // Leave the cursor EXACTLY as it was. Folding a failed read's `HasMoreAbove:
+                    // false` into it would retire the "earlier messages" sentinel permanently —
+                    // the template unmounts it, the observer disconnects, and no later call ever
+                    // sets the flag back, so one transport blip costs the reader the rest of the
+                    // conversation's history with nothing said. The next sentinel fire retries.
+                    return;
+                }
 
-            // Same over-read slice as LoadLatest: keep the newest page of timeline items
-            // from what came back, not every raw row.
-            const page = SelectLatestTimelinePage(result.Details, DEFAULT_TRANSCRIPT_PAGE_SIZE);
-            const droppedOlderRows = page.Page.length < result.Details.length;
+                // Same over-read slice as LoadLatest: keep the newest page of timeline items
+                // from what came back, not every raw row.
+                const page = SelectLatestTimelinePage(result.Details, DEFAULT_TRANSCRIPT_PAGE_SIZE);
+                const droppedOlderRows = page.Page.length < result.Details.length;
 
-            this.recordServerZeroSequences(page.Page);
-            this.mergeDetails(page.Page);
-            // Older pages bring their OWN artifacts/ratings/runs — merge, never replace,
-            // or paging up would strip the peripherals off the rows already on screen.
-            this.mergePeripherals(result);
-            // Only the upward bound moves — the tail is whatever we already had.
-            this.cursor = {
-                OldestSequence: oldestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds) ?? this.cursor.OldestSequence,
-                NewestSequence: this.cursor.NewestSequence,
-                HasMoreAbove: result.HasMoreAbove || droppedOlderRows
-            };
-        } finally {
-            if (generation === this.generation) {
-                this.isLoadingOlder = false;
+                this.recordServerZeroSequences(page.Page);
+                this.mergeDetails(page.Page);
+                // Older pages bring their OWN artifacts/ratings/runs — merge, never replace,
+                // or paging up would strip the peripherals off the rows already on screen.
+                this.mergePeripherals(result);
+                // Only the upward bound moves — the tail is whatever we already had.
+                this.cursor = {
+                    OldestSequence: oldestAssignedSequence(this.loadedDetails, this.serverAssignedZeroSequenceIds) ?? this.cursor.OldestSequence,
+                    NewestSequence: this.cursor.NewestSequence,
+                    HasMoreAbove: result.HasMoreAbove || droppedOlderRows
+                };
+            } finally {
+                if (generation === this.generation && epoch === this.windowEpoch) {
+                    this.isLoadingOlder = false;
+                }
+                if (this.activeLoadOlder === task) {
+                    this.activeLoadOlder = null;
+                }
             }
-        }
+        })();
+        this.activeLoadOlder = task;
+        await task;
     }
 
     /**
@@ -351,33 +372,50 @@ export class ConversationDetailWindowStore {
             return;
         }
         const generation = this.generation;
+
+        // Serialize behind any active load on the same generation.
+        while (this.activeLoadOlder || this.activeLoadLatest) {
+            const pending = this.activeLoadOlder ?? this.activeLoadLatest;
+            await pending!.catch(() => {});
+            if (generation !== this.generation || this.conversationId !== conversationId) {
+                return;
+            }
+        }
+
         const previousOldest = this.cursor.OldestSequence;
         const previousNewest = this.cursor.NewestSequence;
         this.isLoadingLatest = true;
 
-        try {
-            const tail = await this.fetchRefreshedTail(
-                conversationId, previousNewest, generation, contextUser
-            );
-            if (generation !== this.generation) {
-                return;
+        const task = (async () => {
+            try {
+                const tail = await this.fetchRefreshedTail(
+                    conversationId, previousNewest, generation, contextUser
+                );
+                if (generation !== this.generation) {
+                    return;
+                }
+                this.loadFailed = tail.Failed;
+                if (tail.Failed) {
+                    // Apply NOTHING. A bridge only reaches a second page because the first did not
+                    // join, so a failure part-way through means the fresh rows cannot be merged
+                    // without opening the very gap this method exists to close — and the fallback
+                    // for an unbridgeable tail discards loaded history, which is far too
+                    // destructive a response to a transient read error. Leave the window as it
+                    // was; the next refresh retries.
+                    return;
+                }
+                this.applyRefreshedTail(tail, previousOldest, previousNewest);
+            } finally {
+                if (generation === this.generation) {
+                    this.isLoadingLatest = false;
+                }
+                if (this.activeLoadLatest === task) {
+                    this.activeLoadLatest = null;
+                }
             }
-            this.loadFailed = tail.Failed;
-            if (tail.Failed) {
-                // Apply NOTHING. A bridge only reaches a second page because the first did not
-                // join, so a failure part-way through means the fresh rows cannot be merged
-                // without opening the very gap this method exists to close — and the fallback
-                // for an unbridgeable tail discards loaded history, which is far too
-                // destructive a response to a transient read error. Leave the window as it
-                // was; the next refresh retries.
-                return;
-            }
-            this.applyRefreshedTail(tail, previousOldest, previousNewest);
-        } finally {
-            if (generation === this.generation) {
-                this.isLoadingLatest = false;
-            }
-        }
+        })();
+        this.activeLoadLatest = task;
+        await task;
     }
 
     /**
@@ -483,20 +521,25 @@ export class ConversationDetailWindowStore {
         }
 
         if (tail.ReachedPreviousTail) {
+            if (previousOldest === null) {
+                this.mergeDetails(fetched);
+                const last = tail.Results[tail.Results.length - 1];
+                return last?.HasMoreAbove ?? false;
+            }
             // Keep EVERY fetched row down to the window's existing floor. Slicing to a page
             // here is what opened the hole: the read deliberately spans the distance back to
             // the loaded tail, and discarding its middle throws away the very rows that make
             // the merged set contiguous. Rows below the floor are dropped so a refresh cannot
             // quietly grow the window downward — that is LoadOlder's job.
-            this.mergeDetails(previousOldest === null
-                ? fetched
-                : fetched.filter(detail => detail.Sequence >= previousOldest));
+            this.mergeDetails(fetched.filter(detail => detail.Sequence >= previousOldest));
             // The floor did not move, so what is below it is still whatever we last learned.
             return this.cursor.HasMoreAbove;
         }
 
         // Could not bridge within the page budget. Drop the now-disconnected older rows and
         // keep the fresh tail: a visible gap the sentinel can close beats an invisible one.
+        this.windowEpoch++;
+        this.isLoadingOlder = false;
         this.loadedDetails = [];
         this.mergeDetails(fetched);
         return true;

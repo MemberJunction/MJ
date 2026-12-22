@@ -257,7 +257,7 @@ export class ConversationRunEventsResolver {
         const result = await rv.RunView<TailRunRow>(
             {
                 EntityName: 'MJ: AI Agent Runs',
-                ExtraFilter: `ConversationDetailID='${this.escape(conversationDetailID)}'`,
+                ExtraFilter: `ConversationDetailID='${this.escape(conversationDetailID)}' AND ParentRunID IS NULL`,
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 1,
                 SkipTotalRowCount: true,

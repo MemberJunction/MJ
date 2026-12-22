@@ -1,5 +1,5 @@
 import { LogError, LogStatus, RunView } from '@memberjunction/core';
-import { IndexByUUID, ShutdownRegistry } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, ShutdownRegistry } from '@memberjunction/global';
 import { DEFAULT_CONVERSATION_DETAIL_RECONCILER_SETTINGS, type ConversationDetailReconcilerSettings } from '../backgroundSweepConfigUnits.js';
 import { UserCache } from '@memberjunction/sqlserver-dataprovider';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -26,6 +26,9 @@ const SUCCESSFUL_RUN_STATUSES: MJAIAgentRunEntity['Status'][] = ['Completed', 'A
  * run is parked on a workflow that is still executing.
  */
 const TERMINAL_RUN_STATUSES: MJAIAgentRunEntity['Status'][] = [...SUCCESSFUL_RUN_STATUSES, 'Failed', 'Cancelled'];
+
+/** Tracks providers with an active reconciliation pass to prevent overlapping sweeps. */
+const inFlightProviders = new WeakSet<IMetadataProvider>();
 
 /**
  * Close conversation details left `In-Progress` by a run that is already over (MJ #4222).
@@ -54,6 +57,10 @@ export async function ReconcileOrphanedConversationDetails(
     contextUser: UserInfo,
     graceMs: number = ORPHAN_DETAIL_GRACE_MS
 ): Promise<number> {
+    if (inFlightProviders.has(provider)) {
+        return 0;
+    }
+    inFlightProviders.add(provider);
     try {
         const rv = RunView.FromMetadataProvider(provider);
 
@@ -64,6 +71,7 @@ export async function ReconcileOrphanedConversationDetails(
                 OrderBy: '__mj_CreatedAt ASC',
                 MaxRows: MAX_DETAILS_PER_PASS,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
             contextUser
         );
@@ -86,7 +94,7 @@ export async function ReconcileOrphanedConversationDetails(
         let closed = 0;
 
         for (const detail of detailResult.Results) {
-            const run = runsByDetail.get(detail.ID);
+            const run = runsByDetail.get(NormalizeUUID(detail.ID));
             if (!run) {
                 // No run yet, or its run is still executing. Both are legitimately in progress.
                 continue;
@@ -106,7 +114,7 @@ export async function ReconcileOrphanedConversationDetails(
             // conversations, so it is exactly the caller that gate exists to stop. Saving as the
             // owner satisfies the gate on its own terms rather than routing around it, and keeps
             // the write attributable to the person whose message it is.
-            const owner = detail.ConversationID ? ownersByConversation.get(detail.ConversationID) : undefined;
+            const owner = detail.ConversationID ? ownersByConversation.get(NormalizeUUID(detail.ConversationID)) : undefined;
             if (!owner) {
                 LogError(`[OrphanDetailReconciler] No owner resolved for conversation ${detail.ConversationID}; leaving detail ${detail.ID}`);
                 continue;
@@ -152,6 +160,8 @@ export async function ReconcileOrphanedConversationDetails(
         // Maintenance work must never take the server down with it.
         LogError(`[OrphanDetailReconciler] Pass failed: ${err instanceof Error ? err.message : String(err)}`);
         return 0;
+    } finally {
+        inFlightProviders.delete(provider);
     }
 }
 
@@ -184,14 +194,14 @@ function hasTerminalRunClause(provider: IMetadataProvider): string {
     return (
         ` AND ID IN (SELECT ${provider.QuoteIdentifier('ConversationDetailID')}` +
         ` FROM ${provider.QuoteSchemaAndView(runs.SchemaName, runs.BaseView)}` +
-        ` WHERE ${provider.QuoteIdentifier('Status')} IN (${statuses}))`
+        ` WHERE ${provider.QuoteIdentifier('Status')} IN (${statuses})` +
+        ` AND ${provider.QuoteIdentifier('ParentRunID')} IS NULL)`
     );
 }
 
 /**
- * Newest terminal run per conversation detail. Details whose newest run is still executing are
- * deliberately absent, so a retried message is judged on its latest attempt rather than an older
- * finished one.
+ * Newest terminal root run per conversation detail. Details whose newest root run is still
+ * executing are deliberately absent, so a retried message is judged on its latest attempt.
  */
 async function loadTerminalRuns(
     rv: RunView,
@@ -202,9 +212,10 @@ async function loadTerminalRuns(
     const result = await rv.RunView<MJAIAgentRunEntity>(
         {
             EntityName: 'MJ: AI Agent Runs',
-            ExtraFilter: `ConversationDetailID IN (${quoted})`,
+            ExtraFilter: `ConversationDetailID IN (${quoted}) AND ParentRunID IS NULL`,
             OrderBy: '__mj_CreatedAt DESC',
             ResultType: 'entity_object',
+            BypassCache: true,
         },
         contextUser
     );
@@ -215,10 +226,14 @@ async function loadTerminalRuns(
     const newest = new Map<string, MJAIAgentRunEntity>();
     for (const run of result.Results ?? []) {
         const detailId = run.ConversationDetailID;
-        if (!detailId || newest.has(detailId)) {
+        if (!detailId || run.ParentRunID) {
+            continue;
+        }
+        const normalizedId = NormalizeUUID(detailId);
+        if (newest.has(normalizedId)) {
             continue; // DESC order puts the newest run first
         }
-        newest.set(detailId, run);
+        newest.set(normalizedId, run);
     }
 
     // Drop any detail whose newest attempt is still running.
@@ -250,6 +265,7 @@ async function loadConversationOwners(
             ExtraFilter: `ID IN (${quoted})`,
             Fields: ['ID', 'UserID'],
             ResultType: 'simple',
+            BypassCache: true,
         },
         contextUser
     );
@@ -263,7 +279,7 @@ async function loadConversationOwners(
         }
         const user = usersByID.Get(row.UserID);
         if (user) {
-            owners.set(row.ID, user);
+            owners.set(NormalizeUUID(row.ID), user);
         }
     }
     return owners;
