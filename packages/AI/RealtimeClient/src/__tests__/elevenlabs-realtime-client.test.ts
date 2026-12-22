@@ -888,12 +888,14 @@ describe('tool-result nudge — result lands after the turn closed', () => {
         expect((userMessages()[0] as { text: string }).text).toBe('never mind');
     });
 
-    it('does NOT nudge after agent_response_complete or client_tool_call', () => {
+    it('still nudges when the turn ends without any model output', () => {
         client.SendToolResult('tc1', '{"success":true}');
         client.Emit({ type: 'agent_response_complete' });
         vi.advanceTimersByTime(2000);
-        expect(userMessages()).toHaveLength(0);
+        expect(userMessages()).toHaveLength(1);
+    });
 
+    it('does NOT nudge after a further client_tool_call', () => {
         client.Emit({
             type: 'client_tool_call',
             client_tool_call: { tool_name: 'invoke-target-agent', tool_call_id: 'tc2', parameters: {} },

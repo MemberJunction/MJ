@@ -32,6 +32,7 @@ import {
     StartBridgeSessionParams,
     TurnModeratorContext,
 } from '../ai-bridge-engine';
+import { DEFAULT_HUMAN_SPEECH_HOLD_MS } from '../multi-agent-room-coordinator';
 import { LoopbackBridge, LOOPBACK_BRIDGE_DRIVER_CLASS } from '../loopback-bridge';
 
 const RACE_TELEPHONY_DRIVER = 'ConcurrencyTestTelephonyBridge';
@@ -467,5 +468,158 @@ describe('AIBridgeEngine — room turn moderator mutex and barge-in epoch (Findi
 
         expect(sessB.SpokenUpdates).toHaveLength(0);
         expect(sessA.SpokenUpdates).toHaveLength(0);
+    });
+});
+
+describe('AIBridgeEngine — moderator state of a room', () => {
+    const roomParams = (id: string, room: string, session: MockRealtimeSession, provider: IMetadataProvider): StartBridgeSessionParams => ({
+        AgentSessionID: id,
+        AgentNames: [id],
+        Provider: makeProviderEntity(LOOPBACK_BRIDGE_DRIVER_CLASS),
+        RealtimeSession: session,
+        Address: room,
+        DisableAutoResponse: true,
+        FullDuplex: true,
+        FullDuplexTurnGate: true,
+        ContextUser: makeUser(),
+        MetadataProvider: provider,
+    });
+    const epochKeys = (): string[] => [
+        ...(AIBridgeEngine.Instance as unknown as { roomModeratorEpoch: Map<string, number> }).roomModeratorEpoch.keys(),
+    ];
+
+    it('answers a question when another person only makes a noise while the moderator decides', async () => {
+        const engine = AIBridgeEngine.Instance;
+        engine.RoomCoordinator.ConfigureLimits({ HumanSpeechHoldMs: 1 });
+        try {
+            const { provider } = makeMetadataProvider();
+            const decision = deferred<string[]>();
+            const moderator = vi.fn(() => decision.promise);
+            engine.SetTurnModerator(moderator);
+            const sessA = new MockRealtimeSession();
+            const sessB = new MockRealtimeSession();
+            const a = await engine.StartBridgeSession(roomParams('noise-a', 'loopback://noise-room', sessA, provider));
+            await engine.StartBridgeSession(roomParams('noise-b', 'loopback://noise-room', sessB, provider));
+
+            sessA.EmitTranscript({ Role: 'user', Text: 'What is the Q3 number?', IsFinal: true });
+            await vi.waitFor(() => expect(moderator).toHaveBeenCalledTimes(1));
+            const loud = new Int16Array(480).fill(8000);
+            (a.Bridge as LoopbackBridge).EmitInbound({ Track: 'audio-in', Bytes: loud.buffer, SpeakerLabel: 'human-2', TimestampMs: Date.now() });
+            await new Promise<void>((resolve) => setTimeout(resolve, 20)); // past the hold window
+            decision.resolve(['noise-b']);
+            await new Promise<void>((resolve) => setImmediate(resolve));
+
+            expect(sessB.SpokenUpdates).toHaveLength(1);
+        } finally {
+            engine.RoomCoordinator.ConfigureLimits({ HumanSpeechHoldMs: DEFAULT_HUMAN_SPEECH_HOLD_MS });
+        }
+    });
+
+    it('keeps no epoch entry for a room every agent left', async () => {
+        const engine = AIBridgeEngine.Instance;
+        const { provider } = makeMetadataProvider();
+        const live = await engine.StartBridgeSession(roomParams('gone-a', 'loopback://gone-room', new MockRealtimeSession(), provider));
+        const key = live.RoomKey!.toLowerCase();
+        await engine.StopBridgeSession(live.SessionBridgeID, 'Explicit', makeUser(), provider);
+        expect(epochKeys()).not.toContain(key);
+    });
+
+    it('drops the epoch entry of an empty room once its last moderator call ends', async () => {
+        const engine = AIBridgeEngine.Instance;
+        const { provider } = makeMetadataProvider();
+        const decision = deferred<string[]>();
+        const moderator = vi.fn(() => decision.promise);
+        engine.SetTurnModerator(moderator);
+        const sessA = new MockRealtimeSession();
+        const a = await engine.StartBridgeSession(roomParams('late-a', 'loopback://late-room', sessA, provider));
+        const b = await engine.StartBridgeSession(roomParams('late-b', 'loopback://late-room', new MockRealtimeSession(), provider));
+        const key = a.RoomKey!.toLowerCase();
+        sessA.EmitTranscript({ Role: 'user', Text: 'Any thoughts?', IsFinal: true });
+        await vi.waitFor(() => expect(moderator).toHaveBeenCalledTimes(1));
+        await engine.StopBridgeSession(a.SessionBridgeID, 'Explicit', makeUser(), provider);
+        await engine.StopBridgeSession(b.SessionBridgeID, 'Explicit', makeUser(), provider);
+
+        decision.resolve(['late-b']);
+        await vi.waitFor(() => expect(epochKeys()).not.toContain(key));
+    });
+});
+
+describe('AIBridgeEngine — a start that fails after the driver connected', () => {
+    const startParams = (provider: IMetadataProvider, session: MockRealtimeSession): StartBridgeSessionParams => ({
+        AgentSessionID: 'failed-start',
+        Provider: makeProviderEntity(SLOW_DISCONNECT_DRIVER),
+        RealtimeSession: session,
+        Address: 'loopback://failed-start-room',
+        ContextUser: makeUser(),
+        MetadataProvider: provider,
+    });
+
+    it('disconnects the driver when the Connected status cannot be saved', async () => {
+        const { provider } = makeMetadataProvider();
+        const row = (await provider.GetEntityObject('MJ: AI Agent Session Bridges')) as unknown as FakeRow;
+        row.Save = vi.fn(async () => row.Status !== 'Connected');
+        const disconnect = vi.spyOn(ConcurrencyTestSlowDisconnectBridge.prototype, 'Disconnect');
+        try {
+            const params = { ...startParams(provider, new MockRealtimeSession()), ExistingBridgeRow: row as unknown as StartBridgeSessionParams['ExistingBridgeRow'] };
+            await expect(AIBridgeEngine.Instance.StartBridgeSession(params)).rejects.toThrow("to 'Connected'");
+            expect(disconnect).toHaveBeenCalledTimes(1);
+            expect(row.Status).toBe('Failed');
+        } finally {
+            disconnect.mockRestore();
+        }
+    });
+
+    it('disconnects the driver and takes the agent out of the room when wiring throws', async () => {
+        const engine = AIBridgeEngine.Instance;
+        const { provider } = makeMetadataProvider();
+        const session = new MockRealtimeSession();
+        session.OnTranscript = () => {
+            throw new Error('wiring failed');
+        };
+        const disconnect = vi.spyOn(ConcurrencyTestSlowDisconnectBridge.prototype, 'Disconnect');
+        const unregister = vi.spyOn(engine.RoomCoordinator, 'UnregisterRoomParticipant');
+        try {
+            await expect(engine.StartBridgeSession(startParams(provider, session))).rejects.toThrow('wiring failed');
+            expect(disconnect).toHaveBeenCalledTimes(1);
+            expect(unregister).toHaveBeenCalledWith(expect.any(String), 'failed-start');
+            expect(session.CloseCalls).toBe(0); // the caller of a failed start closes its own model session
+        } finally {
+            disconnect.mockRestore();
+            unregister.mockRestore();
+        }
+    });
+});
+
+describe('AIBridgeEngine — claiming an existing row', () => {
+    it('connects no driver and leaves the row alone when another process claimed it', async () => {
+        const { provider } = makeMetadataProvider();
+        const row = (await provider.GetEntityObject('MJ: AI Agent Session Bridges')) as unknown as FakeRow;
+        row.Status = 'Scheduled';
+        // Another host's claim is stored, so an enforced save of this copy conflicts on HostInstanceID.
+        row.Save = vi.fn(async (options?: { ConcurrencyCheck?: string }) => {
+            if (options?.ConcurrencyCheck !== 'enforce') {
+                return true;
+            }
+            Object.assign(row, { LatestResult: { CompleteMessage: 'conflict', ConcurrencyConflict: { ConflictingFields: ['HostInstanceID'] } } });
+            return false;
+        });
+        const connect = vi.spyOn(LoopbackBridge.prototype, 'Connect');
+        try {
+            await expect(
+                AIBridgeEngine.Instance.StartBridgeSession({
+                    AgentSessionID: 'claimed-elsewhere',
+                    Provider: makeProviderEntity(LOOPBACK_BRIDGE_DRIVER_CLASS),
+                    RealtimeSession: new MockRealtimeSession(),
+                    Address: 'loopback://claimed-room',
+                    ExistingBridgeRow: row as unknown as StartBridgeSessionParams['ExistingBridgeRow'],
+                    ContextUser: makeUser(),
+                    MetadataProvider: provider,
+                }),
+            ).rejects.toThrow('conflict');
+            expect(connect).not.toHaveBeenCalled();
+            expect(row.Save).toHaveBeenCalledTimes(1);
+        } finally {
+            connect.mockRestore();
+        }
     });
 });

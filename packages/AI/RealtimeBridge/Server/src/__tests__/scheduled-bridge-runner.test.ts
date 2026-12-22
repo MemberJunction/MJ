@@ -48,6 +48,8 @@ function makeDueRow(
         ProviderID: 'provider-zoom',
         Status: 'Scheduled',
         Address: 'https://us02web.zoom.us/j/1',
+        Load: vi.fn(async () => true),
+        Save: vi.fn(async () => true),
         ...overrides,
     } as unknown as MJAIAgentSessionBridgeEntity;
 }
@@ -341,7 +343,7 @@ describe('ScheduledBridgeRunner — transitions Scheduled rows so passes never d
         }
     });
 
-    it('stamps the Scheduled row Failed when StartBridgeSession or factory throws so subsequent passes do not loop', async () => {
+    it('stamps the Scheduled row Failed when StartBridgeSession throws so subsequent passes do not loop', async () => {
         const saveMock = vi.fn(async () => true);
         const failingRow = makeDueRow({ ID: 'due-fail-1', Save: saveMock } as Partial<MJAIAgentSessionBridgeEntity>);
         const rows = [failingRow];
@@ -363,5 +365,120 @@ describe('ScheduledBridgeRunner — transitions Scheduled rows so passes never d
         const second = await runner.RunDueBridges();
         expect(second.DueFound).toBe(0);
         expect(parts.startMock).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('ScheduledBridgeRunner — a row is claimed before it is started', () => {
+    /** A copy of a stored row: `Load` reads the store, as a second query result does. */
+    function makeStoredRow(store: Map<string, string>, id: string): MJAIAgentSessionBridgeEntity {
+        const row = makeDueRow({ ID: id, AgentSessionID: `s-${id}` });
+        row.Load = vi.fn(async () => {
+            const status = store.get(id);
+            if (!status) {
+                return false;
+            }
+            row.Status = status as MJAIAgentSessionBridgeEntity['Status'];
+            return true;
+        });
+        return row;
+    }
+
+    it('starts each row once when a second pass overlaps a slow first pass', async () => {
+        const store = new Map([['r1', 'Scheduled'], ['r2', 'Scheduled']]);
+        runViewMock.mockImplementation(async () => ({ Success: true, Results: [makeStoredRow(store, 'r1'), makeStoredRow(store, 'r2')] }));
+        const starts: string[] = [];
+        let releaseFirst!: () => void;
+        const gate = new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+        });
+        const parts = makeEngine([makeZoom()], async (p) => {
+            const id = p.ExistingBridgeRowID!;
+            starts.push(id);
+            if (id === 'r1') {
+                await gate;
+            }
+            store.set(id, 'Connected');
+            return { SessionBridgeID: id } as ActiveBridgeSession;
+        });
+        const runner = makeRunner(parts, okFactory, makeProvider());
+
+        const firstPass = runner.RunDueBridges();
+        await vi.waitFor(() => expect(starts).toEqual(['r1']));
+        await runner.RunDueBridges();
+        releaseFirst();
+        const first = await firstPass;
+
+        expect(starts).toEqual(['r1', 'r2']);
+        expect(first.Skipped).toBe(1);
+    });
+
+    it('opens no model session for a row that is no longer Scheduled', async () => {
+        const store = new Map([['r1', 'Disconnected']]);
+        runViewMock.mockResolvedValue({ Success: true, Results: [makeStoredRow(store, 'r1')] });
+        const parts = makeEngine([makeZoom()], async () => ({}) as ActiveBridgeSession);
+        const factory = vi.fn(okFactory);
+
+        const result = await makeRunner(parts, factory, makeProvider()).RunDueBridges();
+
+        expect(factory).not.toHaveBeenCalled();
+        expect(result.Skipped).toBe(1);
+    });
+
+    it('leaves the row alone and closes its own model session when another process claimed the row', async () => {
+        const row = makeDueRow({ ID: 'r1' });
+        runViewMock.mockResolvedValue({ Success: true, Results: [row] });
+        const parts = makeEngine([makeZoom()], async () => {
+            row.Status = 'Connecting';
+            Object.assign(row, { LatestResult: { ConcurrencyConflict: { ConflictingFields: ['HostInstanceID'] } } });
+            throw new Error('claimed elsewhere');
+        });
+        const close = vi.fn(async () => {});
+        const factory: ScheduledBridgeSessionFactory = async (ctx) =>
+            ({ ...(await okFactory(ctx)), RealtimeSession: { Close: close } }) as unknown as StartBridgeSessionParams;
+
+        const result = await makeRunner(parts, factory, makeProvider()).RunDueBridges();
+
+        expect(result.Skipped).toBe(1);
+        expect(result.Failed).toBe(0);
+        expect(row.Save).not.toHaveBeenCalled();
+        expect(close).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('ScheduledBridgeRunner — failures', () => {
+    it('starts the row on the next pass after its session factory fails once', async () => {
+        const row = makeDueRow({ ID: 'r1' });
+        runViewMock.mockImplementation(async () => ({ Success: true, Results: row.Status === 'Scheduled' ? [row] : [] }));
+        const parts = makeEngine([makeZoom()], async () => ({ SessionBridgeID: 'live' }) as ActiveBridgeSession);
+        let calls = 0;
+        const runner = makeRunner(
+            parts,
+            (ctx) => {
+                if (++calls === 1) {
+                    throw new Error('model provider unavailable');
+                }
+                return okFactory(ctx);
+            },
+            makeProvider(),
+        );
+
+        expect((await runner.RunDueBridges()).Failed).toBe(1);
+        expect((await runner.RunDueBridges()).Started).toBe(1);
+    });
+
+    it('logs the reason when the Failed status cannot be saved', async () => {
+        const row = makeDueRow({ ID: 'r1', Save: vi.fn(async () => false) });
+        Object.assign(row, { LatestResult: { CompleteMessage: 'row is locked' } });
+        runViewMock.mockResolvedValue({ Success: true, Results: [row] });
+        const parts = makeEngine([makeZoom()], async () => {
+            throw new Error('dial failed');
+        });
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            await makeRunner(parts, okFactory, makeProvider()).RunDueBridges();
+            expect(errors.mock.calls.flat().map(String).join('\n')).toContain('row is locked');
+        } finally {
+            errors.mockRestore();
+        }
     });
 });

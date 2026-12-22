@@ -854,7 +854,6 @@ export class ElevenLabsRealtimeClient extends BaseRealtimeClient {
      * (stopping at the first one that starts a new response), and return the floor.
      */
     private handleResponseComplete(): void {
-        this.cancelToolResultNudge();
         this.responseActive = false;
         this.activeResponseKind = 'normal';
         this.flushQueuedSends();
