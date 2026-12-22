@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
+    AdjustBaselineRatioForRunnerSpeed,
     AGENT_FRAMEWORK_CALIBRATION_SPEC,
     BuildCalibrationPayload,
     ClassifyCalibratedRatioStatus,
@@ -16,6 +17,10 @@ import {
     PRIMITIVES_CALIBRATION_SPEC,
     RunCpuCalibrationLoop,
     SelectBaselineProfile,
+    SettleCalibratedMetric,
+    SettleTiming,
+    type CalibratedMetricBaseline,
+    type CalibratedTimingSample,
 } from '../checks/benchmark-timing';
 
 interface StoredBaselineProfile {
@@ -45,6 +50,7 @@ interface StoredBaselineDoc {
     BaselinePostgres?: StoredBaselineProfile;
     CIBaselinePostgres?: StoredBaselineProfile;
     Gates: {
+        RunnerIndependentShare: Record<string, Record<string, number>>;
         MaxTimingRegressionPercentWarn: number;
         MaxTimingRegressionMultiplierFail: number;
         MinAbsoluteTimingDeltaMsWarn: number;
@@ -525,5 +531,152 @@ describe('PB18 same-run paired calibration gate (Findings 1409, 1412–1415)', (
                 StrictTiming: false,
             }),
         ).toBe('FAIL');
+    });
+});
+
+describe('PB18 runner-speed adjustment and re-measurement', () => {
+    const doc = loadCommittedWave4Baseline();
+    const ci = doc.CIBaseline;
+    const gates = doc.Gates;
+    const shares = gates.RunnerIndependentShare.CIBaseline;
+    const pb13: CalibratedMetricBaseline = {
+        Ratio: Number((ci.Primitives.DatestampsOnly10SavesMs / ci.PrimitivesCalibrationMs).toFixed(2)),
+        CalibrationMs: ci.PrimitivesCalibrationMs,
+        RunnerIndependentShare: shares.PB13,
+    };
+    const sage: CalibratedMetricBaseline = {
+        Ratio: ci.DeterministicAgentRuns.find((r) => r.AgentName === 'Sage')!.CalibratedFrameworkRatio,
+        CalibrationMs: ci.AgentFrameworkCalibrationMs,
+        RunnerIndependentShare: shares.PB7,
+    };
+
+    /** Settles `first`, then hands out `repeats` in order; reports how many repeats were taken. */
+    const settle = async (
+        baseline: CalibratedMetricBaseline,
+        failMultiplier: number,
+        first: CalibratedTimingSample,
+        repeats: CalibratedTimingSample[] = [],
+    ) => {
+        let taken = 0;
+        const settled = await SettleCalibratedMetric({
+            First: first,
+            Baseline: baseline,
+            WarnMultiplier: 1.25,
+            FailMultiplier: failMultiplier,
+            ClearMultiplier: baseline === sage ? 1 : 1.25,
+            StrictTiming: false,
+            Remeasure: async () => {
+                const next = repeats[taken++];
+                if (!next) throw new Error('unexpected re-measurement');
+                return next;
+            },
+        });
+        const status = ClassifyCalibratedRatioStatus({
+            ...settled,
+            WarnMultiplier: 1.25,
+            FailMultiplier: failMultiplier,
+            StrictTiming: false,
+        });
+        return { settled, status, taken };
+    };
+
+    it('expects a higher ratio on a faster runner only for the fixed share, and fails closed on bad input', () => {
+        const base = { Ratio: 8, CalibrationMs: 60, RunnerIndependentShare: 0 };
+        expect(AdjustBaselineRatioForRunnerSpeed(base, 30)).toBe(8);
+        expect(AdjustBaselineRatioForRunnerSpeed({ ...base, RunnerIndependentShare: 1 }, 30)).toBe(16);
+        expect(AdjustBaselineRatioForRunnerSpeed({ ...base, RunnerIndependentShare: 0.5 }, 30)).toBe(12);
+        expect(AdjustBaselineRatioForRunnerSpeed({ ...base, RunnerIndependentShare: 0.5 }, 60)).toBe(8);
+        for (const bad of [
+            { ...base, Ratio: Number.NaN },
+            { ...base, CalibrationMs: 0 },
+            { ...base, RunnerIndependentShare: 1.1 },
+            { ...base, RunnerIndependentShare: Number.NaN },
+        ]) {
+            expect(AdjustBaselineRatioForRunnerSpeed(bad, 30)).toBeNaN();
+        }
+        expect(AdjustBaselineRatioForRunnerSpeed(base, 0)).toBeNaN();
+    });
+
+    it('passes PB13 on a fast runner where the same milliseconds used to fail (nightly job 154944303953)', async () => {
+        const first = { SuiteMs: 432.07, CalibrationSamplesMs: [37.63, 35.9, 35.23] };
+        expect(await settle({ ...pb13, RunnerIndependentShare: 0 }, 1.6, first, [first, first])).toMatchObject({ status: 'FAIL' });
+        expect(await settle(pb13, 1.6, first)).toMatchObject({ status: 'PASS', taken: 0, settled: { ClearedByRepeat: false } });
+    });
+
+    it.each([
+        ['fast', 36],
+        ['baseline-speed', 62.63],
+    ])('still fails a sustained 1.75x PB13 slowdown on a %s runner', async (_name, calibrationMs) => {
+        const slow = { SuiteMs: 445 * 1.75, CalibrationSamplesMs: [calibrationMs] };
+        const result = await settle(pb13, 1.6, slow, [slow, slow]);
+        expect(result).toMatchObject({ status: 'FAIL', taken: 2 });
+        expect(result.settled.SlownessFactors).toHaveLength(3);
+        expect(result.settled).toMatchObject({ SuiteMs: slow.SuiteMs, ClearedByRepeat: false });
+    });
+
+    it('clears one stalled PB7 run (nightly job 156101606451) after a normal, warm repeat', async () => {
+        const stalled = { SuiteMs: 967.03, CalibrationSamplesMs: [69.68, 59.19, 91.12, 54.82] };
+        const normal = { SuiteMs: 540 * 0.7, CalibrationSamplesMs: [66, 65, 64] };
+        const result = await settle(sage, 1.75, stalled, [normal]);
+        // A warm repeat beats the cold baseline, so it reads as improved rather than merely passing.
+        expect(result).toMatchObject({ status: 'IMPROVED', taken: 1 });
+        expect(result.settled).toMatchObject({ SuiteMs: normal.SuiteMs, ClearedByRepeat: true });
+        expect(await settle(sage, 1.75, stalled, [stalled, normal])).toMatchObject({ status: 'IMPROVED', taken: 2 });
+    });
+
+    it('does not clear a slowdown that merely drops under the fail limit when repeated with warm caches', async () => {
+        const cold = { SuiteMs: ci.AgentFrameworkCalibrationMs * sage.Ratio * 1.9, CalibrationSamplesMs: [ci.AgentFrameworkCalibrationMs] };
+        const warm = { ...cold, SuiteMs: cold.SuiteMs * 0.62 };
+        const result = await settle(sage, 1.75, cold, [warm, warm]);
+        expect(result.status).toBe('FAIL');
+        // Under the 1.25x warn limit, so only the stricter agent limit keeps this regression.
+        expect(result.settled.SlownessFactors[1]).toBeLessThan(1.25);
+    });
+
+    it('does not clear a slowdown because the calibration stalled during the repeat', async () => {
+        const slow = { SuiteMs: 540 * 2.2, CalibrationSamplesMs: [66, 65, 64, 67] };
+        const stalledCalibration = { SuiteMs: 540 * 2.2, CalibrationSamplesMs: [66, 300, 310] };
+        expect(await settle(sage, 1.75, slow, [stalledCalibration, stalledCalibration])).toMatchObject({ status: 'FAIL', taken: 2 });
+    });
+
+    it('never retries away an invalid measurement', async () => {
+        const good = { SuiteMs: 450, CalibrationSamplesMs: [62] };
+        expect(await settle(pb13, 1.6, { SuiteMs: undefined, CalibrationSamplesMs: [62] }, [good])).toMatchObject({ status: 'FAIL', taken: 0 });
+        const slow = { ...good, SuiteMs: 1000 };
+        expect(await settle(pb13, 1.6, slow, [{ ...good, CalibrationSamplesMs: [Number.NaN] }, good])).toMatchObject({ status: 'FAIL', taken: 1 });
+        await expect(settle(pb13, 1.6, slow)).rejects.toThrow('unexpected re-measurement');
+    });
+});
+
+describe('SettleTiming', () => {
+    const settle = async (firstMs: number, limitMs: number, repeats: number[] = []) => {
+        let taken = 0;
+        const settled = await SettleTiming(firstMs, (ms) => ms <= limitMs, async () => {
+            if (taken >= repeats.length) throw new Error('unexpected re-measurement');
+            return repeats[taken++];
+        });
+        return { ...settled, taken };
+    };
+
+    it('does not repeat a timing within its limit', async () => {
+        expect(await settle(100, 100)).toEqual({ WithinLimit: true, SamplesMs: [100], taken: 0 });
+    });
+
+    it.each([
+        ['one stalled read (TPG3, job 157430889158)', 269.2, 100, [43.1], 1],
+        ['one slow compile (TPG6, job 157348149594)', 394, 300, [222], 1],
+        ['a slow moment that lasts into the first repeat', 394, 300, [352, 190], 2],
+    ])('clears %s', async (_name, firstMs, limitMs, repeats, taken) => {
+        expect(await settle(firstMs, limitMs, repeats)).toEqual({ WithinLimit: true, SamplesMs: [firstMs, ...repeats], taken });
+    });
+
+    it('still fails the regressions the limits were set for, and stops after two repeats', async () => {
+        expect(await settle(1400, 100, [1450, 1380, 40])).toEqual({ WithinLimit: false, SamplesMs: [1400, 1450, 1380], taken: 2 });
+        expect(await settle(2000, 300, [2100, 1900])).toMatchObject({ WithinLimit: false, taken: 2 });
+    });
+
+    it('fails closed when a timing is missing', async () => {
+        expect(await settle(Number.NaN, 100, [40])).toMatchObject({ WithinLimit: false, taken: 0 });
+        expect(await settle(400, 300, [0, Number.NaN])).toMatchObject({ WithinLimit: false, taken: 2 });
     });
 });

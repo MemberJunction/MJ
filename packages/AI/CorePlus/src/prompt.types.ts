@@ -843,6 +843,13 @@ export class AIPromptParams extends AIModelRunParams {
   UserID?: string;
 
   /**
+   * Optional ID of the `MJ: Test Runs` record executing this prompt evaluation.
+   * When set, live AI canary experiment interceptors exclude this invocation (and any
+   * nested child prompts/agents under its context) from production canary enrollment.
+   */
+  TestRunID?: string;
+
+  /**
    * Optional file artifacts that may be attached as native content blocks
    * when the resolved LLM driver supports the file's MIME type natively.
    *
