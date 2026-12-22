@@ -1498,11 +1498,12 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         // so SET LOCAL statement_timeout applies cleanly. The generic template handles both
         // readOnly and stamped transactions; for plain timeoutMs-only, keep BEGIN/COMMIT.
         const skipMode = GetInternalRLSSessionStampSkipMode(options);
+        const shouldStampRLS = this.EnableRLSSessionStamping && skipMode === null;
         const shouldStampUserAudit =
             skipMode === null &&
             !readOnly &&
             ShouldApplyLightweightUserAuditStamp(this, [rawSql], options, false);
-        const useTemplate = this.EnableRLSSessionStamping || shouldStampUserAudit || readOnly;
+        const useTemplate = shouldStampRLS || shouldStampUserAudit || readOnly;
         if (useTemplate) {
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, pg.PoolClient>({
                 Statements: [rawSql],
@@ -1619,7 +1620,11 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
 
         const joinsAmbient = !actualOptions?.ignoreAmbientTransaction && this.IsCallerInAmbientTransaction();
         if (joinsAmbient) {
-            this.AssertAmbientTransactionUsable();
+            if (optionsConnectionSource) {
+                this.AssertAmbientTransactionUsable();
+            } else {
+                this.requireAmbientTransactionClient();
+            }
         }
 
         const connectionSourceIsPool = Boolean(optionsConnectionSource && typeof optionsConnectionSource.connect === 'function');
@@ -1652,7 +1657,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                         : optionsConnectionSource;
                 }
                 if (joinsAmbient) {
-                    return this._transaction!;
+                    return this.requireAmbientTransactionClient();
                 }
                 return await this._connectionManager.AcquireClient();
             },
@@ -1904,20 +1909,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * {@link ExecuteSQL} would quote it, so the description is of the statement that would run.
      */
     public override async DescribeStatement(sqlText: string, contextUser?: UserInfo): Promise<DescribeStatementResult> {
-        let client: pg.PoolClient | null = null;
         try {
-            client = await this._connectionManager.AcquireClient();
-            return await this.describeInReadOnlyTransaction(client, DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)), contextUser);
+            return await this.describeInReadOnlyTransaction(DescribeWrapperSQL(this.AutoQuoteIdentifiers(sqlText)), contextUser);
         } catch (e) {
             return DescribeStatementFailure(e instanceof Error ? e.message : String(e));
-        } finally {
-            if (client) await this.releaseOwnConnection(client);
         }
     }
 
     /** Runs the describe wrapper and its catalog lookup in a read-only transaction that is rolled back. */
     private async describeInReadOnlyTransaction(
-        client: pg.PoolClient,
         wrapper: string,
         contextUser?: UserInfo
     ): Promise<DescribeStatementResult> {
@@ -1930,7 +1930,14 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
             ReadOnly: true,
             CommitOnSuccess: false,
             TimeoutMs: describeTimeoutMs,
-            AcquireClient: async () => client,
+            AcquireClient: () => this._connectionManager.AcquireClient(),
+            ReleaseClient: async (c, destroy) => {
+                if (destroy) {
+                    c.release(new Error('PostgreSQL DescribeStatement ROLLBACK failed; discarding pooled connection'));
+                } else {
+                    await this.releaseOwnConnection(c);
+                }
+            },
             BeforeWorkInTransaction: async (c) => {
                 await c.query('SET LOCAL jit = off');
             },
@@ -1969,9 +1976,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         const paramArray = params ? [...params] : undefined;
         if (this.EnableRLSSessionStamping) {
             const inAmbient = this.IsCallerInAmbientTransaction();
-            if (inAmbient) {
-                this.AssertAmbientTransactionUsable();
-            }
+            const ambientClient = inAmbient ? this.requireAmbientTransactionClient() : null;
             type ColocatedClient = pg.PoolClient | pg.Pool;
             return this.ExecuteWithTransactionLocalRLSStamp<Array<T>, ColocatedClient>({
                 Statements: [sql],
@@ -1979,9 +1984,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
                 Options: { description: 'RunColocatedSQL' },
                 InAmbientTransaction: inAmbient,
                 AcquireClient: async (): Promise<ColocatedClient> =>
-                    inAmbient
-                        ? (this._transaction ?? this._connectionManager.Pool)
-                        : await this._connectionManager.AcquireClient(),
+                    ambientClient ?? await this._connectionManager.AcquireClient(),
                 ReleaseClient: inAmbient
                     ? undefined
                     : (c, destroy) => {
@@ -2006,18 +2009,28 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * Returns the active transaction client for an ambient transaction member, throwing
+     * {@link DoomedTransactionError} if the transaction is doomed or its physical handle is gone.
+     */
+    private requireAmbientTransactionClient(): pg.PoolClient {
+        this.AssertAmbientTransactionUsable();
+        if (!this._transaction) {
+            throw new DoomedTransactionError(
+                'Ambient transaction handle is no longer active; cannot execute statement on the shared pool'
+            );
+        }
+        return this._transaction;
+    }
+
+    /**
      * Where a statement runs: the transaction client when the caller is part of the open transaction,
-     * otherwise the pool — an unrelated caller on a shared instance must not join it (#4786). Checks
-     * membership before {@link AssertAmbientTransactionUsable} so a member of a doomed transaction still
-     * fails loudly even after the handle has been nulled (e.g. by a failed savepoint rollback) — an
-     * unrelated caller falling through to the pool must never depend on that ordering.
+     * otherwise the pool — an unrelated caller on a shared instance must not join it (#4786).
      */
     private resolveQuerySource(): pg.PoolClient | pg.Pool {
         if (!this.IsCallerInAmbientTransaction()) {
             return this._connectionManager.Pool;
         }
-        this.AssertAmbientTransactionUsable();
-        return this._transaction ?? this._connectionManager.Pool;
+        return this.requireAmbientTransactionClient();
     }
 
     // ─── Transaction Management ──────────────────────────────────────
@@ -2073,11 +2086,22 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         if (!this._transaction) {
             throw new Error('No active transaction to rollback.');
         }
+        const client = this._transaction;
+        this._transaction = null;
+        let rollbackFailed = false;
+        let rollbackErr: unknown;
         try {
-            await this._transaction.query('ROLLBACK');
+            await client.query('ROLLBACK');
+        } catch (e) {
+            rollbackFailed = true;
+            rollbackErr = e;
+            throw e;
         } finally {
-            this._transaction.release();
-            this._transaction = null;
+            if (rollbackFailed) {
+                client.release(rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr)));
+            } else {
+                client.release();
+            }
         }
     }
 
@@ -2087,11 +2111,18 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         }
         const client = this._transaction;
         this._transaction = null;
+        this.markDoomed();
+        let rollbackFailed = false;
         let rollbackErr: unknown;
-        try { await client.query('ROLLBACK'); } catch (e) { rollbackErr = e; }
         try {
-            if (rollbackErr) {
-                client.release(rollbackErr as Error);
+            await client.query('ROLLBACK');
+        } catch (e) {
+            rollbackFailed = true;
+            rollbackErr = e;
+        }
+        try {
+            if (rollbackFailed) {
+                client.release(rollbackErr instanceof Error ? rollbackErr : new Error(String(rollbackErr)));
             } else {
                 client.release();
             }

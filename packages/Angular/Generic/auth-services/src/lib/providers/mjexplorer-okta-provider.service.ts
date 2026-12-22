@@ -26,7 +26,11 @@ export class MJOktaProvider extends MJAuthBase {
   static readonly PROVIDER_TYPE = 'okta';
   readonly type = MJOktaProvider.PROVIDER_TYPE;
   private oktaAuth: OktaAuth;
-  private isRefreshing = false;
+  private _initPromise: Promise<void> | null = null;
+  private _redirectPromise: Promise<void> | null = null;
+  private _redirectHandled = false;
+  private _refreshPromise: Promise<TokenRefreshResult> | null = null;
+  private _activeRefreshCount = 0;
 
   /**
    * Factory function to provide Angular dependencies required by Okta
@@ -76,17 +80,18 @@ export class MJOktaProvider extends MJAuthBase {
 
     // Listen for token events
     this.oktaAuth.authStateManager.subscribe((authState: unknown) => {
+      if (this._activeRefreshCount > 0) {
+        return;
+      }
+
       const state = authState as { isAuthenticated?: boolean; idToken?: IDToken };
       this.updateAuthState(state.isAuthenticated || false);
 
-      // Don't update user info if we're in the middle of a refresh
-      if (!this.isRefreshing) {
-        if (state.isAuthenticated && state.idToken) {
-          const userInfo = this.mapOktaTokenToStandard(state.idToken);
-          this.updateUserInfo(userInfo);
-        } else {
-          this.updateUserInfo(null);
-        }
+      if (state.isAuthenticated && state.idToken) {
+        const userInfo = this.mapOktaTokenToStandard(state.idToken);
+        this.updateUserInfo(userInfo);
+      } else {
+        this.updateUserInfo(null);
       }
     });
   }
@@ -96,57 +101,54 @@ export class MJOktaProvider extends MJAuthBase {
   // ============================================================================
 
   async initialize(): Promise<void> {
+    if (this._initPromise) {
+      return this._initPromise;
+    }
+
+    const initPromise = this._performInitialization().catch((err) => {
+      if (this._initPromise === initPromise) {
+        this._initPromise = null;
+      }
+      throw err;
+    });
+    this._initPromise = initPromise;
+    return initPromise;
+  }
+
+  private async _performInitialization(): Promise<void> {
     // Check URL for logout indicator
     const urlParams = new URLSearchParams(window.location.search);
     const isPostLogout = urlParams.has('logout');
 
     if (isPostLogout) {
-      // We're returning from a logout, clear the URL and stay logged out
+      // Clear the logout query string and remain signed out
       window.history.replaceState({}, document.title, window.location.pathname);
       return;
     }
 
-    // Check if we're returning from a login redirect
-    // Note: handleRedirect() is the modern v7.x replacement for deprecated handleLoginRedirect()
-    if (this.oktaAuth.isLoginRedirect()) {
+    // Process an active or pending OAuth login redirect once
+    if (this._redirectPromise || (!this._redirectHandled && this.oktaAuth.isLoginRedirect())) {
       try {
-        await this.oktaAuth.handleRedirect();
-
-        // After handling redirect, check if we're authenticated
-        const authState = await this.oktaAuth.authStateManager.getAuthState();
-
-        if (authState?.isAuthenticated) {
-          this.updateAuthState(true);
-
-          // Get and update user info
-          const idToken = await this.oktaAuth.tokenManager.get('idToken') as IDToken;
-          if (idToken) {
-            const userInfo = this.mapOktaTokenToStandard(idToken);
-            this.updateUserInfo(userInfo);
-          }
-        }
+        await this.handleLoginRedirectOnce();
       } catch (error) {
         console.error('[Okta] Initialization redirect handling error:', error);
       }
-      return; // Don't check for existing session after handling redirect
+      return;
     }
 
-    // Only check for existing session if not a redirect
+    // Check for an existing session when not returning from a redirect
     try {
       const isAuthenticated = await this.oktaAuth.isAuthenticated();
 
       if (isAuthenticated) {
-        // Double-check we actually have valid tokens
         const idToken = await this.oktaAuth.tokenManager.get('idToken') as IDToken;
 
         if (idToken?.idToken) {
           this.updateAuthState(true);
 
-          // Update user info from cached token
           const userInfo = this.mapOktaTokenToStandard(idToken);
           this.updateUserInfo(userInfo);
         } else {
-          // No valid tokens, stay logged out
           this.updateAuthState(false);
         }
       }
@@ -155,12 +157,51 @@ export class MJOktaProvider extends MJAuthBase {
     }
   }
 
+  /**
+   * Processes the OAuth login redirect at most once across concurrent callers.
+   */
+  private handleLoginRedirectOnce(): Promise<void> {
+    if (this._redirectHandled) {
+      return Promise.resolve();
+    }
+    if (this._redirectPromise) {
+      return this._redirectPromise;
+    }
+
+    const redirectPromise = this.performLoginRedirect().then(
+      () => {
+        this._redirectHandled = true;
+      },
+      (err) => {
+        if (this._redirectPromise === redirectPromise) {
+          this._redirectPromise = null;
+        }
+        throw err;
+      }
+    );
+    this._redirectPromise = redirectPromise;
+    return redirectPromise;
+  }
+
+  private async performLoginRedirect(): Promise<void> {
+    await this.oktaAuth.handleRedirect();
+
+    const authState = await this.oktaAuth.authStateManager.getAuthState();
+    if (authState?.isAuthenticated) {
+      this.updateAuthState(true);
+
+      const idToken = await this.oktaAuth.tokenManager.get('idToken') as IDToken;
+      if (idToken) {
+        const userInfo = this.mapOktaTokenToStandard(idToken);
+        this.updateUserInfo(userInfo);
+      }
+    }
+  }
+
   protected async loginInternal(options?: Record<string, unknown>): Promise<void> {
     try {
-      // Check if we're in a redirect callback
-      // Note: handleRedirect() is the modern v7.x replacement for deprecated handleLoginRedirect()
-      if (this.oktaAuth.isLoginRedirect()) {
-        await this.oktaAuth.handleRedirect();
+      if (this._redirectPromise || (!this._redirectHandled && this.oktaAuth.isLoginRedirect())) {
+        await this.handleLoginRedirectOnce();
         return;
       }
 
@@ -200,18 +241,8 @@ export class MJOktaProvider extends MJAuthBase {
 
   async handleCallback(): Promise<void> {
     try {
-      // Note: handleRedirect() is the modern v7.x replacement for deprecated handleLoginRedirect()
-      if (this.oktaAuth.isLoginRedirect()) {
-        await this.oktaAuth.handleRedirect();
-
-        // After handling redirect, check if we're authenticated
-        const authState = await this.oktaAuth.authStateManager.getAuthState();
-        if (authState?.isAuthenticated) {
-          // Do a controlled reload after successful login
-          setTimeout(() => {
-            window.location.href = window.location.origin;
-          }, 100);
-        }
+      if (this._redirectPromise || (!this._redirectHandled && this.oktaAuth.isLoginRedirect())) {
+        await this.handleLoginRedirectOnce();
       }
     } catch (error) {
       console.error('[Okta] Callback handling error:', error);
@@ -291,17 +322,28 @@ export class MJOktaProvider extends MJAuthBase {
    * Uses renewTokens() to get new tokens silently
    */
   protected async refreshTokenInternal(): Promise<TokenRefreshResult> {
+    if (this._refreshPromise) {
+      return this._refreshPromise;
+    }
+
+    const refreshPromise = this._performRefreshToken().finally(() => {
+      if (this._refreshPromise === refreshPromise) {
+        this._refreshPromise = null;
+      }
+    });
+    this._refreshPromise = refreshPromise;
+    return refreshPromise;
+  }
+
+  private async _performRefreshToken(): Promise<TokenRefreshResult> {
+    this._activeRefreshCount++;
     try {
       console.log('[Okta] Attempting to refresh token...');
-
-      // Set flag to prevent authStateManager from triggering updates
-      this.isRefreshing = true;
 
       // First check if we're authenticated
       const isAuthenticated = await this.oktaAuth.isAuthenticated();
 
       if (!isAuthenticated) {
-        this.isRefreshing = false;
         return {
           success: false,
           error: {
@@ -317,7 +359,6 @@ export class MJOktaProvider extends MJAuthBase {
       const accessToken = await this.oktaAuth.tokenManager.get('accessToken') as AccessToken;
 
       if (!idToken || !accessToken) {
-        this.isRefreshing = false;
         return {
           success: false,
           error: {
@@ -335,10 +376,8 @@ export class MJOktaProvider extends MJAuthBase {
         // Store the renewed tokens
         this.oktaAuth.tokenManager.setTokens(renewedTokens);
 
-        // Wait a moment before resetting the flag
+        // Wait briefly for SDK token state propagation
         await new Promise(resolve => setTimeout(resolve, 100));
-
-        this.isRefreshing = false;
 
         const newIdToken = renewedTokens.idToken as IDToken;
         console.log('[Okta] Token refresh successful', {
@@ -358,7 +397,6 @@ export class MJOktaProvider extends MJAuthBase {
         };
       }
 
-      this.isRefreshing = false;
       return {
         success: false,
         error: {
@@ -369,12 +407,13 @@ export class MJOktaProvider extends MJAuthBase {
       };
     } catch (error) {
       console.error('[Okta] Token refresh failed:', error);
-      this.isRefreshing = false;
 
       return {
         success: false,
         error: this.classifyErrorInternal(error)
       };
+    } finally {
+      this._activeRefreshCount--;
     }
   }
 
