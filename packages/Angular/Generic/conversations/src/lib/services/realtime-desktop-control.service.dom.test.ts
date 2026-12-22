@@ -310,4 +310,34 @@ describe('RealtimeDesktopControlService', () => {
 
     service.ngOnDestroy();
   });
+
+  it('deduplicates concurrent and already-pending request_control calls with AlreadyPending: true', async () => {
+    const bridge = {
+      ...createFakeBridge(),
+      GetState: vi.fn(async () => ({
+        Platform: 'darwin',
+        AccessibilityGranted: true,
+        PendingLease: { LeaseId: 'lease-pending-1', Status: 'pending' },
+      })),
+    };
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession();
+    const service = createService(session);
+
+    session.Active$.next(true);
+    const call = session.GetHandler();
+
+    // Two overlapping calls in the same tick -> second short-circuits synchronously
+    const [first, second] = await Promise.all([
+      call({ operation: 'request_control', reason: 'First' }),
+      call({ operation: 'request_control', reason: 'Second' }),
+    ]);
+    expect(first['Success']).toBe(true);
+    expect(first['AlreadyPending']).toBe(true);
+    expect(second['Success']).toBe(true);
+    expect(second['AlreadyPending']).toBe(true);
+    expect(bridge.RequestLease).not.toHaveBeenCalled();
+
+    service.ngOnDestroy();
+  });
 });

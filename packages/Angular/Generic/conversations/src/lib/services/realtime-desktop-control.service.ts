@@ -231,6 +231,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private lastActiveLeaseId: string | null = null;
   private wasActive = false;
   private goalRunning = false;
+  private controlRequestInFlight = false;
   private activeGoalAbort: AbortController | null = null;
   private requestSeq = 0;
 
@@ -548,48 +549,69 @@ export class RealtimeDesktopControlService implements OnDestroy {
       }
 
       if (op === 'request_control') {
-        const currentState = await bridge.GetState();
-        const existingLease = currentState['ActiveLease'] as Record<string, unknown> | null | undefined;
-        if (existingLease?.['Status'] === 'active') {
+        if (this.controlRequestInFlight) {
           return {
             Success: true,
-            AlreadyActive: true,
-            Lease: existingLease,
-            Message: 'Desktop control lease is already active on the shared display. Proceed directly with run_goal.',
+            AlreadyPending: true,
+            Message: 'A consent dialog is already open on the user’s desktop. Wait for them to approve it.',
           };
         }
-        const rawLevel = typeof params['level'] === 'string' ? params['level'] : 'ActSupervised';
-        const level: DesktopControlLevel = VALID_LEVELS.has(rawLevel) ? (rawLevel as DesktopControlLevel) : 'ActSupervised';
-        const durationMinutes =
-          typeof params['durationMinutes'] === 'number' && Number.isFinite(params['durationMinutes'])
-            ? params['durationMinutes']
-            : DEFAULT_LEASE_DURATION_MS / 60_000;
-        const durationMs = Math.min(MAX_LEASE_DURATION_MS, Math.max(MIN_LEASE_DURATION_MS, Math.round(durationMinutes * 60_000)));
-        const reason =
-          typeof params['reason'] === 'string' && params['reason'].trim().length > 0
-            ? params['reason'].trim().slice(0, 240)
-            : 'Assist with your desktop task.';
-        const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
-        const lease = await bridge.RequestLease({
-          RequestId: this.nextRequestId(),
-          SessionId: sessionId,
-          RequesterName: this.session.CurrentAgentName || 'Assistant',
-          RequesterKind: 'agent',
-          RequestedLevel: level,
-          RequestedDurationMs: durationMs,
-          Reason: reason,
-        });
-        if (typeof lease['Status'] === 'string') {
-          this.uiState$.next({ ...this.uiState$.value, LeaseStatus: lease['Status'] });
+        this.controlRequestInFlight = true;
+        try {
+          const currentState = await bridge.GetState();
+          const existingLease = currentState['ActiveLease'] as Record<string, unknown> | null | undefined;
+          if (existingLease?.['Status'] === 'active') {
+            return {
+              Success: true,
+              AlreadyActive: true,
+              Lease: existingLease,
+              Message: 'Desktop control lease is already active on the shared display. Proceed directly with run_goal.',
+            };
+          }
+          const pendingLease = currentState['PendingLease'] as Record<string, unknown> | null | undefined;
+          if (pendingLease?.['Status'] === 'pending') {
+            return {
+              Success: true,
+              AlreadyPending: true,
+              Lease: pendingLease,
+              Message: 'A consent dialog is already open on the user’s desktop. Wait for them to approve it.',
+            };
+          }
+          const rawLevel = typeof params['level'] === 'string' ? params['level'] : 'ActSupervised';
+          const level: DesktopControlLevel = VALID_LEVELS.has(rawLevel) ? (rawLevel as DesktopControlLevel) : 'ActSupervised';
+          const durationMinutes =
+            typeof params['durationMinutes'] === 'number' && Number.isFinite(params['durationMinutes'])
+              ? params['durationMinutes']
+              : DEFAULT_LEASE_DURATION_MS / 60_000;
+          const durationMs = Math.min(MAX_LEASE_DURATION_MS, Math.max(MIN_LEASE_DURATION_MS, Math.round(durationMinutes * 60_000)));
+          const reason =
+            typeof params['reason'] === 'string' && params['reason'].trim().length > 0
+              ? params['reason'].trim().slice(0, 240)
+              : 'Assist with your desktop task.';
+          const sessionId = this.session.CurrentAgentSessionId ?? `realtime-${Date.now()}`;
+          const lease = await bridge.RequestLease({
+            RequestId: this.nextRequestId(),
+            SessionId: sessionId,
+            RequesterName: this.session.CurrentAgentName || 'Assistant',
+            RequesterKind: 'agent',
+            RequestedLevel: level,
+            RequestedDurationMs: durationMs,
+            Reason: reason,
+          });
+          if (typeof lease['Status'] === 'string') {
+            this.uiState$.next({ ...this.uiState$.value, LeaseStatus: lease['Status'] });
+          }
+          return {
+            Success: true,
+            Lease: lease,
+            Message:
+              lease['Status'] === 'pending'
+                ? 'Consent dialog opened on the user’s desktop. Wait for the user to approve before running input actions.'
+                : `Control request status: ${String(lease['Status'] ?? 'unknown')}`,
+          };
+        } finally {
+          this.controlRequestInFlight = false;
         }
-        return {
-          Success: true,
-          Lease: lease,
-          Message:
-            lease['Status'] === 'pending'
-              ? 'Consent dialog opened on the user’s desktop. Wait for the user to approve before running input actions.'
-              : `Control request status: ${String(lease['Status'] ?? 'unknown')}`,
-        };
       }
 
       if (op === 'cancel_goal') {
