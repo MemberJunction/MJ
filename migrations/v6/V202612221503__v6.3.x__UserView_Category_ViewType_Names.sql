@@ -40,6 +40,7 @@ LEFT OUTER JOIN
 	[${flyway:defaultSchema}].ViewType vt
 ON
 	uv.ViewTypeID = vt.ID;
+GO
 
 
 
