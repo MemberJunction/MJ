@@ -20,7 +20,7 @@ import {
     WriteUserJsonSettingDebounced,
 } from '@memberjunction/ng-shared';
 import { type IMetadataProvider, RunView, CompositeKey, type RunViewResult } from '@memberjunction/core';
-import { CopyTextToClipboard, LoadCommsLogAggregates } from './communication-ui.helpers';
+import { CopyTextToClipboard, LoadCommsLogAggregates, OpenCommunicationNavItem } from './communication-ui.helpers';
 import type { CommunicationLogsProviderFilter } from './communication-logs-resource.component';
 
 type ProviderEnterpriseScopeMode = MJCommunicationProviderEntity['EnterpriseScopeMode'];
@@ -337,7 +337,12 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
 
     public RequestComplianceTab(tab: ComplianceTabTarget): void {
         this.CloseWebhookIngressPanel();
-        this.NavigateToComplianceTab.emit(tab);
+        if (this.Embedded) {
+            this.NavigateToComplianceTab.emit(tab);
+            return;
+        }
+        // Open as its own nav item: no shell is listening, so go to Compliance & Admin directly.
+        void OpenCommunicationNavItem(this.navigationService, this.Data?.Configuration?.['applicationId'] as string | undefined, 'Compliance & Admin', { tab });
     }
 
     public OpenGovernanceModal(provider: MJCommunicationProviderEntity): void {
@@ -417,7 +422,12 @@ export class CommunicationProvidersResourceComponent extends BaseResourceCompone
     }
 
     public ViewProviderLogs(provider: MJCommunicationProviderEntity): void {
-        this.ViewProviderLogsRequested.emit({ ProviderID: provider.ID, ProviderName: provider.Name });
+        if (this.Embedded) {
+            this.ViewProviderLogsRequested.emit({ ProviderID: provider.ID, ProviderName: provider.Name });
+            return;
+        }
+        // Open as its own nav item: no shell is listening, so go to Logs directly.
+        void OpenCommunicationNavItem(this.navigationService, this.Data?.Configuration?.['applicationId'] as string | undefined, 'Logs', { providerId: provider.ID, runId: null });
     }
 
     /** @deprecated Use {@link ViewProviderLogs}. */

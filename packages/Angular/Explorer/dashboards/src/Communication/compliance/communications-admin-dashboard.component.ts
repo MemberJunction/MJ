@@ -78,50 +78,52 @@ import {
       ></mj-left-nav>
 
       <mj-left-nav-content [Loading]="IsLoading" [Error]="LoadError">
-        @switch (ActiveTab) {
-          @case ('simulator') {
-            <mj-comms-gate-simulator-tab
-              [Provider]="Provider"
-              [Metadata]="LoadedMetadata"
-              [InitialRecipientJurisdictionId]="SimulatorJurisdictionId"
-            />
+        <mj-page-body-interior>
+          @switch (ActiveTab) {
+            @case ('simulator') {
+              <mj-comms-gate-simulator-tab
+                [Provider]="Provider"
+                [Metadata]="LoadedMetadata"
+                [InitialRecipientJurisdictionId]="SimulatorJurisdictionId"
+              />
+            }
+            @case ('senders') {
+              <mj-comms-senders-permissions-tab
+                [Provider]="Provider"
+                [Metadata]="LoadedMetadata"
+                (RefreshRequested)="LoadMetadata()"
+              />
+            }
+            @case ('regimes') {
+              <mj-comms-regimes-jurisdictions-tab
+                [Provider]="Provider"
+                [Metadata]="LoadedMetadata"
+                (RefreshRequested)="LoadMetadata()"
+                (TestInSimulatorRequested)="OnTestJurisdictionInSimulator($event)"
+              />
+            }
+            @case ('endpoints') {
+              <mj-comms-endpoints-suppressions-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
+            }
+            @case ('principal-preferences') {
+              <mj-comms-principal-preferences-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
+            }
+            @case ('policies') {
+              <mj-comms-policies-principals-tab
+                [Provider]="Provider"
+                [Metadata]="LoadedMetadata"
+                (RefreshRequested)="LoadMetadata()"
+              />
+            }
+            @case ('domains') {
+              <mj-comms-sending-domains-tab
+                [Provider]="Provider"
+                [Metadata]="LoadedMetadata"
+                (RefreshRequested)="LoadMetadata()"
+              />
+            }
           }
-          @case ('senders') {
-            <mj-comms-senders-permissions-tab
-              [Provider]="Provider"
-              [Metadata]="LoadedMetadata"
-              (RefreshRequested)="LoadMetadata()"
-            />
-          }
-          @case ('regimes') {
-            <mj-comms-regimes-jurisdictions-tab
-              [Provider]="Provider"
-              [Metadata]="LoadedMetadata"
-              (RefreshRequested)="LoadMetadata()"
-              (TestInSimulatorRequested)="OnTestJurisdictionInSimulator($event)"
-            />
-          }
-          @case ('endpoints') {
-            <mj-comms-endpoints-suppressions-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
-          }
-          @case ('principal-preferences') {
-            <mj-comms-principal-preferences-tab [Provider]="Provider" [Metadata]="LoadedMetadata" />
-          }
-          @case ('policies') {
-            <mj-comms-policies-principals-tab
-              [Provider]="Provider"
-              [Metadata]="LoadedMetadata"
-              (RefreshRequested)="LoadMetadata()"
-            />
-          }
-          @case ('domains') {
-            <mj-comms-sending-domains-tab
-              [Provider]="Provider"
-              [Metadata]="LoadedMetadata"
-              (RefreshRequested)="LoadMetadata()"
-            />
-          }
-        }
+        </mj-page-body-interior>
       </mj-left-nav-content>
     </ng-template>
   `,

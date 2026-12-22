@@ -527,6 +527,12 @@ export class CommunicationEngine extends BaseSingleton<CommunicationEngine> {
                             const blockMsg = gateResult.Detail ?? gateResult.Reason ?? 'Blocked by compliance gate';
                             log.Status = 'Failed';
                             log.ErrorMessage = blockMsg;
+                            // Marks the failure as a compliance block, so it is not read as a provider failure.
+                            log.ComplianceDecision = JSON.stringify({
+                                Decision: 'Blocked',
+                                ...(gateResult.Reason ? { Reason: gateResult.Reason } : {}),
+                                ...(gateResult.Detail ? { Detail: gateResult.Detail } : {}),
+                            });
                             if (!(await log.Save())) {
                                 LogError(`Failed to save blocked CommunicationLog ${log.ID}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`);
                             }

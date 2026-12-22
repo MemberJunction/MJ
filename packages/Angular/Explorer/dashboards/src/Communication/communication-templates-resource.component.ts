@@ -24,6 +24,7 @@ import {
   RenderSafeSamplePreview,
 } from './comms-template-test.helpers';
 import { LoadTemplateEngine, SortByName } from './comms-compose-helpers';
+import { OpenCommunicationNavItem } from './communication-ui.helpers';
 
 type ComplianceFilterValue = '' | 'ready' | 'missing_unsubscribe';
 
@@ -262,7 +263,12 @@ export class CommunicationTemplatesResourceComponent extends BaseResourceCompone
 
   public OnUseInNewMessage(templateId: string, event?: Event): void {
     event?.stopPropagation();
-    this.UseInNewMessageRequested.emit(templateId);
+    if (this.Embedded) {
+      this.UseInNewMessageRequested.emit(templateId);
+      return;
+    }
+    // Open as its own nav item: no shell is listening, so go to New Message directly.
+    void OpenCommunicationNavItem(this.navigationService, this.Data?.Configuration?.['applicationId'] as string | undefined, 'New Message', { templateId });
   }
 
   public IsComplianceToken(variable: string): boolean {

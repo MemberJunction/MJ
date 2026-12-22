@@ -84,3 +84,28 @@ export async function CopyTextToClipboard(text: string): Promise<boolean> {
         return false;
     }
 }
+
+/** The Communication app's nav items a view can send the user to, by label (`.communication-application.json`). */
+export type CommunicationNavItemLabel = 'New Message' | 'Logs' | 'Compliance & Admin';
+
+/** What {@link OpenCommunicationNavItem} needs from `NavigationService`. */
+export interface CommunicationNavItemOpener {
+  SwitchToApp(appId: string, navItemName?: string, queryParams?: Record<string, string | null>): Promise<boolean>;
+}
+
+/**
+ * Opens another view of the Communication app with query params, for a view that is open as its
+ * own nav item (no shell is listening to its outputs). Returns false when the view does not know
+ * which application it belongs to, or the navigation was refused.
+ */
+export async function OpenCommunicationNavItem(
+  opener: CommunicationNavItemOpener,
+  applicationId: string | null | undefined,
+  label: CommunicationNavItemLabel,
+  queryParams: Record<string, string | null>,
+): Promise<boolean> {
+  if (!applicationId) {
+    return false;
+  }
+  return opener.SwitchToApp(applicationId, label, queryParams);
+}

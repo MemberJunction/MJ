@@ -192,6 +192,27 @@ describe('CommunicationEngineBase', () => {
     });
 
     describe('StartLog', () => {
+        it.each([
+            [true, true],
+            [false, false],
+            [undefined, false],
+        ])('records a DryRun of %s on the log as IsDryRun %s', async (dryRun, expected) => {
+            const mockLog = { IsDryRun: null as boolean | null, MessageContent: '', Save: mockSave.mockResolvedValue(true) };
+            mockGetEntityObject.mockResolvedValue(mockLog);
+
+            await (engine as unknown as Record<string, Function>)['StartLog']({
+                MessageType: { CommunicationProviderID: 'prov-1', ID: 'pmt-1' },
+                To: 'user@example.com',
+                From: 'sender@example.com',
+                ProcessedSubject: 'Subject',
+                ProcessedHTMLBody: '',
+                ProcessedBody: 'Hello',
+                DryRun: dryRun,
+            });
+
+            expect(mockLog.IsDryRun).toBe(expected);
+        });
+
         it('should create and save a communication log', async () => {
             const mockLog = {
                 CommunicationRunID: '',

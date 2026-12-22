@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import '@angular/compiler';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChangeDetectorRef } from '@angular/core';
@@ -36,6 +38,16 @@ vi.mock('@angular/core', async () => {
 });
 
 describe('Communications Admin Dashboard Components', () => {
+  it('puts the active tab inside a scrolling interior body', () => {
+    // <mj-left-nav-content> clips any direct child that is not an interior chrome element, so a
+    // tab placed straight inside it is cut off with no scrollbar. Checked on the template source.
+    const source = readFileSync(fileURLToPath(new URL('./communications-admin-dashboard.component.ts', import.meta.url)), 'utf8');
+    const content = /<mj-left-nav-content[^>]*>([\s\S]*?)<\/mj-left-nav-content>/.exec(source)?.[1].trim() ?? '';
+    expect(content.startsWith('<mj-page-body-interior>')).toBe(true);
+    expect(content.endsWith('</mj-page-body-interior>')).toBe(true);
+    expect(content).toContain('@switch (ActiveTab)');
+  });
+
   beforeEach(() => {
     vi.restoreAllMocks();
   });

@@ -282,6 +282,8 @@ export class CommunicationEngineBase extends BaseEngine<CommunicationEngineBase>
       log.CommunicationProviderMessageTypeID = processedMessage.MessageType.ID;
       log.MessageDate = new Date();
       log.Direction = 'Sending';
+      // The column is what Monitor and Logs filter on; the marker inside MessageContent is not.
+      log.IsDryRun = Boolean(processedMessage.DryRun);
       // The address column is what a GDPR erasure finds this log by: a classic send has no
       // endpoint link, and the recipient would otherwise sit only inside MessageContent.
       log.RecipientAddress = processedMessage.To?.trim() || null;

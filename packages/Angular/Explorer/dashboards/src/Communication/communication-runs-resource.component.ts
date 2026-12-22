@@ -9,7 +9,7 @@ import {
 } from '@memberjunction/ng-shared';
 import { CompositeKey, type IMetadataProvider, RunView, type RunViewResult } from '@memberjunction/core';
 import { FilterFieldConfig } from '@memberjunction/ng-ui-components';
-import { GetCommunicationStatusClass, LoadCommsLogAggregates } from './communication-ui.helpers';
+import { GetCommunicationStatusClass, LoadCommsLogAggregates, OpenCommunicationNavItem } from './communication-ui.helpers';
 
 type RunStatus = MJCommunicationRunEntity['Status'];
 type RunStatusFilter = '' | RunStatus;
@@ -192,7 +192,12 @@ export class CommunicationRunsResourceComponent extends BaseResourceComponent im
     }
 
     public RequestViewRunLogs(run: RunTimelineRow): void {
-        this.ViewRunLogsRequested.emit(run.ID);
+        if (this.Embedded) {
+            this.ViewRunLogsRequested.emit(run.ID);
+            return;
+        }
+        // Open as its own nav item: no shell is listening, so go to Logs directly.
+        void OpenCommunicationNavItem(this.navigationService, this.Data?.Configuration?.['applicationId'] as string | undefined, 'Logs', { runId: run.ID, providerId: null });
     }
 
     public async loadData(): Promise<void> {
