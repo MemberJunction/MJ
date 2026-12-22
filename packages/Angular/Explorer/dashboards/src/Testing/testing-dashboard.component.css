@@ -212,6 +212,16 @@
   font-weight: 600;
 }
 
+.comparison-empty-state {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px dashed var(--mj-border-default);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+}
+
 /* Collapsible Eval Architect Copilot Drawer */
 .copilot-drawer {
   flex-shrink: 0;

@@ -1,6 +1,6 @@
 import { Component, AfterViewInit, OnDestroy, ChangeDetectorRef, ChangeDetectionStrategy, inject } from '@angular/core';
 import { BaseDashboard, BaseResourceComponent, SharedService } from '@memberjunction/ng-shared';
-import type { IRemoteOperationProvider } from '@memberjunction/core';
+import { CompositeKey, type IRemoteOperationProvider } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { Subject, firstValueFrom } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
@@ -26,6 +26,7 @@ import {
 import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
 import {
   ComputeJudgeCalibrationMetrics,
+  DEFAULT_CALIBRATION_PASS_THRESHOLD,
   TestEngineBase,
   type EvalProposal,
   type EvalProposalReviewActionEvent,
@@ -33,8 +34,10 @@ import {
 } from '@memberjunction/testing-engine-base';
 import {
   FetchCanaryReport,
+  LoadSubjectComparisonMatrix,
   LoadTestingWorkbenchSnapshot,
   type AICanaryOption,
+  type ComparisonSubjectOption,
 } from './testing-workbench-data';
 import {
   ClampCopilotWidth,
@@ -218,10 +221,15 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   public CalibrationDecisionLabel = 'DecisionJudge';
   public CalibrationReferenceLabel = 'LLMJudge';
   public CalibrationAvailable = false;
+  public readonly DefaultCalibrationThreshold = DEFAULT_CALIBRATION_PASS_THRESHOLD;
   public ObservedModelCount: number | null = null;
   public MaxExecutedTrials: number | null = null;
+  public ComparisonSubjectOptions: ComparisonSubjectOption[] = [];
+  public SelectedComparisonSubjectKey = '';
   public ComparisonKeys: string[] = [];
   public ComparisonColumns: MatrixColumn[] = [];
+  public ComparisonLoading = false;
+  public ComparisonErrorMessage: string | null = null;
   public RubricVersionCards: RubricVersionCard[] = [];
   public ArchitectProposals: readonly EvalProposal[] = [];
   public ArchitectDataAvailable = false;
@@ -243,6 +251,7 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   private activeCopilotDragCleanup: (() => void) | null = null;
   private workbenchLoadSeq = 0;
   private canaryLoadSeq = 0;
+  private comparisonLoadSeq = 0;
 
   public get SelectedEvidenceKey(): string {
     if (!this.SelectedEvidenceEntity || !this.SelectedEvidenceRunId) {
@@ -586,9 +595,63 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     this.cdr.markForCheck();
   }
 
-  public OnCalibrationThresholdChange(_threshold: number): void {
+  public OnCalibrationThresholdChange(threshold: number): void {
+    if (!Number.isFinite(threshold)) {
+      return;
+    }
+    this.WorkbenchFilters.Calibration.Threshold = Math.max(0, Math.min(1, threshold));
+    SaveTestingWorkbenchFilters(this.WorkbenchFilters);
     this.PrefsSyncLabel = 'Saved via UserInfoEngine';
     this.cdr.markForCheck();
+  }
+
+  public OnOpenRubricVersion(versionId: string): void {
+    if (!versionId) {
+      return;
+    }
+    SharedService.Instance.OpenEntityRecord('MJ: Rubric Versions', CompositeKey.FromID(versionId));
+  }
+
+  public async OnSelectComparisonSubject(key: string): Promise<void> {
+    const seq = ++this.comparisonLoadSeq;
+    this.SelectedComparisonSubjectKey = key;
+    this.ComparisonErrorMessage = null;
+    if (!key) {
+      this.ComparisonKeys = [];
+      this.ComparisonColumns = [];
+      this.ComparisonLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    const match = this.ComparisonSubjectOptions.find((opt) => opt.Key === key);
+    if (!match) {
+      this.ComparisonKeys = [];
+      this.ComparisonColumns = [];
+      this.ComparisonLoading = false;
+      this.cdr.markForCheck();
+      return;
+    }
+    this.ComparisonLoading = true;
+    this.cdr.markForCheck();
+    try {
+      const matrix = await LoadSubjectComparisonMatrix(this.ProviderToUse, match);
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.ComparisonKeys = matrix.Keys;
+        this.ComparisonColumns = matrix.Columns;
+        this.ComparisonErrorMessage = matrix.ErrorMessage;
+      }
+    } catch (error) {
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.ComparisonKeys = [];
+        this.ComparisonColumns = [];
+        this.ComparisonErrorMessage = error instanceof Error ? error.message : 'Failed to load rubric comparison matrix.';
+      }
+    } finally {
+      if (seq === this.comparisonLoadSeq && this.SelectedComparisonSubjectKey === key) {
+        this.ComparisonLoading = false;
+        this.cdr.markForCheck();
+      }
+    }
   }
 
   public OnOpenProposal(proposalId: string): void {
@@ -854,8 +917,13 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       this.CalibrationAvailable = snapshot.CalibrationAvailable;
       this.ObservedModelCount = snapshot.ObservedModelCount;
       this.MaxExecutedTrials = snapshot.MaxExecutedTrials;
-      this.ComparisonKeys = snapshot.ComparisonKeys;
-      this.ComparisonColumns = snapshot.ComparisonColumns;
+      this.comparisonLoadSeq += 1;
+      this.ComparisonSubjectOptions = snapshot.ComparisonSubjectOptions;
+      this.SelectedComparisonSubjectKey = '';
+      this.ComparisonKeys = [];
+      this.ComparisonColumns = [];
+      this.ComparisonLoading = false;
+      this.ComparisonErrorMessage = null;
       this.RubricVersionCards = snapshot.RubricVersionCards;
       this.SuiteOptions = snapshot.SuiteOptions;
       this.WorkbenchLoadError = snapshot.LoadErrors.length > 0 ? snapshot.LoadErrors.join(' ') : null;
@@ -898,6 +966,11 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
       if (seq === this.canaryLoadSeq && UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
         this.ActiveCanaryReport = res.Report;
         this.CanaryErrorMessage = res.ErrorMessage;
+      }
+    } catch (error) {
+      if (seq === this.canaryLoadSeq && UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {
+        this.ActiveCanaryReport = null;
+        this.CanaryErrorMessage = error instanceof Error ? error.message : String(error);
       }
     } finally {
       if (seq === this.canaryLoadSeq && UUIDsEqual(this.ActiveCanarySplitTestId, splitTestId)) {

@@ -178,6 +178,17 @@
               <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
               {{ RubricSourceLabel }}
             </span>
+            @if (IsRubricInherited && InheritedRubricSuites.length > 1) {
+              <select
+                class="config-input rubrics-suite-picker"
+                aria-label="Select parent suite rubric source"
+                [ngModel]="SelectedInheritedSuiteId ?? ''"
+                (ngModelChange)="OnSelectInheritedSuite($event)">
+                @for (suite of InheritedRubricSuites; track suite.SuiteID) {
+                  <option [value]="suite.SuiteID">{{ suite.SuiteName }}</option>
+                }
+              </select>
+            }
           </div>
           <div class="rubrics-toolbar-actions">
             <button type="button" mjButton size="sm" variant="outline" (click)="ShowRubricDiffModal = !ShowRubricDiffModal">
@@ -188,8 +199,8 @@
               mjButton
               size="sm"
               variant="primary"
-              [disabled]="!RubricDraftVersionId || IsPublishingRubric"
-              [title]="RubricDraftVersionId ? 'Publish the open draft rubric version' : 'No draft version available to publish'"
+              [disabled]="!RubricDraftVersionId || IsPublishingRubric || IsRubricInherited"
+              [title]="IsRubricInherited ? 'Quick Publish is disabled for shared inherited suite rubrics. Open the parent suite or rubric record to publish.' : (RubricDraftVersionId ? 'Publish the open draft rubric version' : 'No draft version available to publish')"
               (click)="ShowRubricPublishDialog = !ShowRubricPublishDialog">
               <i class="fa-solid fa-rocket" aria-hidden="true"></i> Quick Publish
             </button>
@@ -242,13 +253,15 @@
         <section class="rubric-card">
           <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Rubric Builder</h3>
           <mj-rubric-builder
-            [Nodes]="RubricNodes"
+            [Nodes]="ActiveRubricNodes"
             [Scales]="RubricScales"
-            [Bands]="RubricBands"
+            [Bands]="ActiveRubricBands"
             [BaseBands]="RubricBaseBands"
-            [Version]="RubricViewMode === 'published' ? RubricPublishedVersion : RubricDraftVersion"
+            [Version]="ActiveRubricVersion"
+            [PublishedLabel]="RubricPublishedLabel"
+            [NextVersion]="RubricNextVersion"
             [SampleAnswers]="RubricSampleAnswers"
-            [Viewing]="RubricViewMode"
+            [Viewing]="EffectiveRubricViewMode"
             [ReadOnly]="true"
             (ViewingChange)="OnRubricViewingChange($event)">
           </mj-rubric-builder>
@@ -276,11 +289,33 @@
 
         <section class="rubric-card">
           <h3><i class="fa-solid fa-table-columns" aria-hidden="true"></i> DecisionJudge ↔ LLMJudge ↔ Human Matrix</h3>
-          <mj-rubric-comparison-matrix
-            [Keys]="RubricComparisonKeys"
-            [Columns]="RubricComparisonColumns"
-            [Provider]="ProviderToUse">
-          </mj-rubric-comparison-matrix>
+          <div class="rubric-comparison-picker">
+            <label for="test-rubric-comparison-subject">Subject Evaluation:</label>
+            <select
+              id="test-rubric-comparison-subject"
+              class="config-input rubrics-suite-picker"
+              data-testid="test-rubric-comparison-subject-select"
+              [ngModel]="SelectedComparisonSubjectKey"
+              (ngModelChange)="OnSelectComparisonSubject($event)">
+              <option value="">{{ RubricComparisonSubjectOptions.length > 0 ? 'Select a subject evaluation…' : 'No submitted evaluations found' }}</option>
+              @for (opt of RubricComparisonSubjectOptions; track opt.Key) {
+                <option [value]="opt.Key">{{ opt.Label }}</option>
+              }
+            </select>
+          </div>
+          @if (RubricComparisonError) {
+            <p class="rubric-empty-state" role="alert">{{ RubricComparisonError }}</p>
+          } @else if (RubricComparisonLoading) {
+            <p class="rubric-empty-state">Loading evaluations for selected subject…</p>
+          } @else if (!SelectedComparisonSubjectKey) {
+            <p class="rubric-empty-state" data-testid="test-rubric-comparison-empty">Select a single subject evaluation above to compare DecisionJudge, LLMJudge, and Human scores without mixing unrelated runs.</p>
+          } @else {
+            <mj-rubric-comparison-matrix
+              [Keys]="RubricComparisonKeys"
+              [Columns]="RubricComparisonColumns"
+              [Provider]="ProviderToUse">
+            </mj-rubric-comparison-matrix>
+          }
         </section>
 
         @if (ShowReplayHooks) {

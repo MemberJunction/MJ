@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RunView } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
 import * as rubricLoader from './rubric-workspace-loader';
@@ -602,5 +603,225 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
     const start = html.indexOf('<mj-harbor-import-preview');
     const block = html.slice(start, html.indexOf('</mj-harbor-import-preview>', start));
     expect(block).toContain('[ShowActions]="false"');
+  });
+});
+
+describe('Wave 2 UI-1 final polish regressions (PR-1, PR-2, PR-3, PR-4, PR-5)', () => {
+  it('scopes rubric comparison matrix to one subject so two subjects never share a matrix (PR-1)', async () => {
+    const evalRows = [
+      { ID: 'ev-a-human', RubricID: 'rub-1', Rubric: 'Quality', RubricMajorVersion: 2, SubjectEntityID: 'ent-tr', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'run-A', EvaluatorType: 'Human', Status: 'Submitted', EvaluatorUser: 'Alice' },
+      { ID: 'ev-a-ai', RubricID: 'rub-1', Rubric: 'Quality', RubricMajorVersion: 2, SubjectEntityID: 'ent-tr', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'run-A', EvaluatorType: 'AIPrompt', Status: 'Submitted' },
+      { ID: 'ev-b-human', RubricID: 'rub-1', Rubric: 'Quality', RubricMajorVersion: 2, SubjectEntityID: 'ent-tr', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'run-B', EvaluatorType: 'Human', Status: 'Submitted', EvaluatorUser: 'Bob' },
+    ];
+    const scoreRows = [
+      { EvaluationID: 'ev-a-human', CriterionKey: 'clarity', NormalizedScore: 0.9, IsComputed: 0 },
+      { EvaluationID: 'ev-a-ai', CriterionKey: 'clarity', NormalizedScore: 0.9, IsComputed: 0 },
+      { EvaluationID: 'ev-b-human', CriterionKey: 'clarity', NormalizedScore: 0.2, IsComputed: 0 },
+    ];
+    const recordedFilters: Array<{ EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean }> = [];
+    const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean }) => {
+        recordedFilters.push(params);
+        if (params.EntityName === 'MJ: Rubric Evaluations') {
+          const match = /SubjectRecordID='([^']+)'/.exec(params.ExtraFilter ?? '');
+          const filtered = match ? evalRows.filter((r) => r.SubjectRecordID === match[1]) : evalRows;
+          return { Success: true, Results: filtered };
+        }
+        if (params.EntityName === 'MJ: Rubric Evaluation Scores') {
+          const ids = [...(params.ExtraFilter ?? '').matchAll(/'([^']+)'/g)].map((m) => m[1]);
+          return { Success: true, Results: scoreRows.filter((s) => ids.includes(s.EvaluationID)) };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    try {
+      const provider = { CurrentUser: { ID: 'u-1' } } as unknown as Parameters<typeof rubricLoader.LoadSubjectComparisonMatrix>[0];
+      const filterA = rubricLoader.BuildSubjectComparisonFilter({
+        RubricID: 'rub-1',
+        RubricMajorVersion: 2,
+        SubjectEntityID: 'ent-tr',
+        SubjectRecordID: 'run-A',
+      });
+      expect(filterA).toBe("RubricID='rub-1' AND RubricMajorVersion=2 AND SubjectEntityID='ent-tr' AND Status='Submitted' AND SubjectRecordID='run-A'");
+
+      const matrixA = await rubricLoader.LoadSubjectComparisonMatrix(provider, {
+        RubricID: 'rub-1',
+        RubricMajorVersion: 2,
+        SubjectEntityID: 'ent-tr',
+        SubjectRecordID: 'run-A',
+      });
+      const matrixB = await rubricLoader.LoadSubjectComparisonMatrix(provider, {
+        RubricID: 'rub-1',
+        RubricMajorVersion: 2,
+        SubjectEntityID: 'ent-tr',
+        SubjectRecordID: 'run-B',
+      });
+
+      expect(matrixA.Columns.map((c) => c.id)).toEqual(['ev-a-human', 'ev-a-ai']);
+      expect(matrixB.Columns.map((c) => c.id)).toEqual(['ev-b-human']);
+      expect(recordedFilters.every((f) => f.IgnoreMaxRows === true)).toBe(true);
+
+      const empty = await rubricLoader.LoadSubjectComparisonMatrix(provider, null);
+      expect(empty).toEqual({ Keys: [], Columns: [] });
+    } finally {
+      runViewSpy.mockRestore();
+    }
+  });
+
+  it('loads rubric criteria, bands, and anchors only for base and draft versions with IgnoreMaxRows (PR-2)', async () => {
+    const calls: Array<{ EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean }> = [];
+    const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; IgnoreMaxRows?: boolean }) => {
+        calls.push(params);
+        if (params.EntityName === 'MJ: Rubrics') return { Success: true, Results: [{ ID: 'rub-1', Name: 'Quality' }] };
+        if (params.EntityName === 'MJ: Rubric Versions') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'v-retired', RubricID: 'rub-1', Status: 'Retired', MajorVersion: 1, MinorVersion: 0, PatchVersion: 0 },
+              { ID: 'v-pub', RubricID: 'rub-1', Status: 'Published', MajorVersion: 2, MinorVersion: 0, PatchVersion: 0 },
+              { ID: 'v-draft', RubricID: 'rub-1', Status: 'Draft', BasedOnVersionID: 'v-pub', MajorVersion: null },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Rubric Criteria') {
+          return { Success: true, Results: [{ ID: 'c-1', RubricVersionID: 'v-pub', Key: 'k', Name: 'K', NodeType: 'Criterion', Weight: 1, Sequence: 1 }] };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    try {
+      const provider = { CurrentUser: { ID: 'u-1' } } as unknown as Parameters<typeof rubricLoader.LoadRubricWorkspace>[0];
+      const ws = await rubricLoader.LoadRubricWorkspace(provider, 'rub-1');
+      const criteriaCall = calls.find((c) => c.EntityName === 'MJ: Rubric Criteria');
+      const bandsCall = calls.find((c) => c.EntityName === 'MJ: Rubric Bands');
+      const anchorsCall = calls.find((c) => c.EntityName === 'MJ: Rubric Criterion Levels');
+      expect(criteriaCall?.IgnoreMaxRows).toBe(true);
+      expect(criteriaCall?.ExtraFilter).toContain('v-pub');
+      expect(criteriaCall?.ExtraFilter).toContain('v-draft');
+      expect(criteriaCall?.ExtraFilter).not.toContain('v-retired');
+      expect(bandsCall?.IgnoreMaxRows).toBe(true);
+      expect(anchorsCall?.IgnoreMaxRows).toBe(true);
+      expect(ws.ComparisonColumns).toEqual([]);
+      expect(ws.VersionCards.map((c) => c.id).sort()).toEqual(['v-draft', 'v-pub']);
+    } finally {
+      runViewSpy.mockRestore();
+    }
+  });
+
+  it('loads matrix data after analytics when restoring saved analytics + matrix or chart view (PR-3)', async () => {
+    const order: string[] = [];
+    const form = Object.assign(Object.create(MJTestSuiteFormComponentExtended.prototype) as MJTestSuiteFormComponentExtended, {
+      cdr,
+      ActiveTab: 'analytics',
+      AnalyticsView: 'matrix',
+      AnalyticsLoaded: false,
+      MatrixLoaded: false,
+      loadAnalytics: vi.fn().mockImplementation(async () => {
+        order.push('analytics');
+        (form as unknown as { AnalyticsLoaded: boolean }).AnalyticsLoaded = true;
+      }),
+      loadMatrixData: vi.fn().mockImplementation(async () => {
+        order.push('matrix');
+        (form as unknown as { MatrixLoaded: boolean }).MatrixLoaded = true;
+      }),
+    });
+
+    await (form as unknown as { loadAnalyticsAndMatrixIfNeeded: () => Promise<void> }).loadAnalyticsAndMatrixIfNeeded();
+    expect(order).toEqual(['analytics', 'matrix']);
+  });
+
+  it('passes PublishedLabel/NextVersion and binds Nodes/Bands to RubricViewMode (PR-4)', () => {
+    const html = readFileSync(resolve(__dirname, 'test-form.component.html'), 'utf8');
+    expect(html).toContain('[PublishedLabel]="RubricPublishedLabel"');
+    expect(html).toContain('[NextVersion]="RubricNextVersion"');
+    expect(html).toContain('[Nodes]="ActiveRubricNodes"');
+    expect(html).toContain('[Bands]="ActiveRubricBands"');
+    expect(html).toContain('[Version]="ActiveRubricVersion"');
+    expect(html).toContain('[Viewing]="EffectiveRubricViewMode"');
+
+    const pubNode = { id: 'p-1', name: 'Published Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];
+    const draftNode = { id: 'd-1', name: 'Draft Node' } as unknown as MJTestFormComponentExtended['RubricNodes'][number];
+    const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+      RubricViewMode: 'draft',
+      RubricPublishedVersion: { id: 'v-pub', rubricId: 'r-1', majorVersion: 1, minorVersion: 2, patchVersion: 0, instructions: null, passThreshold: 0.7, notApplicablePolicy: 'ExcludeAndRedistribute', scoreDisplayMin: 0, scoreDisplayMax: 100, nodes: [pubNode], scales: [], bands: [] },
+      RubricDraftVersion: { id: 'v-draft', rubricId: 'r-1', majorVersion: null, minorVersion: null, patchVersion: null, instructions: null, passThreshold: 0.8, notApplicablePolicy: 'ExcludeAndRedistribute', scoreDisplayMin: 0, scoreDisplayMax: 100, nodes: [draftNode], scales: [], bands: [] },
+      RubricNodes: [pubNode],
+      RubricBands: [],
+    });
+    expect(form.RubricPublishedLabel).toBe('1.2.0');
+    expect(form.RubricNextVersion).toBeTruthy();
+    expect(form.EffectiveRubricViewMode).toBe('draft');
+    expect(form.ActiveRubricNodes).toEqual([draftNode]);
+
+    // When no draft exists, restored 'draft' view safely falls back to published snapshot
+    form.RubricDraftVersion = null;
+    expect(form.EffectiveRubricViewMode).toBe('published');
+    expect(form.ActiveRubricNodes).toEqual([pubNode]);
+  });
+
+  it('orders inherited suites deterministically and blocks Quick Publish on inherited rubrics (PR-5)', async () => {
+    const html = readFileSync(resolve(__dirname, 'test-form.component.html'), 'utf8');
+    expect(html).toContain('|| IsRubricInherited');
+    expect(html).toContain('OnSelectInheritedSuite($event)');
+
+    let capturedOrderBy: string | undefined;
+    const runViewSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; OrderBy?: string }) => {
+        if (params.EntityName === 'MJ: Test Suites') {
+          capturedOrderBy = params.OrderBy;
+          return {
+            Success: true,
+            Results: [
+              { ID: 's-alpha', Name: 'Alpha Suite', RubricID: 'rub-alpha' },
+              { ID: 's-beta', Name: 'Beta Suite', RubricID: 'rub-beta' },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+    const loaderSpy = vi.spyOn(rubricLoader, 'LoadRubricWorkspace').mockResolvedValue({
+      ...rubricLoader.CreateEmptyRubricWorkspace('rub-alpha'),
+      RubricName: 'Alpha Rubric',
+    });
+
+    try {
+      const form = Object.assign(Object.create(MJTestFormComponentExtended.prototype) as MJTestFormComponentExtended, {
+        cdr,
+        record: { ID: 't-1', RubricID: null, ConfigurationObject: null },
+        SuiteTestsLoaded: true,
+        SuiteTests: [{ SuiteID: 's-beta' }, { SuiteID: 's-alpha' }],
+        TestRuns: [],
+        rubricLoadSeq: 0,
+        comparisonLoadSeq: 0,
+        SelectedInheritedSuiteId: null,
+        IsRubricInherited: false,
+        InheritedRubricSuites: [],
+        ShowRubricPublishDialog: true,
+        RubricDraftVersionId: 'rv-1',
+        IsPublishingRubric: false,
+        RubricPublishError: null,
+        recomputeRubricScoreResult: vi.fn(),
+        syncReplaySourceFromConfig: vi.fn(),
+      });
+      Object.defineProperty(form, 'ProviderToUse', { configurable: true, get: () => ({ CurrentUser: { ID: 'u-1' } }) });
+
+      await form.LoadRubricData();
+      expect(capturedOrderBy).toBe('Name ASC, ID ASC');
+      expect(form.IsRubricInherited).toBe(true);
+      expect(form.EffectiveRubricId).toBe('rub-alpha');
+      expect(form.RubricSourceLabel).toContain('Alpha Suite');
+      expect(form.RubricSourceLabel).toContain('shared scope');
+      expect(form.ShowRubricPublishDialog).toBe(false);
+
+      await form.OnRubricPublishConfirm({ bump: 'Patch', summary: 'unsafe' });
+      expect(form.RubricPublishError).toContain('shared inherited');
+    } finally {
+      runViewSpy.mockRestore();
+      loaderSpy.mockRestore();
+    }
   });
 });

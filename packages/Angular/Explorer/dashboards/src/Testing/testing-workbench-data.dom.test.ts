@@ -1,16 +1,26 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { RunView } from '@memberjunction/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { SharedService } from '@memberjunction/ng-shared';
 import { ResolveInspectableRunEntity } from '@memberjunction/ng-testing';
 import * as workbenchData from './testing-workbench-data';
 import {
   BuildCalibrationDataset,
   BuildCalibrationSamples,
+  BuildComparisonSubjectOptions,
   BuildParetoCandidates,
+  BuildSubjectComparisonFilter,
   BuildTestResultsMatrixData,
+  LoadSubjectComparisonMatrix,
+  LoadTestingWorkbenchSnapshot,
   ParseAICanaryOptions,
 } from './testing-workbench-data';
+import {
+  CreateDefaultWorkbenchFilters,
+  LoadTestingWorkbenchFilters,
+} from './testing-workbench-prefs';
 import { TestingDashboardComponent } from './testing-dashboard.component';
 
 const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() };
@@ -425,5 +435,180 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     expect(comp.WorkbenchPrefs.CopilotWidthPx).toBe(300);
     comp.OnCopilotHandleKeydown({ key: 'End', shiftKey: false, preventDefault: vi.fn() } as unknown as KeyboardEvent);
     expect(comp.WorkbenchPrefs.CopilotWidthPx).toBe(680);
+  });
+
+  it('scopes workbench rubric comparison matrix to one subject and binds picker/empty state (PR-1)', async () => {
+    const html = readFileSync(resolve(__dirname, 'testing-dashboard.component.html'), 'utf8');
+    expect(html).toContain('data-testid="workbench-comparison-subject-select"');
+    expect(html).toContain('data-testid="workbench-comparison-empty"');
+
+    const headers = [
+      { ID: 'e1', RubricID: 'r1', Rubric: 'Quality', RubricMajorVersion: 1, SubjectEntityID: 'ent-1', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'sub-A', EvaluatorType: 'Human', Status: 'Submitted' },
+      { ID: 'e2', RubricID: 'r1', Rubric: 'Quality', RubricMajorVersion: 1, SubjectEntityID: 'ent-1', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'sub-A', EvaluatorType: 'AIPrompt', Status: 'Submitted' },
+      { ID: 'e3', RubricID: 'r1', Rubric: 'Quality', RubricMajorVersion: 1, SubjectEntityID: 'ent-1', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'sub-B', EvaluatorType: 'Human', Status: 'Submitted' },
+    ];
+    const opts = BuildComparisonSubjectOptions(headers);
+    expect(opts).toHaveLength(2);
+    expect(BuildSubjectComparisonFilter(opts[0])).toContain("RubricID='r1' AND RubricMajorVersion=1 AND SubjectEntityID='ent-1' AND Status='Submitted' AND SubjectRecordID='sub-A'");
+
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: Rubric Evaluations') {
+          const match = /SubjectRecordID='([^']+)'/.exec(params.ExtraFilter ?? '');
+          return { Success: true, Results: match ? headers.filter((h) => h.SubjectRecordID === match[1]) : headers };
+        }
+        return { Success: true, Results: [] };
+      }),
+    } as unknown as RunView);
+
+    try {
+      const provider = { CurrentUser: { ID: 'u-1' } } as unknown as Parameters<typeof LoadSubjectComparisonMatrix>[0];
+      const mA = await LoadSubjectComparisonMatrix(provider, opts[0]);
+      const mB = await LoadSubjectComparisonMatrix(provider, opts[1]);
+      expect(mA.Columns.map((c) => c.id)).toEqual(['e1', 'e2']);
+      expect(mB.Columns.map((c) => c.id)).toEqual(['e3']);
+    } finally {
+      rvSpy.mockRestore();
+    }
+  });
+
+  it('binds observed MaxExecutedTrials on Matrix Pareto widget and wires Version Board Open handler (PR-6, PR-10)', () => {
+    const html = readFileSync(resolve(__dirname, 'testing-dashboard.component.html'), 'utf8');
+    expect(html).toContain('[TrialsCount]="MaxExecutedTrials"');
+    expect(html).not.toContain('[TrialsCount]="WorkbenchFilters.Matrix.Trials"');
+    expect(html).toContain('(Open)="OnOpenRubricVersion($event)"');
+    expect(html).toContain('[DecisionThreshold]="WorkbenchFilters.Calibration.Threshold ?? DefaultCalibrationThreshold"');
+
+    const openSpy = vi.fn();
+    Object.defineProperty(SharedService, 'Instance', {
+      configurable: true,
+      get: () => ({ CreateSimpleNotification: notifySpy, OpenEntityRecord: openSpy }),
+    });
+    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {});
+    comp.OnOpenRubricVersion('ver-123');
+    expect(openSpy).toHaveBeenCalledWith('MJ: Rubric Versions', expect.anything());
+  });
+
+  it('counts candidateFingerprint.modelIds (not AgentVersion) and batches feedback queries via RunViews (PR-7, PR-8)', async () => {
+    const runViewsBatchSizes: number[] = [];
+    const manyRuns = Array.from({ length: 220 }, (_, i) => ({
+      ID: `tr-${i}`,
+      TestID: `t-${i % 5}`,
+      Test: `Test ${i % 5}`,
+      TestSuiteRunID: 'sr-1',
+      Status: 'Passed',
+      Score: 1,
+      CostUSD: 0.01,
+      DurationSeconds: 1,
+      TargetType: 'AI Agent',
+      TargetLogID: `ar-${i}`,
+      Configuration: null,
+    }));
+    const rvSpy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Test Suite Runs') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'sr-1',
+                SuiteID: 's-1',
+                Suite: 'Suite 1',
+                Status: 'Completed',
+                StartedAt: '2026-12-01T00:00:00Z',
+                TotalTests: 1,
+                PassedTests: 1,
+                TotalCostUSD: 1,
+                TotalDurationSeconds: 2,
+                GitCommit: null,
+                AgentVersion: 'agent-v99',
+                Tags: null,
+                Configuration: JSON.stringify({ candidateFingerprint: { modelIds: ['claude-sonnet-5', 'gemini-3'] } }),
+              },
+              {
+                ID: 'sr-2',
+                SuiteID: 's-1',
+                Suite: 'Suite 1',
+                Status: 'Completed',
+                StartedAt: '2026-12-02T00:00:00Z',
+                TotalTests: 1,
+                PassedTests: 1,
+                TotalCostUSD: 1,
+                TotalDurationSeconds: 2,
+                GitCommit: null,
+                AgentVersion: 'agent-v100',
+                Tags: null,
+                Configuration: JSON.stringify({ candidateFingerprint: { modelIds: ['CLAUDE-SONNET-5'] } }),
+              },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn().mockImplementation(async (paramsList: Array<{ EntityName: string }>) => {
+        if (paramsList[0]?.EntityName === 'MJ: Test Run Feedbacks') {
+          runViewsBatchSizes.push(paramsList.length);
+          return paramsList.map(() => ({ Success: true, Results: [] }));
+        }
+        if (paramsList[0]?.EntityName === 'MJ: Test Runs') {
+          return paramsList.map(() => ({ Success: true, Results: manyRuns }));
+        }
+        return paramsList.map(() => ({ Success: true, Results: [] }));
+      }),
+    } as unknown as RunView);
+
+    try {
+      const provider = { CurrentUser: { ID: 'u-1' } } as unknown as Parameters<typeof LoadTestingWorkbenchSnapshot>[0];
+      const snap = await LoadTestingWorkbenchSnapshot(provider);
+      expect(snap.ObservedModelCount).toBe(2);
+      expect(snap.ComparisonColumns).toEqual([]);
+      expect(runViewsBatchSizes.length).toBeGreaterThanOrEqual(2);
+      expect(runViewsBatchSizes.every((size) => size <= 4)).toBe(true);
+    } finally {
+      rvSpy.mockRestore();
+    }
+  });
+
+  it('persists and restores calibration threshold via UserInfoEngine (PR-9)', () => {
+    let stored: string | undefined;
+    Object.defineProperty(UserInfoEngine, 'Instance', {
+      configurable: true,
+      get: () => ({
+        GetSetting: () => stored,
+        SetSettingDebounced: (_key: string, val: string) => { stored = val; },
+      }),
+    });
+    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+      cdr,
+      WorkbenchFilters: CreateDefaultWorkbenchFilters(),
+      PrefsSyncLabel: '',
+    });
+    comp.OnCalibrationThresholdChange(0.82);
+    expect(comp.WorkbenchFilters.Calibration.Threshold).toBe(0.82);
+    expect(comp.PrefsSyncLabel).toBe('Saved via UserInfoEngine');
+    const restored = LoadTestingWorkbenchFilters();
+    expect(restored.Calibration.Threshold).toBe(0.82);
+  });
+
+  it('catches rejected FetchCanaryReport and populates CanaryErrorMessage without throwing (PR-11)', async () => {
+    const fetchSpy = vi.spyOn(workbenchData, 'FetchCanaryReport').mockRejectedValue(new Error('RPC timeout'));
+    try {
+      const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+        cdr,
+        canaryLoadSeq: 0,
+        ActiveCanarySplitTestId: 'canary-1',
+        ActiveCanaryReport: { Name: 'Old' },
+        CanaryLoading: false,
+        CanaryErrorMessage: null,
+        WorkbenchFilters: CreateDefaultWorkbenchFilters(),
+      });
+      Object.defineProperty(comp, 'ProviderToUse', { configurable: true, get: () => ({}) });
+      await (comp as unknown as { loadCanaryReport: (id: string) => Promise<void> }).loadCanaryReport('canary-1');
+      expect(comp.ActiveCanaryReport).toBeNull();
+      expect(comp.CanaryErrorMessage).toBe('RPC timeout');
+      expect(comp.CanaryLoading).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

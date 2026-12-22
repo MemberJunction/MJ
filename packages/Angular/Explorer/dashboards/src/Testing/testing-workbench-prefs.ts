@@ -39,6 +39,9 @@ export interface TestingWorkbenchFilters {
     SelectedCanaryId: string | null;
     DenominatorMode: 'Evaluated Only' | 'Full Cohort';
   };
+  Calibration: {
+    Threshold: number | null;
+  };
 }
 
 /** Factory defaults restored by Reset Layout. */
@@ -66,6 +69,9 @@ export const DEFAULT_TESTING_WORKBENCH_FILTERS: Readonly<TestingWorkbenchFilters
   Canary: {
     SelectedCanaryId: null,
     DenominatorMode: 'Evaluated Only',
+  },
+  Calibration: {
+    Threshold: null,
   },
 };
 
@@ -99,6 +105,7 @@ export function CreateDefaultWorkbenchFilters(): TestingWorkbenchFilters {
     ...DEFAULT_TESTING_WORKBENCH_FILTERS,
     Matrix: { ...DEFAULT_TESTING_WORKBENCH_FILTERS.Matrix },
     Canary: { ...DEFAULT_TESTING_WORKBENCH_FILTERS.Canary },
+    Calibration: { ...DEFAULT_TESTING_WORKBENCH_FILTERS.Calibration },
   };
 }
 
@@ -166,6 +173,15 @@ export function LoadTestingWorkbenchFilters(): TestingWorkbenchFilters {
       Canary: {
         SelectedCanaryId: typeof parsed.Canary?.SelectedCanaryId === 'string' ? parsed.Canary.SelectedCanaryId : null,
         DenominatorMode: parsed.Canary?.DenominatorMode === 'Full Cohort' ? 'Full Cohort' : 'Evaluated Only',
+      },
+      Calibration: {
+        Threshold:
+          typeof parsed.Calibration?.Threshold === 'number' &&
+          Number.isFinite(parsed.Calibration.Threshold) &&
+          parsed.Calibration.Threshold >= 0 &&
+          parsed.Calibration.Threshold <= 1
+            ? parsed.Calibration.Threshold
+            : null,
       },
     };
   } catch {

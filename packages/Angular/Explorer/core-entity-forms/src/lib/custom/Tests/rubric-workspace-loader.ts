@@ -7,9 +7,10 @@
  */
 
 import { RunView, type IMetadataProvider } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   BandFromRow,
+  ComparisonCohortFilter,
   MatrixColumnsFromRows,
   NodeFromRow,
   PublishPreview,
@@ -24,6 +25,20 @@ import type {
   RubricVersionSnapshot,
 } from '@memberjunction/rubrics-base';
 
+/** Single-subject scope required before comparing rubric evaluations in a matrix. */
+export interface RubricComparisonScope {
+  RubricID: string;
+  RubricMajorVersion: number;
+  SubjectEntityID: string;
+  SubjectRecordID: string;
+}
+
+/** Selectable single-subject option derived from submitted rubric evaluation headers. */
+export interface RubricComparisonSubjectOption extends RubricComparisonScope {
+  Key: string;
+  Label: string;
+}
+
 /** Loaded rubric workspace snapshot consumed by both `MJ: Tests` and `MJ: Test Suites` forms. */
 export interface LoadedRubricWorkspace {
   RubricID: string;
@@ -36,6 +51,7 @@ export interface LoadedRubricWorkspace {
   PublishedVersion: RubricVersionSnapshot | null;
   DraftVersion: RubricVersionSnapshot | null;
   VersionCards: RubricVersionCard[];
+  ComparisonSubjectOptions: RubricComparisonSubjectOption[];
   ComparisonKeys: string[];
   ComparisonColumns: MatrixColumn[];
   ErrorMessage: string | null;
@@ -54,32 +70,78 @@ export function CreateEmptyRubricWorkspace(rubricId = ''): LoadedRubricWorkspace
     PublishedVersion: null,
     DraftVersion: null,
     VersionCards: [],
+    ComparisonSubjectOptions: [],
     ComparisonKeys: [],
     ComparisonColumns: [],
     ErrorMessage: null,
   };
 }
 
-const DEFAULT_RUBRIC_LIST_MAX_ROWS = 500; // Safety ceiling matching rubric-form.component.ts row fetches
-const DEFAULT_EVAL_SCORE_MAX_ROWS = 2000; // Safety ceiling matching comparison-matrix.component.ts score fetch
+const DEFAULT_EVAL_HEADER_MAX_ROWS = 200; // Subject picker header scan matching comparison-matrix.component.ts
 
 async function runSimpleRows(
   provider: IMetadataProvider,
   entityName: string,
   extraFilter: string,
-  maxRows = DEFAULT_RUBRIC_LIST_MAX_ROWS,
+  options?: {
+    fields?: string[];
+    orderBy?: string;
+    maxRows?: number;
+    ignoreMaxRows?: boolean;
+  },
 ): Promise<Record<string, unknown>[]> {
   const rv = RunView.FromMetadataProvider(provider);
   const result = await rv.RunView<Record<string, unknown>>({
     EntityName: entityName,
     ExtraFilter: extraFilter,
+    Fields: options?.fields,
+    OrderBy: options?.orderBy,
     ResultType: 'simple',
-    MaxRows: maxRows,
+    ...(options?.ignoreMaxRows ? { IgnoreMaxRows: true } : { MaxRows: options?.maxRows }),
   }, provider.CurrentUser);
   if (!result.Success) {
     throw new Error(result.ErrorMessage || `Could not read ${entityName}.`);
   }
   return result.Results ?? [];
+}
+
+/** Builds a cohort filter scoped to one rubric, major version, subject entity, and subject record. */
+export function BuildSubjectComparisonFilter(scope: RubricComparisonScope): string {
+  return `${ComparisonCohortFilter(scope.RubricID, scope.RubricMajorVersion, scope.SubjectEntityID)} AND SubjectRecordID='${EscapeSQLString(scope.SubjectRecordID)}'`;
+}
+
+/** Deduplicates submitted evaluation headers into deterministic single-subject picker options. */
+export function BuildRubricComparisonSubjectOptions(
+  evaluations: readonly Record<string, unknown>[],
+): RubricComparisonSubjectOption[] {
+  const seen = new Set<string>();
+  const options: RubricComparisonSubjectOption[] = [];
+  for (const row of evaluations) {
+    const rubricId = String(row['RubricID'] ?? '').trim();
+    const majorRaw = row['RubricMajorVersion'];
+    const major = majorRaw == null || majorRaw === '' ? Number.NaN : Number(majorRaw);
+    const subjectEntityId = String(row['SubjectEntityID'] ?? '').trim();
+    const subjectRecordId = String(row['SubjectRecordID'] ?? '').trim();
+    if (!rubricId || !subjectEntityId || !subjectRecordId || !Number.isFinite(major)) {
+      continue;
+    }
+    const key = `${rubricId.toLowerCase()}::${major}::${subjectEntityId.toLowerCase()}::${subjectRecordId.toLowerCase()}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const rubricLabel = String(row['Rubric'] ?? '').trim() || rubricId.slice(0, 8);
+    const entityLabel = String(row['SubjectEntity'] ?? '').trim() || subjectEntityId.slice(0, 8);
+    options.push({
+      Key: key,
+      Label: `${entityLabel} · ${subjectRecordId} (${rubricLabel} v${major})`,
+      RubricID: rubricId,
+      RubricMajorVersion: major,
+      SubjectEntityID: subjectEntityId,
+      SubjectRecordID: subjectRecordId,
+    });
+  }
+  return options.sort((a, b) => a.Label.localeCompare(b.Label) || a.Key.localeCompare(b.Key));
 }
 
 function buildInClause(ids: readonly string[]): string {
@@ -116,10 +178,10 @@ function mapNodesWithAnchors(
   criteria: Record<string, unknown>[],
   anchors: Record<string, unknown>[],
 ): RubricNodeSnapshot[] {
+  const anchorsByCriterion = GroupByUUID(anchors, (anchor) => String(anchor['CriterionID'] ?? ''));
   return criteria.map((row) => {
     const criterionId = String(row['ID'] ?? '');
-    const matchingAnchors = anchors
-      .filter((anchor) => UUIDsEqual(String(anchor['CriterionID'] ?? ''), criterionId))
+    const matchingAnchors = (anchorsByCriterion.Get(criterionId) ?? [])
       .map((anchor) => ({
         scaleLevelId: anchor['ScaleLevelID'] == null || anchor['ScaleLevelID'] === '' ? null : String(anchor['ScaleLevelID']),
         anchorValue: anchor['AnchorValue'] == null || anchor['AnchorValue'] === '' ? null : Number(anchor['AnchorValue']),
@@ -149,11 +211,13 @@ function buildVersionCards(
   bands: Record<string, unknown>[],
   nextDraftVersion: string,
 ): RubricVersionCard[] {
+  const criteriaByVersion = GroupByUUID(criteria, (item) => String(item['RubricVersionID'] ?? ''));
+  const bandsByVersion = GroupByUUID(bands, (item) => String(item['RubricVersionID'] ?? ''));
   return versions
     .map((row) => {
       const id = String(row['ID'] ?? '');
-      const versionNodes = criteria.filter((item) => UUIDsEqual(String(item['RubricVersionID'] ?? ''), id));
-      const versionBands = bands.filter((item) => UUIDsEqual(String(item['RubricVersionID'] ?? ''), id));
+      const versionNodes = criteriaByVersion.Get(id) ?? [];
+      const versionBands = bandsByVersion.Get(id) ?? [];
       const status = String(row['Status'] ?? '');
       const numbered = row['MajorVersion'] == null || row['MajorVersion'] === ''
         ? ''
@@ -177,31 +241,48 @@ function buildVersionCards(
 }
 
 async function loadScalesWithLevels(provider: IMetadataProvider): Promise<RubricScaleSnapshot[]> {
-  const scales = await runSimpleRows(provider, 'MJ: Rubric Scales', '1=1');
+  const scales = await runSimpleRows(provider, 'MJ: Rubric Scales', '1=1', { ignoreMaxRows: true });
   if (scales.length === 0) {
     return [];
   }
   const scaleIn = buildInClause(scales.map((s) => String(s['ID'] ?? '')));
   const levels = scaleIn
-    ? await runSimpleRows(provider, 'MJ: Rubric Scale Levels', `ScaleID IN (${scaleIn})`)
+    ? await runSimpleRows(provider, 'MJ: Rubric Scale Levels', `ScaleID IN (${scaleIn})`, { ignoreMaxRows: true })
     : [];
+  const levelsByScale = GroupByUUID(levels, (lvl) => String(lvl['ScaleID'] ?? ''));
   return scales.map((scale) => {
     const scaleId = String(scale['ID'] ?? '');
-    const matchingLevels = levels.filter((lvl) => UUIDsEqual(String(lvl['ScaleID'] ?? ''), scaleId));
+    const matchingLevels = levelsByScale.Get(scaleId) ?? [];
     return ScaleFromRow(scale, matchingLevels);
   });
 }
 
-async function loadComparisonMatrix(
+function isValidComparisonScope(scope: RubricComparisonScope | null | undefined): scope is RubricComparisonScope {
+  return Boolean(
+    scope &&
+    scope.RubricID.trim().length > 0 &&
+    scope.SubjectEntityID.trim().length > 0 &&
+    scope.SubjectRecordID.trim().length > 0 &&
+    Number.isFinite(scope.RubricMajorVersion),
+  );
+}
+
+/**
+ * Loads submitted rubric evaluations and their scores scoped strictly to one
+ * `(RubricID, RubricMajorVersion, SubjectEntityID, SubjectRecordID)` subject.
+ */
+export async function LoadSubjectComparisonMatrix(
   provider: IMetadataProvider,
-  rubricId: string,
+  scope: RubricComparisonScope | null | undefined,
 ): Promise<{ Keys: string[]; Columns: MatrixColumn[] }> {
-  const escapedId = EscapeSQLString(rubricId);
+  if (!isValidComparisonScope(scope)) {
+    return { Keys: [], Columns: [] };
+  }
   const evaluations = await runSimpleRows(
     provider,
     'MJ: Rubric Evaluations',
-    `RubricID='${escapedId}' AND Status='Submitted'`,
-    200, // Match comparison-matrix.component.ts row limit
+    BuildSubjectComparisonFilter(scope),
+    { ignoreMaxRows: true },
   );
   if (evaluations.length === 0) {
     return { Keys: [], Columns: [] };
@@ -212,7 +293,7 @@ async function loadComparisonMatrix(
       provider,
       'MJ: Rubric Evaluation Scores',
       `IsComputed=0 AND EvaluationID IN (${evalIn})`,
-      DEFAULT_EVAL_SCORE_MAX_ROWS,
+      { ignoreMaxRows: true },
     )
     : [];
   const columns = MatrixColumnsFromRows(evaluations, scores);
@@ -221,12 +302,14 @@ async function loadComparisonMatrix(
 }
 
 /**
- * Loads the complete rubric workspace (versions, snapshots, cards, scales, and submitted
- * comparison matrix) for a given `MJ: Rubrics` ID using the caller's `IMetadataProvider`.
+ * Loads the rubric workspace (base and draft snapshots, cards, scales, selectable comparison
+ * subjects, and — only when `comparisonScope` is supplied — a single-subject comparison matrix)
+ * for a given `MJ: Rubrics` ID using the caller's `IMetadataProvider`.
  */
 export async function LoadRubricWorkspace(
   provider: IMetadataProvider,
   rubricId: string,
+  comparisonScope?: RubricComparisonScope | null,
 ): Promise<LoadedRubricWorkspace> {
   if (!rubricId) {
     return CreateEmptyRubricWorkspace();
@@ -234,50 +317,82 @@ export async function LoadRubricWorkspace(
   const workspace = CreateEmptyRubricWorkspace(rubricId);
   try {
     const escapedRubricId = EscapeSQLString(rubricId);
-    const [rubricRows, versions, scales] = await Promise.all([
-      runSimpleRows(provider, 'MJ: Rubrics', `ID='${escapedRubricId}'`, 1),
-      runSimpleRows(provider, 'MJ: Rubric Versions', `RubricID='${escapedRubricId}'`),
+    const [rubricRows, versions, scales, evalHeaders] = await Promise.all([
+      runSimpleRows(provider, 'MJ: Rubrics', `ID='${escapedRubricId}'`, { maxRows: 1 }),
+      runSimpleRows(provider, 'MJ: Rubric Versions', `RubricID='${escapedRubricId}'`, { ignoreMaxRows: true }),
       loadScalesWithLevels(provider),
+      runSimpleRows(
+        provider,
+        'MJ: Rubric Evaluations',
+        `RubricID='${escapedRubricId}' AND Status='Submitted'`,
+        {
+          fields: ['ID', 'RubricID', 'Rubric', 'RubricMajorVersion', 'SubjectEntityID', 'SubjectEntity', 'SubjectRecordID'],
+          orderBy: '__mj_UpdatedAt DESC',
+          maxRows: DEFAULT_EVAL_HEADER_MAX_ROWS,
+        },
+      ),
     ]);
     workspace.RubricName = rubricRows[0]?.['Name'] ? String(rubricRows[0]['Name']) : null;
     workspace.Scales = scales;
+    workspace.ComparisonSubjectOptions = BuildRubricComparisonSubjectOptions(evalHeaders);
 
     if (versions.length === 0) {
       return workspace;
     }
-
-    const versionIn = buildInClause(versions.map((v) => String(v['ID'] ?? '')));
-    const [allCriteria, allBands] = versionIn
-      ? await Promise.all([
-        runSimpleRows(provider, 'MJ: Rubric Criteria', `RubricVersionID IN (${versionIn})`),
-        runSimpleRows(provider, 'MJ: Rubric Bands', `RubricVersionID IN (${versionIn})`),
-      ])
-      : [[], []];
-
-    const criteriaIn = buildInClause(allCriteria.map((c) => String(c['ID'] ?? '')));
-    const allAnchors = criteriaIn
-      ? await runSimpleRows(provider, 'MJ: Rubric Criterion Levels', `CriterionID IN (${criteriaIn})`)
-      : [];
 
     const draftRow = versions.find((row) => row['Status'] === 'Draft') ?? null;
     const baseRow = draftRow?.['BasedOnVersionID']
       ? (versions.find((row) => UUIDsEqual(String(row['ID'] ?? ''), String(draftRow['BasedOnVersionID']))) ?? pickLatestPublished(versions))
       : pickLatestPublished(versions);
 
+    const displayedVersions: Record<string, unknown>[] = [];
+    if (baseRow) displayedVersions.push(baseRow);
+    if (draftRow && (!baseRow || !UUIDsEqual(String(draftRow['ID'] ?? ''), String(baseRow['ID'] ?? '')))) {
+      displayedVersions.push(draftRow);
+    }
+
+    const versionIn = buildInClause(displayedVersions.map((v) => String(v['ID'] ?? '')));
+    const [scopedCriteria, scopedBands] = versionIn
+      ? await Promise.all([
+        runSimpleRows(
+          provider,
+          'MJ: Rubric Criteria',
+          `RubricVersionID IN (${versionIn})`,
+          { orderBy: 'Sequence ASC', ignoreMaxRows: true },
+        ),
+        runSimpleRows(
+          provider,
+          'MJ: Rubric Bands',
+          `RubricVersionID IN (${versionIn})`,
+          { orderBy: 'Sequence ASC', ignoreMaxRows: true },
+        ),
+      ])
+      : [[], []];
+
+    const criteriaIn = buildInClause(scopedCriteria.map((c) => String(c['ID'] ?? '')));
+    const scopedAnchors = criteriaIn
+      ? await runSimpleRows(
+        provider,
+        'MJ: Rubric Criterion Levels',
+        `CriterionID IN (${criteriaIn})`,
+        { ignoreMaxRows: true },
+      )
+      : [];
+
     if (baseRow) {
       const baseId = String(baseRow['ID'] ?? '');
-      const baseCriteria = allCriteria.filter((c) => UUIDsEqual(String(c['RubricVersionID'] ?? ''), baseId));
-      const baseBands = allBands.filter((b) => UUIDsEqual(String(b['RubricVersionID'] ?? ''), baseId)).map(BandFromRow);
-      workspace.PublishedVersion = buildSnapshot(baseRow, mapNodesWithAnchors(baseCriteria, allAnchors), scales, baseBands);
+      const baseCriteria = scopedCriteria.filter((c) => UUIDsEqual(String(c['RubricVersionID'] ?? ''), baseId));
+      const baseBands = scopedBands.filter((b) => UUIDsEqual(String(b['RubricVersionID'] ?? ''), baseId)).map(BandFromRow);
+      workspace.PublishedVersion = buildSnapshot(baseRow, mapNodesWithAnchors(baseCriteria, scopedAnchors), scales, baseBands);
       workspace.BaseBands = baseBands;
     }
 
     if (draftRow) {
       const draftId = String(draftRow['ID'] ?? '');
-      const draftCriteria = allCriteria.filter((c) => UUIDsEqual(String(c['RubricVersionID'] ?? ''), draftId));
-      const draftBands = allBands.filter((b) => UUIDsEqual(String(b['RubricVersionID'] ?? ''), draftId)).map(BandFromRow);
+      const draftCriteria = scopedCriteria.filter((c) => UUIDsEqual(String(c['RubricVersionID'] ?? ''), draftId));
+      const draftBands = scopedBands.filter((b) => UUIDsEqual(String(b['RubricVersionID'] ?? ''), draftId)).map(BandFromRow);
       workspace.DraftVersionId = draftId;
-      workspace.DraftVersion = buildSnapshot(draftRow, mapNodesWithAnchors(draftCriteria, allAnchors), scales, draftBands);
+      workspace.DraftVersion = buildSnapshot(draftRow, mapNodesWithAnchors(draftCriteria, scopedAnchors), scales, draftBands);
     }
 
     const activeSnapshot = workspace.PublishedVersion ?? workspace.DraftVersion;
@@ -289,11 +404,13 @@ export async function LoadRubricWorkspace(
     const nextDraftVersion = workspace.DraftVersion
       ? (PublishPreview(workspace.PublishedVersion, workspace.DraftVersion).nextVersion ?? '')
       : '';
-    workspace.VersionCards = buildVersionCards(versions, allCriteria, allBands, nextDraftVersion);
+    workspace.VersionCards = buildVersionCards(displayedVersions, scopedCriteria, scopedBands, nextDraftVersion);
 
-    const matrix = await loadComparisonMatrix(provider, rubricId);
-    workspace.ComparisonKeys = matrix.Keys;
-    workspace.ComparisonColumns = matrix.Columns;
+    if (comparisonScope) {
+      const matrix = await LoadSubjectComparisonMatrix(provider, comparisonScope);
+      workspace.ComparisonKeys = matrix.Keys;
+      workspace.ComparisonColumns = matrix.Columns;
+    }
   } catch (error) {
     workspace.ErrorMessage = error instanceof Error ? error.message : 'Failed to load rubric data.';
   }

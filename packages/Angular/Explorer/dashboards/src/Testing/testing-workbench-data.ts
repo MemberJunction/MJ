@@ -7,8 +7,8 @@
  */
 
 import { RunView, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
-import { MatrixColumnsFromRows, type MatrixColumn, type RubricVersionCard } from '@memberjunction/ng-rubrics';
+import { EscapeSQLString, GroupByUUID } from '@memberjunction/global';
+import { ComparisonCohortFilter, MatrixColumnsFromRows, type MatrixColumn, type RubricVersionCard } from '@memberjunction/ng-rubrics';
 import type {
   CalibrationQueueItem,
   CanaryDenominatorPolicy,
@@ -43,6 +43,20 @@ export interface CalibrationDataset {
   ReferenceLabel: string;
 }
 
+/** Single-subject scope required to compare submitted rubric evaluations safely. */
+export interface ComparisonSubjectScope {
+  RubricID: string;
+  RubricMajorVersion: number;
+  SubjectEntityID: string;
+  SubjectRecordID: string;
+}
+
+/** Selectable single-subject option derived from submitted rubric evaluation headers. */
+export interface ComparisonSubjectOption extends ComparisonSubjectScope {
+  Key: string;
+  Label: string;
+}
+
 /** Loaded snapshot for the Testing Workbench intelligence widgets. */
 export interface TestingWorkbenchSnapshot {
   ParetoCandidates: ParetoWidgetCandidate[];
@@ -54,6 +68,7 @@ export interface TestingWorkbenchSnapshot {
   CalibrationAvailable: boolean;
   ObservedModelCount: number | null;
   MaxExecutedTrials: number | null;
+  ComparisonSubjectOptions: ComparisonSubjectOption[];
   ComparisonKeys: string[];
   ComparisonColumns: MatrixColumn[];
   RubricVersionCards: RubricVersionCard[];
@@ -111,9 +126,9 @@ interface SplitTestRow {
 
 const DEFAULT_SUITE_RUN_MAX = 40; // Recent suite runs shown in Matrix and Pareto calculations
 const DEFAULT_ID_CHUNK_SIZE = 40; // Chunk size for SQL IN(...) queries scoped to loaded IDs
+const DEFAULT_MAX_CONCURRENT_CHUNKS = 4; // Batch size cap for RunViews chunked queries to avoid request storms
 const DEFAULT_RUBRIC_VERSIONS_MAX = 50; // Recent rubric versions shown on the Version Board
-const DEFAULT_EVAL_MAX = 100; // Recent submitted rubric evaluations for comparison matrix
-const DEFAULT_SCORE_MAX = 1000; // Evaluation score rows joined onto loaded evaluations
+const DEFAULT_EVAL_MAX = 100; // Recent submitted evaluation headers scanned for subject picker options
 const DEFAULT_SPLIT_TEST_MAX = 50; // Candidate split tests scanned for aiExperiment config
 const DEFAULT_PASS_KS: readonly number[] = [1, 3, 5]; // Standard pass@k / pass^k columns
 const MS_PER_SECOND = 1000; // Unit conversion from DurationSeconds to milliseconds
@@ -519,10 +534,12 @@ function buildVersionCards(
   criteria: Record<string, unknown>[],
   bands: Record<string, unknown>[],
 ): RubricVersionCard[] {
+  const criteriaByVersion = GroupByUUID(criteria, (c) => String(c['RubricVersionID'] ?? ''));
+  const bandsByVersion = GroupByUUID(bands, (b) => String(b['RubricVersionID'] ?? ''));
   return versions.map((row) => {
     const id = String(row['ID'] ?? '');
-    const versionNodes = criteria.filter((c) => UUIDsEqual(String(c['RubricVersionID'] ?? ''), id));
-    const versionBands = bands.filter((b) => UUIDsEqual(String(b['RubricVersionID'] ?? ''), id));
+    const versionNodes = criteriaByVersion.Get(id) ?? [];
+    const versionBands = bandsByVersion.Get(id) ?? [];
     const status = String(row['Status'] ?? '');
     const numbered = row['MajorVersion'] == null || row['MajorVersion'] === ''
       ? ''
@@ -554,14 +571,160 @@ function chunkIds(ids: readonly string[], size: number = DEFAULT_ID_CHUNK_SIZE):
 }
 
 function computeObservedModelCount(suiteRuns: readonly SuiteRunRow[]): number | null {
-  const versions = new Set<string>();
+  const modelIds = new Set<string>();
   for (const sr of suiteRuns) {
-    const v = sr.AgentVersion?.trim();
-    if (v) {
-      versions.add(v.toLowerCase());
+    const cfg = parseJsonRecord(sr.Configuration);
+    const fingerprint = cfg?.['candidateFingerprint'];
+    if (!fingerprint || typeof fingerprint !== 'object' || Array.isArray(fingerprint)) {
+      continue;
+    }
+    const rawIds = (fingerprint as Record<string, unknown>)['modelIds'];
+    if (!Array.isArray(rawIds)) {
+      continue;
+    }
+    for (const id of rawIds) {
+      if (typeof id === 'string') {
+        const trimmed = id.trim();
+        if (trimmed) {
+          modelIds.add(trimmed.toLowerCase());
+        }
+      }
     }
   }
-  return versions.size > 0 ? versions.size : null;
+  return modelIds.size > 0 ? modelIds.size : null;
+}
+
+/** Builds a cohort filter scoped to one rubric, major version, subject entity, and subject record. */
+export function BuildSubjectComparisonFilter(scope: ComparisonSubjectScope): string {
+  return `${ComparisonCohortFilter(scope.RubricID, scope.RubricMajorVersion, scope.SubjectEntityID)} AND SubjectRecordID='${EscapeSQLString(scope.SubjectRecordID)}'`;
+}
+
+/** Deduplicates submitted evaluation headers into deterministic single-subject picker options. */
+export function BuildComparisonSubjectOptions(
+  evaluations: readonly Record<string, unknown>[],
+): ComparisonSubjectOption[] {
+  const seen = new Set<string>();
+  const options: ComparisonSubjectOption[] = [];
+  for (const row of evaluations) {
+    const rubricId = String(row['RubricID'] ?? '').trim();
+    const majorRaw = row['RubricMajorVersion'];
+    const major = majorRaw == null || majorRaw === '' ? Number.NaN : Number(majorRaw);
+    const subjectEntityId = String(row['SubjectEntityID'] ?? '').trim();
+    const subjectRecordId = String(row['SubjectRecordID'] ?? '').trim();
+    if (!rubricId || !subjectEntityId || !subjectRecordId || !Number.isFinite(major)) {
+      continue;
+    }
+    const key = `${rubricId.toLowerCase()}::${major}::${subjectEntityId.toLowerCase()}::${subjectRecordId.toLowerCase()}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const rubricLabel = String(row['Rubric'] ?? '').trim() || rubricId.slice(0, 8);
+    const entityLabel = String(row['SubjectEntity'] ?? '').trim() || subjectEntityId.slice(0, 8);
+    options.push({
+      Key: key,
+      Label: `${entityLabel} · ${subjectRecordId} (${rubricLabel} v${major})`,
+      RubricID: rubricId,
+      RubricMajorVersion: major,
+      SubjectEntityID: subjectEntityId,
+      SubjectRecordID: subjectRecordId,
+    });
+  }
+  return options.sort((a, b) => a.Label.localeCompare(b.Label) || a.Key.localeCompare(b.Key));
+}
+
+function isValidComparisonScope(scope: ComparisonSubjectScope | null | undefined): scope is ComparisonSubjectScope {
+  return Boolean(
+    scope &&
+    scope.RubricID.trim().length > 0 &&
+    scope.SubjectEntityID.trim().length > 0 &&
+    scope.SubjectRecordID.trim().length > 0 &&
+    Number.isFinite(scope.RubricMajorVersion),
+  );
+}
+
+/**
+ * Loads submitted rubric evaluations and their scores scoped strictly to one
+ * `(RubricID, RubricMajorVersion, SubjectEntityID, SubjectRecordID)` subject.
+ */
+export async function LoadSubjectComparisonMatrix(
+  provider: IMetadataProvider,
+  scope: ComparisonSubjectScope | null | undefined,
+): Promise<{ Keys: string[]; Columns: MatrixColumn[]; ErrorMessage: string | null }> {
+  if (!isValidComparisonScope(scope)) {
+    return { Keys: [], Columns: [], ErrorMessage: null };
+  }
+  const rv = RunView.FromMetadataProvider(provider);
+  const evalsRes = await rv.RunView<Record<string, unknown>>({
+    EntityName: 'MJ: Rubric Evaluations',
+    ExtraFilter: BuildSubjectComparisonFilter(scope),
+    ResultType: 'simple',
+    IgnoreMaxRows: true,
+  }, provider.CurrentUser);
+  if (!evalsRes.Success) {
+    return {
+      Keys: [],
+      Columns: [],
+      ErrorMessage: evalsRes.ErrorMessage || 'Failed to load rubric evaluations for selected subject.',
+    };
+  }
+  const evaluations = evalsRes.Results ?? [];
+  if (evaluations.length === 0) {
+    return { Keys: [], Columns: [], ErrorMessage: null };
+  }
+  const evalIn = sqlIdList(evaluations.map((e) => String(e['ID'] ?? '')));
+  if (!evalIn) {
+    return { Keys: [], Columns: [], ErrorMessage: null };
+  }
+  const scoresRes = await rv.RunView<Record<string, unknown>>({
+    EntityName: 'MJ: Rubric Evaluation Scores',
+    ExtraFilter: `IsComputed=0 AND EvaluationID IN (${evalIn})`,
+    ResultType: 'simple',
+    IgnoreMaxRows: true,
+  }, provider.CurrentUser);
+  if (!scoresRes.Success) {
+    return {
+      Keys: [],
+      Columns: [],
+      ErrorMessage: scoresRes.ErrorMessage || 'Failed to load rubric evaluation scores for selected subject.',
+    };
+  }
+  const columns = MatrixColumnsFromRows(evaluations, scoresRes.Results ?? []);
+  const keys = [...new Set(columns.flatMap((col) => col.scores.map((s) => s.key)).filter(Boolean))];
+  return { Keys: keys, Columns: columns, ErrorMessage: null };
+}
+
+async function runBatchedChunkedViews<T>(
+  rv: RunView,
+  provider: IMetadataProvider,
+  chunks: readonly string[][],
+  buildParams: (chunk: readonly string[]) => {
+    EntityName: string;
+    Fields: string[];
+    ExtraFilter: string;
+    OrderBy: string;
+    ResultType: 'simple';
+    IgnoreMaxRows: true;
+  },
+  fallbackError: string,
+): Promise<{ rows: T[]; success: boolean; errors: string[] }> {
+  const rows: T[] = [];
+  const errors: string[] = [];
+  let success = true;
+  const batches = chunkIds(chunks.map((_, idx) => String(idx)), DEFAULT_MAX_CONCURRENT_CHUNKS);
+  for (const batch of batches) {
+    const batchParams = batch.map((idxStr) => buildParams(chunks[Number(idxStr)]));
+    const responses = await rv.RunViews<T>(batchParams, provider.CurrentUser);
+    for (const res of responses) {
+      if (!res.Success) {
+        success = false;
+        errors.push(res.ErrorMessage || fallbackError);
+      } else if (res.Results) {
+        rows.push(...res.Results);
+      }
+    }
+  }
+  return { rows, success, errors };
 }
 
 function computeMaxExecutedTrials(testRuns: readonly TestRunMatrixRow[]): number | null {
@@ -616,6 +779,7 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
     }, provider.CurrentUser),
     rv.RunView<Record<string, unknown>>({
       EntityName: 'MJ: Rubric Evaluations',
+      Fields: ['ID', 'RubricID', 'Rubric', 'RubricMajorVersion', 'SubjectEntityID', 'SubjectEntity', 'SubjectRecordID'],
       ExtraFilter: `Status='Submitted'`,
       OrderBy: '__mj_UpdatedAt DESC',
       ResultType: 'simple',
@@ -633,54 +797,52 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
   const versions = rubricVersionsRes.Success ? (rubricVersionsRes.Results ?? []) : [];
   const evaluations = evaluationsRes.Success ? (evaluationsRes.Results ?? []) : [];
 
-  // Load test runs scoped strictly to the loaded TestSuiteRunIDs so older columns are never blank.
+  // Load test runs scoped strictly to the loaded TestSuiteRunIDs in bounded RunViews batches.
   let testRunsSuccess = true;
-  const testRuns: TestRunMatrixRow[] = [];
+  let testRuns: TestRunMatrixRow[] = [];
   if (suiteRuns.length > 0) {
     const suiteRunChunks = chunkIds(suiteRuns.map((sr) => sr.ID));
-    const runResponses = await Promise.all(suiteRunChunks.map((chunk) =>
-      rv.RunView<TestRunMatrixRow>({
+    const batchedRuns = await runBatchedChunkedViews<TestRunMatrixRow>(
+      rv,
+      provider,
+      suiteRunChunks,
+      (chunk) => ({
         EntityName: 'MJ: Test Runs',
         Fields: ['ID', 'TestID', 'Test', 'TestSuiteRunID', 'Status', 'Score', 'CostUSD', 'DurationSeconds', 'TargetType', 'TargetLogID', 'Configuration'],
         ExtraFilter: `TestSuiteRunID IN (${sqlIdList(chunk)})`,
         OrderBy: 'StartedAt DESC',
         ResultType: 'simple',
         IgnoreMaxRows: true,
-      }, provider.CurrentUser),
-    ));
-    for (const res of runResponses) {
-      if (!res.Success) {
-        testRunsSuccess = false;
-        loadErrors.push(res.ErrorMessage || 'Failed to load test runs.');
-      } else if (res.Results) {
-        testRuns.push(...res.Results);
-      }
-    }
+      }),
+      'Failed to load test runs.',
+    );
+    testRunsSuccess = batchedRuns.success;
+    testRuns = batchedRuns.rows;
+    loadErrors.push(...batchedRuns.errors);
   }
 
-  // Load human feedbacks scoped to the loaded TestRunIDs and ordered by recency.
+  // Load human feedbacks scoped to the loaded TestRunIDs in bounded RunViews batches.
   let feedbacksSuccess = true;
-  const feedbacks: FeedbackRow[] = [];
+  let feedbacks: FeedbackRow[] = [];
   if (testRuns.length > 0) {
     const runIdChunks = chunkIds(testRuns.map((r) => r.ID));
-    const fbResponses = await Promise.all(runIdChunks.map((chunk) =>
-      rv.RunView<FeedbackRow>({
+    const batchedFeedbacks = await runBatchedChunkedViews<FeedbackRow>(
+      rv,
+      provider,
+      runIdChunks,
+      (chunk) => ({
         EntityName: 'MJ: Test Run Feedbacks',
         Fields: ['ID', 'TestRunID', 'Rating', 'Comments', 'CorrectionSummary', 'IsCorrect'],
         ExtraFilter: `TestRunID IN (${sqlIdList(chunk)})`,
         OrderBy: '__mj_CreatedAt DESC',
         ResultType: 'simple',
         IgnoreMaxRows: true,
-      }, provider.CurrentUser),
-    ));
-    for (const res of fbResponses) {
-      if (!res.Success) {
-        feedbacksSuccess = false;
-        loadErrors.push(res.ErrorMessage || 'Failed to load test run feedback.');
-      } else if (res.Results) {
-        feedbacks.push(...res.Results);
-      }
-    }
+      }),
+      'Failed to load test run feedback.',
+    );
+    feedbacksSuccess = batchedFeedbacks.success;
+    feedbacks = batchedFeedbacks.rows;
+    loadErrors.push(...batchedFeedbacks.errors);
   }
 
   let rubricVersionCards: RubricVersionCard[] = [];
@@ -690,14 +852,16 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
       rv.RunView<Record<string, unknown>>({
         EntityName: 'MJ: Rubric Criteria',
         ExtraFilter: `RubricVersionID IN (${versionIn})`,
+        OrderBy: 'Sequence ASC',
         ResultType: 'simple',
-        MaxRows: DEFAULT_SCORE_MAX,
+        IgnoreMaxRows: true,
       }, provider.CurrentUser),
       rv.RunView<Record<string, unknown>>({
         EntityName: 'MJ: Rubric Bands',
         ExtraFilter: `RubricVersionID IN (${versionIn})`,
+        OrderBy: 'Sequence ASC',
         ResultType: 'simple',
-        MaxRows: DEFAULT_SCORE_MAX,
+        IgnoreMaxRows: true,
       }, provider.CurrentUser),
     ]);
     rubricVersionCards = buildVersionCards(
@@ -707,21 +871,7 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
     );
   }
 
-  let comparisonKeys: string[] = [];
-  let comparisonColumns: MatrixColumn[] = [];
-  if (evaluations.length > 0) {
-    const evalIn = sqlIdList(evaluations.map((e) => String(e['ID'] ?? '')));
-    const scoresRes = await rv.RunView<Record<string, unknown>>({
-      EntityName: 'MJ: Rubric Evaluation Scores',
-      ExtraFilter: `IsComputed=0 AND EvaluationID IN (${evalIn})`,
-      ResultType: 'simple',
-      MaxRows: DEFAULT_SCORE_MAX,
-    }, provider.CurrentUser);
-    if (scoresRes.Success) {
-      comparisonColumns = MatrixColumnsFromRows(evaluations, scoresRes.Results ?? []);
-      comparisonKeys = [...new Set(comparisonColumns.flatMap((col) => col.scores.map((s) => s.key)).filter(Boolean))];
-    }
-  }
+  const comparisonSubjectOptions = BuildComparisonSubjectOptions(evaluations);
 
   const calibration = BuildCalibrationDataset(testRuns, feedbacks);
 
@@ -735,8 +885,9 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
     CalibrationAvailable: testRunsSuccess && feedbacksSuccess,
     ObservedModelCount: computeObservedModelCount(suiteRuns),
     MaxExecutedTrials: computeMaxExecutedTrials(testRuns),
-    ComparisonKeys: comparisonKeys,
-    ComparisonColumns: comparisonColumns,
+    ComparisonSubjectOptions: comparisonSubjectOptions,
+    ComparisonKeys: [],
+    ComparisonColumns: [],
     RubricVersionCards: rubricVersionCards,
     SuiteOptions: suitesRes.Success ? (suitesRes.Results ?? []) : [],
     LoadErrors: loadErrors,

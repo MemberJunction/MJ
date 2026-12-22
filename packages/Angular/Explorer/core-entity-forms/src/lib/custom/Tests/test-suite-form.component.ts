@@ -930,7 +930,16 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
     if ((tab === 'tests' || tab === 'rubric') && !this.TestsLoaded) void this.loadTests();
     if (tab === 'rubric' && !this.SuiteRubricLoaded) void this.LoadSuiteRubricData();
     if (tab === 'runs' && !this.RunsLoaded) void this.loadRuns();
-    if (tab === 'analytics' && !this.AnalyticsLoaded) void this.loadAnalytics();
+    if (tab === 'analytics') void this.loadAnalyticsAndMatrixIfNeeded();
+  }
+
+  private async loadAnalyticsAndMatrixIfNeeded(): Promise<void> {
+    if (!this.AnalyticsLoaded) {
+      await this.loadAnalytics();
+    }
+    if (this.ActiveTab === 'analytics' && (this.AnalyticsView === 'matrix' || this.AnalyticsView === 'chart') && !this.MatrixLoaded) {
+      await this.loadMatrixData();
+    }
   }
 
   public OnSuiteRubricIDChange(rubricId: string | null): void {

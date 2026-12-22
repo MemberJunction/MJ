@@ -2147,6 +2147,41 @@
   color: var(--mj-brand-primary);
 }
 
+.rubrics-toolbar-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.rubrics-suite-picker {
+  width: auto;
+  min-width: 200px;
+  max-width: 340px;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+
+.rubric-comparison-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.rubric-empty-state {
+  margin: 0;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--mj-bg-surface-sunken);
+  border: 1px dashed var(--mj-border-default);
+  color: var(--mj-text-secondary);
+  font-size: 12px;
+}
+
 .rubrics-toolbar-actions {
   display: flex;
   align-items: center;

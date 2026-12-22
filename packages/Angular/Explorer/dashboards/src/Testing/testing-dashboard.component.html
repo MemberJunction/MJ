@@ -187,7 +187,7 @@
             <section class="worksurface-card">
               <mj-pareto-frontier-widget
                 [Candidates]="ParetoCandidates"
-                [TrialsCount]="WorkbenchFilters.Matrix.Trials"
+                [TrialsCount]="MaxExecutedTrials"
                 [SelectedPassK]="WorkbenchFilters.Matrix.PassK"
                 [SelectedId]="WorkbenchFilters.Matrix.SelectedModelId"
                 (PointSelected)="OnParetoPointSelected($event.Candidate.Id)"
@@ -287,6 +287,7 @@
                   [Samples]="CalibrationSamples"
                   [DecisionLabel]="CalibrationDecisionLabel"
                   [ReferenceLabel]="CalibrationReferenceLabel"
+                  [DecisionThreshold]="WorkbenchFilters.Calibration.Threshold ?? DefaultCalibrationThreshold"
                   (ThresholdChange)="OnCalibrationThresholdChange($event)">
                 </mj-judge-calibration-widget>
               </section>
@@ -295,11 +296,33 @@
                   <i class="fa-solid fa-table-columns" aria-hidden="true"></i>
                   <h3>Rubric Comparison Matrix</h3>
                 </div>
-                <mj-rubric-comparison-matrix
-                  [Keys]="ComparisonKeys"
-                  [Columns]="ComparisonColumns"
-                  [Provider]="ProviderToUse">
-                </mj-rubric-comparison-matrix>
+                <div class="canary-picker-row">
+                  <label for="workbench-comparison-subject-select">Subject Evaluation:</label>
+                  <select
+                    id="workbench-comparison-subject-select"
+                    class="evidence-run-picker"
+                    data-testid="workbench-comparison-subject-select"
+                    [ngModel]="SelectedComparisonSubjectKey"
+                    (ngModelChange)="OnSelectComparisonSubject($event)">
+                    <option value="">{{ ComparisonSubjectOptions.length > 0 ? 'Select a subject evaluation…' : 'No submitted evaluations found' }}</option>
+                    @for (opt of ComparisonSubjectOptions; track opt.Key) {
+                      <option [value]="opt.Key">{{ opt.Label }}</option>
+                    }
+                  </select>
+                </div>
+                @if (ComparisonErrorMessage) {
+                  <mj-alert Variant="error" Size="sm" [Message]="ComparisonErrorMessage"></mj-alert>
+                } @else if (ComparisonLoading) {
+                  <p class="comparison-empty-state">Loading evaluations for selected subject…</p>
+                } @else if (!SelectedComparisonSubjectKey) {
+                  <p class="comparison-empty-state" data-testid="workbench-comparison-empty">Select a single subject evaluation above to compare DecisionJudge, LLMJudge, and Human scores without mixing unrelated runs.</p>
+                } @else {
+                  <mj-rubric-comparison-matrix
+                    [Keys]="ComparisonKeys"
+                    [Columns]="ComparisonColumns"
+                    [Provider]="ProviderToUse">
+                  </mj-rubric-comparison-matrix>
+                }
               </section>
               <section class="worksurface-card">
                 <div class="card-heading">
@@ -307,7 +330,8 @@
                   <h3>Rubric Version Board</h3>
                 </div>
                 <mj-rubric-version-board
-                  [Cards]="RubricVersionCards">
+                  [Cards]="RubricVersionCards"
+                  (Open)="OnOpenRubricVersion($event)">
                 </mj-rubric-version-board>
               </section>
             </div>
