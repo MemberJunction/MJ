@@ -411,7 +411,10 @@ export class AIPromptRunner extends BaseModelRunner {
    */
   public async ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> {
     const startTime = new Date();
-    const promptRun: MJAIPromptRunEntityExtended | null = null;
+    let promptRun: MJAIPromptRunEntityExtended | null = null;
+    const trackPromptRun = (run: MJAIPromptRunEntityExtended): void => {
+      promptRun = run;
+    };
     let telemetryEventId: string | null = null;
 
     // AIEngineBase is registered as deferred — its initial load runs in the background
@@ -523,6 +526,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
         // Create parent prompt run for the final composed prompt execution
         parentPromptRun = await this.createPromptRun(prompt, selection.model, params, renderedPromptText, startTime, params.override?.vendorId, selection.selectionInfo);
+        trackPromptRun(parentPromptRun);
       } else if (prompt.TemplateID && (!params.conversationMessages || params.templateMessageRole !== 'none')) {
         // Check if we have a system prompt override
         if (params.systemPromptOverride) {
@@ -582,10 +586,10 @@ export class AIPromptRunner extends BaseModelRunner {
       let result: AIPromptRunResult<T>;
       if (shouldUseParallelExecution) {
         // Use parallel execution path — pass full selection through
-        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executePromptInParallel<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       } else {
         // Use traditional single execution path — pass full selection through
-        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection);
+        result = await this.executeSinglePrompt<T>(prompt, renderedPromptText, params, startTime, parentPromptRun, selection, trackPromptRun);
       }
 
       // Note: With template composition, we only execute once so no rollup calculations needed
@@ -628,36 +632,24 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const endTime = new Date();
       const executionTimeMS = endTime.getTime() - startTime.getTime();
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const isCancelled = this.isCancellation(error, params) || errorMessage.toLowerCase().includes('cancelled');
 
-      // Update prompt run with error if it was created
+      // Finalize the prompt run on the save queue if one was created before the failure
       if (promptRun) {
         const isRedactedLog = AIPromptRunner._redactedRunLogs.has(promptRun);
-        promptRun.CompletedAt = endTime;
-        promptRun.ExecutionTimeMS = executionTimeMS;
-        promptRun.Success = false;
-        promptRun.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${error.message}`;
-        
-        // Set Status and Cancelled based on error type
-        if (error.message.includes('cancelled')) {
-          promptRun.Status = 'Cancelled';
-          promptRun.Cancelled = true;
-          promptRun.CancellationReason = 'user_requested';
-        } else {
-          promptRun.Status = 'Failed';
-          promptRun.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : error.message;
-        }
-        
-        const saveResult = await promptRun.Save({ SaveReturnMode: 'datestamps_only' });
-        if (!saveResult) {
-          this.logError(`Failed to save error to AIPromptRun: ${promptRun.LatestResult?.CompleteMessage || 'Unknown error'}`, {
-            category: 'PromptRunSave',
-            metadata: {
-              promptRunId: promptRun.ID,
-              errorMessage: promptRun.LatestResult?.CompleteMessage
-            },
-            maxErrorLength: params.maxErrorLength
-          });
-        }
+        await this.FinalizeRunRecord(promptRun, false, endTime, executionTimeMS, (run) => {
+          run.Result = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : `ERROR: ${errorMessage}`;
+          if (isCancelled) {
+            run.Status = 'Cancelled';
+            run.Cancelled = true;
+            run.CancellationReason = 'user_requested';
+          } else {
+            run.Status = 'Failed';
+            run.ErrorMessage = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+            run.ErrorDetails = isRedactedLog ? AIPromptRunner.REDACTED_BLIND_LOG_MARKER : errorMessage;
+          }
+        });
       }
 
       // Classify the error so downstream consumers (e.g., isFatalPromptError) can
@@ -666,13 +658,14 @@ export class AIPromptRunner extends BaseModelRunner {
 
       const errorResult: AIPromptRunResult<T> = {
         success: false,
-        errorMessage: error.message,
+        ...(isCancelled ? { status: 'Cancelled' as const, cancelled: true, cancellationReason: 'user_requested' as const } : {}),
+        errorMessage,
         promptRun,
         executionTimeMS,
         // Preserve the original exception on the ChatResult so typed failures (e.g.
         // AIPromptTimeoutError from an exceeded AIPrompt.TimeoutMS) survive to the caller
         // instead of being flattened into a string.
-        chatResult: { success: false, errorMessage: error.message, errorInfo, exception: error } as ChatResult,
+        chatResult: { success: false, errorMessage, errorInfo, exception: error } as ChatResult,
         tokensUsed: 0,
         combinedTokensUsed: 0
       };
@@ -695,7 +688,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before model selection
     if (params.cancellationToken?.aborted) {
@@ -745,6 +739,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     // Use existing prompt run if provided (hierarchical case) or create new one
     const promptRun = existingPromptRun || await this.createPromptRun(prompt, selectedModel, params, renderedPromptText, startTime, params.override?.vendorId, modelSelectionInfo, params.RunType);
+    onPromptRunTracked?.(promptRun);
 
     // Check for cancellation before model execution
     if (params.cancellationToken?.aborted) {
@@ -842,7 +837,8 @@ export class AIPromptRunner extends BaseModelRunner {
     params: AIPromptParams,
     startTime: Date,
     existingPromptRun?: MJAIPromptRunEntityExtended,
-    existingSelection?: ModelSelectionResult
+    existingSelection?: ModelSelectionResult,
+    onPromptRunTracked?: (run: MJAIPromptRunEntityExtended) => void
   ): Promise<AIPromptRunResult<T>> {
     // Check for cancellation before starting parallel execution
     if (params.cancellationToken?.aborted) {
@@ -941,15 +937,20 @@ export class AIPromptRunner extends BaseModelRunner {
       existingSelection?.selectionInfo,
       'ParallelParent',
     );
+    onPromptRunTracked?.(consolidatedPromptRun);
     consolidatedPromptRun.RunType = 'ParallelParent';
     consolidatedPromptRun.WasSelectedResult = false;
 
-    // Execute tasks in parallel - pass consolidatedPromptRun.ID as parentPromptRunId
+    // Await parent INSERT settlement so child runs never violate FK_AIPromptRun_ParentID
+    await this._promptRunQueue.Settled(consolidatedPromptRun);
+    const parentPromptRunIdForChildren = consolidatedPromptRun.IsSaved === false ? undefined : consolidatedPromptRun.ID;
+
+    // Execute tasks in parallel - pass settled parentPromptRunId when persisted
     const parallelResult = await this.ParallelCoordinator.executeTasksInParallel(
       params,
       executionTasks,
       undefined,
-      consolidatedPromptRun.ID,
+      parentPromptRunIdForChildren,
       params.cancellationToken,
     );
 
@@ -965,7 +966,7 @@ export class AIPromptRunner extends BaseModelRunner {
 
     let selectedResult = successfulResults[0]; // Default to first
 
-    // Use result selector if configured - pass consolidatedPromptRun.ID and contextUser
+    // Use result selector if configured - pass settled parentPromptRunId and contextUser
     if (successfulResults.length > 1 && prompt.ResultSelectorPromptID) {
       const selectionConfig: ResultSelectionConfig = {
         method: 'PromptSelector',
@@ -975,7 +976,7 @@ export class AIPromptRunner extends BaseModelRunner {
       const aiSelectedResult = await this.ParallelCoordinator.selectBestResult(
         successfulResults,
         selectionConfig,
-        consolidatedPromptRun.ID,
+        parentPromptRunIdForChildren,
         params.cancellationToken,
         params.contextUser,
         PickPromptExecutionScope(params),
