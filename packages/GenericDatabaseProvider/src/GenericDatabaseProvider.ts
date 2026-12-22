@@ -24,6 +24,8 @@ import {
     EntityRelationshipInfo,
     EntityFieldTSType,
     ProjectRowsToFields,
+    FieldSecurityError,
+    MarkFieldSecurityRefusal,
     ProviderBase,
     EntitySaveOptions,
     EntityDeleteOptions,
@@ -3007,6 +3009,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Rejection is per-item (the response shape has per-item error status), with
             // the same deliberately ambiguous message as every other rejection path.
             const gateRejectedByIndex = new Map<number, string>();
+            const fieldSecurityRefusedIndexes = new Set<number>();
             for (let i = 0; i < params.length; i++) {
                 // Shallow-clone: widening must never leak into the caller's objects
                 params[i] = { ...params[i], params: { ...params[i].params } };
@@ -3030,6 +3033,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     this.AssertPredicatesRespectFieldSecurity(p, user);
                 } catch (gateError: unknown) {
                     gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
+                    if (gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName) fieldSecurityRefusedIndexes.add(i);
                     continue;
                 }
                 // Refused here, before any cached or database leg runs.
@@ -3072,7 +3076,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 // no cache consult, no currency check, no execution.
                 const gateRejection = gateRejectedByIndex.get(i);
                 if (gateRejection !== undefined) {
-                    errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
+                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateRejection };
+                    errorResults.push(fieldSecurityRefusedIndexes.has(i) ? MarkFieldSecurityRefusal(rejected) : rejected);
                     continue;
                 }
                 // Keyset queries bypass the cache entirely (per the AfterKey API contract):

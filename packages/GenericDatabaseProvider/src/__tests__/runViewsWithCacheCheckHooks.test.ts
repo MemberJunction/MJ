@@ -21,6 +21,8 @@ import {
     PostRunViewHook,
     RegisterEntityScopedPostRunViewHook,
     RunViewWithCacheCheckResult,
+    FieldSecurityError,
+    IsFieldSecurityRefusal,
 } from '@memberjunction/core';
 import type { SaveSQLResult, DeleteSQLResult } from '../GenericDatabaseProvider';
 
@@ -142,6 +144,26 @@ describe('RunViewsWithCacheCheck — PreRunView data hooks', () => {
 
         expect(result.success).toBe(true);
         expect(provider.capturedRunViewParams[0].ExtraFilter).toBe('A = 1');
+    });
+});
+
+/** Refuses, at the field-security gate, a view whose filter is GATE_REFUSED; any other gate error for BAD_GATE. */
+class GateProvider extends HookCaptureProvider {
+    protected override AssertPredicatesRespectFieldSecurity(params: RunViewParams): void {
+        if (params.ExtraFilter === 'GATE_REFUSED') throw new FieldSecurityError('Secret', 'Test Entity A');
+        if (params.ExtraFilter === 'BAD_GATE') throw new Error('gate failed');
+    }
+}
+
+describe('RunViewsWithCacheCheck — field-security gate refusals', () => {
+    it('marks a field-security refusal and not another gate error', async () => {
+        const result = await new GateProvider().RunViewsWithCacheCheck([
+            { params: { EntityName: 'Test Entity A', ExtraFilter: 'GATE_REFUSED' } },
+            { params: { EntityName: 'Test Entity A', ExtraFilter: 'BAD_GATE' } },
+        ], mockUser);
+
+        expect(result.results.map(r => r.status)).toEqual(['error', 'error']);
+        expect(result.results.map(r => IsFieldSecurityRefusal(r))).toEqual([true, false]);
     });
 });
 
