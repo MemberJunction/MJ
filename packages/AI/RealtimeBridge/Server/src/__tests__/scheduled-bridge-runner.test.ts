@@ -224,3 +224,144 @@ describe('ScheduledBridgeRunner — skip / fail / unresolved handling', () => {
         expect(parts.startMock).not.toHaveBeenCalled();
     });
 });
+
+describe('ScheduledBridgeRunner — transitions Scheduled rows so passes never double-start', () => {
+    it('passes ExistingBridgeRow and ExistingBridgeRowID into StartBridgeSession', async () => {
+        const dueRow = makeDueRow({ ID: 'due-existing-1' });
+        runViewMock.mockResolvedValue({ Success: true, Results: [dueRow] });
+        const parts = makeEngine([makeZoom()], async (p) => ({
+            SessionBridgeID: p.ExistingBridgeRowID ?? 'unexpected-new',
+        }) as ActiveBridgeSession);
+        const runner = makeRunner(parts, okFactory, makeProvider());
+
+        const result = await runner.RunDueBridges();
+
+        expect(result.Started).toBe(1);
+        expect(parts.startMock).toHaveBeenCalledTimes(1);
+        const passedParams = parts.startMock.mock.calls[0][0] as StartBridgeSessionParams;
+        expect(passedParams.ExistingBridgeRow).toBe(dueRow);
+        expect(passedParams.ExistingBridgeRowID).toBe('due-existing-1');
+    });
+
+    it('transitions the existing Scheduled row to Connected via AIBridgeEngine without calling NewRecord so a second pass starts zero duplicates', async () => {
+        const { AIBridgeEngine } = await import('../ai-bridge-engine');
+        const { LOOPBACK_BRIDGE_DRIVER_CLASS } = await import('../loopback-bridge');
+
+        const existingRow = {
+            ID: 'sched-bridge-1',
+            AgentSessionID: 'agent-session-1',
+            ProviderID: 'provider-loopback',
+            Direction: 'Inbound',
+            JoinMethod: 'Invite',
+            TurnMode: 'Passive',
+            TurnAddressing: 'Regex',
+            Status: 'Scheduled',
+            Address: 'loopback://sched-room',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+            Load: vi.fn(async () => true),
+            LatestResult: { CompleteMessage: '' },
+        } as unknown as MJAIAgentSessionBridgeEntity;
+
+        const rows = [existingRow];
+        runViewMock.mockImplementation(async () => ({
+            Success: true,
+            Results: rows.filter((r) => r.Status === 'Scheduled'),
+        }));
+
+        const createdRows: unknown[] = [];
+        const provider = {
+            GetEntityObject: vi.fn(async () => {
+                const fresh = {
+                    ID: `unexpected-${createdRows.length + 1}`,
+                    Status: 'Pending',
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => true),
+                    Load: vi.fn(async (id: string) => id === existingRow.ID),
+                    LatestResult: { CompleteMessage: '' },
+                };
+                createdRows.push(fresh);
+                return fresh;
+            }),
+        } as unknown as IMetadataProvider;
+
+        const loopbackProvider = {
+            ID: 'provider-loopback',
+            Name: 'Loopback',
+            Status: 'Active',
+            DriverClass: LOOPBACK_BRIDGE_DRIVER_CLASS,
+            SupportedFeaturesObject: { AudioIn: true, AudioOut: true },
+        } as unknown as MJAIBridgeProviderEntity;
+
+        const engine = AIBridgeEngine.Instance;
+        const providersSpy = vi.spyOn(engine, 'Providers', 'get').mockReturnValue([loopbackProvider]);
+
+        const mockSession = {
+            SendInput: vi.fn(),
+            RegisterTools: vi.fn(async () => {}),
+            OnOutput: vi.fn(),
+            OnTranscript: vi.fn(),
+            OnToolCall: vi.fn(),
+            SendToolResult: vi.fn(async () => {}),
+            OnInterruption: vi.fn(),
+            OnError: vi.fn(),
+            OnUsage: vi.fn(),
+            Close: vi.fn(async () => {}),
+        };
+
+        const runner = new ScheduledBridgeRunner({
+            Engine: engine,
+            SessionFactory: (ctx) => ({
+                AgentSessionID: ctx.BridgeRow.AgentSessionID ?? 'agent-session-1',
+                Provider: ctx.Provider,
+                RealtimeSession: mockSession as never,
+                Address: ctx.BridgeRow.Address ?? 'loopback://sched-room',
+                ContextUser: ctx.ContextUser,
+                MetadataProvider: ctx.MetadataProvider,
+            }),
+            ContextUser: makeUser(),
+            MetadataProvider: provider,
+            Now: () => FIXED_NOW,
+        });
+
+        try {
+            const firstPass = await runner.RunDueBridges();
+            expect(firstPass.DueFound).toBe(1);
+            expect(firstPass.Started).toBe(1);
+            expect(existingRow.Status).toBe('Connected');
+            expect(existingRow.NewRecord).not.toHaveBeenCalled();
+            expect(createdRows).toHaveLength(0);
+
+            const secondPass = await runner.RunDueBridges();
+            expect(secondPass.DueFound).toBe(0);
+            expect(secondPass.Started).toBe(0);
+        } finally {
+            await engine.StopBridgeSession(existingRow.ID, 'Explicit', makeUser(), provider);
+            providersSpy.mockRestore();
+        }
+    });
+
+    it('stamps the Scheduled row Failed when StartBridgeSession or factory throws so subsequent passes do not loop', async () => {
+        const saveMock = vi.fn(async () => true);
+        const failingRow = makeDueRow({ ID: 'due-fail-1', Save: saveMock } as Partial<MJAIAgentSessionBridgeEntity>);
+        const rows = [failingRow];
+        runViewMock.mockImplementation(async () => ({
+            Success: true,
+            Results: rows.filter((r) => r.Status === 'Scheduled'),
+        }));
+
+        const parts = makeEngine([makeZoom()], async () => {
+            throw new Error('dial failed');
+        });
+        const runner = makeRunner(parts, okFactory, makeProvider());
+
+        const first = await runner.RunDueBridges();
+        expect(first.Failed).toBe(1);
+        expect(failingRow.Status).toBe('Failed');
+        expect(saveMock).toHaveBeenCalled();
+
+        const second = await runner.RunDueBridges();
+        expect(second.DueFound).toBe(0);
+        expect(parts.startMock).toHaveBeenCalledTimes(1);
+    });
+});

@@ -120,6 +120,7 @@ export class ScheduledBridgeRunner {
     private readonly metadataProvider: IMetadataProvider;
     private readonly now: () => number;
     private readonly maxPerPass: number;
+    private readonly inFlightBridgeIds = new Set<string>();
 
     constructor(config: ScheduledBridgeRunnerConfig) {
         this.engine = config.Engine ?? AIBridgeEngine.Instance;
@@ -194,6 +195,12 @@ export class ScheduledBridgeRunner {
      * @param result The running pass result to update.
      */
     private async startOne(row: MJAIAgentSessionBridgeEntity, result: ScheduledRunResult): Promise<void> {
+        const key = row.ID.toLowerCase();
+        if (this.inFlightBridgeIds.has(key)) {
+            result.Skipped++;
+            return;
+        }
+
         const provider = this.engine.Providers.find(p => UUIDsEqual(p.ID, row.ProviderID));
         if (!provider) {
             result.Unresolved++;
@@ -203,38 +210,43 @@ export class ScheduledBridgeRunner {
             return;
         }
 
-        let params: StartBridgeSessionParams | null | undefined;
+        this.inFlightBridgeIds.add(key);
         try {
-            params = await this.sessionFactory({
-                BridgeRow: row,
-                Provider: provider,
-                ContextUser: this.contextUser,
-                MetadataProvider: this.metadataProvider,
-            });
-        } catch (err) {
-            result.Failed++;
-            LogError(
-                `[ScheduledBridgeRunner] Session factory threw for bridge ${row.ID}: ` +
-                    `${err instanceof Error ? err.message : String(err)}`,
-            );
-            return;
-        }
+            let params: StartBridgeSessionParams | null | undefined;
+            try {
+                params = await this.sessionFactory({
+                    BridgeRow: row,
+                    Provider: provider,
+                    ContextUser: this.contextUser,
+                    MetadataProvider: this.metadataProvider,
+                });
+            } catch (err) {
+                result.Failed++;
+                LogError(
+                    `[ScheduledBridgeRunner] Session factory threw for bridge ${row.ID}: ` +
+                        `${err instanceof Error ? err.message : String(err)}`,
+                );
+                await this.markRowFailed(row);
+                return;
+            }
 
-        if (!params) {
-            result.Skipped++;
-            return; // host declined to service this bridge this pass — leave it Scheduled.
-        }
+            if (!params) {
+                result.Skipped++;
+                return;
+            }
 
-        await this.invokeStart(params, row, result);
+            await this.invokeStart(params, row, result);
+        } finally {
+            this.inFlightBridgeIds.delete(key);
+        }
     }
 
     /**
-     * Calls {@link AIBridgeEngine.StartBridgeSession} for a due bridge, tallying success/failure. The
-     * engine owns the `Scheduled → Connecting → Connected`/`Failed` transition, so the runner does not
-     * mutate the row's status itself — keeping a single source of truth for the state machine.
+     * Calls {@link AIBridgeEngine.StartBridgeSession} for a due bridge, passing the existing
+     * `Scheduled` row so the engine transitions it in place, and marks it `Failed` on terminal errors.
      *
      * @param params The host-built start params.
-     * @param row The due bridge row (for logging).
+     * @param row The due bridge row to transition.
      * @param result The running pass result to update.
      */
     private async invokeStart(
@@ -242,18 +254,41 @@ export class ScheduledBridgeRunner {
         row: MJAIAgentSessionBridgeEntity,
         result: ScheduledRunResult,
     ): Promise<void> {
+        const startParams: StartBridgeSessionParams = {
+            ...params,
+            ExistingBridgeRow: params.ExistingBridgeRow ?? row,
+            ExistingBridgeRowID: params.ExistingBridgeRowID ?? row.ID,
+        };
         try {
-            const active: ActiveBridgeSession = await this.engine.StartBridgeSession(params);
+            const active: ActiveBridgeSession = await this.engine.StartBridgeSession(startParams);
             result.Started++;
             LogStatus(
                 `[ScheduledBridgeRunner] Started scheduled bridge ${row.ID} → live session ${active.SessionBridgeID}.`,
             );
         } catch (err) {
-            // StartBridgeSession already stamped the originating row Failed; the runner-created row
-            // (if the factory created a fresh one) is the engine's concern. Just record + continue.
             result.Failed++;
             LogError(
                 `[ScheduledBridgeRunner] StartBridgeSession failed for due bridge ${row.ID}: ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
+            if (row.Status === 'Scheduled' || row.Status === 'Pending' || row.Status === 'Connecting') {
+                await this.markRowFailed(row);
+            }
+        }
+    }
+
+    /** Marks a scheduled bridge row `Failed` (best-effort) so subsequent passes do not retry it. */
+    private async markRowFailed(row: MJAIAgentSessionBridgeEntity): Promise<void> {
+        try {
+            row.Status = 'Failed';
+            row.CloseReason = 'Error';
+            row.DisconnectedAt = new Date();
+            if (typeof row.Save === 'function') {
+                await row.Save();
+            }
+        } catch (err) {
+            LogError(
+                `[ScheduledBridgeRunner] Failed to stamp bridge ${row.ID} as Failed: ` +
                     `${err instanceof Error ? err.message : String(err)}`,
             );
         }
