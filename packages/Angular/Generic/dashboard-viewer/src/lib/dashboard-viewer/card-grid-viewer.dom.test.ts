@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ChangeDetectorRef, Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { CompositeKey, EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
@@ -1839,12 +1839,14 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
 
             const reannounced: string[] = [];
-            new MutationObserver(() => {
+            const observer = new MutationObserver(() => {
                 const text = cdkLiveRegion()?.textContent;
                 if (text) {
                     reannounced.push(text);
                 }
-            }).observe(liveRegion as HTMLElement, { childList: true, characterData: true, subtree: true });
+            });
+            observer.observe(liveRegion as HTMLElement, { childList: true, characterData: true, subtree: true });
+            onTestFinished(() => observer.disconnect());
 
             await viewer.ResetToDefault();
             await settle();

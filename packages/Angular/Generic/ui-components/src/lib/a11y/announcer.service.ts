@@ -2,7 +2,7 @@ import { CSP_NONCE, DOCUMENT, Injectable, NgZone, OnDestroy, inject } from '@ang
 import { LiveAnnouncer } from '@angular/cdk/a11y';
 
 /** Politeness levels supported by {@link MJAnnouncerService}. */
-export type MJAnnouncerPoliteness = 'polite' | 'assertive' | 'off';
+export type MJAnnouncerPoliteness = 'polite' | 'assertive';
 
 interface QueuedAnnouncement {
   Message: string;
@@ -56,6 +56,8 @@ export class MJAnnouncerService implements OnDestroy {
 
   private waiting: QueuedAnnouncement[] = [];
   private current: QueuedAnnouncement | null = null;
+  /** True from handing `current` to `LiveAnnouncer` until it writes the message, 100ms later. */
+  private currentIsPending = false;
   private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private destroyed = false;
 
@@ -66,7 +68,7 @@ export class MJAnnouncerService implements OnDestroy {
   /**
    * Announces a message to assistive technology, after any already waiting. An `assertive` message
    * goes ahead of waiting polite ones. Blank strings are ignored, and a message identical to the
-   * one last in line is announced once.
+   * one it would follow in line is announced once.
    *
    * @returns a promise that settles when the message is shown, or cleared before that.
    */
@@ -78,12 +80,13 @@ export class MJAnnouncerService implements OnDestroy {
     if (!message.trim() || this.destroyed) {
       return Promise.resolve();
     }
-    const last = this.waiting.at(-1);
-    if (last?.Message === message && last.Politeness === politeness) {
-      return last.Shown;
+    const position = this.positionFor(politeness);
+    const ahead = this.waiting[position - 1];
+    if (ahead?.Message === message && ahead.Politeness === politeness) {
+      return ahead.Shown;
     }
     const item = this.createItem(message, politeness, duration);
-    this.enqueue(item);
+    this.waiting.splice(position, 0, item);
     if (!this.current) {
       this.showNext();
     }
@@ -94,13 +97,20 @@ export class MJAnnouncerService implements OnDestroy {
   public Clear(): void {
     clearTimeout(this.nextTimer);
     const dropped = this.current ? [this.current, ...this.waiting] : this.waiting;
+    const pendingWrite = this.currentIsPending && !this.destroyed;
     this.current = null;
+    this.currentIsPending = false;
     this.waiting = [];
     this.liveAnnouncer.clear();
+    if (pendingWrite) {
+      // LiveAnnouncer.clear() leaves its delayed write in place, so the cleared message would
+      // still reach the live region. Announcing nothing replaces that write.
+      void this.liveAnnouncer.announce('');
+    }
     dropped.forEach((item) => item.MarkShown());
   }
 
-  ngOnDestroy(): void {
+  public ngOnDestroy(): void {
     this.destroyed = true;
     this.Clear();
     this.injectedStyleEl?.remove();
@@ -117,18 +127,16 @@ export class MJAnnouncerService implements OnDestroy {
     return { Message: message, Politeness: politeness, Duration: duration, Shown: shown, MarkShown: markShown };
   }
 
-  private enqueue(item: QueuedAnnouncement): void {
+  /** Where a new message joins the line: an assertive one ahead of the first waiting polite one. */
+  private positionFor(politeness: MJAnnouncerPoliteness): number {
     const firstPolite = this.waiting.findIndex((waiting) => waiting.Politeness !== 'assertive');
-    if (item.Politeness === 'assertive' && firstPolite !== -1) {
-      this.waiting.splice(firstPolite, 0, item);
-    } else {
-      this.waiting.push(item);
-    }
+    return politeness === 'assertive' && firstPolite !== -1 ? firstPolite : this.waiting.length;
   }
 
   private showNext(): void {
     const item = this.waiting.shift() ?? null;
     this.current = item;
+    this.currentIsPending = item !== null;
     if (!item) {
       return;
     }
@@ -142,13 +150,14 @@ export class MJAnnouncerService implements OnDestroy {
 
   private onShown(item: QueuedAnnouncement): void {
     if (this.current !== item) {
-      // Cleared during LiveAnnouncer's delay, which it cannot cancel. Remove the late text unless a
-      // newer message has already taken its place.
+      // Cleared during LiveAnnouncer's delay. Empty the region unless a newer message has already
+      // taken its place.
       if (!this.current) {
         this.liveAnnouncer.clear();
       }
       return;
     }
+    this.currentIsPending = false;
     item.MarkShown();
     this.ngZone.runOutsideAngular(() => {
       this.nextTimer = setTimeout(() => this.showNext(), MJAnnouncerService.MIN_DISPLAY_MS);

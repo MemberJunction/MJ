@@ -8,7 +8,10 @@ describe('MJAnnouncerService (DOM)', () => {
   const getLiveRegion = (): HTMLElement | null =>
     document.body.querySelector<HTMLElement>('.cdk-live-announcer-element');
 
+  const observers: MutationObserver[] = [];
+
   afterEach(() => {
+    observers.splice(0).forEach((observer) => observer.disconnect());
     vi.useRealTimers();
     document.getElementById('mj-cdk-visually-hidden')?.remove();
   });
@@ -96,11 +99,13 @@ describe('MJAnnouncerService (DOM)', () => {
     if (!region) {
       throw new Error('the live region is created with the service');
     }
-    new MutationObserver(() => {
+    const observer = new MutationObserver(() => {
       if (region.textContent) {
         shown.push(region.textContent);
       }
-    }).observe(region, { childList: true, characterData: true, subtree: true });
+    });
+    observer.observe(region, { childList: true, characterData: true, subtree: true });
+    observers.push(observer);
     return shown;
   }
 
@@ -157,6 +162,32 @@ describe('MJAnnouncerService (DOM)', () => {
 
       expect(shown).toEqual(['Loading', '3 results']);
       await expect(Promise.all([queued, repeat])).resolves.toBeDefined();
+    });
+
+    it('announces an assertive message once when the same one is already waiting ahead of polite ones', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Saving');
+      void service.Announce('Saved draft');
+      void service.Announce('Connection lost', 'assertive');
+      void service.Announce('Connection lost', 'assertive');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Saving', 'Connection lost', 'Saved draft']);
+    });
+
+    it('never shows a message cleared before it was announced', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Pending');
+      service.Clear();
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual([]);
     });
 
     it('resolves each promise when its own message is shown', async () => {
