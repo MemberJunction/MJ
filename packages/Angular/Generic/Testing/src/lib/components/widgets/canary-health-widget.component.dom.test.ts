@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderComponentFixture, text, query } from '@memberjunction/ng-test-utils';
+import type { IMetadataProvider, IRemoteOperationProvider } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { CanaryHealthWidgetComponent } from './canary-health-widget.component';
 import {
@@ -208,28 +209,84 @@ describe('CanaryHealthWidgetComponent (DOM)', () => {
     expect(emitted[0].RunEntity).toBe('MJ: AI Prompt Runs');
   });
 
-  it('loads report via SplitTestId using ProviderToUse when no Report override is supplied (PR-9)', async () => {
+  it('loads report once from ngOnInit using bound ProviderToUse when SplitTestId is set', async () => {
     const sample = makeSampleReport();
     const routeOperation = vi.fn(async () => ({
       Success: true,
       ResultCode: 'OK',
       Output: sample,
     }));
-    const mockProvider = { RouteOperation: routeOperation };
+    const mockProvider = { RouteOperation: routeOperation } satisfies Pick<IRemoteOperationProvider, 'RouteOperation'>;
     const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
       inputs: {
-        Provider: mockProvider as never,
         SplitTestId: sample.SplitTestID,
+        Provider: mockProvider as unknown as IMetadataProvider,
       },
     });
-    await fixture.componentInstance.LoadReport();
+    await Promise.resolve();
+    await Promise.resolve();
     fixture.detectChanges();
 
+    expect(routeOperation).toHaveBeenCalledTimes(1);
     expect(routeOperation).toHaveBeenCalledWith(
       'Testing.GetCanaryReport',
       { SplitTestID: sample.SplitTestID, DenominatorPolicy: 'Evaluated Only' },
       { provider: mockProvider },
     );
     expect(text(fixture, '.chw-title')).toBe('Sage Prompt Canary');
+  });
+
+  it('clears stale report on SplitTestId change and discards out-of-order responses', async () => {
+    const reportA = makeSampleReport({
+      SplitTestID: '11111111-1111-4111-8111-11111111111a',
+      Name: 'Canary A',
+      Slug: 'canary-a',
+    });
+    const reportB = makeSampleReport({
+      SplitTestID: '11111111-1111-4111-8111-11111111111b',
+      Name: 'Canary B',
+      Slug: 'canary-b',
+    });
+    let resolveA!: (value: { Success: boolean; ResultCode: string; Output: CanaryReportDTO }) => void;
+    let resolveB!: (value: { Success: boolean; ResultCode: string; Output: CanaryReportDTO }) => void;
+    const routeOperation = vi.fn((_op: string, input: { SplitTestID: string }) => {
+      if (input.SplitTestID === reportA.SplitTestID) {
+        return new Promise<{ Success: boolean; ResultCode: string; Output: CanaryReportDTO }>((resolve) => {
+          resolveA = resolve;
+        });
+      }
+      return new Promise<{ Success: boolean; ResultCode: string; Output: CanaryReportDTO }>((resolve) => {
+        resolveB = resolve;
+      });
+    });
+    const mockProvider = { RouteOperation: routeOperation } satisfies Pick<IRemoteOperationProvider, 'RouteOperation'>;
+    const fixture = renderComponentFixture(CanaryHealthWidgetComponent, {
+      inputs: {
+        SplitTestId: reportA.SplitTestID,
+        Provider: mockProvider as unknown as IMetadataProvider,
+      },
+    });
+    expect(routeOperation).toHaveBeenCalledTimes(1);
+
+    // Switch to B while A is still in flight
+    fixture.componentInstance.SplitTestId = reportB.SplitTestID;
+    fixture.detectChanges();
+    expect(fixture.componentInstance.Report).toBeNull();
+    expect(routeOperation).toHaveBeenCalledTimes(2);
+
+    // Resolve B first, then stale A arrives later
+    resolveB({ Success: true, ResultCode: 'OK', Output: reportB });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.Report?.SplitTestID).toBe(reportB.SplitTestID);
+    expect(text(fixture, '.chw-title')).toBe('Canary B');
+
+    resolveA({ Success: true, ResultCode: 'OK', Output: reportA });
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.Report?.SplitTestID).toBe(reportB.SplitTestID);
+    expect(text(fixture, '.chw-title')).toBe('Canary B');
   });
 });

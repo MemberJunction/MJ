@@ -319,15 +319,35 @@ function buildWorkQueueLag(scores: readonly ReportScoreRow[]): CanaryWorkQueueLa
     return lag;
 }
 
+function countDistinctAssignments(observations: readonly ReportObservationRow[]): number {
+    return new Set(observations.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+}
+
+function getPrimaryExposedObservations(observations: readonly ReportObservationRow[]): ReportObservationRow[] {
+    return observations.filter((o) => o.IsPrimarySubjectObservation === true && o.ExposedAt !== null);
+}
+
 function buildVariantSummaries(
     variants: readonly ReportVariantRow[],
+    goals: readonly ReportGoalRow[],
     obsByVariant: ReturnType<typeof GroupByUUID<ReportObservationRow>>,
-    scoredObsIds: ReadonlySet<string>,
+    scoresByGoal: ReturnType<typeof GroupByUUID<ReportScoreRow>>,
 ): CanaryReportVariantSummary[] {
+    const referenceGoal = goals.find((g) => g.GoalRole === 'Primary') ?? goals[0] ?? null;
+    const referenceScoredByObs = referenceGoal
+        ? selectCurrentScoredByObservation(
+              scoresByGoal.Get(referenceGoal.ID) ?? [],
+              ComputeScorerHash(referenceGoal.ID, referenceGoal.Configuration),
+          )
+        : null;
+
     return variants.map((variant) => {
         const list = obsByVariant.Get(variant.ID) ?? [];
-        const exposedCount = list.filter((o) => o.ExposedAt !== null).length;
-        const evaluatedCount = list.filter((o) => scoredObsIds.has(o.ID.toLowerCase())).length;
+        const assignedCount = countDistinctAssignments(list);
+        const primaryExposedObs = getPrimaryExposedObservations(list);
+        const evaluatedCount = referenceScoredByObs
+            ? primaryExposedObs.filter((o) => referenceScoredByObs.has(o.ID.toLowerCase())).length
+            : 0;
         const failedCount = list.filter((o) => o.Status === 'Failed').length;
         const durations = list.map((o) => o.DurationMS).filter((d): d is number => d !== null && Number.isFinite(d));
         const costs = list.map((o) => o.CostUSD).filter((c): c is number => c !== null && Number.isFinite(c));
@@ -339,8 +359,8 @@ function buildVariantSummaries(
             IsControl: variant.IsControl,
             IsHoldout: variant.IsHoldout,
             TrafficWeight: variant.TrafficWeight,
-            AssignedCount: list.length,
-            ExposedCount: exposedCount,
+            AssignedCount: assignedCount,
+            ExposedCount: primaryExposedObs.length,
             EvaluatedDenominator: evaluatedCount,
             FailedCount: failedCount,
             ErrorRatePct: list.length > 0 ? RoundToSixDecimals((failedCount / list.length) * 100) : 0,
@@ -419,9 +439,8 @@ function buildGoalComparisons(
     variants: readonly ReportVariantRow[],
     goals: readonly ReportGoalRow[],
     obsByVariant: ReturnType<typeof GroupByUUID<ReportObservationRow>>,
-    scores: readonly ReportScoreRow[],
+    scoresByGoal: ReturnType<typeof GroupByUUID<ReportScoreRow>>,
 ): CanaryReportGoalComparison[] {
-    const scoresByGoal = GroupByUUID(scores, (s) => s.SplitTestGoalID);
     return goals.map((goal) => {
         const isAIManaged = IsAIManagedGoalConfigJSON(goal.Configuration);
         const expectedScorerHash = ComputeScorerHash(goal.ID, goal.Configuration);
@@ -429,9 +448,9 @@ function buildGoalComparisons(
         const scoredByObs = selectCurrentScoredByObservation(goalScores, expectedScorerHash);
         const evaluatedInputs = variants.map((variant) => {
             const vObs = obsByVariant.Get(variant.ID) ?? [];
-            const distinctAssignments = new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
+            const distinctAssignments = countDistinctAssignments(vObs);
             // Conversion denominators, posteriors, and z-tests use exposed primary-subject observations only.
-            const primaryExposedObs = vObs.filter((o) => o.IsPrimarySubjectObservation === true && o.ExposedAt !== null);
+            const primaryExposedObs = getPrimaryExposedObservations(vObs);
             let evaluatedCount = 0;
             let conversionsCount = 0;
             let valueSum = 0;
@@ -673,18 +692,16 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             (o) => o.SamplingDisposition === 'Excluded' && isSharedConversationExcluded(o.Configuration),
         ).length;
 
-        const scores = await this.loadScores(rv, user, includedObservations.map((o) => o.ID));
+        const includedObsIdSet = new Set(includedObservations.map((o) => o.ID.toLowerCase()));
+        const scores = await this.loadScores(rv, user, goals.map((g) => g.ID), includedObsIdSet);
         const obsByVariant = GroupByUUID(includedObservations, (o) => o.SplitTestVariantID);
-        const scoredObsIds = new Set(scores.filter((s) => s.Status === 'Scored').map((s) => s.ObservationID.toLowerCase()));
+        const scoresByGoal = GroupByUUID(scores, (s) => s.SplitTestGoalID);
 
         // Compute SRM over distinct SplitTestAssignmentID per non-holdout variant so repeat
         // invocations under User/Conversation stickiness do not trigger false SRM alerts.
         const nonHoldoutVariants = variants.filter((v) => !v.IsHoldout);
         const srm = ComputeSampleRatioMismatch(
-            nonHoldoutVariants.map((v) => {
-                const vObs = obsByVariant.Get(v.ID) ?? [];
-                return new Set(vObs.map((o) => (o.SplitTestAssignmentID || o.ID).toLowerCase())).size;
-            }),
+            nonHoldoutVariants.map((v) => countDistinctAssignments(obsByVariant.Get(v.ID) ?? [])),
             nonHoldoutVariants.map((v) => v.TrafficWeight),
             DEFAULT_SRM_ALPHA,
         );
@@ -714,8 +731,8 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             ExcludedSharedConversationCount: excludedSharedCount,
             SRM: srm,
             WorkQueueLag: buildWorkQueueLag(scores),
-            Variants: buildVariantSummaries(variants, obsByVariant, scoredObsIds),
-            Goals: buildGoalComparisons(splitTest.ID, confidenceThreshold, variants, goals, obsByVariant, scores),
+            Variants: buildVariantSummaries(variants, goals, obsByVariant, scoresByGoal),
+            Goals: buildGoalComparisons(splitTest.ID, confidenceThreshold, variants, goals, obsByVariant, scoresByGoal),
             LosingRuns: buildLosingRuns(variants, includedObservations, scores, maxLosing),
             LatestSnapshotAt: snapshots.length > 0 ? toIsoStringOrNull(snapshots[0].SnapshotAt) : null,
         };
@@ -724,16 +741,20 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
     private async loadScores(
         rv: RunView,
         user: UserInfo,
-        observationIds: readonly string[],
+        goalIds: readonly string[],
+        includedObsIds: ReadonlySet<string>,
     ): Promise<ReportScoreRow[]> {
-        const validIds = observationIds.filter((id) => IsValidUUID(id)).map((id) => `'${EscapeSQLString(id)}'`);
-        if (validIds.length === 0) {
+        if (goalIds.length === 0 || includedObsIds.size === 0) {
+            return [];
+        }
+        const validGoalIds = goalIds.filter((id) => IsValidUUID(id)).map((id) => `'${EscapeSQLString(id)}'`);
+        if (validGoalIds.length === 0) {
             return [];
         }
         const res = await rv.RunView<ReportScoreRow>(
             {
                 EntityName: 'MJ: Split Test Run Scores',
-                ExtraFilter: `ObservationID IN (${validIds.join(',')})`,
+                ExtraFilter: `SplitTestGoalID IN (${validGoalIds.join(',')})`,
                 Fields: ['ID', 'ObservationID', 'SplitTestGoalID', 'ScorerHash', 'Status', 'Passed', 'Score', 'ScoredAt'],
                 IgnoreMaxRows: true,
                 ResultType: 'simple',
@@ -742,7 +763,7 @@ export class TestingGetCanaryReportOperation extends BaseRemotableOperation<
             user,
         );
         assertQuerySucceeded(res, 'MJ: Split Test Run Scores');
-        return res.Results ?? [];
+        return (res.Results ?? []).filter((sc) => includedObsIds.has(sc.ObservationID.toLowerCase()));
     }
 }
 

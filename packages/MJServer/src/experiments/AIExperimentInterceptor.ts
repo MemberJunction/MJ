@@ -518,13 +518,18 @@ export class ServerAIExperimentInterceptor implements IAIExperimentInterceptor {
             );
             if (shouldPublishScores && completedSplitTestId) {
                 try {
-                    await AIExperimentScoringService.Instance.PublishObservationScores(
+                    const publishResult = await AIExperimentScoringService.Instance.PublishObservationScores(
                         provider,
                         writeUser,
                         event.ObservationId,
                         completedSplitTestId,
                         { RefreshSnapshots: true },
                     );
+                    if (publishResult.FailedCount > 0) {
+                        LogError(
+                            `ServerAIExperimentInterceptor.CompleteObservation: ${publishResult.FailedCount} scoring message(s) failed to publish for observation '${event.ObservationId}' (Pending score rows retained for reconciler sweep).`,
+                        );
+                    }
                 } catch (pubErr) {
                     LogError(
                         `ServerAIExperimentInterceptor.CompleteObservation scoring publish failed: ${pubErr instanceof Error ? pubErr.message : String(pubErr)}`,

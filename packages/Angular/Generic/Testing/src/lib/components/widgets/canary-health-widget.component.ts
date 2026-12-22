@@ -306,13 +306,26 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
   private _reportOverride = false;
   private _splitTestId: string | null = null;
   private _denominatorPolicy: CanaryDenominatorPolicy | null = null;
+  private _initialized = false;
+  private _loadSequence = 0;
 
   @Input()
   public set SplitTestId(value: string | null) {
     const changed = value !== this._splitTestId;
     this._splitTestId = value;
-    if (changed && value && !this._reportOverride) {
-      void this.LoadReport();
+    if (changed) {
+      this._loadSequence += 1;
+      if (this._initialized || (!this._reportOverride && this._report !== null)) {
+        if (!this._reportOverride || this._report?.SplitTestID !== value) {
+          this._report = null;
+          this._reportOverride = false;
+        }
+        this.ErrorMessage = null;
+        this.Loading = false;
+      }
+      if (this._initialized && value && !this._reportOverride) {
+        void this.LoadReport();
+      }
     }
     this.cdr.markForCheck();
   }
@@ -349,6 +362,7 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
   @Output() public readonly PromoteRun = new EventEmitter<CanaryPromoteRunEvent>();
 
   public ngOnInit(): void {
+    this._initialized = true;
     const prefs = this.prefsService.Load();
     if (!this._denominatorPolicy) {
       this._denominatorPolicy = prefs.DenominatorPolicy;
@@ -361,15 +375,21 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
   /**
    * Loads `Testing.GetCanaryReport` through `this.ProviderToUse` when embedded with `SplitTestId`
    * (drop-in widget contract per `PARITY_AUDIT.md` §4). No-op when `SplitTestId` is unset.
+   * Discards stale responses whose request sequence or `SplitTestId` is no longer current.
    */
   public async LoadReport(): Promise<void> {
-    if (!this._splitTestId) {
+    const requestedId = this._splitTestId;
+    if (!requestedId) {
       return;
     }
+    const seq = ++this._loadSequence;
     const provider = this.ProviderToUse as Partial<IRemoteOperationProvider> | null | undefined;
     if (!provider || typeof provider.RouteOperation !== 'function') {
-      this.ErrorMessage = 'Provider does not support remote operations (Testing.GetCanaryReport).';
-      this.cdr.markForCheck();
+      if (seq === this._loadSequence && this._splitTestId === requestedId) {
+        this.ErrorMessage = 'Provider does not support remote operations (Testing.GetCanaryReport).';
+        this.Loading = false;
+        this.cdr.markForCheck();
+      }
       return;
     }
     this.Loading = true;
@@ -381,19 +401,27 @@ export class CanaryHealthWidgetComponent extends BaseAngularComponent implements
         CanaryReportDTO
       >(
         'Testing.GetCanaryReport',
-        { SplitTestID: this._splitTestId, DenominatorPolicy: this.ActivePolicy },
+        { SplitTestID: requestedId, DenominatorPolicy: this.ActivePolicy },
         { provider: this.ProviderToUse },
       );
+      if (seq !== this._loadSequence || this._splitTestId !== requestedId) {
+        return;
+      }
       if (result.Success && result.Output) {
         this._report = result.Output;
       } else {
         this.ErrorMessage = result.ErrorMessage ?? 'Failed to load live canary report.';
       }
     } catch (err) {
+      if (seq !== this._loadSequence || this._splitTestId !== requestedId) {
+        return;
+      }
       this.ErrorMessage = err instanceof Error ? err.message : String(err);
     } finally {
-      this.Loading = false;
-      this.cdr.markForCheck();
+      if (seq === this._loadSequence && this._splitTestId === requestedId) {
+        this.Loading = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
