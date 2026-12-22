@@ -42854,6 +42854,17 @@ export const MJQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
         * * Default Value: ECAFCCEC-6A37-EF11-86D4-000D3A4E707E
         * * Description: The user who owns this query: who created it, unless a holder of the Queries: Approve authorization reassigned it. Set by the server on create. A user whose only query grant is the UI role updates and deletes only queries they own. Queries that existed before this column got their creator from Record Changes, or the system user when none was recorded.`),
+    ViewTypeID: z.string().nullable().describe(`
+        * * Field Name: ViewTypeID
+        * * Display Name: View Type ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: View Types (vwViewTypes.ID)
+        * * Description: Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column.`),
+    DisplayState: z.string().nullable().describe(`
+        * * Field Name: DisplayState
+        * * Display Name: Display State
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies.`),
     Category: z.string().nullable().describe(`
         * * Field Name: Category
         * * Display Name: Category Name
@@ -42877,6 +42888,10 @@ export const MJQuerySchema = /* @__PURE__ */ deferredEntitySchema(() => {
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
+        * * SQL Data Type: nvarchar(100)`),
+    ViewType: z.string().nullable().describe(`
+        * * Field Name: ViewType
+        * * Display Name: View Type
         * * SQL Data Type: nvarchar(100)`),
   });
 });
