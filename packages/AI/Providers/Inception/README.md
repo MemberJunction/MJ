@@ -50,7 +50,7 @@ const result = await decide.Decide({
 });
 ```
 
-**As a fallback.** `Default Decision`'s bindings are unchanged, but Mercury Decide, unmeasured in MJ, is among its last power-matched fallbacks once one of its rows has a credential, because the fallbacks follow PowerRank distance from `Default Decision`'s target rank.
+**As a fallback.** `Default Decision` does not bind Mercury Decide. Mercury Decide, unmeasured in MJ, is among its last power-matched fallbacks once one of its rows has a credential, because the fallbacks follow PowerRank distance from `Default Decision`'s target rank.
 
 Existing credentials can be enough to reach it: an Inception key bound to the `Inception Labs` vendor for `Mercury 2`, or a default `API Key` credential, covers its Inception row, and an OpenRouter key set for Jev covers its OpenRouter row. On such a host `Default Decision` can send a decision's state to Inception once every earlier candidate has failed. To prevent that, set the row's `Status` to `Inactive`.
 
