@@ -31,7 +31,6 @@ import {
 } from '@angular/core';
 
 import { Subject } from 'rxjs';
-import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { takeUntil, debounceTime } from 'rxjs/operators';
 
 import {
@@ -52,7 +51,7 @@ import {
   DEFAULT_VIRTUAL_SCROLL_STATE
 } from '../types';
 
-import { TimelineGroup, getFieldValue } from '../timeline-group';
+import { TimelineGroup, GetFieldValue, type TimelineGroupDataLoader } from '../timeline-group';
 
 import {
   BeforeEventClickArgs,
@@ -142,7 +141,12 @@ const DEFAULT_ICONS = [
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None
 })
-export class TimelineComponent<T = any> extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit {
+export class TimelineComponent<T = Record<string, unknown>> implements OnInit, OnDestroy, AfterViewInit {
+  /** Optional pluggable async loader callback for groups with `DataSourceType === 'entity'` (keeps RunView out of L1A). */
+  @Input() DataLoader?: TimelineGroupDataLoader<T>;
+
+  /** Screen-reader live announcement string. */
+  public LiveAnnouncement: string = '';
   // ============================================================================
   // INPUTS - DATA
   // ============================================================================
@@ -202,6 +206,9 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
       const n = next[i];
       if (p.DateFieldName !== n.DateFieldName ||
           p.GroupLabel !== n.GroupLabel ||
+          p.EntityName !== n.EntityName ||
+          p.Filter !== n.Filter ||
+          p.DataLoader !== n.DataLoader ||
           p.EntityObjects !== n.EntityObjects) {
         return true;
       }
@@ -537,7 +544,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   @Output() beforeActionClick = this.BeforeActionClick;
 
   /** Emitted before a time segment expands. Set `cancel = true` to prevent. */
-  @Output() BeforeSegmentExpand = new EventEmitter<BeforeSegmentExpandArgs>();
+  @Output() BeforeSegmentExpand = new EventEmitter<BeforeSegmentExpandArgs<T>>();
 
   /**
    * @deprecated Use {@link BeforeSegmentExpand}.
@@ -549,7 +556,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   @Output() beforeSegmentExpand = this.BeforeSegmentExpand;
 
   /** Emitted before a time segment collapses. Set `cancel = true` to prevent. */
-  @Output() BeforeSegmentCollapse = new EventEmitter<BeforeSegmentCollapseArgs>();
+  @Output() BeforeSegmentCollapse = new EventEmitter<BeforeSegmentCollapseArgs<T>>();
 
   /**
    * @deprecated Use {@link BeforeSegmentCollapse}.
@@ -561,7 +568,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   @Output() beforeSegmentCollapse = this.BeforeSegmentCollapse;
 
   /** Emitted before data loading begins. Set `cancel = true` to prevent. */
-  @Output() BeforeLoad = new EventEmitter<BeforeLoadArgs>();
+  @Output() BeforeLoad = new EventEmitter<BeforeLoadArgs<T>>();
 
   /**
    * @deprecated Use {@link BeforeLoad}.
@@ -637,7 +644,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   @Output() afterActionClick = this.AfterActionClick;
 
   /** Emitted after a time segment expands. */
-  @Output() AfterSegmentExpand = new EventEmitter<AfterSegmentExpandArgs>();
+  @Output() AfterSegmentExpand = new EventEmitter<AfterSegmentExpandArgs<T>>();
 
   /**
    * @deprecated Use {@link AfterSegmentExpand}.
@@ -649,7 +656,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   @Output() afterSegmentExpand = this.AfterSegmentExpand;
 
   /** Emitted after a time segment collapses. */
-  @Output() AfterSegmentCollapse = new EventEmitter<AfterSegmentCollapseArgs>();
+  @Output() AfterSegmentCollapse = new EventEmitter<AfterSegmentCollapseArgs<T>>();
 
   /**
    * @deprecated Use {@link AfterSegmentCollapse}.
@@ -725,14 +732,14 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   }
 
   /** Custom template for segment header. Context: { segment } */
-  @ContentChild('segmentHeaderTemplate') SegmentHeaderTemplate?: TemplateRef<{ segment: TimelineSegment }>;
+  @ContentChild('segmentHeaderTemplate') SegmentHeaderTemplate?: TemplateRef<{ segment: TimelineSegment<T> }>;
 
   /** @deprecated Use {@link SegmentHeaderTemplate}. */
-  get segmentHeaderTemplate(): TemplateRef<{ segment: TimelineSegment }> | undefined {
+  get segmentHeaderTemplate(): TemplateRef<{ segment: TimelineSegment<T> }> | undefined {
     return this.SegmentHeaderTemplate;
   }
   /** @deprecated Use {@link SegmentHeaderTemplate}. */
-  set segmentHeaderTemplate(value: TemplateRef<{ segment: TimelineSegment }> | undefined) {
+  set segmentHeaderTemplate(value: TemplateRef<{ segment: TimelineSegment<T> }> | undefined) {
     this.SegmentHeaderTemplate = value;
   }
 
@@ -780,14 +787,14 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   // ============================================================================
 
   /** Current time segments with events. */
-  Segments: TimelineSegment[] = [];
+  Segments: TimelineSegment<T>[] = [];
 
   /** @deprecated Use {@link Segments}. */
-  get segments(): TimelineSegment[] {
+  get segments(): TimelineSegment<T>[] {
     return this.Segments;
   }
   /** @deprecated Use {@link Segments}. */
-  set segments(value: TimelineSegment[]) {
+  set segments(value: TimelineSegment<T>[]) {
     this.Segments = value;
   }
 
@@ -860,8 +867,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
     private cdr: ChangeDetectorRef,
     private elementRef: ElementRef,
     private ngZone: NgZone
-  ) {
-        super();}
+  ) {}
 
   // ============================================================================
   // LIFECYCLE HOOKS
@@ -917,14 +923,13 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
     const startTime = Date.now();
 
     // Emit before event
-    const beforeArgs: BeforeLoadArgs = {
-      cancel: false,
-      groups: this._groups,
-      isIncremental: false
-    };
+    const beforeArgs = new BeforeLoadArgs<T, TimelineComponent<T>>(this, {
+      Groups: this._groups,
+      IsIncremental: false
+    });
     this.BeforeLoad.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
@@ -947,25 +952,23 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
       this.IsInitialized = true;
 
       // Emit after event
-      const afterArgs: AfterLoadArgs = {
-        success: true,
-        eventsLoaded: this.AllEvents.length,
-        totalEvents: this.AllEvents.length,
-        loadTimeMs: Date.now() - startTime,
-        hasMore: this.ScrollState.hasMore
-      };
+      const afterArgs = new AfterLoadArgs(this, {
+        EventsLoaded: this.AllEvents.length,
+        TotalEvents: this.AllEvents.length,
+        LoadTimeMs: Date.now() - startTime,
+        HasMore: this.ScrollState.hasMore
+      }, true);
       this.AfterLoad.emit(afterArgs);
+      this.LiveAnnouncement = `Loaded ${this.AllEvents.length} timeline events.`;
     } catch (error) {
       console.error('Timeline: Error loading data', error);
 
-      const afterArgs: AfterLoadArgs = {
-        success: false,
-        errorMessage: error instanceof Error ? error.message : 'Unknown error',
-        eventsLoaded: 0,
-        totalEvents: 0,
-        loadTimeMs: Date.now() - startTime,
-        hasMore: false
-      };
+      const afterArgs = new AfterLoadArgs(this, {
+        EventsLoaded: 0,
+        TotalEvents: 0,
+        LoadTimeMs: Date.now() - startTime,
+        HasMore: false
+      }, false, error instanceof Error ? error.message : 'Unknown error');
       this.AfterLoad.emit(afterArgs);
     } finally {
       this.isLoading = false;
@@ -989,16 +992,15 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
     const startTime = Date.now();
 
     // Emit before event
-    const beforeArgs: BeforeLoadArgs = {
-      cancel: false,
-      groups: this._groups,
-      isIncremental: true,
-      offset: this.ScrollState.loadedCount,
-      batchSize: this.VirtualScroll.batchSize
-    };
+    const beforeArgs = new BeforeLoadArgs<T, TimelineComponent<T>>(this, {
+      Groups: this._groups,
+      IsIncremental: true,
+      Offset: this.ScrollState.loadedCount,
+      BatchSize: this.VirtualScroll.batchSize
+    });
     this.BeforeLoad.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
@@ -1017,13 +1019,12 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
       const newCount = this.AllEvents.length - previousCount;
 
       // Emit after event
-      const afterArgs: AfterLoadArgs = {
-        success: true,
-        eventsLoaded: newCount,
-        totalEvents: this.AllEvents.length,
-        loadTimeMs: Date.now() - startTime,
-        hasMore: this.ScrollState.hasMore
-      };
+      const afterArgs = new AfterLoadArgs(this, {
+        EventsLoaded: newCount,
+        TotalEvents: this.AllEvents.length,
+        LoadTimeMs: Date.now() - startTime,
+        HasMore: this.ScrollState.hasMore
+      }, true);
       this.AfterLoad.emit(afterArgs);
     } catch (error) {
       console.error('Timeline: Error loading more data', error);
@@ -1212,16 +1213,15 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
     const group = this._groups[event.groupIndex];
 
     // Emit before event
-    const beforeArgs: BeforeEventClickArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const beforeArgs = new BeforeEventClickArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    });
     this.BeforeEventClick.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
@@ -1232,13 +1232,12 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
     }
 
     // Emit after event
-    const afterArgs: AfterEventClickArgs<T> = {
-      success: true,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const afterArgs = new AfterEventClickArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    }, true);
     this.AfterEventClick.emit(afterArgs);
   }
 
@@ -1266,25 +1265,23 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   OnEventMouseEnter(event: MJTimelineEvent<T>, index: number, domEvent: Event): void {
     const group = this._groups[event.groupIndex];
 
-    const beforeArgs: BeforeEventHoverArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent,
-      hoverState: 'enter'
-    };
+    const beforeArgs = new BeforeEventHoverArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent,
+      HoverState: 'enter'
+    });
     this.BeforeEventHover.emit(beforeArgs);
 
-    if (!beforeArgs.cancel) {
-      const afterArgs: AfterEventHoverArgs<T> = {
-        success: true,
-        event,
-        group,
-        index,
-        domEvent,
-        hoverState: 'enter'
-      };
+    if (!beforeArgs.Cancel) {
+      const afterArgs = new AfterEventHoverArgs<T, TimelineComponent<T>>(this, {
+        Event: event,
+        Group: group,
+        Index: index,
+        DomEvent: domEvent,
+        HoverState: 'enter'
+      }, true);
       this.AfterEventHover.emit(afterArgs);
     }
   }
@@ -1300,25 +1297,23 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   OnEventMouseLeave(event: MJTimelineEvent<T>, index: number, domEvent: Event): void {
     const group = this._groups[event.groupIndex];
 
-    const beforeArgs: BeforeEventHoverArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent,
-      hoverState: 'leave'
-    };
+    const beforeArgs = new BeforeEventHoverArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent,
+      HoverState: 'leave'
+    });
     this.BeforeEventHover.emit(beforeArgs);
 
-    if (!beforeArgs.cancel) {
-      const afterArgs: AfterEventHoverArgs<T> = {
-        success: true,
-        event,
-        group,
-        index,
-        domEvent,
-        hoverState: 'leave'
-      };
+    if (!beforeArgs.Cancel) {
+      const afterArgs = new AfterEventHoverArgs<T, TimelineComponent<T>>(this, {
+        Event: event,
+        Group: group,
+        Index: index,
+        DomEvent: domEvent,
+        HoverState: 'leave'
+      }, true);
       this.AfterEventHover.emit(afterArgs);
     }
   }
@@ -1340,25 +1335,23 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
 
     const group = this._groups[event.groupIndex];
 
-    const beforeArgs: BeforeActionClickArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent,
-      action
-    };
+    const beforeArgs = new BeforeActionClickArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent,
+      Action: action
+    });
     this.BeforeActionClick.emit(beforeArgs);
 
-    if (!beforeArgs.cancel) {
-      const afterArgs: AfterActionClickArgs<T> = {
-        success: true,
-        event,
-        group,
-        index,
-        domEvent,
-        action
-      };
+    if (!beforeArgs.Cancel) {
+      const afterArgs = new AfterActionClickArgs<T, TimelineComponent<T>>(this, {
+        Event: event,
+        Group: group,
+        Index: index,
+        DomEvent: domEvent,
+        Action: action
+      }, true);
       this.AfterActionClick.emit(afterArgs);
     }
   }
@@ -1371,7 +1364,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   /**
    * Handles segment header click.
    */
-  OnSegmentClick(segment: TimelineSegment): void {
+  OnSegmentClick(segment: TimelineSegment<T>): void {
     if (!this.segmentsCollapsible) {
       return;
     }
@@ -1384,7 +1377,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   }
 
   /** @deprecated Use {@link OnSegmentClick}. */
-  onSegmentClick(segment: TimelineSegment): void {
+  onSegmentClick(segment: TimelineSegment<T>): void {
     return this.OnSegmentClick(segment);
   }
 
@@ -1536,7 +1529,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
    * Gets the value of a display field from an event.
    */
   GetFieldValue(event: MJTimelineEvent<T>, field: TimelineDisplayField): string {
-    const value = getFieldValue(event.entity, field.fieldName);
+    const value = GetFieldValue(event.entity as object | null | undefined, field.fieldName);
 
     if (field.formatter) {
       return field.formatter(value);
@@ -1573,12 +1566,12 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   /**
    * Track by function for segments.
    */
-  TrackBySegmentLabel(_index: number, segment: TimelineSegment): string {
+  TrackBySegmentLabel(_index: number, segment: TimelineSegment<T>): string {
     return segment.label;
   }
 
   /** @deprecated Use {@link TrackBySegmentLabel}. */
-  trackBySegmentLabel(_index: number, segment: TimelineSegment): string {
+  trackBySegmentLabel(_index: number, segment: TimelineSegment<T>): string {
     return this.TrackBySegmentLabel(_index, segment);
   }
 
@@ -1655,29 +1648,23 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   }
 
   /**
-   * Loads data from MemberJunction entity.
+   * Loads data via the group's or component's pluggable `DataLoader` callback (zero MJ core dependency).
    */
   private async loadFromEntity(group: TimelineGroup<T>): Promise<T[]> {
-    try {
-      const { RunView } = await import('@memberjunction/core');
-      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-
-      const result = await rv.RunView({
-        EntityName: group.EntityName,
-        ExtraFilter: group.Filter,
-        OrderBy: group.OrderBy,
-        MaxRows: group.MaxRecords,
-        ResultType: 'entity_object'
-      });
-
-      if (result?.Success) {
-        return result.Results as T[];
-      }
-    } catch (error) {
-      console.warn('Timeline: Could not load from entity. Is @memberjunction/core available?', error);
+    const loader = group.DataLoader ?? this.DataLoader;
+    if (!loader) {
+      console.warn(
+        `Timeline: Group for entity "${group.EntityName}" has DataSourceType 'entity' but no DataLoader was supplied. ` +
+        `Supply a DataLoader callback or use <mj-entity-timeline> from @memberjunction/ng-entity-viewer.`,
+      );
+      return [];
     }
-
-    return [];
+    try {
+      return await loader(group);
+    } catch (error) {
+      console.warn('Timeline: DataLoader failed for group.', error);
+      return [];
+    }
   }
 
   /**
@@ -1731,7 +1718,7 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
       return;
     }
 
-    const segmentMap = new Map<string, TimelineSegment>();
+    const segmentMap = new Map<string, TimelineSegment<T>>();
 
     for (const event of this.AllEvents) {
       const { label, startDate, endDate } = this.getSegmentInfo(event.date);
@@ -1846,29 +1833,28 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   private expandEventInternal(event: MJTimelineEvent<T>, index: number, domEvent?: Event): void {
     const group = this._groups[event.groupIndex];
 
-    const beforeArgs: BeforeEventExpandArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const beforeArgs = new BeforeEventExpandArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    });
     this.BeforeEventExpand.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
     event.isExpanded = true;
+    this.LiveAnnouncement = `Expanded ${event.title}.`;
     this.cdr.markForCheck();
 
-    const afterArgs: AfterEventExpandArgs<T> = {
-      success: true,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const afterArgs = new AfterEventExpandArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    }, true);
     this.AfterEventExpand.emit(afterArgs);
   }
 
@@ -1878,100 +1864,87 @@ export class TimelineComponent<T = any> extends BaseAngularComponent implements 
   private collapseEventInternal(event: MJTimelineEvent<T>, index: number, domEvent?: Event): void {
     const group = this._groups[event.groupIndex];
 
-    const beforeArgs: BeforeEventCollapseArgs<T> = {
-      cancel: false,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const beforeArgs = new BeforeEventCollapseArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    });
     this.BeforeEventCollapse.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
     event.isExpanded = false;
+    this.LiveAnnouncement = `Collapsed ${event.title}.`;
     this.cdr.markForCheck();
 
-    const afterArgs: AfterEventCollapseArgs<T> = {
-      success: true,
-      event,
-      group,
-      index,
-      domEvent
-    };
+    const afterArgs = new AfterEventCollapseArgs<T, TimelineComponent<T>>(this, {
+      Event: event,
+      Group: group,
+      Index: index,
+      DomEvent: domEvent
+    }, true);
     this.AfterEventCollapse.emit(afterArgs);
   }
 
   /**
    * Expands a segment.
    */
-  private expandSegment(segment: TimelineSegment): void {
-    const beforeArgs: BeforeSegmentExpandArgs = {
-      cancel: false,
-      segment,
-      label: segment.label,
-      startDate: segment.startDate,
-      endDate: segment.endDate,
-      eventCount: segment.eventCount
+  private expandSegment(segment: TimelineSegment<T>): void {
+    const payload = {
+      Segment: segment,
+      Label: segment.label,
+      StartDate: segment.startDate,
+      EndDate: segment.endDate,
+      EventCount: segment.eventCount
     };
+    const beforeArgs = new BeforeSegmentExpandArgs<T, TimelineComponent<T>>(this, payload);
     this.BeforeSegmentExpand.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
     segment.isExpanded = true;
+    this.LiveAnnouncement = `Expanded segment ${segment.label}.`;
     this.cdr.markForCheck();
 
-    const afterArgs: AfterSegmentExpandArgs = {
-      success: true,
-      segment,
-      label: segment.label,
-      startDate: segment.startDate,
-      endDate: segment.endDate,
-      eventCount: segment.eventCount
-    };
+    const afterArgs = new AfterSegmentExpandArgs<T, TimelineComponent<T>>(this, payload, true);
     this.AfterSegmentExpand.emit(afterArgs);
   }
 
   /**
    * Collapses a segment.
    */
-  private collapseSegment(segment: TimelineSegment): void {
-    const beforeArgs: BeforeSegmentCollapseArgs = {
-      cancel: false,
-      segment,
-      label: segment.label,
-      startDate: segment.startDate,
-      endDate: segment.endDate,
-      eventCount: segment.eventCount
+  private collapseSegment(segment: TimelineSegment<T>): void {
+    const payload = {
+      Segment: segment,
+      Label: segment.label,
+      StartDate: segment.startDate,
+      EndDate: segment.endDate,
+      EventCount: segment.eventCount
     };
+    const beforeArgs = new BeforeSegmentCollapseArgs<T, TimelineComponent<T>>(this, payload);
     this.BeforeSegmentCollapse.emit(beforeArgs);
 
-    if (beforeArgs.cancel) {
+    if (beforeArgs.Cancel) {
       return;
     }
 
     segment.isExpanded = false;
+    this.LiveAnnouncement = `Collapsed segment ${segment.label}.`;
     this.cdr.markForCheck();
 
-    const afterArgs: AfterSegmentCollapseArgs = {
-      success: true,
-      segment,
-      label: segment.label,
-      startDate: segment.startDate,
-      endDate: segment.endDate,
-      eventCount: segment.eventCount
-    };
+    const afterArgs = new AfterSegmentCollapseArgs<T, TimelineComponent<T>>(this, payload, true);
     this.AfterSegmentCollapse.emit(afterArgs);
   }
 
   /**
    * Sets segment expanded state without events.
    */
-  private setSegmentExpanded(segment: TimelineSegment, expanded: boolean): void {
+  private setSegmentExpanded(segment: TimelineSegment<T>, expanded: boolean): void {
     segment.isExpanded = expanded;
   }
 

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
-import { MJEmptyStateComponent } from '@memberjunction/ng-ui-components';
 import { TimelineComponent } from './timeline.component';
 import { TimelineGroup } from '../timeline-group';
 import type { AfterEventClickArgs, BeforeEventClickArgs, AfterActionClickArgs } from '../events';
@@ -51,7 +50,7 @@ function flushMacrotask(): Promise<void> {
 
 async function renderTimeline(inputs: Record<string, unknown>) {
   const fixture = renderComponentFixture(TimelineComponent, {
-    imports: [CommonModule, MJEmptyStateComponent],
+    imports: [CommonModule],
     declarations: [TimelineComponent],
     inputs,
   });
@@ -91,9 +90,9 @@ describe('TimelineComponent (DOM)', () => {
       groups: [makeGroup([])],
       emptyMessage: 'Nothing here',
     });
-    const empty = fixture.nativeElement.querySelector('mj-empty-state');
+    const empty = fixture.nativeElement.querySelector('.mj-timeline__empty');
     expect(empty).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('mj-empty-state .mj-empty-state__title')?.textContent?.trim()).toBe('Nothing here');
+    expect(fixture.nativeElement.querySelector('.mj-timeline__empty-title')?.textContent?.trim()).toBe('Nothing here');
     // No event cards when empty.
     expect(fixture.nativeElement.querySelectorAll('.mj-timeline__event').length).toBe(0);
   });
@@ -148,14 +147,14 @@ describe('TimelineComponent (DOM)', () => {
     expect(after).toHaveBeenCalledTimes(1);
     const beforeArg = before.mock.calls[0][0] as BeforeEventClickArgs<PlainEvent>;
     const afterArg = after.mock.calls[0][0] as AfterEventClickArgs<PlainEvent>;
-    expect(beforeArg.event.title).toBe(clickedTitle);
-    expect(afterArg.success).toBe(true);
+    expect(beforeArg.Event.title).toBe(clickedTitle);
+    expect(afterArg.Success).toBe(true);
   });
 
-  it('honors cancel=true on beforeEventClick by not toggling expansion', async () => {
+  it('honors Cancel=true on BeforeEventClick by not toggling expansion', async () => {
     const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE, { EventConfigFunction: () => ({ collapsible: true, defaultExpanded: false }) })] });
-    fixture.componentInstance.beforeEventClick.subscribe((args: BeforeEventClickArgs<PlainEvent>) => {
-      args.cancel = true;
+    fixture.componentInstance.BeforeEventClick.subscribe((args: BeforeEventClickArgs<PlainEvent>) => {
+      args.Cancel = true;
     });
     const card = fixture.nativeElement.querySelector('.mj-timeline__card') as HTMLElement;
     card.click();
@@ -190,7 +189,7 @@ describe('TimelineComponent (DOM)', () => {
     await fixture.whenStable();
     expect(after).toHaveBeenCalledTimes(1);
     const arg = after.mock.calls[0][0] as AfterActionClickArgs<PlainEvent>;
-    expect(arg.action.id).toBe('edit');
+    expect(arg.Action.id).toBe('edit');
   });
 
   it('does not emit afterActionClick for a disabled action', async () => {

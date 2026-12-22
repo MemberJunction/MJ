@@ -939,15 +939,26 @@ export class ClusterVisualizationResourceComponent extends BaseResourceComponent
         }
     }
 
-    /** Apply cluster labels to the result's Clusters array (sets the Label property) */
+    /** Apply cluster labels immutably so OnPush children (e.g. cluster-scatter) detect label updates */
     private applyLabelsToResult(): void {
         if (!this.Result || this.ClusterLabels.length === 0) return;
 
-        for (const label of this.ClusterLabels) {
-            const cluster = this.Result.Clusters.find(c => c.Id === label.ClusterId);
-            if (cluster) {
-                cluster.Label = label.Label;
+        const labelById = new Map(this.ClusterLabels.map(l => [l.ClusterId, l.Label]));
+        let anyChanged = false;
+        const nextClusters = this.Result.Clusters.map(cluster => {
+            const nextLabel = labelById.get(cluster.Id);
+            if (nextLabel !== undefined && nextLabel !== cluster.Label) {
+                anyChanged = true;
+                return { ...cluster, Label: nextLabel };
             }
+            return cluster;
+        });
+
+        if (anyChanged) {
+            this.Result = {
+                ...this.Result,
+                Clusters: nextClusters,
+            };
         }
     }
 

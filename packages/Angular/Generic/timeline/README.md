@@ -77,14 +77,39 @@ const group = TimelineGroup.FromArray(myEvents, {
 
 ### With MemberJunction Entities
 
+`@memberjunction/ng-timeline` is a pure **L1A** widget with zero MemberJunction runtime dependencies, so `<mj-timeline>` never calls `RunView` directly. For MemberJunction entity groups (`DataSourceType: 'entity'`), use one of two patterns:
+
+1. **Use the L2A wrapper `<mj-entity-timeline>`** from `@memberjunction/ng-entity-viewer` (recommended — also emitted by CodeGen):
+
+```html
+<mj-entity-timeline
+  [Orientation]="'vertical'"
+  [Groups]="[{
+    EntityName: 'Tasks',
+    DataSourceType: 'entity',
+    Filter: &quot;Status = 'Open'&quot;,
+    TitleFieldName: 'Name',
+    DateFieldName: 'DueDate'
+  }]">
+</mj-entity-timeline>
+```
+
+2. **Supply a `DataLoader` callback** (or `CreateTimelineEntityLoader(provider)` from `@memberjunction/ng-entity-viewer`) directly to `<mj-timeline>`:
+
 ```typescript
+import { TimelineGroup } from '@memberjunction/ng-timeline';
+import { CreateTimelineEntityLoader } from '@memberjunction/ng-entity-viewer';
+
 const group = new TimelineGroup<TaskEntity>();
 group.EntityName = 'Tasks';
 group.DataSourceType = 'entity';
 group.Filter = "Status = 'Open'";
 group.TitleFieldName = 'Name';
 group.DateFieldName = 'DueDate';
+group.DataLoader = CreateTimelineEntityLoader(this.ProviderToUse);
 ```
+
+If a group has `DataSourceType: 'entity'` and neither `group.DataLoader` nor `[DataLoader]` is supplied, `<mj-timeline>` logs a warning and returns `[]`.
 
 ## Key Inputs
 
@@ -164,7 +189,4 @@ mj-timeline {
 
 ## Dependencies
 
-No external UI library dependencies. Pure Angular + HTML/CSS implementation.
-
-- [@memberjunction/core](../../../MJCore/readme.md) -- Optional, for entity data sources
-- [@memberjunction/core-entities](../../../MJCoreEntities/readme.md) -- Optional, for entity types
+Pure L1A Angular + HTML/CSS implementation with zero MemberJunction runtime dependencies (`@memberjunction/display-core` only for L0 event base classes). For MemberJunction `RunView` entity loading, use `<mj-entity-timeline>` or `CreateTimelineEntityLoader(provider)` from `@memberjunction/ng-entity-viewer`.
