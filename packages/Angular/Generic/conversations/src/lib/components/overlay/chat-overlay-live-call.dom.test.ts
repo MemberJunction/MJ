@@ -309,13 +309,21 @@ describe('Chat overlay live call control', () => {
     });
 
     it('suppresses the collapsed live call pill while SuppressLiveCallPill is true without falling back to the launcher or blocking expand', () => {
-        const { fixture, root, active, expandRequested, pill, launcher, overlay } = render(false);
+        const { fixture, root, active, control, expandRequested, pill, launcher, overlay } = render(false);
         active.next(true);
         fixture.componentRef.setInput('SuppressLiveCallPill', true);
         fixture.detectChanges();
 
         expect(pill()).toBeNull();
         expect(root.querySelector('.chat-overlay-bubble, .chat-overlay-sliver')).toBeNull();
+
+        // TabControl active overrides suppression so the red "Stop control" safety button remains reachable
+        control.State$.next({ Available: true, Enabled: true, Message: '' });
+        fixture.detectChanges();
+        expect(pill()?.querySelector('.chat-overlay-stop-control')).not.toBeNull();
+        control.State$.next({ Available: true, Enabled: false, Message: '' });
+        fixture.detectChanges();
+        expect(pill()).toBeNull();
 
         // Expanding the overlay still shows the full call panel while SuppressLiveCallPill is true
         expandRequested.next();

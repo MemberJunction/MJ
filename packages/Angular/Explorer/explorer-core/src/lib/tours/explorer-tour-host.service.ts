@@ -187,6 +187,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     | undefined = undefined;
   private activeTourIsPreview = false;
   private readonly replacingRunIds = new Set<string>();
+  private inFlightStartTourCount = 0;
   private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
   private sessionViewSub: Subscription | null = null;
@@ -984,9 +985,11 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         view.Status === 'Failed'
       ) {
         const isReplacement = this.replacingRunIds.has(view.RunID);
+        const deferToStartHandler = this.inFlightStartTourCount > 0;
         if (
           view.Status === 'Dismissed' &&
           !isReplacement &&
+          !deferToStartHandler &&
           !this.activeTourIsPreview &&
           this.lastDismissNotifiedRunId !== view.RunID
         ) {
@@ -997,7 +1000,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
             TOUR_DISMISS_HINT_DURATION_MS,
           );
         }
-        if (!isReplacement) {
+        if (!isReplacement && !deferToStartHandler) {
           this.activeTourIsPreview = false;
           this.simulatedRolesOverride = null;
           this.agentBridge?.ClearSessionTools();
@@ -1147,6 +1150,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       if (priorRunId) {
         this.replacingRunIds.add(priorRunId);
       }
+      this.inFlightStartTourCount += 1;
       let started = false;
       try {
         started = await this.tourHostComponent.Start(tour, {
@@ -1157,6 +1161,7 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
           EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
         });
       } finally {
+        this.inFlightStartTourCount = Math.max(0, this.inFlightStartTourCount - 1);
         if (priorRunId) {
           this.replacingRunIds.delete(priorRunId);
         }
@@ -1168,7 +1173,14 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       }
       toolkit.SetActiveSession(session, this.tourHostComponent.ActiveDirectorToken ?? undefined);
       this.handleSessionChanged(session);
-      this.syncRealtimeSessionOnTourStart(preferredMode);
+      if (session.SessionView.Status === 'Completed') {
+        this.activeTourIsPreview = false;
+        this.simulatedRolesOverride = null;
+        this.voiceStartedByTour = false;
+        this.agentBridge?.ClearSessionTools();
+      } else {
+        this.syncRealtimeSessionOnTourStart(preferredMode);
+      }
       return session;
     }
 

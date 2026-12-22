@@ -422,211 +422,226 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
     const normalized = verb.trim().toLowerCase();
     const bridge = readTourRealtimeBridge();
 
-    if (normalized === 'highlight') {
-      const rawAnchorKey = args['anchorKey'] ?? args['AnchorKey'];
-      const explicitAnchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
-      const activeStep = bridge?.GetActiveStep() ?? null;
-      const stepAnchorKey = activeStep?.AnchorKey?.trim() ?? '';
-      const anchorKey = explicitAnchorKey || stepAnchorKey;
-      const rawCaption = args['caption'] ?? args['Caption'];
-      const caption =
-        typeof rawCaption === 'string'
-          ? rawCaption
-          : !explicitAnchorKey && stepAnchorKey && activeStep?.StepTitle
-            ? activeStep.StepTitle
-            : undefined;
-      const rawDuration = args['durationMs'] ?? args['DurationMs'];
-      const durationMs = typeof rawDuration === 'number' ? rawDuration : undefined;
-      if (bridge) {
-        if (!anchorKey) {
-          const visible = bridge.GetVisibleAnchors();
-          const hint =
-            visible.length > 0
-              ? ` Visible anchors: ${visible
-                  .slice(0, 12)
-                  .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
-                  .join(', ')}.`
-              : '';
-          return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
-        }
-        const res = await bridge.Highlight(anchorKey, caption, durationMs);
-        return res.Success
-          ? { Success: true, Result: { highlighted: true, anchorKey, ...(caption !== undefined ? { caption } : {}), __mj_scheduling: 'WHEN_IDLE' } }
-          : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
+    switch (normalized) {
+      case 'highlight':
+        return this.applyHighlightVerb(args, bridge);
+      case 'gotostep':
+        return this.applyGoToStepVerb(args, bridge);
+      case 'preparestep':
+        return this.applyPrepareStepVerb(args, bridge);
+      case 'selectchoice':
+        return this.applySelectChoiceVerb(args, bridge);
+      case 'advancestep':
+        return this.applyAdvanceStepVerb(bridge);
+      case 'goback':
+        return this.applyGoBackVerb(bridge);
+      case 'demonstratestep':
+        return this.applyDemonstrateStepVerb(bridge);
+      default:
+        return {
+          Success: false,
+          ErrorCode: 'unknown_verb',
+          Error: `Unknown Tour channel verb '${verb}'.`,
+        };
+    }
+  }
+
+  private async applyHighlightVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const rawAnchorKey = args['anchorKey'] ?? args['AnchorKey'];
+    const explicitAnchorKey = typeof rawAnchorKey === 'string' ? rawAnchorKey.trim() : '';
+    const activeStep = bridge?.GetActiveStep() ?? null;
+    const stepAnchorKey = activeStep?.AnchorKey?.trim() ?? '';
+    const anchorKey = explicitAnchorKey || stepAnchorKey;
+    const rawCaption = args['caption'] ?? args['Caption'];
+    const caption =
+      typeof rawCaption === 'string'
+        ? rawCaption
+        : !explicitAnchorKey && stepAnchorKey && activeStep?.StepTitle
+          ? activeStep.StepTitle
+          : undefined;
+    const rawDuration = args['durationMs'] ?? args['DurationMs'];
+    const durationMs = typeof rawDuration === 'number' ? rawDuration : undefined;
+
+    if (bridge) {
+      if (!anchorKey) {
+        const visible = bridge.GetVisibleAnchors();
+        const hint =
+          visible.length > 0
+            ? ` Visible anchors: ${visible
+                .slice(0, 12)
+                .map((a) => `${a.AnchorKey} ("${a.AccessibleName}")`)
+                .join(', ')}.`
+            : '';
+        return { Success: false, ErrorCode: 'invalid_params', Error: `highlight requires anchorKey.${hint}` };
       }
-      return this.forwardToClientTool('TourHighlight', {
-        ...(anchorKey ? { AnchorKey: anchorKey } : {}),
-        Caption: caption,
-        DurationMs: durationMs,
-      });
+      const res = await bridge.Highlight(anchorKey, caption, durationMs);
+      return res.Success
+        ? {
+            Success: true,
+            Result: {
+              highlighted: true,
+              anchorKey,
+              ...(caption !== undefined ? { caption } : {}),
+              __mj_scheduling: 'WHEN_IDLE',
+            },
+          }
+        : { Success: false, ErrorCode: 'anchor_not_visible', Error: res.ErrorMessage ?? 'Anchor is not visible.' };
     }
 
-    if (normalized === 'gotostep') {
-      const stepKey = typeof args['stepKey'] === 'string' ? args['stepKey'] : '';
-      if (!stepKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'goToStep requires stepKey.' };
-      }
-      if (bridge) {
-        return this.runAgentNavigationVerb(
-          () => bridge.GoToStep(stepKey),
-          () => {
-            if (!this.agentNavObservedBridgeEvent) {
-              const changeId = this.RecordChange({ Author: 'agent' });
-              if (!this.agentNavEmittedStepEntered) {
-                this.EmitChannelEvent('step_entered', { stepKey }, changeId);
-              }
-            }
-            this.SyncPerceptionBaseline();
-            const nextStep = bridge.GetActiveStep();
-            return {
-              movedToStepKey: stepKey,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-              visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
-              __mj_scheduling: 'WHEN_IDLE',
-            };
-          },
-          'invalid_step_transition',
-          'Could not move to step.',
-        );
-      }
+    return this.forwardToClientTool('TourHighlight', {
+      ...(anchorKey ? { AnchorKey: anchorKey } : {}),
+      Caption: caption,
+      DurationMs: durationMs,
+    });
+  }
+
+  private async applyGoToStepVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const stepKey = typeof args['stepKey'] === 'string' ? args['stepKey'] : '';
+    if (!stepKey) {
+      return { Success: false, ErrorCode: 'invalid_params', Error: 'goToStep requires stepKey.' };
+    }
+    if (!bridge) {
       return this.forwardToClientTool('TourGoToStep', { StepKey: stepKey });
     }
+    return this.runAgentNavigationVerb(
+      () => bridge.GoToStep(stepKey),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          const changeId = this.RecordChange({ Author: 'agent' });
+          if (!this.agentNavEmittedStepEntered) {
+            this.EmitChannelEvent('step_entered', { stepKey }, changeId);
+          }
+        }
+        return this.buildNavigationVerbResult(bridge, { movedToStepKey: stepKey });
+      },
+      'invalid_step_transition',
+      'Could not move to step.',
+    );
+  }
 
-    if (normalized === 'preparestep') {
-      const consentGranted = typeof args['consentGranted'] === 'boolean' ? args['consentGranted'] : undefined;
-      if (bridge) {
-        const res = await bridge.PrepareStep(consentGranted);
-        return res.Success
-          ? { Success: true, Result: { prepared: true, __mj_scheduling: 'WHEN_IDLE' } }
-          : { Success: false, ErrorCode: 'prepare_failed', Error: res.ErrorMessage ?? 'Could not prepare step.' };
-      }
+  private async applyPrepareStepVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const consentGranted = typeof args['consentGranted'] === 'boolean' ? args['consentGranted'] : undefined;
+    if (!bridge) {
       return this.forwardToClientTool('TourPrepareStep', { ConsentGranted: consentGranted });
     }
+    const res = await bridge.PrepareStep(consentGranted);
+    return res.Success
+      ? { Success: true, Result: { prepared: true, __mj_scheduling: 'WHEN_IDLE' } }
+      : { Success: false, ErrorCode: 'prepare_failed', Error: res.ErrorMessage ?? 'Could not prepare step.' };
+  }
 
-    if (normalized === 'selectchoice') {
-      const choiceKey = typeof args['choiceKey'] === 'string' ? args['choiceKey'].trim() : '';
-      if (!choiceKey) {
-        return { Success: false, ErrorCode: 'invalid_params', Error: 'selectChoice requires choiceKey.' };
-      }
-      if (bridge?.SelectChoice) {
-        return this.runAgentNavigationVerb(
-          () => bridge.SelectChoice!(choiceKey),
-          () => {
-            if (!this.agentNavObservedBridgeEvent) {
-              this.RecordChange({ Author: 'agent' });
-            }
-            this.SyncPerceptionBaseline();
-            const nextStep = bridge.GetActiveStep();
-            return {
-              selectedChoiceKey: choiceKey,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-              visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
-              __mj_scheduling: 'WHEN_IDLE',
-            };
-          },
-          'select_choice_failed',
-          'Could not select choice.',
-        );
-      }
+  private async applySelectChoiceVerb(
+    args: JSONObject,
+    bridge: TourRealtimeBridge | null,
+  ): Promise<RealtimeChannelVerbResult> {
+    const choiceKey = typeof args['choiceKey'] === 'string' ? args['choiceKey'].trim() : '';
+    if (!choiceKey) {
+      return { Success: false, ErrorCode: 'invalid_params', Error: 'selectChoice requires choiceKey.' };
+    }
+    if (!bridge?.SelectChoice) {
       return this.forwardToClientTool('TourSelectChoice', { ChoiceKey: choiceKey });
     }
+    return this.runAgentNavigationVerb(
+      () => bridge.SelectChoice!(choiceKey),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { selectedChoiceKey: choiceKey });
+      },
+      'select_choice_failed',
+      'Could not select choice.',
+    );
+  }
 
-    if (normalized === 'advancestep') {
-      if (bridge?.AdvanceStep) {
-        return this.runAgentNavigationVerb(
-          () => bridge.AdvanceStep!(),
-          () => {
-            if (!this.agentNavObservedBridgeEvent) {
-              this.RecordChange({ Author: 'agent' });
-            }
-            this.SyncPerceptionBaseline();
-            const nextStep = bridge.GetActiveStep();
-            return {
-              advanced: true,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-              visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
-              __mj_scheduling: 'WHEN_IDLE',
-            };
-          },
-          'advance_failed',
-          'Could not advance step.',
-        );
-      }
+  private async applyAdvanceStepVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    if (!bridge?.AdvanceStep) {
       return this.forwardToClientTool('TourAdvanceStep', {});
     }
+    return this.runAgentNavigationVerb(
+      () => bridge.AdvanceStep!(),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { advanced: true });
+      },
+      'advance_failed',
+      'Could not advance step.',
+    );
+  }
 
-    if (normalized === 'goback') {
-      if (bridge?.GoBack) {
-        return this.runAgentNavigationVerb(
-          () => bridge.GoBack!(),
-          () => {
-            if (!this.agentNavObservedBridgeEvent) {
-              this.RecordChange({ Author: 'agent' });
-            }
-            this.SyncPerceptionBaseline();
-            const nextStep = bridge.GetActiveStep();
-            return {
-              movedBack: true,
-              ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-              visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
-              __mj_scheduling: 'WHEN_IDLE',
-            };
-          },
-          'go_back_failed',
-          'Could not go back.',
-        );
-      }
+  private async applyGoBackVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    if (!bridge?.GoBack) {
       return this.forwardToClientTool('TourGoBack', {});
     }
+    return this.runAgentNavigationVerb(
+      () => bridge.GoBack!(),
+      () => {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return this.buildNavigationVerbResult(bridge, { movedBack: true });
+      },
+      'go_back_failed',
+      'Could not go back.',
+    );
+  }
 
-    if (normalized === 'demonstratestep') {
-      // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
-      if (bridge?.DemonstrateStep) {
-        return this.withAgentNavigationScope(async () => {
-          const res = await bridge.DemonstrateStep!(false);
-          if (res.Success) {
-            if (!this.agentNavObservedBridgeEvent) {
-              this.RecordChange({ Author: 'agent' });
-            }
-            this.SyncPerceptionBaseline();
-            const nextStep = bridge.GetActiveStep();
-            return {
-              Success: true,
-              Result: {
-                demonstrated: true,
-                ...(nextStep ? { activeStep: toActiveStepJson(nextStep) } : {}),
-                visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
-                ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
-                ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-                __mj_scheduling: 'WHEN_IDLE',
-              },
-            };
-          }
-          if (res.RequiresConfirmation) {
-            return {
-              Success: false,
-              ErrorCode: 'confirmation_required',
-              Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
-              Result: {
-                requiresConfirmation: true,
-                ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
-              },
-            };
-          }
-          return {
-            Success: false,
-            ErrorCode: 'demonstrate_failed',
-            Error: res.ErrorMessage ?? 'Could not demonstrate step.',
-          };
-        });
-      }
+  private async applyDemonstrateStepVerb(bridge: TourRealtimeBridge | null): Promise<RealtimeChannelVerbResult> {
+    // Mutation consent is strictly UI-enforced; agent verb calls never pass ConfirmedMutation=true.
+    if (!bridge?.DemonstrateStep) {
       return this.forwardToClientTool('TourDemonstrateStep', {});
     }
+    return this.withAgentNavigationScope(async () => {
+      const res = await bridge.DemonstrateStep!(false);
+      if (res.Success) {
+        if (!this.agentNavObservedBridgeEvent) {
+          this.RecordChange({ Author: 'agent' });
+        }
+        return {
+          Success: true,
+          Result: this.buildNavigationVerbResult(bridge, {
+            demonstrated: true,
+            ...(res.RequiresConfirmation !== undefined ? { requiresConfirmation: res.RequiresConfirmation } : {}),
+            ...(res.ConfirmationPrompt !== undefined ? { confirmationPrompt: res.ConfirmationPrompt } : {}),
+          }),
+        };
+      }
+      if (res.RequiresConfirmation) {
+        return {
+          Success: false,
+          ErrorCode: 'confirmation_required',
+          Error: res.ConfirmationPrompt ?? res.ErrorMessage ?? 'User confirmation is required to demonstrate this step.',
+          Details: ['Ask the user to click Confirm in the tour UI to approve this demonstration.'],
+        };
+      }
+      return {
+        Success: false,
+        ErrorCode: 'demonstrate_failed',
+        Error: res.ErrorMessage ?? 'Could not demonstrate step.',
+      };
+    });
+  }
 
+  private buildNavigationVerbResult(bridge: TourRealtimeBridge, fields: JSONObject): JSONObject {
+    this.SyncPerceptionBaseline();
+    const nextStep = bridge.GetActiveStep();
     return {
-      Success: false,
-      ErrorCode: 'unknown_verb',
-      Error: `Unknown Tour channel verb '${verb}'.`,
+      ...fields,
+      activeStep: nextStep ? toActiveStepJson(nextStep) : null,
+      ...(nextStep === null ? { tourCompleted: true } : {}),
+      visibleAnchors: bridge.GetVisibleAnchors().map(toVisibleAnchorJson),
+      __mj_scheduling: 'WHEN_IDLE',
     };
   }
 
@@ -799,7 +814,7 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         this.Context.RequestSpokenResponse(
           'The user completed the guided tour. Offer a brief, warm one-sentence wrap-up and invite any follow-up questions.',
         );
-      } else {
+      } else if (!isAgentInitiated) {
         this.FlushPerception();
       }
       return;
@@ -875,9 +890,14 @@ export class TourChannel extends BaseRealtimeChannelClient<object> {
         Error: result.ErrorMessage ?? `Tool ${toolName} failed.`,
       };
     }
+    const rawResult = result.Result as JSONValue | undefined;
+    const resultWithScheduling: JSONValue =
+      rawResult && typeof rawResult === 'object' && !Array.isArray(rawResult)
+        ? { ...(rawResult as JSONObject), __mj_scheduling: 'WHEN_IDLE' }
+        : rawResult ?? { ok: true, __mj_scheduling: 'WHEN_IDLE' };
     return {
       Success: true,
-      Result: (result.Result as JSONValue) ?? { ok: true },
+      Result: resultWithScheduling,
     };
   }
 }

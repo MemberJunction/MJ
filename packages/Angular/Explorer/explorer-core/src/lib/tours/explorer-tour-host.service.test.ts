@@ -826,6 +826,32 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     expect(await host.StartTour('core.broken', { LaunchSource: 'Agent', Mode: 'Voice' })).toBeNull();
     expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
 
+    // 2b. Even if the replacement session mounts via SyncFromTourHostComponent and dismisses mid-Start(),
+    // an agent-initiated switch defers teardown to handleFailedTourStartCleanup instead of hanging up early
+    active$.next(false);
+    await host.StartTour('core.welcome', { LaunchSource: 'Launcher' });
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+    mocks.endRealtimeSession.mockClear();
+    hostStart.mockImplementationOnce(async () => {
+      if (mountedSession) {
+        await mountedSession.Dismiss('replaced');
+      }
+      mountedSession = new TourSession({
+        Tour: tourB,
+        Host: host,
+        GuideMode: 'Voice',
+        LaunchSource: 'Agent',
+        ProgressStore: new MemoryProgressStore(),
+      });
+      mountedSession.AttachDirector('Voice');
+      host.SyncFromTourHostComponent();
+      await mountedSession.Dismiss('driver_aborted');
+      mountedSession = null;
+      return false;
+    });
+    expect(await host.StartTour('core.broken', { LaunchSource: 'Agent', Mode: 'Voice' })).toBeNull();
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+
     // 3. NotFoundError and NotReadableError surface clear microphone guidance
     active$.next(false);
     mocks.createSimpleNotification.mockClear();

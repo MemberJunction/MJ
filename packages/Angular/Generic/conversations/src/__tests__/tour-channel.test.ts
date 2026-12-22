@@ -252,10 +252,9 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     const needsConfirm = await channel.ApplyVerb('demonstrateStep', {}, 'agent');
     expect(needsConfirm.Success).toBe(false);
     expect(needsConfirm.ErrorCode).toBe('confirmation_required');
-    expect(needsConfirm.Result).toMatchObject({
-      requiresConfirmation: true,
-      confirmationPrompt: 'Confirm creating a sample record?',
-    });
+    expect(needsConfirm.Error).toBe('Confirm creating a sample record?');
+    expect(needsConfirm.Details).toEqual(['Ask the user to click Confirm in the tour UI to approve this demonstration.']);
+    expect(needsConfirm.Result).toBeUndefined();
 
     // Even if the agent tries to pass confirmedMutation=true, TourChannel forces false so the UI confirms
     const selfConfirmBlocked = await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
@@ -277,11 +276,16 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
       },
     });
 
-    await channel.ApplyVerb('selectChoice', { choiceKey: 'branch-a' }, 'agent');
-    await channel.ApplyVerb('advanceStep', {}, 'agent');
-    await channel.ApplyVerb('goBack', {}, 'agent');
+    const choiceRes = await channel.ApplyVerb('selectChoice', { choiceKey: 'branch-a' }, 'agent');
+    const advanceRes = await channel.ApplyVerb('advanceStep', {}, 'agent');
+    const backRes = await channel.ApplyVerb('goBack', {}, 'agent');
     // Even if a model passes confirmedMutation=true, TourChannel strips it so confirmation stays UI-enforced
-    await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
+    const demoRes = await channel.ApplyVerb('demonstrateStep', { confirmedMutation: true }, 'agent');
+
+    expect(choiceRes.Result).toMatchObject({ ok: true, __mj_scheduling: 'WHEN_IDLE' });
+    expect(advanceRes.Result).toMatchObject({ ok: true, __mj_scheduling: 'WHEN_IDLE' });
+    expect(backRes.Result).toMatchObject({ ok: true, __mj_scheduling: 'WHEN_IDLE' });
+    expect(demoRes.Result).toMatchObject({ ok: true, __mj_scheduling: 'WHEN_IDLE' });
 
     expect(executed).toEqual([
       { name: 'TourSelectChoice', params: { ChoiceKey: 'branch-a' } },
@@ -816,5 +820,79 @@ describe('TourChannel (headless Guided Tour realtime channel)', () => {
     expect(missingRes.Error).toContain('core.shell.app-switcher');
 
     channel.Dispose();
+  });
+
+  it('returns activeStep: null and tourCompleted: true without firing a colliding SendContextNote when agent advanceStep completes the tour', async () => {
+    vi.useFakeTimers();
+    try {
+      RegisterTourRealtimeBridge(null);
+      const notes: string[] = [];
+      const spoken: string[] = [];
+      const cancelCalls: number[] = [];
+      let endListeners: Array<(evt: TourChannelBridgeEvent) => void> = [];
+      let currentStep: TourChannelActiveStepState | null = {
+        TourKey: 'core.welcome',
+        TourName: 'Welcome',
+        StepKey: 'final-step',
+        StepTitle: 'All done',
+        StepIndex: 2,
+        StepCount: 3,
+        IsLastStep: true,
+        Mode: 'Guide',
+        DirectorType: 'Voice',
+      };
+
+      RegisterTourRealtimeBridge({
+        GetActiveStep: () => currentStep,
+        GetVisibleAnchors: () => [],
+        Highlight: async () => ({ Success: true }),
+        GoToStep: async () => ({ Success: true }),
+        PrepareStep: async () => ({ Success: true }),
+        AdvanceStep: async () => {
+          endListeners.forEach((l) =>
+            l({ Kind: 'step_completed', TourKey: 'core.welcome', StepKey: 'final-step', StepTitle: 'All done' }),
+          );
+          currentStep = null;
+          endListeners.forEach((l) =>
+            l({ Kind: 'tour_ended', TourKey: 'core.welcome', Outcome: 'Completed' }),
+          );
+          return { Success: true };
+        },
+        SubscribeEvents: (listener) => {
+          endListeners.push(listener);
+          return () => {
+            endListeners = endListeners.filter((l) => l !== listener);
+          };
+        },
+      });
+
+      const channel = new TourChannel();
+      channel.Initialize({
+        ...createChannelContext(spoken),
+        SendContextNote: (text) => notes.push(text),
+        CancelActiveResponse: () => cancelCalls.push(1),
+      });
+      channel.OnControlChannelLive();
+      notes.length = 0;
+      spoken.length = 0;
+      cancelCalls.length = 0;
+
+      const res = await channel.ApplyVerb('advanceStep', {}, 'agent');
+      expect(res.Success).toBe(true);
+      expect(res.Result).toMatchObject({
+        advanced: true,
+        activeStep: null,
+        tourCompleted: true,
+        __mj_scheduling: 'WHEN_IDLE',
+      });
+      expect(cancelCalls).toEqual([]);
+      expect(spoken).toEqual([]);
+      vi.advanceTimersByTime(2000);
+      expect(notes).toEqual([]);
+
+      channel.Dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
