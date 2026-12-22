@@ -71,6 +71,13 @@ export interface RecordNameEntityLookup {
     EntityByID(entityID: string): EntityInfo | undefined;
     EntityByName?(entityName: string): EntityInfo | undefined;
     Entities?: readonly EntityInfo[];
+    /**
+     * The name fields a path ending on `entity`'s record name reads, when they differ from the
+     * stored metadata ({@link RecordNameTemplate.RecordNameFieldsOf}). CodeGen supplies it to leave
+     * out a template column whose template was just cleared: the view it is about to write no
+     * longer has that column.
+     */
+    NameFieldsOf?(entity: EntityInfo): EntityFieldInfo[];
 }
 
 /**
@@ -615,7 +622,7 @@ export class RecordNameTemplate {
             return { Kind: 'RecordName', Target: target, Via: 'Template', InlinedTemplate: inlined };
         }
 
-        const nameFields = RecordNameTemplate.RecordNameFieldsOf(target);
+        const nameFields = lookup.NameFieldsOf ? lookup.NameFieldsOf(target) : RecordNameTemplate.RecordNameFieldsOf(target);
         if (nameFields.length === 0) {
             throw new RecordNameTemplateValidationError(
                 rootEntity.Name,

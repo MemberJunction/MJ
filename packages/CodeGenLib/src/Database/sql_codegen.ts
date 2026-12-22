@@ -4689,7 +4689,7 @@ export class SQLCodeGenBase {
         const entities = new Metadata().Entities; // global-provider-ok: codegen runs offline against a single provider
         if (this.recordNameLookupSource !== entities || !this.recordNameLookup) {
             this.recordNameLookupSource = entities;
-            this.recordNameLookup = RecordNameTemplate.CreateLookup(entities);
+            this.recordNameLookup = RecordNameTemplateCodeGen.CreateLookup(entities);
         }
         return this.recordNameLookup;
     }

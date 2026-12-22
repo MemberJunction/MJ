@@ -319,6 +319,33 @@ describe('RecordNameTemplate.Resolve and FindCycles', () => {
         expectReason('{NoNameID}', 'TargetHasNoName', 'NoNameID');
     });
 
+    it('reads a target\'s name fields through the lookup\'s NameFieldsOf when it supplies one', () => {
+        const target = makeEntity({
+            ID: NO_NAME_ID,
+            Name: 'Targets',
+            Fields: [{ Name: 'ID' }, { Name: 'Code', IsNameField: true }, { Name: 'Label', IsNameField: true }],
+        });
+        const source = makeEntity({
+            ID: APPS_ID,
+            Name: 'Source',
+            RecordNameTemplate: '{TargetID}',
+            Fields: [{ Name: 'ID' }, { Name: 'TargetID', RelatedEntityID: NO_NAME_ID }],
+        });
+        const plain = RecordNameTemplate.CreateLookup([target, source]);
+        const terminalOf = (lookup: typeof plain) => RecordNameTemplate.Resolve(source, lookup).Parts[0].Terminal;
+
+        expect(terminalOf(plain)).toMatchObject({ Kind: 'RecordName', Via: 'NameFields' });
+        const plainTerminal = terminalOf(plain);
+        expect(plainTerminal.Kind === 'RecordName' ? plainTerminal.NameFields?.map((f) => f.Name) : []).toEqual(['Code', 'Label']);
+
+        const narrowed = { ...plain, NameFieldsOf: (e: EntityInfo) => e.Fields.filter((f) => f.Name === 'Label') };
+        const narrowedTerminal = terminalOf(narrowed);
+        expect(narrowedTerminal.Kind === 'RecordName' ? narrowedTerminal.NameFields?.map((f) => f.Name) : []).toEqual(['Label']);
+
+        const empty = { ...plain, NameFieldsOf: () => [] };
+        expect(() => RecordNameTemplate.Resolve(source, empty)).toThrow(/neither a RecordNameTemplate nor a name field/);
+    });
+
     it('handles self-FK rules: allows base/computed column, refuses record-name and view-only virtual self-hop', () => {
         const employees = makeEntity({
             ID: EMPLOYEES_ID,

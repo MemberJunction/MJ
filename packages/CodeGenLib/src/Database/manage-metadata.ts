@@ -6312,7 +6312,7 @@ export class ManageMetadataBase {
          return { Success: true, Failures: [] };
       }
       try {
-         const lookup = RecordNameTemplate.CreateLookup(new Metadata().Entities); // global-provider-ok: codegen runs offline against a single provider
+         const lookup = RecordNameTemplateCodeGen.CreateLookup(new Metadata().Entities); // global-provider-ok: codegen runs offline against a single provider
          let plan = RecordNameTemplateCodeGen.PlanFieldSync(await this.loadRecordNameFieldSyncInputs(pool, candidates, viewFailedEntityNames), lookup);
          if (plan.MissingFieldEntityNames.length > 0) {
             // The view gained the column this run but pass 2 did not create its field (the entity was

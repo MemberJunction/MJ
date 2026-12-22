@@ -339,3 +339,61 @@ describe('pre-flight: view-only columns of the starting relation', () => {
         expect(problems[0]).toMatchObject({ EntityName: 'Application Roles', Path: 'Category', Reason: 'RootViewOnlyColumn' });
     });
 });
+
+describe('a template that reads a target whose own template was just cleared (D-24)', () => {
+    const LEFTOVER: FieldFixture = { Name: 'RecordName', IsVirtual: true, IsNameField: true, AutoUpdateIsNameField: false };
+
+    /** Roles with no template, a leftover RecordName field, and `Name` flagged as a name field or not. */
+    function installClearedRoles(rolesNameIsNameField: boolean): Map<string, EntityInfo> {
+        const roles: EntityFixture = {
+            ...ROLES,
+            Template: null,
+            Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: rolesNameIsNameField }, ROLES.Fields[2], LEFTOVER],
+        };
+        const entities = [APPLICATIONS, CATEGORIES, roles, AppRolesFixture('{ApplicationID} · {RoleID}'), RoleNotesFixture(), AppNotesFixture()].map(MakeEntity);
+        restore = InstallMetadata(entities);
+        return new Map(entities.map((e) => [e.Name, e]));
+    }
+
+    it('fails pre-flight when the leftover template column was the target\'s only name field', () => {
+        const byName = installClearedRoles(false);
+        const problems = RecordNameTemplateCodeGen.Validate([byName.get('Application Roles')!], RecordNameTemplateCodeGen.CreateLookup([...byName.values()]), []);
+
+        expect(problems).toHaveLength(1);
+        expect(problems[0]).toMatchObject({ EntityName: 'Application Roles', Path: 'RoleID', Reason: 'TargetHasNoName' });
+    });
+
+    it('fails the whole run before any view is written', () => {
+        const byName = installClearedRoles(false);
+
+        expect(() => RecordNameTemplateCodeGen.AssertValid([...byName.values()], RecordNameTemplateCodeGen.CreateLookup([...byName.values()]), []))
+            .toThrow(/targets "Roles", which has neither a RecordNameTemplate nor a name field/);
+    });
+
+    it('compiles the dependent template against the target\'s remaining name field, never the leftover column', async () => {
+        const byName = installClearedRoles(true);
+        expect(RecordNameTemplateCodeGen.Validate([...byName.values()], RecordNameTemplateCodeGen.CreateLookup([...byName.values()]), [])).toEqual([]);
+        const codegen = new ViewCodeGen(new SQLServerCodeGenProvider());
+
+        const column = codegen.TemplateColumn(byName.get('Application Roles')!, codegen.Allocator('a'));
+
+        expect(column).toContain('.[Name]');
+        expect(column).not.toContain('[RecordName] AS NVARCHAR');
+        expect(column).not.toMatch(/\.\[RecordName\]/);
+    });
+
+    it('the CodeGen lookup leaves the leftover column out of a target\'s name fields', () => {
+        const byName = installClearedRoles(true);
+        const roles = byName.get('Roles')!;
+
+        expect(RecordNameTemplate.RecordNameFieldsOf(roles).map((f) => f.Name).sort()).toEqual(['Name', 'RecordName']);
+        expect(RecordNameTemplateCodeGen.NameFieldsExcludingLeftover(roles).map((f) => f.Name)).toEqual(['Name']);
+        expect(RecordNameTemplateCodeGen.CreateLookup([...byName.values()]).NameFieldsOf!(roles).map((f) => f.Name)).toEqual(['Name']);
+    });
+
+    it('keeps a target\'s template column as a name field while its template is still set', () => {
+        const roles = MakeEntity({ ...ROLES, Template: '{Name}', Fields: [...ROLES.Fields, LEFTOVER] });
+
+        expect(RecordNameTemplateCodeGen.NameFieldsExcludingLeftover(roles).map((f) => f.Name).sort()).toEqual(['Name', 'RecordName']);
+    });
+});

@@ -311,6 +311,30 @@ export class RecordNameTemplateCodeGen {
         return field ? { Kind: 'NameField', Field: field } : { Kind: 'None' };
     }
 
+    /**
+     * The record-name lookup CodeGen resolves every template against: `entities`, with a target's
+     * name fields read without a leftover template column (D-24). Pre-flight validation, view
+     * generation and the field sync must agree on this, or a template that depends on a target whose
+     * own template was just cleared passes pre-flight, is compiled against a column the same run
+     * drops, and leaves the dependent view broken.
+     */
+    public static CreateLookup(entities: readonly EntityInfo[]): RecordNameEntityLookup {
+        return {
+            ...RecordNameTemplate.CreateLookup(entities),
+            NameFieldsOf: (entity: EntityInfo) => RecordNameTemplateCodeGen.NameFieldsExcludingLeftover(entity),
+        };
+    }
+
+    /** {@link RecordNameTemplate.RecordNameFieldsOf} without a leftover template column. */
+    public static NameFieldsExcludingLeftover(entity: EntityInfo): EntityFieldInfo[] {
+        const flagged = RecordNameTemplate.RecordNameFieldsOf(entity).filter((f) => !RecordNameTemplateCodeGen.IsLeftoverTemplateField(entity, f));
+        if (flagged.length > 0) {
+            return flagged;
+        }
+        const nameField = RecordNameTemplateCodeGen.NameFieldExcludingLeftover(entity);
+        return nameField ? [nameField] : [];
+    }
+
     /** The target's name field, skipping a leftover template column that this run's view no longer emits. */
     protected static NameFieldExcludingLeftover(target: EntityInfo): EntityFieldInfo | null {
         const nameField = target.NameField;
