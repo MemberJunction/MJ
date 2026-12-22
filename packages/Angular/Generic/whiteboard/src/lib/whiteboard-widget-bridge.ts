@@ -133,7 +133,7 @@ H.tagOf=function(e){try{return decide(!!(e&&e.isTrusted));}catch(err){return 'us
 H.agentBegin=function(){flushQueue();if(!inWindow()){windowStart=Date.now();}active++;};
 H.agentEnd=function(){active=Math.max(0,active-1);if(active>0){return;}windowEnd=Date.now()+WINDOW_MS;flushQueue();if(endTimer){clearTimeout(endTimer);}endTimer=setTimeout(function(){endTimer=null;if(!inWindow()){flushQueue();}},WINDOW_MS+1);};
 H.step=function(fn){stepDepth++;try{return fn();}finally{stepDepth--;}};
-H.silence=function(fn){silentDepth++;try{fn();}finally{setTimeout(function(){silentDepth=Math.max(0,silentDepth-1);},0);}};
+H.silence=function(fn){silentDepth++;try{fn();}finally{silentDepth=Math.max(0,silentDepth-1);}};
 H.silent=function(){return silentDepth>0;};
 H.submitTag=function(){if(H.forced){return H.forced;}if(!inWindow()){return 'user';}if(stepDepth>0||cascade){return 'agent';}if(lastInput&&lastInput.at>=windowStart){return lastInput.by;}return 'agent';};
 function noteInput(e){try{var trusted=!!e.isTrusted;lastInput={by:decide(trusted),at:Date.now()};if(!trusted&&e.type==='click'&&inWindow()&&!cascade){cascade=true;setTimeout(function(){cascade=false;},0);}}catch(err){}}

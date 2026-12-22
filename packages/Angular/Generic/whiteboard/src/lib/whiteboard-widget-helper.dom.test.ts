@@ -932,6 +932,63 @@ describe('D5/D13: automatic form state', () => {
     await vi.advanceTimersByTimeAsync(600);
     expect(states(frame).pop()).toEqual({ declared: { keep: true }, fields: null, answered: null });
   });
+
+  it('does not leak restore silence into an immediately queued operate field edit (auto-state capture fires)', async () => {
+    const frame = makeFrame(`
+      <input name="name" value="">
+    `);
+
+    // Back-to-back restoreState (with saved fields) and operate, before any setTimeout(0) can run.
+    send(frame, 'restoreState', {
+      state: JSON.stringify({ declared: null, fields: { name: 'Ada' }, answered: null })
+    });
+    const opId = send(frame, 'operate', {
+      steps: [{ target: 'name', op: 'set', value: 'Grace' }],
+      ringColor: '#123456'
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    const reply = replyTo(frame, opId);
+    expect(reply?.ok).toBe(true);
+    const savedStates = states(frame);
+    expect(savedStates.length).toBeGreaterThan(0);
+    expect(savedStates[savedStates.length - 1].fields).toEqual({ name: 'Grace' });
+  });
+
+  it('does not leak restore silence into an immediately queued operate step 0 submit or call handler submit', async () => {
+    const opFrame = makeFrame(`
+      <input name="name" value="">
+      <button type="button" id="go">Send</button>
+    `);
+    el<HTMLButtonElement>(opFrame, '#go').addEventListener('click', () => {
+      opFrame.Win.MJWhiteboard.submit({ from: 'step0' });
+    });
+
+    send(opFrame, 'restoreState', {
+      state: JSON.stringify({ declared: null, fields: { name: 'Ada' }, answered: null })
+    });
+    const opId = send(opFrame, 'operate', {
+      steps: [{ target: 'Send', op: 'click' }],
+      ringColor: '#123456'
+    });
+
+    const callFrame = makeFrame('<input name="name" value="">');
+    callFrame.Win.MJWhiteboard.onAction('submitNow', () => {
+      callFrame.Win.MJWhiteboard.submit({ from: 'call' });
+      return 'done';
+    });
+
+    send(callFrame, 'restoreState', {
+      state: JSON.stringify({ declared: null, fields: { name: 'Ada' }, answered: null })
+    });
+    const callId = send(callFrame, 'call', { action: 'submitNow', payload: null });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(replyTo(opFrame, opId)?.result?.submitted).toEqual({ from: 'step0' });
+    expect(submits(opFrame).map((s) => s.data)).toEqual([{ from: 'step0' }]);
+    expect(replyTo(callFrame, callId)).toMatchObject({ ok: true, result: { result: 'done' } });
+    expect(submits(callFrame).map((s) => s.data)).toEqual([{ from: 'call' }]);
+  });
 });
 
 // ───────────────────────────────────────────────────────────── F1 privacy + keying hardening
