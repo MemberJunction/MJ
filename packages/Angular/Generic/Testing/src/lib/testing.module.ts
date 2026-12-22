@@ -9,6 +9,8 @@ import { MJButtonDirective, MJEmptyStateComponent, MJAlertComponent, MJAccordion
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { RubricScoringFormComponent } from '@memberjunction/ng-rubrics';
 import { TestingRubricResultComponent } from './components/testing-rubric-result.component';
+import { CanaryHealthWidgetComponent } from './components/widgets/canary-health-widget.component';
+import { AICanaryPanelComponent } from './components/widgets/ai-canary-panel.component';
 
 // Components
 import { TestFeedbackDialogComponent } from './components/test-feedback-dialog.component';
@@ -45,7 +47,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     MJAccordionModule,
     ContainerDirectivesModule,
     RubricScoringFormComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    CanaryHealthWidgetComponent,
+    AICanaryPanelComponent
   ],
   exports: [
     TestFeedbackDialogComponent,
@@ -58,7 +62,9 @@ import { ExecutionContextComponent } from './components/widgets/execution-contex
     EvaluationModeToggleComponent,
     ReviewStatusIndicatorComponent,
     ExecutionContextComponent,
-    TestingRubricResultComponent
+    TestingRubricResultComponent,
+    CanaryHealthWidgetComponent,
+    AICanaryPanelComponent
   ],
   providers: [
     // TestingDialogService, TestingExecutionService, and EvaluationPreferencesService

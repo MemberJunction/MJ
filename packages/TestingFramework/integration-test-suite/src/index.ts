@@ -364,6 +364,7 @@ export * from './checks/user-views-platform.checks';
 export * from './checks/lists-and-views-graphql.checks';
 export * from './checks/ai-config-vendor-ranking.checks';
 export * from './checks/guided-tours.checks';
+export * from './checks/ai-canary-scoring.checks';
 export * from './checks/document-structure.checks';
 export * from './checks/document-structure-world';
 export * from './checks/credential-usage-stamps.checks';
