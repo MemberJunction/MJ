@@ -123,7 +123,7 @@ export class MacOSDesktopInputBackend implements INativeDesktopInputBackend {
 
     public async GetAccessibilityTree(maxDepth: number = DEFAULT_AX_MAX_DEPTH): Promise<DesktopAccessibilityNode | null> {
         await this.assertAccessibilityGranted();
-        const boundedDepth = Math.min(8, Math.max(1, Math.floor(maxDepth)));
+        const boundedDepth = Math.min(12, Math.max(1, Math.floor(maxDepth)));
         const res = await this.runner.Run('osascript', [
             '-l',
             'JavaScript',
@@ -451,32 +451,105 @@ function run(argv) {
 
 const MACOS_AX_TREE_JXA = `
 function run(argv) {
-  const maxDepth = Math.min(8, Math.max(1, parseInt(argv[0] || '4', 10) || 4));
+  const maxDepth = Math.min(12, Math.max(1, parseInt(argv[0] || '4', 10) || 4));
+  const maxNodes = 240;
+  const maxChildrenPerNode = 48;
+  const deadlineMs = Date.now() + 140;
   const se = Application('System Events');
   const front = se.applicationProcesses.whose({ frontmost: true })[0];
   if (!front || front.windows.length === 0) return 'null';
-  function walk(el, depth) {
+  const valueRoles = {
+    AXRadioButton: 1, AXCheckBox: 1, AXPopUpButton: 1, AXSlider: 1,
+    AXSwitch: 1, AXTab: 1, AXComboBox: 1, AXMenuButton: 1,
+    AXDisclosureTriangle: 1, AXIncrementor: 1, AXColorWell: 1
+  };
+  function readNode(el) {
+    let props = null;
+    try { props = el.properties(); } catch (e) {}
     let role = 'AXUnknown';
     let subrole = '';
-    let name = '';
-    try { role = String(el.role() || 'AXUnknown'); } catch (e) {}
-    try { subrole = String(el.subrole() || ''); } catch (e) {}
-    try { name = String(el.title() || el.description() || ''); } catch (e) {}
+    let title = '';
+    let desc = '';
+    let elName = '';
+    let help = '';
+    let pos = null;
+    let sz = null;
+    let enabled = undefined;
+    let focused = undefined;
+    let selected = undefined;
+    let rawVal = undefined;
+    if (props) {
+      if (props.role) role = String(props.role);
+      if (props.subrole) subrole = String(props.subrole);
+      if (props.title) title = String(props.title);
+      if (props.description) desc = String(props.description);
+      if (props.name) elName = String(props.name);
+      if (props.help) help = String(props.help);
+      if (props.position) pos = props.position;
+      if (props.size) sz = props.size;
+      if (typeof props.enabled === 'boolean') enabled = props.enabled;
+      if (typeof props.focused === 'boolean') focused = props.focused;
+      if (typeof props.selected === 'boolean') selected = props.selected;
+      rawVal = props.value;
+    } else {
+      try { role = String(el.role() || 'AXUnknown'); } catch (e) {}
+      try { subrole = String(el.subrole() || ''); } catch (e) {}
+      try { title = String(el.title() || ''); } catch (e) {}
+      try { desc = String(el.description() || ''); } catch (e) {}
+      try { pos = el.position(); } catch (e) {}
+      try { sz = el.size(); } catch (e) {}
+    }
     const isPwd = subrole === 'AXSecureTextField' || role === 'AXSecureTextField';
-    const node = { Role: role, Subrole: subrole || undefined, Name: name || undefined, IsPasswordField: isPwd };
-    if (depth < maxDepth) {
-      try {
-        const ui = el.uiElements();
-        const children = [];
-        for (let i = 0; i < Math.min(ui.length, 32); i++) {
-          children.push(walk(ui[i], depth + 1));
-        }
-        if (children.length > 0) node.Children = children;
-      } catch (e) {}
+    const primaryName = title || desc || elName || help;
+    const secondaryDesc = desc && desc !== primaryName ? desc : (help && help !== primaryName ? help : '');
+    const node = { Role: role, IsPasswordField: isPwd };
+    if (subrole) node.Subrole = subrole;
+    if (primaryName) node.Name = primaryName.slice(0, 80);
+    if (secondaryDesc && !isPwd) node.Description = secondaryDesc.slice(0, 80);
+    if (!isPwd && valueRoles[role] && rawVal !== undefined && rawVal !== null && rawVal !== '') {
+      const valStr = String(rawVal).trim();
+      if (valStr) node.Value = valStr.slice(0, 60);
+    }
+    if (enabled !== undefined) node.Enabled = enabled;
+    if (focused !== undefined) node.Focused = focused;
+    if (selected !== undefined) {
+      node.Selected = selected;
+    } else if (!isPwd && (role === 'AXRadioButton' || role === 'AXCheckBox' || role === 'AXSwitch') && (rawVal === 1 || rawVal === true)) {
+      node.Selected = true;
+    }
+    if (pos && sz && Number(sz[0]) > 0 && Number(sz[1]) > 0) {
+      node.Bounds = {
+        X: Math.round(Number(pos[0])),
+        Y: Math.round(Number(pos[1])),
+        Width: Math.round(Number(sz[0])),
+        Height: Math.round(Number(sz[1]))
+      };
     }
     return node;
   }
-  return JSON.stringify(walk(front.windows[0], 0));
+  const rootEl = front.windows[0];
+  const rootNode = readNode(rootEl);
+  const queue = [{ el: rootEl, node: rootNode, depth: 0 }];
+  let visited = 1;
+  let qIdx = 0;
+  while (qIdx < queue.length && visited < maxNodes && Date.now() < deadlineMs) {
+    const cur = queue[qIdx++];
+    if (cur.depth >= maxDepth) continue;
+    let ui = null;
+    try { ui = cur.el.uiElements(); } catch (e) {}
+    if (!ui || ui.length === 0) continue;
+    const children = [];
+    const limit = Math.min(ui.length, maxChildrenPerNode);
+    for (let i = 0; i < limit && visited < maxNodes && Date.now() < deadlineMs; i++) {
+      const childEl = ui[i];
+      const childNode = readNode(childEl);
+      children.push(childNode);
+      visited++;
+      queue.push({ el: childEl, node: childNode, depth: cur.depth + 1 });
+    }
+    if (children.length > 0) cur.node.Children = children;
+  }
+  return JSON.stringify(rootNode);
 }
 `.trim();
 
