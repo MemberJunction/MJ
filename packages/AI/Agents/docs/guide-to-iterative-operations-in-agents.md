@@ -368,7 +368,7 @@ The LLM can then process these results in the next step.
 | `collectionPath` | string | Yes | - | Path to array in payload (e.g., "payload.items") |
 | `itemVariable` | string | No | "item" | Variable name for current item |
 | `indexVariable` | string | No | "index" | Variable name for loop counter |
-| `maxIterations` | number | No | 1000 | Max iterations (undefined=1000, 0=unlimited, >0=limit) |
+| `maxIterations` | number | No | 1000 | Max iterations (`undefined` = default limit, 1000 per `ForEachOperation` or resolved `ForEachMaxIterations` runtime ceiling; any other value is the limit, including `0` = zero iterations, `> 0` = specified limit) |
 | `continueOnError` | boolean | No | false | Continue if an iteration fails |
 
 ### While Configuration
@@ -378,18 +378,20 @@ The LLM can then process these results in the next step.
 | `type` | string | Yes | - | Must be "While" |
 | `condition` | string | Yes | - | Boolean expression (e.g., "payload.count < 5") |
 | `itemVariable` | string | No | "attempt" | Variable name for attempt context |
-| `maxIterations` | number | No | 100 | Max iterations (undefined=100, 0=unlimited, >0=limit) |
+| `maxIterations` | number | No | 100 | Max iterations (`undefined` = default limit, 100 per `WhileOperation` or resolved `WhileLoopMaxIterations` runtime ceiling; any other value is the limit, including `0` = zero iterations, `> 0` = specified limit) |
 | `continueOnError` | boolean | No | false | Continue if an iteration fails |
 | `delayBetweenIterationsMs` | number | No | 0 | Delay in milliseconds between iterations (useful for polling) |
 
 ### MaxIterations Behavior
 
+Both `ForEach` and `While` treat `maxIterations` as an upper bound (never as unlimited):
+
 | Value | Behavior |
 |-------|----------|
-| `undefined` | Use safe default (ForEach: 1000, While: 100) |
-| `0` | Unlimited iterations (⚠️ dangerous, use with caution) |
-| `> 0` | Use specified limit |
-| `< 0` | Validation error |
+| `undefined` | Use default limit (resolved runtime limit `ForEachMaxIterations` / `WhileLoopMaxIterations`, falling back to `1_000_000` in `CODE_FALLBACK_LIMITS`; `ForEachOperation` / `WhileOperation` JSDoc notes legacy defaults of 1000 / 100) |
+| `0` | Zero iterations (loop body does not execute — `0` does **not** mean unlimited) |
+| `> 0` | Use specified limit (capped by the resolved runtime limit in `TaskLoopExecutor`) |
+| `< 0` | Zero iterations in sequential ForEach, While, and `TaskLoopExecutor` (which clamps via `Math.max(0, Math.floor(maxIterations))`); avoid negative values (in parallel ForEach, `collection.slice(0, negative)` uses JS negative-index slicing) |
 
 ---
 
@@ -495,11 +497,11 @@ When resolving a mapping value like `"customer.email"`:
     "maxIterations": 1000  // Explicit limit
 }
 
-// Dangerous: Unlimited
+// Zero iterations: Disables loop execution (does NOT mean unlimited)
 {
     "type": "ForEach",
     "collectionPath": "records",
-    "maxIterations": 0  // ⚠️ No limit - use only if you're certain
+    "maxIterations": 0  // Runs 0 iterations — omit maxIterations to use the default limit
 }
 ```
 
