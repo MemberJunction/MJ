@@ -2,13 +2,17 @@
  * @fileoverview Bounded-concurrency `TrialScheduler` for repeated/parallel test evaluations.
  *
  * Honors `maxConcurrency`, `kTrials`, `passAtKValues`, `budgetCapUSD` (checked BEFORE spawning
- * each new trial so budgets cannot run away under concurrency), deterministic `seed` derivation,
- * and `AbortSignal` propagation. Computes unbiased `pass@k`, `pass^k`, median/p95 latency,
- * total cost USD, and non-double-counted `ParallelParent` cost projection.
+ * each new trial so budgets cannot run away under concurrency; when no estimate is supplied,
+ * probes trial 1 sequentially to seed the reservation from observed cost), deterministic
+ * provenance `seed` derivation, and `AbortSignal` propagation. Computes unbiased `pass@k`,
+ * `pass^k`, median/p95 latency, total cost USD, and non-double-counted `ParallelParent`
+ * cost projection.
  *
  * @module @memberjunction/testing-engine
  */
 
+import { randomUUID } from 'crypto';
+import { LogError } from '@memberjunction/core';
 import {
     ComputeTrialSummaryStats,
     DeriveTrialSeed,
@@ -26,15 +30,36 @@ export const DEFAULT_TRIAL_MAX_CONCURRENCY = 1; // Sequential execution preserve
 /** Default minimum inter-trial stagger when running strictly sequentially without an override. */
 export const DEFAULT_SEQUENTIAL_TRIAL_DELAY_MS = 100; // Matches existing TestEngine rate-limit cushion
 
+/** Floating-point tolerance for USD budget cap comparisons. */
+const BUDGET_EPSILON = 1e-12; // Prevents IEEE-754 rounding noise (e.g. 0.05 * 3) from falsely tripping caps
+
+/** Mutable cost ledger shared across runs when enforcing a suite-level budget cap. */
+export interface TrialBudgetLedger {
+    /** Settled USD spend accumulated across all runs sharing this ledger. */
+    SpentUSD: number;
+    /** In-flight USD reservations currently held by active trials. */
+    ReservedUSD: number;
+    /** Highest single-trial cost observed across runs sharing this ledger. */
+    MaxObservedCostUSD: number;
+}
+
+/** Creates an empty {@link TrialBudgetLedger}. */
+export function CreateTrialBudgetLedger(): TrialBudgetLedger {
+    return { SpentUSD: 0, ReservedUSD: 0, MaxObservedCostUSD: 0 };
+}
+
 /** Descriptor handed to the caller's per-trial executor callback. */
 export interface ScheduledTrialContext {
     /** 1-based trial index (`1 <= index <= total`). */
     Index: number;
     /** Total requested trials (`kTrials`). */
     Total: number;
-    /** Identifier linking all trials in this batch. */
+    /** Unique UUID-based identifier linking all trials in this batch. */
     ParentTrialGroupId: string;
-    /** Deterministic unsigned 32-bit seed derived from the scheduler's base seed (when set). */
+    /**
+     * Deterministic unsigned 32-bit provenance seed derived from the scheduler's base seed
+     * (when set). Recorded for audit/correlation; built-in drivers do not apply it to sampling.
+     */
     Seed?: number;
     /** `AbortSignal` reflecting external cancellation or budget-cap termination. */
     AbortSignal: AbortSignal;
@@ -50,58 +75,171 @@ export interface TrialSchedulerOptions {
     MaxConcurrency?: number;
     /** Values of `k` to include in `PassAtK` / `PassHatK` summary statistics. */
     PassAtKValues?: readonly number[];
-    /** Cumulative USD budget cap enforced BEFORE spawning any new trial. */
+    /**
+     * Cumulative USD budget cap enforced BEFORE spawning any new trial. Scoped to this `Run()`
+     * call unless `BudgetLedger` is shared across multiple runs (e.g., across a suite run).
+     */
     BudgetCapUSD?: number;
     /** Conservative estimated cost reserved per in-flight trial for pre-spawn budget checks. */
     EstimatedCostPerTrialUSD?: number;
-    /** Optional base seed for deterministic per-trial seed derivation. */
+    /** Optional shared ledger so a single `BudgetCapUSD` spans multiple `Run()` calls in a suite. */
+    BudgetLedger?: TrialBudgetLedger;
+    /**
+     * Optional base seed for deterministic per-trial provenance seed derivation.
+     * Does not affect `ParentTrialGroupId` uniqueness; recorded for audit/correlation only.
+     */
     Seed?: number;
     /** Optional external cancellation signal. */
     AbortSignal?: AbortSignal;
-    /** Optional trial group ID (generated deterministically/uniquely when omitted). */
+    /** Optional explicit trial group ID (unique UUID generated when omitted). */
     ParentTrialGroupId?: string;
     /** Optional delay between sequential trial spawns in ms (used only when MaxConcurrency === 1). */
     SequentialDelayMs?: number;
     /** Optional synthetic parent summary cost record(s) to verify zero double-counting during projection. */
     ExistingParentSummaryRuns?: readonly CostProjectionRunInput[];
+    /** Optional test metadata stamped onto synthetic `'Error'` or `'Skipped'` results. */
+    TestId?: string;
+    TestName?: string;
+    TargetType?: string;
 }
 
 /** Aggregate outcome returned by {@link TrialScheduler.Run}. */
 export interface TrialSchedulerResult {
-    /** Trial group identifier shared by all spawned trials. */
+    /** Trial group identifier shared by all trials in this batch. */
     ParentTrialGroupId: string;
-    /** Ordered trial results sorted by 1-based trial index. */
+    /** Ordered trial results sorted by 1-based trial index, including `'Error'` and unspawned `'Skipped'` rows. */
     Results: TestRunResult[];
-    /** Statistical summary (`pass@k`, `pass^k`, median/p95 latency, total cost). */
+    /** Statistical summary (`pass@k`, `pass^k`, median/p95 latency, total cost) over spawned trials. */
     Summary: TrialSummaryStats;
-    /** Non-double-counted `ParallelParent` cost projection across all trial results. */
+    /** Non-double-counted `ParallelParent` cost projection across all spawned trial results. */
     ParentCostProjection: ParallelParentCostProjection;
     /** Peak simultaneous in-flight trials observed during execution. */
     PeakConcurrency: number;
-    /** Number of trials spawned and completed. */
+    /** Number of trials spawned and settled (including thrown trials converted to `'Error'`). */
     CompletedCount: number;
+    /** Number of spawned trials that threw and were converted into `'Error'` results. */
+    ErrorCount: number;
     /** Number of trials NOT spawned due to budget cap or abort. */
     SkippedCount: number;
-    /** True when the pre-spawn budget guard halted launching further trials. */
+    /** True when the pre-spawn budget guard stopped further trials or final spend exceeded the cap. */
     BudgetExceeded: boolean;
     /** True when external `AbortSignal` halted launching further trials. */
     Aborted: boolean;
+    /** True when one or more trials were left unspawned due to budget cap or abort. */
+    Truncated: boolean;
+    /** Reason trials were left unspawned, when `Truncated` is true. */
+    TruncationReason?: 'budget' | 'abort';
+}
+
+interface SchedulerState {
+    nextIndex: number;
+    inFlight: number;
+    peakConcurrency: number;
+    budgetExceeded: boolean;
+    aborted: boolean;
+    stopReason?: 'budget' | 'abort';
+    errorCount: number;
+    executedResults: Map<number, TestRunResult>;
 }
 
 /**
- * Generates a compact unique trial group identifier without adding runtime dependencies.
+ * Generates a unique trial group identifier independent of any seed.
  */
-function createTrialGroupId(seed?: number): string {
-    if (typeof seed === 'number' && Number.isFinite(seed)) {
-        return `trial-group-${DeriveTrialSeed(seed, 0).toString(16)}`;
-    }
-    const randomPart = Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, '0');
-    return `trial-group-${Date.now().toString(16)}-${randomPart}`;
+function createTrialGroupId(): string {
+    return `trial-group-${randomUUID()}`;
+}
+
+function deriveTrialMetadata(
+    trialIndex: number,
+    kTrials: number,
+    parentTrialGroupId: string,
+    baseSeed: number | undefined
+): { seed?: number; metadata: TrialRunMetadata } {
+    const seed = typeof baseSeed === 'number' && Number.isFinite(baseSeed)
+        ? DeriveTrialSeed(baseSeed, trialIndex)
+        : undefined;
+    const metadata: TrialRunMetadata = {
+        index: trialIndex,
+        total: kTrials,
+        parentTrialGroupId,
+        ...(seed !== undefined ? { seed } : {}),
+    };
+    return { seed, metadata };
+}
+
+function createErrorTrialResult(
+    err: unknown,
+    trialIndex: number,
+    metadata: TrialRunMetadata,
+    startedAt: Date,
+    completedAt: Date,
+    options: TrialSchedulerOptions
+): TestRunResult {
+    const errorMessage = err instanceof Error ? err.message : String(err);
+    return {
+        testRunId: '',
+        testId: options.TestId ?? '',
+        testName: options.TestName ?? '',
+        status: 'Error',
+        score: 0,
+        passedChecks: 0,
+        failedChecks: 0,
+        totalChecks: 0,
+        oracleResults: [],
+        targetType: options.TargetType ?? 'Unknown',
+        targetLogId: '',
+        durationMs: Math.max(0, completedAt.getTime() - startedAt.getTime()),
+        totalCost: 0,
+        startedAt,
+        completedAt,
+        errorMessage,
+        ...(trialIndex > 1 ? { sequence: trialIndex } : {}),
+        trial: metadata,
+    };
+}
+
+function createSkippedTrialResult(
+    trialIndex: number,
+    kTrials: number,
+    parentTrialGroupId: string,
+    baseSeed: number | undefined,
+    reason: 'budget' | 'abort',
+    budgetCap: number | null,
+    options: TrialSchedulerOptions
+): TestRunResult {
+    const now = new Date();
+    const { metadata } = deriveTrialMetadata(trialIndex, kTrials, parentTrialGroupId, baseSeed);
+    const errorMessage = reason === 'abort'
+        ? 'Skipped: aborted by AbortSignal before trial started'
+        : budgetCap !== null
+            ? `Skipped: budget cap ($${budgetCap.toFixed(4)}) exceeded before trial started`
+            : 'Skipped: budget cap exceeded before trial started';
+    return {
+        testRunId: '',
+        testId: options.TestId ?? '',
+        testName: options.TestName ?? '',
+        status: 'Skipped',
+        score: 0,
+        passedChecks: 0,
+        failedChecks: 0,
+        totalChecks: 0,
+        oracleResults: [],
+        targetType: options.TargetType ?? 'Unknown',
+        targetLogId: '',
+        durationMs: 0,
+        totalCost: 0,
+        startedAt: now,
+        completedAt: now,
+        errorMessage,
+        ...(trialIndex > 1 ? { sequence: trialIndex } : {}),
+        trial: metadata,
+    };
 }
 
 /**
- * Bounded-concurrency trial runner with deterministic seeds, pre-spawn USD budget guarding,
- * abort propagation, and exact combinatorial `pass@k` / `pass^k` / `ParallelParent` accounting.
+ * Bounded-concurrency trial runner with deterministic provenance seeds, pre-spawn USD budget
+ * guarding (probe-first when no estimate is provided), abort propagation, explicit error and
+ * skip result accounting, and exact combinatorial `pass@k` / `pass^k` / `ParallelParent` math.
  */
 export class TrialScheduler {
     /**
@@ -114,60 +252,104 @@ export class TrialScheduler {
     ): Promise<TrialSchedulerResult> {
         const kTrials = Math.max(0, Math.floor(options.KTrials));
         const maxConcurrency = Math.max(1, Math.min(kTrials || 1, Math.floor(options.MaxConcurrency ?? DEFAULT_TRIAL_MAX_CONCURRENCY)));
-        const parentTrialGroupId = options.ParentTrialGroupId?.trim() || createTrialGroupId(options.Seed);
+        const parentTrialGroupId = options.ParentTrialGroupId?.trim() || createTrialGroupId();
         const passAtKValues = this.resolvePassAtKValues(kTrials, options.PassAtKValues);
         const budgetCap = typeof options.BudgetCapUSD === 'number' && Number.isFinite(options.BudgetCapUSD) && options.BudgetCapUSD >= 0
             ? options.BudgetCapUSD
             : null;
-        const estimatedCost = typeof options.EstimatedCostPerTrialUSD === 'number' && Number.isFinite(options.EstimatedCostPerTrialUSD) && options.EstimatedCostPerTrialUSD > 0
+        const explicitEstimate = typeof options.EstimatedCostPerTrialUSD === 'number' && Number.isFinite(options.EstimatedCostPerTrialUSD) && options.EstimatedCostPerTrialUSD > 0
             ? options.EstimatedCostPerTrialUSD
             : 0;
+        const ledger = options.BudgetLedger ?? CreateTrialBudgetLedger();
         const sequentialDelayMs = options.SequentialDelayMs ?? 0;
 
         const internalController = new AbortController();
         const detachAbort = this.linkExternalAbort(options.AbortSignal, internalController);
 
-        const state = {
+        const state: SchedulerState = {
             nextIndex: 1,
             inFlight: 0,
             peakConcurrency: 0,
-            spentUSD: 0,
-            reservedUSD: 0,
             budgetExceeded: false,
             aborted: options.AbortSignal?.aborted === true,
-            results: new Map<number, TestRunResult>(),
-            errors: [] as Error[],
+            stopReason: options.AbortSignal?.aborted === true ? 'abort' : undefined,
+            errorCount: 0,
+            executedResults: new Map<number, TestRunResult>(),
         };
+
+        const getEffectiveEstimate = (): number =>
+            explicitEstimate > 0 ? explicitEstimate : ledger.MaxObservedCostUSD;
 
         try {
             if (kTrials > 0 && !state.aborted) {
-                const workerCount = Math.min(maxConcurrency, kTrials);
-                const workers = Array.from({ length: workerCount }, () =>
-                    this.runWorker(
-                        kTrials,
-                        parentTrialGroupId,
-                        budgetCap,
-                        estimatedCost,
-                        options.Seed,
-                        maxConcurrency === 1 ? sequentialDelayMs : 0,
-                        internalController,
-                        state,
-                        executeTrial
-                    )
-                );
-                await Promise.all(workers);
+                const zeroBudgetBlocked = budgetCap !== null && budgetCap <= BUDGET_EPSILON;
+                if (zeroBudgetBlocked) {
+                    state.budgetExceeded = true;
+                    state.stopReason = 'budget';
+                } else {
+                    const needsProbe = budgetCap !== null && explicitEstimate === 0 && ledger.MaxObservedCostUSD === 0 && kTrials > 1 && maxConcurrency > 1;
+                    if (needsProbe && this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, internalController)) {
+                        const probeIndex = state.nextIndex++;
+                        await this.executeSingleTrial(
+                            probeIndex, kTrials, parentTrialGroupId, options, ledger,
+                            getEffectiveEstimate(), internalController, state, executeTrial
+                        );
+                    }
+
+                    if (state.nextIndex <= kTrials) {
+                        const remaining = kTrials - state.nextIndex + 1;
+                        const workerCount = Math.min(maxConcurrency, remaining);
+                        const workers = Array.from({ length: workerCount }, () =>
+                            this.runWorker(
+                                kTrials, parentTrialGroupId, budgetCap, getEffectiveEstimate,
+                                ledger, options, maxConcurrency === 1 ? sequentialDelayMs : 0,
+                                internalController, state, executeTrial
+                            )
+                        );
+                        await Promise.all(workers);
+                    }
+                }
             }
         } finally {
             detachAbort();
         }
 
-        const orderedResults = [...state.results.entries()]
+        if (budgetCap !== null && ledger.SpentUSD > budgetCap + BUDGET_EPSILON) {
+            state.budgetExceeded = true;
+            state.stopReason = state.stopReason ?? 'budget';
+        }
+
+        return this.buildResult(kTrials, parentTrialGroupId, passAtKValues, budgetCap, options, state);
+    }
+
+    private buildResult(
+        kTrials: number,
+        parentTrialGroupId: string,
+        passAtKValues: number[],
+        budgetCap: number | null,
+        options: TrialSchedulerOptions,
+        state: SchedulerState
+    ): TrialSchedulerResult {
+        const executedOrdered = [...state.executedResults.entries()]
+            .sort(([a], [b]) => a - b)
+            .map(([, r]) => r);
+
+        const skipReason: 'budget' | 'abort' = state.stopReason ?? (state.aborted ? 'abort' : 'budget');
+        const allResults = new Map<number, TestRunResult>(state.executedResults);
+        let skippedCount = 0;
+        for (let idx = 1; idx <= kTrials; idx++) {
+            if (!allResults.has(idx)) {
+                skippedCount++;
+                allResults.set(idx, createSkippedTrialResult(idx, kTrials, parentTrialGroupId, options.Seed, skipReason, budgetCap, options));
+            }
+        }
+        const orderedResults = [...allResults.entries()]
             .sort(([a], [b]) => a - b)
             .map(([, r]) => r);
 
         const projectionInputs: CostProjectionRunInput[] = [
             ...(options.ExistingParentSummaryRuns ?? []),
-            ...orderedResults.map((r) => ({
+            ...executedOrdered.map((r) => ({
                 TestRunId: r.testRunId,
                 CostUSD: r.totalCost,
                 ParentTrialGroupId: r.trial?.parentTrialGroupId ?? parentTrialGroupId,
@@ -177,7 +359,7 @@ export class TrialScheduler {
         const parentCostProjection = ProjectParallelParentCost(projectionInputs);
 
         const summary = ComputeTrialSummaryStats(
-            orderedResults.map((r) => ({
+            executedOrdered.map((r) => ({
                 Passed: r.status === 'Passed',
                 DurationMs: r.durationMs,
                 CostUSD: r.totalCost,
@@ -186,20 +368,20 @@ export class TrialScheduler {
         );
         summary.TotalCostUSD = parentCostProjection.TotalCostUSD;
 
-        if (state.errors.length > 0 && orderedResults.length === 0) {
-            throw state.errors[0];
-        }
-
+        const truncated = skippedCount > 0 && (state.budgetExceeded || state.aborted);
         return {
             ParentTrialGroupId: parentTrialGroupId,
             Results: orderedResults,
             Summary: summary,
             ParentCostProjection: parentCostProjection,
             PeakConcurrency: state.peakConcurrency,
-            CompletedCount: orderedResults.length,
-            SkippedCount: Math.max(0, kTrials - orderedResults.length),
+            CompletedCount: executedOrdered.length,
+            ErrorCount: state.errorCount,
+            SkippedCount: skippedCount,
             BudgetExceeded: state.budgetExceeded,
             Aborted: state.aborted,
+            Truncated: truncated,
+            ...(truncated ? { TruncationReason: skipReason } : {}),
         };
     }
 
@@ -230,21 +412,25 @@ export class TrialScheduler {
     private canSpawnNext(
         budgetCap: number | null,
         estimatedCost: number,
-        state: { spentUSD: number; reservedUSD: number; budgetExceeded: boolean; aborted: boolean },
+        ledger: TrialBudgetLedger,
+        state: SchedulerState,
         controller: AbortController
     ): boolean {
         if (controller.signal.aborted) {
             state.aborted = true;
+            state.stopReason = state.stopReason ?? 'abort';
             return false;
         }
         if (budgetCap !== null) {
-            const projected = state.spentUSD + state.reservedUSD + estimatedCost;
-            // Enforce strictly before spawning so concurrent workers cannot overrun the cap.
-            const overBudget = estimatedCost > 0
-                ? projected > budgetCap + 1e-12
-                : state.spentUSD >= budgetCap - 1e-12;
+            const projected = ledger.SpentUSD + ledger.ReservedUSD + estimatedCost;
+            const overBudget = budgetCap <= BUDGET_EPSILON
+                ? true
+                : estimatedCost > 0
+                    ? projected > budgetCap + BUDGET_EPSILON
+                    : ledger.SpentUSD >= budgetCap - BUDGET_EPSILON;
             if (overBudget) {
                 state.budgetExceeded = true;
+                state.stopReason = state.stopReason ?? 'budget';
                 return false;
             }
         }
@@ -255,25 +441,16 @@ export class TrialScheduler {
         kTrials: number,
         parentTrialGroupId: string,
         budgetCap: number | null,
-        estimatedCost: number,
-        baseSeed: number | undefined,
+        getEffectiveEstimate: () => number,
+        ledger: TrialBudgetLedger,
+        options: TrialSchedulerOptions,
         sequentialDelayMs: number,
         controller: AbortController,
-        state: {
-            nextIndex: number;
-            inFlight: number;
-            peakConcurrency: number;
-            spentUSD: number;
-            reservedUSD: number;
-            budgetExceeded: boolean;
-            aborted: boolean;
-            results: Map<number, TestRunResult>;
-            errors: Error[];
-        },
+        state: SchedulerState,
         executeTrial: (ctx: ScheduledTrialContext) => Promise<TestRunResult>
     ): Promise<void> {
         while (state.nextIndex <= kTrials) {
-            if (!this.canSpawnNext(budgetCap, estimatedCost, state, controller)) {
+            if (!this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, controller)) {
                 return;
             }
 
@@ -282,46 +459,66 @@ export class TrialScheduler {
                 const cancelled = await this.waitWithAbort(sequentialDelayMs, controller.signal);
                 if (cancelled) {
                     state.aborted = true;
+                    state.stopReason = state.stopReason ?? 'abort';
                     return;
                 }
-                if (!this.canSpawnNext(budgetCap, estimatedCost, state, controller)) {
+                if (!this.canSpawnNext(budgetCap, getEffectiveEstimate(), ledger, state, controller)) {
                     return;
                 }
             }
 
-            const seed = typeof baseSeed === 'number' && Number.isFinite(baseSeed)
-                ? DeriveTrialSeed(baseSeed, trialIndex)
-                : undefined;
-            const trialMetadata: TrialRunMetadata = {
-                index: trialIndex,
-                total: kTrials,
-                parentTrialGroupId,
-                ...(seed !== undefined ? { seed } : {}),
-            };
+            await this.executeSingleTrial(
+                trialIndex, kTrials, parentTrialGroupId, options, ledger,
+                getEffectiveEstimate(), controller, state, executeTrial
+            );
+        }
+    }
 
-            state.inFlight++;
-            state.peakConcurrency = Math.max(state.peakConcurrency, state.inFlight);
-            state.reservedUSD += estimatedCost;
+    private async executeSingleTrial(
+        trialIndex: number,
+        kTrials: number,
+        parentTrialGroupId: string,
+        options: TrialSchedulerOptions,
+        ledger: TrialBudgetLedger,
+        reservation: number,
+        controller: AbortController,
+        state: SchedulerState,
+        executeTrial: (ctx: ScheduledTrialContext) => Promise<TestRunResult>
+    ): Promise<void> {
+        const { seed, metadata } = deriveTrialMetadata(trialIndex, kTrials, parentTrialGroupId, options.Seed);
+        const startedAt = new Date();
 
-            try {
-                const result = await executeTrial({
-                    Index: trialIndex,
-                    Total: kTrials,
-                    ParentTrialGroupId: parentTrialGroupId,
-                    Seed: seed,
-                    AbortSignal: controller.signal,
-                    TrialMetadata: trialMetadata,
-                });
-                const cost = Number.isFinite(result.totalCost) && result.totalCost > 0 ? result.totalCost : 0;
-                state.spentUSD += cost;
-                result.trial = result.trial ?? trialMetadata;
-                state.results.set(trialIndex, result);
-            } catch (err) {
-                state.errors.push(err instanceof Error ? err : new Error(String(err)));
-            } finally {
-                state.reservedUSD = Math.max(0, state.reservedUSD - estimatedCost);
-                state.inFlight--;
+        state.inFlight++;
+        state.peakConcurrency = Math.max(state.peakConcurrency, state.inFlight);
+        ledger.ReservedUSD += reservation;
+
+        try {
+            const result = await executeTrial({
+                Index: trialIndex,
+                Total: kTrials,
+                ParentTrialGroupId: parentTrialGroupId,
+                Seed: seed,
+                AbortSignal: controller.signal,
+                TrialMetadata: metadata,
+            });
+            const cost = Number.isFinite(result.totalCost) && result.totalCost > 0 ? result.totalCost : 0;
+            ledger.SpentUSD += cost;
+            if (cost > ledger.MaxObservedCostUSD) {
+                ledger.MaxObservedCostUSD = cost;
             }
+            result.trial = result.trial ?? metadata;
+            state.executedResults.set(trialIndex, result);
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            LogError(`[TrialScheduler] Trial ${trialIndex}/${kTrials} threw an error — recording as Error result`, undefined, error);
+            state.errorCount++;
+            state.executedResults.set(
+                trialIndex,
+                createErrorTrialResult(error, trialIndex, metadata, startedAt, new Date(), options)
+            );
+        } finally {
+            ledger.ReservedUSD = Math.max(0, ledger.ReservedUSD - reservation);
+            state.inFlight--;
         }
     }
 

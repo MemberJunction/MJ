@@ -42,12 +42,12 @@ export interface ParetoWidgetCandidate extends ParetoCandidate {
   RoleLabel?: string;
 }
 
-/** Persisted UI preferences stored via `UserInfoEngine.Instance`. */
+/** Persisted UI preferences stored via `UserInfoEngine.Instance` (only user-changed keys are written). */
 export interface ParetoWidgetPreferences {
-  SelectedPassK: number;
-  ShowDominated: boolean;
-  ShowLabels: boolean;
-  MinimizeLatency: boolean;
+  SelectedPassK?: number;
+  ShowDominated?: boolean;
+  ShowLabels?: boolean;
+  MinimizeLatency?: boolean;
 }
 
 /** Plot coordinate view-model for one rendered SVG point. */
@@ -72,13 +72,6 @@ const PAD_TOP = 24; // Top breathing room
 const PAD_BOTTOM = 52; // Bottom axis + caption gutter
 const DEFAULT_PASS_K = 1; // Default pass@k metric selection
 const DEFAULT_TICKS = 4; // Number of grid intervals on each axis
-
-const DEFAULT_PREFS: ParetoWidgetPreferences = {
-  SelectedPassK: DEFAULT_PASS_K,
-  ShowDominated: true,
-  ShowLabels: true,
-  MinimizeLatency: false,
-};
 
 @Component({
   standalone: true,
@@ -132,8 +125,9 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
   public YTicks: Array<{ Y: number; Label: string }> = [];
   public XTicks: Array<{ X: number; Label: string }> = [];
   public AvailablePassKValues: number[] = [];
+  public MissingPassKCount = 0;
   public HoveredPoint: ParetoPlotPoint | null = null;
-  public Prefs: ParetoWidgetPreferences = { ...DEFAULT_PREFS };
+  public Prefs: ParetoWidgetPreferences = {};
   public ScaleIsFraction = false;
 
   public ngOnInit(): void {
@@ -233,13 +227,21 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
     }
     this.AvailablePassKValues = [...ks].sort((a, b) => a - b);
 
-    const projected: ParetoWidgetCandidate[] = this.Candidates.map((c) => {
-      const kAcc = c.PassAtKByK?.[this.SelectedPassK];
-      return {
-        ...c,
-        Accuracy: typeof kAcc === 'number' && Number.isFinite(kAcc) ? kAcc : c.Accuracy,
-      };
-    });
+    let missingPassK = 0;
+    const projected: ParetoWidgetCandidate[] = [];
+    for (const c of this.Candidates) {
+      if (c.PassAtKByK) {
+        const kAcc = c.PassAtKByK[this.SelectedPassK];
+        if (typeof kAcc !== 'number' || !Number.isFinite(kAcc)) {
+          missingPassK++;
+          continue;
+        }
+        projected.push({ ...c, Accuracy: kAcc });
+      } else {
+        projected.push({ ...c });
+      }
+    }
+    this.MissingPassKCount = missingPassK;
 
     if (projected.length === 0) {
       this.FrontierResult = null;
@@ -348,21 +350,33 @@ export class ParetoFrontierWidgetComponent extends BaseAngularComponent implemen
         return;
       }
       const parsed = JSON.parse(raw) as Partial<ParetoWidgetPreferences>;
-      this.Prefs = {
-        SelectedPassK: typeof parsed.SelectedPassK === 'number' && parsed.SelectedPassK >= 1 ? parsed.SelectedPassK : DEFAULT_PREFS.SelectedPassK,
-        ShowDominated: typeof parsed.ShowDominated === 'boolean' ? parsed.ShowDominated : DEFAULT_PREFS.ShowDominated,
-        ShowLabels: typeof parsed.ShowLabels === 'boolean' ? parsed.ShowLabels : DEFAULT_PREFS.ShowLabels,
-        MinimizeLatency: typeof parsed.MinimizeLatency === 'boolean' ? parsed.MinimizeLatency : DEFAULT_PREFS.MinimizeLatency,
-      };
-      this.ShowDominated = this.Prefs.ShowDominated;
-      this.ShowLabels = this.Prefs.ShowLabels;
-      this.MinimizeLatency = this.Prefs.MinimizeLatency;
+      if (!parsed || typeof parsed !== 'object') {
+        return;
+      }
+      const loaded: ParetoWidgetPreferences = {};
+      if (typeof parsed.SelectedPassK === 'number' && Number.isFinite(parsed.SelectedPassK) && parsed.SelectedPassK >= 1) {
+        loaded.SelectedPassK = parsed.SelectedPassK;
+        this.SelectedPassK = parsed.SelectedPassK;
+      }
+      if (typeof parsed.ShowDominated === 'boolean') {
+        loaded.ShowDominated = parsed.ShowDominated;
+        this.ShowDominated = parsed.ShowDominated;
+      }
+      if (typeof parsed.ShowLabels === 'boolean') {
+        loaded.ShowLabels = parsed.ShowLabels;
+        this.ShowLabels = parsed.ShowLabels;
+      }
+      if (typeof parsed.MinimizeLatency === 'boolean') {
+        loaded.MinimizeLatency = parsed.MinimizeLatency;
+        this.MinimizeLatency = parsed.MinimizeLatency;
+      }
+      this.Prefs = loaded;
     } catch {
-      this.Prefs = { ...DEFAULT_PREFS };
+      this.Prefs = {};
     }
   }
 
-  private updatePreferences(patch: Partial<ParetoWidgetPreferences>): void {
+  private updatePreferences(patch: ParetoWidgetPreferences): void {
     this.Prefs = { ...this.Prefs, ...patch };
     try {
       UserInfoEngine.Instance.SetSettingDebounced(PARETO_WIDGET_PREFS_KEY, JSON.stringify(this.Prefs));

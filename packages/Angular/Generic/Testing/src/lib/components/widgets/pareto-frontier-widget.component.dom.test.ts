@@ -138,4 +138,43 @@ describe('ParetoFrontierWidgetComponent (DOM)', () => {
     expect(localSet).not.toHaveBeenCalled();
     localSet.mockRestore();
   });
+
+  it('restores saved SelectedPassK without overwriting unstored host inputs (PR-9) and uses role="group" (PR-12)', () => {
+    getSettingSpy.mockReturnValue(JSON.stringify({ SelectedPassK: 5 }));
+    TestBed.configureTestingModule({
+      imports: [ParetoFrontierWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(ParetoFrontierWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Candidates = makeCandidates();
+    comp.ShowDominated = false;
+    comp.ShowLabels = false;
+    fixture.detectChanges();
+
+    expect(comp.SelectedPassK).toBe(5);
+    expect(comp.ShowDominated).toBe(false);
+    expect(comp.ShowLabels).toBe(false);
+
+    const svg = fixture.nativeElement.querySelector('svg.pfw-svg') as SVGElement;
+    expect(svg.getAttribute('role')).toBe('group');
+    expect(svg.getAttribute('aria-label')).toContain('pass@5');
+  });
+
+  it('shows dash badge when a candidate omits the selected pass@k (PR-7)', () => {
+    TestBed.configureTestingModule({
+      imports: [ParetoFrontierWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(ParetoFrontierWidgetComponent);
+    const comp = fixture.componentInstance;
+    comp.Candidates = [
+      { Id: 'full', Label: 'Full', CostUSD: 0.02, Accuracy: 0.9, PassAtKByK: { 1: 0.9, 5: 0.99 } },
+      { Id: 'truncated', Label: 'Truncated', CostUSD: 0.01, Accuracy: 0.8, PassAtKByK: { 1: 0.8 } },
+    ];
+    comp.SelectedPassK = 5;
+    fixture.detectChanges();
+
+    expect(comp.MissingPassKCount).toBe(1);
+    expect(comp.PlotPoints).toHaveLength(1);
+    expect(fixture.nativeElement.textContent as string).toContain('1 pass@5: —');
+  });
 });

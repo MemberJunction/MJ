@@ -66,24 +66,16 @@ export interface CalibrationQueueViewRow {
   FlaggedForCalibration: boolean;
 }
 
-/** Persisted widget preferences stored via `UserInfoEngine.Instance`. */
+/** Persisted widget preferences stored via `UserInfoEngine.Instance` (only user-changed keys are written). */
 export interface JudgeCalibrationPreferences {
-  Filter: CalibrationQueueFilter;
-  DecisionThreshold: number;
-  DisagreementThreshold: number;
-  ShowConfusionMatrix: boolean;
+  Filter?: CalibrationQueueFilter;
+  DecisionThreshold?: number;
+  ShowConfusionMatrix?: boolean;
 }
 
 const DEFAULT_HIGH_DELTA = 0.3; // High-delta filter cutoff on normalized [0, 1] scale
 const KAPPA_HEALTHY_THRESHOLD = 0.7; // Substantial agreement benchmark (Landis & Koch)
 const KAPPA_WARNING_THRESHOLD = 0.4; // Moderate agreement benchmark below which re-fit is recommended
-
-const DEFAULT_PREFS: JudgeCalibrationPreferences = {
-  Filter: 'all',
-  DecisionThreshold: DEFAULT_CALIBRATION_PASS_THRESHOLD,
-  DisagreementThreshold: DEFAULT_ORACLE_DISAGREEMENT_THRESHOLD,
-  ShowConfusionMatrix: true,
-};
 
 @Component({
   standalone: true,
@@ -126,7 +118,7 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
   public QueueRows: CalibrationQueueViewRow[] = [];
   public FilteredRows: CalibrationQueueViewRow[] = [];
   public Filter: CalibrationQueueFilter = 'all';
-  public Prefs: JudgeCalibrationPreferences = { ...DEFAULT_PREFS };
+  public Prefs: JudgeCalibrationPreferences = {};
 
   public ngOnInit(): void {
     this.loadPreferences();
@@ -255,28 +247,35 @@ export class JudgeCalibrationWidgetComponent extends BaseAngularComponent implem
         return;
       }
       const parsed = JSON.parse(raw) as Partial<JudgeCalibrationPreferences>;
+      if (!parsed || typeof parsed !== 'object') {
+        return;
+      }
       const validFilters: readonly CalibrationQueueFilter[] = ['all', 'flagged', 'open', 'high-delta'];
-      const filter = parsed.Filter && validFilters.includes(parsed.Filter) ? parsed.Filter : DEFAULT_PREFS.Filter;
-      this.Prefs = {
-        Filter: filter,
-        DecisionThreshold: typeof parsed.DecisionThreshold === 'number' && parsed.DecisionThreshold >= 0.05 && parsed.DecisionThreshold <= 0.95
-          ? parsed.DecisionThreshold
-          : DEFAULT_PREFS.DecisionThreshold,
-        DisagreementThreshold: typeof parsed.DisagreementThreshold === 'number' && parsed.DisagreementThreshold >= 0 && parsed.DisagreementThreshold <= 1
-          ? parsed.DisagreementThreshold
-          : DEFAULT_PREFS.DisagreementThreshold,
-        ShowConfusionMatrix: typeof parsed.ShowConfusionMatrix === 'boolean' ? parsed.ShowConfusionMatrix : DEFAULT_PREFS.ShowConfusionMatrix,
-      };
-      this.Filter = this.Prefs.Filter;
-      this.DecisionThreshold = this.Prefs.DecisionThreshold;
-      this.DisagreementThreshold = this.Prefs.DisagreementThreshold;
-      this.ShowConfusionMatrix = this.Prefs.ShowConfusionMatrix;
+      const loaded: JudgeCalibrationPreferences = {};
+      if (parsed.Filter && validFilters.includes(parsed.Filter)) {
+        loaded.Filter = parsed.Filter;
+        this.Filter = parsed.Filter;
+      }
+      if (
+        typeof parsed.DecisionThreshold === 'number' &&
+        Number.isFinite(parsed.DecisionThreshold) &&
+        parsed.DecisionThreshold >= 0.05 &&
+        parsed.DecisionThreshold <= 0.95
+      ) {
+        loaded.DecisionThreshold = parsed.DecisionThreshold;
+        this.DecisionThreshold = parsed.DecisionThreshold;
+      }
+      if (typeof parsed.ShowConfusionMatrix === 'boolean') {
+        loaded.ShowConfusionMatrix = parsed.ShowConfusionMatrix;
+        this.ShowConfusionMatrix = parsed.ShowConfusionMatrix;
+      }
+      this.Prefs = loaded;
     } catch {
-      this.Prefs = { ...DEFAULT_PREFS };
+      this.Prefs = {};
     }
   }
 
-  private updatePreferences(patch: Partial<JudgeCalibrationPreferences>): void {
+  private updatePreferences(patch: JudgeCalibrationPreferences): void {
     this.Prefs = { ...this.Prefs, ...patch };
     try {
       UserInfoEngine.Instance.SetSettingDebounced(JUDGE_CALIBRATION_PREFS_KEY, JSON.stringify(this.Prefs));

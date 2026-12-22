@@ -3,6 +3,8 @@
  *
  * Bridges raw `OracleResult[]` / `MJTestRunEntity` records from `@memberjunction/testing-engine`
  * directly into the pure calibration math in `@memberjunction/testing-engine-base`.
+ * Excludes oracle infrastructure failures (`evaluationFailed: true`) so outages never count as
+ * genuine zero scores, and forwards each oracle's own `passed` verdict to disagreement/calibration.
  *
  * @module @memberjunction/testing-engine
  */
@@ -35,45 +37,63 @@ export interface DecisionJudgeCalibrationSample {
 }
 
 /**
- * Extracts the numeric score for a given oracle type from an array of {@link OracleResult}s.
- * Returns `undefined` when the oracle type did not run or produced a non-finite score.
+ * Extracts the matching {@link OracleResult} entry for an oracle type (case-insensitive).
+ * Returns `undefined` when missing, non-finite, or marked `evaluationFailed: true`.
  */
-export function ExtractOracleScore(
+export function ExtractOracleEntry(
     oracleResults: readonly OracleResult[] | null | undefined,
     oracleType: string
-): number | undefined {
+): OracleResult | undefined {
     if (!oracleResults || oracleResults.length === 0) {
         return undefined;
     }
     const target = oracleType.trim().toLowerCase();
     const match = oracleResults.find((r) => (r.oracleType ?? '').trim().toLowerCase() === target);
-    if (!match || typeof match.score !== 'number' || !Number.isFinite(match.score)) {
+    if (!match || match.evaluationFailed === true || typeof match.score !== 'number' || !Number.isFinite(match.score)) {
         return undefined;
     }
-    return match.score;
+    return match;
+}
+
+/**
+ * Extracts the numeric score for a given oracle type from an array of {@link OracleResult}s.
+ * Returns `undefined` when the oracle did not run, failed with an infrastructure error, or
+ * produced a non-finite score.
+ */
+export function ExtractOracleScore(
+    oracleResults: readonly OracleResult[] | null | undefined,
+    oracleType: string
+): number | undefined {
+    return ExtractOracleEntry(oracleResults, oracleType)?.score;
 }
 
 /**
  * Evaluates structured `oracleDisagreement` telemetry directly from a test run's oracle results.
- * Returns `undefined` when fewer than two judge scores are present (i.e. not a paired run).
+ * Returns `undefined` when fewer than two valid (non-failed) judge results are present.
+ * Forwards each oracle's own `passed` verdict so differing judge thresholds are preserved.
  */
 export function EvaluateTestRunOracleDisagreement(
     oracleResults: readonly OracleResult[] | null | undefined,
     options: JudgeCalibrationOptions = {}
 ): OracleDisagreementPayload | undefined {
-    const decisionScore = ExtractOracleScore(oracleResults, DECISION_JUDGE_ORACLE_TYPE);
-    const llmJudgeScore = ExtractOracleScore(oracleResults, LLM_JUDGE_ORACLE_TYPE);
-    if (decisionScore === undefined || llmJudgeScore === undefined) {
+    const decisionEntry = ExtractOracleEntry(oracleResults, DECISION_JUDGE_ORACLE_TYPE);
+    const llmEntry = ExtractOracleEntry(oracleResults, LLM_JUDGE_ORACLE_TYPE);
+    if (!decisionEntry || !llmEntry) {
         return undefined;
     }
-    return EvaluateOracleDisagreement(decisionScore, llmJudgeScore, options);
+    return EvaluateOracleDisagreement(decisionEntry.score, llmEntry.score, {
+        ...options,
+        DecisionPassed: decisionEntry.passed,
+        ReferencePassed: llmEntry.passed,
+    });
 }
 
 /**
  * Builds {@link JudgeComparisonPair} entries from test-run oracle results (preferring an explicit
  * human reference score when supplied, otherwise falling back to `llm-judge`) and computes full
  * calibration statistics (balanced agreement, Cohen's kappa, Pearson r, Spearman rho, MAE,
- * confusion counts, disagreement rate).
+ * confusion counts, disagreement rate). Infrastructure failures (`evaluationFailed: true`) are
+ * excluded and each oracle's own `passed` verdict is preserved.
  */
 export function CalibrateDecisionJudgeAgainstReference(
     samples: readonly DecisionJudgeCalibrationSample[],
@@ -81,17 +101,30 @@ export function CalibrateDecisionJudgeAgainstReference(
 ): JudgeCalibrationMetrics {
     const pairs: JudgeComparisonPair[] = [];
     for (const sample of samples) {
-        const decisionScore = ExtractOracleScore(sample.OracleResults, DECISION_JUDGE_ORACLE_TYPE);
-        const referenceScore = typeof sample.HumanReferenceScore === 'number' && Number.isFinite(sample.HumanReferenceScore)
-            ? sample.HumanReferenceScore
-            : ExtractOracleScore(sample.OracleResults, LLM_JUDGE_ORACLE_TYPE);
-        if (decisionScore === undefined || referenceScore === undefined) {
+        const decisionEntry = ExtractOracleEntry(sample.OracleResults, DECISION_JUDGE_ORACLE_TYPE);
+        if (!decisionEntry) {
+            continue;
+        }
+        const hasHuman = typeof sample.HumanReferenceScore === 'number' && Number.isFinite(sample.HumanReferenceScore);
+        if (hasHuman) {
+            pairs.push({
+                Id: sample.Id,
+                DecisionScore: decisionEntry.score,
+                ReferenceScore: sample.HumanReferenceScore as number,
+                DecisionPassed: decisionEntry.passed,
+            });
+            continue;
+        }
+        const llmEntry = ExtractOracleEntry(sample.OracleResults, LLM_JUDGE_ORACLE_TYPE);
+        if (!llmEntry) {
             continue;
         }
         pairs.push({
             Id: sample.Id,
-            DecisionScore: decisionScore,
-            ReferenceScore: referenceScore,
+            DecisionScore: decisionEntry.score,
+            ReferenceScore: llmEntry.score,
+            DecisionPassed: decisionEntry.passed,
+            ReferencePassed: llmEntry.passed,
         });
     }
     return ComputeJudgeCalibrationMetrics(pairs, options);
@@ -100,7 +133,7 @@ export function CalibrateDecisionJudgeAgainstReference(
 /**
  * Writes structured `oracleDisagreement` telemetry onto a `MJTestRunEntity`'s strongly-typed
  * `ConfigurationObject` without clobbering sibling sections (`trial`, `replay`, `sandbox`, etc.).
- * Returns the computed payload when both judges were present, or `undefined` otherwise.
+ * Returns the computed payload when both judges produced valid results, or `undefined` otherwise.
  */
 export function FlagOracleDisagreementForCalibration(
     testRun: MJTestRunEntity,

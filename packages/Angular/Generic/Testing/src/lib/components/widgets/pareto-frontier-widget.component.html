@@ -12,6 +12,9 @@
           @if (FrontierResult.Excluded.length > 0) {
             <span class="pfw-badge pfw-badge-excluded">{{ FrontierResult.Excluded.length }} Gate Failed</span>
           }
+          @if (MissingPassKCount > 0) {
+            <span class="pfw-badge pfw-badge-muted">{{ MissingPassKCount }} pass&#64;{{ SelectedPassK }}: —</span>
+          }
         </div>
       }
     </div>
@@ -64,7 +67,7 @@
       <svg
         class="pfw-svg"
         [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
-        role="img"
+        role="group"
         [attr.aria-label]="Title + ': ' + AxisCaption">
         <!-- Horizontal grid lines -->
         <g class="pfw-grid">

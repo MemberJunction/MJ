@@ -48,15 +48,17 @@ describe('trial-metrics.types', () => {
       expect(h5).toBeLessThan(0.33);
     });
 
-    it('returns 0 cleanly on edge/invalid inputs', () => {
-      expect(ComputePassAtK(0, 0, 1)).toBe(0);
+    it('returns null cleanly on edge/invalid inputs and when k > n', () => {
+      expect(ComputePassAtK(0, 0, 1)).toBeNull();
+      expect(ComputePassAtK(2, 2, 5)).toBeNull();
       expect(ComputePassAtK(5, 0, 3)).toBe(0);
-      expect(ComputePassAtK(5, 3, 0)).toBe(0);
-      expect(ComputePassAtK(Number.NaN, 2, 1)).toBe(0);
-      expect(ComputePassHatK(0, 0, 1)).toBe(0);
+      expect(ComputePassAtK(5, 3, 0)).toBeNull();
+      expect(ComputePassAtK(Number.NaN, 2, 1)).toBeNull();
+      expect(ComputePassHatK(0, 0, 1)).toBeNull();
+      expect(ComputePassHatK(2, 2, 5)).toBeNull();
       expect(ComputePassHatK(5, 0, 1)).toBe(0);
-      expect(ComputePassHatK(5, 3, 0)).toBe(0);
-      expect(ComputePassHatK(5, Number.NaN, 1)).toBe(0);
+      expect(ComputePassHatK(5, 3, 0)).toBeNull();
+      expect(ComputePassHatK(5, Number.NaN, 1)).toBeNull();
     });
   });
 
@@ -95,6 +97,20 @@ describe('trial-metrics.types', () => {
       expect(stats.P95LatencyMs).toBeCloseTo(470, 12);
       expect(stats.TotalCostUSD).toBeCloseTo(0.07, 12);
       expect(ComputeLatencyQuantile([], 0.5)).toBeNull();
+    });
+
+    it('omits k keys greater than n instead of clamping (PR-7)', () => {
+      const stats = ComputeTrialSummaryStats(
+        [
+          { Passed: true, DurationMs: 100, CostUSD: 0.01 },
+          { Passed: true, DurationMs: 200, CostUSD: 0.01 },
+        ],
+        [1, 2, 5]
+      );
+      expect(stats.PassAtK).toEqual({ 1: 1, 2: 1 });
+      expect(stats.PassHatK).toEqual({ 1: 1, 2: 1 });
+      expect(5 in stats.PassAtK).toBe(false);
+      expect(5 in stats.PassHatK).toBe(false);
     });
   });
 
@@ -183,6 +199,15 @@ describe('trial-metrics.types', () => {
       expect(missing.hasDisagreement).toBe(false);
       expect(missing.decisionScore).toBe(0.8);
       expect(missing.llmJudgeScore).toBeUndefined();
+
+      // Explicit verdicts catch mismatches even when scores are identical (e.g., threshold 0.5 vs 0.7)
+      const explicitMismatch = EvaluateOracleDisagreement(0.65, 0.65, {
+        DecisionPassed: true,
+        ReferencePassed: false,
+      });
+      expect(explicitMismatch.hasDisagreement).toBe(true);
+      expect(explicitMismatch.flaggedForCalibration).toBe(true);
+      expect(explicitMismatch.delta).toBe(0);
     });
 
     it('computes confusion matrix, balanced agreement, Cohen kappa, Pearson r, Spearman rho, and MAE', () => {

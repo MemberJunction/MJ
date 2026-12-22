@@ -859,8 +859,8 @@ export class TestResultsMatrixComponent {
     );
   }
 
-  /** Formats a [0, 1] pass@k or pass^k metric as a percentage string. */
-  public FormatPassMetric(value: number | undefined): string {
+  /** Formats a [0, 1] pass@k or pass^k metric as a percentage string, or em-dash when undefined/null. */
+  public FormatPassMetric(value: number | null | undefined): string {
     return typeof value === 'number' && Number.isFinite(value) ? `${(value * 100).toFixed(0)}%` : '—';
   }
 

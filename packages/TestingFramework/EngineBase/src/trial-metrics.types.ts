@@ -38,7 +38,10 @@ export interface TrialRunMetadata {
   total: number;
   /** Optional identifier linking sibling trial runs and their parent summary. */
   parentTrialGroupId?: string;
-  /** Deterministic seed derived for this specific trial. */
+  /**
+   * Deterministic provenance seed derived for this specific trial (`DeriveTrialSeed(baseSeed, index)`).
+   * Recorded for correlation/audit; current built-in drivers do not forward it to model sampling.
+   */
   seed?: number;
 }
 
@@ -147,27 +150,29 @@ export function DeriveTrialSeed(baseSeed: number, trialIndex: number): number {
  * @param n Total number of trials executed (must be >= 0).
  * @param c Number of passing trials (`0 <= c <= n`).
  * @param k Number of samples drawn without replacement.
- * @returns Estimated probability in `[0, 1]`.
+ * @returns Estimated probability in `[0, 1]`, or `null` when undefined (`k > n`, `n <= 0`, `k <= 0`, or non-finite input).
  */
-export function ComputePassAtK(n: number, c: number, k: number): number {
+export function ComputePassAtK(n: number, c: number, k: number): number | null {
   if (!Number.isFinite(n) || !Number.isFinite(c) || !Number.isFinite(k)) {
-    return 0;
+    return null;
   }
   const total = Math.floor(n);
   const passed = Math.max(0, Math.min(total, Math.floor(c)));
   const draws = Math.floor(k);
 
-  if (total <= 0 || draws <= 0 || passed <= 0) {
+  if (total <= 0 || draws <= 0 || draws > total) {
+    return null;
+  }
+  if (passed <= 0) {
     return 0;
   }
-  const effectiveK = Math.min(draws, total);
   const failed = total - passed;
-  if (failed < effectiveK) {
+  if (failed < draws) {
     return 1;
   }
 
   let failProbability = 1;
-  for (let i = 0; i < effectiveK; i++) {
+  for (let i = 0; i < draws; i++) {
     failProbability *= (failed - i) / (total - i);
   }
   const result = 1 - failProbability;
@@ -182,26 +187,25 @@ export function ComputePassAtK(n: number, c: number, k: number): number {
  * @param n Total number of trials executed.
  * @param c Number of passing trials.
  * @param k Number of draws.
- * @returns Probability in `[0, 1]`.
+ * @returns Probability in `[0, 1]`, or `null` when undefined (`k > n`, `n <= 0`, `k <= 0`, or non-finite input).
  */
-export function ComputePassHatK(n: number, c: number, k: number): number {
+export function ComputePassHatK(n: number, c: number, k: number): number | null {
   if (!Number.isFinite(n) || !Number.isFinite(c) || !Number.isFinite(k)) {
-    return 0;
+    return null;
   }
   const total = Math.floor(n);
   const passed = Math.max(0, Math.min(total, Math.floor(c)));
   const draws = Math.floor(k);
 
-  if (total <= 0 || draws <= 0 || passed <= 0) {
-    return 0;
+  if (total <= 0 || draws <= 0 || draws > total) {
+    return null;
   }
-  const effectiveK = Math.min(draws, total);
-  if (passed < effectiveK) {
+  if (passed <= 0 || passed < draws) {
     return 0;
   }
 
   let allPassProbability = 1;
-  for (let i = 0; i < effectiveK; i++) {
+  for (let i = 0; i < draws; i++) {
     allPassProbability *= (passed - i) / (total - i);
   }
   return Math.max(0, Math.min(1, Number.isFinite(allPassProbability) ? allPassProbability : 0));
@@ -310,8 +314,14 @@ export function ComputeTrialSummaryStats(
   const passAtK: Record<number, number> = {};
   const passHatK: Record<number, number> = {};
   for (const k of uniqueKs) {
-    passAtK[k] = ComputePassAtK(total, passed, k);
-    passHatK[k] = ComputePassHatK(total, passed, k);
+    const pAtK = ComputePassAtK(total, passed, k);
+    const pHatK = ComputePassHatK(total, passed, k);
+    if (pAtK !== null) {
+      passAtK[k] = pAtK;
+    }
+    if (pHatK !== null) {
+      passHatK[k] = pHatK;
+    }
   }
 
   return {
@@ -606,7 +616,7 @@ export interface JudgeCalibrationMetrics {
 export function EvaluateOracleDisagreement(
   decisionScore: number | undefined | null,
   llmJudgeScore: number | undefined | null,
-  options: JudgeCalibrationOptions = {}
+  options: JudgeCalibrationOptions & { DecisionPassed?: boolean; ReferencePassed?: boolean } = {}
 ): OracleDisagreementPayload {
   const hasDecision = typeof decisionScore === 'number' && Number.isFinite(decisionScore);
   const hasLlm = typeof llmJudgeScore === 'number' && Number.isFinite(llmJudgeScore);
@@ -628,7 +638,9 @@ export function EvaluateOracleDisagreement(
   const dScore = decisionScore as number;
   const lScore = llmJudgeScore as number;
   const delta = Math.abs(dScore - lScore);
-  const verdictMismatch = (dScore >= dThreshold) !== (lScore >= rThreshold);
+  const dPassed = options.DecisionPassed ?? dScore >= dThreshold;
+  const rPassed = options.ReferencePassed ?? lScore >= rThreshold;
+  const verdictMismatch = dPassed !== rPassed;
   const hasDisagreement = verdictMismatch || delta >= disagreeThreshold;
   const flaggedForCalibration = verdictMismatch || delta >= flagThreshold;
 

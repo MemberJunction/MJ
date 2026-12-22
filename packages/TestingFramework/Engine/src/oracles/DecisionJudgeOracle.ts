@@ -266,7 +266,7 @@ export class DecisionJudgeOracle implements IOracle {
     }
 
     private failed(message: string, details?: DecisionRunDetails): OracleResult {
-        const result: OracleResult = { oracleType: this.type, passed: false, score: 0, message };
+        const result: OracleResult = { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
         if (details) {
             result.details = details;
         }

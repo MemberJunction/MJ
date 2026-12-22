@@ -87,4 +87,39 @@ describe('DecisionJudgeCalibration', () => {
     expect(mockRun.ConfigurationObject?.trial?.parentTrialGroupId).toBe('grp-1');
     expect(mockRun.ConfigurationObject?.oracleDisagreement?.delta).toBeCloseTo(0.01, 12);
   });
+
+  it('excludes evaluationFailed judge errors and honors each oracle passed verdict (PR-6)', () => {
+    const failedResults = [
+      { oracleType: 'decision-judge', passed: false, score: 0, message: 'timeout', evaluationFailed: true },
+      { oracleType: 'llm-judge', passed: true, score: 0.9, message: 'ok' },
+    ];
+    expect(ExtractOracleScore(failedResults, 'decision-judge')).toBeUndefined();
+    expect(EvaluateTestRunOracleDisagreement(failedResults)).toBeUndefined();
+
+    const bothFailed = [
+      { oracleType: 'decision-judge', passed: false, score: 0, message: 'timeout', evaluationFailed: true },
+      { oracleType: 'llm-judge', passed: false, score: 0, message: 'missing model', evaluationFailed: true },
+    ];
+    expect(
+      CalibrateDecisionJudgeAgainstReference([{ Id: 'err-pair', OracleResults: bothFailed }]).SampleCount
+    ).toBe(0);
+
+    // Same score (0.65) but differing verdicts (DecisionJudge threshold 0.5 -> true, LLMJudge 0.7 -> false)
+    const verdictMismatch = [
+      { oracleType: 'decision-judge', passed: true, score: 0.65, message: 'pass at 0.5' },
+      { oracleType: 'llm-judge', passed: false, score: 0.65, message: 'fail at 0.7' },
+    ];
+    const disagreement = EvaluateTestRunOracleDisagreement(verdictMismatch);
+    expect(disagreement?.hasDisagreement).toBe(true);
+    expect(disagreement?.flaggedForCalibration).toBe(true);
+
+    const metrics = CalibrateDecisionJudgeAgainstReference([{ Id: 'vm', OracleResults: verdictMismatch }]);
+    expect(metrics.Confusion).toEqual({
+      TruePositive: 0,
+      FalsePositive: 1,
+      TrueNegative: 0,
+      FalseNegative: 0,
+    });
+    expect(metrics.DisagreementCount).toBe(1);
+  });
 });

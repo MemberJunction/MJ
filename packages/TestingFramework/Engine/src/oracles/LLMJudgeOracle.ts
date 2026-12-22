@@ -149,8 +149,8 @@ export class LLMJudgeOracle implements IOracle {
         }
     }
 
-    /** A failed result with this message and a score of 0. */
+    /** A failed result with this message, a score of 0, and `evaluationFailed: true`. */
     private failed(message: string): OracleResult {
-        return { oracleType: this.type, passed: false, score: 0, message };
+        return { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
     }
 }

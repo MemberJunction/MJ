@@ -128,4 +128,37 @@ describe('JudgeCalibrationWidgetComponent (DOM)', () => {
     expect(localSet).not.toHaveBeenCalled();
     localSet.mockRestore();
   });
+
+  it('persists only user-changed keys and preserves host thresholds on reload (PR-10)', () => {
+    TestBed.configureTestingModule({
+      imports: [JudgeCalibrationWidgetComponent],
+    });
+    const fixture = TestBed.createComponent(JudgeCalibrationWidgetComponent);
+    fixture.componentInstance.Samples = makeSamples();
+    fixture.componentInstance.DecisionThreshold = 0.7;
+    fixture.componentInstance.DisagreementThreshold = 0.25;
+    fixture.detectChanges();
+
+    fixture.componentInstance.SetFilter('flagged');
+    expect(setSettingDebouncedSpy).toHaveBeenCalledWith(
+      JUDGE_CALIBRATION_PREFS_KEY,
+      JSON.stringify({ Filter: 'flagged' }),
+    );
+
+    // Reload with only Filter saved (plus an unexpected DisagreementThreshold in legacy storage)
+    TestBed.resetTestingModule();
+    getSettingSpy.mockReturnValue(JSON.stringify({ Filter: 'flagged', DisagreementThreshold: 0.01 }));
+    TestBed.configureTestingModule({
+      imports: [JudgeCalibrationWidgetComponent],
+    });
+    const reloaded = TestBed.createComponent(JudgeCalibrationWidgetComponent);
+    reloaded.componentInstance.Samples = makeSamples();
+    reloaded.componentInstance.DecisionThreshold = 0.7;
+    reloaded.componentInstance.DisagreementThreshold = 0.25;
+    reloaded.detectChanges();
+
+    expect(reloaded.componentInstance.Filter).toBe('flagged');
+    expect(reloaded.componentInstance.DecisionThreshold).toBe(0.7);
+    expect(reloaded.componentInstance.DisagreementThreshold).toBe(0.25);
+  });
 });

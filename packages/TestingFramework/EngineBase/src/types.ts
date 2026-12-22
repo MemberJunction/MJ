@@ -3,6 +3,8 @@
  * These types are UI-safe and do not depend on execution logic
  */
 
+import type { TrialSummaryStats } from './trial-metrics.types';
+
 /**
  * Log message from test execution
  */
@@ -165,18 +167,23 @@ export interface TestRunOptions {
 
   /**
    * Cumulative USD budget cap enforced BEFORE spawning each new trial so budgets cannot run away
-   * under concurrency.
+   * under concurrency. For standalone `RunTest`, applies to that test's trial batch; for
+   * `RunSuite`, shares a single budget ledger across all tests in the suite run.
    */
   budgetCapUSD?: number;
 
   /**
    * Conservative per-trial cost reservation in USD used by the pre-spawn budget guard while
-   * concurrent trials are still in flight.
+   * concurrent trials are still in flight. When omitted and `budgetCapUSD > 0`, the scheduler
+   * seeds from `Test.EstimatedCostUSD` or probes one trial sequentially first to reserve the
+   * highest observed cost.
    */
   estimatedCostPerTrialUSD?: number;
 
   /**
-   * Base deterministic seed used to derive per-trial seeds (`DeriveTrialSeed(seed, trialIndex)`).
+   * Base deterministic provenance seed used to derive per-trial seeds (`DeriveTrialSeed(seed, trialIndex)`).
+   * Persisted on `TestRun.ConfigurationObject.trial.seed` for audit/correlation; current built-in
+   * drivers do not apply it to model sampling.
    */
   seed?: number;
 
@@ -301,6 +308,14 @@ export interface OracleResult {
    * or false means the oracle gates as normal.
    */
   advisory?: boolean;
+
+  /**
+   * When true, the oracle encountered an infrastructure or configuration failure
+   * (timeout, missing model/prompt, provider error, malformed output) rather than
+   * returning a genuine evaluation score. Calibration and disagreement telemetry
+   * exclude these entries so outages never masquerade as score 0.
+   */
+  evaluationFailed?: boolean;
 }
 
 /**
@@ -447,6 +462,12 @@ export interface TestRunResult {
     delta?: number;
     flaggedForCalibration?: boolean;
   };
+
+  /**
+   * Aggregated trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * attached when executed as part of a repeated trial batch via `TrialScheduler`.
+   */
+  trialSummary?: TrialSummaryStats;
 }
 
 /**
@@ -578,6 +599,23 @@ export interface TestSuiteRunResult {
    * Resolved variables that were provided at suite run level
    */
   resolvedVariables?: ResolvedTestVariables;
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. A truncated suite run is never reported as `'Completed'`.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Per-test trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * keyed by `testId` for tests executed as repeated trial batches.
+   */
+  trialSummaries?: Record<string, TrialSummaryStats>;
 }
 
 /**
