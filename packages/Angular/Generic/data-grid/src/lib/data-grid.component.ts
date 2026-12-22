@@ -26,6 +26,8 @@ import {
   type FullWidthCellKeyDownEvent,
   type GetRowIdParams,
   type GridApi,
+  type GridOptions,
+  type GridPreDestroyedEvent,
   type GridReadyEvent,
   type IRowNode,
   type IsFullWidthRowParams,
@@ -160,6 +162,11 @@ export class MJDataGridComponent implements OnInit {
   public RowSelectionConfig: RowSelectionOptions<DataGridInternalRow> | undefined = undefined;
   public LiveAnnouncement = '';
   public readonly DetailCellRenderer = MJDataGridDetailCellRendererComponent;
+  public readonly GridOptions: GridOptions<DataGridInternalRow> = {
+    onGridPreDestroyed: (event) => {
+      this.OnGridPreDestroyed(event);
+    },
+  };
   public readonly GridTheme: Theme = themeAlpine.withParams({
     backgroundColor: 'var(--mj-bg-surface)',
     foregroundColor: 'var(--mj-text-primary)',
@@ -285,7 +292,7 @@ export class MJDataGridComponent implements OnInit {
   public set Density(value: DataGridDensity) {
     if (value === this.density) return;
     this.density = value;
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
     this.cdr.markForCheck();
   }
   public get Density(): DataGridDensity {
@@ -295,7 +302,7 @@ export class MJDataGridComponent implements OnInit {
   @Input()
   public set RowHeight(value: number | null) {
     this.rowHeightOverride = value;
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
     this.cdr.markForCheck();
   }
   public get RowHeight(): number | null {
@@ -344,7 +351,7 @@ export class MJDataGridComponent implements OnInit {
   public set SortState(value: SortState[] | null | undefined) {
     this.sortState = value ? [...value] : [];
     this.rebuildProjection();
-    if (this.gridApi) {
+    if (this.getActiveGridApi()) {
       this.applySortStateToGrid();
       this.captureColumnState();
     }
@@ -431,7 +438,7 @@ export class MJDataGridComponent implements OnInit {
     if (value === this.detailRowTemplate) return;
     this.detailRowTemplate = value;
     this.refreshFullWidthParams();
-    this.gridApi?.redrawRows();
+    this.getActiveGridApi()?.redrawRows();
     this.cdr.markForCheck();
   }
   public get DetailRowTemplate(): TemplateRef<DataGridDetailRowContext> | null {
@@ -441,7 +448,7 @@ export class MJDataGridComponent implements OnInit {
   @Input()
   public set DetailRowHeight(value: number) {
     this.detailRowHeight = value > 0 ? value : DEFAULT_DETAIL_ROW_HEIGHT_PX;
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
     this.cdr.markForCheck();
   }
   public get DetailRowHeight(): number {
@@ -456,7 +463,7 @@ export class MJDataGridComponent implements OnInit {
     };
     this.rebuildDisplayedRows();
     this.refreshExpanderColumn();
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
   }
   public get ExpandedRowKeys(): string[] {
     return Array.from(this.detailState.ExpandedKeys);
@@ -532,7 +539,7 @@ export class MJDataGridComponent implements OnInit {
     this.detailState = GridFormattingEngine.ToggleMasterDetailRow(this.detailState, key);
     this.rebuildDisplayedRows();
     this.refreshExpanderColumn();
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
     this.AfterRowExpand.emit(new AfterDataGridRowExpandEventArgs(this, located.Row, key, located.Index));
     this.announce(`Expanded details for row ${key}`);
     this.emitStateChanged();
@@ -558,7 +565,7 @@ export class MJDataGridComponent implements OnInit {
     this.detailState = GridFormattingEngine.ToggleMasterDetailRow(this.detailState, key);
     this.rebuildDisplayedRows();
     this.refreshExpanderColumn();
-    this.gridApi?.resetRowHeights();
+    this.getActiveGridApi()?.resetRowHeights();
     this.AfterRowCollapse.emit(new AfterDataGridRowCollapseEventArgs(this, row, key, index));
     this.announce(`Collapsed details for row ${key}`);
     this.emitStateChanged();
@@ -629,7 +636,7 @@ export class MJDataGridComponent implements OnInit {
   /** Clears all selected rows. */
   public ClearSelection(): void {
     this.selectedKeys.clear();
-    this.gridApi?.deselectAll();
+    this.getActiveGridApi()?.deselectAll();
     this.SelectionChanged.emit([]);
     this.announce('Selection cleared');
     this.emitStateChanged();
@@ -640,7 +647,7 @@ export class MJDataGridComponent implements OnInit {
   public ScrollToRow(key: string): void {
     const idx = this.DisplayedRows.findIndex((r) => !IsDataGridDetailRow(r) && this.resolveRowKey(r, 0) === key);
     if (idx >= 0) {
-      this.gridApi?.ensureIndexVisible(idx, 'middle');
+      this.getActiveGridApi()?.ensureIndexVisible(idx, 'middle');
     }
   }
 
@@ -648,13 +655,14 @@ export class MJDataGridComponent implements OnInit {
   public Refresh(): void {
     this.rebuildColumnsAndSummaries();
     this.rebuildProjection();
-    this.gridApi?.refreshCells({ force: true });
-    this.gridApi?.resetRowHeights();
+    const api = this.getActiveGridApi();
+    api?.refreshCells({ force: true });
+    api?.resetRowHeights();
   }
 
   /** Resets column widths and order back to their declared defaults. */
   public ResetColumns(): void {
-    this.gridApi?.resetColumnState();
+    this.getActiveGridApi()?.resetColumnState();
     this.rebuildColumns();
     this.captureColumnState();
   }
@@ -677,7 +685,7 @@ export class MJDataGridComponent implements OnInit {
   public GetState(): DataGridState {
     const columnWidths: Record<string, number> = {};
     const columnOrder: string[] = [];
-    for (const colState of this.gridApi?.getColumnState() ?? []) {
+    for (const colState of this.getColumnStateSafe()) {
       if (colState.colId === EXPANDER_COL_ID) continue;
       columnOrder.push(colState.colId);
       if (typeof colState.width === 'number') {
@@ -704,12 +712,13 @@ export class MJDataGridComponent implements OnInit {
       AllowMultipleExpanded: this.allowMultipleExpanded,
     };
     this.rebuildProjection();
-    if (this.gridApi) {
+    const api = this.getActiveGridApi();
+    if (api) {
       this.applySortStateToGrid();
       this.captureColumnState();
     }
     this.refreshExpanderColumn();
-    this.gridApi?.resetRowHeights();
+    api?.resetRowHeights();
     this.syncAgGridSelection();
   }
 
@@ -723,6 +732,12 @@ export class MJDataGridComponent implements OnInit {
     this.syncAgGridSelection();
     this.captureColumnState();
     this.cdr.markForCheck();
+  }
+
+  public OnGridPreDestroyed(event?: GridPreDestroyedEvent<DataGridInternalRow>): void {
+    if (!event || !event.api || this.gridApi === event.api) {
+      this.gridApi = null;
+    }
   }
 
   public OnGridColumnsChanged(): void {
@@ -775,7 +790,7 @@ export class MJDataGridComponent implements OnInit {
     this.BeforeCellEdit.emit(beforeArgs);
     if (beforeArgs.Cancel) {
       event.data[field] = oldVal;
-      this.gridApi?.refreshCells({ rowNodes: [event.node], columns: [field], force: true });
+      this.getActiveGridApi()?.refreshCells({ rowNodes: [event.node], columns: [field], force: true });
       this.announce(`Edit canceled for ${field}`);
       return;
     }
@@ -826,7 +841,7 @@ export class MJDataGridComponent implements OnInit {
   }
 
   public OnSortChanged(_event: SortChangedEvent<DataGridInternalRow>): void {
-    const colStates = this.gridApi?.getColumnState() ?? [];
+    const colStates = this.getColumnStateSafe();
     const nextSort = this.extractSortState(colStates);
     if (this.sortStatesEqual(nextSort, this.sortState)) return;
     const beforeArgs = new BeforeDataGridSortChangeEventArgs(this, nextSort);
@@ -863,7 +878,7 @@ export class MJDataGridComponent implements OnInit {
 
   public OnColumnMoved(event: ColumnMovedEvent<DataGridInternalRow>): void {
     if (!event.finished || !event.column || event.toIndex === undefined) return;
-    const currentOrder = this.gridApi?.getColumnState() ?? [];
+    const currentOrder = this.getColumnStateSafe();
     if (this.lastColumnState.length > 0 && this.columnOrdersEqual(currentOrder, this.lastColumnState)) return;
     const field = event.column.getColId();
     const beforeArgs = new BeforeDataGridColumnMoveEventArgs(this, field, event.toIndex);
@@ -879,7 +894,7 @@ export class MJDataGridComponent implements OnInit {
   }
 
   public OnSelectionChanged(_event: SelectionChangedEvent<DataGridInternalRow>): void {
-    const selectedNodes = this.gridApi?.getSelectedNodes() ?? [];
+    const selectedNodes = this.getActiveGridApi()?.getSelectedNodes() ?? [];
     const prevKeys = new Set(this.selectedKeys);
     const nextKeys = new Set<string>();
     const acceptedAfter: Array<{ Row: DisplayRecord; Key: string; Index: number }> = [];
@@ -1124,14 +1139,32 @@ export class MJDataGridComponent implements OnInit {
     };
   }
 
+  private getActiveGridApi(): GridApi<DataGridInternalRow> | null {
+    if (!this.gridApi || this.gridApi.isDestroyed?.()) {
+      return null;
+    }
+    return this.gridApi;
+  }
+
+  private getColumnStateSafe(): ColumnState[] {
+    const api = this.getActiveGridApi();
+    if (!api) return [];
+    const state = api.getColumnState();
+    return Array.isArray(state) ? state : [];
+  }
+
   private captureColumnState(): void {
-    if (!this.gridApi) return;
-    this.lastColumnState = this.gridApi.getColumnState().map((col) => ({ ...col }));
+    const api = this.getActiveGridApi();
+    if (!api) return;
+    const state = api.getColumnState();
+    if (!Array.isArray(state)) return;
+    this.lastColumnState = state.map((col) => ({ ...col }));
   }
 
   private applySortStateToGrid(): void {
-    if (!this.gridApi) return;
-    this.gridApi.applyColumnState({
+    const api = this.getActiveGridApi();
+    if (!api) return;
+    api.applyColumnState({
       defaultState: { sort: null },
       state: this.sortState.map((s, idx) => ({
         colId: s.field,
@@ -1142,16 +1175,17 @@ export class MJDataGridComponent implements OnInit {
   }
 
   private restoreColumnState(): void {
-    if (!this.gridApi) return;
+    const api = this.getActiveGridApi();
+    if (!api) return;
     if (this.lastColumnState.length > 0) {
-      this.gridApi.applyColumnState({ state: this.lastColumnState, applyOrder: true });
+      api.applyColumnState({ state: this.lastColumnState, applyOrder: true });
     } else {
       this.applySortStateToGrid();
     }
   }
 
   private refreshExpanderColumn(): void {
-    this.gridApi?.refreshCells({ columns: [EXPANDER_COL_ID], force: true });
+    this.getActiveGridApi()?.refreshCells({ columns: [EXPANDER_COL_ID], force: true });
   }
 
   private extractSortState(colStates: readonly ColumnState[]): SortState[] {
@@ -1182,7 +1216,7 @@ export class MJDataGridComponent implements OnInit {
   }
 
   private columnIdSetChanged(): boolean {
-    const current = this.gridApi?.getColumnState() ?? [];
+    const current = this.getColumnStateSafe();
     if (current.length !== this.lastColumnState.length) return true;
     const prevIds = new Set(this.lastColumnState.map((c) => c.colId));
     return current.some((c) => !prevIds.has(c.colId));
@@ -1291,13 +1325,14 @@ export class MJDataGridComponent implements OnInit {
   }
 
   private syncAgGridSelection(): void {
-    if (!this.gridApi) return;
+    if (!this.getActiveGridApi()) return;
     this.syncAgGridSelectionNodes();
   }
 
   private syncAgGridSelectionNodes(): void {
-    if (!this.gridApi) return;
-    this.gridApi.forEachNode((node) => {
+    const api = this.getActiveGridApi();
+    if (!api) return;
+    api.forEachNode((node) => {
       if (!node.data || IsDataGridDetailRow(node.data)) return;
       const key = this.resolveRowKey(node.data, node.rowIndex ?? 0);
       node.setSelected(this.selectedKeys.has(key));

@@ -36,6 +36,7 @@ import {
 
 @Component({ standalone: true, selector: 'ag-grid-angular', template: '<div data-testid="ag-grid-stub"></div>' })
 class AgGridStubComponent {
+  @Input() gridOptions: unknown;
   @Input() theme: unknown;
   @Input() columnDefs: unknown;
   @Input() defaultColDef: unknown;
@@ -991,6 +992,80 @@ describe('MJDataGridComponent (L1A)', () => {
       const inputElAfter = fixture.nativeElement.querySelector('[data-testid="live-detail-input"]') as HTMLInputElement;
       expect(inputElAfter).toBe(inputEl);
       expect(inputElAfter.value).toBe('typed user note');
+    });
+
+    it('F-20 (real AgGridAngular): clears destroyed gridApi on empty-search teardown and applies SortState/ApplyState cleanly on recreated grid', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      const readyApis: GridApi<DataGridInternalRow>[] = [];
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        readyApis.push(e.api);
+        origOnGridReady(e);
+      });
+      const destroyedSpy = vi.spyOn(comp, 'OnGridPreDestroyed');
+
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = SAMPLE_ROWS.map((r) => ({ ...r }));
+      comp.ShowToolbar = true;
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(readyApis).toHaveLength(1);
+        },
+        { timeout: 2000 },
+      );
+
+      const firstApi = readyApis[0]!;
+      expect(firstApi.isDestroyed()).toBe(false);
+
+      // Search to zero rows so @if/@else destroys <ag-grid-angular>
+      comp.OnSearchInput('___NO_MATCH___');
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          expect(destroyedSpy).toHaveBeenCalledTimes(1);
+          expect(firstApi.isDestroyed()).toBe(true);
+          expect(fixture.nativeElement.querySelector('[data-testid="dg-empty"]')).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+
+      // Setting SortState and calling ApplyState while grid is destroyed must not throw
+      expect(() => {
+        comp.SortState = [{ field: 'Name', direction: 'desc' }];
+      }).not.toThrow();
+      expect(() => {
+        comp.ApplyState({
+          ...comp.GetState(),
+          SearchText: '',
+          SortState: [{ field: 'Name', direction: 'desc' }],
+        });
+      }).not.toThrow();
+
+      // Recreated <ag-grid-angular> must mount cleanly and display the descending sort
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(readyApis).toHaveLength(2);
+        },
+        { timeout: 2000 },
+      );
+
+      const secondApi = readyApis[1]!;
+      expect(secondApi).not.toBe(firstApi);
+      expect(secondApi.isDestroyed()).toBe(false);
+      expect(secondApi.getColumnState().find((c) => c.colId === 'Name')?.sort).toBe('desc');
+
+      const orderedNames: string[] = [];
+      secondApi.forEachNodeAfterFilterAndSort((node) => {
+        if (node.data && !IsDataGridDetailRow(node.data)) {
+          orderedNames.push(String(node.data['Name']));
+        }
+      });
+      expect(orderedNames).toEqual(['Gamma', 'Beta', 'Alpha']);
     });
   });
 });
