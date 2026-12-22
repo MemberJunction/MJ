@@ -672,11 +672,11 @@ describe('RunOwnershipService', () => {
         const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../../..');
         const ssMigrationPath = resolve(
             repoRoot,
-            'migrations/v6/V202612181400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql'
+            'migrations/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql'
         );
         const pgMigrationPath = resolve(
             repoRoot,
-            'migrations-pg/v6/V202612181400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.pg.sql'
+            'migrations-pg/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.pg.sql'
         );
 
         it('SQL Server migration excludes terminal statuses and preserves role grants', () => {

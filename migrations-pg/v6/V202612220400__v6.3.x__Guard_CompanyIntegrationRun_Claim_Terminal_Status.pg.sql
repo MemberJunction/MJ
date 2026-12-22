@@ -1,5 +1,5 @@
 -- ============================================================================
--- MemberJunction PostgreSQL Migration — V202612181400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql
+-- MemberJunction PostgreSQL Migration — V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql
 -- Guards spClaimCompanyIntegrationRun against claiming terminal runs
 -- (Status IN ('Success', 'Failed', 'Cancelled')).
 -- ============================================================================
