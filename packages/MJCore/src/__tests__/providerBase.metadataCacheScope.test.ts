@@ -466,6 +466,77 @@ describe('Issue #6800: DatabaseProviderBase metadata snapshot cache key scoping'
         expect(keyB).toContain('__DATASET__MJ_Metadata');
     });
 
+    it('strips credentials from URI and ADO.NET connection strings so secrets never enter cache keys', () => {
+        // SQL Server ADO.NET style (User ID / Password)
+        const adoA = new ScopedDatabaseProvider(
+            'Server=db-a.example.com,1433;Database=MJProd;User ID=svc_admin;Password=SuperSecretA!;Encrypt=true',
+            sharedStore,
+        );
+        const adoB = new ScopedDatabaseProvider(
+            'Server=db-a.example.com,1433;Database=MJProd;Uid=other_user;Pwd=DifferentSecretB!',
+            sharedStore,
+        );
+        const adoOtherDb = new ScopedDatabaseProvider(
+            'Server=db-a.example.com,1433;Database=MJStaging;User ID=svc_admin;Password=SuperSecretA!;Encrypt=true',
+            sharedStore,
+        );
+
+        for (const leaked of ['svc_admin', 'SuperSecretA', 'other_user', 'DifferentSecretB']) {
+            expect(adoA.GetSafeConnectionIdentifier()).not.toContain(leaked);
+            expect(adoA.PrefixForTest).not.toContain(leaked);
+            expect(adoB.GetSafeConnectionIdentifier()).not.toContain(leaked);
+            expect(adoB.PrefixForTest).not.toContain(leaked);
+        }
+        expect(adoA.GetSafeConnectionIdentifier()).toContain('db-a.example.com');
+        expect(adoA.GetSafeConnectionIdentifier()).toContain('MJProd');
+        expect(adoA.PrefixForTest).not.toBe(adoOtherDb.PrefixForTest);
+
+        // PostgreSQL URI with user:secret@ and sensitive query params
+        const pgSecret = new ScopedDatabaseProvider(
+            'postgresql://mj_secret_user:TopSecretPass99@pg.internal:5432/tenant_alpha?password=QueryPass&access_token=Tok123&sslmode=require',
+            sharedStore,
+        );
+        const pgRotated = new ScopedDatabaseProvider(
+            'postgresql://mj_other_user:RotatedPass42@pg.internal:5432/tenant_alpha?sslmode=require',
+            sharedStore,
+        );
+        const pgBeta = new ScopedDatabaseProvider(
+            'postgresql://mj_secret_user:TopSecretPass99@pg.internal:5432/tenant_beta?sslmode=require',
+            sharedStore,
+        );
+
+        for (const leaked of ['mj_secret_user', 'TopSecretPass99', 'QueryPass', 'Tok123', 'mj_other_user', 'RotatedPass42']) {
+            expect(pgSecret.GetSafeConnectionIdentifier()).not.toContain(leaked);
+            expect(pgSecret.PrefixForTest).not.toContain(leaked);
+            expect(pgRotated.GetSafeConnectionIdentifier()).not.toContain(leaked);
+            expect(pgRotated.PrefixForTest).not.toContain(leaked);
+        }
+        expect(pgSecret.GetSafeConnectionIdentifier()).toBe('postgresql://pg.internal:5432/tenant_alpha?sslmode=require');
+        expect(pgSecret.PrefixForTest).toBe(pgRotated.PrefixForTest);
+        expect(pgSecret.PrefixForTest).not.toBe(pgBeta.PrefixForTest);
+
+        // ADO.NET quoted semicolon inside password must not leak trailing password fragment
+        const quotedPwd = new ScopedDatabaseProvider(
+            'Server=sql.internal;Database=AppDB;Pwd="abc;SecretTail99";Access Token=BearerXYZ;AccountKey=KeyABC',
+            sharedStore,
+        );
+        for (const leaked of ['abc', 'SecretTail99', 'BearerXYZ', 'KeyABC']) {
+            expect(quotedPwd.GetSafeConnectionIdentifier()).not.toContain(leaked);
+            expect(quotedPwd.PrefixForTest).not.toContain(leaked);
+        }
+        expect(quotedPwd.GetSafeConnectionIdentifier()).toBe('Server=sql.internal;Database=AppDB');
+    });
+
+    it('strips username from PostgreSQLDataProvider-style user@host strings while keeping distinct DBs isolated', () => {
+        const pg1 = new ScopedDatabaseProvider('postgresql://app_user_a@localhost:5432/db_one', sharedStore);
+        const pg2 = new ScopedDatabaseProvider('postgresql://app_user_b@localhost:5432/db_one', sharedStore);
+        const pg3 = new ScopedDatabaseProvider('postgresql://app_user_a@localhost:5432/db_two', sharedStore);
+
+        expect(pg1.GetSafeConnectionIdentifier()).toBe('postgresql://localhost:5432/db_one');
+        expect(pg1.PrefixForTest).toBe(pg2.PrefixForTest);
+        expect(pg1.PrefixForTest).not.toBe(pg3.PrefixForTest);
+    });
+
     it('leaves base ProviderBase.LocalStoragePrefix as empty string for non-database subclasses', () => {
         const unscoped = new UnscopedProvider();
         expect(unscoped.PrefixForTest).toBe('');
