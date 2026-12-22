@@ -601,3 +601,223 @@ describe('BaseEngine immediate, debounced, and remote mutation fixes', () => {
         expect(upsertedData.Name).toBe('saved-name');
     });
 });
+
+/** An engine whose reads snapshot `Db` when they start and finish when the test says so. */
+class RefreshRaceEngine extends ImmediateMutationEngine {
+    public Db: Array<{ ID: string; Name: string; Status?: string; __mj_UpdatedAt: string }> = [];
+    public Reads = 0;
+    public PendingReads: Array<{ Finish(): void; Fail(): void; Throw(): void }> = [];
+
+    public Setup(config: BaseEnginePropertyConfig): void {
+        this.SetConfigs([config]);
+        this.provider = makeProvider('Items');
+        this.SeedProperty(config, this.snapshot());
+        const read = (): Promise<RunViewResult> => {
+            this.Reads++;
+            const rows = this.snapshot();
+            return new Promise<RunViewResult>((resolve, reject) => {
+                const result = { Success: true, Results: rows, RowCount: rows.length, TotalRowCount: rows.length, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
+                this.PendingReads.push({
+                    Finish: () => resolve(result),
+                    Fail: () => resolve({ ...result, Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: 'timeout' }),
+                    Throw: () => reject(new Error('connection dropped')),
+                });
+            });
+        };
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(read);
+        vi.spyOn(RunView.prototype, 'RunViews').mockImplementation(params => Promise.all(params.map(read)));
+    }
+
+    public get Rows(): Record<string, string> {
+        return Object.fromEntries((this._items as Array<BaseEntity & { ID: string; Name: string }>).map(r => [r.ID, r.Name]));
+    }
+
+    public BatchLoad(config: BaseEnginePropertyConfig): Promise<void> {
+        return this.LoadMultipleEntityConfigs([config], {} as UserInfo, true);
+    }
+
+    public Raise(event: Partial<BaseEntityEvent>): Promise<boolean> {
+        return this.HandleIndividualBaseEntityEvent(event as BaseEntityEvent);
+    }
+
+    public Save(row: { ID: string; Name: string; Status?: string; __mj_UpdatedAt: string }): Promise<boolean> {
+        return this.Raise({ type: 'save', saveSubType: 'update', baseEntity: makeMockEntity('Items', row) });
+    }
+
+    public Delete(id: string): Promise<boolean> {
+        return this.Raise({ type: 'delete', baseEntity: makeMockEntity('Items', { ID: 'regenerated' }), payload: { OldValues: { ID: id } } });
+    }
+
+    private snapshot(): BaseEntity[] {
+        return this.Db.map(row => makeMockEntity('Items', row));
+    }
+}
+
+describe('BaseEngine saves and deletes that arrive while a refresh is reading', () => {
+    const T1 = '2026-01-01T00:00:00.000Z';
+    const T2 = '2026-01-02T00:00:00.000Z';
+    const T3 = '2026-01-03T00:00:00.000Z';
+    const LONGER_THAN_ALL_RETRIES_MS = 30_000;
+    const cfg = new BaseEnginePropertyConfig({ Type: 'entity', EntityName: 'Items', PropertyName: '_items', AutoRefresh: true });
+    let engine: RefreshRaceEngine;
+
+    const settle = (): Promise<unknown> => vi.advanceTimersByTimeAsync(0);
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+        engine = new RefreshRaceEngine();
+        engine.Db = [{ ID: '1', Name: 'v0', __mj_UpdatedAt: T1 }];
+        engine.Setup(cfg);
+        // Written by direct SQL: only a refresh can bring it in.
+        engine.Db.push({ ID: 'oob', Name: 'direct', __mj_UpdatedAt: T2 });
+    });
+
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('completes a refresh in one read under a steady stream of saves', async () => {
+        const readMs = 80;
+        const saveGapMs = 20;
+        const streamMs = 4000;
+        const refresh = engine.RefreshItem('_items', true);
+        const finisher = setInterval(() => engine.PendingReads.shift()?.Finish(), readMs);
+        let visibleAt = -1;
+        let last = '';
+        for (let elapsed = 0; elapsed < streamMs; elapsed += saveGapMs) {
+            last = `v${elapsed}`;
+            const row = { ID: '1', Name: last, __mj_UpdatedAt: new Date(Date.parse(T3) + elapsed).toISOString() };
+            engine.Db[0] = row;
+            void engine.Save(row);
+            await vi.advanceTimersByTimeAsync(saveGapMs);
+            if (visibleAt < 0 && 'oob' in engine.Rows) visibleAt = elapsed + saveGapMs;
+        }
+        clearInterval(finisher);
+        await refresh;
+
+        expect(visibleAt).toBe(readMs);
+        expect(engine.Rows).toEqual({ '1': last, oob: 'direct' });
+        expect(engine.Reads).toBe(1);
+    });
+
+    it('shows a saved row at once and keeps it when the older read commits', async () => {
+        const refresh = engine.RefreshItem('_items', true);
+        await engine.Save({ ID: '1', Name: 'edited', __mj_UpdatedAt: T3 });
+        await engine.Save({ ID: '2', Name: 'created', __mj_UpdatedAt: T3 });
+        expect(engine.Rows).toEqual({ '1': 'edited', '2': 'created' });
+
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ '1': 'edited', '2': 'created', oob: 'direct' });
+        expect(engine.GetDataMapArray('_items')).toBe(engine._items);
+        expect(engine.Reads).toBe(1);
+    });
+
+    it('removes a deleted row at once and does not bring it back from the older read', async () => {
+        engine.Db.push({ ID: 'unheld', Name: 'also deleted', __mj_UpdatedAt: T2 });
+        const refresh = engine.RefreshItem('_items', true);
+        await engine.Delete('1');
+        await engine.Delete('unheld');
+        expect(engine.Rows).toEqual({});
+
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ oob: 'direct' });
+        expect(engine.Reads).toBe(1);
+    });
+
+    it('keeps a save made during a batched full load', async () => {
+        const load = engine.BatchLoad(cfg);
+        await engine.Save({ ID: '1', Name: 'edited', __mj_UpdatedAt: T3 });
+        engine.PendingReads[0].Finish();
+        await load;
+        expect(engine.Rows).toEqual({ '1': 'edited', oob: 'direct' });
+    });
+
+    it('keeps the row that was read when it is newer than the save', async () => {
+        engine.Db[0] = { ID: '1', Name: 'newer elsewhere', __mj_UpdatedAt: T3 };
+        const refresh = engine.RefreshItem('_items', true);
+        await engine.Save({ ID: '1', Name: 'older local', __mj_UpdatedAt: T2 });
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ '1': 'newer elsewhere', oob: 'direct' });
+    });
+
+    it('applies a save and then a delete of the engine\'s own row object', async () => {
+        const held = engine._items[0] as ReturnType<typeof makeMockEntity>;
+        const refresh = engine.RefreshItem('_items', true);
+        held.Name = 'edited in place';
+        await engine.Raise({ type: 'save', saveSubType: 'update', baseEntity: held });
+        held.MutatePK('regenerated');
+        await engine.Raise({ type: 'delete', baseEntity: held, payload: { OldValues: { ID: '1' } } });
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ oob: 'direct' });
+    });
+
+    it('drops a row that a save moved out of a structured filter', async () => {
+        const filtered = new BaseEnginePropertyConfig({
+            Type: 'entity', EntityName: 'Items', PropertyName: '_items', AutoRefresh: true,
+            Filter: { logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Active' }] },
+        });
+        engine.SetConfigs([filtered]);
+        const refresh = engine.RefreshItem('_items', true);
+        await engine.Save({ ID: '1', Name: 'v0', Status: 'Disabled', __mj_UpdatedAt: T3 });
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ oob: 'direct' });
+    });
+
+    it('applies remote saves and deletes that arrive during the read', async () => {
+        engine.Db.push({ ID: 'gone', Name: 'deleted remotely', __mj_UpdatedAt: T2 });
+        const refresh = engine.RefreshItem('_items', true);
+        const remote = (payload: Record<string, unknown>): Promise<boolean> =>
+            engine.Raise({ type: 'remote-invalidate', entityName: 'Items', baseEntity: null, payload });
+        await remote({ action: 'save', recordData: JSON.stringify({ ID: '1', Name: 'edited remotely', __mj_UpdatedAt: T3 }) });
+        await remote({ action: 'delete', primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: 'gone' }]) });
+        expect(engine.Rows).toEqual({ '1': 'edited remotely' });
+
+        engine.PendingReads[0].Finish();
+        await refresh;
+        expect(engine.Rows).toEqual({ '1': 'edited remotely', oob: 'direct' });
+        expect(engine.Reads).toBe(1);
+    });
+
+    for (const outcome of ['Fail', 'Throw'] as const) {
+        it(`keeps a save made during a refresh that ends in ${outcome}, and reloads later`, async () => {
+            const refresh = engine.RefreshItem('_items', true).catch(() => undefined);
+            const row = { ID: '2', Name: 'created', __mj_UpdatedAt: T3 };
+            engine.Db.push(row);
+            await engine.Save(row);
+            engine.PendingReads[0][outcome]();
+            await refresh;
+            expect(engine.Rows).toEqual({ '1': 'v0', '2': 'created' });
+            expect(engine.Reads).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(LONGER_THAN_ALL_RETRIES_MS);
+            expect(engine.Reads).toBe(2);
+            engine.PendingReads[1].Finish();
+            await settle();
+            expect(engine.Rows).toEqual({ '1': 'v0', '2': 'created', oob: 'direct' });
+        });
+    }
+
+    it('stops retrying after a bounded number of reads when saves continue and every read fails', async () => {
+        const refresh = engine.RefreshItem('_items', true);
+        const saveGapMs = 100;
+        const readMs = 250;
+        const finisher = setInterval(() => engine.PendingReads.shift()?.Fail(), readMs);
+        for (let elapsed = 0; elapsed < LONGER_THAN_ALL_RETRIES_MS; elapsed += saveGapMs) {
+            void engine.Save({ ID: '2', Name: `v${elapsed}`, __mj_UpdatedAt: new Date(Date.parse(T3) + elapsed).toISOString() });
+            await vi.advanceTimersByTimeAsync(saveGapMs);
+        }
+        clearInterval(finisher);
+        await refresh;
+        const firstReadAndTwoRetries = 3;
+        expect(engine.Reads).toBe(firstReadAndTwoRetries);
+        expect(engine.Rows['2']).toBe(`v${LONGER_THAN_ALL_RETRIES_MS - saveGapMs}`);
+    });
+});

@@ -225,6 +225,7 @@ describe('BaseEngine load, dynamic config, permission, and derived-state lifecyc
     });
 
     it('ENG-LC-12: Load() serializes AdditionalLoading through RebuildDerivedState so concurrent RefreshItem cannot leave stale derived state', async () => {
+        vi.useFakeTimers();
         const engine = new LifecycleTestEngine();
         engine.configsToLoad = [{ Type: 'entity', EntityName: 'A', PropertyName: '_a', ResultType: 'simple' }];
 
@@ -253,8 +254,9 @@ describe('BaseEngine load, dynamic config, permission, and derived-state lifecyc
 
         // While Load()'s AdditionalLoading is suspended reading v1, RefreshItem loads v2 and rebuilds derived state
         const refreshPromise = engine.RefreshItem('_a');
-        await Promise.resolve();
-        await Promise.resolve();
+        // Runs every queued microtask, so an unserialized rebuild would finish here, before the first one is released.
+        await vi.advanceTimersByTimeAsync(0);
+        expect(engine._a[0]?.ID).toBe('v2');
 
         releaseFirstAdditional();
         await Promise.all([loadPromise, refreshPromise]);

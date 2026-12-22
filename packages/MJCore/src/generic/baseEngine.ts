@@ -626,6 +626,26 @@ interface ExternalChangeReload {
     Done: Promise<void>;
 }
 
+/** One row change received while a full read of its config was in flight. */
+interface RowChangeDuringRead {
+    /** Position in the order the changes were received. */
+    Sequence: number;
+    /** The saved row, or null when the row was deleted or no longer matches the config's filter. */
+    Row: BaseEntity | null;
+}
+
+/**
+ * The full reads of one config that are in flight, and the latest change to each row received since
+ * the first of them began. A read cannot be trusted to contain changes made after it started, so
+ * they are applied to its rows when it commits. Dropped when the last read ends.
+ */
+interface ConfigReadJournal {
+    ActiveReads: number;
+    LastSequence: number;
+    /** By canonical primary key. */
+    Changes: Map<string, RowChangeDuringRead>;
+}
+
 export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartupSink {
     private _loaded: boolean = false;
     private _loadingSubject: BehaviorSubject<boolean> = new BehaviorSubject<boolean>(false);
@@ -716,7 +736,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
 
     /**
      * Per-property monotonic mutation counter bumped on in-place array mutations, remote mutations,
-     * row deltas, keyed refetches, and dynamic config removals.
+     * row deltas, keyed refetches, and dynamic config removals. Keyed refetches, row deltas and cache
+     * slot writes give way when it moves while they run.
      */
     private _configMutationGeneration: Map<string, number> = new Map();
 
@@ -740,11 +761,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     private _externalChangeReloads: Map<string, ExternalChangeReload> = new Map();
 
     /**
-     * Per-property count of in-flight full refreshes (`LoadSingleEntityConfig` or full `'set'`
-     * cache payload materialization). When positive, incoming `row_delta` events defer to a
-     * coalesced full reload rather than racing an in-progress snapshot replacement.
+     * Per-property journal of the full reads in flight (a config load, or the materialization of a
+     * full `'set'` cache payload). Saves and deletes apply to the held rows at once and are journaled
+     * for the read to pick up; `row_delta` events defer to a coalesced full reload.
      */
-    private _inFlightFullRefreshCount: Map<string, number> = new Map();
+    private _readJournals: Map<string, ConfigReadJournal> = new Map();
 
     /**
      * Per-property promise chain serializing `row_delta` applications so back-to-back row deltas
@@ -1737,11 +1758,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     if (this._removedDynamicConfigs.has(config.PropertyName)) {
                         continue;
                     }
-                    if ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0) {
-                        this.bumpConfigMutationGeneration(config.PropertyName);
-                        void this.reloadAfterExternalChange(config, /*bypassCache*/ true).catch(e => LogError(e));
-                        continue;
-                    }
+                    const matchesFilter = !this.isStructuredFilter(config.Filter) || this.evaluateStructuredConfigFilter(config.Filter, entity);
+                    this.journalRowChange(config, this.journalKeyOfRow(entity), matchesFilter ? entity : null);
                     let currentData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
                     if (!currentData) continue;
 
@@ -1754,20 +1772,17 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
 
                     const existingEntry = this._dataMap.get(config.PropertyName);
                     const index = this.findEntityIndexByPrimaryKeys(currentData, entity);
-                    if (this.isStructuredFilter(config.Filter)) {
-                        const matches = this.evaluateStructuredConfigFilter(config.Filter, entity);
-                        if (!matches) {
-                            if (index >= 0) {
-                                const removed = currentData[index];
-                                currentData.splice(index, 1);
-                                primaryKeyIndexRemoved(currentData, index, removed);
-                                this.bumpConfigMutationGeneration(config.PropertyName);
-                                this._dataMap.set(config.PropertyName, { ...existingEntry, entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
-                                pendingNotifications.push({ config, data: currentData, changeType: 'delete', entity });
-                                mutatedProperties.push(config.PropertyName);
-                            }
-                            continue;
+                    if (!matchesFilter) {
+                        if (index >= 0) {
+                            const removed = currentData[index];
+                            currentData.splice(index, 1);
+                            primaryKeyIndexRemoved(currentData, index, removed);
+                            this.bumpConfigMutationGeneration(config.PropertyName);
+                            this._dataMap.set(config.PropertyName, { ...existingEntry, entityName: config.EntityName, data: currentData, loadedSuccessfully: true });
+                            pendingNotifications.push({ config, data: currentData, changeType: 'delete', entity });
+                            mutatedProperties.push(config.PropertyName);
                         }
+                        continue;
                     }
                     if (index >= 0) {
                         const prev = currentData[index];
@@ -1833,10 +1848,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 if (this._removedDynamicConfigs.has(config.PropertyName)) {
                     continue;
                 }
-                if ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0) {
-                    this.bumpConfigMutationGeneration(config.PropertyName);
-                    void this.reloadAfterExternalChange(config, /*bypassCache*/ true).catch(e => LogError(e));
-                    continue;
+                if (this.isConfigReadInFlight(config.PropertyName)) {
+                    const entityInfo = this.ProviderToUse?.EntityByName?.(config.EntityName);
+                    this.journalRowChange(config, this.journalKey(entityInfo, fieldName => targetKey.GetValueByFieldName(fieldName)), null);
                 }
                 let currentData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
                 if (!currentData) continue;
@@ -2325,12 +2339,19 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
         const delayMs = 2000 * attempt;
         const timer = setTimeout(async () => {
-            this._eventRefreshRetryTimers.delete(key);
+            // The entry stays until the reload ends, so a failure inside it cannot restart the count.
+            const finishAttempt = (): void => {
+                if (this._eventRefreshRetryTimers.get(key) === timer) {
+                    this._eventRefreshRetryTimers.delete(key);
+                }
+            };
             if (this._removedDynamicConfigs.has(key)) {
+                finishAttempt();
                 return;
             }
             try {
                 await this.LoadSingleConfig(config, this._contextUser, /*bypassCache*/ true);
+                finishAttempt();
                 if (this.configLoadedSuccessfully(key)) {
                     await this.RebuildDerivedState(this._contextUser);
                 } else {
@@ -2338,6 +2359,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 }
             }
             catch (e) {
+                finishAttempt();
                 LogError(e);
                 this.scheduleEventRefreshRetry(config, attempt + 1);
             }
@@ -2521,22 +2543,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 return;
             }
 
-            const refreshGenBefore = this._configRefreshGeneration.get(config.PropertyName) ?? 0;
-            if ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0) {
-                this.bumpConfigMutationGeneration(config.PropertyName);
-                void this.reloadAfterExternalChange(config, /*bypassCache*/ true).catch(e => LogError(e));
-                if (config.CacheLocal) {
-                    this.syncLocalCacheForConfig(config, event, undefined, savedSnapshot).catch(e => {
-                        LogWarning(`BaseEngine: Failed to sync local cache for ${config.EntityName}: ${e}`, 'Cache');
-                    });
-                }
-                return;
-            }
-
             let cachedForSync: BaseEntity | undefined;
 
             if (event.type === 'save') {
                 if (this.isStructuredFilter(config.Filter) && !filterMatchesSnapshot) {
+                    this.journalRowChange(config, this.journalKey(entity.EntityInfo, fieldName => savedSnapshot?.[fieldName]), null);
                     const existingIndex = this.indexOfEntityByRefOrKey(currentData, entity, savedSnapshot);
                     if (existingIndex >= 0) {
                         if (Object.isFrozen(currentData)) {
@@ -2562,48 +2573,37 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     return;
                 }
 
+                // The journal needs a copy even of the engine's own row object: a later delete resets
+                // that object to a blank record with a new key.
                 const existsByRef = this.indexOfEntityByRefFast(currentData, entity) >= 0;
-                if (existsByRef) {
+                if (!existsByRef || this.isConfigReadInFlight(config.PropertyName)) {
+                    cachedForSync = await this.cloneEntityForCache(entity, config, savedSnapshot) ?? undefined;
+                    if (this._removedDynamicConfigs.has(config.PropertyName)) {
+                        return;
+                    }
+                    this.journalRowChange(config, cachedForSync ? this.journalKeyOfRow(cachedForSync) : null, cachedForSync ?? null);
+                }
+
+                // A refresh can commit a new array while the row is being cloned.
+                let latestData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
+                if (!latestData) {
+                    return;
+                }
+                if (existsByRef && this.indexOfEntityByRefFast(latestData, entity) >= 0) {
                     this.bumpConfigMutationGeneration(config.PropertyName);
                     if (event.saveSubType === 'create') {
-                        primaryKeyIndexDropped(currentData);
-                        this.NotifyDataChange(config, currentData, 'add', entity);
+                        primaryKeyIndexDropped(latestData);
+                        this.NotifyDataChange(config, latestData, 'add', entity);
                     } else {
-                        this.NotifyDataChange(config, currentData, 'update', entity);
+                        this.NotifyDataChange(config, latestData, 'update', entity);
                     }
                 } else {
-                    const cached = await this.cloneEntityForCache(entity, config, savedSnapshot);
+                    const cached = cachedForSync;
                     if (!cached) {
                         LogError(`BaseEngine.applyImmediateMutation: failed to clone entity for ${config.EntityName}; skipping immediate mutation`);
                         return;
                     }
-                    cachedForSync = cached;
-
-                    if (this._removedDynamicConfigs.has(config.PropertyName)) {
-                        return;
-                    }
-
-                    // If a full refresh started or committed while cloning, defer to a coalesced
-                    // reload instead of mutating a detached array or overwriting newer data.
-                    if (
-                        (this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0 ||
-                        (this._configRefreshGeneration.get(config.PropertyName) ?? 0) !== refreshGenBefore
-                    ) {
-                        this.bumpConfigMutationGeneration(config.PropertyName);
-                        void this.reloadAfterExternalChange(config, /*bypassCache*/ true).catch(e => LogError(e));
-                        if (config.CacheLocal) {
-                            this.syncLocalCacheForConfig(config, event, cachedForSync, savedSnapshot).catch(e => {
-                                LogWarning(`BaseEngine: Failed to sync local cache for ${config.EntityName}: ${e}`, 'Cache');
-                            });
-                        }
-                        return;
-                    }
-
-                    // Re-read the active array reference after awaiting cloneEntityForCache.
-                    let latestData = (this as Record<string, unknown>)[config.PropertyName] as BaseEntity[] | undefined;
-                    if (!latestData) {
-                        return;
-                    }
+                    const refreshedWhileCloning = latestData !== currentData;
                     if (Object.isFrozen(latestData)) {
                         latestData = [...latestData];
                         if (config.AddToObject !== false) {
@@ -2615,6 +2615,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     const indexByKey = this.findEntityIndexByPrimaryKeys(latestData, cached);
                     if (indexByKey >= 0) {
                         const prev = latestData[indexByKey];
+                        if (refreshedWhileCloning && this.isExistingRowStrictlyNewer(prev, cached)) {
+                            return;
+                        }
                         latestData[indexByKey] = cached;
                         primaryKeyIndexReplaced(latestData, indexByKey, cached, prev);
                         this.bumpConfigMutationGeneration(config.PropertyName);
@@ -2629,6 +2632,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     }
                 }
             } else if (event.type === 'delete') {
+                const deletedKey = this.journalKey(entity?.EntityInfo, fieldName => oldValues?.[fieldName]);
+                this.journalRowChange(config, deletedKey ?? this.journalKeyOfRow(entity), null);
                 const index = this.indexOfEntityByRefOrKey(currentData, entity, oldValues);
 
                 if (index >= 0) {
@@ -3258,15 +3263,15 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return;
         }
         const generation = this.beginConfigRefresh(config.PropertyName);
-        const mutationGenBefore = this._configMutationGeneration.get(config.PropertyName) ?? 0;
-        this.incrementInFlightFullRefresh(config.PropertyName);
-        let result: RunViewResult;
+        const readStartedAt = this.beginConfigRead(config.PropertyName);
+        let result: RunViewResult | undefined;
+        let changesDuringRead: Map<string, BaseEntity | null>;
         try {
             const p = this.RunViewProviderToUse;
             const rv = new RunView(p);
             result = await rv.RunView(this.BuildRunViewParamsForConfig(config, bypassCache), contextUser);
         } finally {
-            this.decrementInFlightFullRefresh(config.PropertyName);
+            changesDuringRead = this.endDatabaseRead(config, readStartedAt, generation, result?.Success === true);
         }
 
         if (this._removedDynamicConfigs.has(config.PropertyName)) {
@@ -3280,17 +3285,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
 
         if (result.Success) {
-            if ((this._configMutationGeneration.get(config.PropertyName) ?? 0) !== mutationGenBefore) {
-                this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
-                return;
-            }
             this.markConfigRefreshCommitted(config.PropertyName, generation);
             const failedGen = this._configFailedGeneration.get(config.PropertyName) ?? 0;
             const preserveFailureState = failedGen > generation;
             if (!preserveFailureState) {
                 this._configFailedGeneration.delete(config.PropertyName);
             }
-            this.HandleSingleViewResult(config, result, contextUser, suppressEmit, preserveFailureState);
+            this.HandleSingleViewResult(config, this.applyChangesDuringRead(result, changesDuringRead), contextUser, suppressEmit, preserveFailureState);
             this._lastLoadSingleOutcome.set(config.PropertyName, 'committed');
         } else {
             if (this.ContextUserCanReadConfigEntity(config.EntityName, contextUser)) {
@@ -3462,21 +3463,20 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             // mark a full refresh in flight BEFORE the awaited RunViews. Without it a `row_delta`
             // that arrives mid-flight is applied to the held array and then overwritten by this
             // (pre-delta) snapshot when the batch lands; with it the delta path defers to a
-            // coalesced reload instead, and a newer per-property refresh supersedes our slot.
+            // coalesced reload instead, saves and deletes are journaled and applied to our rows, and
+            // a newer per-property refresh supersedes our slot.
             const generations = configs.map(c => this.beginConfigRefresh(c.PropertyName));
-            for (const c of configs) {
-                this.incrementInFlightFullRefresh(c.PropertyName);
-            }
-            let results: RunViewResult[];
+            const readsStartedAt = configs.map(c => this.beginConfigRead(c.PropertyName));
+            let results: RunViewResult[] | undefined;
+            let changesDuringRead: Array<Map<string, BaseEntity | null>>;
             try {
                 const p = this.RunViewProviderToUse;
                 const rv = new RunView(p);
                 const viewConfigs = configs.map(c => this.BuildRunViewParamsForConfig(c, bypassCache));
                 results = await rv.RunViews(viewConfigs, contextUser);
             } finally {
-                for (const c of configs) {
-                    this.decrementInFlightFullRefresh(c.PropertyName);
-                }
+                changesDuringRead = configs.map((c, i) =>
+                    this.endDatabaseRead(c, readsStartedAt[i], generations[i], results?.[i]?.Success === true));
             }
 
             const entityNames: string[] = [];
@@ -3497,7 +3497,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     if (!preserveFailureState) {
                         this._configFailedGeneration.delete(cfg.PropertyName);
                     }
-                    this.HandleSingleViewResult(cfg, res, contextUser, false, preserveFailureState);
+                    this.HandleSingleViewResult(cfg, this.applyChangesDuringRead(res, changesDuringRead[i]), contextUser, false, preserveFailureState);
                 } else {
                     if (this.ContextUserCanReadConfigEntity(cfg.EntityName, contextUser)) {
                         this._configFailedGeneration.set(
@@ -3889,7 +3889,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                         return;
                     }
                     const generation = this.beginConfigRefresh(config.PropertyName);
-                    this.incrementInFlightFullRefresh(config.PropertyName);
+                    const readStartedAt = this.beginConfigRead(config.PropertyName);
+                    let changesDuringRead: Map<string, BaseEntity | null>;
                     let rows: Array<BaseEntity> | Array<Record<string, unknown>> | null = null;
                     try {
                         await yieldToEventLoop();
@@ -3898,14 +3899,14 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                         }
                         if (
                             !this.isLatestConfigRefresh(config.PropertyName, generation) &&
-                            ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 1 ||
+                            ((this._readJournals.get(config.PropertyName)?.ActiveReads ?? 0) > 1 ||
                                 !this.mayCommitConfigRefresh(config.PropertyName, generation, true))
                         ) {
                             return;
                         }
                         rows = await this.materializeCacheEventRows(config, parsed.results);
                     } finally {
-                        this.decrementInFlightFullRefresh(config.PropertyName);
+                        changesDuringRead = this.endConfigRead(config.PropertyName, readStartedAt);
                     }
                     if (
                         this._removedDynamicConfigs.has(config.PropertyName) ||
@@ -3920,8 +3921,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                         if (!preserveFailureState) {
                             this._configFailedGeneration.delete(config.PropertyName);
                         }
-                        this.HandleSingleViewResult(
-                            config,
+                        const committed = this.applyChangesDuringRead(
                             {
                                 Success: true,
                                 Results: rows,
@@ -3931,12 +3931,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                                 ErrorMessage: '',
                                 UserViewRunID: '',
                             },
-                            this._contextUser,
-                            /*suppressEmit*/ true,
-                            preserveFailureState
+                            changesDuringRead
                         );
+                        this.HandleSingleViewResult(config, committed, this._contextUser, /*suppressEmit*/ true, preserveFailureState);
                         await this.RebuildDerivedState(this._contextUser);
-                        this.NotifyDataChange(config, rows);
+                        this.NotifyDataChange(config, committed.Results);
                         this.emitPropertyChange(config.PropertyName);
                         return;
                     }
@@ -3953,17 +3952,125 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         await this.safeReloadAfterExternalChange(config);
     }
 
-    private incrementInFlightFullRefresh(propertyName: string): void {
-        this._inFlightFullRefreshCount.set(propertyName, (this._inFlightFullRefreshCount.get(propertyName) ?? 0) + 1);
+    /** Marks a full read of the property as started. Returns the token {@link endConfigRead} needs. */
+    private beginConfigRead(propertyName: string): number {
+        const journal = this._readJournals.get(propertyName) ?? { ActiveReads: 0, LastSequence: 0, Changes: new Map() };
+        journal.ActiveReads++;
+        this._readJournals.set(propertyName, journal);
+        return journal.LastSequence;
     }
 
-    private decrementInFlightFullRefresh(propertyName: string): void {
-        const next = (this._inFlightFullRefreshCount.get(propertyName) ?? 1) - 1;
-        if (next <= 0) {
-            this._inFlightFullRefreshCount.delete(propertyName);
-        } else {
-            this._inFlightFullRefreshCount.set(propertyName, next);
+    /**
+     * Marks a full read as ended and returns the row changes received since it started, by canonical
+     * primary key. The caller commits before its next await, so no change falls in between.
+     */
+    private endConfigRead(propertyName: string, startedAt: number): Map<string, BaseEntity | null> {
+        const changes = new Map<string, BaseEntity | null>();
+        const journal = this._readJournals.get(propertyName);
+        if (!journal) {
+            return changes;
         }
+        for (const [key, change] of journal.Changes) {
+            if (change.Sequence > startedAt) {
+                changes.set(key, change.Row);
+            }
+        }
+        journal.ActiveReads--;
+        if (journal.ActiveReads <= 0) {
+            this._readJournals.delete(propertyName);
+        }
+        return changes;
+    }
+
+    /**
+     * {@link endConfigRead} for a read of the database. A read that failed while rows were changing
+     * gets the bounded retry, unless a newer read has already committed.
+     */
+    private endDatabaseRead(config: BaseEnginePropertyConfig, startedAt: number, generation: number, succeeded: boolean): Map<string, BaseEntity | null> {
+        const changes = this.endConfigRead(config.PropertyName, startedAt);
+        if (!succeeded && changes.size > 0 && (this._configCommittedGeneration.get(config.PropertyName) ?? 0) < generation) {
+            this.scheduleEventRefreshRetry(config, 1);
+        }
+        return changes;
+    }
+
+    private isConfigReadInFlight(propertyName: string): boolean {
+        return this._readJournals.has(propertyName);
+    }
+
+    /**
+     * Journals a row change for the reads of `config` in flight; does nothing when there are none.
+     * A change that cannot be journaled (no key, or no copy of the row) asks for a reload that
+     * follows the current read.
+     *
+     * @param row - The engine's copy of the saved row, or null when the row must not be held.
+     */
+    private journalRowChange(config: BaseEnginePropertyConfig, key: string | null, row: BaseEntity | null): void {
+        const journal = this._readJournals.get(config.PropertyName);
+        if (!journal) {
+            return;
+        }
+        if (key === null) {
+            void this.reloadAfterExternalChange(config, /*bypassCache*/ true).catch(e => LogError(e));
+            return;
+        }
+        const journaled = journal.Changes.get(key)?.Row;
+        if (row && journaled && this.isExistingRowStrictlyNewer(journaled, row)) {
+            return;
+        }
+        journal.LastSequence++;
+        journal.Changes.set(key, { Sequence: journal.LastSequence, Row: row });
+    }
+
+    /** Canonical primary key text for the read journal, or null when a key column has no value. */
+    private journalKey(entityInfo: EntityInfo | undefined, readField: (fieldName: string) => unknown): string | null {
+        const pks: PrimaryKeyColumn[] = entityInfo?.PrimaryKeys ?? [];
+        const parts: string[] = [];
+        for (const pk of pks) {
+            const value = readField(pk.Name);
+            if (value === null || value === undefined) {
+                return null;
+            }
+            parts.push(CanonicalPrimaryKeyValue(String(value), pk.IsUniqueIdentifier));
+        }
+        return parts.length > 0 ? parts.join('\u001f') : null;
+    }
+
+    private journalKeyOfRow(row: BaseEntity): string | null {
+        return this.journalKey(row.EntityInfo, fieldName => readEntityFieldValue(row, fieldName));
+    }
+
+    /**
+     * The result of a read with the row changes received during it applied: a saved row replaces the
+     * one that was read unless that one is newer, or is added; a removed row is taken out.
+     */
+    private applyChangesDuringRead(result: RunViewResult, changes: Map<string, BaseEntity | null>): RunViewResult {
+        if (changes.size === 0) {
+            return result;
+        }
+        const rows: BaseEntity[] = [...(result.Results ?? [])];
+        const positions = new Map<string, number>();
+        rows.forEach((row, position) => {
+            const key = this.journalKeyOfRow(row);
+            if (key !== null) {
+                positions.set(key, position);
+            }
+        });
+        const removed = new Set<number>();
+        for (const [key, changedRow] of changes) {
+            const position = positions.get(key);
+            if (changedRow === null) {
+                if (position !== undefined) {
+                    removed.add(position);
+                }
+            } else if (position === undefined) {
+                rows.push(changedRow);
+            } else if (!this.isExistingRowStrictlyNewer(rows[position], changedRow)) {
+                rows[position] = changedRow;
+            }
+        }
+        const merged = rows.filter((_, position) => !removed.has(position));
+        return { ...result, Results: merged, RowCount: merged.length, TotalRowCount: merged.length };
     }
 
     /**
@@ -4027,7 +4134,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         config: BaseEnginePropertyConfig,
         delta: CacheRowDeltaPayload
     ): Promise<'applied' | 'superseded' | 'reload'> {
-        if ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0) {
+        if (this.isConfigReadInFlight(config.PropertyName)) {
             return 'reload';
         }
 
@@ -4089,7 +4196,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         if (
             (this._configRefreshGeneration.get(config.PropertyName) ?? 0) !== generationBefore ||
             (this._configMutationGeneration.get(config.PropertyName) ?? 0) !== mutationGenBefore ||
-            (this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0
+            this.isConfigReadInFlight(config.PropertyName)
         ) {
             return 'reload';
         }
@@ -4587,7 +4694,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         if (keys.size > BaseEngine.KeyedRefetchMaxKeys) {
             return false;
         }
-        if ((this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0) {
+        if (this.isConfigReadInFlight(config.PropertyName)) {
             return false;
         }
         const entry = this._dataMap.get(config.PropertyName);
@@ -4656,7 +4763,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             this._removedDynamicConfigs.has(config.PropertyName) ||
             (this._configRefreshGeneration.get(config.PropertyName) ?? 0) !== generationBefore ||
             (this._configMutationGeneration.get(config.PropertyName) ?? 0) !== mutationGenBefore ||
-            (this._inFlightFullRefreshCount.get(config.PropertyName) ?? 0) > 0
+            this.isConfigReadInFlight(config.PropertyName)
         ) {
             return false;
         }
