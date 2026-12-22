@@ -1281,5 +1281,89 @@ describe('RealtimeReconnectController', () => {
             expect(contexts.at(-1)?.ResumptionHandle).toBe('fresh_conv_1');
         });
     });
+
+    describe('reentrancy, OnReconnected chaining, and Reset generation fencing', () => {
+        it('coalesces synchronous reentrant TriggerReconnect during OnReconnecting and Attempt 1 without spawning a second loop', async () => {
+            let reenteredFromOnReconnecting = false;
+            let reenteredFromReconnect = false;
+            let reentrantFromOnReconnectingPromise: Promise<boolean> | null = null;
+            let reentrantFromReconnectPromise: Promise<boolean> | null = null;
+            const h = new Harness([0, 1000], {
+                OnReconnecting: (reason) => {
+                    h.Reconnecting.push(reason);
+                    if (!reenteredFromOnReconnecting) {
+                        reenteredFromOnReconnecting = true;
+                        reentrantFromOnReconnectingPromise = h.Resumption.TriggerReconnect('connection-lost');
+                    }
+                },
+                Reconnect: async (ctx) => {
+                    h.Reconnects.push(ctx.ResumptionHandle);
+                    if (!reenteredFromReconnect) {
+                        reenteredFromReconnect = true;
+                        reentrantFromReconnectPromise = h.Resumption.TriggerReconnect('connection-lost');
+                    }
+                    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+                },
+            });
+
+            const p1 = h.Resumption.TriggerReconnect('duration-expiry');
+            expect(reentrantFromOnReconnectingPromise).toBe(p1);
+            expect(reentrantFromReconnectPromise).toBe(p1);
+            await vi.advanceTimersByTimeAsync(20);
+            expect(await p1).toBe(true);
+            expect(h.Reconnecting).toEqual(['duration-expiry']);
+            expect(h.Reconnects).toHaveLength(1);
+            expect(h.Reconnected).toBe(1);
+        });
+
+        it('starts a new reconnect cycle when TriggerReconnect is called synchronously inside OnReconnected', async () => {
+            let secondPromise: Promise<boolean> | null = null;
+            const h = new Harness([0, 1000], {
+                OnReconnected: () => {
+                    h.Reconnected++;
+                    if (h.Reconnected === 1) {
+                        secondPromise = h.Resumption.TriggerReconnect('connection-lost');
+                    }
+                },
+            });
+
+            const firstPromise = h.Resumption.TriggerReconnect('duration-expiry');
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await firstPromise).toBe(true);
+            expect(secondPromise).not.toBeNull();
+            expect(secondPromise).not.toBe(firstPromise);
+
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await secondPromise!).toBe(true);
+            expect(h.Reconnects).toHaveLength(2);
+            expect(h.Reconnected).toBe(2);
+        });
+
+        it('prevents an in-flight reconnect loop from launching ghost attempts or blocking new reconnects after Reset()', async () => {
+            const h = new Harness([0, 1000]);
+            h.FailNext = 1;
+
+            const firstPromise = h.Resumption.TriggerReconnect('connection-lost');
+            await vi.advanceTimersByTimeAsync(100);
+            expect(h.Reconnects).toHaveLength(1);
+
+            // Reset while waiting for Attempt 2 retry delay
+            h.Resumption.Reset();
+
+            // Advance past the old retry delay: old loop must NOT launch Attempt 2
+            await vi.advanceTimersByTimeAsync(2000);
+            expect(await firstPromise).toBe(false);
+            expect(h.Reconnects).toHaveLength(1);
+            expect(h.Reconnected).toBe(0);
+
+            // A fresh TriggerReconnect on the reset controller must work cleanly (not blocked by stale promise)
+            const freshPromise = h.Resumption.TriggerReconnect('connection-lost');
+            expect(freshPromise).not.toBe(firstPromise);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(await freshPromise).toBe(true);
+            expect(h.Reconnects).toHaveLength(2);
+            expect(h.Reconnected).toBe(1);
+        });
+    });
 });
 

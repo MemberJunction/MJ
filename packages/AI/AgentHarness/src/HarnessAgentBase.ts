@@ -604,9 +604,6 @@ export class HarnessAgentBase extends BaseAgent {
             );
         }
 
-        this.adapter = this.resolveAdapter(harness);
-        this.sandboxProvider = this.createSandboxProvider(config);
-
         const resolvedWorkspacePath = this.resolveWorkspacePathFromConfig(config, promptParams);
         const key: WorkspaceKey = {
             Scope: config.sandbox?.workspaceScope ?? 'agent-user',
@@ -615,50 +612,65 @@ export class HarnessAgentBase extends BaseAgent {
             RunId: this._agentRunId(),
         };
         const persistedCheckpoint = ExtractSubstrateCheckpointFromRunData(this.AgentRun?.Data);
-        this.sandboxHandle = await this.sandboxProvider.Provision(key, {
-            provider: config.sandbox?.provider,
-            NetworkPolicy: networkPolicy,
-            Image: config.sandbox?.image,
-            cloud: config.sandbox?.cloud,
-            substrate: config.sandbox?.substrate,
-            Concurrency: config.sandbox?.concurrency,
-            ResumeCheckpoint: persistedCheckpoint ?? undefined,
-            SourceSnapshotTag: persistedCheckpoint?.TagName,
-            workspace: config.sandbox?.workspace,
-            resolvedWorkspacePath,
-            resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
-            AbortSignal: promptParams.cancellationToken,
-        });
+        const originalAgentRunData = this.AgentRun?.Data;
 
-        // Consume inherited checkpoint exactly once so normal completion of this continuation run
-        // never leaves an already-consumed tag in AgentRun.Data for subsequent runs (r3).
-        if (persistedCheckpoint && this.AgentRun) {
-            this.AgentRun.Data = RemoveSubstrateCheckpointFromRunData(this.AgentRun.Data);
+        let provisionedInThisCall = false;
+        let provider = this.sandboxProvider;
+        let handle = this.sandboxHandle;
+        if (!provider || !handle) {
+            provider = this.createSandboxProvider(config);
+            this.sandboxProvider = provider;
+            try {
+                handle = await provider.Provision(key, {
+                    provider: config.sandbox?.provider,
+                    NetworkPolicy: networkPolicy,
+                    Image: config.sandbox?.image,
+                    cloud: config.sandbox?.cloud,
+                    substrate: config.sandbox?.substrate,
+                    Concurrency: config.sandbox?.concurrency,
+                    ResumeCheckpoint: persistedCheckpoint ?? undefined,
+                    SourceSnapshotTag: persistedCheckpoint?.TagName,
+                    workspace: config.sandbox?.workspace,
+                    resolvedWorkspacePath,
+                    resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
+                    AbortSignal: promptParams.cancellationToken,
+                });
+                this.sandboxHandle = handle;
+                provisionedInThisCall = true;
+            } catch (provisionErr) {
+                this.sandboxProvider = null;
+                this.sandboxHandle = null;
+                this.adapter = null;
+                throw provisionErr;
+            }
         }
 
-        const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
-        this.baseSessionEnvironment = { ...baseEnvironment };
-
-        const poolOpts = this.resolveAccountPoolOptions(config);
-        const poolServiceOpts = this.buildPoolServiceOptions(poolOpts);
-        this.activePoolServiceOptions = poolServiceOpts;
-        const vendor = DriverClassToHarnessPoolVendor(harness.DriverClass);
-        const effectiveEnvironment = this.acquireInitialAccountLeaseIfApplicable(
-            vendor,
-            baseEnvironment,
-            poolOpts,
-            poolServiceOpts,
-        );
-        this.sessionEnvironment = effectiveEnvironment;
-
         try {
-            // Permissions are declared in agent metadata and applied BEFORE the session starts, so
-            // adapters can fold them into launch flags. Runtime overrides arrive through the same
-            // TypeConfiguration merge as every other harness setting, so a caller can loosen or tighten
-            // a single run without editing the agent.
+            // Consume inherited checkpoint once so normal completion does not leave a stale tag.
+            if (provisionedInThisCall && persistedCheckpoint && this.AgentRun) {
+                this.AgentRun.Data = RemoveSubstrateCheckpointFromRunData(this.AgentRun.Data);
+            }
+
+            const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
+            this.baseSessionEnvironment = { ...baseEnvironment };
+
+            const poolOpts = this.resolveAccountPoolOptions(config);
+            const poolServiceOpts = this.buildPoolServiceOptions(poolOpts);
+            this.activePoolServiceOptions = poolServiceOpts;
+            const vendor = DriverClassToHarnessPoolVendor(harness.DriverClass);
+            const effectiveEnvironment = this.acquireInitialAccountLeaseIfApplicable(
+                vendor,
+                baseEnvironment,
+                poolOpts,
+                poolServiceOpts,
+            );
+            this.sessionEnvironment = effectiveEnvironment;
+
+            const nextAdapter = this.resolveAdapter(harness);
+            this.adapter = nextAdapter;
             const policy = this.resolvePermissionPolicy(config);
             this.lastPermissionPolicy = policy;
-            this.adapter.ApplyPermissionPolicy(policy);
+            nextAdapter.ApplyPermissionPolicy(policy);
             this.warnOnUnenforceablePolicy(harness.Name, policy);
 
             const resumeSessionId = await this.findResumableSession(harness, key.Scope, contextUser);
@@ -678,33 +690,60 @@ export class HarnessAgentBase extends BaseAgent {
                 toPersistedEffortNumber(promptParams.effortLevel) ??
                 toPersistedEffortNumber(promptParams.prompt?.EffortLevel);
 
-            if (resolvedEffort && isEffortConfigurableAdapter(this.adapter)) {
-                this.adapter.SetEffort(resolvedEffort);
+            if (resolvedEffort && isEffortConfigurableAdapter(nextAdapter)) {
+                nextAdapter.SetEffort(resolvedEffort);
             }
 
             const baseStartConfig: Omit<HarnessSessionConfig, 'Environment' | 'ResumeSessionId'> = {
                 PermissionPolicy: policy,
-                Executor: this.sandboxHandle.Executor,
-                WorkspacePath: this.sandboxHandle.WorkspacePath,
+                Executor: handle.Executor,
+                WorkspacePath: handle.WorkspacePath,
                 AdditionalDirectories:
-                    this.sandboxHandle.AdditionalDirectories ?? config.sandbox?.workspace?.additionalDirectories,
+                    handle.AdditionalDirectories ?? config.sandbox?.workspace?.additionalDirectories,
                 AuthMode: this.effectiveAuthMode,
                 McpServerUrl: mcpBinding.mcpServerUrl,
                 McpCredential: mcpBinding.mcpCredential,
                 Model: resolvedModel,
                 CancellationToken: promptParams.cancellationToken,
                 CloudOptions: config.sandbox?.cloud,
-                SandboxMetadata: this.sandboxHandle.Metadata,
+                SandboxMetadata: handle.Metadata,
             };
             this.lastSessionStartBaseConfig = baseStartConfig;
 
-            await this.adapter.StartSession({
+            await nextAdapter.StartSession({
                 ...baseStartConfig,
                 ResumeSessionId: resumeSessionId,
                 Environment: effectiveEnvironment,
             });
         } catch (err) {
             this.releaseActiveAccountLease();
+            this.adapter = null;
+            this.lastSessionStartBaseConfig = null;
+            this.sessionEnvironment = {};
+            this.baseSessionEnvironment = {};
+            this.activePoolVendor = null;
+            this.activePoolServiceOptions = undefined;
+            if (provisionedInThisCall) {
+                this.sandboxHandle = null;
+                this.sandboxProvider = null;
+                if (persistedCheckpoint && this.AgentRun && originalAgentRunData !== undefined) {
+                    this.AgentRun.Data = originalAgentRunData;
+                }
+                if (provider && handle) {
+                    try {
+                        if (persistedCheckpoint && provider.ReleaseLease) {
+                            await provider.ReleaseLease(handle);
+                        } else {
+                            await provider.Finalize(handle, 'failure');
+                        }
+                    } catch (finalizeErr) {
+                        LogError(`Failed finalizing sandbox after startup error: ${describeError(finalizeErr)}`);
+                        if (provider.ReleaseLease) {
+                            await provider.ReleaseLease(handle);
+                        }
+                    }
+                }
+            }
             throw err;
         }
 
@@ -832,7 +871,14 @@ export class HarnessAgentBase extends BaseAgent {
         // config dir / server session and must be cleared before starting on the new account.
         this.clearExternalSessionId();
 
-        await this.restartAdapterForAccountSwitch(nextLease, config);
+        try {
+            await this.restartAdapterForAccountSwitch(nextLease, config);
+        } catch (err) {
+            this.releaseActiveAccountLease();
+            this.triedAccountSlotIds.delete(nextLease.slotId);
+            this.accountSwitchesThisRun = Math.max(0, this.accountSwitchesThisRun - 1);
+            throw err;
+        }
 
         LogStatus(
             `Cross-account failover (${this.accountSwitchesThisRun}): switched '${vendor}' ` +
@@ -850,8 +896,10 @@ export class HarnessAgentBase extends BaseAgent {
         nextLease: HarnessAccountLease,
         _config: HarnessAgentConfig,
     ): Promise<void> {
+        const previousAdapter = this.adapter;
+        this.adapter = null;
         try {
-            await this.adapter?.EndSession();
+            await previousAdapter?.EndSession();
         } catch (err) {
             LogError(`Failed ending adapter session prior to account failover: ${describeError(err)}`);
         }
@@ -863,38 +911,40 @@ export class HarnessAgentBase extends BaseAgent {
         StripHarnessApiKeyEnvironment(nextEnv);
         this.sessionEnvironment = nextEnv;
 
-        if (!this.adapter && this.harnessRow) {
-            this.adapter = this.resolveAdapter(this.harnessRow);
+        let nextAdapter: BaseHarnessAdapter | null = previousAdapter;
+        if (!nextAdapter && this.harnessRow) {
+            nextAdapter = this.resolveAdapter(this.harnessRow);
         } else if (this.harnessRow) {
             try {
-                this.adapter = this.resolveAdapter(this.harnessRow);
+                nextAdapter = this.resolveAdapter(this.harnessRow);
             } catch {
-                // Keep existing adapter instance (e.g., when injected directly by a unit test)
+                // Keep existing adapter instance when directly injected in tests
             }
         }
 
-        if (!this.adapter) {
+        if (!nextAdapter) {
             return;
         }
 
         if (this.lastPermissionPolicy) {
-            this.adapter.ApplyPermissionPolicy(this.lastPermissionPolicy);
+            nextAdapter.ApplyPermissionPolicy(this.lastPermissionPolicy);
         }
-        if (this.configuredEffort && isEffortConfigurableAdapter(this.adapter)) {
-            this.adapter.SetEffort(this.configuredEffort);
+        if (this.configuredEffort && isEffortConfigurableAdapter(nextAdapter)) {
+            nextAdapter.SetEffort(this.configuredEffort);
         }
         if (this.lastSystemPrompt) {
-            this.adapter.SetSystemPrompt(this.lastSystemPrompt);
+            nextAdapter.SetSystemPrompt(this.lastSystemPrompt);
         }
 
         const baseConfig = this.lastSessionStartBaseConfig;
         if (baseConfig) {
-            await this.adapter.StartSession({
+            await nextAdapter.StartSession({
                 ...baseConfig,
                 ResumeSessionId: undefined,
                 Environment: nextEnv,
             });
         }
+        this.adapter = nextAdapter;
     }
 
     private buildCombinedActivityHeartbeat(
@@ -2455,7 +2505,7 @@ export class HarnessAgentBase extends BaseAgent {
                         // Guarantee workspace lease recovery while preserving any suspended remote actor
                         // for retry/operator recovery instead of stranding the lease.
                         if (provider.ReleaseLease) {
-                            provider.ReleaseLease(handle);
+                            await provider.ReleaseLease(handle);
                         } else {
                             await provider.Finalize(handle, 'failure');
                         }
@@ -2478,7 +2528,7 @@ export class HarnessAgentBase extends BaseAgent {
             const detail = describeError(e);
             LogError(`Harness sandbox finalize failed: ${detail}`);
             if (provider?.ReleaseLease && handle) {
-                provider.ReleaseLease(handle);
+                await provider.ReleaseLease(handle);
             }
         }
         this.releaseActiveAccountLease();

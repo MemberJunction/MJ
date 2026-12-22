@@ -276,6 +276,7 @@ export class RealtimeReconnectController {
     private _boundaryTimers: Array<ReturnType<typeof setTimeout>> = [];
     private _exhausted = false;
     private _disposed = false;
+    private _generation = 0;
     private _connectionOpenedAtMs: number | null = null;
     /** When the current connection hits its provider limit (from `ArmDurationTimers`), or `null` when unknown. */
     private _connectionLimitAtMs: number | null = null;
@@ -710,15 +711,58 @@ export class RealtimeReconnectController {
         this._oldConnectionLost = false;
         this.clearDurationTimers();
         this.clearDeadline();
-        this.options.Log?.(`[RealtimeReconnectController] reconnecting (${reason})`);
-        this.options.OnReconnecting?.(reason);
 
+        const loopGen = this._generation;
         const openedAtMs = this._connectionOpenedAtMs ?? now;
         const elapsedSeconds = Math.max(0, Math.round((now - openedAtMs) / 1000));
-        const promise = this.runReconnectLoop(reason, elapsedSeconds).finally(() => {
-            this._reconnectPromise = null;
+
+        let resolveReconnect!: (value: boolean) => void;
+        let rejectReconnect!: (err: unknown) => void;
+        const promise = new Promise<boolean>((resolve, reject) => {
+            resolveReconnect = resolve;
+            rejectReconnect = reject;
         });
         this._reconnectPromise = promise;
+
+        try {
+            this.options.Log?.(`[RealtimeReconnectController] reconnecting (${reason})`);
+            this.options.OnReconnecting?.(reason);
+        } catch (err) {
+            if (this._reconnectPromise === promise) {
+                this._reconnectPromise = null;
+            }
+            if (loopGen === this._generation) {
+                this._reconnecting = false;
+            }
+            resolveReconnect(false);
+            throw err;
+        }
+
+        if (this._disposed || loopGen !== this._generation) {
+            if (this._reconnectPromise === promise) {
+                this._reconnectPromise = null;
+            }
+            if (loopGen === this._generation) {
+                this._reconnecting = false;
+            }
+            resolveReconnect(false);
+            return promise;
+        }
+
+        this.runReconnectLoop(reason, elapsedSeconds, loopGen, promise).then(
+            (succeeded) => {
+                if (this._reconnectPromise === promise) {
+                    this._reconnectPromise = null;
+                }
+                resolveReconnect(succeeded);
+            },
+            (err) => {
+                if (this._reconnectPromise === promise) {
+                    this._reconnectPromise = null;
+                }
+                rejectReconnect(err);
+            }
+        );
         return promise;
     }
 
@@ -735,7 +779,9 @@ export class RealtimeReconnectController {
 
     /** Cancels all timers, abandons any in-flight attempt, and prevents further reconnects. */
     public Dispose(): void {
+        this._generation++;
         this._disposed = true;
+        this._reconnectPromise = null;
         this.clearDurationTimers();
         this.clearDeadline();
         this.wakeRetry();
@@ -752,6 +798,7 @@ export class RealtimeReconnectController {
         this._disposed = false;
         this._exhausted = false;
         this._reconnecting = false;
+        this._reconnectPromise = null;
         this._liveOnOldConnection = false;
         this._oldConnectionLost = false;
         this._endingAnnounced = false;
@@ -816,11 +863,17 @@ export class RealtimeReconnectController {
      * on it ({@link returnToOldConnection}) and the next attempt waits for a move boundary as well as its retry delay;
      * a lost connection's attempts follow the retry schedule alone.
      */
-    private async runReconnectLoop(startReason: RealtimeReconnectReason, elapsedSeconds: number): Promise<boolean> {
+    private async runReconnectLoop(
+        startReason: RealtimeReconnectReason,
+        elapsedSeconds: number,
+        loopGen: number,
+        ownPromise: Promise<boolean>
+    ): Promise<boolean> {
         let reason = startReason;
         let deadlineMs = this.recoveryDeadlineFor(reason);
         let lastError: Error = new Error('Realtime session reconnect failed');
         let forceSeedFallback = false;
+        const isStale = (): boolean => this._disposed || loopGen !== this._generation;
         // The old connection is gone after all: from there the cycle is a lost connection's, with its window. Checked
         // before each attempt and again after a failed one, so a loss noticed while an attempt was in flight extends
         // the window before the cycle decides whether to stop.
@@ -836,12 +889,14 @@ export class RealtimeReconnectController {
             if (delayMs > 0) {
                 await this.waitBeforeRetry(delayMs);
             }
-            if (this._liveOnOldConnection) {
+            if (this._liveOnOldConnection && !isStale()) {
                 await this.waitForMoveBoundary();
             }
-            if (this._disposed) {
-                this._reconnecting = false;
-                this._liveOnOldConnection = false;
+            if (isStale()) {
+                if (loopGen === this._generation) {
+                    this._reconnecting = false;
+                    this._liveOnOldConnection = false;
+                }
                 return false;
             }
             continueAsLostConnection();
@@ -869,16 +924,18 @@ export class RealtimeReconnectController {
                 UseNativeResumption: canUseNative,
                 ConversationSeed: seed,
                 get Abandoned(): boolean {
-                    return attemptState.Abandoned || controllerSelf._disposed;
+                    return attemptState.Abandoned || controllerSelf._disposed || loopGen !== controllerSelf._generation;
                 },
                 Signal: attemptState.Controller.signal,
             };
 
             try {
                 await this.runAttempt(context, attemptState);
-                if (this._disposed || attemptState.Abandoned) {
+                if (isStale() || attemptState.Abandoned) {
                     this.abandonAttempt(attemptState);
-                    this._reconnecting = false;
+                    if (loopGen === this._generation) {
+                        this._reconnecting = false;
+                    }
                     return false;
                 }
                 this._reconnecting = false;
@@ -897,10 +954,19 @@ export class RealtimeReconnectController {
                 if (!canUseNative && (this._everHadHandle || (seed !== null && seed.Entries.length > 0))) {
                     this._nativeLineageBroken = true;
                 }
+                if (this._reconnectPromise === ownPromise) {
+                    this._reconnectPromise = null;
+                }
                 this.options.OnReconnected?.(canUseNative);
                 return true;
             } catch (err) {
                 this.abandonAttempt(attemptState);
+                if (isStale()) {
+                    if (loopGen === this._generation) {
+                        this._reconnecting = false;
+                    }
+                    return false;
+                }
                 lastError = err instanceof Error ? err : new Error(String(err));
                 this.options.Log?.(
                     `[RealtimeReconnectController] attempt ${attempt} failed (${reason}): ${lastError.message}`
@@ -928,11 +994,18 @@ export class RealtimeReconnectController {
             this.returnToOldConnection(reason);
         }
 
+        if (isStale()) {
+            if (loopGen === this._generation) {
+                this._reconnecting = false;
+            }
+            return false;
+        }
         this._reconnecting = false;
         this._exhausted = true;
-        if (!this._disposed) {
-            this.options.OnReconnectFailed(lastError, 'reconnect-failed');
+        if (this._reconnectPromise === ownPromise) {
+            this._reconnectPromise = null;
         }
+        this.options.OnReconnectFailed(lastError, 'reconnect-failed');
         return false;
     }
 
@@ -1143,7 +1216,7 @@ export class RealtimeReconnectController {
             if (pending) {
                 const prepareTimeoutMs = this.options.PrepareTimeoutMs ?? REALTIME_RESUMPTION_PREPARE_TIMEOUT_MS;
                 await this.withTimeout(pending, attemptState, prepareTimeoutMs, 'preparation');
-                if (this._disposed || attemptState.Abandoned) {
+                if (context.Abandoned) {
                     return;
                 }
                 if (!context.UseNativeResumption) {

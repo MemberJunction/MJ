@@ -496,6 +496,73 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         return this.LoadPool(options).strategy;
     }
 
+    private readonly activePoolLockDepth = new Map<string, number>();
+
+    /** Executes a pool.json mutation under an exclusive cross-process lockfile with stale-PID recovery. */
+    private withPoolLock<T>(options: HarnessAccountPoolOptions | undefined, fn: () => T): T {
+        const poolDir = this.GetPoolDir(options);
+        fs.mkdirSync(poolDir, { recursive: true });
+        const lockPath = path.join(poolDir, 'pool.json.lock');
+        const depth = this.activePoolLockDepth.get(lockPath) ?? 0;
+        if (depth > 0) {
+            this.activePoolLockDepth.set(lockPath, depth + 1);
+            try {
+                return fn();
+            } finally {
+                this.activePoolLockDepth.set(lockPath, depth);
+            }
+        }
+
+        const isPidAlive = options?.isPidAlive ?? defaultIsPidAlive;
+        const staleThresholdMs = 15_000;
+        const maxWaitMs = 5_000;
+        const startedAt = Date.now();
+        const waitBuffer = new Int32Array(new SharedArrayBuffer(4));
+        let acquired = false;
+
+        while (!acquired) {
+            try {
+                const fd = fs.openSync(
+                    lockPath,
+                    fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY,
+                    0o600,
+                );
+                try {
+                    const payload = JSON.stringify({
+                        pid: process.pid,
+                        acquiredAtMs: Date.now(),
+                        nonce: crypto.randomBytes(6).toString('hex'),
+                    });
+                    fs.writeFileSync(fd, payload, 'utf8');
+                } finally {
+                    fs.closeSync(fd);
+                }
+                acquired = true;
+            } catch (err) {
+                const code = err instanceof Error && 'code' in err ? String((err as NodeJS.ErrnoException).code) : '';
+                if (code !== 'EEXIST') {
+                    throw err;
+                }
+                if (isPoolLockFileStale(lockPath, isPidAlive, staleThresholdMs)) {
+                    safeUnlink(lockPath);
+                    continue;
+                }
+                if (Date.now() - startedAt >= maxWaitMs) {
+                    throw new Error(`Timed out waiting for account pool lock '${lockPath}'.`);
+                }
+                Atomics.wait(waitBuffer, 0, 0, 10);
+            }
+        }
+
+        this.activePoolLockDepth.set(lockPath, 1);
+        try {
+            return fn();
+        } finally {
+            this.activePoolLockDepth.delete(lockPath);
+            safeUnlink(lockPath);
+        }
+    }
+
     /** Updates and persists the pool's default selection strategy. */
     public SetStrategy(
         strategy: HarnessAccountSelectionStrategy,
@@ -508,10 +575,12 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
                     `Valid strategies: ${HARNESS_ACCOUNT_SELECTION_STRATEGIES.join(', ')}.`,
             );
         }
-        const pool = this.LoadPool(options);
-        pool.strategy = parsed;
-        this.SavePool(pool, options);
-        return pool;
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            pool.strategy = parsed;
+            this.SavePool(pool, options);
+            return pool;
+        });
     }
 
     /** Updates whether active OS `$HOME` logins are automatically included as `os-default-<vendor>` slots. */
@@ -519,10 +588,12 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         include: boolean,
         options?: HarnessAccountPoolOptions,
     ): HarnessAccountPoolFile {
-        const pool = this.LoadPool(options);
-        pool.includeOsDefaultLogin = include;
-        this.SavePool(pool, options);
-        return pool;
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            pool.includeOsDefaultLogin = include;
+            this.SavePool(pool, options);
+            return pool;
+        });
     }
 
     /** Returns the interactive login CLI command specification for a vendor. */
@@ -838,43 +909,45 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
             );
         }
 
-        const pool = this.LoadPool(options);
-        const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
-        const label = nonEmptyString(params.label) ?? `${vendor}-${pool.slots.filter((s) => s.vendor === vendor).length + 1}`;
-        const slotId = resolveUniqueSlotId(vendor, params.slotId, label, pool.slots);
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            const nowIso = new Date(options?.nowMs ?? Date.now()).toISOString();
+            const label = nonEmptyString(params.label) ?? `${vendor}-${pool.slots.filter((s) => s.vendor === vendor).length + 1}`;
+            const slotId = resolveUniqueSlotId(vendor, params.slotId, label, pool.slots);
 
-        if (ParseOsDefaultSlotVendor(slotId) !== null) {
-            throw new Error(`Slot ID '${slotId}' is reserved for OS default login slots.`);
-        }
+            if (ParseOsDefaultSlotVendor(slotId) !== null) {
+                throw new Error(`Slot ID '${slotId}' is reserved for OS default login slots.`);
+            }
 
-        const weight = normalizeWeight(params.weight);
-        const priority = normalizePriority(params.priority);
-        const slotDir = path.join(this.GetPoolDir(options), vendor, slotId);
-        fs.mkdirSync(slotDir, { recursive: true });
+            const weight = normalizeWeight(params.weight);
+            const priority = normalizePriority(params.priority);
+            const slotDir = path.join(this.GetPoolDir(options), vendor, slotId);
+            fs.mkdirSync(slotDir, { recursive: true });
 
-        if (vendor === 'agy' || vendor === 'gemini') {
-            PrepareIsolatedHomeSlotDir(slotDir, this.GetRealHomeDir(options), options?.platform);
-        }
+            if (vendor === 'agy' || vendor === 'gemini') {
+                PrepareIsolatedHomeSlotDir(slotDir, this.GetRealHomeDir(options), options?.platform);
+            }
 
-        const record: HarnessAccountSlotRecord = {
-            slotId,
-            vendor,
-            label,
-            identityEmail: nonEmptyString(params.identityEmail),
-            identityOrg: nonEmptyString(params.identityOrg),
-            slotDir,
-            oauthTokenEnvValue: nonEmptyString(params.oauthTokenEnvValue),
-            enabled: params.enabled !== false,
-            weight,
-            priority,
-            createdAtIso: nowIso,
-            totalTurnsExecuted: 0,
-            totalRateLimitHits: 0,
-        };
+            const record: HarnessAccountSlotRecord = {
+                slotId,
+                vendor,
+                label,
+                identityEmail: nonEmptyString(params.identityEmail),
+                identityOrg: nonEmptyString(params.identityOrg),
+                slotDir,
+                oauthTokenEnvValue: nonEmptyString(params.oauthTokenEnvValue),
+                enabled: params.enabled !== false,
+                weight,
+                priority,
+                createdAtIso: nowIso,
+                totalTurnsExecuted: 0,
+                totalRateLimitHits: 0,
+            };
 
-        pool.slots.push(record);
-        this.SavePool(pool, options);
-        return { ...record };
+            pool.slots.push(record);
+            this.SavePool(pool, options);
+            return { ...record };
+        });
     }
 
     /** Updates mutable metadata/settings on an enrolled slot (or operational controls on `os-default-<vendor>`). */
@@ -888,48 +961,50 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         >,
         options?: HarnessAccountPoolOptions,
     ): HarnessAccountSlotRecord | null {
-        const pool = this.LoadPool(options);
-        const osVendor = ParseOsDefaultSlotVendor(slotId);
-        if (osVendor) {
-            pool.osDefaultStates = pool.osDefaultStates ?? {};
-            const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
-            if (patch.label !== undefined) state.label = nonEmptyString(patch.label) ?? state.label;
-            if (patch.enabled !== undefined) state.enabled = patch.enabled;
-            if (patch.weight !== undefined) state.weight = normalizeWeight(patch.weight);
-            if (patch.priority !== undefined) state.priority = normalizePriority(patch.priority);
-            pool.osDefaultStates[osVendor] = state;
-            this.SavePool(pool, options);
-            return this.buildOsDefaultSlotRecord(osVendor, pool, options);
-        }
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            const osVendor = ParseOsDefaultSlotVendor(slotId);
+            if (osVendor) {
+                pool.osDefaultStates = pool.osDefaultStates ?? {};
+                const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
+                if (patch.label !== undefined) state.label = nonEmptyString(patch.label) ?? state.label;
+                if (patch.enabled !== undefined) state.enabled = patch.enabled;
+                if (patch.weight !== undefined) state.weight = normalizeWeight(patch.weight);
+                if (patch.priority !== undefined) state.priority = normalizePriority(patch.priority);
+                pool.osDefaultStates[osVendor] = state;
+                this.SavePool(pool, options);
+                return this.buildOsDefaultSlotRecord(osVendor, pool, options);
+            }
 
-        const target = pool.slots.find((s) => s.slotId === slotId);
-        if (!target) {
-            return null;
-        }
-        if (patch.label !== undefined) {
-            const cleaned = nonEmptyString(patch.label);
-            if (cleaned) target.label = cleaned;
-        }
-        if (patch.identityEmail !== undefined) {
-            target.identityEmail = nonEmptyString(patch.identityEmail);
-        }
-        if (patch.identityOrg !== undefined) {
-            target.identityOrg = nonEmptyString(patch.identityOrg);
-        }
-        if (patch.oauthTokenEnvValue !== undefined) {
-            target.oauthTokenEnvValue = nonEmptyString(patch.oauthTokenEnvValue);
-        }
-        if (patch.enabled !== undefined) {
-            target.enabled = patch.enabled;
-        }
-        if (patch.weight !== undefined) {
-            target.weight = normalizeWeight(patch.weight);
-        }
-        if (patch.priority !== undefined) {
-            target.priority = normalizePriority(patch.priority);
-        }
-        this.SavePool(pool, options);
-        return { ...target };
+            const target = pool.slots.find((s) => s.slotId === slotId);
+            if (!target) {
+                return null;
+            }
+            if (patch.label !== undefined) {
+                const cleaned = nonEmptyString(patch.label);
+                if (cleaned) target.label = cleaned;
+            }
+            if (patch.identityEmail !== undefined) {
+                target.identityEmail = nonEmptyString(patch.identityEmail);
+            }
+            if (patch.identityOrg !== undefined) {
+                target.identityOrg = nonEmptyString(patch.identityOrg);
+            }
+            if (patch.oauthTokenEnvValue !== undefined) {
+                target.oauthTokenEnvValue = nonEmptyString(patch.oauthTokenEnvValue);
+            }
+            if (patch.enabled !== undefined) {
+                target.enabled = patch.enabled;
+            }
+            if (patch.weight !== undefined) {
+                target.weight = normalizeWeight(patch.weight);
+            }
+            if (patch.priority !== undefined) {
+                target.priority = normalizePriority(patch.priority);
+            }
+            this.SavePool(pool, options);
+            return { ...target };
+        });
     }
 
     /** Removes an enrolled slot from `pool.json`, releasing any active leases and optionally purging `<slotDir>`. */
@@ -945,14 +1020,19 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
             );
         }
 
-        const pool = this.LoadPool(options);
-        const index = pool.slots.findIndex((s) => s.slotId === slotId);
-        if (index === -1) {
+        const removed = this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            const index = pool.slots.findIndex((s) => s.slotId === slotId);
+            if (index === -1) {
+                return null;
+            }
+            const [entry] = pool.slots.splice(index, 1);
+            this.SavePool(pool, options);
+            return entry;
+        });
+        if (!removed) {
             return false;
         }
-
-        const [removed] = pool.slots.splice(index, 1);
-        this.SavePool(pool, options);
 
         // Release any lingering leases referencing this slot
         for (const lease of this.ListActiveLeases(options)) {
@@ -1003,28 +1083,30 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
                 : new Date(nowMs + defaultCooldownMs).toISOString();
         const cleanReason = nonEmptyString(reason) ?? 'Rate limit or quota exceeded';
 
-        const pool = this.LoadPool(options);
-        const osVendor = ParseOsDefaultSlotVendor(slotId);
-        if (osVendor) {
-            pool.osDefaultStates = pool.osDefaultStates ?? {};
-            const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
-            state.totalRateLimitHits = (state.totalRateLimitHits ?? 0) + 1;
-            state.cooldownUntilIso = resolvedUntilIso;
-            state.lastCooldownReason = cleanReason;
-            pool.osDefaultStates[osVendor] = state;
-            this.SavePool(pool, options);
-            return this.buildOsDefaultSlotRecord(osVendor, pool, options);
-        }
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            const osVendor = ParseOsDefaultSlotVendor(slotId);
+            if (osVendor) {
+                pool.osDefaultStates = pool.osDefaultStates ?? {};
+                const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
+                state.totalRateLimitHits = (state.totalRateLimitHits ?? 0) + 1;
+                state.cooldownUntilIso = resolvedUntilIso;
+                state.lastCooldownReason = cleanReason;
+                pool.osDefaultStates[osVendor] = state;
+                this.SavePool(pool, options);
+                return this.buildOsDefaultSlotRecord(osVendor, pool, options);
+            }
 
-        const target = pool.slots.find((s) => s.slotId === slotId);
-        if (!target) {
-            return null;
-        }
-        target.totalRateLimitHits = (target.totalRateLimitHits ?? 0) + 1;
-        target.cooldownUntilIso = resolvedUntilIso;
-        target.lastCooldownReason = cleanReason;
-        this.SavePool(pool, options);
-        return { ...target };
+            const target = pool.slots.find((s) => s.slotId === slotId);
+            if (!target) {
+                return null;
+            }
+            target.totalRateLimitHits = (target.totalRateLimitHits ?? 0) + 1;
+            target.cooldownUntilIso = resolvedUntilIso;
+            target.lastCooldownReason = cleanReason;
+            this.SavePool(pool, options);
+            return { ...target };
+        });
     }
 
     /** Clears active cooldown state on a slot (enrolled or `os-default-<vendor>`). */
@@ -1032,26 +1114,28 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
         slotId: string,
         options?: HarnessAccountPoolOptions,
     ): HarnessAccountSlotRecord | null {
-        const pool = this.LoadPool(options);
-        const osVendor = ParseOsDefaultSlotVendor(slotId);
-        if (osVendor) {
-            pool.osDefaultStates = pool.osDefaultStates ?? {};
-            const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
-            delete state.cooldownUntilIso;
-            delete state.lastCooldownReason;
-            pool.osDefaultStates[osVendor] = state;
-            this.SavePool(pool, options);
-            return this.buildOsDefaultSlotRecord(osVendor, pool, options);
-        }
+        return this.withPoolLock(options, () => {
+            const pool = this.LoadPool(options);
+            const osVendor = ParseOsDefaultSlotVendor(slotId);
+            if (osVendor) {
+                pool.osDefaultStates = pool.osDefaultStates ?? {};
+                const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[osVendor] ?? {}) };
+                delete state.cooldownUntilIso;
+                delete state.lastCooldownReason;
+                pool.osDefaultStates[osVendor] = state;
+                this.SavePool(pool, options);
+                return this.buildOsDefaultSlotRecord(osVendor, pool, options);
+            }
 
-        const target = pool.slots.find((s) => s.slotId === slotId);
-        if (!target) {
-            return null;
-        }
-        delete target.cooldownUntilIso;
-        delete target.lastCooldownReason;
-        this.SavePool(pool, options);
-        return { ...target };
+            const target = pool.slots.find((s) => s.slotId === slotId);
+            if (!target) {
+                return null;
+            }
+            delete target.cooldownUntilIso;
+            delete target.lastCooldownReason;
+            this.SavePool(pool, options);
+            return { ...target };
+        });
     }
 
     /** Returns true when at least one enabled, authenticated, non-cooldown slot is available for `vendor`. */
@@ -1140,68 +1224,127 @@ export class HarnessAccountPoolService extends BaseSingleton<HarnessAccountPoolS
             return null;
         }
 
-        const { selected, nextRoundRobinCursor } = selectWinningSlot(
-            healthy,
-            strategy,
-            activeCountBySlot,
-            pool.roundRobinCursorByVendor?.[vendor] ?? 0,
-        );
-
+        const probedHealthyIds = new Set(healthy.map((s) => s.slotId));
         const ttlMs = resolvePositiveMs(
             params.ttlMs,
             options?.defaultLeaseTtlMs ?? DEFAULT_HARNESS_LEASE_TTL_MS,
         );
-        const leaseId = `lease-${vendor}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
-        const leaseRecord: HarnessAccountLeaseRecord = {
-            leaseId,
-            slotId: selected.slotId,
-            vendor,
-            pid: typeof params.pid === 'number' && Number.isInteger(params.pid) && params.pid > 0
-                ? params.pid
-                : process.pid,
-            ownerLabel: nonEmptyString(params.ownerLabel) ?? 'harness-run',
-            acquiredAtIso: nowIso,
-            expiresAtIso: new Date(nowMs + ttlMs).toISOString(),
-        };
 
-        const leasesDir = this.GetLeasesDir(options);
-        fs.mkdirSync(leasesDir, { recursive: true });
-        atomicWriteJsonFile(path.join(leasesDir, `${leaseId}.json`), leaseRecord);
-
-        // Update slot usage stats & round-robin cursor atomically in pool.json
-        if (selected.isOsDefault) {
-            pool.osDefaultStates = pool.osDefaultStates ?? {};
-            const state: HarnessOsDefaultSlotState = { ...(pool.osDefaultStates[vendor] ?? {}) };
-            state.lastUsedAtIso = nowIso;
-            state.totalTurnsExecuted = (state.totalTurnsExecuted ?? 0) + 1;
-            pool.osDefaultStates[vendor] = state;
-        } else {
-            const persisted = pool.slots.find((s) => s.slotId === selected.slotId);
-            if (persisted) {
-                persisted.lastUsedAtIso = nowIso;
-                persisted.totalTurnsExecuted = (persisted.totalTurnsExecuted ?? 0) + 1;
+        const committed = this.withPoolLock(options, () => {
+            const latestPool = this.LoadPool(options);
+            const latestStrategy: HarnessAccountSelectionStrategy =
+                (params.strategy ? ParseHarnessAccountSelectionStrategy(params.strategy) : null) ??
+                latestPool.strategy;
+            const latestActiveLeases = this.ListActiveLeases(options);
+            const latestActiveCountBySlot = new Map<string, number>();
+            for (const lease of latestActiveLeases) {
+                latestActiveCountBySlot.set(
+                    lease.slotId,
+                    (latestActiveCountBySlot.get(lease.slotId) ?? 0) + 1,
+                );
             }
+
+            const latestCandidates: HarnessAccountSlotRecord[] = [];
+            if (latestPool.includeOsDefaultLogin) {
+                latestCandidates.push(this.buildOsDefaultSlotRecord(vendor, latestPool, options));
+            }
+            for (const slot of latestPool.slots) {
+                if (slot.vendor === vendor) {
+                    latestCandidates.push(slot);
+                }
+            }
+
+            const stillHealthy = latestCandidates.filter((slot) => {
+                if (!probedHealthyIds.has(slot.slotId)) {
+                    return false;
+                }
+                if (pinnedSlotId && slot.slotId !== pinnedSlotId) {
+                    return false;
+                }
+                if (!slot.enabled) {
+                    return false;
+                }
+                if (excludeSet.has(slot.slotId)) {
+                    return false;
+                }
+                if (isSlotInCooldown(slot, nowMs)) {
+                    return false;
+                }
+                return true;
+            });
+
+            if (stillHealthy.length === 0) {
+                return null;
+            }
+
+            const { selected, nextRoundRobinCursor } = selectWinningSlot(
+                stillHealthy,
+                latestStrategy,
+                latestActiveCountBySlot,
+                latestPool.roundRobinCursorByVendor?.[vendor] ?? 0,
+            );
+
+            const leaseId = `lease-${vendor}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`;
+            const leaseRecord: HarnessAccountLeaseRecord = {
+                leaseId,
+                slotId: selected.slotId,
+                vendor,
+                pid: typeof params.pid === 'number' && Number.isInteger(params.pid) && params.pid > 0
+                    ? params.pid
+                    : process.pid,
+                ownerLabel: nonEmptyString(params.ownerLabel) ?? 'harness-run',
+                acquiredAtIso: nowIso,
+                expiresAtIso: new Date(nowMs + ttlMs).toISOString(),
+            };
+
+            const leasesDir = this.GetLeasesDir(options);
+            fs.mkdirSync(leasesDir, { recursive: true });
+            atomicWriteJsonFile(path.join(leasesDir, `${leaseId}.json`), leaseRecord);
+
+            if (selected.isOsDefault) {
+                latestPool.osDefaultStates = latestPool.osDefaultStates ?? {};
+                const state: HarnessOsDefaultSlotState = { ...(latestPool.osDefaultStates[vendor] ?? {}) };
+                state.lastUsedAtIso = nowIso;
+                state.totalTurnsExecuted = (state.totalTurnsExecuted ?? 0) + 1;
+                latestPool.osDefaultStates[vendor] = state;
+            } else {
+                const persisted = latestPool.slots.find((s) => s.slotId === selected.slotId);
+                if (persisted) {
+                    persisted.lastUsedAtIso = nowIso;
+                    persisted.totalTurnsExecuted = (persisted.totalTurnsExecuted ?? 0) + 1;
+                }
+            }
+
+            if (nextRoundRobinCursor !== undefined) {
+                latestPool.roundRobinCursorByVendor = latestPool.roundRobinCursorByVendor ?? {};
+                latestPool.roundRobinCursorByVendor[vendor] = nextRoundRobinCursor;
+            }
+            this.SavePool(latestPool, options);
+
+            const updatedSlot: HarnessAccountSlotRecord = {
+                ...selected,
+                lastUsedAtIso: nowIso,
+                totalTurnsExecuted: (selected.totalTurnsExecuted ?? 0) + 1,
+            };
+            return {
+                leaseRecord,
+                updatedSlot,
+                strategyUsed: latestStrategy,
+            };
+        });
+
+        if (!committed) {
+            return null;
         }
 
-        if (nextRoundRobinCursor !== undefined) {
-            pool.roundRobinCursorByVendor = pool.roundRobinCursorByVendor ?? {};
-            pool.roundRobinCursorByVendor[vendor] = nextRoundRobinCursor;
-        }
-        this.SavePool(pool, options);
-
-        const updatedSlot: HarnessAccountSlotRecord = {
-            ...selected,
-            lastUsedAtIso: nowIso,
-            totalTurnsExecuted: (selected.totalTurnsExecuted ?? 0) + 1,
-        };
-        const envOverrides = this.BuildSlotEnvOverrides(updatedSlot, options, true);
+        const envOverrides = this.BuildSlotEnvOverrides(committed.updatedSlot, options, true);
 
         return {
-            ...leaseRecord,
-            slot: updatedSlot,
+            ...committed.leaseRecord,
+            slot: committed.updatedSlot,
             envOverrides,
-            isOsDefault: updatedSlot.isOsDefault === true,
-            strategyUsed: strategy,
+            isOsDefault: committed.updatedSlot.isOsDefault === true,
+            strategyUsed: committed.strategyUsed,
         };
     }
 
@@ -1652,6 +1795,35 @@ function readLeaseFile(filePath: string): HarnessAccountLeaseRecord | null {
         };
     } catch {
         return null;
+    }
+}
+
+function isPoolLockFileStale(
+    lockPath: string,
+    isPidAlive: (pid: number) => boolean,
+    staleThresholdMs: number,
+): boolean {
+    try {
+        const raw = fs.readFileSync(lockPath, 'utf8');
+        const parsed = JSON.parse(raw) as { pid?: unknown; acquiredAtMs?: unknown };
+        if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
+            if (!isPidAlive(parsed.pid)) {
+                return true;
+            }
+        }
+        if (typeof parsed.acquiredAtMs === 'number' && Number.isFinite(parsed.acquiredAtMs)) {
+            if (Date.now() - parsed.acquiredAtMs > staleThresholdMs) {
+                return true;
+            }
+        }
+        return false;
+    } catch {
+        try {
+            const stat = fs.statSync(lockPath);
+            return Date.now() - stat.mtimeMs > staleThresholdMs;
+        } catch {
+            return true;
+        }
     }
 }
 
