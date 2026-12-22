@@ -157,6 +157,12 @@ export function ValidateVariantsParam(
     if (rawConfig !== undefined && rawConfig !== null && !isPlainObject(rawConfig)) {
       return { Ok: false, Error: `Variants[${i}].Configuration must be a JSON object.` };
     }
+    if (isPlainObject(rawConfig) && rawConfig['aiOverride'] !== undefined && rawConfig['aiOverride'] !== null) {
+      return {
+        Ok: false,
+        Error: `Variants[${i}].Configuration.aiOverride is reserved for authorized AI-canary server operations.`,
+      };
+    }
     const config: MJSplitTestEntity_ISplitTestVariantConfiguration | null | undefined =
       rawConfig === undefined || rawConfig === null
         ? null
@@ -237,6 +243,17 @@ export function ValidateGoalsParam(raw: RawActionParamValue): ParamValidationRes
     const rawConfig = item['Configuration'];
     if (rawConfig !== undefined && rawConfig !== null && !isPlainObject(rawConfig)) {
       return { Ok: false, Error: `Goals[${i}].Configuration must be a JSON object.` };
+    }
+    if (
+      isPlainObject(rawConfig) &&
+      (rawConfig['managedBy'] === 'AIExperimentScoring' ||
+        (rawConfig['oracleScoring'] !== undefined && rawConfig['oracleScoring'] !== null) ||
+        (isPlainObject(rawConfig['Custom']) && rawConfig['Custom']['ManagedBy'] === 'AIExperimentScoring'))
+    ) {
+      return {
+        Ok: false,
+        Error: `Goals[${i}].Configuration.managedBy/oracleScoring is reserved for authorized AI-canary server operations.`,
+      };
     }
     const config: MJSplitTestEntity_ISplitTestGoalConfiguration | null =
       rawConfig === undefined || rawConfig === null
@@ -356,6 +373,12 @@ export function ValidateSplitTestConfigParam(
 ): ParamValidationResult<SplitTestConfigurationInput> {
   if (!isPlainObject(raw)) {
     return { Ok: false, Error: "Parameter 'Configuration' must be a JSON object." };
+  }
+  if (raw['aiExperiment'] !== undefined && raw['aiExperiment'] !== null) {
+    return {
+      Ok: false,
+      Error: 'Configuration.aiExperiment is reserved for authorized server operations (Testing.CreateCanaryDraft / Testing.ControlCanary).',
+    };
   }
   const floor = asOptionalFiniteNumber(raw['BanditMinWeightFloor'], 'Configuration.BanditMinWeightFloor');
   if (!floor.Ok) return floor;

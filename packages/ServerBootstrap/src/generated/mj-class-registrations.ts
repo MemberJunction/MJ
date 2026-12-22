@@ -259,7 +259,7 @@ import {
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
-// @memberjunction/core-entities (642 classes)
+// @memberjunction/core-entities (644 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -805,6 +805,8 @@ import {
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -1786,7 +1788,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (164 classes)
+// @memberjunction/core-entities-server (168 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1924,6 +1926,10 @@ import {
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -3052,6 +3058,8 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -3222,12 +3230,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     GetTypeformAction,
     GetTypeformFileContentAction,
     GetTypeformFormsAction,
-    GetTypeformResponsesAction,
-    GetTypeformStatisticsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    GetTypeformResponsesAction,
+    GetTypeformStatisticsAction,
     UpdateJotFormAction,
     UpdateSurveyMonkeyAction,
     UpdateTypeformAction,
@@ -3426,12 +3434,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     RunAllActiveArchivesAction,
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
-    MJMeetProvider,
-    MJMeetTranscriptSource,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    MJMeetProvider,
+    MJMeetTranscriptSource,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3630,12 +3638,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     FormLoginAccessDriver,
     GraphStage,
     HeadlessPageRenderer,
-    HtmlExtractor,
-    ManagedPromptClassifier,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    HtmlExtractor,
+    ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
@@ -3834,12 +3842,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
-    MJRecordProcessEntityServer,
-    MJRemoteOperationEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJRecordProcessEntityServer,
+    MJRemoteOperationEntityServer,
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
@@ -3855,6 +3863,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJScopedNotificationConfigEntityServer,
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
+    MJSplitTestEntityServer,
+    MJSplitTestGoalEntityServer,
+    MJSplitTestSnapshotEntityServer,
+    MJSplitTestVariantEntityServer,
     MJTagEntityServer,
     MJTagScopeEntityServer,
     MJTaskDependencyEntityServer,
@@ -4034,16 +4046,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GenerateIntegrationActionAction,
     GenerateVideoAction,
     GeocodeAddressAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     GetActiveFormForEntityAction,
     GetAgentChannelAction,
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
     GetDownloadUrlAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     GetEntityDetailsAction,
     GetEntityListAction,
     GetEntitySchemaForFormAction,
@@ -4238,16 +4250,16 @@ const CLASS_REGISTRATIONS_8: any[] = [
     CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     EngagementIngestWorkHandler,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     MJTenantFilterMiddleware,
     MessagingAppsBuildManifestOperationServer,
     MessagingAppsGetStatusOperationServer,
@@ -4296,7 +4308,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1828;
+export const CLASS_REGISTRATIONS_COUNT = 1834;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
