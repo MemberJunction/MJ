@@ -61,9 +61,10 @@ export interface InstallConfig {
   // ── MJAPI credentials ────────────────────────────────────────────────
 
   /**
-   * SQL login used by MJAPI at runtime for read/write data access.
-   * Granted least-privilege runtime access (`cdp_UI`, read/write/execute, and
-   * `VIEW DEFINITION ON SCHEMA::[__mj]` on SQL Server; schema DML/EXECUTE on PostgreSQL),
+   * SQL login used by MJAPI at runtime for least-privilege data access.
+   * Granted the MJ runtime roles (`cdp_UI`, `cdp_Developer`, `cdp_Integration`) and
+   * `VIEW DEFINITION ON SCHEMA::[__mj]` on SQL Server (not `db_datareader`/`db_datawriter`
+   * or database-wide `EXECUTE`; schema DML/EXECUTE on PostgreSQL),
    * never `db_owner` and never `mj_rls_bypass` (common value: `"MJ_Connect"`; no auto-applied default).
    */
   APIUser: string;

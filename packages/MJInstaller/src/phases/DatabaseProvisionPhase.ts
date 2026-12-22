@@ -192,6 +192,19 @@ export function QuotePgLiteral(text: string): string {
 }
 
 /**
+ * Runtime database roles that MJ's SQL Server migrations and CodeGen grant
+ * object-level permissions to. Matches the roles assigned to `MJ_Connect` in
+ * the baseline migration so the API login receives view/procedure grants
+ * instead of table-level `db_datareader` / `db_datawriter` or database-wide
+ * `EXECUTE`.
+ */
+export const SQL_SERVER_MJ_RUNTIME_ROLES: readonly string[] = Object.freeze([
+  'cdp_UI',
+  'cdp_Developer',
+  'cdp_Integration',
+]);
+
+/**
  * Group roles that MJ's PostgreSQL migrations and CodeGen grant object
  * permissions to. The newest baselines `GRANT ... TO "cdp_*"` without creating
  * the roles (MJ's own CI creates them first, as a superuser), and older
@@ -872,16 +885,6 @@ END
 GO`;
   }
 
-  /** SQL for a `GRANT EXECUTE TO [user]` block, or a skip-comment for `sa`. */
-  private grantExecuteBlock(user: string): string {
-    if (this.isBuiltInSysadmin(user)) {
-      return `-- Skipping GRANT EXECUTE TO [${user}] — sa is sysadmin and has EXECUTE permission implicitly.
-GO`;
-    }
-    return `GRANT EXECUTE TO ${QuoteSqlIdentifier(user)};
-GO`;
-  }
-
   /**
    * SQL granting `VIEW DEFINITION ON SCHEMA::[__mj]` to the API runtime login so
    * `VerifyRLSEnforcementRuntimeHealth` can inspect `sys.security_policies` and
@@ -897,7 +900,8 @@ GO`;
   }
 
   /**
-   * SQL creating an idempotent database role (`mj_rls_bypass` or `cdp_UI`) before users join it.
+   * SQL creating an idempotent database role (`mj_rls_bypass` or a runtime `cdp_*` role)
+   * before users join it.
    */
   private ensureDatabaseRoleBlock(role: string): string {
     return `IF DATABASE_PRINCIPAL_ID(N'${EscapeSqlString(role)}') IS NULL
@@ -954,7 +958,7 @@ GO`;
     );
     return [
       '-- Explicit grants for UEP / System-only server objects (safe on fresh DBs and re-runs post-migrate)',
-      '-- Note: if you omit db_datareader/db_datawriter in favor of cdp_UI-only isolation, re-run this block after `mj migrate`.',
+      '-- Note: re-run this block after `mj migrate` on a fresh database so newly created UEP / System-only objects receive explicit grants.',
       ...tableSelectLines,
       ...fnLines,
       ...procLines,
@@ -994,6 +998,13 @@ ELSE
 --
 -- Run this script as a sysadmin against your SQL Server instance.
 -- It creates the database, logins, users, and role grants.
+--
+-- Intended grant model (for manual login provisioning):
+--   - CodeGen login (${EscapeSqlString(codeGenUser)}): db_owner + mj_rls_bypass (migrations, CodeGen, sync push).
+--   - API login (${EscapeSqlString(apiUser)}): MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration),
+--     VIEW DEFINITION ON SCHEMA::[__mj] (startup RLS health checks), and the explicit
+--     UEP / System-only object grants below. Do NOT grant db_datareader, db_datawriter,
+--     database-wide EXECUTE, db_owner, or mj_rls_bypass to the API login.
 
 --============================================================================
 -- 1. Create database (if not exists)
@@ -1046,7 +1057,7 @@ ${this.userBlock(apiUser)}
 -- Ensure RLS bypass & runtime entity roles exist (safe both pre- and post-migrate)
 ${this.ensureDatabaseRoleBlock('mj_rls_bypass')}
 
-${this.ensureDatabaseRoleBlock('cdp_UI')}
+${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.ensureDatabaseRoleBlock(role)).join('\n\n')}
 
 -- CodeGen needs db_owner + mj_rls_bypass for schema modifications, migrations, and sync push
 -- Note: SQL Server forbids adding built-in dbo (sa) to mj_rls_bypass; use a dedicated bypass login when RLS is active.
@@ -1055,15 +1066,10 @@ ${this.roleGrantBlock(codeGenUser, 'db_owner')}
 ${this.roleGrantBlock(codeGenUser, 'mj_rls_bypass')}
 
 -- API user MUST NEVER receive db_owner or mj_rls_bypass (so native sp_rls_* predicates enforce per-request isolation).
--- Grants cdp_UI, read/write/execute, VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks),
--- plus explicit UEP / System-only grants.
-${this.roleGrantBlock(apiUser, 'cdp_UI')}
-
-${this.roleGrantBlock(apiUser, 'db_datareader')}
-
-${this.roleGrantBlock(apiUser, 'db_datawriter')}
-
-${this.grantExecuteBlock(apiUser)}
+-- Grants MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration) instead of table-level db_datareader/db_datawriter
+-- or database-wide EXECUTE, plus VIEW DEFINITION ON SCHEMA::[__mj] (for startup RLS health checks) and explicit
+-- UEP / System-only object grants.
+${SQL_SERVER_MJ_RUNTIME_ROLES.map((role) => this.roleGrantBlock(apiUser, role)).join('\n\n')}
 
 ${this.grantViewDefinitionBlock(apiUser)}
 

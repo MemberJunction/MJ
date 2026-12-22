@@ -197,12 +197,16 @@ describe('DatabaseProvisionPhase', () => {
       expect(setupScript).not.toMatch(realDdlCreateUserSa);
       expect(setupScript).not.toMatch(realDdlAlterRoleSa);
 
-      // API user side: unchanged — real DDL still emitted + RLS-safe VIEW DEFINITION & explicit UEP/system grants
+      // API user side: real DDL for MJ runtime roles (cdp_UI, cdp_Developer, cdp_Integration)
+      // + RLS-safe VIEW DEFINITION & explicit UEP/system grants (no db_datareader/db_datawriter or broad EXECUTE)
       expect(setupScript).toContain('CREATE LOGIN [API_User]');
       expect(setupScript).toContain('CREATE USER [API_User] FOR LOGIN [API_User]');
       expect(setupScript).toContain('ALTER ROLE cdp_UI ADD MEMBER [API_User]');
-      expect(setupScript).toContain('ALTER ROLE db_datareader ADD MEMBER [API_User]');
-      expect(setupScript).toContain('GRANT EXECUTE TO [API_User]');
+      expect(setupScript).toContain('ALTER ROLE cdp_Developer ADD MEMBER [API_User]');
+      expect(setupScript).toContain('ALTER ROLE cdp_Integration ADD MEMBER [API_User]');
+      expect(setupScript).not.toMatch(/^(?!\s*--).*ALTER ROLE db_datareader ADD MEMBER \[API_User\]/m);
+      expect(setupScript).not.toMatch(/^(?!\s*--).*ALTER ROLE db_datawriter ADD MEMBER \[API_User\]/m);
+      expect(setupScript).not.toMatch(/^(?!\s*--).*GRANT EXECUTE TO \[API_User\]/m);
       expect(setupScript).toContain('GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [API_User]');
       expect(setupScript).toContain('GRANT SELECT ON [__mj].[UserEffectivePrincipal] TO [API_User]');
       expect(setupScript).toContain('GRANT EXECUTE ON [__mj].[spRefreshUserEffectivePrincipals] TO [API_User]');
@@ -220,11 +224,13 @@ describe('DatabaseProvisionPhase', () => {
 
       const setupScript = mockFs.WriteText.mock.calls[0][1] as string;
 
-      // API side: skip-comments for cdp_UI, db_datareader, db_datawriter, GRANT EXECUTE, VIEW DEFINITION
+      // API side: skip-comments for cdp_UI, cdp_Developer, cdp_Integration, and VIEW DEFINITION (no db_datareader/db_datawriter/broad EXECUTE)
       expect(setupScript).toContain('-- Skipping ALTER ROLE cdp_UI ADD MEMBER [sa]');
-      expect(setupScript).toContain('-- Skipping ALTER ROLE db_datareader ADD MEMBER [sa]');
-      expect(setupScript).toContain('-- Skipping ALTER ROLE db_datawriter ADD MEMBER [sa]');
-      expect(setupScript).toContain('-- Skipping GRANT EXECUTE TO [sa]');
+      expect(setupScript).toContain('-- Skipping ALTER ROLE cdp_Developer ADD MEMBER [sa]');
+      expect(setupScript).toContain('-- Skipping ALTER ROLE cdp_Integration ADD MEMBER [sa]');
+      expect(setupScript).not.toContain('ALTER ROLE db_datareader');
+      expect(setupScript).not.toContain('ALTER ROLE db_datawriter');
+      expect(setupScript).not.toContain('GRANT EXECUTE TO [sa]');
       expect(setupScript).toContain('-- Skipping GRANT VIEW DEFINITION ON SCHEMA::[__mj] TO [sa]');
       expect(setupScript).not.toMatch(realDdlAlterRoleSa);
       expect(setupScript).not.toMatch(realDdlGrantExecuteSa);
