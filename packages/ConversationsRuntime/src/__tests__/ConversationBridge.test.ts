@@ -109,6 +109,30 @@ describe('ConversationBridge', () => {
             bridge.NotifyWorkspaceActive(true);
             expect(bridge.WorkspaceActive$.value).toBe(true);
         });
+
+        it('keeps WorkspaceActive$ true during overlapping workspace mount and old workspace destroy', () => {
+            bridge.NotifyWorkspaceActive(true);
+            bridge.NotifyWorkspaceActive(true);
+            bridge.NotifyWorkspaceActive(false);
+
+            expect(bridge.WorkspaceActive$.value).toBe(true);
+
+            bridge.NotifyWorkspaceActive(false);
+            expect(bridge.WorkspaceActive$.value).toBe(false);
+        });
+
+        it('reference-counts OverlayActive$ and clamps extra false notifications at 0', () => {
+            bridge.NotifyOverlayActive(false);
+            expect(bridge.OverlayActive$.value).toBe(false);
+
+            bridge.NotifyOverlayActive(true);
+            bridge.NotifyOverlayActive(true);
+            bridge.NotifyOverlayActive(false);
+            expect(bridge.OverlayActive$.value).toBe(true);
+
+            bridge.NotifyOverlayActive(false);
+            expect(bridge.OverlayActive$.value).toBe(false);
+        });
     });
 
     describe('ShouldResumeInOverlay', () => {

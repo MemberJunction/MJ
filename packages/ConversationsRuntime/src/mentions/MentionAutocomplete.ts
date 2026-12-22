@@ -98,6 +98,11 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
   private queriesEntityIcon = 'fa-solid fa-database';
   private isInitialized = false;
   private initializationPromise: Promise<void> | null = null;
+  private initGeneration = 0;
+  private agentSyncGeneration = 0;
+  private committedAgentGeneration = 0;
+  private skillSyncGeneration = 0;
+  private committedSkillGeneration = 0;
 
   /** In-memory frecency map keyed by lowercased mention ID. */
   private frecencyMap: Map<string, MentionFrecencyEntry> = new Map();
@@ -120,64 +125,81 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
    * Prevents concurrent initialization with promise lock
    */
   async initialize(currentUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
-    // If already initialized, return immediately
     if (this.isInitialized) {
       return;
     }
 
-    // If initialization is in progress, wait for it
     if (this.initializationPromise) {
       return this.initializationPromise;
     }
 
-    // Create initialization promise and store it
-    this.initializationPromise = this._initializeInternal(currentUser, provider);
+    const initGen = ++this.initGeneration;
+    const agentGen = ++this.agentSyncGeneration;
+    const skillGen = ++this.skillSyncGeneration;
+    const promise = this._initializeInternal(currentUser, provider, initGen, agentGen, skillGen);
+    this.initializationPromise = promise;
 
     try {
-      await this.initializationPromise;
+      await promise;
     } finally {
-      this.initializationPromise = null;
+      if (this.initializationPromise === promise) {
+        this.initializationPromise = null;
+      }
     }
   }
 
   /**
    * Internal initialization logic
    */
-  private async _initializeInternal(currentUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+  private async _initializeInternal(
+    currentUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+    initGen: number,
+    agentGen: number,
+    skillGen: number
+  ): Promise<void> {
     try {
       this.currentUser = currentUser;
       this.provider = provider;
 
-      // Load agents from AIEngineBase
       const aiEngine = this.aiEngineFor(provider);
       await aiEngine.Config(false);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
 
       const { agents, restrictedAgents } = await this.loadRunnableAgents(currentUser, provider);
-      this.agentsCache = agents;
-      this.restrictedAgentsCache = restrictedAgents;
+      if (initGen !== this.initGeneration) {
+        return;
+      }
 
-      // Load users from the system (optional - can be expanded later)
-      // For now, we'll just use the current user
+      const entities = this.loadReadableEntities(currentUser, provider);
+      const queries = await this.loadRunnableQueries(currentUser, provider);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
+      const queriesEntityIcon = this.resolveQueriesEntityIcon(provider);
+
+      const skills = await this.filterSkillsByRunPermission(currentUser);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
+
+      if (agentGen > this.committedAgentGeneration) {
+        this.agentsCache = agents;
+        this.restrictedAgentsCache = restrictedAgents;
+        this.committedAgentGeneration = agentGen;
+      }
       this.usersCache = [currentUser];
+      this.entitiesCache = entities;
+      this.queriesCache = queries;
+      this.queriesEntityIcon = queriesEntityIcon;
+      if (skillGen > this.committedSkillGeneration) {
+        this.skillsCache = skills;
+        this.committedSkillGeneration = skillGen;
+      }
 
-      // Load entities the current user can read (candidates for #entity mentions)
-      this.entitiesCache = this.loadReadableEntities(currentUser, provider);
-
-      // Load queries the current user can run (also surfaced under the '#' trigger)
-      this.queriesCache = await this.loadRunnableQueries(currentUser, provider);
-      this.queriesEntityIcon = this.resolveQueriesEntityIcon(provider);
-
-      // Load Active skills the current user can Run (surfaced under the '/' trigger). Mirrors the
-      // agent filter: open-by-default unless a skill has explicit permission rows. This is the user's
-      // full run-permitted set; when the host names the target agent (getSuggestions' targetAgentId)
-      // the picker narrows it to what that agent accepts, and the server's RequestedSkills guard is
-      // the backstop either way.
-      this.skillsCache = await this.filterSkillsByRunPermission(currentUser);
-
-      // Hydrate frecency cache from UserInfoEngine if already loaded
       this.syncFrecencyFromUserSettings();
-
-      // Subscribe once to BaseEntity events so agent/permission/skill changes auto-sync
       this.ensureEntityEventSubscription();
 
       this.isInitialized = true;
@@ -335,13 +357,25 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       return;
     }
 
+    const initGen = this.initGeneration;
+    const provider = this.provider;
+
     if (syncAgents) {
-      const { agents, restrictedAgents } = await this.loadRunnableAgents(user, this.provider);
-      this.agentsCache = agents;
-      this.restrictedAgentsCache = restrictedAgents;
+      const agentGen = ++this.agentSyncGeneration;
+      const { agents, restrictedAgents } = await this.loadRunnableAgents(user, provider);
+      if (initGen === this.initGeneration && agentGen > this.committedAgentGeneration) {
+        this.agentsCache = agents;
+        this.restrictedAgentsCache = restrictedAgents;
+        this.committedAgentGeneration = agentGen;
+      }
     }
     if (syncSkills) {
-      this.skillsCache = await this.filterSkillsByRunPermission(user);
+      const skillGen = ++this.skillSyncGeneration;
+      const skills = await this.filterSkillsByRunPermission(user);
+      if (initGen === this.initGeneration && skillGen > this.committedSkillGeneration) {
+        this.skillsCache = skills;
+        this.committedSkillGeneration = skillGen;
+      }
     }
   }
 
@@ -1364,6 +1398,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
    * Resets initialization state and reloads agents
    */
   async Refresh(currentUser: UserInfo): Promise<void> {
+    this.initGeneration++;
+    this.agentSyncGeneration++;
+    this.skillSyncGeneration++;
     this.isInitialized = false;
     this.initializationPromise = null;
     await this.initialize(currentUser, this.provider);

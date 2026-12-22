@@ -51,6 +51,9 @@ export class ConversationBridge {
     /** Whether the full workspace surface is currently active (visible). */
     public WorkspaceActive$ = new BehaviorSubject<boolean>(false);
 
+    private overlayActiveCount = 0;
+    private workspaceActiveCount = 0;
+
     /** Events emitted when switching between overlay and workspace. */
     public SwitchEvent$ = new Subject<ConversationSwitchEvent>();
 
@@ -117,14 +120,26 @@ export class ConversationBridge {
         this.DeepLinkRequest$.next(deepLink);
     }
 
-    /** Notify that the overlay is now active (or inactive). */
+    /** Notify that an overlay surface is active or inactive (reference-counted). */
     public NotifyOverlayActive(active: boolean): void {
-        this.OverlayActive$.next(active);
+        this.overlayActiveCount = active
+            ? this.overlayActiveCount + 1
+            : Math.max(0, this.overlayActiveCount - 1);
+        const isActive = this.overlayActiveCount > 0;
+        if (this.OverlayActive$.value !== isActive) {
+            this.OverlayActive$.next(isActive);
+        }
     }
 
-    /** Notify that the workspace is now active (or inactive). */
+    /** Notify that a workspace surface is active or inactive (reference-counted). */
     public NotifyWorkspaceActive(active: boolean): void {
-        this.WorkspaceActive$.next(active);
+        this.workspaceActiveCount = active
+            ? this.workspaceActiveCount + 1
+            : Math.max(0, this.workspaceActiveCount - 1);
+        const isActive = this.workspaceActiveCount > 0;
+        if (this.WorkspaceActive$.value !== isActive) {
+            this.WorkspaceActive$.next(isActive);
+        }
     }
 
     /**

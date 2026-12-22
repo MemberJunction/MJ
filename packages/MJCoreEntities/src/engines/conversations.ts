@@ -1797,11 +1797,13 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
     }
 
     /**
-     * Guard flag: set true while the engine itself is performing a mutation.
-     * Prevents the entity event handler from re-processing our own saves/deletes,
-     * which would cause redundant cache updates or infinite loops.
+     * Reference-counted depth of active local engine mutations.
+     * Suppresses local entity events emitted by the engine's own saves/deletes
+     * without blocking remote invalidation events.
      */
-    private _selfMutating = false;
+    private _selfMutationDepth = 0;
+    /** Monotonic cache epoch incremented on ClearCache() to discard stale in-flight loads. */
+    private _cacheEpoch = 0;
     private _conversationTypes: MJConversationTypeEntity[] = [];
     private _commentTypes: MJCommentTypeEntity[] = [];
     private _conversationDetailSourceTypes: MJConversationDetailSourceTypeEntity[] = [];
@@ -2764,14 +2766,14 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         project.ParentID = parentId;
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await project.Save();
             if (!saved) {
                 throw new Error(project.LatestResult?.CompleteMessage || 'Failed to move folder');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         this._projects$.next([...this._projects$.value]);
@@ -2845,7 +2847,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // explains it.
         const childFolders = await this.readChildFolders(id, contextUser);
         if (childFolders.length > 0) {
-            this._selfMutating = true;
+            this._selfMutationDepth++;
             try {
                 for (const child of childFolders) {
                     const previousParentId = child.ParentID;
@@ -2861,7 +2863,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                     }
                 }
             } finally {
-                this._selfMutating = false;
+                this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
             }
             // Children were mutated in place — re-emit so subscribers re-read the tree.
             // Reparented children the caller cannot see are not in `_projects$` and stay out
@@ -2879,12 +2881,12 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const projectsBeforeDelete = this._projects$.value;
         this._projects$.next(projectsBeforeDelete.filter(p => !UUIDsEqual(p.ID, id)));
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         let deleted = false;
         try {
             deleted = await project.Delete();
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         if (!deleted) {
@@ -3019,16 +3021,15 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // handler runs BEFORE the explicit prepend below, finds nothing in the list, and
         // adds the conversation — then the prepend adds it a SECOND time, producing a
         // duplicate row in the sidebar (cleared on refresh, since LoadConversations
-        // re-fetches clean). Wrapping in _selfMutating makes the handler skip our own
-        // mutation, mirroring every other mutating method here (SaveConversation, etc.).
-        this._selfMutating = true;
+        // Wrapping in _selfMutationDepth makes the handler skip our own local save event.
+        this._selfMutationDepth++;
         try {
             const saved = await conversation.Save();
             if (!saved) {
                 throw new Error(conversation.LatestResult?.Message || 'Failed to create conversation');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         // The engine's cached list represents the main Chat app's view —
@@ -3039,7 +3040,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // moment it's created even though LoadConversations() filters it
         // out on next refresh.
         // The GetConversation() check is belt-and-suspenders against a save event that
-        // slips past _selfMutating (e.g. async dispatch) — never add the same ID twice.
+        // slips past _selfMutationDepth (e.g. async dispatch) — never add the same ID twice.
         if (
             conversation.ApplicationScope !== 'Application' &&
             conversation.AnchorType == null &&
@@ -3236,7 +3237,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             params.commentTypeId ??
             (params.commentTypeCode ? this.ResolveCommentTypeID(params.commentTypeCode) : null);
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await conversation.Save();
             if (!saved) {
@@ -3274,7 +3275,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 }
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         let initialDetail: MJConversationDetailEntity | null = null;
@@ -3316,14 +3317,14 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         conversation.ResolvedByUserID = isResolved ? contextUser.ID : null;
         conversation.ResolvedAt = isResolved ? new Date() : null;
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await conversation.Save();
             if (!saved) {
                 throw new Error(conversation.LatestResult?.CompleteMessage || conversation.LatestResult?.Message || 'Failed to update conversation resolution status');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         return conversation;
@@ -3483,7 +3484,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
         suggestion.Outcome = null;
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await suggestion.Save();
             if (!saved) {
@@ -3494,7 +3495,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 );
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         let initialDetail: MJConversationDetailEntity | null = null;
@@ -3662,7 +3663,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
 
         suggestion.Outcome = outcome;
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await suggestion.Save();
             if (!saved) {
@@ -3673,7 +3674,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 );
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
         return suggestion;
     }
@@ -3807,7 +3808,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         this.removeFromList(id);
         this.removeDetailCache(id);
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const deleted = await conversation.Delete();
             if (!deleted) {
@@ -3817,7 +3818,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 throw new Error(conversation.LatestResult?.Message || 'Failed to delete conversation');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         return true;
@@ -3911,7 +3912,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // seeing an uncommitted mutation during the async Save() round-trip (NG0100).
         this._conversations$.next([...this._conversations$.value]);
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await conversation.Save();
             if (!saved) {
@@ -3924,7 +3925,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             this._conversations$.next([...this._conversations$.value]);
             throw err;
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         // Re-emit the list so subscribers see the update
@@ -3984,7 +3985,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         // from RunView may have stale state on the server (e.g., already deleted records
         // cause InnerLoad failures inside TransactionGroup, failing the entire batch).
         // Individual deletes let us handle partial success gracefully.
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             for (const entity of entitiesToDelete) {
                 const name = entity.Name || 'Unknown';
@@ -4009,7 +4010,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 }
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         // Phase 3: Ensure all successful IDs are removed from the list.
@@ -4072,7 +4073,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         }
 
         const md = this.ProviderToUse;
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             for (const id of ids) {
                 let conversation = this.GetConversation(id);
@@ -4122,7 +4123,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
                 }
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         if (successful.length > 0) {
@@ -4171,6 +4172,8 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             }
         }
 
+        const cacheEpoch = this._cacheEpoch;
+
         // Use GetConversationComplete for one-round-trip loading of all data
         const rq = new RunQuery();
         // conversation-scope: whole-conversation cache; every consumer filters to its scope
@@ -4200,7 +4203,9 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
 
         // Build the cache entry from the rich query result
         const cacheEntry = await this.buildDetailCacheFromRawData(rawData, contextUser);
-        this._detailCache.set(key, cacheEntry);
+        if (this._cacheEpoch === cacheEpoch) {
+            this._detailCache.set(key, cacheEntry);
+        }
 
         return ConversationEngine.scopedEntry(cacheEntry, scope);
     }
@@ -6315,6 +6320,7 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * Typically called on logout or environment switch.
      */
     public ClearCache(): void {
+        this._cacheEpoch++;
         this.pendingPrewarm = undefined;
         this.sidebar?.permissionChanges?.unsubscribe();
         this.sidebar = undefined;
@@ -6362,14 +6368,14 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             this.mergeDataOntoRecord(detail, additionalFields);
         }
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await detail.Save();
             if (!saved) {
                 throw new Error(detail.LatestResult?.Message || 'Failed to create conversation detail');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         // Add to cache if this conversation's details are cached
@@ -6385,14 +6391,14 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * @returns true if saved successfully
      */
     public async SaveConversationDetail(detail: MJConversationDetailEntity): Promise<boolean> {
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const saved = await detail.Save();
             if (!saved) {
                 throw new Error(detail.LatestResult?.Message || 'Failed to save conversation detail');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
         // Update in cache
@@ -6428,20 +6434,26 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
             }
         }
 
-        this._selfMutating = true;
+        this._selfMutationDepth++;
         try {
             const deleted = await detail.Delete();
             if (!deleted) {
                 throw new Error(detail.LatestResult?.Message || 'Failed to delete conversation detail');
             }
         } finally {
-            this._selfMutating = false;
+            this._selfMutationDepth = Math.max(0, this._selfMutationDepth - 1);
         }
 
-        // Remove from cache
-        if (cachedEntry) {
-            cachedEntry.Details = cachedEntry.Details.filter(d => !UUIDsEqual(d.ID, detailId));
-            cachedEntry.AgentRunsByDetailId.delete(detailId);
+        // Remove from cache using both object identity and ID because BaseEntity.Delete() wipes detail.ID
+        const currentEntry = this._detailCache.get(key);
+        if (currentEntry) {
+            currentEntry.Details = currentEntry.Details.filter(d => d !== detail && !UUIDsEqual(d.ID, detailId));
+            currentEntry.RawData = currentEntry.RawData.filter(r => !r.ID || !UUIDsEqual(r.ID, detailId));
+            for (const runKey of currentEntry.AgentRunsByDetailId.keys()) {
+                if (UUIDsEqual(runKey, detailId)) {
+                    currentEntry.AgentRunsByDetailId.delete(runKey);
+                }
+            }
         }
 
         return true;
@@ -6456,11 +6468,11 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
      * to Conversations and Conversation Details. When another piece of code (outside
      * this engine) saves or deletes these entities, we sync our cache.
      *
-     * The _selfMutating guard prevents processing events from our own mutations.
+     * The _selfMutationDepth guard prevents processing local events from our own mutations.
      */
     protected override async HandleIndividualBaseEntityEvent(event: BaseEntityEvent): Promise<boolean> {
-        // Skip events from our own mutations to avoid redundant cache updates
-        if (this._selfMutating) {
+        // Skip local events emitted by the engine's own mutations; never suppress remote invalidations
+        if (this._selfMutationDepth > 0 && event.type !== 'remote-invalidate') {
             return true;
         }
 
@@ -6913,23 +6925,41 @@ export class ConversationEngine extends BaseEngine<ConversationEngine> {
         const detailId = data?.['ConversationDetailID'] as string;
         if (!id || !detailId) return true;
 
+        // Ignore child sub-agent runs so they do not overwrite or delete the root run for this detail
+        const parentRunId = data?.['ParentRunID'] ?? (event.baseEntity as MJAIAgentRunEntity | undefined)?.ParentRunID;
+        if (parentRunId != null && String(parentRunId).trim() !== '') {
+            return true;
+        }
+
         // Find which conversation cache entry contains this detail ID
         for (const [_key, cached] of this._detailCache) {
             const detail = cached.Details.find(d => UUIDsEqual(d.ID, detailId));
             if (detail) {
-                if (action === 'save') {
-                    // For local events, use the entity directly
-                    if (event.baseEntity) {
-                        cached.AgentRunsByDetailId.set(detailId, event.baseEntity as MJAIAgentRunEntity);
-                    } else {
-                        // Remote event — update existing agent run in place, or skip if not cached
-                        const existing = cached.AgentRunsByDetailId.get(detailId);
-                        if (existing) {
-                            this.mergeDataOntoRecord(existing, data);
+                let targetDetailKey = detailId;
+                let existing = cached.AgentRunsByDetailId.get(detailId);
+                if (!existing) {
+                    for (const [cachedDetailId, cachedRun] of cached.AgentRunsByDetailId) {
+                        if (UUIDsEqual(cachedDetailId, detailId)) {
+                            targetDetailKey = cachedDetailId;
+                            existing = cachedRun;
+                            break;
                         }
                     }
+                }
+
+                if (action === 'save') {
+                    if (event.baseEntity) {
+                        const runEntity = event.baseEntity as MJAIAgentRunEntity;
+                        if (ShouldReplaceDetailAgentRun(existing, runEntity)) {
+                            cached.AgentRunsByDetailId.set(targetDetailKey, runEntity);
+                        }
+                    } else if (data && existing && (!existing.ID || UUIDsEqual(existing.ID, id))) {
+                        this.mergeDataOntoRecord(existing, data);
+                    }
                 } else if (action === 'delete') {
-                    cached.AgentRunsByDetailId.delete(detailId);
+                    if (existing && (!existing.ID || UUIDsEqual(existing.ID, id))) {
+                        cached.AgentRunsByDetailId.delete(targetDetailKey);
+                    }
                 }
                 break;
             }

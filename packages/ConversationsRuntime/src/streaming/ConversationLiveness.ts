@@ -26,7 +26,7 @@
  * so `document`/`window` are not assumed to exist. The Angular host translates those events into
  * {@link ConversationLiveness.NotifyTabVisible} / {@link ConversationLiveness.NotifyBrowserOnline}.
  */
-import { Observable, Subject, Subscription, throttleTime } from 'rxjs';
+import { Observable, Subject, Subscription } from 'rxjs';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 
 /** What prompted a reconciliation. Carried through for logging and for test assertions. */
@@ -61,20 +61,19 @@ export const RECONCILE_THROTTLE_MS = 500;
  * the data provider exists; hosts translate DOM events in via the `Notify*` methods.
  */
 export class ConversationLiveness {
-    private readonly triggers$ = new Subject<ReconciliationReason>();
+    private readonly emitted$ = new Subject<ReconciliationReason>();
     private subscriptions = new Subscription();
     private initialized = false;
     private streamWired = false;
+    private throttleTimer?: ReturnType<typeof setTimeout>;
+    private windowCoveredTransport = false;
+    private pendingTransportReason: ReconciliationReason | null = null;
 
     /**
-     * Fires when client state may be stale. Already coalesced — subscribe and reconcile.
-     *
-     * Deliberately does NOT replay: a late subscriber must not be handed a reconciliation
-     * request for an outage that was already resolved.
+     * Fires when client state may be stale. Coalesces bursts with leading-edge delivery while
+     * preserving trailing transport reconnect signals that arrive after a non-transport hint.
      */
-    public readonly ReconciliationRequired$: Observable<ReconciliationReason> = this.triggers$.pipe(
-        throttleTime(RECONCILE_THROTTLE_MS, undefined, { leading: true, trailing: false })
-    );
+    public readonly ReconciliationRequired$: Observable<ReconciliationReason> = this.emitted$.asObservable();
 
     /**
      * Wire up the transport-level signals. Idempotent.
@@ -137,14 +136,50 @@ export class ConversationLiveness {
 
     /** Raise a reconciliation request directly. Exposed for hosts with their own signals. */
     public Trigger(reason: ReconciliationReason): void {
-        this.triggers$.next(reason);
+        if (!this.throttleTimer) {
+            this.emitAndStartWindow(reason);
+            return;
+        }
+
+        if (!this.windowCoveredTransport && ConversationLiveness.isTransportReason(reason)) {
+            if (this.pendingTransportReason !== 'socket-reconnected') {
+                this.pendingTransportReason = reason;
+            }
+        }
     }
 
-    /** Tear down transport subscriptions. Safe to call more than once. */
+    /** Tear down transport subscriptions and pending coalescing timers. Safe to call more than once. */
     public Dispose(): void {
+        if (this.throttleTimer) {
+            clearTimeout(this.throttleTimer);
+            this.throttleTimer = undefined;
+        }
+        this.pendingTransportReason = null;
+        this.windowCoveredTransport = false;
         this.subscriptions.unsubscribe();
         this.subscriptions = new Subscription();
         this.initialized = false;
         this.streamWired = false;
+    }
+
+    private static isTransportReason(reason: ReconciliationReason): boolean {
+        return reason === 'socket-reconnected' || reason === 'stream-reconnected';
+    }
+
+    private emitAndStartWindow(reason: ReconciliationReason): void {
+        this.windowCoveredTransport = ConversationLiveness.isTransportReason(reason);
+        this.pendingTransportReason = null;
+        this.throttleTimer = setTimeout(() => this.onWindowExpired(), RECONCILE_THROTTLE_MS);
+        this.emitted$.next(reason);
+    }
+
+    private onWindowExpired(): void {
+        this.throttleTimer = undefined;
+        const pending = this.pendingTransportReason;
+        this.pendingTransportReason = null;
+        this.windowCoveredTransport = false;
+        if (pending) {
+            this.emitAndStartWindow(pending);
+        }
     }
 }
