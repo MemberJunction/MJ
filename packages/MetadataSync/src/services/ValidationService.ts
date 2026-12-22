@@ -5,7 +5,7 @@ import fse from 'fs-extra';
 import * as path from 'path';
 import { minimatch } from 'minimatch';
 import fastGlob from 'fast-glob';
-import { RecordFieldNames } from '../lib/entity-field-names';
+import { IsEntityFieldCreateAllowedField, IsEntityFieldEntityName, RecordFieldNames } from '../lib/entity-field-names';
 import { RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import {
   ValidationResult,
@@ -525,8 +525,13 @@ export class ValidationService {
 
       const isSystemField = fieldInfo.Name.startsWith('__mj_');
 
-      // A read-only field that push ignores (such as a joined display field that pull writes) is a warning
-      if (fieldInfo.ReadOnly && !fieldInfo.IsPrimaryKey && !isSystemField) {
+      // A read-only field that push ignores (such as a joined display field that pull writes) is a warning.
+      // New MJ: Entity Fields rows may supply schema-reflected columns because push inserts them directly (#4769).
+      const allowedOnEntityFieldCreate =
+        !isExistingRecord &&
+        IsEntityFieldEntityName(entityInfo.Name) &&
+        IsEntityFieldCreateAllowedField(fieldInfo.Name);
+      if (fieldInfo.ReadOnly && !fieldInfo.IsPrimaryKey && !isSystemField && !allowedOnEntityFieldCreate) {
         const pullAdvice = fieldInfo.IsVirtual
           ? 'set pull.ignoreVirtualFields: true to stop pull writing it'
           : 'add it to pull.excludeFields to stop pull writing it';

@@ -40,7 +40,13 @@ import { ComposeStatementTransforms, LookupSqlLog } from '../lib/lookup-sql';
 import { ResolveSchemaPlaceholders } from '../lib/schema-placeholders';
 import { DatabaseNaturalKeyReader, NaturalKeyConflictMessage, NaturalKeyPreflight, UniqueKeyColumns } from '../lib/natural-key-preflight';
 import { CreatedRecordKeyFields, IsKeyReference, KeyFieldValue } from '../lib/created-record-key';
-import { EntityFieldName, RecordFieldNames } from '../lib/entity-field-names';
+import {
+  EntityFieldName,
+  IsEntityFieldEntityName,
+  IsEntityFieldInsertColumn,
+  RecordFieldNames,
+} from '../lib/entity-field-names';
+import { InsertEntityFieldRow } from '../lib/entity-field-create';
 import { METADATA_KEYWORDS } from '../constants/metadata-keywords';
 import { DEFAULT_RECORD_FILE_PATTERN, RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import { FileMayHaveDeletions, RecordsHaveDeletions, TextHasInclude } from '../lib/deletion-prescan';
@@ -1695,6 +1701,9 @@ export class PushService {
       }
     }
 
+    // Track fields set by record.fields or folder defaults (used by direct EntityField inserts)
+    const appliedDefaultFieldNames = new Set<string>();
+
     // Apply defaults if entityConfig is provided
     if (entityConfig) {
       const defaultsCollector: SyncResolutionCollector = { notes: [], fieldPrefix: 'fields', EnvFields: new Map() };
@@ -1722,6 +1731,7 @@ export class PushService {
         const name = EntityFieldName(entity, field) ?? (field in entity ? field : undefined);
         if (name && !recordFields.Has(name)) {
           entity.Set(name, value);
+          appliedDefaultFieldNames.add(name.toLowerCase());
           const variables = defaultsCollector.EnvFields?.get(field);
           if (variables) {
             resolutionCollector.EnvFields?.set(name, variables);
@@ -2031,7 +2041,19 @@ export class PushService {
       if (entityConfig?.push?.skipGeoCoding) saveOptions.SkipGeoCoding = true;
       // A metadata push writes seeded content under D55, not an edit: each save runs inside the explicit
       // server operation the approval code checks, so the pre-edit fingerprint recording is skipped for it.
-      saveResult = await RunAsMetadataPush(() => entity.Save(saveOptions));
+      if (isNew && IsEntityFieldEntityName(entityName)) {
+        const explicitFieldNames = new Set<string>(appliedDefaultFieldNames);
+        for (const fieldName of Object.keys(record.fields ?? {})) {
+          explicitFieldNames.add(fieldName.trim().toLowerCase());
+        }
+        const created = await RunAsMetadataPush(() =>
+          this.createEntityFieldRecord(entity, explicitFieldNames, saveOptions, recordProvider)
+        );
+        saveResult = created.Saved;
+        entity = created.Entity;
+      } else {
+        saveResult = await RunAsMetadataPush(() => entity.Save(saveOptions));
+      }
     } catch (saveError: any) {
       // Helper to log to both console and callbacks
       const logError = (msg: string) => {
@@ -2658,6 +2680,73 @@ export class PushService {
   /** The provider that owns the push transaction, as the metadata provider a read joins it through. */
   private transactionProvider(): IMetadataProvider {
     return this.hostProvider();
+  }
+
+  /**
+   * Creates a new `MJ: Entity Fields` row in two steps inside the active push transaction (#4769):
+   * 1. Parameterized `INSERT` for PK + schema-reflected columns omitted by `spCreateEntityField`.
+   * 2. Reload the inserted row and save any remaining business-level columns through `spUpdateEntityField`.
+   */
+  private async createEntityFieldRecord(
+    draftEntity: BaseEntity,
+    explicitFieldNames: ReadonlySet<string>,
+    saveOptions: EntitySaveOptions,
+    recordProvider?: IMetadataProvider
+  ): Promise<{ Saved: boolean; Entity: BaseEntity }> {
+    const sqlProvider = recordProvider && 'ExecuteSQL' in recordProvider && typeof recordProvider.ExecuteSQL === 'function'
+      ? (recordProvider as DatabaseProviderBase)
+      : this.hostProvider();
+
+    const inserted = await InsertEntityFieldRow(sqlProvider, draftEntity, explicitFieldNames, this.contextUser);
+    const loaded = await this.syncEngine.loadEntity(draftEntity.EntityInfo.Name, { ID: inserted.Id }, recordProvider);
+    if (!loaded) {
+      throw new Error(
+        `Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to reload it to apply business-level columns.`
+      );
+    }
+    if (recordProvider) {
+      loaded.BindProvider(recordProvider as unknown as IEntityDataProvider);
+    }
+    loaded.SkipEmbeddings = true;
+
+    let deferredAutoUpdateDescription: { Name: string; Value: unknown } | null = null;
+    for (const sourceField of draftEntity.Fields) {
+      const lowerName = sourceField.Name.toLowerCase();
+      if (!explicitFieldNames.has(lowerName) || IsEntityFieldInsertColumn(sourceField.Name)) {
+        continue;
+      }
+      const fieldInfo = sourceField.EntityFieldInfo;
+      if (!fieldInfo || fieldInfo.IsPrimaryKey || fieldInfo.IsVirtual || !fieldInfo.AllowUpdateAPI || sourceField.Name.startsWith('__mj_')) {
+        continue;
+      }
+      if (lowerName === 'autoupdatedescription') {
+        deferredAutoUpdateDescription = { Name: sourceField.Name, Value: sourceField.Value };
+        continue;
+      }
+      const currentValue = loaded.Get(sourceField.Name);
+      const isUuid = fieldInfo.IsUniqueIdentifier === true;
+      if (isUuid && typeof sourceField.Value === 'string' && typeof currentValue === 'string' && UUIDsEqual(currentValue, sourceField.Value)) {
+        continue;
+      }
+      if (!Object.is(currentValue, sourceField.Value)) {
+        loaded.Set(sourceField.Name, sourceField.Value);
+      }
+    }
+
+    // Apply AutoUpdateDescription after Description so an explicit true is not overwritten by
+    // MJEntityFieldEntityExtended.Set('Description', ...).
+    if (deferredAutoUpdateDescription) {
+      const currentValue = loaded.Get(deferredAutoUpdateDescription.Name);
+      if (!Object.is(currentValue, deferredAutoUpdateDescription.Value)) {
+        loaded.Set(deferredAutoUpdateDescription.Name, deferredAutoUpdateDescription.Value);
+      }
+    }
+
+    if (!loaded.Dirty) {
+      return { Saved: true, Entity: loaded };
+    }
+    const saved = await loaded.Save(saveOptions);
+    return { Saved: saved, Entity: loaded };
   }
 
   /**
