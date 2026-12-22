@@ -1390,7 +1390,9 @@ export class UserCache extends BaseSingleton<UserCache> {
       // A full reload that began before the change committed must not overwrite this one. Waited
       // for here, outside the per-user chain: a full reload waits for that chain, so waiting for a
       // full reload from inside it would wait forever.
-      await this._refreshInFlight?.catch(() => undefined);
+      while (this._refreshInFlight) {
+        await this._refreshInFlight.catch(() => undefined);
+      }
       const fallback = await this.serializePerUserReload(() => this.readAndApplyUsers(provider, wanted));
       if (fallback !== undefined) {
         return everyUser(fallback);
@@ -1533,13 +1535,14 @@ export class UserCache extends BaseSingleton<UserCache> {
      */
     private async reconcileReloadedUsers(provider: DatabaseProviderBase, before: ReloadSnapshot, target: UserInfo[], fullReadSeq: number): Promise<void> {
       let snapshot = before;
+      let reconciledThroughSeq = fullReadSeq;
       for (let round = 0; round < UserCache.MaxReloadReconcileRounds; round++) {
         const live = this._users ?? [];
         if (live !== snapshot.Array) {
           break; // another writer replaced the array: nothing to compare against, so swap as 6.2 did
         }
         const now = new Set(live);
-        const ids = this.idsChangedSince(snapshot.Members, now);
+        const ids = this.idsChangedSince(snapshot.Members, now, reconciledThroughSeq);
         if (ids.length === 0) {
           break;
         }
@@ -1550,19 +1553,31 @@ export class UserCache extends BaseSingleton<UserCache> {
         const roundSeq = this._readOrder.BeginRead();
         this.applyReconciledUsers(target, ids, await this.readUsersByID(provider, ids), roundSeq);
         snapshot = { Array: live, Members: now }; // next pass: only what changed during this re-read
+        reconciledThroughSeq = roundSeq;
+      }
+      const newerClaims = this._readOrder.IDsClaimedAfter(reconciledThroughSeq);
+      if (newerClaims.length > 0) {
+        const liveIDs = new Set((this._users ?? []).map((u) => UserIDKey(u?.ID)).filter((id) => !!id));
+        const dropAbsent = new Set(newerClaims.filter((id) => !liveIDs.has(id)));
+        if (dropAbsent.size > 0) {
+          compactInPlace(target, (u) => !dropAbsent.has(UserIDKey(u?.ID)));
+        }
       }
       this._readOrder.NoteFullSwap(fullReadSeq);
       this.setUserArray(target);
     }
 
-    /** IDs of entries present in only one of the two sets (added, removed, or replaced by another object). */
-    private idsChangedSince(before: ReadonlySet<UserInfo>, now: ReadonlySet<UserInfo>): string[] {
+    /** IDs of entries changed in the live set or claimed by a newer read since `reconciledThroughSeq`. */
+    private idsChangedSince(before: ReadonlySet<UserInfo>, now: ReadonlySet<UserInfo>, reconciledThroughSeq: number): string[] {
       const changed = new Set<string>();
       for (const u of now) {
         if (!before.has(u)) changed.add(UserIDKey(u?.ID));
       }
       for (const u of before) {
         if (!now.has(u)) changed.add(UserIDKey(u?.ID));
+      }
+      for (const id of this._readOrder.IDsClaimedAfter(reconciledThroughSeq)) {
+        changed.add(id);
       }
       return [...changed].filter((id) => id && IsUserIDShape(id));
     }

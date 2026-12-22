@@ -67,6 +67,9 @@ const listeners = new Set<QueueListener>();
 /** Monotonic counter folded into generated ids to keep same-millisecond ids distinct. */
 let idCounter = 0;
 
+/** Monotonic generation incremented on every {@link Clear} call. */
+let clearGeneration = 0;
+
 /** Generate a collision-resistant id without a native crypto dependency. */
 function nextId(): string {
     idCounter += 1;
@@ -188,8 +191,19 @@ export function count(): number {
     return Count();
 }
 
-/** Remove every queued mutation. */
+/** Returns whether a mutation with `id` is currently queued. */
+export function Has(id: string): boolean {
+    return readQueue().some((entry) => entry.id === id);
+}
+
+/** Returns the current monotonic clear generation of the queue. */
+export function GetGeneration(): number {
+    return clearGeneration;
+}
+
+/** Remove every queued mutation and advance the clear generation. */
 export function Clear(): void {
+    clearGeneration += 1;
     if (readQueue().length === 0) return;
     writeQueue([]);
 }

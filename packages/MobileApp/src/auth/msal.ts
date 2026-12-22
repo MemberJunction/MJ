@@ -32,6 +32,15 @@ import { AssertMsalConfigured, Env } from '@/config/env';
 /** expo-secure-store key holding the persisted MSAL token bundle (JSON). */
 const STORE_KEY = 'mj-msal-tokens';
 
+/** Monotonic counter incremented when stored tokens are cleared to cancel in-flight refreshes. */
+let clearEpoch = 0;
+
+/** Monotonic counter incremented on every persist call to distinguish newer sign-ins. */
+let writeEpoch = 0;
+
+/** Single-flight refresh promise scoped to the active clear epoch. */
+let inFlightRefresh: { epoch: number; promise: Promise<MJAuthTokens> } | null = null;
+
 /** Persisted MSAL/Azure AD token bundle. */
 export type MJAuthTokens = {
     idToken: string;  // case-violation-ok-legacy-back-compat: the type crosses a serialization boundary (JSON / HTTP body), so this member name is part of a wire or on-disk shape
@@ -139,6 +148,7 @@ function bundleFromResponse(resp: TokenResponse): MJAuthTokens {
  */
 export async function ExchangeCodeForTokens(code: string, codeVerifier: string): Promise<MJAuthTokens> {
     AssertMsalConfigured();
+    const epoch = clearEpoch;
     const resp = await exchangeCodeAsync(
         {
             clientId: Env.msalClientId,
@@ -148,8 +158,18 @@ export async function ExchangeCodeForTokens(code: string, codeVerifier: string):
         },
         GetDiscovery(),
     );
+    if (clearEpoch !== epoch) {
+        throw new Error('MSAL sign-in cancelled because credentials were cleared.');
+    }
     const tokens = bundleFromResponse(resp);
+    const myWriteEpoch = writeEpoch + 1;
     await PersistTokens(tokens);
+    if (clearEpoch !== epoch) {
+        if (writeEpoch === myWriteEpoch) {
+            await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
+        }
+        throw new Error('MSAL sign-in cancelled because credentials were cleared.');
+    }
     return tokens;
 }
 
@@ -160,6 +180,7 @@ export async function exchangeCodeForTokens(code: string, codeVerifier: string):
 
 /** Persist the token bundle to expo-secure-store (keychain on iOS). */
 export async function PersistTokens(tokens: MJAuthTokens): Promise<void> {
+    writeEpoch += 1;
     await SecureStore.setItemAsync(STORE_KEY, JSON.stringify(tokens));
 }
 
@@ -189,6 +210,8 @@ export async function loadStoredTokens(): Promise<MJAuthTokens | null> {
 
 /** Delete the persisted token bundle from secure-store (best-effort; swallows errors). */
 export async function ClearStoredTokens(): Promise<void> {
+    clearEpoch += 1;
+    inFlightRefresh = null;
     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
 }
 
@@ -198,26 +221,56 @@ export async function clearStoredTokens(): Promise<void> {
 }
 
 /**
- * Use the refresh token to get a fresh idToken/accessToken. Throws if the
- * refresh token is missing or rejected.
+ * Use the refresh token to get a fresh idToken/accessToken. Concurrent calls
+ * within the same session share one refresh request; clearing credentials
+ * cancels persistence. Throws if the refresh token is missing, cleared, or rejected.
  */
 export async function RefreshTokens(): Promise<MJAuthTokens> {
     AssertMsalConfigured();
-    const current = await LoadStoredTokens();
-    if (!current?.refreshToken) {
-        throw new Error('No refresh token stored — user must re-authenticate.');
+    const epoch = clearEpoch;
+    if (inFlightRefresh && inFlightRefresh.epoch === epoch) {
+        return inFlightRefresh.promise;
     }
-    const resp = await refreshAsync(
-        {
-            clientId: Env.msalClientId,
-            refreshToken: current.refreshToken,
-            scopes: [...Env.msalScopes],
-        },
-        GetDiscovery(),
-    );
-    const tokens = bundleFromResponse(resp);
-    await PersistTokens(tokens);
-    return tokens;
+    let entry: { epoch: number; promise: Promise<MJAuthTokens> } | null = null;
+    const run = (async (): Promise<MJAuthTokens> => {
+        try {
+            const current = await LoadStoredTokens();
+            if (clearEpoch !== epoch) {
+                throw new Error('MSAL token refresh cancelled because credentials were cleared.');
+            }
+            if (!current?.refreshToken) {
+                throw new Error('No refresh token stored — user must re-authenticate.');
+            }
+            const resp = await refreshAsync(
+                {
+                    clientId: Env.msalClientId,
+                    refreshToken: current.refreshToken,
+                    scopes: [...Env.msalScopes],
+                },
+                GetDiscovery(),
+            );
+            if (clearEpoch !== epoch) {
+                throw new Error('MSAL token refresh cancelled because credentials were cleared.');
+            }
+            const tokens = bundleFromResponse(resp);
+            const myWriteEpoch = writeEpoch + 1;
+            await PersistTokens(tokens);
+            if (clearEpoch !== epoch) {
+                if (writeEpoch === myWriteEpoch) {
+                    await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
+                }
+                throw new Error('MSAL token refresh cancelled because credentials were cleared.');
+            }
+            return tokens;
+        } finally {
+            if (entry && inFlightRefresh === entry) {
+                inFlightRefresh = null;
+            }
+        }
+    })();
+    entry = { epoch, promise: run };
+    inFlightRefresh = entry;
+    return run;
 }
 
 /** @deprecated Use {@link RefreshTokens}. */

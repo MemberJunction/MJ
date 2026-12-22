@@ -50,21 +50,56 @@ export function UseAppLock(): AppLock {
     const appState = useRef<AppStateStatus>(AppState.currentState);
     const authInFlight = useRef(false);
     const bootedRef = useRef(false);
+    const lockEpochRef = useRef(0);
+    const mountedRef = useRef(true);
+    const needsPromptOnActiveRef = useRef(false);
+    const lockEnabledRef = useRef(Boolean(lockEnabled));
+    lockEnabledRef.current = Boolean(lockEnabled);
+
+    // Track mount lifetime and invalidate any in-flight unlock on unmount.
+    useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+            mountedRef.current = false;
+            lockEpochRef.current += 1;
+        };
+    }, []);
 
     const unlock = useCallback(async () => {
+        if (appState.current === 'background') {
+            needsPromptOnActiveRef.current = true;
+            setState('locked');
+            return;
+        }
         if (authInFlight.current) return;
+        const epoch = lockEpochRef.current;
         authInFlight.current = true;
+        needsPromptOnActiveRef.current = false;
         setState('authenticating');
+        const isStale = (): boolean =>
+            !mountedRef.current || lockEpochRef.current !== epoch || appState.current === 'background';
         try {
             // Fail open: if biometrics vanished, never trap the user.
-            if (!(await IsBiometricAvailable())) {
+            const available = await IsBiometricAvailable();
+            if (isStale()) return;
+            if (!available) {
                 setState('unlocked');
                 return;
             }
             const ok = await authenticate(UNLOCK_REASON);
+            if (isStale()) return;
             setState(ok ? 'unlocked' : 'locked');
         } finally {
             authInFlight.current = false;
+            if (
+                mountedRef.current &&
+                needsPromptOnActiveRef.current &&
+                appState.current === 'active' &&
+                lockEnabledRef.current
+            ) {
+                needsPromptOnActiveRef.current = false;
+                void unlock();
+            }
         }
     }, []);
 
@@ -78,12 +113,14 @@ export function UseAppLock(): AppLock {
     // Re-lock on background; re-prompt when returning to the foreground.
     useEffect(() => {
         const sub = AppState.addEventListener('change', (next: AppStateStatus) => {
-            const prev = appState.current;
             appState.current = next;
             if (!lockEnabled) return;
             if (next === 'background') {
+                lockEpochRef.current += 1;
+                needsPromptOnActiveRef.current = true;
                 setState('locked');
-            } else if (next === 'active' && prev === 'background') {
+            } else if (next === 'active' && needsPromptOnActiveRef.current && !authInFlight.current) {
+                needsPromptOnActiveRef.current = false;
                 void unlock();
             }
         });
