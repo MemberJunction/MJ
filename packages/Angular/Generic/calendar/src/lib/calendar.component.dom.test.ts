@@ -203,7 +203,7 @@ describe('MJCalendarComponent (L1A)', () => {
     expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
   });
 
-  it('F-19: makes multi-day span pills pointer-events: none during drag so drops on later days hit the hovered day cell', () => {
+  it('F-19: makes multi-day span pills pointer-events: none during drag so drops on later days hit the hovered day cell', async () => {
     const fixture = TestBed.createComponent(MJCalendarComponent);
     const comp = fixture.componentInstance;
     comp.Schema = SCHEMA;
@@ -228,7 +228,11 @@ describe('MJCalendarComponent (L1A)', () => {
     // Start dragging `single` over the later-day portion (Dec 10) of `span`
     singlePill.dispatchEvent(new Event('dragstart', { bubbles: true }));
     fixture.detectChanges();
+    expect(root.classList.contains('is-dragging')).toBe(false);
+    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
 
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
     expect(root.classList.contains('is-dragging')).toBe(true);
     expect(getComputedStyle(spanPill).pointerEvents).toBe('none');
 
@@ -248,6 +252,10 @@ describe('MJCalendarComponent (L1A)', () => {
     const updatedSingle = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
     const updatedSpan = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
     updatedSingle.dispatchEvent(new Event('dragstart', { bubbles: true }));
+    fixture.detectChanges();
+    expect(root.classList.contains('is-dragging')).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
     fixture.detectChanges();
     expect(root.classList.contains('is-dragging')).toBe(true);
     expect(getComputedStyle(updatedSpan).pointerEvents).toBe('none');

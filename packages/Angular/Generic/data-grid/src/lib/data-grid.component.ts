@@ -344,6 +344,10 @@ export class MJDataGridComponent implements OnInit {
   public set SortState(value: SortState[] | null | undefined) {
     this.sortState = value ? [...value] : [];
     this.rebuildProjection();
+    if (this.gridApi) {
+      this.applySortStateToGrid();
+      this.captureColumnState();
+    }
   }
   public get SortState(): SortState[] {
     return this.sortState;
@@ -700,6 +704,10 @@ export class MJDataGridComponent implements OnInit {
       AllowMultipleExpanded: this.allowMultipleExpanded,
     };
     this.rebuildProjection();
+    if (this.gridApi) {
+      this.applySortStateToGrid();
+      this.captureColumnState();
+    }
     this.refreshExpanderColumn();
     this.gridApi?.resetRowHeights();
     this.syncAgGridSelection();
@@ -709,6 +717,9 @@ export class MJDataGridComponent implements OnInit {
 
   public OnGridReady(event: GridReadyEvent<DataGridInternalRow>): void {
     this.gridApi = event.api;
+    if (this.sortState.length > 0) {
+      this.applySortStateToGrid();
+    }
     this.syncAgGridSelection();
     this.captureColumnState();
     this.cdr.markForCheck();
@@ -821,7 +832,7 @@ export class MJDataGridComponent implements OnInit {
     const beforeArgs = new BeforeDataGridSortChangeEventArgs(this, nextSort);
     this.BeforeSortChange.emit(beforeArgs);
     if (beforeArgs.Cancel) {
-      this.restoreColumnState();
+      this.applySortStateToGrid();
       this.announce('Sort change canceled');
       return;
     }
@@ -1118,19 +1129,24 @@ export class MJDataGridComponent implements OnInit {
     this.lastColumnState = this.gridApi.getColumnState().map((col) => ({ ...col }));
   }
 
+  private applySortStateToGrid(): void {
+    if (!this.gridApi) return;
+    this.gridApi.applyColumnState({
+      defaultState: { sort: null },
+      state: this.sortState.map((s, idx) => ({
+        colId: s.field,
+        sort: s.direction,
+        sortIndex: idx,
+      })),
+    });
+  }
+
   private restoreColumnState(): void {
     if (!this.gridApi) return;
     if (this.lastColumnState.length > 0) {
       this.gridApi.applyColumnState({ state: this.lastColumnState, applyOrder: true });
     } else {
-      this.gridApi.applyColumnState({
-        defaultState: { sort: null },
-        state: this.sortState.map((s, idx) => ({
-          colId: s.field,
-          sort: s.direction,
-          sortIndex: idx,
-        })),
-      });
+      this.applySortStateToGrid();
     }
   }
 

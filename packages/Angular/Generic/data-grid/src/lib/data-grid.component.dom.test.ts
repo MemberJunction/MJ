@@ -489,9 +489,27 @@ describe('MJDataGridComponent (L1A)', () => {
         { colId: 'Name', width: 150, sort: null },
         { colId: 'Amount', width: 120, sort: null },
       ];
-      const applyColumnState = vi.fn((params: { state?: ColumnState[] }) => {
+      const applyColumnState = vi.fn((params: { defaultState?: Partial<ColumnState>; state?: ColumnState[]; applyOrder?: boolean }) => {
+        const defaultSort = params.defaultState?.sort;
+        if (defaultSort !== undefined) {
+          state = state.map((col) => ({ ...col, sort: defaultSort, sortIndex: null }));
+        }
         if (params.state) {
-          state = params.state.map((s) => ({ ...s }));
+          const byId = new Map(params.state.map((s) => [s.colId, s]));
+          const merged = state.map((col) => {
+            const patch = byId.get(col.colId);
+            return patch ? { ...col, ...patch } : col;
+          });
+          if (params.applyOrder) {
+            const mergedById = new Map(merged.map((col) => [col.colId, col]));
+            const ordered = params.state
+              .map((s) => mergedById.get(s.colId))
+              .filter((col): col is ColumnState => col !== undefined);
+            const seen = new Set(ordered.map((c) => c.colId));
+            state = [...ordered, ...merged.filter((c) => !seen.has(c.colId))];
+          } else {
+            state = merged;
+          }
         }
         return true;
       });
@@ -788,6 +806,80 @@ describe('MJDataGridComponent (L1A)', () => {
       expect(stateChanged).toBe(3);
       expect(comp.SelectedRowKeys).toEqual([]);
       expect(gridApi.getSelectedNodes()).toHaveLength(0);
+    });
+
+    it('F-3 (real AgGridAngular): preset SortState=[Name asc] with conditional Amount veto emits one BeforeSortChange, zero AfterSortChange/StateChanged, and preserves SortState', async () => {
+      const fixture = TestBed.createComponent(MJDataGridComponent);
+      const comp = fixture.componentInstance;
+      let api: GridApi<DataGridInternalRow> | null = null;
+      const origOnGridReady = comp.OnGridReady.bind(comp);
+      vi.spyOn(comp, 'OnGridReady').mockImplementation((e) => {
+        api = e.api;
+        origOnGridReady(e);
+      });
+
+      comp.Schema = SAMPLE_SCHEMA;
+      comp.Rows = SAMPLE_ROWS.map((r) => ({ ...r }));
+      comp.SortState = [{ field: 'Name', direction: 'asc' }];
+      fixture.detectChanges();
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          expect(api).not.toBeNull();
+        },
+        { timeout: 2000 },
+      );
+      const gridApi = api!;
+      await flushGridTimers();
+
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Name')?.sort).toBe('asc');
+      expect(comp.SortState).toEqual([{ field: 'Name', direction: 'asc' }]);
+
+      let beforeSort = 0;
+      let afterSort = 0;
+      let stateChanged = 0;
+      comp.BeforeSortChange.subscribe((args) => {
+        beforeSort++;
+        if (args.NextSortState.some((s) => s.field === 'Amount')) {
+          args.Cancel = true;
+        }
+      });
+      comp.AfterSortChange.subscribe(() => afterSort++);
+      comp.StateChanged.subscribe(() => stateChanged++);
+
+      // Attempt to sort by Amount — must be vetoed and restored to Name asc with no re-emission
+      gridApi.applyColumnState({ state: [{ colId: 'Amount', sort: 'asc' }], defaultState: { sort: null } });
+      await flushGridTimers();
+
+      expect(beforeSort).toBe(1);
+      expect(afterSort).toBe(0);
+      expect(stateChanged).toBe(0);
+      expect(comp.SortState).toEqual([{ field: 'Name', direction: 'asc' }]);
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Name')?.sort).toBe('asc');
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Amount')?.sort ?? null).toBeNull();
+
+      // Updating SortState via setter and ApplyState syncs AG Grid column state and preserves veto restoration
+      comp.SortState = [{ field: 'Status', direction: 'desc' }];
+      await flushGridTimers();
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Status')?.sort).toBe('desc');
+      expect(beforeSort).toBe(1);
+      expect(afterSort).toBe(0);
+      expect(stateChanged).toBe(0);
+
+      gridApi.applyColumnState({ state: [{ colId: 'Amount', sort: 'desc' }], defaultState: { sort: null } });
+      await flushGridTimers();
+      expect(beforeSort).toBe(2);
+      expect(afterSort).toBe(0);
+      expect(stateChanged).toBe(0);
+      expect(comp.SortState).toEqual([{ field: 'Status', direction: 'desc' }]);
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Status')?.sort).toBe('desc');
+
+      comp.ApplyState({ ...comp.GetState(), SortState: [{ field: 'Name', direction: 'desc' }] });
+      await flushGridTimers();
+      expect(gridApi.getColumnState().find((c) => c.colId === 'Name')?.sort).toBe('desc');
+      expect(beforeSort).toBe(2);
+      expect(afterSort).toBe(0);
+      expect(stateChanged).toBe(0);
     });
 
     it('F-17 (real AgGridAngular): toggles aria-expanded on expander buttons across ExpandRow, single-expand replacement, CollapseRow, ExpandedRowKeys, and ApplyState', async () => {

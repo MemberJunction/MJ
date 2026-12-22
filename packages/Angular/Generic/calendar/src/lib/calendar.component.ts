@@ -5,6 +5,7 @@ import {
   ElementRef,
   EventEmitter,
   Input,
+  OnDestroy,
   OnInit,
   Output,
   TemplateRef,
@@ -80,7 +81,7 @@ const CALENDAR_COLOR_PALETTE: readonly string[] = [
   changeDetection: ChangeDetectionStrategy.OnPush,
   encapsulation: ViewEncapsulation.None,
 })
-export class MJCalendarComponent implements OnInit {
+export class MJCalendarComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
@@ -98,6 +99,8 @@ export class MJCalendarComponent implements OnInit {
   private selectedEventKey: string | null = null;
   private focusedDayKey: number | null = null;
   private draggingEventKey: string | null = null;
+  private isDraggingClassActive = false;
+  private dragClassTimer: ReturnType<typeof setTimeout> | null = null;
   private colorMap = new Map<string, string>();
   private itemKeyMap = new WeakMap<CalendarItem, string>();
 
@@ -258,7 +261,7 @@ export class MJCalendarComponent implements OnInit {
   }
 
   public get IsDragging(): boolean {
-    return this.draggingEventKey !== null;
+    return this.isDraggingClassActive;
   }
 
   public get Title(): string {
@@ -275,6 +278,10 @@ export class MJCalendarComponent implements OnInit {
 
   public ngOnInit(): void {
     this.rebuild();
+  }
+
+  public ngOnDestroy(): void {
+    this.clearDragState();
   }
 
   // ── Imperative Public API ──────────────────────────────────────────────────
@@ -455,15 +462,21 @@ export class MJCalendarComponent implements OnInit {
 
   public OnEventDragStart(event: DragEvent, item: CalendarItem): void {
     if (!this.CanMutateEvents || !this.AllowDragReschedule) return;
+    this.clearDragState();
     const key = this.GetEventKey(item);
     this.draggingEventKey = key;
     event.dataTransfer?.setData('text/plain', key);
-    this.cdr.markForCheck();
+    this.dragClassTimer = setTimeout(() => {
+      this.dragClassTimer = null;
+      if (this.draggingEventKey === key) {
+        this.isDraggingClassActive = true;
+        this.cdr.markForCheck();
+      }
+    }, 0);
   }
 
   public OnEventDragEnd(): void {
-    this.draggingEventKey = null;
-    this.DragOverDayKey = null;
+    this.clearDragState();
     this.cdr.markForCheck();
   }
 
@@ -486,9 +499,8 @@ export class MJCalendarComponent implements OnInit {
 
   public OnDayDrop(event: DragEvent, day: Date): void {
     event.preventDefault();
-    this.DragOverDayKey = null;
     const key = this.draggingEventKey ?? event.dataTransfer?.getData('text/plain') ?? '';
-    this.draggingEventKey = null;
+    this.clearDragState();
     this.cdr.markForCheck();
     if (!key) return;
     const item = this.findItemByKey(key);
@@ -770,6 +782,16 @@ export class MJCalendarComponent implements OnInit {
     }
     const anchorKey = DayKey(this.anchorDate);
     return keys.has(anchorKey) ? anchorKey : DayKey(visibleDays[0]!);
+  }
+
+  private clearDragState(): void {
+    if (this.dragClassTimer !== null) {
+      clearTimeout(this.dragClassTimer);
+      this.dragClassTimer = null;
+    }
+    this.draggingEventKey = null;
+    this.isDraggingClassActive = false;
+    this.DragOverDayKey = null;
   }
 
   private announce(message: string): void {
