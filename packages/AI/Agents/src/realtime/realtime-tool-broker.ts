@@ -53,7 +53,9 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
     `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
     `through another route. If the outcome is uncertain, check the current state before retrying. ` +
-    `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `;
+    `Never narrate actions you have not visibly seen happen on screen; never repeat filler phrases. ` +
+    `NEVER say goodbye or claim the call has ended without FIRST calling ContextTool with { action: "EndVoiceCall" } (no target field), and NEVER claim you stopped sharing your screen without FIRST calling ContextTool with { action: "StopScreenShare" } (no target field) — speech alone does NOT hang up or stop sharing! ` +
+    `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) first, then say a brief goodbye — never tell the user you cannot hang up. `;
 
 /** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
 export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
@@ -91,7 +93,9 @@ export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): 
         REALTIME_DESKTOP_CONTROL_GUIDANCE +
         `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
         `through another route. If the outcome is uncertain, check the current state before retrying. ` +
-        `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `
+        `Never narrate actions you have not visibly seen happen on screen; never repeat filler phrases. ` +
+        `NEVER say goodbye or claim the call has ended without FIRST calling ContextTool with { action: "EndVoiceCall" } (no target field), and NEVER claim you stopped sharing your screen without FIRST calling ContextTool with { action: "StopScreenShare" } (no target field) — speech alone does NOT hang up or stop sharing! ` +
+        `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) first, then say a brief goodbye — never tell the user you cannot hang up. `
     );
 }
 
@@ -194,7 +198,8 @@ export function BuildRealtimeAgentFraming(
     targetName: string,
     interactiveSurfaceClause = '',
     colleagues: RealtimeColleague[] = [],
-    hasDirectTools = false
+    hasDirectTools = false,
+    hasActiveTour = false
 ): string {
     const fromMetadata = RenderIdentityFramingFromMetadata({
         TargetName: targetName,
@@ -223,7 +228,7 @@ export function BuildRealtimeAgentFraming(
         `("I'm pulling that up", "I found three matches"); never refer to ${targetName} or the work in the ` +
         `third person. ${workGuidance}` +
         BuildColleaguesClause(colleagues) +
-        BuildTourGuidanceClause() +
+        BuildTourGuidanceClause(hasActiveTour) +
         interactiveSurfaceClause
     );
 }
@@ -235,10 +240,17 @@ export function BuildRealtimeAgentFraming(
  * app-context manifest — with deliberate PACING. The emphasis is depth over breadth: stop, show a
  * little, actually do something, pause, then move on — never a rushed flyover.
  *
- * Kept as its own clause (not inlined) so it can later be lifted into a dedicated Tour skill once
- * that agent primitive exists, without disturbing the identity framing.
+ * When a scripted Guided Tour session is active (`hasActiveTour === true`), this clause defers to the
+ * Guided Tour skill and deterministic tour session tools rather than improvising an unscripted tour.
  */
-export function BuildTourGuidanceClause(): string {
+export function BuildTourGuidanceClause(hasActiveTour = false): string {
+    if (hasActiveTour) {
+        return (
+            ` ACTIVE GUIDED TOUR: A scripted Guided Tour session is currently active. Defer to the Guided Tour ` +
+            `skill and use the active tour session tools (such as TourGetState, TourGetVisibleAnchors, ` +
+            `TourHighlight, and TourGoToStep) rather than improvising an unscripted walkthrough.`
+        );
+    }
     return (
         ` GIVING A TOUR: When the user asks for a tour, a walkthrough, a demo, or to be "shown around" ` +
         `(one app or several), become a guide and PACE YOURSELF — never rush or zip through. ` +

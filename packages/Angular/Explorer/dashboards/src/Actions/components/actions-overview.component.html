@@ -32,7 +32,7 @@
 
   <!-- Metrics Cards -->
   <mj-surface class="actions-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Actions overview metrics">
-    <div class="metrics-grid">
+    <div class="metrics-grid" data-mj-tour-anchor="actions.overview.metrics">
       <mj-stat-tile
         class="metric-card primary clickable"
         Label="Total Actions"
@@ -113,7 +113,7 @@
   <!-- Content Grid -->
   <div class="content-grid">
     <!-- Category Statistics -->
-    <mj-card class="panel category-stats" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+    <mj-card class="panel category-stats" data-mj-tour-anchor="actions.overview.categories" Level="elevated" Elevation="sm" Padding="none" Gap="none">
       <div class="panel-header">
         <h3><i class="fa-solid fa-chart-bar"></i> Category Performance</h3>
       </div>
@@ -185,7 +185,7 @@
     </mj-card>
 
     <!-- Recent Executions -->
-    <mj-card class="panel recent-executions" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+    <mj-card class="panel recent-executions" data-mj-tour-anchor="actions.overview.recent-executions" Level="elevated" Elevation="sm" Padding="none" Gap="none">
       <div class="panel-header">
         <h3><i class="fa-solid fa-history"></i> Recent Executions</h3>
       </div>

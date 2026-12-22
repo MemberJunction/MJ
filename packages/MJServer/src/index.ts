@@ -481,6 +481,7 @@ import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEva
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
@@ -498,6 +499,7 @@ LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
 LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
+LoadToursServer();
 LoadMessagingAppOperations();
 LoadCanaryOperations();
 InstallAIExperimentRuntime();
