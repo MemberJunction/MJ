@@ -11,7 +11,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // `ClassFactory.CreateInstance(CodeGenDatabaseProvider, 'sqlserver')` returns nothing
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
-import { configInfo, DbPlatform, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
+import { configInfo, DbPlatform, EntityPermission, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
 import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
@@ -2518,7 +2518,7 @@ export class ManageMetadataBase {
          created = true;
 
          await this.addEntityToApplicationForSchema(pool, newEntityId, entityName, viewSchema, currentUser);
-         await this.addDefaultPermissionsForEntity(pool, newEntityId, entityName);
+         await this.addDefaultPermissionsForEntity(pool, newEntityId, entityName, viewSchema);
       } catch (err) {
          const errMessage = err instanceof Error ? err.message : String(err);
          logError(`    > Failed to create virtual entity "${entityName}": ${errMessage}`);
@@ -2948,7 +2948,7 @@ export class ManageMetadataBase {
                if (generatedEntityId) {
                   mintedCount++;
                   await this.addEntityToApplicationForSchema(pool, generatedEntityId, queryName, coreSchema, currentUser);
-                  await this.addMaterializedQueryEntityPermissions(pool, generatedEntityId, queryName, resolvedSourceEntities);
+                  await this.addMaterializedQueryEntityPermissions(pool, generatedEntityId, queryName, resolvedSourceEntities, coreSchema);
                   logStatus(`    > Minted materialized entity "${queryName}" (ID: ${generatedEntityId}) over [${coreSchema}].[${viewName}]`);
                }
             } catch (err) {
@@ -9460,19 +9460,8 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
             // A per-table `Entities` entry can opt a table out of the default grants (AutoAddPermissions: false),
             // e.g. a table only server code may touch. Applied here because grants made now would otherwise
             // have to be removed by a later migration.
-            if (configInfo.newEntityDefaults.PermissionDefaults && configInfo.newEntityDefaults.PermissionDefaults.AutoAddPermissionsForNewEntities
-                && this.resolveCreationTimeAutoAddPermissions(newEntity.SchemaName, newEntity.TableName)) {
-               // we are asked to add permissions for new entities, so do that by looping through the permissions and adding them
-               const permissions = configInfo.newEntityDefaults.PermissionDefaults.Permissions;
-               for (const p of permissions) {
-                  const RoleID = md.Roles.find(r => r.Name.trim().toLowerCase() === p.RoleName.trim().toLowerCase())?.ID;
-                  if (RoleID) {
-                     const sSQLInsertPermission = this.buildEntityPermissionInsertSQL(newEntityID, RoleID, p.CanRead, p.CanCreate, p.CanUpdate, p.CanDelete);
-                     await this.logSQLAndExecute(pool, sSQLInsertPermission, `SQL generated to add new permission for entity ${newEntityName} for role ${p.RoleName}`);
-                  }
-                  else
-                     LogError(`   >>>> ERROR: Unable to find Role ID for role ${p.RoleName} to add permissions for new entity ${newEntityName}`);
-               }
+            if (this.resolveCreationTimeAutoAddPermissions(newEntity.SchemaName, newEntity.TableName)) {
+               await this.addDefaultPermissionsForEntity(pool, newEntityID, newEntityName, newEntity.SchemaName, md);
             }
 
             logStatus(`   Created new entity ${newEntityName} for table ${newEntity.SchemaName}.${newEntity.TableName}`)
@@ -9734,22 +9723,66 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
    }
 
    /**
-    * Adds default permissions for a newly created entity based on config settings.
+    * Resolves the effective default entity permissions for a new entity in the given schema.
+    * Matches `newEntityDefaults.PermissionDefaultsBySchema` case-insensitively (expanding
+    * `${mj_core_schema}`) and falls back to `newEntityDefaults.PermissionDefaults` for any
+    * omitted field or unmatched schema.
+    */
+   protected resolvePermissionDefaultsForSchema(schemaName?: string): {
+      AutoAddPermissionsForNewEntities: boolean;
+      Permissions: EntityPermission[];
+   } {
+      const defaults = configInfo.newEntityDefaults;
+      const globalDefaults = defaults.PermissionDefaults;
+      const globalAutoAdd = globalDefaults?.AutoAddPermissionsForNewEntities ?? false;
+      const globalPermissions = globalDefaults?.Permissions ?? [];
+      const normalizedTarget = schemaName?.trim().toLowerCase() ?? '';
+      if (!normalizedTarget) {
+         return {
+            AutoAddPermissionsForNewEntities: globalAutoAdd,
+            Permissions: globalPermissions,
+         };
+      }
+      const overrides = defaults.PermissionDefaultsBySchema ?? [];
+      const match = overrides.find(entry => {
+         const trimmed = entry.SchemaName?.trim() ?? '';
+         const candidate = trimmed.toLowerCase() === '${mj_core_schema}'
+            ? MjCoreSchema().trim().toLowerCase()
+            : trimmed.toLowerCase();
+         return candidate === normalizedTarget;
+      });
+      if (!match) {
+         return {
+            AutoAddPermissionsForNewEntities: globalAutoAdd,
+            Permissions: globalPermissions,
+         };
+      }
+      return {
+         AutoAddPermissionsForNewEntities: match.AutoAddPermissionsForNewEntities ?? globalAutoAdd,
+         Permissions: match.Permissions ?? globalPermissions,
+      };
+   }
+
+   /**
+    * Adds default permissions for a newly created entity based on config settings,
+    * honoring per-schema overrides in `newEntityDefaults.PermissionDefaultsBySchema`.
     * Shared by both table-backed entity creation and virtual entity creation.
     */
    protected async addDefaultPermissionsForEntity(
       pool: CodeGenConnection,
       entityId: string,
-      entityName: string
+      entityName: string,
+      schemaName?: string,
+      md?: Metadata
    ): Promise<void> {
-      if (!configInfo.newEntityDefaults.PermissionDefaults?.AutoAddPermissionsForNewEntities) {
+      const permissionDefaults = this.resolvePermissionDefaultsForSchema(schemaName);
+      if (!permissionDefaults.AutoAddPermissionsForNewEntities) {
          return;
       }
 
-      const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
-      const permissions = configInfo.newEntityDefaults.PermissionDefaults.Permissions;
-      for (const p of permissions) {
-         const RoleID = md.Roles.find(r => r.Name.trim().toLowerCase() === p.RoleName.trim().toLowerCase())?.ID;
+      const metadata = md ?? new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      for (const p of permissionDefaults.Permissions) {
+         const RoleID = metadata.Roles.find(r => r.Name.trim().toLowerCase() === p.RoleName.trim().toLowerCase())?.ID;
          if (RoleID) {
             const sSQLInsert = this.buildEntityPermissionInsertSQL(entityId, RoleID, p.CanRead, p.CanCreate, p.CanUpdate, p.CanDelete);
             await this.logSQLAndExecute(pool, sSQLInsert, `SQL generated to add permission for entity ${entityName} for role ${p.RoleName}`);
@@ -9894,8 +9927,10 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
       entityId: string,
       entityName: string,
       sourceEntities: EntityInfo[],
+      schemaName?: string,
    ): Promise<void> {
-      if (!configInfo.newEntityDefaults.PermissionDefaults?.AutoAddPermissionsForNewEntities) {
+      const permissionDefaults = this.resolvePermissionDefaultsForSchema(schemaName);
+      if (!permissionDefaults.AutoAddPermissionsForNewEntities) {
          return;
       }
       // Fail-closed (C2): with no resolved source entities we cannot prove any role can read EVERY source, so
@@ -9910,7 +9945,7 @@ VALUES (${lit(entry.GeneratedCodeID)}, ${categoryLookup}, ${lit(entry.AIModelID)
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
       const roleCanReadAllSources = (roleId: string): boolean =>
          sourceEntities.every((e) => e.Permissions.some((p) => UUIDsEqual(p.RoleID, roleId) && p.CanRead));
-      for (const p of configInfo.newEntityDefaults.PermissionDefaults.Permissions) {
+      for (const p of permissionDefaults.Permissions) {
          const roleId = md.Roles.find((r) => r.Name.trim().toLowerCase() === p.RoleName.trim().toLowerCase())?.ID;
          if (!roleId) {
             LogError(`   >>>> ERROR: Unable to find Role ID for role ${p.RoleName} to add permissions for materialized entity ${entityName}`);
