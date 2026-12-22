@@ -1110,6 +1110,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     private draggedNode: GraphNode | null = null;
     private simulation: d3.Simulation<GraphNode, d3.SimulationLinkDatum<GraphNode>> | null = null;
     private neighborhoodNodeIds: Set<string> | null = null;
+    private neighborhoodHopDistances: GraphIdMap<number> | null = null;
 
     public ngOnInit(): void {
         this.initializePositions();
@@ -1153,7 +1154,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     private static readonly DEFAULT_LINK_DISTANCE = 120; // Default ideal edge length for GraphLayoutEngine force simulation
     private static readonly DEFAULT_GRAVITY = 0.04; // Default centering gravity keeping disconnected components inside the viewport
     private static readonly DEFAULT_DAMPING = 0.85; // Default velocity damping factor for deterministic force convergence
-    private static readonly DEFAULT_ITERATIONS = 160; // Default deterministic settling steps for GraphLayoutEngine force layout
+    private static readonly DEFAULT_FORCE_SETTLE_STEPS = 160; // Tuning: default deterministic settling steps for GraphLayoutEngine force layout
 
     private toLayoutInputs(): { Nodes: GraphNodeInput[]; Edges: GraphEdgeInput[] } {
         const nodes: GraphNodeInput[] = this.Nodes.map((n) => ({
@@ -1258,7 +1259,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             LinkDistance: this.Physics.LinkDistance || GraphViewComponent.DEFAULT_LINK_DISTANCE,
             Gravity: this.Physics.Gravity || GraphViewComponent.DEFAULT_GRAVITY,
             Damping: this.Physics.Damping || GraphViewComponent.DEFAULT_DAMPING,
-            Iterations: this.Physics.MaxIterations || GraphViewComponent.DEFAULT_ITERATIONS,
+            Iterations: this.Physics.MaxIterations || GraphViewComponent.DEFAULT_FORCE_SETTLE_STEPS,
         });
 
         // Compute connected components and cycle stats from real edges only
@@ -1307,9 +1308,16 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
     ): void {
         const nodeById = new GraphIdMap<GraphNode>();
         const connectedIds = new Set<string>();
+        const parentIds = new Set<string>();
         for (const n of this.Nodes) {
             const norm = NormalizeGraphId(n.ID);
             if (norm && !nodeById.Has(norm)) nodeById.Set(norm, n);
+        }
+        for (const n of this.Nodes) {
+            if (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID)) {
+                const normParent = NormalizeGraphId(n.ParentID);
+                if (normParent) parentIds.add(normParent);
+            }
         }
         for (const e of layoutEdges) {
             connectedIds.add(NormalizeGraphId(e.SourceID));
@@ -1329,10 +1337,14 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         const tiers = new Map<number, GraphNode[]>();
         for (const n of this.Nodes) {
             const normId = NormalizeGraphId(n.ID);
+            const hopDistance = this.getEffectiveHopDistance(n);
             let depth: number;
-            if (typeof n.HopDistance === 'number' && Number.isFinite(n.HopDistance) && n.HopDistance >= 0) {
-                depth = Math.floor(n.HopDistance);
-            } else if (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID)) {
+            if (typeof hopDistance === 'number' && Number.isFinite(hopDistance) && hopDistance >= 0) {
+                depth = Math.floor(hopDistance);
+            } else if (
+                (n.ParentID && nodeById.Has(n.ParentID) && !GraphIdsEqual(n.ParentID, n.ID))
+                || parentIds.has(normId)
+            ) {
                 depth = this.computeParentDepth(n, nodeById);
             } else if (connectedIds.has(normId)) {
                 const roundedY = Math.round((n.Y ?? 0) * 100) / 100;
@@ -1584,6 +1596,14 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         this.announce(`${this.FilteredNodes.length} nodes match filter.`);
     }
 
+    private getEffectiveHopDistance(node: GraphNode): number | undefined {
+        const focusHop = this.neighborhoodHopDistances?.Get(node.ID);
+        if (typeof focusHop === 'number' && Number.isFinite(focusHop) && focusHop >= 0) {
+            return focusHop;
+        }
+        return node.HopDistance;
+    }
+
     /** Filters the visible subgraph to the N-hop neighborhood around `nodeId` using L0 `GraphLayoutEngine`. */
     public FilterByNeighborhood(nodeId: string, maxHops: number = this.MaxHopDistance): void {
         const focusNode = this.Nodes.find((n) => GraphIdsEqual(n.ID, nodeId));
@@ -1594,10 +1614,13 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         this.NeighborhoodFocusNodeId = focusNode.ID;
         this.NeighborhoodMaxHops = safeHops;
         this.neighborhoodNodeIds = new Set(result.Nodes.map((n) => NormalizeGraphId(n.ID)));
+        const hopDistances = new GraphIdMap<number>();
         for (const n of result.Nodes) {
-            const target = this.Nodes.find((item) => GraphIdsEqual(item.ID, n.ID));
-            if (target) target.HopDistance = n.HopDistance;
+            if (typeof n.HopDistance === 'number' && Number.isFinite(n.HopDistance) && n.HopDistance >= 0) {
+                hopDistances.Set(n.ID, n.HopDistance);
+            }
         }
+        this.neighborhoodHopDistances = hopDistances;
         this.ApplyFilters();
         this.announce(`Focused ${safeHops}-hop neighborhood around ${focusNode.Label}: ${result.Nodes.length} nodes.`);
     }
@@ -1607,6 +1630,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         this.NeighborhoodFocusNodeId = null;
         this.NeighborhoodMaxHops = null;
         this.neighborhoodNodeIds = null;
+        this.neighborhoodHopDistances = null;
         this.ApplyFilters();
         this.announce(`Neighborhood filter cleared. Showing ${this.FilteredNodes.length} nodes.`);
     }
@@ -1633,6 +1657,7 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
             this.NeighborhoodFocusNodeId = null;
             this.NeighborhoodMaxHops = null;
             this.neighborhoodNodeIds = null;
+            this.neighborhoodHopDistances = null;
         }
         if (state.SelectedNodeId) {
             this.SelectedNode = this.Nodes.find((n) => GraphIdsEqual(n.ID, state.SelectedNodeId)) ?? null;
@@ -1677,12 +1702,13 @@ export class GraphViewComponent implements OnInit, OnChanges, OnDestroy {
         const node = this.Nodes.find(n => GraphIdsEqual(n.ID, nodeId));
         if (!node) return;
 
-        const beforeEvent = new BeforeHopExpandEventArgs(node, (node.HopDistance || 0) + depth, node.HopDistance || 0, this);
+        const currentHop = this.getEffectiveHopDistance(node) || 0;
+        const beforeEvent = new BeforeHopExpandEventArgs(node, currentHop + depth, currentHop, this);
         this.BeforeHopExpand.emit(beforeEvent);
         if (beforeEvent.Cancel) return;
 
         // Fire after event for host listener to fetch incremental relations
-        this.HopExpanded.emit(new HopExpandedEventArgs(node, [], [], (node.HopDistance || 0) + depth, this));
+        this.HopExpanded.emit(new HopExpandedEventArgs(node, [], [], currentHop + depth, this));
         this.announce(`Requested ${depth}-hop expansion from ${node.Label}.`);
     }
 

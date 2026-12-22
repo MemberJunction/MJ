@@ -283,6 +283,59 @@ describe('GraphViewComponent pure L1A engine, events & WCAG 2.1 AA', () => {
         expect(cyclic.every((n) => Number.isFinite(n.X) && Number.isFinite(n.Y))).toBe(true);
     });
 
+    it('keeps ParentID root at depth 0 when non-parent edges point into the root', () => {
+        const nodes: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'ROOT' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+            { ID: 'external', Label: 'External', Category: 'person' },
+        ];
+        const chart = graph(nodes, [
+            edge('ext-to-root', 'external', 'root'),
+            edge('grandchild-to-root', 'grandchild', 'root'),
+        ]);
+        chart.view.SetLayoutMode('hierarchy');
+
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes[1].Y! - nodes[0].Y!).toBeGreaterThanOrEqual(140);
+        expect(nodes[2].Y! - nodes[1].Y!).toBeGreaterThanOrEqual(140);
+    });
+
+    it('does not mutate host HopDistance during neighborhood focus, clear, or ApplyState(null)', () => {
+        const nodes: GraphNode[] = [
+            { ID: 'root', Label: 'Root', Category: 'Domain' },
+            { ID: 'child', Label: 'Child', Category: 'Policy', ParentID: 'root' },
+            { ID: 'grandchild', Label: 'Grandchild', Category: 'Metric', ParentID: 'child' },
+        ];
+        const edges = [edge('e1', 'root', 'child'), edge('e2', 'child', 'grandchild')];
+        const chart = graph(nodes, edges);
+
+        chart.view.FilterByNeighborhood('grandchild', 2);
+        expect(nodes[0].HopDistance).toBeUndefined();
+        expect(nodes[1].HopDistance).toBeUndefined();
+        expect(nodes[2].HopDistance).toBeUndefined();
+
+        // While focused around grandchild, hierarchy honors the focus hop distance.
+        chart.view.SetLayoutMode('hierarchy');
+        expect(nodes[2].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[0].Y!);
+
+        // Clearing the neighborhood restores ParentID hierarchy ordering.
+        chart.view.ClearNeighborhoodFilter();
+        chart.view.SetLayoutMode('hierarchy');
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes.every((n) => n.HopDistance === undefined)).toBe(true);
+
+        // ApplyState({ NeighborhoodFocusNodeId: null }) also clears internal focus hops.
+        chart.view.FilterByNeighborhood('grandchild', 2);
+        chart.view.ApplyState({ NeighborhoodFocusNodeId: null, LayoutMode: 'hierarchy' });
+        expect(nodes[0].Y).toBeLessThan(nodes[1].Y!);
+        expect(nodes[1].Y).toBeLessThan(nodes[2].Y!);
+        expect(nodes.every((n) => n.HopDistance === undefined)).toBe(true);
+    });
+
     it('keeps non-overlapping minimum cell spacing in grid layout for 100 nodes', () => {
         const nodes = Array.from({ length: 100 }, (_, i) => node(`n${i}`, 'person', `Node ${i}`));
         const chart = graph(nodes, []);
