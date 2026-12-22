@@ -2,11 +2,12 @@ name: Release Validation Suite
 
 # The validation lane between "green on next" and an npm publish.
 #
-# Two jobs:
-#   * unit-tests — the full build + test:types + unit suite, callable via
-#     workflow_call so publish.yml can require it as a gate on the exact commit
-#     being published (release PRs land on main without ever running test.yml,
-#     which is gated to `next`).
+# Jobs:
+#   * build -> test (8-way matrix via plan-test-shards.mjs) + typecheck -> unit-tests (aggregator gate) -> cleanup
+#     Sharded using test.yml's proven topology so release validation completes in ~15-25 min
+#     instead of running all ~391 packages sequentially on one runner (60-149 min, OOM-prone).
+#     Callable via workflow_call so publish.yml can require it as a gate on the exact commit
+#     being published (release PRs land on main without ever running test.yml, gated to `next`).
 #   * e2e — the Playwright browser tier (e2e/specs). It needs a live MJAPI +
 #     MJExplorer and a primed signed-in MSAL browser profile. Runs nightly only
 #     when repo variable `E2E_ENABLED` is `'true'` (so unconfigured nightlies
@@ -14,6 +15,7 @@ name: Release Validation Suite
 #     dispatch with `run_e2e=true` (never on workflow_call from publish.yml, so
 #     missing secrets never block npm releases). Once armed, fails loudly if any
 #     required E2E_* secret is missing.
+#   * citizen-builder-smoke — validates citizen-builder template sync and `mj agent init`.
 #
 # Variable & secrets the e2e job needs before it arms itself:
 #   vars.E2E_ENABLED     set to 'true' to arm the nightly schedule once secrets exist
@@ -50,19 +52,21 @@ on:
 permissions:
   contents: read
 
+env:
+  TURBO_CACHE_DIR: .turbo/cache
+  SHARD_COUNT: '8'
+
 jobs:
-  unit-tests:
-    name: Unit Tests (Vitest)
+  build:
+    name: Build & plan unit shards
     # Skip on schedule: the nightly cron is for e2e; test.yml's nightly already
     # runs the full unit backstop.
     if: github.event_name != 'schedule'
-    # 90: unlike test.yml, which shards the suite, this job runs all of it in one
-    # runner, and it may start with a cold turbo cache (about 10 extra minutes of
-    # build). At 60 a release gate was cancelled at the limit with every test still
-    # passing. Sharding it the way test.yml does would bring this back down.
-    # 150 since v6.3.0-edge.2 halved the test concurrency below (a cold full run is slower).
-    timeout-minutes: 150
+    timeout-minutes: 45
     runs-on: ubuntu-latest
+    outputs:
+      has_tests: ${{ steps.plan.outputs.has_tests }}
+      shards: ${{ steps.plan.outputs.shards }}
     env:
       TURBO_CACHE_DIR: .turbo/cache
       # Turbo remote cache — opt-in, and inert while TURBO_TOKEN is unset. Rationale and setup
@@ -86,14 +90,11 @@ jobs:
           create-explorer-env: 'false'
 
       # Restore-only (test.yml's backstop is the canonical writer). Without this
-      # the job pays a ~11-minute cold build that pushed the old 30-min timeout
-      # past its limit before the suite even started.
+      # the job pays a ~11-minute cold build.
       # This job runs BOTH standalone and as a reusable workflow called by publish.yml. Secrets
       # are not inherited across `uses:`, so the publish path silently ran with an empty
       # TURBO_TOKEN until `secrets: inherit` was added at the call site — while `vars.TURBO_TEAM`
-      # propagated and made it look configured. This preflight is what makes that class of
-      # regression fail loudly here instead of quietly costing the slowest run in the repo its
-      # cache.
+      # propagated and made it look configured. This preflight fails loudly on that regression.
       - name: Verify turbo remote-cache configuration
         run: node .github/scripts/check-turbo-cache-env.mjs
 
@@ -104,6 +105,11 @@ jobs:
           key: turbo-v1-${{ runner.os }}-${{ github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
+
+      - name: Snapshot next build hashes
+        run: |
+          mkdir -p .turbo/cache
+          find .turbo/cache -maxdepth 1 -name '*.tar.zst' -printf '%f\n' > "$RUNNER_TEMP/restored-builds.txt"
 
       - name: Create MJExplorer environment file
         run: |
@@ -132,19 +138,271 @@ jobs:
           sed -i 's/^          //' packages/MJExplorer/src/environments/environment.ts
 
       - name: Build packages
+        env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
         run: pnpm run build
 
+      - name: Package generated host artifacts for the shards
+        run: |
+          PATHS=()
+          for d in packages/MJAPI/src/generated packages/MJExplorer/src/app/generated; do
+            if [ -d "$d" ]; then PATHS+=("$d"); fi
+          done
+          if [ ${#PATHS[@]} -gt 0 ]; then
+            tar -czf generated-host-artifacts.tar.gz "${PATHS[@]}"
+            echo "Packaged generated host artifacts:"
+            tar -tzf generated-host-artifacts.tar.gz | sed 's/^/  /'
+          else
+            tar -czf generated-host-artifacts.tar.gz --files-from /dev/null
+          fi
+
+      - name: Upload generated host artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-generated-host-artifacts
+          path: generated-host-artifacts.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Restore next shard timings
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/shard-timings
+          key: shard-timings-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            shard-timings-v1-${{ runner.os }}-
+
+      - name: Plan test shards
+        id: plan
+        run: |
+          node .github/scripts/plan-test-shards.mjs --timings=.turbo/shard-timings --restored-builds="$RUNNER_TEMP/restored-builds.txt" --shards="$SHARD_COUNT" --split-above=240
+
+      - name: Save turbo cache for the test shards
+        uses: actions/cache/save@v6
+        with:
+          path: .turbo/cache
+          key: turbo-release-run-${{ github.run_id }}-${{ github.run_attempt }}
+
+  test:
+    name: Unit tests (shard ${{ matrix.shard.index }}/${{ matrix.shard.total }})
+    needs: build
+    if: needs.build.outputs.has_tests == 'true'
+    timeout-minutes: 45
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      REDIS_URL: redis://127.0.0.1:6379
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Restore the build job's turbo cache
+        id: shard_cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-release-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-release-run-${{ github.run_id }}-
+            turbo-v1-${{ runner.os }}-
+
+      - name: Warn when the build handoff missed
+        if: steps.shard_cache.outputs.cache-hit != 'true'
+        run: echo "::warning::Run-scoped turbo cache miss — this shard will rebuild its own dependency subtree, which is slower but still correct."
+
+      - name: Download generated host artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: release-generated-host-artifacts
+
+      - name: Restore generated host artifacts
+        run: |
+          tar -xzf generated-host-artifacts.tar.gz
+          rm generated-host-artifacts.tar.gz
+
+      - name: Run unit tests
+        env:
+          SHARD_PACKAGES: ${{ matrix.shard.packages }}
+          SHARD_SPLIT_PACKAGES: ${{ matrix.shard.splitPackages || '' }}
+          SHARD_SPLIT_BUILDS: ${{ matrix.shard.splitBuildPackages || '' }}
+        run: |
+          FILTER_ARGS=()
+          IFS=',' read -ra PKGS <<< "$SHARD_PACKAGES"
+          for p in "${PKGS[@]}"; do
+            [ -n "$p" ] && FILTER_ARGS+=("--filter=$p")
+          done
+          SPLIT_SPECS=()
+          IFS=',' read -ra RAW_SPLITS <<< "$SHARD_SPLIT_PACKAGES"
+          for s in "${RAW_SPLITS[@]}"; do
+            [ -n "$s" ] && SPLIT_SPECS+=("$s")
+          done
+          if [ ${#FILTER_ARGS[@]} -eq 0 ] && [ ${#SPLIT_SPECS[@]} -eq 0 ]; then
+            echo "::error::Shard received no packages — the planner produced an empty shard."
+            exit 1
+          fi
+          echo "Shard ${{ matrix.shard.index }}/${{ matrix.shard.total }}: ${#FILTER_ARGS[@]} whole package(s), ${#SPLIT_SPECS[@]} split sub-shard(s)"
+          set -o pipefail
+          : > /tmp/shard-test.log
+          STATUS=0
+          if [ ${#FILTER_ARGS[@]} -gt 0 ]; then
+            npx turbo run test --continue --concurrency=2 "${FILTER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+          fi
+          EXTRA_BUILDS=()
+          IFS=',' read -ra BUILD_PKGS <<< "$SHARD_SPLIT_BUILDS"
+          for p in "${BUILD_PKGS[@]}"; do
+            [ -n "$p" ] && EXTRA_BUILDS+=("--filter=$p")
+          done
+          for spec in "${SPLIT_SPECS[@]}"; do
+            pkg="${spec%:*}"
+            shard_arg="${spec##*:}"
+            echo "Running split package ${pkg} (--shard=${shard_arg})..."
+            if npx turbo run build --filter="$pkg" "${EXTRA_BUILDS[@]}" 2>&1 | tee -a /tmp/shard-test.log; then
+              WORKER_ARGS=()
+              if [[ "$pkg" == '@memberjunction/ai-agents' && "$(nproc)" -ge 4 ]]; then
+                WORKER_ARGS+=(--maxWorkers=4)
+              fi
+              npx turbo run test --continue --only --filter="$pkg" -- --shard="$shard_arg" "${WORKER_ARGS[@]}" 2>&1 | tee -a /tmp/shard-test.log || STATUS=1
+            else
+              STATUS=1
+            fi
+          done
+          exit "$STATUS"
+
+      - name: Summarize test failures
+        if: failure()
+        run: node .github/scripts/summarize-test-failures.mjs /tmp/shard-test.log >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Assert the Redis-gated suites really ran
+        if: contains(matrix.shard.packages, '@memberjunction/redis-provider') || contains(matrix.shard.splitPackages || '', '@memberjunction/redis-provider')
+        run: node .github/scripts/check-redis-suites-ran.mjs
+
+  typecheck:
+    name: Spec type-check gate
+    needs: build
+    if: github.event_name != 'schedule'
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      TURBO_CACHE_DIR: .turbo/cache
+      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.branch || github.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Restore the build job's turbo cache
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/cache
+          key: turbo-release-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            turbo-release-run-${{ github.run_id }}-
+            turbo-v1-${{ runner.os }}-
+
+      - name: Restore next spec check cache
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: .turbo/type-seed
+          key: turbo-types-v1-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            turbo-types-v1-${{ runner.os }}-
+
+      - name: Merge cached spec checks
+        continue-on-error: true
+        run: |
+          mkdir -p .turbo/cache
+          if [ -d .turbo/type-seed ]; then
+            cp -rn .turbo/type-seed/. .turbo/cache/ 2>/dev/null || true
+            rm -rf .turbo/type-seed
+          fi
+
       - name: Spec type-check gate
+        env:
+          MJ_CI_MANIFEST_CONCURRENCY: '3'
         run: npx turbo run test:types
 
-      # --concurrency=2, not 4: this single runner runs the WHOLE suite, so the heavy packages
-      # (ai-agents, ng-conversations, ng-dashboards, ng-explorer-core) end up running together.
-      # At 4 they exhausted the 16 GB runner: hung tests, vitest 'Timeout calling "onTaskUpdate"',
-      # then "The runner has received a shutdown signal" (5 breakdowns across the v6.3.0-edge.1
-      # and edge.2 publishes; test.yml's note on exit 137 OOMs at concurrency 4 is the same cause).
-      # Sharding like test.yml would be the real fix; this keeps one runner inside its memory.
-      - name: Run unit tests
-        run: npm test -- --concurrency=2
+  unit-tests:
+    name: Unit Tests (Vitest)
+    if: ${{ always() && !cancelled() && github.event_name != 'schedule' }}
+    needs: [build, test, typecheck]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect lane results
+        env:
+          LANES: ${{ toJSON(needs) }}
+          HAS_TESTS: ${{ needs.build.outputs.has_tests }}
+        run: |
+          echo "$LANES" | jq -r 'to_entries[] | "  \(.key): \(.value.result)"'
+          BAD="$(jq -r --arg has_tests "$HAS_TESTS" '
+            [to_entries[] |
+              select(.value.result != "success") |
+              select(.value.result != "skipped" or .key != "test" or $has_tests == "true") |
+              .key
+            ] | join(", ")
+          ' <<< "$LANES")"
+          if [ -n "$BAD" ]; then
+            echo "::error::Release unit test lanes did not pass: $BAD"
+            exit 1
+          fi
+          echo "All release unit test lanes passed."
+
+  cleanup:
+    name: Clean up run cache
+    if: always() && needs.build.result != 'skipped'
+    needs: [build, test, typecheck, unit-tests]
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete the run-scoped turbo cache
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: turbo-release-run-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          echo "Deleting cache entry: $CACHE_KEY"
+          gh api --method DELETE \
+            "repos/${{ github.repository }}/actions/caches?key=$CACHE_KEY" \
+            && echo "Deleted." \
+            || echo "::warning::Could not delete $CACHE_KEY — it will age out via LRU."
 
   e2e:
     name: Playwright e2e (Explorer)
