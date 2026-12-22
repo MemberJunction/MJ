@@ -18,7 +18,8 @@ export class MJRubricEvaluationFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJRubricEvaluations', sectionName: 'Rubric Evaluations', isExpanded: false },
-            { sectionKey: 'mJRubricEvaluationScores', sectionName: 'Rubric Evaluation Scores', isExpanded: false }
+            { sectionKey: 'mJRubricEvaluationScores', sectionName: 'Rubric Evaluation Scores', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunScores', sectionName: 'Split Test Run Scores', isExpanded: false }
         ]);
     }
 }

@@ -584,6 +584,8 @@ import {
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -1703,6 +1705,8 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
+    MJSplitTestRunObservationEntity,
+    MJSplitTestRunScoreEntity,
     MJSplitTestSnapshotEntity,
     MJSplitTestVariantEntity,
     MJStateProvinceEntity,
@@ -2188,7 +2192,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1016;
+export const CLASS_REGISTRATIONS_COUNT = 1018;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

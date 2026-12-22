@@ -106,6 +106,7 @@
     "@memberjunction/communication-expo-push": 1.7,
     "@memberjunction/communication-gmail": 3.8,
     "@memberjunction/communication-ms-graph": 5,
+    "@memberjunction/communication-postmark": 0.7,
     "@memberjunction/communication-sendgrid": 0.7,
     "@memberjunction/communication-twilio": 1.5,
     "@memberjunction/communication-types": 1.1,

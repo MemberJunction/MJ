@@ -1291,6 +1291,56 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Split Test Run Observations Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSplitTestRunObservations"
+        SectionName="Split Test Run Observations"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSplitTestRunObservations')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Run Observations','PromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Split Test Run Observations','PromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJSplitTestRunObservations')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSplitTestRunObservations', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Split Test Run Scores Section -->
+    <mj-collapsible-panel
+        SectionKey="mJSplitTestRunScores"
+        SectionName="Split Test Run Scores"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJSplitTestRunScores')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Split Test Run Scores','JudgePromptRunID')"
+                [NewRecordValues]="NewRecordValues('MJ: Split Test Run Scores','JudgePromptRunID')"
+                [AllowLoad]="IsSectionExpanded('mJSplitTestRunScores')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJSplitTestRunScores', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         
