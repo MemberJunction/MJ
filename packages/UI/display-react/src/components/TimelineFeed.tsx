@@ -1,7 +1,8 @@
 /**
  * Pure L1R `TimelineFeed` widget powered by `TimelineProjectionEngine`.
- * Supports vertical/horizontal chronological segments, axis ticks, zoom levels,
- * Today marker, custom item render slot, keyboard navigation, and synchronous cancelable events.
+ * Supports vertical/horizontal chronological segments, zoom-driven grouping granularity,
+ * Today reference marker, swimlanes, progress bars, end-date spans, custom item render slot,
+ * keyboard navigation, and synchronous cancelable events.
  */
 
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useState, type ReactNode } from 'react';
@@ -22,7 +23,15 @@ import {
 } from '../core/events.js';
 import { ExportDataset } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
-import { ClampNumber, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import {
+  ClampNumber,
+  ReadFieldText,
+  ReadFieldValue,
+  ResolveDatasetSchema,
+  ResolveRecordKey,
+  ToFiniteNumber,
+} from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const TIMELINE_SOURCE = 'TimelineFeed';
@@ -43,6 +52,7 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
     Schema,
     Config,
     GetRecordKey,
+    SelectedKeys,
     RenderItem,
     RenderEmpty,
     EmptyLabel = 'No timeline events to display.',
@@ -53,6 +63,8 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
     TestId,
     OnBeforeTimelineItemClick,
     OnAfterTimelineItemClick,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -65,8 +77,15 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
   );
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    TIMELINE_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const [zoomLevel, setZoomLevel] = useState<TimelineZoomLevel>(mergedConfig.zoomLevel ?? 'month');
+  const [hasZoomed, setHasZoomed] = useState(false);
   const [collapsedSegments, setCollapsedSegments] = useState<Set<string>>(() => new Set());
   const [, setRefreshTick] = useState(0);
 
@@ -77,6 +96,7 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
   }, [mergedConfig.dateFieldName, resolvedSchema.Fields]);
 
   const titleField = resolvedSchema.TitleField ?? resolvedSchema.Fields.find((f) => f.DataType === 'string')?.Name;
+  const effectiveGrouping = hasZoomed ? zoomLevel : (mergedConfig.segmentGrouping ?? zoomLevel);
 
   const projection = useMemo(
     () =>
@@ -87,22 +107,35 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
           TitleField: titleField,
           ColorByField: mergedConfig.colorByField || undefined,
           SortOrder: mergedConfig.sortOrder ?? 'desc',
-          SegmentGrouping: mergedConfig.segmentGrouping ?? 'month',
+          SegmentGrouping: effectiveGrouping,
         },
         resolvedSchema,
       ),
-    [Data, dateField, titleField, mergedConfig.colorByField, mergedConfig.sortOrder, mergedConfig.segmentGrouping, resolvedSchema],
+    [Data, dateField, titleField, mergedConfig.colorByField, mergedConfig.sortOrder, effectiveGrouping, resolvedSchema],
   );
+
+  const today = useMemo(() => new Date(), []);
+  const todaySegmentIndex = useMemo(() => {
+    if (mergedConfig.showTodayMarker === false || projection.Segments.length === 0) return -1;
+    const desc = (mergedConfig.sortOrder ?? 'desc') === 'desc';
+    const todayMs = today.getTime();
+    for (let i = 0; i < projection.Segments.length; i++) {
+      const segDate = projection.Segments[i]?.Items[0]?.Date.getTime() ?? 0;
+      if ((desc && segDate <= todayMs) || (!desc && segDate >= todayMs)) return i;
+    }
+    return projection.Segments.length;
+  }, [mergedConfig.showTodayMarker, mergedConfig.sortOrder, projection.Segments, today]);
 
   const handleItemClick = useCallback(
     (item: TimelineFeedItem, itemKey: string) => {
       const before = new BeforeTimelineItemClickEventArgs(TIMELINE_SOURCE, itemKey, item.Record);
       OnBeforeTimelineItemClick?.(before);
       if (before.Cancel) return;
+      if (!CommitSelection([itemKey])) return;
       OnAfterTimelineItemClick?.(new AfterTimelineItemClickEventArgs(TIMELINE_SOURCE, itemKey, item.Record));
       Announce(`Opened timeline event ${item.Title}`);
     },
-    [OnBeforeTimelineItemClick, OnAfterTimelineItemClick, Announce],
+    [OnBeforeTimelineItemClick, CommitSelection, OnAfterTimelineItemClick, Announce],
   );
 
   const handleExport = useCallback(
@@ -118,6 +151,7 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
   );
 
   const shiftZoom = useCallback((delta: -1 | 1) => {
+    setHasZoomed(true);
     setZoomLevel((current) => {
       const idx = ZOOM_ORDER.indexOf(current);
       const nextIdx = ClampNumber((idx < 0 ? 2 : idx) + delta, 0, ZOOM_ORDER.length - 1);
@@ -129,17 +163,23 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
     ref,
     () => ({
       Refresh: () => setRefreshTick((t) => t + 1),
-      FitToView: () => setZoomLevel('month'),
+      FitToView: () => { setHasZoomed(true); setZoomLevel('month'); },
       ZoomIn: () => shiftZoom(-1),
       ZoomOut: () => shiftZoom(1),
-      SelectItems: () => undefined,
-      ClearSelection: () => undefined,
+      SelectItems: (keys) => { CommitSelection(keys); },
+      ClearSelection: () => { CommitSelection([]); },
       ExpandAll: () => setCollapsedSegments(new Set()),
       CollapseAll: () => setCollapsedSegments(new Set(projection.Segments.map((s) => s.Key))),
       Export: handleExport,
-      GetState: () => ({ ZoomLevel: zoomLevel, CollapsedSegments: Array.from(collapsedSegments) }),
+      GetState: () => ({
+        ZoomLevel: zoomLevel,
+        SegmentGrouping: effectiveGrouping,
+        CollapsedSegments: Array.from(collapsedSegments),
+        SelectedKeys: Array.from(ActiveSelectedKeys),
+      }),
       ApplyState: (state) => {
         if (typeof state['ZoomLevel'] === 'string' && ZOOM_ORDER.includes(state['ZoomLevel'] as TimelineZoomLevel)) {
+          setHasZoomed(true);
           setZoomLevel(state['ZoomLevel'] as TimelineZoomLevel);
         }
         if (Array.isArray(state['CollapsedSegments'])) {
@@ -148,10 +188,17 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
         OnStateChange?.(new DisplayStateChangeEventArgs(TIMELINE_SOURCE, state));
       },
     }),
-    [shiftZoom, projection.Segments, handleExport, zoomLevel, collapsedSegments, OnStateChange],
+    [shiftZoom, CommitSelection, projection.Segments, handleExport, zoomLevel, effectiveGrouping, collapsedSegments, ActiveSelectedKeys, OnStateChange],
   );
 
   const isHorizontal = mergedConfig.orientation === 'horizontal';
+  const zoomGapPx = zoomLevel === 'day' ? 14 : zoomLevel === 'week' ? 10 : zoomLevel === 'month' ? 8 : zoomLevel === 'quarter' ? 6 : 4;
+
+  const renderTodayMarker = (key: string) => (
+    <div key={key} className="mj-timeline-today-marker" data-testid="timeline-today-marker" role="separator" aria-label="Today">
+      Today ({today.toLocaleDateString('en-US')})
+    </div>
+  );
 
   return (
     <div id={Id} data-testid={TestId} className={`mj-display-root${ClassName ? ` ${ClassName}` : ''}`} style={Style}>
@@ -176,65 +223,86 @@ export const TimelineFeed = forwardRef<DisplayWidgetHandle, TimelineFeedProps>(f
       ) : (
         <div
           className={`mj-timeline-feed${isHorizontal ? ' mj-timeline-feed--horizontal' : ''}`}
+          style={{ gap: `${zoomGapPx * 2}px` }}
           role="feed"
           aria-label={AriaLabel}
+          data-zoom-grouping={effectiveGrouping}
         >
-          {projection.Segments.map((segment) => {
+          {projection.Segments.map((segment, segIdx) => {
             const isCollapsed = collapsedSegments.has(segment.Key);
             return (
-              <section key={segment.Key} aria-label={segment.Label}>
-                <button
-                  type="button"
-                  className="mj-display-btn"
-                  aria-expanded={!isCollapsed}
-                  onClick={() =>
-                    setCollapsedSegments((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(segment.Key)) next.delete(segment.Key);
-                      else next.add(segment.Key);
-                      return next;
-                    })
-                  }
-                >
-                  {isCollapsed ? '▸' : '▾'} {segment.Label} ({segment.Items.length})
-                </button>
-                {!isCollapsed && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' }}>
-                    {segment.Items.map((item, idx) => {
-                      const key = ResolveRecordKey(item.Record, idx, resolvedSchema, GetRecordKey);
-                      return (
-                        <article
-                          key={key}
-                          className="mj-timeline-item"
-                          role="article"
-                          tabIndex={0}
-                          onClick={() => handleItemClick(item, key)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              handleItemClick(item, key);
-                            }
-                          }}
-                        >
-                          {RenderItem ? (
-                            RenderItem(item, key)
-                          ) : (
-                            <>
-                              <div style={{ fontWeight: 600 }}>{item.Title}</div>
-                              <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>
-                                {item.Date.toLocaleDateString('en-US')}
-                                {item.Subtitle ? ` · ${item.Subtitle}` : ''}
-                              </div>
-                            </>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                )}
-              </section>
+              <div key={segment.Key} style={{ display: 'contents' }}>
+                {todaySegmentIndex === segIdx && renderTodayMarker(`today-before-${segment.Key}`)}
+                <section aria-label={segment.Label}>
+                  <button
+                    type="button"
+                    className="mj-display-btn"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsedSegments((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(segment.Key)) next.delete(segment.Key);
+                        else next.add(segment.Key);
+                        return next;
+                      })
+                    }
+                  >
+                    {isCollapsed ? '▸' : '▾'} {segment.Label} ({segment.Items.length})
+                  </button>
+                  {!isCollapsed && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: `${zoomGapPx}px`, marginTop: '8px' }}>
+                      {segment.Items.map((item, idx) => {
+                        const key = ResolveRecordKey(item.Record, idx, resolvedSchema, GetRecordKey);
+                        const isSelected = ActiveSelectedKeys.has(key);
+                        const swimlane = mergedConfig.swimlaneField ? ReadFieldText(item.Record, mergedConfig.swimlaneField) : '';
+                        const endText = mergedConfig.endDateFieldName ? ReadFieldText(item.Record, mergedConfig.endDateFieldName) : '';
+                        const progressRaw = mergedConfig.progressField ? ToFiniteNumber(ReadFieldValue(item.Record, mergedConfig.progressField)) : null;
+                        const progressPct = progressRaw !== null ? ClampNumber(Math.round(progressRaw), 0, 100) : null;
+                        return (
+                          <article
+                            key={key}
+                            className={`mj-timeline-item${isSelected ? ' mj-timeline-item--selected' : ''}`}
+                            role="article"
+                            tabIndex={0}
+                            aria-selected={isSelected}
+                            onClick={() => handleItemClick(item, key)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleItemClick(item, key);
+                              }
+                            }}
+                          >
+                            {RenderItem ? (
+                              RenderItem(item, key)
+                            ) : (
+                              <>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                  <span style={{ fontWeight: 600 }}>{item.Title}</span>
+                                  {swimlane && <span className="mj-display-badge">{swimlane}</span>}
+                                </div>
+                                <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>
+                                  {item.Date.toLocaleDateString('en-US')}
+                                  {endText ? ` → ${endText}` : ''}
+                                  {item.Subtitle ? ` · ${item.Subtitle}` : ''}
+                                </div>
+                                {progressPct !== null && (
+                                  <div className="mj-grid-progress-track" style={{ marginTop: '6px' }} role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
+                                    <div className="mj-grid-progress-fill" style={{ width: `${progressPct}%` }} />
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+              </div>
             );
           })}
+          {todaySegmentIndex === projection.Segments.length && renderTodayMarker('today-end')}
         </div>
       )}
     </div>

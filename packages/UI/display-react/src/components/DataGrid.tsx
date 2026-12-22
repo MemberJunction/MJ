@@ -11,8 +11,10 @@ import {
   forwardRef,
   Fragment,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -152,6 +154,8 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
   const [editingCell, setEditingCell] = useState<{ RowKey: string; Field: string; Draft: string } | null>(null);
   const [quickAddDraft, setQuickAddDraft] = useState('');
   const [scrollTop, setScrollTop] = useState(0);
+  const [viewportHeightPx, setViewportHeightPx] = useState(DEFAULT_VIEWPORT_HEIGHT_PX);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
   const [, setRefreshTick] = useState(0);
 
@@ -178,6 +182,26 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
   const pageSize = Math.max(1, mergedConfig.pageSize ?? 50);
   const totalPages = Math.max(1, Math.ceil(sortedRows.length / pageSize));
   const safePage = ClampNumber(pageIndex, 0, totalPages - 1);
+
+  useEffect(() => {
+    setScrollTop(0);
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = 0;
+    }
+  }, [safePage, pageSize, mergedConfig.showPager]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      if (el.clientHeight > 0) setViewportHeightPx(el.clientHeight);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [sortedRows.length]);
   const pagedRows = useMemo(() => {
     if (mergedConfig.showPager === false) return sortedRows;
     const start = safePage * pageSize;
@@ -203,11 +227,14 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
   );
 
   const visibleWindow = useMemo(() => {
-    const startIdx = Math.max(0, Math.floor(scrollTop / Math.max(1, rowHeightPx)) - DEFAULT_OVERSCAN_ROWS);
-    const visibleCount = Math.ceil(DEFAULT_VIEWPORT_HEIGHT_PX / Math.max(1, rowHeightPx)) + DEFAULT_OVERSCAN_ROWS * 2;
+    const safeRowH = Math.max(1, rowHeightPx);
+    const startIdx = Math.max(0, Math.floor(scrollTop / safeRowH) - DEFAULT_OVERSCAN_ROWS);
+    const visibleCount = Math.ceil(viewportHeightPx / safeRowH) + DEFAULT_OVERSCAN_ROWS * 2;
     const endIdx = Math.min(pagedRows.length, startIdx + visibleCount);
-    return { StartIdx: startIdx, EndIdx: endIdx };
-  }, [scrollTop, rowHeightPx, pagedRows.length]);
+    const topSpacerPx = startIdx * safeRowH;
+    const bottomSpacerPx = Math.max(0, (pagedRows.length - endIdx) * safeRowH);
+    return { StartIdx: startIdx, EndIdx: endIdx, TopSpacerPx: topSpacerPx, BottomSpacerPx: bottomSpacerPx };
+  }, [scrollTop, rowHeightPx, viewportHeightPx, pagedRows.length]);
 
   const commitSelection = useCallback(
     (nextKeys: readonly string[]) => {
@@ -373,7 +400,29 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
     [commitSelection, sortedRows, resolvedSchema, GetRecordKey, handleExport, getState, applyState, Announce],
   );
 
+  const startCellEdit = useCallback(
+    (record: DisplayRecord, rowKey: string, field: IDataFieldSchema) => {
+      if (!mergedConfig.enableInlineEdit || ReadOnly || field.IsEditable === false) return;
+      const rawVal = ReadFieldValue(record, field.Name);
+      setEditingCell({
+        RowKey: rowKey,
+        Field: field.Name,
+        Draft: rawVal === null || rawVal === undefined ? '' : String(rawVal),
+      });
+    },
+    [mergedConfig.enableInlineEdit, ReadOnly],
+  );
+
   const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLTableRowElement>, record: DisplayRecord, rowKey: string) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === 'F2' && mergedConfig.enableInlineEdit && !ReadOnly && !editingCell) {
+      const firstEditable = columns.find((col) => col.IsEditable !== false);
+      if (firstEditable) {
+        event.preventDefault();
+        startCellEdit(record, rowKey, firstEditable);
+      }
+      return;
+    }
     if (event.key === ' ' && !editingCell) {
       event.preventDefault();
       toggleRowSelection(record, rowKey);
@@ -470,7 +519,12 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       {sortedRows.length === 0 ? (
         RenderEmpty ? RenderEmpty() : <div className="mj-display-empty">{EmptyLabel}</div>
       ) : (
-        <div className="mj-grid-scroll" onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+        <div
+          ref={scrollRef}
+          className="mj-grid-scroll"
+          style={{ maxHeight: `${DEFAULT_VIEWPORT_HEIGHT_PX}px` }}
+          onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        >
           <table className="mj-grid-table" role="grid" aria-label={AriaLabel} aria-rowcount={sortedRows.length}>
             <thead>
               <tr>
@@ -496,6 +550,16 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
               </tr>
             </thead>
             <tbody>
+              {visibleWindow.TopSpacerPx > 0 && (
+                <tr
+                  className="mj-grid-spacer-top"
+                  data-testid="grid-spacer-top"
+                  aria-hidden="true"
+                  style={{ height: `${visibleWindow.TopSpacerPx}px` }}
+                >
+                  <td colSpan={colSpan} style={{ padding: 0, border: 0, height: `${visibleWindow.TopSpacerPx}px` }} />
+                </tr>
+              )}
               {renderedRows.map((record, offsetIdx) => {
                 const absIdx = safePage * pageSize + visibleWindow.StartIdx + offsetIdx;
                 const rowKey = ResolveRecordKey(record, absIdx, resolvedSchema, GetRecordKey);
@@ -537,15 +601,20 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
                         />
                       </td>
                       {columns.map((col) => {
-                        const rawVal = ReadFieldValue(record, col.Name);
                         const canEdit = Boolean(mergedConfig.enableInlineEdit && !ReadOnly && col.IsEditable !== false);
                         return (
                           <td
                             key={`${rowKey}-${col.Name}`}
                             className="mj-grid-td"
-                            onDoubleClick={() => {
-                              if (canEdit) {
-                                setEditingCell({ RowKey: rowKey, Field: col.Name, Draft: rawVal === null || rawVal === undefined ? '' : String(rawVal) });
+                            tabIndex={canEdit ? 0 : undefined}
+                            aria-label={canEdit ? `${col.DisplayName}: double-click or press Enter/F2 to edit` : undefined}
+                            onDoubleClick={() => startCellEdit(record, rowKey, col)}
+                            onKeyDown={(e) => {
+                              if (!canEdit || editingCell) return;
+                              if (e.key === 'Enter' || e.key === 'F2') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                startCellEdit(record, rowKey, col);
                               }
                             }}
                           >
@@ -569,6 +638,16 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
                   </Fragment>
                 );
               })}
+              {visibleWindow.BottomSpacerPx > 0 && (
+                <tr
+                  className="mj-grid-spacer-bottom"
+                  data-testid="grid-spacer-bottom"
+                  aria-hidden="true"
+                  style={{ height: `${visibleWindow.BottomSpacerPx}px` }}
+                >
+                  <td colSpan={colSpan} style={{ padding: 0, border: 0, height: `${visibleWindow.BottomSpacerPx}px` }} />
+                </tr>
+              )}
               {mergedConfig.enableQuickAddRow && !ReadOnly && (
                 <tr>
                   <td colSpan={colSpan} className="mj-grid-td">

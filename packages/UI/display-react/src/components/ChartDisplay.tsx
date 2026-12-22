@@ -3,8 +3,8 @@
  * `ChartSeriesEngine`: vertical bar, stacked bar, horizontal bar, line, area, pie,
  * donut, combo (bar + line), and scatter with OLS trendline.
  *
- * Pure semantic SVG with `--mj-*` tokens, interactive legend toggles, keyboard navigation,
- * synchronous cancelable events, and a screen-reader `<table>` alternative.
+ * Pure semantic SVG with `--mj-*` tokens, interactive legend toggles, full keyboard activation
+ * across every mark, synchronous cancelable events, and a screen-reader `<table>` alternative.
  */
 
 import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
@@ -26,6 +26,7 @@ import {
 import { ExportDataset } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
 import { ClampNumber, GetSeriesColorToken, ResolveDatasetSchema } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const CHART_SOURCE = 'ChartDisplay';
@@ -35,6 +36,22 @@ const PAD_LEFT = 56; // Left margin for Y-axis labels
 const PAD_RIGHT = 24; // Right margin padding
 const PAD_TOP = 24; // Top margin padding
 const PAD_BOTTOM = 44; // Bottom margin for X-axis labels
+
+function formatChartValue(value: number | null, format: ChartViewConfigSpec['valueFormat']): string {
+  if (value === null || !Number.isFinite(value)) return 'N/A';
+  switch (format) {
+    case 'currency':
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+    case 'percent':
+      return `${value.toFixed(1)}%`;
+    case 'compact':
+      return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+    case 'integer':
+      return Math.round(value).toLocaleString('en-US');
+    default:
+      return Number.isInteger(value) ? value.toLocaleString('en-US') : value.toFixed(2);
+  }
+}
 
 /** Props for the pure L1R `ChartDisplay` widget. */
 export interface ChartDisplayProps extends CommonDisplayWidgetProps {
@@ -50,6 +67,7 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
     Data,
     Schema,
     Config,
+    SelectedKeys,
     RenderTooltip,
     RenderEmpty,
     EmptyLabel = 'No chart data available.',
@@ -61,6 +79,8 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
     OnBeforeSeriesToggle,
     OnBeforeChartSegmentClick,
     OnAfterChartSegmentClick,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -74,6 +94,12 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    CHART_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const [hiddenSeries, setHiddenSeries] = useState<string[]>(() => [...(mergedConfig.hiddenSeries ?? [])]);
   const [hoveredTip, setHoveredTip] = useState<{ Title: string; Value: number | null } | null>(null);
@@ -96,7 +122,7 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
           Op: mergedConfig.op,
           DateBucket: mergedConfig.dateBucket,
           SortBy: mergedConfig.sortBy,
-          MaxCategories: mergedConfig.maxCategories ?? undefined,
+          MaxCategories: mergedConfig.maxCategories ?? mergedConfig.topN ?? undefined,
           GroupOverflowLabel: mergedConfig.groupOverflowLabel,
           HiddenSeries: hiddenSeries,
           ComputeTrendline: mergedConfig.showTrendline,
@@ -125,10 +151,12 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
       const before = new BeforeChartSegmentClickEventArgs(CHART_SOURCE, category, seriesName, value);
       OnBeforeChartSegmentClick?.(before);
       if (before.Cancel) return;
+      const segKey = `${seriesName}::${category}`;
+      if (!CommitSelection([segKey])) return;
       OnAfterChartSegmentClick?.(new AfterChartSegmentClickEventArgs(CHART_SOURCE, category, seriesName, value));
-      Announce(`Selected ${seriesName} for ${category}: ${value ?? 'N/A'}`);
+      Announce(`Selected ${seriesName} for ${category}: ${formatChartValue(value, mergedConfig.valueFormat)}`);
     },
-    [OnBeforeChartSegmentClick, OnAfterChartSegmentClick, Announce],
+    [OnBeforeChartSegmentClick, CommitSelection, OnAfterChartSegmentClick, Announce, mergedConfig.valueFormat],
   );
 
   const handleExport = useCallback(
@@ -155,24 +183,37 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
       FitToView: () => setZoomScale(1),
       ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.15).toFixed(2)), 0.75, 2)),
       ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.15).toFixed(2)), 0.75, 2)),
-      SelectItems: () => undefined,
-      ClearSelection: () => setHoveredTip(null),
+      SelectItems: (keys) => { CommitSelection(keys); },
+      ClearSelection: () => { CommitSelection([]); setHoveredTip(null); },
       ExpandAll: () => setHiddenSeries([]),
       CollapseAll: () => setHiddenSeries([...projection.AllSeriesNames]),
       Export: handleExport,
-      GetState: () => ({ HiddenSeries: hiddenSeries, ZoomScale: zoomScale, ChartType: mergedConfig.chartType }),
+      GetState: () => ({
+        HiddenSeries: hiddenSeries,
+        SelectedKeys: Array.from(ActiveSelectedKeys),
+        ZoomScale: zoomScale,
+        ChartType: mergedConfig.chartType,
+      }),
       ApplyState: (state) => {
         if (Array.isArray(state['HiddenSeries'])) setHiddenSeries(state['HiddenSeries'] as string[]);
         if (typeof state['ZoomScale'] === 'number') setZoomScale(ClampNumber(state['ZoomScale'], 0.75, 2));
         OnStateChange?.(new DisplayStateChangeEventArgs(CHART_SOURCE, state));
       },
     }),
-    [projection.AllSeriesNames, handleExport, hiddenSeries, zoomScale, mergedConfig.chartType, OnStateChange],
+    [CommitSelection, projection.AllSeriesNames, handleExport, hiddenSeries, ActiveSelectedKeys, zoomScale, mergedConfig.chartType, OnStateChange],
   );
 
   const chartType = mergedConfig.chartType ?? 'bar';
+  const showLabels = Boolean(mergedConfig.showDataLabels);
   const plotW = SVG_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotH = SVG_HEIGHT - PAD_TOP - PAD_BOTTOM;
+
+  const activateOnKey = (e: React.KeyboardEvent, cat: string, seriesName: string, val: number | null) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleSegmentClick(cat, seriesName, val);
+    }
+  };
 
   const renderChartBody = () => {
     if (chartType === 'pie' || chartType === 'donut') {
@@ -187,6 +228,7 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
       return vals.map((val, idx) => {
         const angle = (val / total) * Math.PI * 2;
         const endAngle = startAngle + angle;
+        const midAngle = (startAngle + endAngle) / 2;
         const large = angle > Math.PI ? 1 : 0;
         const x1 = cx + outerR * Math.cos(startAngle);
         const y1 = cy + outerR * Math.sin(startAngle);
@@ -198,23 +240,36 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
             : `M ${cx} ${cy} L ${x1} ${y1} A ${outerR} ${outerR} 0 ${large} 1 ${x2} ${y2} Z`;
         startAngle = endAngle;
         const cat = projection.Categories[idx] ?? `Slice ${idx + 1}`;
+        const labelR = innerR > 0 ? (outerR + innerR) / 2 : outerR * 0.65;
         return (
-          <path
-            key={cat}
-            d={d}
-            fill={GetSeriesColorToken(idx)}
-            stroke="var(--mj-display-bg)"
-            strokeWidth={1.5}
-            role="button"
-            tabIndex={0}
-            aria-label={`${cat}: ${val}`}
-            onMouseEnter={() => setHoveredTip({ Title: cat, Value: val })}
-            onMouseLeave={() => setHoveredTip(null)}
-            onClick={() => handleSegmentClick(cat, series?.Name ?? 'Value', val)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') handleSegmentClick(cat, series?.Name ?? 'Value', val);
-            }}
-          />
+          <g key={cat}>
+            <path
+              d={d}
+              fill={GetSeriesColorToken(idx)}
+              stroke="var(--mj-display-bg)"
+              strokeWidth={1.5}
+              role="button"
+              tabIndex={0}
+              aria-label={`${cat}: ${formatChartValue(val, mergedConfig.valueFormat)}`}
+              aria-pressed={ActiveSelectedKeys.has(`${series?.Name ?? 'Value'}::${cat}`)}
+              onMouseEnter={() => setHoveredTip({ Title: cat, Value: val })}
+              onMouseLeave={() => setHoveredTip(null)}
+              onClick={() => handleSegmentClick(cat, series?.Name ?? 'Value', val)}
+              onKeyDown={(e) => activateOnKey(e, cat, series?.Name ?? 'Value', val)}
+            />
+            {showLabels && (
+              <text
+                x={cx + labelR * Math.cos(midAngle)}
+                y={cy + labelR * Math.sin(midAngle)}
+                textAnchor="middle"
+                fontSize={10}
+                fill="var(--mj-text-inverse)"
+                pointerEvents="none"
+              >
+                {formatChartValue(val, mergedConfig.valueFormat)}
+              </text>
+            )}
+          </g>
         );
       });
     }
@@ -232,17 +287,25 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
       return (
         <g>
           {pts.map((pt, idx) => (
-            <circle
-              key={`pt-${idx}`}
-              cx={sx(pt.X)}
-              cy={sy(pt.Y)}
-              r={5}
-              fill={GetSeriesColorToken(idx)}
-              role="button"
-              tabIndex={0}
-              aria-label={`${pt.Series}: (${pt.X}, ${pt.Y})`}
-              onClick={() => handleSegmentClick(`${pt.X}`, pt.Series, pt.Y)}
-            />
+            <g key={`pt-${idx}`}>
+              <circle
+                cx={sx(pt.X)}
+                cy={sy(pt.Y)}
+                r={5}
+                fill={GetSeriesColorToken(idx)}
+                role="button"
+                tabIndex={0}
+                aria-label={`${pt.Series}: (${pt.X}, ${pt.Y})`}
+                aria-pressed={ActiveSelectedKeys.has(`${pt.Series}::${pt.X}`)}
+                onClick={() => handleSegmentClick(`${pt.X}`, pt.Series, pt.Y)}
+                onKeyDown={(e) => activateOnKey(e, `${pt.X}`, pt.Series, pt.Y)}
+              />
+              {showLabels && (
+                <text x={sx(pt.X) + 7} y={sy(pt.Y) + 3} fontSize={9} fill="var(--mj-display-text-muted)" pointerEvents="none">
+                  {formatChartValue(pt.Y, mergedConfig.valueFormat)}
+                </text>
+              )}
+            </g>
           ))}
           {projection.Trendline && (
             <line
@@ -280,19 +343,28 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
           const w = (v / maxVal) * plotW;
           const y = PAD_TOP + cIdx * rowH + sIdx * (rowH / Math.max(1, projection.Series.length));
           const cat = cats[cIdx] ?? '';
+          const h = Math.max(4, rowH / Math.max(1, projection.Series.length) - 4);
           return (
-            <rect
-              key={`${s.Name}-${cIdx}`}
-              x={PAD_LEFT}
-              y={y + 2}
-              width={Math.max(1, w)}
-              height={Math.max(4, rowH / Math.max(1, projection.Series.length) - 4)}
-              fill={GetSeriesColorToken(sIdx)}
-              role="button"
-              tabIndex={0}
-              aria-label={`${cat} ${s.Name}: ${v}`}
-              onClick={() => handleSegmentClick(cat, s.Name, v)}
-            />
+            <g key={`${s.Name}-${cIdx}`}>
+              <rect
+                x={PAD_LEFT}
+                y={y + 2}
+                width={Math.max(1, w)}
+                height={h}
+                fill={GetSeriesColorToken(sIdx)}
+                role="button"
+                tabIndex={0}
+                aria-label={`${cat} ${s.Name}: ${formatChartValue(v, mergedConfig.valueFormat)}`}
+                aria-pressed={ActiveSelectedKeys.has(`${s.Name}::${cat}`)}
+                onClick={() => handleSegmentClick(cat, s.Name, v)}
+                onKeyDown={(e) => activateOnKey(e, cat, s.Name, v)}
+              />
+              {showLabels && (
+                <text x={PAD_LEFT + Math.max(1, w) + 4} y={y + 2 + h / 2 + 3} fontSize={9} fill="var(--mj-display-text-muted)" pointerEvents="none">
+                  {formatChartValue(v, mergedConfig.valueFormat)}
+                </text>
+              )}
+            </g>
           );
         }),
       );
@@ -316,25 +388,35 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
               <path d={areaPath} fill={GetSeriesColorToken(sIdx)} fillOpacity={0.2} />
             )}
             <path d={linePath} fill="none" stroke={GetSeriesColorToken(sIdx)} strokeWidth={2.5} />
-            {pts.map((p, cIdx) => (
-              <circle
-                key={`${s.Name}-dot-${cIdx}`}
-                cx={p.X}
-                cy={p.Y}
-                r={4}
-                fill={GetSeriesColorToken(sIdx)}
-                role="button"
-                tabIndex={0}
-                aria-label={`${cats[cIdx] ?? ''} ${s.Name}: ${p.V}`}
-                onClick={() => handleSegmentClick(cats[cIdx] ?? '', s.Name, p.V)}
-              />
-            ))}
+            {pts.map((p, cIdx) => {
+              const cat = cats[cIdx] ?? '';
+              return (
+                <g key={`${s.Name}-dot-${cIdx}`}>
+                  <circle
+                    cx={p.X}
+                    cy={p.Y}
+                    r={4}
+                    fill={GetSeriesColorToken(sIdx)}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${cat} ${s.Name}: ${formatChartValue(p.V, mergedConfig.valueFormat)}`}
+                    aria-pressed={ActiveSelectedKeys.has(`${s.Name}::${cat}`)}
+                    onClick={() => handleSegmentClick(cat, s.Name, p.V)}
+                    onKeyDown={(e) => activateOnKey(e, cat, s.Name, p.V)}
+                  />
+                  {showLabels && (
+                    <text x={p.X} y={p.Y - 7} textAnchor="middle" fontSize={9} fill="var(--mj-display-text-muted)" pointerEvents="none">
+                      {formatChartValue(p.V, mergedConfig.valueFormat)}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
           </g>
         );
       });
     }
 
-    // Vertical bar, stacked bar, or combo (bar + line)
     return (
       <g>
         {cats.map((cat, cIdx) => {
@@ -350,23 +432,28 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
             const y = mergedConfig.stacked ? stackY - h : PAD_TOP + plotH - h;
             if (mergedConfig.stacked) stackY = y;
             return (
-              <rect
-                key={`${s.Name}-${cIdx}`}
-                x={x}
-                y={y}
-                width={barW}
-                height={Math.max(1, h)}
-                fill={GetSeriesColorToken(sIdx)}
-                role="button"
-                tabIndex={0}
-                aria-label={`${cat} ${s.Name}: ${v}`}
-                onMouseEnter={() => setHoveredTip({ Title: `${cat} (${s.Name})`, Value: v })}
-                onMouseLeave={() => setHoveredTip(null)}
-                onClick={() => handleSegmentClick(cat, s.Name, v)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') handleSegmentClick(cat, s.Name, v);
-                }}
-              />
+              <g key={`${s.Name}-${cIdx}`}>
+                <rect
+                  x={x}
+                  y={y}
+                  width={barW}
+                  height={Math.max(1, h)}
+                  fill={GetSeriesColorToken(sIdx)}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${cat} ${s.Name}: ${formatChartValue(v, mergedConfig.valueFormat)}`}
+                  aria-pressed={ActiveSelectedKeys.has(`${s.Name}::${cat}`)}
+                  onMouseEnter={() => setHoveredTip({ Title: `${cat} (${s.Name})`, Value: v })}
+                  onMouseLeave={() => setHoveredTip(null)}
+                  onClick={() => handleSegmentClick(cat, s.Name, v)}
+                  onKeyDown={(e) => activateOnKey(e, cat, s.Name, v)}
+                />
+                {showLabels && (
+                  <text x={x + barW / 2} y={Math.max(12, y - 4)} textAnchor="middle" fontSize={9} fill="var(--mj-display-text-muted)" pointerEvents="none">
+                    {formatChartValue(v, mergedConfig.valueFormat)}
+                  </text>
+                )}
+              </g>
             );
           });
         })}
@@ -384,6 +471,43 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
     );
   };
 
+  const legendPos = mergedConfig.legendPosition ?? 'bottom';
+  const showLegend = legendPos !== 'hidden' && projection.AllSeriesNames.length > 0;
+  const isSideLegend = legendPos === 'right';
+  const legendNode = showLegend ? (
+    <div
+      className={`mj-display-legend${isSideLegend ? ' mj-display-legend--side' : ''}`}
+      role="group"
+      aria-label="Chart legend"
+    >
+      {projection.AllSeriesNames.map((name, idx) => {
+        const isHidden = hiddenSeries.includes(name);
+        return (
+          <button
+            key={name}
+            type="button"
+            className="mj-display-btn"
+            aria-pressed={!isHidden}
+            onClick={() => toggleSeries(name)}
+            style={{ opacity: isHidden ? 0.45 : 1 }}
+          >
+            <span
+              style={{
+                display: 'inline-block',
+                width: 10,
+                height: 10,
+                borderRadius: 2,
+                background: GetSeriesColorToken(idx),
+              }}
+              aria-hidden="true"
+            />
+            {name}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
+
   const srHeaders = ['Category', ...projection.Series.map((s) => s.Name)];
   const srRows = projection.Categories.map((cat, idx) => [
     cat,
@@ -396,8 +520,8 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
       {Data.length === 0 ? (
         RenderEmpty ? RenderEmpty() : <div className="mj-display-empty">{EmptyLabel}</div>
       ) : (
-        <>
-          <div className="mj-display-svg-stage">
+        <div className={`mj-display-chart-layout${isSideLegend ? ' mj-display-chart-layout--row' : ''}`}>
+          <div className="mj-display-svg-stage" style={{ flex: 1, padding: mergedConfig.compactCardMode ? '4px' : undefined }}>
             <svg
               ref={svgRef}
               viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}
@@ -430,37 +554,9 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
               </div>
             )}
           </div>
-          {mergedConfig.legendPosition !== 'hidden' && projection.AllSeriesNames.length > 0 && (
-            <div className="mj-display-legend" role="group" aria-label="Chart legend">
-              {projection.AllSeriesNames.map((name, idx) => {
-                const isHidden = hiddenSeries.includes(name);
-                return (
-                  <button
-                    key={name}
-                    type="button"
-                    className="mj-display-btn"
-                    aria-pressed={!isHidden}
-                    onClick={() => toggleSeries(name)}
-                    style={{ opacity: isHidden ? 0.45 : 1 }}
-                  >
-                    <span
-                      style={{
-                        display: 'inline-block',
-                        width: 10,
-                        height: 10,
-                        borderRadius: 2,
-                        background: GetSeriesColorToken(idx),
-                      }}
-                      aria-hidden="true"
-                    />
-                    {name}
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {legendNode}
           <ScreenReaderDataTable Caption={`${AriaLabel} data table`} Headers={srHeaders} Rows={srRows} />
-        </>
+        </div>
       )}
     </div>
   );

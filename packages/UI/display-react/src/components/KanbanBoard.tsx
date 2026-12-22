@@ -37,8 +37,24 @@ import {
 } from '../core/events.js';
 import { ExportDataset } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
-import { ReadFieldText, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import { ClampNumber, ReadFieldText, ReadFieldValue, ResolveDatasetSchema, ResolveRecordKey, ToFiniteNumber } from '../core/record-utils.js';
 import { LiveRegion, UseLiveAnnouncement } from '../core/sr-table.js';
+
+function formatKanbanSummary(value: number | null | undefined, format: KanbanViewConfigSpec['summaryFormat']): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '';
+  switch (format) {
+    case 'currency':
+      return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+    case 'percent':
+      return `${value.toFixed(1)}%`;
+    case 'compact':
+      return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+    case 'integer':
+      return Math.round(value).toLocaleString('en-US');
+    default:
+      return Number.isInteger(value) ? value.toLocaleString('en-US') : value.toFixed(2);
+  }
+}
 
 const KANBAN_SOURCE = 'KanbanBoard';
 
@@ -332,6 +348,11 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
                   {col.Count}
                   {col.WipLimit !== undefined ? `/${col.WipLimit}` : ''}
                 </span>
+                {mergedConfig.summaryField && col.SummaryValue !== undefined && col.SummaryValue !== null && (
+                  <span className="mj-display-badge mj-display-badge--info" data-testid={`kanban-summary-${col.Key}`}>
+                    {formatKanbanSummary(col.SummaryValue, mergedConfig.summaryFormat)}
+                  </span>
+                )}
               </div>
             )}
             {!col.IsCollapsed && (
@@ -339,10 +360,17 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
                 {col.Records.map((rec, rIdx) => {
                   const cardId = getKey(rec, rIdx);
                   const cardTitle = ReadFieldText(rec, titleField, cardId);
+                  const subtitle = mergedConfig.subtitleField ? ReadFieldText(rec, mergedConfig.subtitleField) : '';
+                  const badge = mergedConfig.badgeField ? ReadFieldText(rec, mergedConfig.badgeField) : '';
+                  const avatar = mergedConfig.avatarField ? ReadFieldText(rec, mergedConfig.avatarField) : '';
+                  const dueDate = mergedConfig.dueDateField ? ReadFieldText(rec, mergedConfig.dueDateField) : '';
+                  const priority = mergedConfig.priorityField ? ReadFieldText(rec, mergedConfig.priorityField) : '';
+                  const progressRaw = mergedConfig.progressField ? ToFiniteNumber(ReadFieldValue(rec, mergedConfig.progressField)) : null;
+                  const progressPct = progressRaw !== null ? ClampNumber(Math.round(progressRaw), 0, 100) : null;
                   return (
                     <div
                       key={cardId}
-                      className="mj-kanban-card"
+                      className={`mj-kanban-card${mergedConfig.compactMode ? ' mj-kanban-card--compact' : ''}`}
                       role="article"
                       tabIndex={0}
                       draggable={!ReadOnly && mergedConfig.allowCardDrag !== false}
@@ -351,7 +379,31 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
                       onDragStart={() => setDraggingCard({ CardId: cardId, FromCol: col.Key, FromLane: laneKey })}
                       onKeyDown={(e) => handleCardKeyDown(e, cardId, colIdx, columns, laneIdx)}
                     >
-                      {RenderCard ? RenderCard(rec, cardId, col) : <div>{cardTitle}</div>}
+                      {RenderCard ? (
+                        RenderCard(rec, cardId, col)
+                      ) : (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontWeight: 600 }}>{cardTitle}</span>
+                            {avatar && <span className="mj-display-badge" aria-label={`Assignee ${avatar}`}>{avatar}</span>}
+                          </div>
+                          {subtitle && (
+                            <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>{subtitle}</div>
+                          )}
+                          {(badge || priority || dueDate) && (
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
+                              {badge && <span className="mj-display-badge">{badge}</span>}
+                              {priority && <span className="mj-display-badge mj-display-badge--warning">{priority}</span>}
+                              {dueDate && <span className="mj-display-badge mj-display-badge--info">{dueDate}</span>}
+                            </div>
+                          )}
+                          {progressPct !== null && (
+                            <div className="mj-grid-progress-track" role="progressbar" aria-valuenow={progressPct} aria-valuemin={0} aria-valuemax={100}>
+                              <div className="mj-grid-progress-fill" style={{ width: `${progressPct}%` }} />
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })}

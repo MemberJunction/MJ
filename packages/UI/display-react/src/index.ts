@@ -14,6 +14,7 @@ export * from './core/events.js';
 export * from './core/handle.js';
 export * from './core/export-utils.js';
 export * from './core/record-utils.js';
+export * from './core/selection.js';
 export * from './core/sr-table.js';
 export * from './core/descriptor-registry.js';
 

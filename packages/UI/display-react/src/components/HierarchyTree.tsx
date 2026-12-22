@@ -2,13 +2,14 @@
  * Pure L1R `HierarchyTree` widget powered by `HierarchyLayoutEngine`.
  * Supports `top-to-bottom` org chart, `left-to-right` taxonomy, and `radial` layouts,
  * real-time path search with ancestor auto-expansion, subtree focus, cycle-break warnings,
- * drag & keyboard reparenting (`m` to grab, `Enter` on target, `Escape` cancels),
+ * pointer drag & keyboard reparenting (`m` to grab, `Enter` on target, `Escape` cancels),
  * custom `RenderNodeCard` slot, zoom/fit, synchronous cancelable events, and a screen-reader table.
  */
 
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -39,10 +40,50 @@ import {
 import { ExportDataset } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
 import { ClampNumber, ReadFieldText, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const HIERARCHY_SOURCE = 'HierarchyTree';
 const CANVAS_PAD = 60; // Perimeter padding inside SVG viewBox
+
+/** Computes initial collapsed node IDs from `initialExpandDepth` (cycle-safe) once. */
+function computeCollapsedForDepth(
+  nodes: readonly HierarchyNodeInput[],
+  initialExpandDepth: number,
+  explicitCollapsed: readonly string[] = [],
+): Set<string> {
+  const result = new Set<string>(explicitCollapsed);
+  if (initialExpandDepth <= 0 || nodes.length === 0) return result;
+
+  const byId = new Map<string, HierarchyNodeInput>();
+  const childrenMap = new Map<string, string[]>();
+  for (const n of nodes) {
+    byId.set(n.ID, n);
+    childrenMap.set(n.ID, []);
+  }
+  const roots: string[] = [];
+  for (const n of nodes) {
+    const pid = n.ParentID ?? null;
+    if (pid && byId.has(pid) && pid !== n.ID) {
+      childrenMap.get(pid)!.push(n.ID);
+    } else {
+      roots.push(n.ID);
+    }
+  }
+  const visited = new Set<string>();
+  const visit = (id: string, depth: number): void => {
+    if (visited.has(id)) return;
+    visited.add(id);
+    if (depth >= initialExpandDepth && (childrenMap.get(id)?.length ?? 0) > 0) {
+      result.add(id);
+    }
+    for (const childId of childrenMap.get(id) ?? []) {
+      visit(childId, depth + 1);
+    }
+  };
+  for (const rootId of roots) visit(rootId, 0);
+  return result;
+}
 
 /** Props for the pure L1R `HierarchyTree` widget. */
 export interface HierarchyTreeProps extends CommonDisplayWidgetProps {
@@ -65,6 +106,7 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
     Config,
     Nodes: explicitNodes,
     GetRecordKey,
+    SelectedKeys,
     RenderNodeCard,
     RenderEmpty,
     EmptyLabel = 'No hierarchy nodes to display.',
@@ -80,6 +122,8 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
     OnAfterNodeSelect,
     OnBeforeNodeReparent,
     OnAfterNodeReparent,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -93,21 +137,19 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
-
-  const [orientation, setOrientation] = useState<HierarchyOrientation>(mergedConfig.orientation ?? 'top-to-bottom');
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set(mergedConfig.collapsedNodeIds ?? []));
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [focusId, setFocusId] = useState<string | null>(mergedConfig.focusRecordId ?? null);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [movingNodeId, setMovingNodeId] = useState<string | null>(null);
-  const [parentOverrides, setParentOverrides] = useState<Record<string, string | null>>({});
-  const [zoomScale, setZoomScale] = useState(1);
-  const [, setRefreshTick] = useState(0);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    HIERARCHY_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const parentField = mergedConfig.parentField || 'ParentID';
   const nameField = mergedConfig.nameField || resolvedSchema.TitleField || 'Name';
   const nodeW = mergedConfig.nodeWidth ?? 220;
   const nodeH = mergedConfig.nodeHeight ?? 84;
+
+  const [parentOverrides, setParentOverrides] = useState<Record<string, string | null>>({});
 
   const nodesInput = useMemo<HierarchyNodeInput[]>(() => {
     const base = explicitNodes
@@ -125,6 +167,33 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
     );
   }, [explicitNodes, Data, resolvedSchema, GetRecordKey, nameField, parentField, mergedConfig.subtitleField, parentOverrides]);
 
+  const [orientation, setOrientation] = useState<HierarchyOrientation>(mergedConfig.orientation ?? 'top-to-bottom');
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() =>
+    computeCollapsedForDepth(nodesInput, mergedConfig.initialExpandDepth ?? 0, mergedConfig.collapsedNodeIds ?? []),
+  );
+  const depthSeededRef = useRef(nodesInput.length > 0);
+  useEffect(() => {
+    if (!depthSeededRef.current && nodesInput.length > 0) {
+      depthSeededRef.current = true;
+      setCollapsedIds(
+        computeCollapsedForDepth(nodesInput, mergedConfig.initialExpandDepth ?? 0, mergedConfig.collapsedNodeIds ?? []),
+      );
+    }
+  }, [nodesInput, mergedConfig.initialExpandDepth, mergedConfig.collapsedNodeIds]);
+
+  const [focusId, setFocusId] = useState<string | null>(mergedConfig.focusRecordId ?? null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [movingNodeId, setMovingNodeId] = useState<string | null>(null);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const draggingNodeRef = useRef<string | null>(null);
+  draggingNodeRef.current = draggingNodeId;
+  const [zoomScale, setZoomScale] = useState(1);
+  const [, setRefreshTick] = useState(0);
+
+  const selectedId = useMemo(() => Array.from(ActiveSelectedKeys)[0] ?? null, [ActiveSelectedKeys]);
+
+  // Do NOT pass InitialExpandDepth to L0 after seeding collapsedIds once,
+  // so depth-collapsed nodes can be expanded interactively and via ExpandAll().
   const layout = useMemo(
     () =>
       HierarchyLayoutEngine.BuildLayout(nodesInput, {
@@ -134,11 +203,10 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
         SiblingSpacing: mergedConfig.siblingSpacing,
         LevelSpacing: mergedConfig.levelSpacing,
         CollapsedNodeIds: collapsedIds,
-        InitialExpandDepth: mergedConfig.initialExpandDepth,
         FocusNodeId: focusId,
         SearchQuery: searchQuery,
       }),
-    [nodesInput, orientation, nodeW, nodeH, mergedConfig.siblingSpacing, mergedConfig.levelSpacing, collapsedIds, mergedConfig.initialExpandDepth, focusId, searchQuery],
+    [nodesInput, orientation, nodeW, nodeH, mergedConfig.siblingSpacing, mergedConfig.levelSpacing, collapsedIds, focusId, searchQuery],
   );
 
   const toggleNode = useCallback(
@@ -165,11 +233,11 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
       const before = new BeforeNodeSelectEventArgs(HIERARCHY_SOURCE, node.ID, node.Name);
       OnBeforeNodeSelect?.(before);
       if (before.Cancel) return;
-      setSelectedId(node.ID);
+      if (!CommitSelection([node.ID])) return;
       OnAfterNodeSelect?.(new AfterNodeSelectEventArgs(HIERARCHY_SOURCE, node.ID, node.Name));
       Announce(`Selected ${node.Name}`);
     },
-    [OnBeforeNodeSelect, OnAfterNodeSelect, Announce],
+    [OnBeforeNodeSelect, OnAfterNodeSelect, CommitSelection, Announce],
   );
 
   const reparentNode = useCallback(
@@ -191,6 +259,13 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
     [ReadOnly, mergedConfig.allowDragDropReparent, nodesInput, OnBeforeNodeReparent, OnAfterNodeReparent, Announce],
   );
 
+  useEffect(() => {
+    if (!draggingNodeId) return;
+    const cancelDrag = () => setDraggingNodeId(null);
+    window.addEventListener('pointerup', cancelDrag);
+    return () => window.removeEventListener('pointerup', cancelDrag);
+  }, [Boolean(draggingNodeId)]);
+
   const handleExport = useCallback(
     (format: DisplayExportFormat): string => {
       const before = new BeforeExportEventArgs(HIERARCHY_SOURCE, format);
@@ -210,8 +285,8 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
       FitToView: () => { setZoomScale(1); setFocusId(null); },
       ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.15).toFixed(2)), 0.5, 2.5)),
       ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.15).toFixed(2)), 0.5, 2.5)),
-      SelectItems: (keys) => setSelectedId(keys[0] ?? null),
-      ClearSelection: () => { setSelectedId(null); setMovingNodeId(null); },
+      SelectItems: (keys) => { CommitSelection(keys.slice(0, 1)); },
+      ClearSelection: () => { CommitSelection([]); setMovingNodeId(null); },
       ExpandAll: () => setCollapsedIds(new Set()),
       CollapseAll: () => setCollapsedIds(new Set(nodesInput.map((n) => n.ID))),
       Export: handleExport,
@@ -221,6 +296,7 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
         FocusNodeId: focusId,
         SearchQuery: searchQuery,
         ZoomScale: zoomScale,
+        SelectedId: selectedId,
       }),
       ApplyState: (state) => {
         if (state['Orientation'] === 'top-to-bottom' || state['Orientation'] === 'left-to-right' || state['Orientation'] === 'radial') {
@@ -233,7 +309,7 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
         OnStateChange?.(new DisplayStateChangeEventArgs(HIERARCHY_SOURCE, state));
       },
     }),
-    [nodesInput, handleExport, orientation, collapsedIds, focusId, searchQuery, zoomScale, OnStateChange],
+    [CommitSelection, nodesInput, handleExport, orientation, collapsedIds, focusId, searchQuery, zoomScale, selectedId, OnStateChange],
   );
 
   const handleNodeKeyDown = (event: ReactKeyboardEvent<SVGGElement>, node: PositionedHierarchyNode) => {
@@ -343,13 +419,27 @@ export const HierarchyTree = forwardRef<DisplayWidgetHandle, HierarchyTreeProps>
                     key={node.ID}
                     role="treeitem"
                     tabIndex={0}
+                    data-node-id={node.ID}
                     aria-level={node.Depth + 1}
                     aria-expanded={node.DirectChildCount > 0 ? node.IsExpanded : undefined}
                     aria-selected={isSelected}
                     aria-label={`${node.Name}${node.DirectChildCount > 0 ? `, ${node.DirectChildCount} children` : ''}`}
                     onClick={() => selectNode(node)}
+                    onPointerDown={() => {
+                      if (!ReadOnly && mergedConfig.allowDragDropReparent !== false) {
+                        setDraggingNodeId(node.ID);
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      const draggedId = draggingNodeRef.current;
+                      if (draggedId && draggedId !== node.ID) {
+                        e.stopPropagation();
+                        reparentNode(draggedId, node.ID);
+                      }
+                      setDraggingNodeId(null);
+                    }}
                     onKeyDown={(e) => handleNodeKeyDown(e, node)}
-                    style={{ cursor: 'pointer' }}
+                    style={{ cursor: ReadOnly || mergedConfig.allowDragDropReparent === false ? 'pointer' : 'grab' }}
                   >
                     {RenderNodeCard ? (
                       <foreignObject x={node.X - nodeW / 2} y={node.Y - nodeH / 2} width={nodeW} height={nodeH}>

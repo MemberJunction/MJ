@@ -33,6 +33,7 @@ import {
   ResolveRecordKey,
   ToFiniteNumber,
 } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const CLUSTER_SOURCE = 'ClusterScatter';
@@ -58,6 +59,7 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
     Data,
     Schema,
     Config,
+    SelectedKeys,
     XField = 'X',
     YField = 'Y',
     ClusterIdField = 'ClusterId',
@@ -73,6 +75,8 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
     OnBeforeClusterPointSelect,
     OnAfterClusterPointSelect,
     OnBeforeClusterFilter,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -86,15 +90,22 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    CLUSTER_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [activeClusterFilter, setActiveClusterFilter] = useState<number | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
   const [, setRefreshTick] = useState(0);
+  const selectedId = useMemo(() => Array.from(ActiveSelectedKeys)[0] ?? null, [ActiveSelectedKeys]);
 
   const rawPoints = useMemo<Array<ClusterPoint2D & { Label: string; Record: DisplayRecord }>>(() => {
     const out: Array<ClusterPoint2D & { Label: string; Record: DisplayRecord }> = [];
-    Data.forEach((rec, idx) => {
+    const maxCount = mergedConfig.maxRecords && mergedConfig.maxRecords > 0 ? mergedConfig.maxRecords : Data.length;
+    Data.slice(0, maxCount).forEach((rec, idx) => {
       const x = ToFiniteNumber(ReadFieldValue(rec, XField)) ?? idx;
       const y = ToFiniteNumber(ReadFieldValue(rec, YField)) ?? (idx % 3) * 10;
       const clusterRaw = ToFiniteNumber(ReadFieldValue(rec, ClusterIdField));
@@ -151,12 +162,12 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
       const before = new BeforeClusterPointSelectEventArgs(CLUSTER_SOURCE, pt.Id, pt.ClusterId, pt.Record);
       OnBeforeClusterPointSelect?.(before);
       if (before.Cancel) return;
-      setSelectedId(pt.Id);
+      if (!CommitSelection([pt.Id])) return;
       const neighbors = ClusterGeometryEngine.FindNearestNeighbors(filteredPoints, pt.Id, 5).map((n) => n.Id);
       OnAfterClusterPointSelect?.(new AfterClusterPointSelectEventArgs(CLUSTER_SOURCE, pt.Id, pt.ClusterId, neighbors));
       Announce(`Selected ${pt.Label} in cluster ${pt.ClusterId}. ${neighbors.length} nearest neighbors highlighted.`);
     },
-    [filteredPoints, OnBeforeClusterPointSelect, OnAfterClusterPointSelect, Announce],
+    [filteredPoints, OnBeforeClusterPointSelect, CommitSelection, OnAfterClusterPointSelect, Announce],
   );
 
   const toggleClusterFilter = useCallback(
@@ -190,10 +201,10 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
       FitToView: () => setZoomScale(1),
       ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.2).toFixed(2)), 0.75, 3)),
       ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.2).toFixed(2)), 0.75, 3)),
-      SelectItems: (keys) => setSelectedId(keys[0] ?? null),
-      ClearSelection: () => setSelectedId(null),
+      SelectItems: (keys) => { CommitSelection(keys.slice(0, 1)); },
+      ClearSelection: () => { CommitSelection([]); },
       ExpandAll: () => setActiveClusterFilter(null),
-      CollapseAll: () => undefined,
+      CollapseAll: () => setActiveClusterFilter(hulls[0]?.ClusterId ?? null),
       Export: handleExport,
       GetState: () => ({ SelectedId: selectedId, ActiveClusterFilter: activeClusterFilter, ZoomScale: zoomScale }),
       ApplyState: (state) => {
@@ -204,7 +215,7 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
         OnStateChange?.(new DisplayStateChangeEventArgs(CLUSTER_SOURCE, state));
       },
     }),
-    [handleExport, selectedId, activeClusterFilter, zoomScale, OnStateChange],
+    [CommitSelection, hulls, handleExport, selectedId, activeClusterFilter, zoomScale, OnStateChange],
   );
 
   const selectedPoint = filteredPoints.find((p) => p.Id === selectedId) ?? null;
@@ -242,7 +253,8 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
                 })}
 
               {/* Semantic cluster centroid labels */}
-              {mergedConfig.showSemanticLabels !== false &&
+              {mergedConfig.nameClusters !== false &&
+                mergedConfig.showSemanticLabels !== false &&
                 hulls.map((hull) => (
                   <text
                     key={`clbl-${hull.ClusterId}`}
@@ -258,17 +270,21 @@ export const ClusterScatter = forwardRef<DisplayWidgetHandle, ClusterScatterProp
                 ))}
 
               {/* Points */}
-              {filteredPoints.map((pt) => {
+              {filteredPoints.map((pt, ptIdx) => {
                 const isSelected = selectedId === pt.Id;
                 const isNeighbor = neighborSet.has(pt.Id);
                 const isOutlier = mergedConfig.showOutlierCallouts !== false && outlierSet.has(pt.Id);
+                const pointFill =
+                  mergedConfig.colorBy === 'entity'
+                    ? GetSeriesColorToken(ptIdx)
+                    : GetSeriesColorToken(pt.ClusterId);
                 return (
                   <circle
                     key={pt.Id}
                     cx={sx(pt.X)}
                     cy={sy(pt.Y)}
                     r={isSelected ? 8 : isNeighbor ? 6.5 : 5}
-                    fill={GetSeriesColorToken(pt.ClusterId)}
+                    fill={pointFill}
                     stroke={
                       isOutlier
                         ? 'var(--mj-status-warning)'

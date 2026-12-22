@@ -27,3 +27,11 @@ Pure React / Next.js display widget library implementing all **13 built-in displ
 | TagCloud | `WordCloud` |
 | Graph | `GraphDisplay` |
 | Hierarchy | `HierarchyTree`, `TreeView` |
+
+## Scope Notes (L1R vs. L2R/L3R Host Responsibilities)
+
+- All 13 widgets validate default configs directly against `@memberjunction/display-core`'s `VIEW_TYPE_CONFIG_SCHEMAS` and `ValidateTypedDisplayConfig`.
+- Host-level drill-down panel routing (`drilldownTabs`, `activeDrilldownTabId`, `drilldownSplitSize`) and entity persistence/bulk actions (`showBulkActionBar`, `masterDetail` data fetching) are intentionally owned by the L2R/L3R host layer (`DataViewer`, `UserViewViewer`, `QueryViewer`) rather than pure L1R display widgets.
+- In `MapDisplay`, `cluster` mode performs offline deterministic grid bucketing, `choropleth` mode renders region intensity tiles grouped by `regionField`, `heatmap` mode scales density circles by `metricField`, and `point` mode renders individual pins colored by `colorByField` and scaled by `metricField`.
+- In `TimelineFeed`, zoom changes both segment grouping granularity (`day` → `year`) and item spacing, and `showTodayMarker` renders an accessible Today separator.
+- In `KanbanBoard` and `PivotTable`, `FitToView` / `ZoomIn` / `ZoomOut` are intentional no-ops because columns scroll at native readable width; all other widgets wire live viewport scaling or zoom granularity.

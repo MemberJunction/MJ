@@ -21,13 +21,26 @@ import { ReadFieldText, ReadFieldValue, ResolveRecordKey, ToFiniteNumber } from 
 
 const VALID_LINK_TYPES = new Set<GanttDependencyType>(['FS', 'SS', 'FF', 'SF']);
 
-/** Extracts normalized WBS tasks and dependency links from arbitrary records. */
+/** Display metadata per task complementing `GanttWbsTaskInput`. */
+export interface GanttTaskDisplayMeta {
+  Status: string | null;
+  Swimlane: string | null;
+  ColorKey: string | null;
+  Record: DisplayRecord;
+}
+
+/** Extracts normalized WBS tasks, display metadata, and dependency links from arbitrary records. */
 export function ExtractGanttTasksAndLinks(
   records: readonly DisplayRecord[],
   config: GanttViewConfigSpec,
   schema: IDatasetSchema,
   getRecordKey?: (record: DisplayRecord, index: number) => string,
-): { Tasks: GanttWbsTaskInput[]; Links: GanttDependencyLink[]; RecordsById: Map<string, DisplayRecord> } {
+): {
+  Tasks: GanttWbsTaskInput[];
+  Links: GanttDependencyLink[];
+  RecordsById: Map<string, DisplayRecord>;
+  MetaById: Map<string, GanttTaskDisplayMeta>;
+} {
   const startField = config.startDateField || 'StartDate';
   const endField = config.endDateField || 'EndDate';
   const titleField = config.titleField || schema.TitleField || 'Name';
@@ -38,15 +51,25 @@ export function ExtractGanttTasksAndLinks(
   const assigneeField = config.assigneeField ?? null;
   const baseStartField = config.baselineStartField ?? null;
   const baseEndField = config.baselineEndField ?? null;
+  const statusField = config.statusField ?? null;
+  const swimlaneField = config.swimlaneField ?? null;
+  const colorByField = config.colorByField ?? null;
 
   const tasks: GanttWbsTaskInput[] = [];
   const links: GanttDependencyLink[] = [];
   const recordsById = new Map<string, DisplayRecord>();
+  const metaById = new Map<string, GanttTaskDisplayMeta>();
   const today = StartOfDay(new Date());
 
   records.forEach((rec, idx) => {
     const id = ResolveRecordKey(rec, idx, schema, getRecordKey);
     recordsById.set(id, rec);
+    metaById.set(id, {
+      Status: statusField ? (ReadFieldText(rec, statusField) || null) : null,
+      Swimlane: swimlaneField ? (ReadFieldText(rec, swimlaneField) || null) : null,
+      ColorKey: colorByField ? (ReadFieldText(rec, colorByField) || null) : null,
+      Record: rec,
+    });
     const startRaw = ReadFieldValue(rec, startField);
     const endRaw = ReadFieldValue(rec, endField);
     const start = ParseGanttDate(startRaw instanceof Date || typeof startRaw === 'string' ? startRaw : null) ?? today;
@@ -76,7 +99,7 @@ export function ExtractGanttTasksAndLinks(
     }
   });
 
-  return { Tasks: tasks, Links: links, RecordsById: recordsById };
+  return { Tasks: tasks, Links: links, RecordsById: recordsById, MetaById: metaById };
 }
 
 function parseDependencyField(successorId: string, raw: unknown): GanttDependencyLink[] {

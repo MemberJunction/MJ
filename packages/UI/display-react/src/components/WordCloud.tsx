@@ -23,6 +23,7 @@ import {
 import { EscapeCsvCell } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
 import { ClampNumber, GetSeriesColorToken, ResolveDatasetSchema } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const CLOUD_SOURCE = 'WordCloud';
@@ -43,6 +44,7 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
     Data,
     Schema,
     Config,
+    SelectedKeys,
     RenderTag,
     RenderEmpty,
     EmptyLabel = 'No tags to display.',
@@ -53,6 +55,8 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
     TestId,
     OnBeforeTagSelect,
     OnAfterTagSelect,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -65,8 +69,14 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
   );
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys: selectedTags, CommitSelection } = UseSelectionController(
+    CLOUD_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
-  const [selectedTags, setSelectedTags] = useState<Set<string>>(() => new Set());
+  const [collapsedToTop, setCollapsedToTop] = useState(false);
   const [zoomScale, setZoomScale] = useState(1);
   const [, setRefreshTick] = useState(0);
 
@@ -77,12 +87,12 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
         FieldName: fieldName,
         WeightField: mergedConfig.weightField || undefined,
         WeightOp: mergedConfig.weightOp ?? 'count',
-        MaxTags: mergedConfig.maxTags ?? 60,
+        MaxTags: collapsedToTop ? Math.min(10, mergedConfig.maxTags ?? 60) : (mergedConfig.maxTags ?? 60),
         MinFrequency: mergedConfig.minFrequency ?? 1,
         SplitDelimiters: mergedConfig.splitDelimiters,
         ColorScheme: mergedConfig.colorScheme ?? 'brand',
       }),
-    [Data, fieldName, mergedConfig],
+    [Data, fieldName, mergedConfig, collapsedToTop],
   );
 
   const selectTag = useCallback(
@@ -90,16 +100,14 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
       const before = new BeforeTagSelectEventArgs(CLOUD_SOURCE, item.Tag, item.Weight, item.RecordCount);
       OnBeforeTagSelect?.(before);
       if (before.Cancel) return;
-      setSelectedTags((prev) => {
-        const next = new Set(prev);
-        if (next.has(item.Tag)) next.delete(item.Tag);
-        else next.add(item.Tag);
-        return next;
-      });
+      const next = new Set(selectedTags);
+      if (next.has(item.Tag)) next.delete(item.Tag);
+      else next.add(item.Tag);
+      if (!CommitSelection(Array.from(next))) return;
       OnAfterTagSelect?.(new AfterTagSelectEventArgs(CLOUD_SOURCE, item.Tag, item.MatchingRecords));
       Announce(`Tag ${item.Tag} selected (${item.RecordCount} records)`);
     },
-    [OnBeforeTagSelect, OnAfterTagSelect, Announce],
+    [selectedTags, CommitSelection, OnBeforeTagSelect, OnAfterTagSelect, Announce],
   );
 
   const handleExport = useCallback(
@@ -131,19 +139,20 @@ export const WordCloud = forwardRef<DisplayWidgetHandle, WordCloudProps>(functio
       FitToView: () => setZoomScale(1),
       ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.15).toFixed(2)), 0.75, 1.8)),
       ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.15).toFixed(2)), 0.75, 1.8)),
-      SelectItems: (keys) => setSelectedTags(new Set(keys)),
-      ClearSelection: () => setSelectedTags(new Set()),
-      ExpandAll: () => undefined,
-      CollapseAll: () => undefined,
+      SelectItems: (keys) => { CommitSelection(keys); },
+      ClearSelection: () => { CommitSelection([]); },
+      ExpandAll: () => setCollapsedToTop(false),
+      CollapseAll: () => setCollapsedToTop(true),
       Export: handleExport,
-      GetState: () => ({ SelectedTags: Array.from(selectedTags), ZoomScale: zoomScale }),
+      GetState: () => ({ SelectedTags: Array.from(selectedTags), ZoomScale: zoomScale, CollapsedToTop: collapsedToTop }),
       ApplyState: (state) => {
-        if (Array.isArray(state['SelectedTags'])) setSelectedTags(new Set(state['SelectedTags'] as string[]));
+        if (Array.isArray(state['SelectedTags'])) CommitSelection(state['SelectedTags'] as string[]);
         if (typeof state['ZoomScale'] === 'number') setZoomScale(ClampNumber(state['ZoomScale'], 0.75, 1.8));
+        if (typeof state['CollapsedToTop'] === 'boolean') setCollapsedToTop(state['CollapsedToTop']);
         OnStateChange?.(new DisplayStateChangeEventArgs(CLOUD_SOURCE, state));
       },
     }),
-    [handleExport, selectedTags, zoomScale, OnStateChange],
+    [CommitSelection, handleExport, selectedTags, zoomScale, collapsedToTop, OnStateChange],
   );
 
   const getTagColor = (idx: number, norm: number): string => {

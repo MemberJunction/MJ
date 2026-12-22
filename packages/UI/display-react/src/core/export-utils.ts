@@ -2,20 +2,31 @@
  * Formula-injection-safe CSV, JSON, TSV, and SVG export serializers for L1R widgets.
  */
 
-import { GridFormattingEngine, type DisplayFieldValue, type DisplayRecord } from '@memberjunction/display-core';
+import type { DisplayFieldValue, DisplayRecord } from '@memberjunction/display-core';
 import type { DisplayExportFormat } from './events.js';
 
-const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/; // OWASP CSV formula-injection guard characters
+const FORMULA_TRIGGER_PATTERN = /^[=+\-@\t\r]/; // OWASP CSV/TSV formula-injection guard characters
 
-/** Escapes a single CSV cell value and neutralizes leading spreadsheet formula characters. */
-export function EscapeCsvCell(value: DisplayFieldValue): string {
+function neutralizeStringFormula(value: DisplayFieldValue): string {
   if (value === null || value === undefined) return '';
-  const raw = value instanceof Date ? value.toISOString() : String(value);
-  const safe = FORMULA_TRIGGER_PATTERN.test(raw) ? `'${raw}` : raw;
+  if (value instanceof Date) return value.toISOString();
+  const raw = String(value);
+  return typeof value === 'string' && FORMULA_TRIGGER_PATTERN.test(raw) ? `'${raw}` : raw;
+}
+
+/** Escapes a single CSV cell value, neutralizing leading formula characters on strings only. */
+export function EscapeCsvCell(value: DisplayFieldValue): string {
+  const safe = neutralizeStringFormula(value);
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
-/** Exports records as RFC-4180 CSV with spreadsheet formula neutralization. */
+/** Escapes a single TSV cell value, neutralizing leading formula characters on strings only. */
+export function EscapeTsvCell(value: DisplayFieldValue): string {
+  const safe = neutralizeStringFormula(value);
+  return safe.replace(/[\t\r\n]+/g, ' ');
+}
+
+/** Exports records as RFC-4180 CSV with spreadsheet formula neutralization for string values. */
 export function ExportRecordsToCsv(
   records: readonly DisplayRecord[],
   fieldNames: readonly string[],
@@ -23,6 +34,22 @@ export function ExportRecordsToCsv(
   const lines = [fieldNames.map((f) => EscapeCsvCell(f)).join(',')];
   for (const rec of records) {
     lines.push(fieldNames.map((f) => EscapeCsvCell(rec[f])).join(','));
+  }
+  return lines.join('\n');
+}
+
+/** Exports records as TSV with spreadsheet formula neutralization for string values. */
+export function ExportRecordsToTsv(
+  records: readonly DisplayRecord[],
+  fieldNames: readonly string[],
+  includeHeaders: boolean = true,
+): string {
+  const lines: string[] = [];
+  if (includeHeaders) {
+    lines.push(fieldNames.map((f) => EscapeTsvCell(f)).join('\t'));
+  }
+  for (const rec of records) {
+    lines.push(fieldNames.map((f) => EscapeTsvCell(rec[f])).join('\t'));
   }
   return lines.join('\n');
 }
@@ -55,7 +82,7 @@ export function ExportDataset(
     return ExportRecordsToJson(records, fieldNames);
   }
   if (format === 'tsv') {
-    return GridFormattingEngine.FormatRangeAsTsv(records, fieldNames, true);
+    return ExportRecordsToTsv(records, fieldNames, true);
   }
   if (format === 'svg') {
     return SerializeSvgElement(svgElement);

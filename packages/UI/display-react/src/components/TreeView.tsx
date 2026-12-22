@@ -1,16 +1,18 @@
 /**
  * Pure L1R `TreeView` widget powered by `HierarchyLayoutEngine`.
  * Implements WAI-ARIA `role="tree"` / `role="treeitem"` with `aria-expanded`, `aria-level`,
- * full roving keyboard navigation (`ArrowUp`/`ArrowDown`/`ArrowRight`/`ArrowLeft`/`Enter`/`Space`),
- * keyboard reparenting (`m` to grab node, `Enter` on target to reparent, `Escape` to cancel),
+ * full roving tabindex keyboard navigation (`ArrowUp`/`ArrowDown`/`Home`/`End`/`ArrowRight`/`ArrowLeft`/`Enter`/`Space`),
+ * pointer drag & keyboard reparenting (`m` to grab node, `Enter` on target to reparent, `Escape` to cancel),
  * search filtering, and synchronous `MJCancellableEventArgs`.
  */
 
 import {
   forwardRef,
   useCallback,
+  useEffect,
   useImperativeHandle,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -34,7 +36,8 @@ import {
 } from '../core/events.js';
 import { EscapeCsvCell } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
-import { ReadFieldText, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import { ClampNumber, ReadFieldText, ResolveDatasetSchema, ResolveRecordKey } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const TREE_SOURCE = 'TreeView';
@@ -64,6 +67,7 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
     ParentField = 'ParentID',
     NameField = 'Name',
     GetRecordKey,
+    SelectedKeys,
     ShowSearch = true,
     AllowReparent = true,
     RenderNode,
@@ -81,6 +85,8 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
     OnAfterNodeSelect,
     OnBeforeNodeReparent,
     OnAfterNodeReparent,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -89,13 +95,26 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
 
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    TREE_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [movingNodeId, setMovingNodeId] = useState<string | null>(null);
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const draggingNodeRef = useRef<string | null>(null);
+  draggingNodeRef.current = draggingNodeId;
+  const [activeNodeId, setActiveNodeId] = useState<string | null>(null);
   const [parentOverrides, setParentOverrides] = useState<Record<string, string | null>>({});
+  const [zoomScale, setZoomScale] = useState(1);
   const [, setRefreshTick] = useState(0);
+  const itemRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+
+  const selectedId = useMemo(() => Array.from(ActiveSelectedKeys)[0] ?? null, [ActiveSelectedKeys]);
 
   const nodesInput = useMemo<HierarchyNodeInput[]>(() => {
     const base = explicitNodes
@@ -115,6 +134,29 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
   const layout = useMemo(
     () => HierarchyLayoutEngine.BuildLayout(nodesInput, { CollapsedNodeIds: collapsedIds, SearchQuery: searchQuery }),
     [nodesInput, collapsedIds, searchQuery],
+  );
+
+  const effectiveActiveId = useMemo(() => {
+    if (activeNodeId && layout.Nodes.some((n) => n.ID === activeNodeId)) return activeNodeId;
+    return layout.Nodes[0]?.ID ?? null;
+  }, [activeNodeId, layout.Nodes]);
+
+  useEffect(() => {
+    if (!draggingNodeId) return;
+    const cancelDrag = () => setDraggingNodeId(null);
+    window.addEventListener('pointerup', cancelDrag);
+    return () => window.removeEventListener('pointerup', cancelDrag);
+  }, [Boolean(draggingNodeId)]);
+
+  const focusNodeAt = useCallback(
+    (index: number) => {
+      const clamped = ClampNumber(index, 0, Math.max(0, layout.Nodes.length - 1));
+      const target = layout.Nodes[clamped];
+      if (!target) return;
+      setActiveNodeId(target.ID);
+      itemRefs.current.get(target.ID)?.focus();
+    },
+    [layout.Nodes],
   );
 
   const toggleNode = useCallback(
@@ -141,11 +183,12 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
       const before = new BeforeNodeSelectEventArgs(TREE_SOURCE, node.ID, node.Name);
       OnBeforeNodeSelect?.(before);
       if (before.Cancel) return;
-      setSelectedId(node.ID);
+      if (!CommitSelection([node.ID])) return;
+      setActiveNodeId(node.ID);
       OnAfterNodeSelect?.(new AfterNodeSelectEventArgs(TREE_SOURCE, node.ID, node.Name));
       Announce(`Selected ${node.Name}`);
     },
-    [OnBeforeNodeSelect, OnAfterNodeSelect, Announce],
+    [OnBeforeNodeSelect, OnAfterNodeSelect, CommitSelection, Announce],
   );
 
   const reparentNode = useCallback(
@@ -186,28 +229,57 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
     ref,
     () => ({
       Refresh: () => setRefreshTick((t) => t + 1),
-      FitToView: () => undefined,
-      ZoomIn: () => undefined,
-      ZoomOut: () => undefined,
-      SelectItems: (keys) => setSelectedId(keys[0] ?? null),
-      ClearSelection: () => { setSelectedId(null); setMovingNodeId(null); },
+      FitToView: () => setZoomScale(1),
+      ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.1).toFixed(2)), 0.75, 1.6)),
+      ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.1).toFixed(2)), 0.75, 1.6)),
+      SelectItems: (keys) => { CommitSelection(keys.slice(0, 1)); },
+      ClearSelection: () => { CommitSelection([]); setMovingNodeId(null); },
       ExpandAll: () => setCollapsedIds(new Set()),
       CollapseAll: () => setCollapsedIds(new Set(nodesInput.map((n) => n.ID))),
       Export: handleExport,
-      GetState: () => ({ CollapsedIds: Array.from(collapsedIds), SelectedId: selectedId, SearchQuery: searchQuery }),
+      GetState: () => ({
+        CollapsedIds: Array.from(collapsedIds),
+        SelectedId: selectedId,
+        SearchQuery: searchQuery,
+        ZoomScale: zoomScale,
+      }),
       ApplyState: (state) => {
         if (Array.isArray(state['CollapsedIds'])) setCollapsedIds(new Set(state['CollapsedIds'] as string[]));
         if (typeof state['SearchQuery'] === 'string') setSearchQuery(state['SearchQuery']);
+        if (typeof state['ZoomScale'] === 'number') setZoomScale(ClampNumber(state['ZoomScale'], 0.75, 1.6));
         OnStateChange?.(new DisplayStateChangeEventArgs(TREE_SOURCE, state));
       },
     }),
-    [nodesInput, handleExport, collapsedIds, selectedId, searchQuery, OnStateChange],
+    [CommitSelection, nodesInput, handleExport, collapsedIds, selectedId, searchQuery, zoomScale, OnStateChange],
   );
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLLIElement>, node: PositionedHierarchyNode) => {
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLLIElement>, node: PositionedHierarchyNode, idx: number) => {
+    // Do not intercept Enter/Space/Arrows fired from a nested expand/collapse button or custom control.
+    if (event.target !== event.currentTarget) return;
+
     if (event.key === 'Escape' && movingNodeId) {
       setMovingNodeId(null);
       Announce('Reparent canceled');
+      return;
+    }
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      focusNodeAt(idx + 1);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      focusNodeAt(idx - 1);
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      focusNodeAt(0);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      focusNodeAt(layout.Nodes.length - 1);
       return;
     }
     if (event.key.toLowerCase() === 'm' && AllowReparent && !ReadOnly) {
@@ -221,7 +293,7 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
       }
       return;
     }
-    if (event.key === 'Enter') {
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (movingNodeId && movingNodeId !== node.ID) {
         reparentNode(movingNodeId, node.ID);
@@ -260,21 +332,53 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
       {layout.Nodes.length === 0 ? (
         RenderEmpty ? RenderEmpty() : <div className="mj-display-empty">{EmptyLabel}</div>
       ) : (
-        <ul className="mj-tree-list" role="tree" aria-label={AriaLabel}>
-          {layout.Nodes.map((node) => {
+        <ul className="mj-tree-list" role="tree" aria-label={AriaLabel} style={{ fontSize: `${zoomScale}em` }}>
+          {layout.Nodes.map((node, idx) => {
             const isSelected = selectedId === node.ID;
+            const isActive = effectiveActiveId === node.ID;
             return (
               <li
                 key={node.ID}
+                ref={(el) => {
+                  if (el) itemRefs.current.set(node.ID, el);
+                  else itemRefs.current.delete(node.ID);
+                }}
                 role="treeitem"
-                tabIndex={0}
+                tabIndex={isActive ? 0 : -1}
+                data-node-id={node.ID}
                 aria-level={node.Depth + 1}
                 aria-expanded={node.DirectChildCount > 0 ? node.IsExpanded : undefined}
                 aria-selected={isSelected}
+                draggable={AllowReparent && !ReadOnly}
                 className={`mj-tree-item${node.IsMatched ? ' mj-tree-item--matched' : ''}`}
                 style={{ paddingLeft: `${8 + node.Depth * 18}px` }}
                 onClick={() => selectNode(node)}
-                onKeyDown={(e) => handleKeyDown(e, node)}
+                onFocus={() => setActiveNodeId(node.ID)}
+                onDragStart={() => {
+                  if (AllowReparent && !ReadOnly) setDraggingNodeId(node.ID);
+                }}
+                onDragOver={(e) => {
+                  if (AllowReparent && !ReadOnly) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const draggedId = draggingNodeRef.current;
+                  if (draggedId && draggedId !== node.ID) reparentNode(draggedId, node.ID);
+                  setDraggingNodeId(null);
+                }}
+                onPointerDown={(e) => {
+                  if (e.target !== e.currentTarget && (e.target as Element).closest('button,input,a')) return;
+                  if (AllowReparent && !ReadOnly) setDraggingNodeId(node.ID);
+                }}
+                onPointerUp={(e) => {
+                  const draggedId = draggingNodeRef.current;
+                  if (draggedId && draggedId !== node.ID) {
+                    e.stopPropagation();
+                    reparentNode(draggedId, node.ID);
+                  }
+                  setDraggingNodeId(null);
+                }}
+                onKeyDown={(e) => handleKeyDown(e, node, idx)}
               >
                 {node.DirectChildCount > 0 ? (
                   <button
@@ -285,6 +389,9 @@ export const TreeView = forwardRef<DisplayWidgetHandle, TreeViewProps>(function 
                     onClick={(e) => {
                       e.stopPropagation();
                       toggleNode(node);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
                     }}
                   >
                     {node.IsExpanded ? '▾' : '▸'}

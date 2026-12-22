@@ -1,6 +1,6 @@
 /**
  * Pure L1R `GanttChart` widget — 100% MJ-owned pure L0 CPM / auto-schedule / WBS rollup /
- * baseline variance / milestones / resource load / Bezier dependency arrows / keyboard editing.
+ * baseline variance / milestones / resource load / Bezier dependency arrows / pointer & keyboard editing.
  *
  * ZERO `dhtmlx-gantt`, ZERO third-party Gantt libraries, ZERO MemberJunction runtime dependencies!
  */
@@ -14,10 +14,13 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import {
   AddDays,
+  CalendarDayDelta,
+  CountWorkingDays,
   DEFAULT_WORKING_DAYS,
   GanttCpmEngine,
   GanttWbsEngine,
@@ -48,7 +51,8 @@ import {
 } from '../core/events.js';
 import { SerializeSvgElement } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
-import { ClampNumber, ResolveDatasetSchema } from '../core/record-utils.js';
+import { ClampNumber, GetSeriesColorToken, ReadFieldText, ResolveDatasetSchema } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 import {
   BuildBezierLinkPath,
@@ -64,7 +68,23 @@ const BAR_HEIGHT_PX = 20; // Task bar pill height
 const PROGRESS_STEP_PCT = 10; // Keyboard [ / ] progress increment
 const MIN_SPLIT_WIDTH_PX = 160; // Minimum left WBS pane width
 const MAX_SPLIT_WIDTH_PX = 720; // Maximum left WBS pane width
+const RESIZE_HANDLE_PX = 6; // Hit target width on task bar right edge for pointer resize
 const ZOOM_ORDER: readonly GanttZoomLevel[] = ['hour', 'day', 'week', 'month', 'quarter', 'year', 'fit_all'];
+
+type GanttDisplayRow =
+  | { Kind: 'swimlane'; Key: string; Label: string; Count: number }
+  | { Kind: 'task'; Key: string; Node: GanttWbsNode };
+
+/** Active pointer interaction state inside the Gantt SVG stage. */
+interface ActiveDragState {
+  Mode: 'move' | 'resize' | 'progress' | 'link' | 'split';
+  TaskId: string;
+  StartClientX: number;
+  StartSplitWidth: number;
+  BarStartX: number;
+  BarWidthPx: number;
+  DeltaPx: number;
+}
 
 /** Props for the pure L1R `GanttChart` widget. */
 export interface GanttChartProps extends CommonDisplayWidgetProps {
@@ -91,6 +111,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     Config,
     Links: propLinks,
     GetRecordKey,
+    SelectedKeys,
     RenderTaskBar,
     RenderEmpty,
     EmptyLabel = 'No tasks to schedule.',
@@ -110,6 +131,8 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     OnBeforeLinkDelete,
     OnAfterLinkDelete,
     OnBeforeGanttRowToggle,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -123,6 +146,12 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    GANTT_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const extracted = useMemo(
     () => ExtractGanttTasksAndLinks(Data, mergedConfig, resolvedSchema, GetRecordKey),
@@ -132,11 +161,14 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
   const [tasks, setTasks] = useState<GanttWbsTaskInput[]>(() => extracted.Tasks);
   const [links, setLinks] = useState<GanttDependencyLink[]>(() => [...(propLinks ?? extracted.Links)]);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set(mergedConfig.collapsedTaskIds ?? []));
+  const [collapsedSwimlanes, setCollapsedSwimlanes] = useState<Set<string>>(() => new Set());
   const [zoomLevel, setZoomLevel] = useState<GanttZoomLevel>(mergedConfig.zoomLevel ?? 'week');
   const [splitWidthPx, setSplitWidthPx] = useState<number>(mergedConfig.splitPaneWidthPx ?? 280);
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedLinkId, setSelectedLinkId] = useState<string | null>(null);
   const [pendingLinkFromId, setPendingLinkFromId] = useState<string | null>(null);
+  const [dragState, setDragState] = useState<ActiveDragState | null>(null);
+  const dragStateRef = useRef<ActiveDragState | null>(null);
+  dragStateRef.current = dragState;
 
   useEffect(() => {
     setTasks(extracted.Tasks);
@@ -154,18 +186,25 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     [mergedConfig.workingDays, mergedConfig.holidays],
   );
 
-  const cpmSchedule = useMemo(() => {
-    const parentIdSet = new Set(tasks.map((t) => t.ParentID).filter((p): p is string => Boolean(p)));
-    const leafInputs = tasks
-      .filter((t) => !parentIdSet.has(t.ID))
-      .map((t) => ({
-        ID: t.ID,
-        Name: t.Name,
-        StartDate: t.StartDate,
-        DurationDays: Math.max(0, Math.round((t.EndDate.getTime() - t.StartDate.getTime()) / 86_400_000)),
-      }));
-    return GanttCpmEngine.ComputeSchedule(leafInputs, links, calendar);
-  }, [tasks, links, calendar]);
+  const toCpmInputs = useCallback(
+    (sourceTasks: readonly GanttWbsTaskInput[]) => {
+      const parentIdSet = new Set(sourceTasks.map((t) => t.ParentID).filter((p): p is string => Boolean(p)));
+      return sourceTasks
+        .filter((t) => !parentIdSet.has(t.ID))
+        .map((t) => ({
+          ID: t.ID,
+          Name: t.Name,
+          StartDate: t.StartDate,
+          DurationDays: Math.max(0, CountWorkingDays(t.StartDate, t.EndDate, calendar)),
+        }));
+    },
+    [calendar],
+  );
+
+  const cpmSchedule = useMemo(
+    () => GanttCpmEngine.ComputeSchedule(toCpmInputs(tasks), links, calendar),
+    [toCpmInputs, tasks, links, calendar],
+  );
 
   const criticalTaskSet = useMemo(() => new Set(cpmSchedule.CriticalTaskIds), [cpmSchedule.CriticalTaskIds]);
   const criticalLinkSet = useMemo(() => new Set(cpmSchedule.CriticalLinkIds), [cpmSchedule.CriticalLinkIds]);
@@ -176,6 +215,41 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
   }, [tasks, criticalTaskSet]);
 
   const visibleNodes = useMemo(() => FilterVisibleWbsNodes(wbsNodes, collapsedIds), [wbsNodes, collapsedIds]);
+
+  const displayRows = useMemo<GanttDisplayRow[]>(() => {
+    if (!mergedConfig.swimlaneField) {
+      return visibleNodes.map((node) => ({ Kind: 'task', Key: node.ID, Node: node }));
+    }
+    const groups = new Map<string, GanttWbsNode[]>();
+    for (const node of visibleNodes) {
+      const lane = extracted.MetaById.get(node.ID)?.Swimlane ?? 'Unassigned';
+      const bucket = groups.get(lane) ?? [];
+      bucket.push(node);
+      groups.set(lane, bucket);
+    }
+    const rows: GanttDisplayRow[] = [];
+    for (const [lane, nodes] of groups.entries()) {
+      rows.push({ Kind: 'swimlane', Key: `lane-${lane}`, Label: lane, Count: nodes.length });
+      if (!collapsedSwimlanes.has(lane)) {
+        for (const node of nodes) {
+          rows.push({ Kind: 'task', Key: node.ID, Node: node });
+        }
+      }
+    }
+    return rows;
+  }, [mergedConfig.swimlaneField, visibleNodes, extracted.MetaById, collapsedSwimlanes]);
+
+  const colorKeyIndex = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!mergedConfig.colorByField) return map;
+    for (const meta of extracted.MetaById.values()) {
+      if (meta.ColorKey && !map.has(meta.ColorKey)) {
+        map.set(meta.ColorKey, map.size);
+      }
+    }
+    return map;
+  }, [mergedConfig.colorByField, extracted.MetaById]);
+
   const viewport = useMemo(
     () =>
       GanttWbsEngine.ComputeViewportScale({
@@ -193,9 +267,17 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
 
   const rowIndexById = useMemo(() => {
     const map = new Map<string, number>();
-    visibleNodes.forEach((n, idx) => map.set(n.ID, idx));
+    displayRows.forEach((row, idx) => {
+      if (row.Kind === 'task') map.set(row.Node.ID, idx);
+    });
     return map;
-  }, [visibleNodes]);
+  }, [displayRows]);
+
+  const selectedTaskId = useMemo(() => Array.from(ActiveSelectedKeys)[0] ?? null, [ActiveSelectedKeys]);
+  const leftColumns = useMemo(
+    () => (mergedConfig.leftColumns && mergedConfig.leftColumns.length > 0 ? mergedConfig.leftColumns : ['Name', 'Duration', 'Progress']),
+    [mergedConfig.leftColumns],
+  );
 
   const toggleCollapse = useCallback(
     (taskId: string) => {
@@ -216,7 +298,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
 
   const rescheduleTask = useCallback(
     (taskId: string, deltaDays: number) => {
-      if (ReadOnly || mergedConfig.allowDragReschedule === false) return;
+      if (ReadOnly || mergedConfig.allowDragReschedule === false || !Number.isFinite(deltaDays) || deltaDays === 0) return;
       const target = tasks.find((t) => t.ID === taskId);
       if (!target) return;
       const newStart = AddDays(target.StartDate, deltaDays);
@@ -231,19 +313,13 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       const cascadedIds: string[] = [];
       let nextTasks = tasks.map((t) => (t.ID === taskId ? { ...t, StartDate: newStart, EndDate: newEnd } : t));
       if (mergedConfig.autoSchedule !== false && links.length > 0) {
-        const cpmInputs = nextTasks.map((t) => ({
-          ID: t.ID,
-          Name: t.Name,
-          StartDate: t.StartDate,
-          DurationDays: Math.max(0, Math.round((t.EndDate.getTime() - t.StartDate.getTime()) / 86_400_000)),
-        }));
-        const cascaded = GanttCpmEngine.CascadeReschedule(cpmInputs, links, taskId, newStart, calendar);
+        const cascaded = GanttCpmEngine.CascadeReschedule(toCpmInputs(nextTasks), links, taskId, newStart, calendar);
         if (!cascaded.HasCycle) {
           const byId = new Map(cascaded.Tasks.map((ct) => [ct.ID, ct]));
           nextTasks = nextTasks.map((t) => {
             const c = byId.get(t.ID);
             if (!c || t.ID === taskId) return t;
-            if (c.EarlyStart.getTime() !== t.StartDate.getTime()) {
+            if (c.EarlyStart.getTime() !== t.StartDate.getTime() || c.EarlyFinish.getTime() !== t.EndDate.getTime()) {
               cascadedIds.push(t.ID);
               return { ...t, StartDate: c.EarlyStart, EndDate: c.EarlyFinish };
             }
@@ -255,12 +331,12 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       OnAfterTaskReschedule?.(new AfterTaskRescheduleEventArgs(GANTT_SOURCE, taskId, newStart, newEnd, cascadedIds));
       Announce(`Moved ${target.Name} by ${deltaDays > 0 ? '+' : ''}${deltaDays} day(s)`);
     },
-    [ReadOnly, mergedConfig.allowDragReschedule, mergedConfig.autoSchedule, tasks, links, calendar, OnBeforeTaskReschedule, OnAfterTaskReschedule, Announce],
+    [ReadOnly, mergedConfig.allowDragReschedule, mergedConfig.autoSchedule, tasks, links, toCpmInputs, calendar, OnBeforeTaskReschedule, OnAfterTaskReschedule, Announce],
   );
 
   const resizeTask = useCallback(
     (taskId: string, deltaEndDays: number) => {
-      if (ReadOnly || mergedConfig.allowDragResize === false) return;
+      if (ReadOnly || mergedConfig.allowDragResize === false || !Number.isFinite(deltaEndDays) || deltaEndDays === 0) return;
       const target = tasks.find((t) => t.ID === taskId);
       if (!target) return;
       const candidateEnd = AddDays(target.EndDate, deltaEndDays);
@@ -275,13 +351,14 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     [ReadOnly, mergedConfig.allowDragResize, tasks, OnBeforeTaskResize, OnAfterTaskResize, Announce],
   );
 
-  const adjustProgress = useCallback(
-    (taskId: string, deltaPct: number) => {
+  const setProgress = useCallback(
+    (taskId: string, nextPct: number) => {
       if (ReadOnly) return;
       const target = tasks.find((t) => t.ID === taskId);
       if (!target) return;
       const oldPct = target.ProgressPct ?? 0;
-      const newPct = ClampNumber(oldPct + deltaPct, 0, 100);
+      const newPct = ClampNumber(Math.round(nextPct), 0, 100);
+      if (newPct === oldPct) return;
       const before = new BeforeTaskProgressChangeEventArgs(GANTT_SOURCE, taskId, oldPct, newPct);
       OnBeforeTaskProgressChange?.(before);
       if (before.Cancel) return;
@@ -289,6 +366,15 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       Announce(`${target.Name} progress ${newPct}%`);
     },
     [ReadOnly, tasks, OnBeforeTaskProgressChange, Announce],
+  );
+
+  const adjustProgress = useCallback(
+    (taskId: string, deltaPct: number) => {
+      const target = tasks.find((t) => t.ID === taskId);
+      if (!target) return;
+      setProgress(taskId, (target.ProgressPct ?? 0) + deltaPct);
+    },
+    [tasks, setProgress],
   );
 
   const createLink = useCallback(
@@ -320,6 +406,61 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     },
     [ReadOnly, mergedConfig.allowLinkEditing, links, OnBeforeLinkDelete, OnAfterLinkDelete, Announce],
   );
+
+  const selectTask = useCallback(
+    (taskId: string) => {
+      CommitSelection([taskId]);
+    },
+    [CommitSelection],
+  );
+
+  // Window pointer tracking for drag-reschedule, resize, progress, link, and splitter
+  useEffect(() => {
+    if (!dragState) return;
+    const handlePointerMove = (e: PointerEvent) => {
+      const current = dragStateRef.current;
+      if (!current || !Number.isFinite(e.clientX) || !Number.isFinite(current.StartClientX)) return;
+      const deltaPx = e.clientX - current.StartClientX;
+      if (current.Mode === 'split') {
+        setSplitWidthPx(ClampNumber(current.StartSplitWidth + deltaPx, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_WIDTH_PX));
+        return;
+      }
+      setDragState({ ...current, DeltaPx: deltaPx });
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      const current = dragStateRef.current;
+      setDragState(null);
+      if (!current || current.Mode === 'split') return;
+      const deltaPx =
+        Number.isFinite(e.clientX) && Number.isFinite(current.StartClientX)
+          ? e.clientX - current.StartClientX
+          : current.DeltaPx;
+      if (!Number.isFinite(deltaPx)) return;
+      const deltaDays = Math.round(deltaPx / Math.max(0.5, viewport.PixelsPerDay));
+      if (current.Mode === 'move' && deltaDays !== 0) {
+        rescheduleTask(current.TaskId, deltaDays);
+      } else if (current.Mode === 'resize' && deltaDays !== 0) {
+        resizeTask(current.TaskId, deltaDays);
+      } else if (current.Mode === 'progress' && current.BarWidthPx > 0) {
+        const target = tasks.find((t) => t.ID === current.TaskId);
+        const startRatio = (target?.ProgressPct ?? 0) / 100;
+        const nextRatio = ClampNumber(startRatio + deltaPx / current.BarWidthPx, 0, 1);
+        setProgress(current.TaskId, Math.round(nextRatio * 100));
+      } else if (current.Mode === 'link') {
+        const el = e.target instanceof Element ? e.target.closest('[data-gantt-task-id]') : null;
+        const targetId = el?.getAttribute('data-gantt-task-id');
+        if (targetId && targetId !== current.TaskId) {
+          createLink(current.TaskId, targetId, 'FS', 0);
+        }
+      }
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+    };
+  }, [Boolean(dragState), viewport.PixelsPerDay, rescheduleTask, resizeTask, setProgress, createLink, tasks]);
 
   const handleExport = useCallback(
     (format: DisplayExportFormat): string => {
@@ -353,9 +494,18 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       FitToView: () => setZoomLevel('fit_all'),
       ZoomIn: () => shiftZoom(-1),
       ZoomOut: () => shiftZoom(1),
-      SelectItems: (keys) => setSelectedTaskId(keys[0] ?? null),
-      ClearSelection: () => { setSelectedTaskId(null); setSelectedLinkId(null); setPendingLinkFromId(null); },
-      ExpandAll: () => setCollapsedIds(new Set()),
+      SelectItems: (keys) => {
+        CommitSelection(keys.slice(0, 1));
+      },
+      ClearSelection: () => {
+        CommitSelection([]);
+        setSelectedLinkId(null);
+        setPendingLinkFromId(null);
+      },
+      ExpandAll: () => {
+        setCollapsedIds(new Set());
+        setCollapsedSwimlanes(new Set());
+      },
       CollapseAll: () => setCollapsedIds(new Set(wbsNodes.filter((n) => n.IsSummary).map((n) => n.ID))),
       Export: handleExport,
       GetState: () => ({
@@ -375,7 +525,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
         OnStateChange?.(new DisplayStateChangeEventArgs(GANTT_SOURCE, state));
       },
     }),
-    [extracted.Tasks, shiftZoom, wbsNodes, handleExport, zoomLevel, splitWidthPx, collapsedIds, selectedTaskId, OnStateChange],
+    [extracted.Tasks, shiftZoom, CommitSelection, wbsNodes, handleExport, zoomLevel, splitWidthPx, collapsedIds, selectedTaskId, OnStateChange],
   );
 
   const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>, node: GanttWbsNode) => {
@@ -387,7 +537,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       if (node.IsSummary) toggleCollapse(node.ID);
-      else setSelectedTaskId(node.ID);
+      else selectTask(node.ID);
       return;
     }
     if (event.key === 'ArrowRight' && event.altKey) {
@@ -431,16 +581,28 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       }
       return;
     }
-    if (event.key === 'Delete' && selectedLinkId) {
+    if ((event.key === 'Delete' || event.key === 'Backspace') && selectedLinkId) {
       event.preventDefault();
       deleteLink(selectedLinkId);
     }
   };
 
-  const chartHeight = HEADER_HEIGHT_PX + Math.max(1, visibleNodes.length) * ROW_HEIGHT_PX;
+  const renderLeftColumnCell = (colName: string, node: GanttWbsNode) => {
+    const lower = colName.toLowerCase();
+    const meta = extracted.MetaById.get(node.ID);
+    if (lower === 'duration') return node.IsMilestone ? '◆' : `${node.DurationDays}d`;
+    if (lower === 'progress') return `${node.ProgressPct}%`;
+    if (lower === 'assignee') return node.Assignee ?? '—';
+    if (lower === 'effort') return node.EffortHours > 0 ? `${node.EffortHours}h` : '—';
+    if (lower === 'status') {
+      return meta?.Status ? <span className="mj-display-badge">{meta.Status}</span> : '—';
+    }
+    return meta?.Record ? ReadFieldText(meta.Record, colName, '—') : '—';
+  };
+
+  const chartHeight = HEADER_HEIGHT_PX + Math.max(1, displayRows.length) * ROW_HEIGHT_PX;
   const chartWidth = Math.max(480, viewport.TotalWidthPx);
 
-  // Build non-working day bands for shading
   const holidayBands = useMemo(() => {
     const bands: number[] = [];
     const totalDays = Math.min(365, Math.ceil((viewport.WindowEnd.getTime() - viewport.WindowStart.getTime()) / 86_400_000));
@@ -460,6 +622,8 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     n.IsCritical ? 'Critical' : 'Normal',
     n.Variance?.Label ?? '',
   ]);
+
+  const extraColumns = leftColumns.filter((c) => c.toLowerCase() !== 'name');
 
   return (
     <div id={Id} data-testid={TestId} className={`mj-display-root${ClassName ? ` ${ClassName}` : ''}`} style={Style}>
@@ -506,18 +670,62 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                   height: `${HEADER_HEIGHT_PX}px`,
                   display: 'flex',
                   alignItems: 'center',
+                  justifyContent: 'space-between',
                   padding: '0 10px',
                   fontWeight: 600,
                   fontSize: '0.75rem',
                   borderBottom: '1px solid var(--mj-display-border-strong)',
                   background: 'var(--mj-display-bg-elevated)',
+                  gap: '8px',
                 }}
               >
-                Task / WBS
+                <span>Task / WBS</span>
+                <span style={{ display: 'flex', gap: '8px', color: 'var(--mj-display-text-muted)' }}>
+                  {extraColumns.map((col) => (
+                    <span key={col}>{col}</span>
+                  ))}
+                </span>
               </div>
-              {visibleNodes.map((node) => {
+              {displayRows.map((row) => {
+                if (row.Kind === 'swimlane') {
+                  const collapsed = collapsedSwimlanes.has(row.Label);
+                  return (
+                    <div
+                      key={row.Key}
+                      role="row"
+                      style={{
+                        height: `${ROW_HEIGHT_PX}px`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        padding: '0 10px',
+                        fontWeight: 600,
+                        fontSize: '0.75rem',
+                        background: 'var(--mj-display-bg-subtle)',
+                        borderBottom: '1px solid var(--mj-display-border)',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="mj-display-btn"
+                        aria-expanded={!collapsed}
+                        onClick={() =>
+                          setCollapsedSwimlanes((prev) => {
+                            const next = new Set(prev);
+                            if (next.has(row.Label)) next.delete(row.Label);
+                            else next.add(row.Label);
+                            return next;
+                          })
+                        }
+                      >
+                        {collapsed ? '▸' : '▾'} {row.Label} ({row.Count})
+                      </button>
+                    </div>
+                  );
+                }
+                const node = row.Node;
                 const isSelected = selectedTaskId === node.ID;
                 const isCollapsed = collapsedIds.has(node.ID);
+                const status = extracted.MetaById.get(node.ID)?.Status;
                 return (
                   <div
                     key={node.ID}
@@ -526,7 +734,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                     tabIndex={0}
                     aria-selected={isSelected}
                     aria-expanded={node.IsSummary ? !isCollapsed : undefined}
-                    onClick={() => setSelectedTaskId(node.ID)}
+                    onClick={() => selectTask(node.ID)}
                     onKeyDown={(e) => handleRowKeyDown(e, node)}
                     style={{
                       height: `${ROW_HEIGHT_PX}px`,
@@ -561,9 +769,14 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                       <span style={{ fontWeight: node.IsSummary ? 600 : 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {node.Name}
                       </span>
+                      {mergedConfig.statusField && status && !extraColumns.some((c) => c.toLowerCase() === 'status') && (
+                        <span className="mj-display-badge">{status}</span>
+                      )}
                     </span>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--mj-display-text-muted)', flexShrink: 0 }}>
-                      {node.IsMilestone ? '◆' : `${node.DurationDays}d`} · {node.ProgressPct}%
+                    <span style={{ display: 'flex', gap: '6px', fontSize: '0.7rem', color: 'var(--mj-display-text-muted)', flexShrink: 0 }}>
+                      {extraColumns.map((col) => (
+                        <span key={`${node.ID}-${col}`}>{renderLeftColumnCell(col, node)}</span>
+                      ))}
                     </span>
                   </div>
                 );
@@ -579,6 +792,18 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
               aria-valuemax={MAX_SPLIT_WIDTH_PX}
               aria-valuenow={splitWidthPx}
               tabIndex={0}
+              onPointerDown={(e: ReactPointerEvent<HTMLDivElement>) => {
+                e.preventDefault();
+                setDragState({
+                  Mode: 'split',
+                  TaskId: '',
+                  StartClientX: e.clientX,
+                  StartSplitWidth: splitWidthPx,
+                  BarStartX: 0,
+                  BarWidthPx: 0,
+                  DeltaPx: 0,
+                });
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'ArrowLeft') setSplitWidthPx((w) => ClampNumber(w - 20, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_WIDTH_PX));
                 if (e.key === 'ArrowRight') setSplitWidthPx((w) => ClampNumber(w + 20, MIN_SPLIT_WIDTH_PX, MAX_SPLIT_WIDTH_PX));
@@ -594,7 +819,6 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                 role="img"
                 aria-label={`${AriaLabel} timeline bars`}
               >
-                {/* Weekend / holiday bands */}
                 {holidayBands.map((dayIdx) => (
                   <rect
                     key={`hol-${dayIdx}`}
@@ -606,11 +830,9 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                   />
                 ))}
 
-                {/* Header divider */}
                 <rect x={0} y={0} width={chartWidth} height={HEADER_HEIGHT_PX} fill="var(--mj-display-bg-elevated)" />
                 <line x1={0} y1={HEADER_HEIGHT_PX} x2={chartWidth} y2={HEADER_HEIGHT_PX} stroke="var(--mj-display-border-strong)" />
 
-                {/* Today marker line */}
                 {mergedConfig.showTodayMarker !== false && viewport.TodayMarkerX !== null && (
                   <line
                     x1={viewport.TodayMarkerX}
@@ -623,66 +845,103 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                   />
                 )}
 
-                {/* Bezier dependency arrows */}
                 {mergedConfig.showDependencies !== false &&
                   links.map((link) => {
                     const fromIdx = rowIndexById.get(link.PredecessorID);
                     const toIdx = rowIndexById.get(link.SuccessorID);
                     if (fromIdx === undefined || toIdx === undefined) return null;
-                    const fromNode = visibleNodes[fromIdx]!;
-                    const toNode = visibleNodes[toIdx]!;
+                    const fromRow = displayRows[fromIdx];
+                    const toRow = displayRows[toIdx];
+                    if (fromRow?.Kind !== 'task' || toRow?.Kind !== 'task') return null;
+                    const fromNode = fromRow.Node;
+                    const toNode = toRow.Node;
                     const fx = DateToPixelX(fromNode.StartDate, viewport.WindowStart, viewport.PixelsPerDay);
-                    const fw = Math.max(8, fromNode.DurationDays * viewport.PixelsPerDay);
+                    const fw = Math.max(8, CalendarDayDelta(fromNode.StartDate, fromNode.EndDate) * viewport.PixelsPerDay);
                     const tx = DateToPixelX(toNode.StartDate, viewport.WindowStart, viewport.PixelsPerDay);
-                    const tw = Math.max(8, toNode.DurationDays * viewport.PixelsPerDay);
+                    const tw = Math.max(8, CalendarDayDelta(toNode.StartDate, toNode.EndDate) * viewport.PixelsPerDay);
                     const d = BuildBezierLinkPath(
                       link.Type,
                       { X: fx, Width: fw, CenterY: HEADER_HEIGHT_PX + fromIdx * ROW_HEIGHT_PX + ROW_HEIGHT_PX / 2 },
                       { X: tx, Width: tw, CenterY: HEADER_HEIGHT_PX + toIdx * ROW_HEIGHT_PX + ROW_HEIGHT_PX / 2 },
                     );
                     const isCritical = mergedConfig.showCriticalPath !== false && criticalLinkSet.has(link.ID);
+                    const isSelectedLink = selectedLinkId === link.ID;
                     return (
                       <path
                         key={link.ID}
                         d={d}
                         fill="none"
                         stroke={isCritical ? 'var(--mj-display-gantt-critical-link)' : 'var(--mj-display-border-strong)'}
-                        strokeWidth={selectedLinkId === link.ID ? 3 : isCritical ? 2 : 1.5}
+                        strokeWidth={isSelectedLink ? 3 : isCritical ? 2 : 1.5}
                         data-critical={isCritical ? 'true' : 'false'}
-                        style={{ cursor: 'pointer' }}
+                        data-link-id={link.ID}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Dependency link from ${fromNode.Name} to ${toNode.Name} (${link.Type})${isCritical ? ', critical' : ''}`}
+                        aria-pressed={isSelectedLink}
+                        style={{ cursor: 'pointer', pointerEvents: 'stroke' }}
                         onClick={() => setSelectedLinkId(link.ID)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setSelectedLinkId(link.ID);
+                          } else if (e.key === 'Delete' || e.key === 'Backspace') {
+                            e.preventDefault();
+                            deleteLink(link.ID);
+                          }
+                        }}
                       />
                     );
                   })}
 
-                {/* Task bars, summary bars, baseline ghost bars, and diamond milestones */}
-                {visibleNodes.map((node, idx) => {
+                {displayRows.map((row, idx) => {
                   const rowY = HEADER_HEIGHT_PX + idx * ROW_HEIGHT_PX;
+                  if (row.Kind === 'swimlane') {
+                    return (
+                      <rect
+                        key={row.Key}
+                        x={0}
+                        y={rowY}
+                        width={chartWidth}
+                        height={ROW_HEIGHT_PX}
+                        fill="var(--mj-display-bg-subtle)"
+                      />
+                    );
+                  }
+                  const node = row.Node;
                   const barY = rowY + (ROW_HEIGHT_PX - BAR_HEIGHT_PX) / 2;
-                  const x = DateToPixelX(node.StartDate, viewport.WindowStart, viewport.PixelsPerDay);
-                  const w = Math.max(10, node.DurationDays * viewport.PixelsPerDay);
+                  const baseX = DateToPixelX(node.StartDate, viewport.WindowStart, viewport.PixelsPerDay);
+                  const baseW = Math.max(10, CalendarDayDelta(node.StartDate, node.EndDate) * viewport.PixelsPerDay);
+                  const dragPreviewMove = dragState?.Mode === 'move' && dragState.TaskId === node.ID ? dragState.DeltaPx : 0;
+                  const dragPreviewResize = dragState?.Mode === 'resize' && dragState.TaskId === node.ID ? dragState.DeltaPx : 0;
+                  const x = baseX + dragPreviewMove;
+                  const w = Math.max(10, baseW + dragPreviewResize);
                   const isCrit = mergedConfig.showCriticalPath !== false && node.IsCritical;
                   const rawTask = tasks.find((t) => t.ID === node.ID);
+                  const colorKey = extracted.MetaById.get(node.ID)?.ColorKey;
+                  const colorFill = colorKey && colorKeyIndex.has(colorKey)
+                    ? GetSeriesColorToken(colorKeyIndex.get(colorKey)!)
+                    : null;
 
                   const fill = node.IsSummary
                     ? 'var(--mj-display-gantt-summary-bg)'
                     : isCrit
                       ? 'var(--mj-display-gantt-critical-bg)'
-                      : 'var(--mj-display-gantt-bar-bg)';
+                      : colorFill ?? 'var(--mj-display-gantt-bar-bg)';
+
+                  const progressW = (w * node.ProgressPct) / 100;
 
                   return (
-                    <g key={node.ID}>
+                    <g key={node.ID} data-gantt-task-id={node.ID}>
                       <line x1={0} y1={rowY + ROW_HEIGHT_PX} x2={chartWidth} y2={rowY + ROW_HEIGHT_PX} stroke="var(--mj-display-border)" />
 
-                      {/* Baseline ghost bar */}
                       {mergedConfig.showBaselines !== false && rawTask?.BaselineStartDate && rawTask.BaselineEndDate && (
                         <rect
                           x={DateToPixelX(rawTask.BaselineStartDate, viewport.WindowStart, viewport.PixelsPerDay)}
                           y={barY + BAR_HEIGHT_PX - 4}
                           width={Math.max(
                             8,
-                            Math.round((rawTask.BaselineEndDate.getTime() - rawTask.BaselineStartDate.getTime()) / 86_400_000) *
-                              viewport.PixelsPerDay,
+                            CalendarDayDelta(rawTask.BaselineStartDate, rawTask.BaselineEndDate) * viewport.PixelsPerDay,
                           )}
                           height={4}
                           rx={2}
@@ -697,7 +956,11 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                           role="button"
                           tabIndex={0}
                           aria-label={`Milestone ${node.Name}`}
-                          onClick={() => setSelectedTaskId(node.ID)}
+                          onClick={() => selectTask(node.ID)}
+                          onPointerDown={(e) => {
+                            if (ReadOnly || mergedConfig.allowDragReschedule === false) return;
+                            setDragState({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                          }}
                           onKeyDown={(e) => handleRowKeyDown(e as unknown as ReactKeyboardEvent<HTMLElement>, node)}
                         />
                       ) : RenderTaskBar ? (
@@ -708,23 +971,77 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                         <g
                           role="button"
                           tabIndex={0}
+                          data-gantt-bar={node.ID}
                           aria-label={`${node.Name}, ${node.DurationDays} days, ${node.ProgressPct}% complete${isCrit ? ', critical path' : ''}${node.Variance ? `, ${node.Variance.Label}` : ''}`}
-                          onClick={() => setSelectedTaskId(node.ID)}
+                          onClick={() => selectTask(node.ID)}
+                          onPointerDown={(e) => {
+                            if (ReadOnly || mergedConfig.allowDragReschedule === false) return;
+                            setDragState({ Mode: 'move', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                          }}
                           onKeyDown={(e) => handleRowKeyDown(e as unknown as ReactKeyboardEvent<HTMLElement>, node)}
+                          style={{ cursor: ReadOnly || mergedConfig.allowDragReschedule === false ? 'pointer' : 'grab' }}
                         >
                           <rect x={x} y={barY} width={w} height={BAR_HEIGHT_PX} rx={4} fill={fill} />
                           {node.ProgressPct > 0 && (
                             <rect
                               x={x}
                               y={barY}
-                              width={(w * node.ProgressPct) / 100}
+                              width={progressW}
                               height={BAR_HEIGHT_PX}
                               rx={4}
                               fill="var(--mj-display-gantt-bar-progress-bg)"
                             />
                           )}
+                          {/* Pointer progress drag handle */}
+                          {!ReadOnly && (
+                            <circle
+                              cx={x + progressW}
+                              cy={barY + BAR_HEIGHT_PX}
+                              r={4}
+                              fill="var(--mj-display-accent)"
+                              data-gantt-progress-handle={node.ID}
+                              style={{ cursor: 'ew-resize' }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                setDragState({ Mode: 'progress', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                              }}
+                            />
+                          )}
+                          {/* Pointer resize handle on right edge */}
+                          {!ReadOnly && mergedConfig.allowDragResize !== false && (
+                            <rect
+                              x={x + w - RESIZE_HANDLE_PX}
+                              y={barY}
+                              width={RESIZE_HANDLE_PX}
+                              height={BAR_HEIGHT_PX}
+                              rx={2}
+                              fill="transparent"
+                              data-gantt-resize-handle={node.ID}
+                              style={{ cursor: 'ew-resize' }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                setDragState({ Mode: 'resize', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                              }}
+                            />
+                          )}
+                          {/* Pointer link connector dot */}
+                          {!ReadOnly && mergedConfig.allowLinkEditing !== false && (
+                            <circle
+                              cx={x + w + 6}
+                              cy={barY + BAR_HEIGHT_PX / 2}
+                              r={4}
+                              fill="var(--mj-display-bg-elevated)"
+                              stroke="var(--mj-display-border-strong)"
+                              data-gantt-link-handle={node.ID}
+                              style={{ cursor: 'crosshair' }}
+                              onPointerDown={(e) => {
+                                e.stopPropagation();
+                                setDragState({ Mode: 'link', TaskId: node.ID, StartClientX: e.clientX, StartSplitWidth: splitWidthPx, BarStartX: baseX, BarWidthPx: baseW, DeltaPx: 0 });
+                              }}
+                            />
+                          )}
                           {node.Variance && (
-                            <text x={x + w + 6} y={barY + 14} fontSize={10} fill="var(--mj-display-text-muted)">
+                            <text x={x + w + 14} y={barY + 14} fontSize={10} fill="var(--mj-display-text-muted)">
                               {node.Variance.Label}
                             </text>
                           )}

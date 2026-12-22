@@ -56,6 +56,7 @@ export function RecordCard(props: RecordCardProps) {
   const badge = resolvedTemplate?.BadgeField ? ReadFieldText(Record, resolvedTemplate.BadgeField) : '';
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.target !== event.currentTarget) return;
     if (event.key === 'Enter') {
       event.preventDefault();
       OnActivate?.(Record, RecordKey);

@@ -37,6 +37,7 @@ import {
   ResolveDatasetSchema,
   ToFiniteNumber,
 } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, ScreenReaderDataTable, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const GRAPH_SOURCE = 'GraphDisplay';
@@ -62,6 +63,7 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
     Data,
     Schema,
     Config,
+    SelectedKeys,
     Nodes: explicitNodes,
     Edges: explicitEdges,
     RenderEmpty,
@@ -76,6 +78,8 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
     OnBeforeGraphEdgeSelect,
     OnBeforeGraphLayoutChange,
     OnBeforeGraphHopChange,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -89,14 +93,20 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    GRAPH_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const [layoutMode, setLayoutMode] = useState<GraphLayoutMode>(mergedConfig.layoutMode ?? 'force');
   const [hiddenCategories, setHiddenCategories] = useState<string[]>(() => [...(mergedConfig.hiddenCategories ?? [])]);
   const [focusNodeId, setFocusNodeId] = useState<string | null>(mergedConfig.focusNodeId ?? null);
   const [maxHops, setMaxHops] = useState<number>(mergedConfig.maxHops ?? 2);
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [zoomScale, setZoomScale] = useState(1);
   const [, setRefreshTick] = useState(0);
+  const selectedNodeId = useMemo(() => Array.from(ActiveSelectedKeys)[0] ?? null, [ActiveSelectedKeys]);
 
   const extracted = useMemo(() => {
     if (explicitNodes && explicitEdges) {
@@ -112,13 +122,23 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
       if (!s || !t) return;
       const cat = mergedConfig.nodeCategoryField ? (ReadFieldText(rec, mergedConfig.nodeCategoryField) || undefined) : undefined;
       const w = mergedConfig.nodeWeightField ? (ToFiniteNumber(ReadFieldValue(rec, mergedConfig.nodeWeightField)) ?? undefined) : undefined;
-      if (!nodeMap.has(s)) nodeMap.set(s, { ID: s, Label: s, Category: cat, Weight: w });
-      if (!nodeMap.has(t)) nodeMap.set(t, { ID: t, Label: t, Category: cat, Weight: w });
+      if (!nodeMap.has(s)) {
+        const sLabel = mergedConfig.nodeLabelField ? (ReadFieldText(rec, mergedConfig.nodeLabelField) || s) : s;
+        nodeMap.set(s, { ID: s, Label: sLabel, Category: cat, Weight: w });
+      }
+      if (!nodeMap.has(t)) {
+        const tLabel = mergedConfig.nodeLabelField ? (ReadFieldText(rec, mergedConfig.nodeLabelField) || t) : t;
+        nodeMap.set(t, { ID: t, Label: tLabel, Category: cat, Weight: w });
+      }
+      const edgeWeight = mergedConfig.edgeWeightField
+        ? (ToFiniteNumber(ReadFieldValue(rec, mergedConfig.edgeWeightField)) ?? undefined)
+        : undefined;
       edges.push({
         ID: `edge-${idx}-${s}-${t}`,
         SourceID: s,
         TargetID: t,
         Label: mergedConfig.edgeLabelField ? (ReadFieldText(rec, mergedConfig.edgeLabelField) || undefined) : undefined,
+        Weight: edgeWeight,
         Directed: mergedConfig.directedEdges !== false,
       });
     });
@@ -175,11 +195,11 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
       const before = new BeforeGraphNodeSelectEventArgs(GRAPH_SOURCE, node.ID, node.Label);
       OnBeforeGraphNodeSelect?.(before);
       if (before.Cancel) return;
-      setSelectedNodeId(node.ID);
+      if (!CommitSelection([node.ID])) return;
       OnAfterGraphNodeSelect?.(new AfterGraphNodeSelectEventArgs(GRAPH_SOURCE, node.ID, node.Label));
       Announce(`Selected graph node ${node.Label} (degree ${node.Degree})`);
     },
-    [OnBeforeGraphNodeSelect, OnAfterGraphNodeSelect, Announce],
+    [OnBeforeGraphNodeSelect, CommitSelection, OnAfterGraphNodeSelect, Announce],
   );
 
   const selectEdge = useCallback(
@@ -211,12 +231,12 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
       FitToView: () => { setZoomScale(1); setFocusNodeId(null); },
       ZoomIn: () => setZoomScale((z) => ClampNumber(Number((z + 0.2).toFixed(2)), 0.5, 3)),
       ZoomOut: () => setZoomScale((z) => ClampNumber(Number((z - 0.2).toFixed(2)), 0.5, 3)),
-      SelectItems: (keys) => setSelectedNodeId(keys[0] ?? null),
-      ClearSelection: () => { setSelectedNodeId(null); setFocusNodeId(null); },
+      SelectItems: (keys) => { CommitSelection(keys.slice(0, 1)); },
+      ClearSelection: () => { CommitSelection([]); setFocusNodeId(null); },
       ExpandAll: () => setHiddenCategories([]),
-      CollapseAll: () => undefined,
+      CollapseAll: () => setHiddenCategories(categories.slice(1)),
       Export: handleExport,
-      GetState: () => ({ LayoutMode: layoutMode, HiddenCategories: hiddenCategories, FocusNodeId: focusNodeId, MaxHops: maxHops, ZoomScale: zoomScale }),
+      GetState: () => ({ LayoutMode: layoutMode, HiddenCategories: hiddenCategories, FocusNodeId: focusNodeId, MaxHops: maxHops, ZoomScale: zoomScale, SelectedNodeId: selectedNodeId }),
       ApplyState: (state) => {
         if (state['LayoutMode'] === 'force' || state['LayoutMode'] === 'circular' || state['LayoutMode'] === 'hierarchy' || state['LayoutMode'] === 'grid') {
           setLayoutMode(state['LayoutMode']);
@@ -228,7 +248,7 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
         OnStateChange?.(new DisplayStateChangeEventArgs(GRAPH_SOURCE, state));
       },
     }),
-    [handleExport, layoutMode, hiddenCategories, focusNodeId, maxHops, zoomScale, OnStateChange],
+    [CommitSelection, categories, handleExport, layoutMode, hiddenCategories, focusNodeId, maxHops, zoomScale, selectedNodeId, OnStateChange],
   );
 
   const catColorIndex = (cat?: string) => Math.max(0, categories.indexOf(cat ?? 'Default'));
@@ -276,15 +296,30 @@ export const GraphDisplay = forwardRef<DisplayWidgetHandle, GraphDisplayProps>(f
               </defs>
               {layout.Edges.map((edge) => {
                 const isActive = selectedNodeId === edge.SourceID || selectedNodeId === edge.TargetID;
+                const weightStroke = edge.Weight ? ClampNumber(edge.Weight, 1, 5) : 1.5;
                 return (
-                  <g key={edge.ID} onClick={() => selectEdge(edge.ID, edge.SourceID, edge.TargetID)} style={{ cursor: 'pointer' }}>
+                  <g
+                    key={edge.ID}
+                    role="button"
+                    tabIndex={0}
+                    data-edge-id={edge.ID}
+                    aria-label={`Edge from ${edge.SourceID} to ${edge.TargetID}${edge.Label ? `: ${edge.Label}` : ''}`}
+                    onClick={() => selectEdge(edge.ID, edge.SourceID, edge.TargetID)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        selectEdge(edge.ID, edge.SourceID, edge.TargetID);
+                      }
+                    }}
+                    style={{ cursor: 'pointer' }}
+                  >
                     <line
                       x1={edge.X1}
                       y1={edge.Y1}
                       x2={edge.X2}
                       y2={edge.Y2}
                       stroke={isActive ? 'var(--mj-display-graph-edge-active)' : 'var(--mj-display-graph-edge)'}
-                      strokeWidth={isActive ? 2.5 : 1.5}
+                      strokeWidth={isActive ? Math.max(2.5, weightStroke) : weightStroke}
                       markerEnd={edge.Directed !== false && mergedConfig.directedEdges !== false ? 'url(#mj-graph-arrow)' : undefined}
                     />
                     {mergedConfig.showEdgeLabels !== false && edge.Label && (

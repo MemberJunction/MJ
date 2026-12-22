@@ -24,6 +24,7 @@ import {
 import { EscapeCsvCell } from '../core/export-utils.js';
 import type { CommonDisplayWidgetProps, DisplayWidgetHandle } from '../core/handle.js';
 import { ResolveDatasetSchema } from '../core/record-utils.js';
+import { UseSelectionController } from '../core/selection.js';
 import { LiveRegion, UseLiveAnnouncement } from '../core/sr-table.js';
 
 const PIVOT_SOURCE = 'PivotTable';
@@ -43,6 +44,7 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
     Data,
     Schema,
     Config,
+    SelectedKeys,
     RenderCell,
     RenderEmpty,
     EmptyLabel = 'No pivot data available.',
@@ -54,6 +56,8 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
     OnBeforePivotRowToggle,
     OnBeforePivotCellClick,
     OnAfterPivotCellClick,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
     OnBeforeExport,
     OnAfterExport,
     OnStateChange,
@@ -66,6 +70,12 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
   );
   const resolvedSchema = useMemo(() => ResolveDatasetSchema(Data, Schema), [Data, Schema]);
   const { Announcement, Announce } = UseLiveAnnouncement(OnAnnouncement);
+  const { ActiveSelectedKeys, CommitSelection } = UseSelectionController(
+    PIVOT_SOURCE,
+    SelectedKeys,
+    OnBeforeSelectionChange,
+    OnAfterSelectionChange,
+  );
 
   const [collapsedRowKeys, setCollapsedRowKeys] = useState<string[]>(() => [
     ...(mergedConfig.collapsedRowKeys ?? []),
@@ -128,10 +138,12 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
       const before = new BeforePivotCellClickEventArgs(PIVOT_SOURCE, rowKey, columnKey, metricLabel, value);
       OnBeforePivotCellClick?.(before);
       if (before.Cancel) return;
+      const cellKey = `${rowKey}::${columnKey}::${metricLabel}`;
+      if (!CommitSelection([cellKey])) return;
       OnAfterPivotCellClick?.(new AfterPivotCellClickEventArgs(PIVOT_SOURCE, rowKey, columnKey, metricLabel, value));
       Announce(`Selected ${metricLabel} at ${rowKey} / ${columnKey}: ${value ?? 'empty'}`);
     },
-    [OnBeforePivotCellClick, OnAfterPivotCellClick, Announce],
+    [OnBeforePivotCellClick, CommitSelection, OnAfterPivotCellClick, Announce],
   );
 
   const handleExport = useCallback(
@@ -157,12 +169,12 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
       FitToView: () => undefined,
       ZoomIn: () => undefined,
       ZoomOut: () => undefined,
-      SelectItems: () => undefined,
-      ClearSelection: () => undefined,
+      SelectItems: (keys) => { CommitSelection(keys); },
+      ClearSelection: () => { CommitSelection([]); },
       ExpandAll: () => setCollapsedRowKeys([]),
       CollapseAll: () => setCollapsedRowKeys(projection.Rows.filter((r) => r.HasChildren).map((r) => r.Key)),
       Export: handleExport,
-      GetState: () => ({ CollapsedRowKeys: collapsedRowKeys }),
+      GetState: () => ({ CollapsedRowKeys: collapsedRowKeys, SelectedKeys: Array.from(ActiveSelectedKeys) }),
       ApplyState: (state) => {
         if (Array.isArray(state['CollapsedRowKeys'])) {
           setCollapsedRowKeys(state['CollapsedRowKeys'] as string[]);
@@ -170,7 +182,19 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
         OnStateChange?.(new DisplayStateChangeEventArgs(PIVOT_SOURCE, state));
       },
     }),
-    [projection.Rows, handleExport, collapsedRowKeys, OnStateChange],
+    [CommitSelection, projection.Rows, handleExport, collapsedRowKeys, ActiveSelectedKeys, OnStateChange],
+  );
+
+  const collapsedColSet = useMemo(
+    () => new Set(mergedConfig.collapsedColumnKeys ?? []),
+    [mergedConfig.collapsedColumnKeys],
+  );
+  const visibleColumnIndices = useMemo(
+    () =>
+      projection.ColumnKeys
+        .map((key, idx) => ({ Key: key, Idx: idx }))
+        .filter((entry) => !collapsedColSet.has(entry.Key)),
+    [projection.ColumnKeys, collapsedColSet],
   );
 
   const getHeatmapRatio = (val: number | null | undefined, mIdx: number): number => {
@@ -194,13 +218,13 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
         RenderEmpty ? RenderEmpty() : <div className="mj-display-empty">{EmptyLabel}</div>
       ) : (
         <div className="mj-grid-scroll">
-          <table className="mj-pivot-table" aria-label={AriaLabel}>
+          <table className="mj-pivot-table" aria-label={AriaLabel} style={mergedConfig.compactCardMode ? { fontSize: '0.75rem' } : undefined}>
             <thead>
               <tr>
                 <th className="mj-grid-th" scope="col">
                   {projection.RowFields.join(' / ') || 'Group'}
                 </th>
-                {projection.ColumnKeys.map((cKey, cIdx) =>
+                {visibleColumnIndices.map(({ Key: cKey, Idx: cIdx }) =>
                   projection.MetricLabels.map((mLabel, mIdx) => (
                     <th key={`${cKey}-${mIdx}`} className="mj-grid-th" scope="col">
                       {(projection.ColumnHeaders[cIdx] ?? [cKey]).join(' / ')}
@@ -237,23 +261,35 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
                       row.RowLabels[row.RowLabels.length - 1] ?? row.Key
                     )}
                   </th>
-                  {projection.ColumnKeys.map((cKey) =>
+                  {visibleColumnIndices.map(({ Key: cKey }) =>
                     projection.MetricLabels.map((mLabel, mIdx) => {
                       const val = row.DisplayCellValues.get(cKey)?.[mIdx] ?? null;
                       const formatted = PivotAggregatorEngine.FormatValue(val, projection.MetricConfigs[mIdx]);
                       const ratio = getHeatmapRatio(val, mIdx);
+                      const cellKey = `${row.Key}::${cKey}::${mLabel}`;
+                      const isSelected = ActiveSelectedKeys.has(cellKey);
                       const cellStyle =
                         cellViz === 'heatmap' && ratio > 0
                           ? {
                               background: `color-mix(in srgb, var(--mj-display-accent) ${Math.round(ratio * 35)}%, var(--mj-bg-surface))`,
+                              cursor: 'pointer',
                             }
-                          : undefined;
+                          : { cursor: 'pointer' };
                       return (
                         <td
                           key={`${row.Key}-${cKey}-${mIdx}`}
-                          className="mj-grid-td"
+                          className={`mj-grid-td${isSelected ? ' mj-grid-row--selected' : ''}`}
                           style={cellStyle}
+                          tabIndex={0}
+                          aria-label={`${row.Key}, ${cKey}, ${mLabel}: ${formatted}`}
+                          aria-selected={isSelected}
                           onClick={() => handleCellClick(row.Key, cKey, mLabel, val)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleCellClick(row.Key, cKey, mLabel, val);
+                            }
+                          }}
                         >
                           {RenderCell ? (
                             RenderCell({ RowKey: row.Key, ColumnKey: cKey, MetricLabel: mLabel, Value: val, Formatted: formatted })
@@ -286,7 +322,7 @@ export const PivotTable = forwardRef<DisplayWidgetHandle, PivotTableProps>(funct
                   <th scope="row" className="mj-grid-td" style={{ textAlign: 'left' }}>
                     Grand Total
                   </th>
-                  {projection.ColumnKeys.map((cKey) =>
+                  {visibleColumnIndices.map(({ Key: cKey }) =>
                     projection.MetricLabels.map((_, mIdx) => (
                       <td key={`gt-${cKey}-${mIdx}`} className="mj-grid-td">
                         {PivotAggregatorEngine.FormatValue(
