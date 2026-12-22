@@ -545,6 +545,7 @@ vi.mock('../lib/sync-metadata-engine', () => ({
     getDelegationSummary(): never[] { return []; }
     removeEntityFromCache(): void {}
     addEntityToCache(): void {}
+    isEntityPreloaded(): boolean { return false; }
   },
 }));
 
