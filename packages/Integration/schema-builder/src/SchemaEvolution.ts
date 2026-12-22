@@ -620,20 +620,31 @@ export class SchemaEvolution {
         const normalized = (sqlType ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
         if (!normalized) return null;
 
-        const tzSuffixMatch = normalized.match(/^(timestamp|time)\s*\(\s*([^)]*)\s*\)\s+(with|without)\s+time\s+zone$/);
-        if (tzSuffixMatch) {
-            return {
-                base: `${tzSuffixMatch[1]} ${tzSuffixMatch[3]} time zone`,
-                args: tzSuffixMatch[2].split(',').map(a => a.trim()),
-            };
+        const openIdx = normalized.indexOf('(');
+        if (openIdx === -1) {
+            if (!/^[a-z][a-z0-9_ ]*$/.test(normalized)) return null;
+            return { base: normalized, args: null };
         }
 
-        const match = normalized.match(/^([a-z][a-z0-9_ ]*?)\s*(?:\(\s*([^)]*)\s*\))?$/);
-        if (!match) return null;
-        return {
-            base: match[1].trim(),
-            args: match[2] !== undefined ? match[2].split(',').map(a => a.trim()) : null,
-        };
+        const closeIdx = normalized.indexOf(')', openIdx + 1);
+        if (closeIdx === -1) return null;
+
+        const rawBase = normalized.slice(0, openIdx).trim();
+        if (!/^[a-z][a-z0-9_ ]*$/.test(rawBase)) return null;
+
+        const argsText = normalized.slice(openIdx + 1, closeIdx);
+        const args = argsText.split(',').map(a => a.trim());
+        const suffix = normalized.slice(closeIdx + 1).trim();
+
+        if (!suffix) {
+            return { base: rawBase, args };
+        }
+
+        if ((rawBase === 'timestamp' || rawBase === 'time') && (suffix === 'with time zone' || suffix === 'without time zone')) {
+            return { base: `${rawBase} ${suffix}`, args };
+        }
+
+        return null;
     }
 
     /**
