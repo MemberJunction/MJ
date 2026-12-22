@@ -384,7 +384,12 @@ describe('LoginScreenEngine', () => {
     });
     expect(tenantOnlyEngine.GetPublicLoginScreen()).toEqual(EMPTY_PUBLIC_LOGIN_SCREEN);
     const resolved = await tenantOnlyEngine.ResolvePublicLoginScreen({ AppSlug: 'unknown-slug', Host: 'unknown.example' });
-    expect(resolved).toEqual({ ...EMPTY_PUBLIC_LOGIN_SCREEN, DisplayName: null, AuthProviders: SAMPLE_PROVIDERS });
+    expect(resolved).toEqual({
+      ...EMPTY_PUBLIC_LOGIN_SCREEN,
+      DisplayName: null,
+      AuthProviders: SAMPLE_PROVIDERS,
+      ExplorerUrl: null,
+    });
   });
 
   it('resolves ?appSlug= matching an Active Brand, merging Brand Kit seeds and logos with theme design', async () => {
