@@ -432,6 +432,9 @@ async function executeSingleSqlAttempt(
   let attemptConnectionSource = connectionSource;
   let heldPoolConn: PoolAcquiredConnection | null = null;
   let wasStamped = false;
+  let activeRequest: sql.Request | null = null;
+  let queryInFlight = false;
+  let queryPromise: Promise<sql.IResult<any>> | null = null;
 
   try {
     if (needsConnectionHygienePin && poolSupportsAcquire) {
@@ -443,6 +446,7 @@ async function executeSingleSqlAttempt(
     }
 
     const { request, processedQuery } = buildRequest(attemptConnectionSource, query, parameters);
+    activeRequest = request;
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
       const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
@@ -464,15 +468,18 @@ async function executeSingleSqlAttempt(
           );
       wasStamped = finalQuery !== processedQuery;
     }
-    const queryPromise = options?.timeoutMs
+    const rawQueryPromise = options?.timeoutMs
       ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
       : request.query(finalQuery);
+    queryInFlight = true;
+    queryPromise = rawQueryPromise.finally(() => {
+      queryInFlight = false;
+    });
 
     if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
       const literalSQL = options.literalSQL;
-      const [result] = await Promise.all([
-        queryPromise,
-        context.logSqlStatement(
+      const logPromise = Promise.resolve().then(() =>
+        context.logSqlStatement!(
           literalSQL ?? query,
           literalSQL ? undefined : parameters,
           options.description,
@@ -481,20 +488,32 @@ async function executeSingleSqlAttempt(
           options.simpleSQLFallback,
           options.contextUser
         )
-      ]);
-      return result;
+      );
+      const [queryOutcome, logOutcome] = await Promise.allSettled([queryPromise, logPromise]);
+      if (queryOutcome.status === 'rejected') {
+        throw queryOutcome.reason;
+      }
+      if (logOutcome.status === 'rejected') {
+        throw logOutcome.reason;
+      }
+      return queryOutcome.value;
     }
 
     return await queryPromise;
   } catch (error: unknown) {
-    // Evict any pinned non-transactional connection that timed out, was cancelled, hit a stale socket,
-    // or broke so an in-flight cancel (SentClientRequest) or dead socket can never leak to a future
-    // borrower; and when the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (queryInFlight) {
+      queryPromise?.catch(() => undefined);
+      try {
+        activeRequest?.cancel();
+      } catch {
+        // Ignore cancel errors while unwinding.
+      }
+    }
     if (!isTransaction && heldPoolConn) {
       const errObj = error as { message?: string; code?: string };
       const timedOutOrCancelled =
         errObj?.message === 'Query timeout exceeded' || errObj?.code === 'ECANCEL';
-      if (timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
+      if (queryInFlight || timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
         heldPoolConn.hasError = true;
       } else if (wasStamped) {
         try {
@@ -503,7 +522,6 @@ async function executeSingleSqlAttempt(
             (conn) => new sql.Request(conn)
           );
         } catch {
-          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
           heldPoolConn.hasError = true;
         }
       }
@@ -1574,8 +1592,10 @@ export class SQLServerDataProvider
       const resolved = await scanPromise;
       this._viewColumnOrderCache = resolved;
       if (dbKey !== null) {
-        SQLServerDataProvider._resolvedViewColumnOrderByDbKey.set(dbKey, resolved);
-      } else {
+        if (SQLServerDataProvider._viewColumnOrderCacheByDbKey.get(dbKey) === scanPromise) {
+          SQLServerDataProvider._resolvedViewColumnOrderByDbKey.set(dbKey, resolved);
+        }
+      } else if (SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool) === scanPromise) {
         SQLServerDataProvider._resolvedViewColumnOrderByPool.set(pool, resolved);
       }
     } catch (e) {
@@ -1688,8 +1708,10 @@ export class SQLServerDataProvider
       const resolved = await probePromise;
       this._mstvfCapability = resolved;
       if (mstvfDbKey !== null) {
-        SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
-      } else {
+        if (SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey) === probePromise) {
+          SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
+        }
+      } else if (SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool) === probePromise) {
         SQLServerDataProvider._resolvedMstvfCapabilityByPool.set(pool, resolved);
       }
     } catch {
@@ -4642,21 +4664,13 @@ IF ${varName} IS NOT NULL
     }
     const transaction = this._transaction;
     await this.enqueueTransactionAction('commit', transaction, async () => {
-      await this.waitForActiveRequest();
-      await this.clearRLSSessionContextOnTransaction(transaction);
       try {
+        await this.waitForActiveRequest();
+        await this.clearRLSSessionContextOnTransaction(transaction);
         await transaction.commit();
       } finally {
-        // Ended either way: committed, or doomed by a failed commit. Marked before the handle is
-        // nulled (success) or left for abandon (failure), so the next dequeued ambient query is
-        // rejected rather than run on it.
         this._endedHandles.add(transaction);
       }
-      // Clear the handle only on SUCCESS, and inside the queued action: a query enqueued behind this
-      // commit then finds the handle gone and is rejected with the real cause, instead of reaching
-      // mssql as ENOTBEGUN. On failure the handle must survive so the base class's
-      // AbandonPhysicalTransaction can roll the doomed handle back — nulling it first, as the old
-      // `finally` did, made that abandon a no-op and leaked the server-side transaction (#4447).
       this._transaction = null;
       this.setTransactionActiveState(false);
     });
@@ -4664,14 +4678,13 @@ IF ${varName} IS NOT NULL
 
   protected override async AbandonPhysicalTransaction(): Promise<void> {
     const stale = this._transaction;
+    if (stale) {
+      this._endedHandles.add(stale);
+    }
     this._transaction = null;
     this.setTransactionActiveState(false);
     if (stale) {
       try {
-        // Through the queue, like commit and rollback: the handle is already nulled above, so any
-        // ambient query enqueued behind the failed commit is rejected with the real cause instead of
-        // running on the doomed handle beside this rollback (#4454). Clear SESSION_CONTEXT before
-        // rollback releases the connection back to the pool.
         await this.enqueueTransactionAction('abandon', stale, async () => {
           await this.clearRLSSessionContextOnTransaction(stale);
           await stale.rollback();
@@ -4692,17 +4705,23 @@ IF ${varName} IS NOT NULL
     const transaction = this._transaction;
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
-        await this.waitForActiveRequest();
-        await this.clearRLSSessionContextOnTransaction(transaction);
         try {
+          await this.waitForActiveRequest();
+          await this.clearRLSSessionContextOnTransaction(transaction);
           await transaction.rollback();
         } finally {
           this._endedHandles.add(transaction);
+          if (this._transaction === transaction) {
+            this._transaction = null;
+            this.setTransactionActiveState(false);
+          }
         }
       });
     } finally {
-      this._transaction = null;
-      this.setTransactionActiveState(false);
+      if (this._transaction === transaction) {
+        this._transaction = null;
+        this.setTransactionActiveState(false);
+      }
     }
   }
 

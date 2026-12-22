@@ -677,16 +677,10 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   // ─── State ───────────────────────────────────────────────────────
 
   private _isRunning = false;
-  /**
-   * True from the moment RunPipelineBatch begins until its outer `finally` — the whole pipeline,
-   * not just the DB-mutation window. `_isRunning` is the concurrency MUTEX and is deliberately
-   * released right after ExecuteMigration (the database is consistent from then on), which means
-   * it is false for WriteAdditionalSchemaInfo, RunCodeGen, CompileTypeScript, GitCommitAndPR and
-   * RestartMJAPI — roughly 95% of the pipeline's wall clock. Reporting the mutex as "running" made
-   * the API say no RSU was running while CodeGen was ten minutes in (sandbox, 2026-09-11), and every
-   * consumer that trusted it misjudged the build. Status reports THIS flag; the mutex stays a mutex.
-   */
+  /** True while a RunPipelineBatch execution is active across validation, migrations, CodeGen, compile, git, and restart. */
   private _pipelineActive = false;
+  /** Waiters queued behind the active RunPipelineBatch execution. */
+  private _pipelineWaiters: Array<() => void> = [];
   private _ddlProvider: DatabaseProviderBase | null = null;
   private _codeGenRunner: IRSUCodeGenRunner | null = null;
   private _codeGenOutputPaths: string[] = [];
@@ -1352,33 +1346,50 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
    *   8. ONE git commit (all migration files)
    *   9. Resolve each caller with per-item migration result + shared post-migration result
    */
+  /**
+   * Acquire the pipeline-level lock so concurrent RunPipelineBatch calls execute sequentially.
+   */
+  private async acquirePipelineLock(): Promise<void> {
+    while (this._pipelineActive) {
+      await new Promise<void>((resolve) => {
+        this._pipelineWaiters.push(resolve);
+      });
+    }
+    this._pipelineActive = true;
+  }
+
+  /** Release the pipeline-level lock and wake the next queued caller. */
+  private releasePipelineLock(): void {
+    this._pipelineActive = false;
+    const next = this._pipelineWaiters.shift();
+    if (next) next();
+  }
+
   public async RunPipelineBatch(inputs: RSUPipelineInput[]): Promise<RSUPipelineBatchResult> {
     if (inputs.length === 0) return { Results: [], SuccessCount: 0, FailureCount: 0, TotalCount: 0 };
 
-    this.rsuLog(`═══════════════════════════════════════════════════`);
-    this.rsuLog(`Pipeline batch started — ${inputs.length} input(s)`);
-    for (const input of inputs) {
-      this.rsuLog(`  • ${input.Description} [tables: ${input.AffectedTables.join(', ')}]`);
-    }
+    await this.acquirePipelineLock();
 
-    const sharedSteps: RSUPipelineStep[] = [];
-
-    // U11 — arm the determinate step counter (index of expected total) for this run.
-    this.beginStepTracking(inputs.length);
-    this._pipelineActive = true;
-    this.notifyObserver({
-      Kind: 'run.start',
-      ItemCount: inputs.length,
-      Descriptions: inputs.map((i) => i.Description),
-      AffectedTables: [...new Set(inputs.flatMap((i) => i.AffectedTables))],
-      StepTotal: this._stepTotal ?? 0,
-      CompanyIntegrationIDs: RuntimeSchemaManager.CollectCompanyIntegrationIDs(inputs),
-    });
-
-    // Captured so the `finally` can publish the terminal run boundary on EVERY exit path —
-    // early validation failure, normal completion, or a throw (which leaves it undefined).
     let batchResult: RSUPipelineBatchResult | undefined;
     try {
+      this.rsuLog(`═══════════════════════════════════════════════════`);
+      this.rsuLog(`Pipeline batch started — ${inputs.length} input(s)`);
+      for (const input of inputs) {
+        this.rsuLog(`  • ${input.Description} [tables: ${input.AffectedTables.join(', ')}]`);
+      }
+
+      const sharedSteps: RSUPipelineStep[] = [];
+
+      this.beginStepTracking(inputs.length);
+      this.notifyObserver({
+        Kind: 'run.start',
+        ItemCount: inputs.length,
+        Descriptions: inputs.map((i) => i.Description),
+        AffectedTables: [...new Set(inputs.flatMap((i) => i.AffectedTables))],
+        StepTotal: this._stepTotal ?? 0,
+        CompanyIntegrationIDs: RuntimeSchemaManager.CollectCompanyIntegrationIDs(inputs),
+      });
+
       // Phase 1: Validate
       const validationFailure = await this.validateBatch(inputs, sharedSteps);
       if (validationFailure) {
@@ -1398,7 +1409,7 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       return batchResult;
     } finally {
       this.endStepTracking();
-      this._pipelineActive = false;
+      this.releasePipelineLock();
       this.notifyRunEnd(batchResult, inputs.length);
     }
   }
@@ -1518,28 +1529,20 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       result.CodeGenError =
         sharedSteps.find((s) => s.Name === 'RunCodeGen' && s.Status === 'failed')?.Message ??
         'CodeGen failed after a successful migration — entities may be missing stored procedures/views';
+      this.rsuLog(`CodeGen failed — NOT compiling, NOT committing, and NOT restarting: ${result.CodeGenError}`);
+      return result;
     }
-    if (codegenOk) {
-      const compileOk = await this.runStep('CompileTypeScript', () => this.compileTypeScript(), sharedSteps);
-      result.CompileSucceeded = !!compileOk;
-      if (compileOk) {
-        this.ClearOutOfSync();
-      } else {
-        // STOP HERE. Everything below assumes the tree on disk matches the migrated database, and a
-        // failed compile is exactly the case where it does not:
-        //  - GitCommitAndPR would publish a migration whose generated code never built (its only
-        //    guard was SkipGitCommit, so it ran regardless);
-        //  - RestartMJAPI would bring the API back up on an UNCOMPILED tree.
-        // On the sandbox that combination presented as a 40-minute outage behind a pipeline that
-        // reported itself complete (MJ-RUN-33). The API stays flagged out-of-sync, the pending work
-        // registered above stays Pending (visible and resumable, not consumed until a restart onto a
-        // tree that built), and the caller's result names the step.
-        result.CompileError =
-          sharedSteps.find((s) => s.Name === 'CompileTypeScript' && s.Status === 'failed')?.Message ??
-          'TypeScript compile failed after CodeGen — the API code on disk does not match the migrated database';
-        this.rsuLog(`Compile failed — NOT committing and NOT restarting: ${result.CompileError}`);
-        return result;
-      }
+
+    const compileOk = await this.runStep('CompileTypeScript', () => this.compileTypeScript(), sharedSteps);
+    result.CompileSucceeded = !!compileOk;
+    if (compileOk) {
+      this.ClearOutOfSync();
+    } else {
+      result.CompileError =
+        sharedSteps.find((s) => s.Name === 'CompileTypeScript' && s.Status === 'failed')?.Message ??
+        'TypeScript compile failed after CodeGen — the API code on disk does not match the migrated database';
+      this.rsuLog(`Compile failed — NOT committing and NOT restarting: ${result.CompileError}`);
+      return result;
     }
 
     // Git commit + PR before restart — PM2 restart kills this process
@@ -1732,10 +1735,9 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
 
       lastResult = result;
 
-      // `SuccessCount > 0` means at least one migration committed — replaying the batch would
-      // re-execute it. Report the failure instead of risking a double-apply.
       const failedStep = result.Results.find(r => !r.Success)?.ErrorStep;
-      if (!this.canSafelyRetry(failedStep, result.SuccessCount > 0)) return result;
+      const anyMigrationApplied = result.SuccessCount > 0 || result.Results.some((r) => this.migrationWasApplied(r.Steps));
+      if (!this.canSafelyRetry(failedStep, anyMigrationApplied)) return result;
 
       if (attempt >= maxRetries) {
         console.log(`[RSU] Max retries (${maxRetries}) exhausted — aborting`);
@@ -1865,14 +1867,10 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   private _lockWaiters: Array<() => void> = [];
 
   /**
-   * Acquire the migration lock. If another migration is in progress,
-   * the caller awaits (event-driven, no polling) until the lock is free.
-   * This ensures concurrent RunPipeline calls serialize safely instead
-   * of throwing CONCURRENT errors.
+   * Acquire the migration lock, waiting until the lock is free before claiming it.
    */
   private async acquireLock(): Promise<boolean> {
-    // If lock is held, wait in line (event-driven via promise)
-    if (this._isRunning) {
+    while (this._isRunning) {
       await new Promise<void>((resolve) => {
         this._lockWaiters.push(resolve);
       });
@@ -1880,11 +1878,16 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
 
     this._isRunning = true;
 
-    // DB-backed lock for multi-instance safety (if enabled)
     if (this.IsDBLockEnabled) {
-      const acquired = await this.acquireDBLock();
+      let acquired = false;
+      try {
+        acquired = await this.acquireDBLock();
+      } catch (err) {
+        this._isRunning = false;
+        this.notifyNextWaiter();
+        throw err;
+      }
       if (!acquired) {
-        // Another MJAPI instance holds the lock — release in-memory and reject
         this._isRunning = false;
         this.notifyNextWaiter();
         throw new RSUError('CONCURRENT', 'Another RSU pipeline is running on a different instance. Wait for it to complete.');
@@ -1901,15 +1904,14 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   }
 
   private async releaseLock(): Promise<void> {
-    // Release DB lock if enabled
-    if (this.IsDBLockEnabled) {
-      await this.releaseDBLock();
+    try {
+      if (this.IsDBLockEnabled) {
+        await this.releaseDBLock();
+      }
+    } finally {
+      this._isRunning = false;
+      this.notifyNextWaiter();
     }
-
-    this._isRunning = false;
-
-    // Wake the next waiter in line
-    this.notifyNextWaiter();
   }
 
   /**
