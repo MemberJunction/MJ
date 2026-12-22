@@ -15,7 +15,10 @@ import {
     TrackedFileAccessDeniedError,
 } from '@memberjunction/storage';
 import {
+    FlatFileConcurrentRunError,
     FlatFileImportOrchestrator,
+    FlatFileIntegrationConnector,
+    FlatFileRetryValidationError,
     type FlatFileImportRequest,
     type FlatFileImportResult,
     type FlatFilePreviewResult,
@@ -555,7 +558,7 @@ describe('Flat-File Import MJ Actions', () => {
                 GetEntityObject: vi.fn(async () => ({
                     Load: vi.fn(async () => true),
                     Integration: 'Flat File Import',
-                    IntegrationID: '55555555-5555-4555-8555-555555555555',
+                    IntegrationID: FLAT_FILE_INTEGRATION_ID,
                 })),
             } as unknown as IMetadataProvider;
 
@@ -1204,6 +1207,90 @@ describe('Flat-File Import MJ Actions', () => {
                 JSON.stringify([{ FileName: 'customers.csv', ContentText: 'A\n1\n', SheetName: '   ' }])
             );
             expect(parsedEmptySheet.Files?.[0].SheetName).toBeUndefined();
+        });
+
+        it('enforces strict ID/ClassName integration check, rejects In Progress/Success/key-drifted retries, classifies conflict errors, and registers default connector loader', async () => {
+            // 1. A SaaS integration spoofed with display name 'Flat File Import' is rejected unless ID or ClassName matches
+            const spoofedMd = {
+                Entities: [],
+                GetEntityObject: vi.fn(async (name: string) => {
+                    if (name === 'MJ: Integrations') {
+                        return {
+                            Name: 'Flat File Import',
+                            ClassName: 'HubSpotConnector',
+                            Load: vi.fn(async () => true),
+                        };
+                    }
+                    return {
+                        ID: VALID_COMPANY_INTEGRATION_ID,
+                        IntegrationID: '99999999-9999-4999-8999-999999999999',
+                        Integration: 'Flat File Import',
+                        IsActive: true,
+                        Load: vi.fn(async () => true),
+                    };
+                }),
+            } as unknown as IMetadataProvider;
+            await expect(
+                AssertCompanyIntegrationIsFlatFile(VALID_COMPANY_INTEGRATION_ID, makeTestUser(), spoofedMd)
+            ).rejects.toThrow(/not configured for Flat File Import/i);
+
+            // 2. AssertRetryRunBelongsToIntegration rejects In Progress, Success, and ExternalKeyColumns drift
+            const makeRetryMd = (status: string, configData: string | null) =>
+                ({
+                    Entities: [],
+                    GetEntityObject: vi.fn(async () => ({
+                        CompanyIntegrationID: VALID_COMPANY_INTEGRATION_ID,
+                        Status: status,
+                        ConfigData: configData,
+                        Load: vi.fn(async () => true),
+                    })),
+                }) as unknown as IMetadataProvider;
+
+            await expect(
+                AssertRetryRunBelongsToIntegration(
+                    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    VALID_COMPANY_INTEGRATION_ID,
+                    makeTestUser(),
+                    makeRetryMd('In Progress', null)
+                )
+            ).rejects.toThrow(FlatFileRetryValidationError);
+
+            await expect(
+                AssertRetryRunBelongsToIntegration(
+                    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    VALID_COMPANY_INTEGRATION_ID,
+                    makeTestUser(),
+                    makeRetryMd('Success', null)
+                )
+            ).rejects.toThrow(FlatFileRetryValidationError);
+
+            await expect(
+                AssertRetryRunBelongsToIntegration(
+                    'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+                    VALID_COMPANY_INTEGRATION_ID,
+                    makeTestUser(),
+                    makeRetryMd('Failed', JSON.stringify({ ExternalKeySignature: 'sig-old' })),
+                    'sig-new'
+                )
+            ).rejects.toThrow(/ExternalKeyColumns/i);
+
+            // 3. Concurrent & retry validation errors classify as INVALID_PARAMETER with actionable messages
+            const conflictRes = ClassifyFlatFileActionError(
+                new FlatFileConcurrentRunError(VALID_COMPANY_INTEGRATION_ID, 'Already running'),
+                'RunFlatFileImportAction'
+            );
+            expect(conflictRes.ResultCode).toBe('INVALID_PARAMETER');
+            expect(conflictRes.Message).toContain('Already running');
+
+            const retryRes = ClassifyFlatFileActionError(
+                new FlatFileRetryValidationError('RUN-1', 'Cannot retry In Progress run'),
+                'RunFlatFileImportAction'
+            );
+            expect(retryRes.ResultCode).toBe('INVALID_PARAMETER');
+            expect(retryRes.Message).toContain('Cannot retry In Progress run');
+
+            // 4. Module load registers a default FileStorageEngine loader on FlatFileIntegrationConnector
+            expect(FlatFileIntegrationConnector.GetDefaultContentLoader()).toBeTypeOf('function');
         });
     });
 });

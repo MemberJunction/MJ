@@ -34,12 +34,14 @@ export type {
     FlatFileValidationIssue,
     FlatFilePerEntityDryRunCount,
     FlatFileDryRunReport,
+    FlatFilePreflightOptions,
     FlatFileImportPlan,
 } from './types.js';
 
 export {
     NormalizeColumnName,
     ComputeLayoutFingerprint,
+    DetectFlatFileFormat,
     ParseDelimitedText,
     ParseXlsxBytes,
     ParseXlsxBytesAsync,
@@ -57,6 +59,9 @@ export {
 } from './FlatFileParser.js';
 
 export {
+    MAX_DRY_RUN_ISSUES,
+    STRUCTURAL_VALIDATION_ISSUE_CODES,
+    HasStructuralValidationErrors,
     ComputeEntityLoadOrder,
     FormatExpandedExternalId,
     FormatEscapedCompositeKey,
@@ -73,6 +78,7 @@ export {
 } from './FlatFileImportPlanner.js';
 
 export type {
+    FlatFileActionInputParam,
     FlatFileActionFilePayload,
     FlatFilePreviewActionRequest,
     FlatFilePreviewActionOutcome,
@@ -83,6 +89,9 @@ export type {
 } from './FlatFileActionResultParser.js';
 
 export {
+    BuildFlatFilePreviewActionParams,
+    BuildFlatFileRunActionParams,
+    BuildFailedFlatFileImportOutcome,
     ParseFlatFilePreviewActionResult,
     ParseFlatFileActionResult,
     ParseFlatFileSavedLayout,

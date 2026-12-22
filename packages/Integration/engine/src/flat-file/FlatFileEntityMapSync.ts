@@ -418,10 +418,13 @@ async function upsertEntityMap(
         slice.SourceSheetName || slice.SourceFileName || externalObjectName,
         MAX_MAP_TEXT_LENGTH
     );
-    entityMap.SyncEnabled = true;
+    // Keep mirrored flat-file EntityMaps disabled for generic RunSync (which lacks flat-file key/ref/expansion
+    // orchestration) while keeping Status='Active' so operators can inspect mappings in the Visual Field Editor.
+    entityMap.SyncEnabled = false;
     entityMap.Priority = priority;
     entityMap.Status = 'Active';
     entityMap.Configuration = JSON.stringify({
+        ManagedBy: 'FlatFileImportWizard',
         FlatFileSliceID: slice.SliceID,
         LayoutID: layoutID,
         LayoutFingerprintHash: fingerprintHash,

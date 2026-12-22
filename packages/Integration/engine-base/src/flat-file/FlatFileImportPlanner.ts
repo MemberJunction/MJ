@@ -19,6 +19,7 @@ import type {
     FlatFileColumnSuggestion,
     FlatFileColumnSuggestionResult,
     FlatFileDryRunReport,
+    FlatFilePreflightOptions,
     FlatFileEntityDescriptor,
     FlatFileEntityFieldDescriptor,
     FlatFileEntityForeignKey,
@@ -46,6 +47,57 @@ const DEFAULT_MAX_EXPANSION_PER_ROW = 1000;
 
 /** Upper bound on total expanded working rows across an entire sheet to prevent OOM on large Quantity products. */
 const MAX_TOTAL_EXPANDED_ROWS = 250_000;
+
+/** Maximum number of individual validation issues materialized in DryRunReport.Issues (ErrorCount/WarningCount stay exact). */
+export const MAX_DRY_RUN_ISSUES = 500;
+
+/** Maximum pattern length permitted for user-supplied regex field transforms. */
+const MAX_REGEX_TRANSFORM_PATTERN_LENGTH = 256;
+
+/** Maximum quantifier repetition count permitted in user-supplied regex field transforms. */
+const MAX_REGEX_QUANTIFIER_BOUND = 100;
+
+/**
+ * Pre-flight validation error codes that indicate structural, schema, identity, or referential integrity
+ * failures. Server-side `FlatFileImportOrchestrator.ExecuteImport` enforces these unconditionally
+ * regardless of `MappingSpec.RejectOnValidationError`.
+ */
+export const STRUCTURAL_VALIDATION_ISSUE_CODES: ReadonlySet<string> = new Set([
+    'MISSING_SOURCE_SHEET',
+    'MISSING_SOURCE_COLUMN',
+    'UNKNOWN_ENTITY',
+    'UNKNOWN_DESTINATION_FIELD',
+    'READ_ONLY_DESTINATION_FIELD',
+    'DUPLICATE_SLICE_ID',
+    'ENTITY_DEPENDENCY_CYCLE',
+    'MISSING_EXTERNAL_KEY',
+    'DUPLICATE_EXTERNAL_KEY',
+    'EXTERNAL_KEY_TOO_LONG',
+    'DANGLING_PARENT_REFERENCE',
+    'MISSING_REQUIRED_REFERENCE',
+    'SELF_REFERENCE_CYCLE',
+    'INVALID_EXPANSION_QUANTITY',
+    'EXPANSION_LIMIT_EXCEEDED',
+    'EXPANSION_TOTAL_LIMIT_EXCEEDED',
+    'INVALID_SPLIT_AMOUNT',
+    'INVALID_TRANSFORM_PIPELINE',
+]);
+
+/**
+ * Returns true when a dry-run report contains any structural, schema, identity, or referential
+ * error that cannot safely be bypassed by setting `RejectOnValidationError: false`.
+ */
+export function HasStructuralValidationErrors(report: FlatFileDryRunReport): boolean {
+    if (report.LoadOrder.HasCycles) {
+        return true;
+    }
+    for (const issue of report.Issues) {
+        if (issue.Severity === 'error' && STRUCTURAL_VALIDATION_ISSUE_CODES.has(issue.Code)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /** Minimum heuristic confidence score required to emit a column mapping suggestion. */
 const MIN_SUGGESTION_CONFIDENCE = 0.5;
@@ -216,7 +268,8 @@ export function ExpandGroupedRows(
     sheetName: string = '',
     hasHeaderRow: boolean = true,
     rowSourceNumbers?: readonly number[],
-    entityName?: string
+    entityName?: string,
+    scaleByColumn?: ReadonlyMap<string, number>
 ): FlatFileExpandedRowsResult {
     const rawMax = rule.MaxExpansionPerRow;
     const maxExpansion =
@@ -271,7 +324,8 @@ export function ExpandGroupedRows(
             sheetName,
             sourceRowNumber,
             issues,
-            entityName
+            entityName,
+            scaleByColumn
         );
 
         if (quantity > 1) {
@@ -315,7 +369,8 @@ export function SplitAndLinkRows(
     sheets: readonly FlatFileParsedSheet[],
     mappingSpec: FlatFileMappingSpec,
     entities: readonly FlatFileEntityDescriptor[],
-    existingParentKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>
+    existingParentKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>,
+    options?: FlatFilePreflightOptions
 ): FlatFileImportPlan {
     const effectiveEntities = buildEffectiveEntityDescriptors(mappingSpec, entities);
     const extraEdges = collectExtraReferenceEdges(mappingSpec);
@@ -442,7 +497,8 @@ export function SplitAndLinkRows(
             TotalInputRows: totalInputRows,
             ExpandedRecordCount: expandedRecordCount,
             DeduplicatedCount: deduplicatedCount,
-        }
+        },
+        options
     );
 
     return {
@@ -467,7 +523,8 @@ export function RunPreflightValidation(
         TotalInputRows?: number;
         ExpandedRecordCount?: number;
         DeduplicatedCount?: number;
-    }
+    },
+    options?: FlatFilePreflightOptions
 ): FlatFileDryRunReport {
     const issues: FlatFileValidationIssue[] = [...priorIssues];
     const entityByNameLower = new Map<string, FlatFileEntityDescriptor>();
@@ -476,6 +533,13 @@ export function RunPreflightValidation(
     }
 
     const availableParentKeys = seedAvailableParentKeys(existingParentKeysByEntity);
+    const inBatchEntityNamesLower = new Set<string>();
+    for (const [entName, recs] of plan.PlannedByEntity.entries()) {
+        if (recs.length > 0) {
+            inBatchEntityNamesLower.add(entName.toLowerCase());
+        }
+    }
+    const deferMissingExternalParents = Boolean(options?.DeferMissingExternalParents);
     const slicesByEntity = groupSlicesByEntity(plan.MappingSpec.EntitySlices);
     const perEntityCounts: FlatFilePerEntityDryRunCount[] = [];
     let totalPlannedRecords = 0;
@@ -519,7 +583,8 @@ export function RunPreflightValidation(
             entityDesc,
             entitySlices,
             availableParentKeys,
-            issues
+            issues,
+            deferMissingExternalParents ? inBatchEntityNamesLower : undefined
         );
 
         if (isSelfRef) {
@@ -540,6 +605,28 @@ export function RunPreflightValidation(
 
     const errorCount = issues.filter(i => i.Severity === 'error').length;
     const warningCount = issues.filter(i => i.Severity === 'warning').length;
+    const maxIssues =
+        options?.MaxIssues !== undefined && Number.isFinite(options.MaxIssues) && options.MaxIssues >= 1
+            ? Math.floor(options.MaxIssues)
+            : MAX_DRY_RUN_ISSUES;
+
+    let boundedIssues = issues;
+    let truncatedIssueCount: number | undefined;
+    if (issues.length > maxIssues) {
+        // Keep structural errors prioritized inside the capped window so HasStructuralValidationErrors never misses them.
+        const structuralErrors: FlatFileValidationIssue[] = [];
+        const otherIssues: FlatFileValidationIssue[] = [];
+        for (const issue of issues) {
+            if (issue.Severity === 'error' && STRUCTURAL_VALIDATION_ISSUE_CODES.has(issue.Code)) {
+                structuralErrors.push(issue);
+            } else {
+                otherIssues.push(issue);
+            }
+        }
+        const prioritized = [...structuralErrors, ...otherIssues];
+        boundedIssues = prioritized.slice(0, maxIssues);
+        truncatedIssueCount = issues.length - boundedIssues.length;
+    }
 
     return {
         IsValid: errorCount === 0,
@@ -551,7 +638,8 @@ export function RunPreflightValidation(
         WarningCount: warningCount,
         LoadOrder: plan.LoadOrder,
         PerEntityCounts: perEntityCounts,
-        Issues: issues,
+        Issues: boundedIssues,
+        ...(truncatedIssueCount !== undefined ? { TruncatedIssueCount: truncatedIssueCount } : {}),
     };
 }
 
@@ -1039,7 +1127,7 @@ function parseExpansionQuantity(raw: FlatFileCellValue | undefined, maxExpansion
             return {
                 Valid: false,
                 Code: 'INVALID_EXPANSION_QUANTITY',
-                Message: `Row expansion quantity '${raw}' is not a valid integer >= 1.`,
+                Message: `Row expansion quantity '${formatCellValueForIssue(raw)}' is not a valid integer >= 1.`,
             };
         }
         num = parsed.Value;
@@ -1047,7 +1135,7 @@ function parseExpansionQuantity(raw: FlatFileCellValue | undefined, maxExpansion
         return {
             Valid: false,
             Code: 'INVALID_EXPANSION_QUANTITY',
-            Message: `Row expansion quantity '${String(raw)}' is not a valid integer >= 1.`,
+            Message: `Row expansion quantity '${formatCellValueForIssue(raw)}' is not a valid integer >= 1.`,
         };
     }
 
@@ -1055,7 +1143,7 @@ function parseExpansionQuantity(raw: FlatFileCellValue | undefined, maxExpansion
         return {
             Valid: false,
             Code: 'INVALID_EXPANSION_QUANTITY',
-            Message: `Row expansion quantity '${String(raw)}' must be a positive integer >= 1.`,
+            Message: `Row expansion quantity '${formatCellValueForIssue(raw)}' must be a positive integer >= 1.`,
         };
     }
 
@@ -1078,7 +1166,8 @@ function computeProportionalSplits(
     sheetName: string,
     sourceRowNumber: number,
     issues: FlatFileValidationIssue[],
-    entityName?: string
+    entityName?: string,
+    scaleByColumn?: ReadonlyMap<string, number>
 ): Map<string, FlatFileCellValue[]> {
     const splits = new Map<string, FlatFileCellValue[]>();
     if (splitColumns.length === 0) {
@@ -1100,7 +1189,7 @@ function computeProportionalSplits(
             issues.push({
                 Severity: 'error',
                 Code: 'INVALID_SPLIT_AMOUNT',
-                Message: `Split amount column '${col}' value '${String(raw)}' is not numeric and cannot be split across ${quantity} rows.`,
+                Message: `Split amount column '${col}' value '${formatCellValueForIssue(raw)}' is not numeric and cannot be split across ${quantity} rows.`,
                 FileName: fileName,
                 SheetName: sheetName,
                 RowNumber: sourceRowNumber,
@@ -1110,25 +1199,59 @@ function computeProportionalSplits(
             continue;
         }
 
-        // Preserve exact numeric precision when quantity === 1 (no actual split occurs).
-        splits.set(col, quantity === 1 ? [numeric] : splitCentsProportionally(numeric, quantity));
+        const explicitScale = scaleByColumn?.get(col.toLowerCase());
+        const scale =
+            explicitScale !== undefined
+                ? explicitScale
+                : Math.max(2, countDecimalPlaces(numeric, raw));
+        splits.set(col, splitAmountProportionally(numeric, quantity, scale));
     }
 
     return splits;
 }
 
-function splitCentsProportionally(totalAmount: number, quantity: number): number[] {
+function countDecimalPlaces(numeric: number, raw: FlatFileCellValue): number {
+    if (typeof raw === 'string') {
+        const cleaned = raw.trim().replaceAll(',', '');
+        const dotIdx = cleaned.indexOf('.');
+        if (dotIdx !== -1) {
+            let digits = 0;
+            for (let i = dotIdx + 1; i < cleaned.length; i++) {
+                const code = cleaned.charCodeAt(i);
+                if (code >= 48 && code <= 57) {
+                    digits++;
+                } else {
+                    break;
+                }
+            }
+            return Math.min(6, digits);
+        }
+    }
+    const text = numeric.toString();
+    const dotIdx = text.indexOf('.');
+    if (dotIdx === -1 || text.includes('e') || text.includes('E')) {
+        return 0;
+    }
+    return Math.min(6, text.length - dotIdx - 1);
+}
+
+function splitAmountProportionally(totalAmount: number, quantity: number, scale: number = 2): number[] {
+    const clampedScale = Math.max(0, Math.min(6, Math.floor(Number.isFinite(scale) ? scale : 2)));
+    const factor = 10 ** clampedScale;
     const sign = totalAmount < 0 ? -1 : 1;
-    const totalCents = sign * Math.round(Number((Math.abs(totalAmount) * 100).toPrecision(15)));
-    const baseCents = Math.trunc(totalCents / quantity);
-    const remainder = totalCents - baseCents * quantity;
+    const totalUnits = sign * Math.round(Number((Math.abs(totalAmount) * factor).toPrecision(15)));
+    if (quantity === 1) {
+        return [totalUnits / factor];
+    }
+    const baseUnits = Math.trunc(totalUnits / quantity);
+    const remainder = totalUnits - baseUnits * quantity;
     const step = remainder >= 0 ? 1 : -1;
     const absRemainder = Math.abs(remainder);
 
     const out: number[] = [];
     for (let i = 0; i < quantity; i++) {
-        const cents = baseCents + (i < absRemainder ? step : 0);
-        out.push(cents / 100);
+        const units = baseUnits + (i < absRemainder ? step : 0);
+        out.push(units / factor);
     }
     return out;
 }
@@ -1334,6 +1457,21 @@ function parseSliceFieldTransforms(
                 });
                 continue;
             }
+            const unsafeRegexError = findUnsafeRegexTransformError(parsed as Record<string, unknown>[]);
+            if (unsafeRegexError) {
+                issues.push({
+                    Severity: 'error',
+                    Code: 'INVALID_TRANSFORM_PIPELINE',
+                    Message: `TransformPipelineJson for '${canonicalEntityName}.${fm.DestinationField}' contains an unsafe or invalid regex transform: ${unsafeRegexError}`,
+                    FileName: sheet.FileName,
+                    SheetName: sheet.SheetName,
+                    RowNumber: 0,
+                    ColumnName: fm.SourceColumn,
+                    EntityName: canonicalEntityName,
+                    FieldName: fm.DestinationField,
+                });
+                continue;
+            }
             map.set(fm, parsed as TransformStep[]);
         } catch (err) {
             issues.push({
@@ -1374,6 +1512,7 @@ function materializeSliceRecords(
         fieldByNameLower.set(f.Name.toLowerCase(), f);
     }
 
+    const splitScaleByColumn = buildSplitScaleByColumn(slice, fieldByNameLower);
     const hasHeaderRow = sheet.HasHeaderRow !== false;
     const rowOffset = hasHeaderRow ? 2 : 1;
     const working: FlatFileExpandedRowsResult = slice.RowExpansion
@@ -1384,7 +1523,8 @@ function materializeSliceRecords(
               sheet.SheetName,
               hasHeaderRow,
               sheet.RowSourceNumbers,
-              canonicalEntityName
+              canonicalEntityName,
+              splitScaleByColumn
           )
         : {
               Rows: sheet.Rows.map((values, idx): FlatFileExpandedWorkingRow => ({
@@ -1466,11 +1606,13 @@ function composeExternalId(
     }
 
     const baseId = FormatEscapedCompositeKey(parts);
-    if (workingRow.TotalExpanded && workingRow.TotalExpanded > 1 && workingRow.ExpansionIndex !== undefined) {
+    // Always apply the expansion suffix when RowExpansion is configured (including Quantity=1)
+    // so increasing a row's Quantity from 1 -> 2 preserves identity for '#1' and only adds '#2'.
+    if (slice.RowExpansion && workingRow.ExpansionIndex !== undefined) {
         return FormatExpandedExternalId(
             baseId,
             workingRow.ExpansionIndex,
-            slice.RowExpansion?.ExternalIdSuffixFormat
+            slice.RowExpansion.ExternalIdSuffixFormat
         );
     }
     return baseId;
@@ -1614,7 +1756,8 @@ function validateEntityRecords(
     entityDesc: FlatFileEntityDescriptor | undefined,
     entitySlices: readonly FlatFileEntitySliceSpec[],
     availableParentKeys: ReadonlyMap<string, ReadonlySet<string>>,
-    issues: FlatFileValidationIssue[]
+    issues: FlatFileValidationIssue[],
+    deferExternalParentsInBatchLower?: ReadonlySet<string>
 ): void {
     const fieldByNameLower = new Map<string, FlatFileEntityFieldDescriptor>();
     const requiredFields: FlatFileEntityFieldDescriptor[] = [];
@@ -1742,7 +1885,13 @@ function validateEntityRecords(
         validateExternalKeyOnRecord(record, slice, seenExternalIds, issues);
         validateRequiredFieldsOnRecord(record, requiredFields, parentRefNamesLower, issues);
         validateFieldValuesOnRecord(record, fieldByNameLower, parentRefNamesLower, issues);
-        validateParentReferencesOnRecord(record, slice, availableParentKeys, issues);
+        validateParentReferencesOnRecord(
+            record,
+            slice,
+            availableParentKeys,
+            issues,
+            deferExternalParentsInBatchLower
+        );
     }
 }
 
@@ -2042,7 +2191,7 @@ function validateFieldValuesOnRecord(
             issues.push({
                 Severity: 'error',
                 Code: 'INVALID_VALUE_LIST_VALUE',
-                Message: `${record.EntityName}.${fieldDesc.Name} at row ${record.SourceRowNumber}: value '${String(value)}' is not in allowed values (${sampleList}${suffix}).`,
+                Message: `${record.EntityName}.${fieldDesc.Name} at row ${record.SourceRowNumber}: value '${formatCellValueForIssue(value)}' is not in allowed values (${sampleList}${suffix}).`,
                 FileName: record.SourceFileName,
                 SheetName: record.SourceSheetName,
                 RowNumber: record.SourceRowNumber,
@@ -2094,7 +2243,8 @@ function validateParentReferencesOnRecord(
     record: FlatFilePlannedEntityRecord,
     slice: FlatFileEntitySliceSpec | undefined,
     availableParentKeys: ReadonlyMap<string, ReadonlySet<string>>,
-    issues: FlatFileValidationIssue[]
+    issues: FlatFileValidationIssue[],
+    deferExternalParentsInBatchLower?: ReadonlySet<string>
 ): void {
     for (const ref of slice?.ReferenceMappings ?? []) {
         const presentRef = getOwnProp(record.ParentReferences, ref.DestinationField);
@@ -2115,12 +2265,18 @@ function validateParentReferencesOnRecord(
             continue;
         }
 
-        const parentSet = availableParentKeys.get(presentRef.ParentEntityName.toLowerCase());
+        const parentLower = presentRef.ParentEntityName.toLowerCase();
+        const parentSet = availableParentKeys.get(parentLower);
         if (!parentSet || !parentSet.has(presentRef.ParentExternalID.toLowerCase())) {
+            const canDefer =
+                deferExternalParentsInBatchLower !== undefined &&
+                !deferExternalParentsInBatchLower.has(parentLower);
             issues.push({
-                Severity: 'error',
-                Code: 'DANGLING_PARENT_REFERENCE',
-                Message: `Dangling parent reference on '${record.EntityName}.${ref.DestinationField}' at row ${record.SourceRowNumber}: parent '${presentRef.ParentEntityName}' key '${presentRef.ParentExternalID}' was not found in this batch or existing record maps.`,
+                Severity: canDefer ? 'warning' : 'error',
+                Code: canDefer ? 'DEFERRED_PARENT_REFERENCE_CHECK' : 'DANGLING_PARENT_REFERENCE',
+                Message: canDefer
+                    ? `Parent reference on '${record.EntityName}.${ref.DestinationField}' at row ${record.SourceRowNumber} (${presentRef.ParentEntityName} '${formatCellValueForIssue(presentRef.ParentExternalID)}') could not be checked locally and will be validated by the server before writing.`
+                    : `Dangling parent reference on '${record.EntityName}.${ref.DestinationField}' at row ${record.SourceRowNumber}: parent '${presentRef.ParentEntityName}' key '${formatCellValueForIssue(presentRef.ParentExternalID)}' was not found in this batch or existing record maps.`,
                 FileName: record.SourceFileName,
                 SheetName: record.SourceSheetName,
                 RowNumber: record.SourceRowNumber,
@@ -2259,7 +2415,7 @@ function checkValueMatchesFieldType(
             bigVal = parseExactBigInt(String(value));
         }
         if (bigVal === null) {
-            return `value '${String(value)}' is not a valid integer.`;
+            return `value '${formatCellValueForIssue(value)}' is not a valid integer.`;
         }
         const minBigInt = typeLower === 'bigserial' ? 1n : SQL_BIGINT_MIN;
         if (bigVal < minBigInt || bigVal > SQL_BIGINT_MAX) {
@@ -2278,7 +2434,7 @@ function checkValueMatchesFieldType(
         } else {
             const parsed = ParseNumericString(String(value));
             if (!parsed || !parsed.IsInteger) {
-                return `value '${String(value)}' is not a valid integer.`;
+                return `value '${formatCellValueForIssue(value)}' is not a valid integer.`;
             }
             intVal = parsed.Value;
         }
@@ -2299,7 +2455,7 @@ function checkValueMatchesFieldType(
         } else {
             const parsed = ParseNumericString(String(value));
             if (!parsed) {
-                return `value '${String(value)}' is not a valid number.`;
+                return `value '${formatCellValueForIssue(value)}' is not a valid number.`;
             }
             numVal = parsed.Value;
         }
@@ -2312,13 +2468,13 @@ function checkValueMatchesFieldType(
         if (ParseBooleanString(lower) !== null || lower === '0' || lower === '1') {
             return null;
         }
-        return `value '${String(value)}' is not a valid boolean.`;
+        return `value '${formatCellValueForIssue(value)}' is not a valid boolean.`;
     }
 
     if (isUuidSqlType(typeLower)) {
         return IsUuidString(String(value).trim())
             ? null
-            : `value '${String(value)}' is not a valid UUID.`;
+            : `value '${formatCellValueForIssue(value)}' is not a valid UUID.`;
     }
 
     if (isDateSqlType(typeLower)) {
@@ -2329,7 +2485,7 @@ function checkValueMatchesFieldType(
         if (IsDateOnlyString(text) || IsDateTimeString(text)) {
             return null;
         }
-        return `value '${text}' is not a valid date/datetime.`;
+        return `value '${formatCellValueForIssue(text)}' is not a valid date/datetime.`;
     }
 
     return null;
@@ -3696,4 +3852,259 @@ function validateSingleAiSuggestion(
         Rationale: rationale,
         MatchedBy: 'ai',
     };
+}
+
+/**
+ * Formats an untrusted source cell value for inclusion in a validation issue message:
+ * masks emails/phones/cards/secrets and bounds length so DryRunReportJSON cannot leak bulk PII.
+ */
+function formatCellValueForIssue(value: unknown): string {
+    return sanitizeSampleForAiPrompt(String(value));
+}
+
+/**
+ * Derives per-column decimal scale for `RowExpansion.SplitAmountColumns` from mapped destination
+ * field metadata (`Scale`, defaulting to 0 for integer types and 2 for currency/unscaled numeric fields).
+ */
+function buildSplitScaleByColumn(
+    slice: FlatFileEntitySliceSpec,
+    fieldByNameLower: ReadonlyMap<string, FlatFileEntityFieldDescriptor>
+): Map<string, number> {
+    const scales = new Map<string, number>();
+    const splitCols = slice.RowExpansion?.SplitAmountColumns ?? [];
+    if (splitCols.length === 0) {
+        return scales;
+    }
+    const splitLowerSet = new Set(splitCols.map(c => c.toLowerCase()));
+    for (const fm of slice.FieldMappings) {
+        const srcLower = fm.SourceColumn.trim().toLowerCase();
+        if (!splitLowerSet.has(srcLower)) {
+            continue;
+        }
+        const field = fieldByNameLower.get(fm.DestinationField.trim().toLowerCase());
+        if (!field) {
+            continue;
+        }
+        if (typeof field.Scale === 'number' && Number.isFinite(field.Scale) && field.Scale >= 0) {
+            scales.set(srcLower, Math.floor(field.Scale));
+        } else {
+            const typeLower = field.Type.trim().toLowerCase();
+            if (isIntegerSqlType(typeLower) || isBigIntSqlType(typeLower)) {
+                scales.set(srcLower, 0);
+            } else if (typeLower === 'money' || typeLower === 'smallmoney') {
+                scales.set(srcLower, 2);
+            }
+        }
+    }
+    return scales;
+}
+
+/**
+ * Linear-time validator for user-supplied `regex` transform steps to mitigate catastrophic
+ * backtracking (ReDoS) and invalid regular expressions before executing per-row transforms.
+ */
+function findUnsafeRegexTransformError(steps: readonly Record<string, unknown>[]): string | null {
+    for (let i = 0; i < steps.length; i++) {
+        const step = steps[i];
+        const rawType = typeof step['Type'] === 'string' ? step['Type'].trim().toLowerCase() : '';
+        if (rawType !== 'regex') {
+            continue;
+        }
+        const config = step['Config'];
+        if (typeof config !== 'object' || config === null || Array.isArray(config)) {
+            return `step ${i} is missing a Config object.`;
+        }
+        const cfg = config as Record<string, unknown>;
+        const pattern = typeof cfg['Pattern'] === 'string' ? cfg['Pattern'] : '';
+        if (pattern.length === 0) {
+            return `step ${i} has an empty regex Pattern.`;
+        }
+        const flags = typeof cfg['Flags'] === 'string' ? cfg['Flags'] : '';
+        const err = validateSafeRegexPattern(pattern, flags);
+        if (err) {
+            return `step ${i}: ${err}`;
+        }
+    }
+    return null;
+}
+
+interface RegexGroupSummary {
+    HasQuantifier: boolean;
+    HasAlternation: boolean;
+    HasBackref: boolean;
+}
+
+function validateSafeRegexPattern(pattern: string, flags: string): string | null {
+    if (pattern.length > MAX_REGEX_TRANSFORM_PATTERN_LENGTH) {
+        return `pattern length (${pattern.length}) exceeds max (${MAX_REGEX_TRANSFORM_PATTERN_LENGTH}).`;
+    }
+    for (let i = 0; i < flags.length; i++) {
+        const ch = flags[i];
+        if (ch !== 'g' && ch !== 'i' && ch !== 'm' && ch !== 's' && ch !== 'u') {
+            return `unsupported regex flag '${ch}'.`;
+        }
+    }
+
+    const groupStack: RegexGroupSummary[] = [];
+    let inCharClass = false;
+    let escaped = false;
+    let prevWasGroupClose = false;
+    let lastClosedGroup: RegexGroupSummary | null = null;
+
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (escaped) {
+            if (ch >= '1' && ch <= '9' && groupStack.length > 0) {
+                groupStack[groupStack.length - 1].HasBackref = true;
+            }
+            escaped = false;
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+        if (ch === '\\') {
+            escaped = true;
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+        if (inCharClass) {
+            if (ch === ']') {
+                inCharClass = false;
+            }
+            continue;
+        }
+        if (ch === '[') {
+            inCharClass = true;
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+        if (ch === '(') {
+            groupStack.push({ HasQuantifier: false, HasAlternation: false, HasBackref: false });
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+        if (ch === ')') {
+            const closed = groupStack.pop() ?? null;
+            if (closed && groupStack.length > 0) {
+                const parent = groupStack[groupStack.length - 1];
+                parent.HasQuantifier = parent.HasQuantifier || closed.HasQuantifier;
+                parent.HasBackref = parent.HasBackref || closed.HasBackref;
+            }
+            lastClosedGroup = closed;
+            prevWasGroupClose = true;
+            continue;
+        }
+        if (ch === '|') {
+            if (groupStack.length > 0) {
+                groupStack[groupStack.length - 1].HasAlternation = true;
+            }
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+
+        let isQuantifier = false;
+        let nextIndex = i;
+        if (ch === '+' || ch === '*') {
+            isQuantifier = true;
+        } else if (ch === '{') {
+            const parsedBound = parseRegexCurlyQuantifier(pattern, i);
+            if (parsedBound) {
+                if (parsedBound.TooLarge) {
+                    return `quantifier bound exceeds maximum allowed (${MAX_REGEX_QUANTIFIER_BOUND}).`;
+                }
+                isQuantifier = parsedBound.IsRepeatable;
+                nextIndex = parsedBound.CloseIndex;
+            }
+        }
+
+        if (isQuantifier) {
+            if (prevWasGroupClose && lastClosedGroup) {
+                if (lastClosedGroup.HasQuantifier) {
+                    return 'nested quantifiers inside a repeated group are not permitted.';
+                }
+                if (lastClosedGroup.HasAlternation) {
+                    return 'repeated alternation groups are not permitted.';
+                }
+                if (lastClosedGroup.HasBackref) {
+                    return 'backreferences inside repeated groups are not permitted.';
+                }
+            }
+            if (groupStack.length > 0) {
+                groupStack[groupStack.length - 1].HasQuantifier = true;
+            }
+            i = nextIndex;
+            prevWasGroupClose = false;
+            lastClosedGroup = null;
+            continue;
+        }
+
+        prevWasGroupClose = false;
+        lastClosedGroup = null;
+    }
+
+    try {
+        // Compile once to verify syntax validity with the exact supplied flags.
+        new RegExp(pattern, flags);
+    } catch (compileErr) {
+        return compileErr instanceof Error ? compileErr.message : 'invalid regular expression.';
+    }
+    return null;
+}
+
+function parseRegexCurlyQuantifier(
+    pattern: string,
+    openIndex: number
+): { CloseIndex: number; IsRepeatable: boolean; TooLarge: boolean } | null {
+    const closeIdx = pattern.indexOf('}', openIndex + 1);
+    if (closeIdx === -1) {
+        return null;
+    }
+    const inner = pattern.slice(openIndex + 1, closeIdx);
+    const parts = inner.split(',');
+    if (parts.length > 2) {
+        return null;
+    }
+    const minStr = parts[0];
+    if (minStr.length === 0 || !isAllAsciiDigits(minStr)) {
+        return null;
+    }
+    const minVal = Number(minStr);
+    if (parts.length === 1) {
+        return {
+            CloseIndex: closeIdx,
+            IsRepeatable: minVal > 1,
+            TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
+        };
+    }
+    const maxStr = parts[1];
+    if (maxStr.length === 0) {
+        return {
+            CloseIndex: closeIdx,
+            IsRepeatable: true,
+            TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND,
+        };
+    }
+    if (!isAllAsciiDigits(maxStr)) {
+        return null;
+    }
+    const maxVal = Number(maxStr);
+    return {
+        CloseIndex: closeIdx,
+        IsRepeatable: maxVal > 1,
+        TooLarge: minVal > MAX_REGEX_QUANTIFIER_BOUND || maxVal > MAX_REGEX_QUANTIFIER_BOUND,
+    };
+}
+
+function isAllAsciiDigits(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code < 48 || code > 57) {
+            return false;
+        }
+    }
+    return text.length > 0;
 }

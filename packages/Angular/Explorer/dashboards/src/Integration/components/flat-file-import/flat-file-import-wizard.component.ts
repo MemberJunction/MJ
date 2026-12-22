@@ -99,6 +99,7 @@ export class FlatFileImportWizardComponent
     return integrations.map(integration => ({
       ID: integration.ID,
       Name: integration.Name,
+      IntegrationID: integration.IntegrationID ?? null,
       IntegrationTypeName: integration.Integration ?? null,
       IsActive: integration.IsActive !== false,
       Configuration: integration.Configuration,
@@ -119,12 +120,12 @@ export class FlatFileImportWizardComponent
             UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)
         )
       : runs.filter(run => {
-          const typeLower = (run.IntegrationType ?? run.IntegrationName ?? '').trim().toLowerCase();
-          return !typeLower || typeLower.includes('flat file');
+          const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
+          return !typeLower || typeLower === 'flat file import';
         });
     return filtered.map(run => {
-      const typeLower = (run.IntegrationType ?? run.IntegrationName ?? '').trim().toLowerCase();
-      const isFlatFile = !typeLower || typeLower.includes('flat file');
+      const typeLower = (run.IntegrationType ?? '').trim().toLowerCase();
+      const isFlatFile = !typeLower || typeLower === 'flat file import';
       return {
         RunID: run.RunID,
         CompanyIntegrationID: run.CompanyIntegrationID,

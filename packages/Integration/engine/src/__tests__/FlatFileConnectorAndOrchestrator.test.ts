@@ -8,10 +8,14 @@ import type {
     FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
 import {
+    ComputeFlatFileExternalKeySignature,
     CreateMJFlatFileRunLogger,
     FLAT_FILE_DIRECT_RUN_TYPE,
+    FlatFileConcurrentRunError,
     FlatFileImportOrchestrator,
     FlatFileIntegrationConnector,
+    FlatFileRetryValidationError,
+    MAX_SAVED_FLAT_FILE_LAYOUTS,
     ParseFlatFileSourcesFromConfig,
     ReadSavedFlatFileLayouts,
     UpsertSavedFlatFileLayout,
@@ -1322,7 +1326,10 @@ describe('FlatFileImportOrchestrator', () => {
             Entities: createCommerceEntities(),
             ContextUser: makeTestUser(),
         });
-        expect(keylessRes.RecordsCreated).toBe(2);
+        // Structural errors (MISSING_EXTERNAL_KEY) are enforced server-side regardless of RejectOnValidationError: false
+        expect(keylessRes.Success).toBe(false);
+        expect(keylessRes.RejectedByPreflight).toBe(true);
+        expect(keylessRes.RecordsCreated).toBe(0);
         expect(keylessUpsert).not.toHaveBeenCalled();
 
         // 4. CreateMJFlatFileRunLogger sets OwnerToken + LeaseExpiresAt on StartRun and clears on FinishRun
@@ -1976,5 +1983,349 @@ describe('FlatFileImportOrchestrator', () => {
                 ContextUser: makeTestUser(),
             })
         ).rejects.toThrow(/Access denied.*Products/i);
+    });
+
+    it('rejects concurrent imports on the same CompanyIntegrationID both in-process and when CheckActiveRun reports a live-lease run', async () => {
+        let releaseFirstWrite!: () => void;
+        const firstWriteStarted = new Promise<void>(resolve => {
+            const h = createInMemoryHarness();
+            const slowOrch = new FlatFileImportOrchestrator({
+                RecordWriter: async input => {
+                    resolve();
+                    await new Promise<void>(r => {
+                        releaseFirstWrite = r;
+                    });
+                    return h.MakeWriter()(input);
+                },
+                RecordMapStore: h.RecordMapStore,
+                LayoutStore: h.LayoutStore,
+            });
+            const spec: FlatFileMappingSpec = {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-lock',
+                Name: 'Lock Test',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            };
+            const firstPromise = slowOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-CONCURRENT-LOCK',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\n' }],
+                MappingSpec: spec,
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            });
+            void firstPromise.catch(() => undefined);
+            (globalThis as Record<string, unknown>)['__firstPromise'] = firstPromise;
+        });
+
+        await firstWriteStarted;
+        const secondH = createInMemoryHarness();
+        const secondOrch = new FlatFileImportOrchestrator({
+            RecordWriter: secondH.MakeWriter(),
+            RecordMapStore: secondH.RecordMapStore,
+            LayoutStore: secondH.LayoutStore,
+        });
+        await expect(
+            secondOrch.ExecuteImport({
+                CompanyIntegrationID: 'ci-concurrent-lock', // case-insensitive lock key
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nBob,b@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-lock',
+                    Name: 'Lock Test 2',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(FlatFileConcurrentRunError);
+
+        releaseFirstWrite();
+        await ((globalThis as Record<string, unknown>)['__firstPromise'] as Promise<unknown>);
+        delete (globalThis as Record<string, unknown>)['__firstPromise'];
+
+        // Cross-process active-run check via RunLogger.CheckActiveRun
+        const dbLockedOrch = new FlatFileImportOrchestrator({
+            RecordWriter: secondH.MakeWriter(),
+            RecordMapStore: secondH.RecordMapStore,
+            LayoutStore: secondH.LayoutStore,
+            RunLogger: {
+                ...secondH.RunLogger,
+                CheckActiveRun: async () => 'RUN-REMOTE-ACTIVE-1',
+            },
+        });
+        await expect(
+            dbLockedOrch.ExecuteImport({
+                CompanyIntegrationID: 'CI-CONCURRENT-LOCK',
+                Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nBob,b@example.com\n' }],
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: 'fp-lock',
+                    Name: 'Lock Test 3',
+                    RejectOnValidationError: true,
+                    EntitySlices: [{
+                        SliceID: 's-c',
+                        SourceFileName: 'c.csv',
+                        SourceSheetName: 'c',
+                        TargetEntityName: 'Customers',
+                        ExternalKeyColumns: ['Email'],
+                        FieldMappings: [
+                            { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                            { SourceColumn: 'Email', DestinationField: 'Email' },
+                        ],
+                    }],
+                },
+                Entities: createCommerceEntities(),
+                ContextUser: makeTestUser(),
+            })
+        ).rejects.toThrow(/RUN-REMOTE-ACTIVE-1/);
+    });
+
+    it('enforces structural pre-flight errors (DANGLING_PARENT_REFERENCE) even when RejectOnValidationError is false', async () => {
+        const h = createInMemoryHarness();
+        const orch = new FlatFileImportOrchestrator({
+            RecordWriter: h.MakeWriter(),
+            RecordMapStore: h.RecordMapStore,
+            LayoutStore: h.LayoutStore,
+        });
+        const res = await orch.ExecuteImport({
+            CompanyIntegrationID: 'CI-STRUCTURAL-1',
+            Files: [{ FileName: 'orders.csv', ContentText: 'OrderNum,CustEmail,OrderDate,TotalAmount\nO1,missing@example.com,2026-01-01,20.00\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-dangling',
+                Name: 'Dangling Orders',
+                RejectOnValidationError: false,
+                EntitySlices: [{
+                    SliceID: 's-ord',
+                    SourceFileName: 'orders.csv',
+                    SourceSheetName: 'orders',
+                    TargetEntityName: 'Orders',
+                    ExternalKeyColumns: ['OrderNum'],
+                    FieldMappings: [
+                        { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                        { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                    ],
+                    ReferenceMappings: [
+                        { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustEmail', IsRequired: true },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(res.Success).toBe(false);
+        expect(res.RejectedByPreflight).toBe(true);
+        expect(res.RecordsCreated).toBe(0);
+        expect(h.WriteCalls).toHaveLength(0);
+    });
+
+    it('rejects retries targeting In Progress or Success runs and rejects retries whose ExternalKeyColumns changed', async () => {
+        const priorSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-retry',
+            Name: 'Customers',
+            RejectOnValidationError: true,
+            EntitySlices: [{
+                SliceID: 's-c',
+                SourceFileName: 'c.csv',
+                SourceSheetName: 'c',
+                TargetEntityName: 'Customers',
+                ExternalKeyColumns: ['Email'],
+                FieldMappings: [
+                    { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                    { SourceColumn: 'Email', DestinationField: 'Email' },
+                ],
+            }],
+        };
+        const priorKeySig = ComputeFlatFileExternalKeySignature(priorSpec);
+
+        const makeRunMd = (status: string, configData: string | null): IMetadataProvider => ({
+            Entities: [],
+            GetEntityObject: vi.fn(async () => ({
+                ID: 'RUN-PRIOR-1',
+                CompanyIntegrationID: 'CI-RETRY-CHECK',
+                Status: status,
+                ConfigData: configData,
+                Load: vi.fn(async () => true),
+                Save: vi.fn(async () => true),
+            })),
+        }) as unknown as IMetadataProvider;
+
+        const inProgressLogger = CreateMJFlatFileRunLogger(makeRunMd('In Progress', null));
+        await expect(
+            inProgressLogger.ValidateRetryRun!('CI-RETRY-CHECK', 'RUN-PRIOR-1', priorKeySig, makeTestUser())
+        ).rejects.toThrow(FlatFileRetryValidationError);
+
+        const successLogger = CreateMJFlatFileRunLogger(makeRunMd('Success', null));
+        await expect(
+            successLogger.ValidateRetryRun!('CI-RETRY-CHECK', 'RUN-PRIOR-1', priorKeySig, makeTestUser())
+        ).rejects.toThrow(FlatFileRetryValidationError);
+
+        const driftedLogger = CreateMJFlatFileRunLogger(
+            makeRunMd('Failed', JSON.stringify({ ExternalKeySignature: priorKeySig }))
+        );
+        const changedSpec: FlatFileMappingSpec = {
+            ...priorSpec,
+            EntitySlices: [{ ...priorSpec.EntitySlices[0], ExternalKeyColumns: ['FirstName'] }],
+        };
+        await expect(
+            driftedLogger.ValidateRetryRun!(
+                'CI-RETRY-CHECK',
+                'RUN-PRIOR-1',
+                ComputeFlatFileExternalKeySignature(changedSpec),
+                makeTestUser()
+            )
+        ).rejects.toThrow(/ExternalKeyColumns/i);
+    });
+
+    it('supports high-throughput BatchRecordWriter seam and collapses within-slice duplicate identities', async () => {
+        const h = createInMemoryHarness();
+        const batchCalls: number[] = [];
+        const batchOrch = new FlatFileImportOrchestrator({
+            BatchSize: 2,
+            BatchRecordWriter: async input => {
+                batchCalls.push(input.Records.length);
+                return {
+                    Results: input.Records.map((r, idx) => ({
+                        ExternalID: r.ExternalID,
+                        Success: true,
+                        MJRecordID: `mj-batch-${batchCalls.length}-${idx}`,
+                        Action: r.ExistingMJRecordID ? 'Update' : 'Create',
+                    })),
+                };
+            },
+            RecordMapStore: h.RecordMapStore,
+            LayoutStore: h.LayoutStore,
+        });
+
+        const res = await batchOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-BATCH-1',
+            Files: [{
+                FileName: 'cust.csv',
+                ContentText: 'FirstName,Email\nAlice,a@example.com\nBob,b@example.com\nCara,c@example.com\n',
+            }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-batch',
+                Name: 'Batch Customers',
+                RejectOnValidationError: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'cust.csv',
+                    SourceSheetName: 'cust',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+
+        expect(res.Success).toBe(true);
+        expect(res.RecordsCreated).toBe(3);
+        expect(batchCalls).toEqual([2, 1]);
+    });
+
+    it('caps retained saved layouts at MAX_SAVED_FLAT_FILE_LAYOUTS, uses default connector content loader, and reports EntityMapSync failures', async () => {
+        let cfg: string | null = null;
+        for (let i = 0; i < MAX_SAVED_FLAT_FILE_LAYOUTS + 5; i++) {
+            cfg = UpsertSavedFlatFileLayout(cfg, {
+                LayoutID: `layout-${i}`,
+                Name: `Layout ${i}`,
+                FingerprintHash: `fp-${i}`,
+                NormalizedHeaders: [`col_${i}`],
+                UpdatedAt: `2026-01-${String((i % 28) + 1).padStart(2, '0')}T00:${String(i).padStart(2, '0')}:00Z`,
+                UsageCount: 1,
+                MappingSpec: {
+                    Version: '1.0',
+                    LayoutFingerprintHash: `fp-${i}`,
+                    Name: `Layout ${i}`,
+                    EntitySlices: [],
+                },
+            });
+        }
+        const saved = ReadSavedFlatFileLayouts(cfg);
+        expect(saved).toHaveLength(MAX_SAVED_FLAT_FILE_LAYOUTS);
+        expect(saved.some(l => l.LayoutID === `layout-${MAX_SAVED_FLAT_FILE_LAYOUTS + 4}`)).toBe(true);
+
+        // Process-wide default content loader enables StoragePath on engine connector instances without per-instance SetContentLoader
+        const prevDefault = FlatFileIntegrationConnector.GetDefaultContentLoader();
+        try {
+            FlatFileIntegrationConnector.RegisterDefaultContentLoader(async () => ({
+                ContentText: 'Code,Name\nA1,Alpha\n',
+            }));
+            const connector = new FlatFileIntegrationConnector();
+            const testResult = await connector.TestConnection(
+                makeCompanyIntegration(JSON.stringify({ flatFileSources: [{ FileName: 'a.csv', StoragePath: 'imports/a.csv' }] })),
+                makeTestUser()
+            );
+            expect(testResult.Success).toBe(true);
+        } finally {
+            FlatFileIntegrationConnector.RegisterDefaultContentLoader(prevDefault);
+        }
+
+        // EntityMapSync failure is surfaced via EntityMapSyncSucceeded=false and EntityMapSyncError
+        const h = createInMemoryHarness();
+        const syncFailOrch = new FlatFileImportOrchestrator({
+            RecordWriter: h.MakeWriter(),
+            RecordMapStore: h.RecordMapStore,
+            LayoutStore: h.LayoutStore,
+            EntityMapSyncer: async () => {
+                throw new Error('entity map sync exploded');
+            },
+        });
+        const syncFailRes = await syncFailOrch.ExecuteImport({
+            CompanyIntegrationID: 'CI-SYNC-FAIL',
+            Files: [{ FileName: 'c.csv', ContentText: 'FirstName,Email\nAlice,a@example.com\n' }],
+            MappingSpec: {
+                Version: '1.0',
+                LayoutFingerprintHash: 'fp-sync-fail',
+                Name: 'Sync Fail',
+                RejectOnValidationError: true,
+                SaveLayoutForReuse: true,
+                EntitySlices: [{
+                    SliceID: 's-c',
+                    SourceFileName: 'c.csv',
+                    SourceSheetName: 'c',
+                    TargetEntityName: 'Customers',
+                    ExternalKeyColumns: ['Email'],
+                    FieldMappings: [
+                        { SourceColumn: 'FirstName', DestinationField: 'FirstName' },
+                        { SourceColumn: 'Email', DestinationField: 'Email' },
+                    ],
+                }],
+            },
+            Entities: createCommerceEntities(),
+            ContextUser: makeTestUser(),
+        });
+        expect(syncFailRes.LayoutSaved).toBe(true);
+        expect(syncFailRes.EntityMapSyncSucceeded).toBe(false);
+        expect(syncFailRes.EntityMapSyncError).toContain('entity map sync exploded');
     });
 });

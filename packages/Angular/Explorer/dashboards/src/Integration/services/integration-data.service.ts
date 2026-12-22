@@ -21,6 +21,9 @@ import type { MJCompanyIntegrationRunEntity } from '@memberjunction/core-entitie
  */
 type IntegrationRunStatus = MJCompanyIntegrationRunEntity['Status'];
 import {
+  BuildFailedFlatFileImportOutcome,
+  BuildFlatFilePreviewActionParams,
+  BuildFlatFileRunActionParams,
   IntegrationEngineBase,
   ParseFlatFileActionResult,
   ParseFlatFilePreviewActionResult,
@@ -1295,7 +1298,6 @@ export class IntegrationDataService {
         Suggestions: [],
       };
     }
-
     const actionID = await this.lookupActionID('Preview Flat File Import', effective);
     if (!actionID) {
       return {
@@ -1305,20 +1307,8 @@ export class IntegrationDataService {
         Suggestions: [],
       };
     }
-
-    const params = [
-      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' as const },
-      { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions !== false ? 'true' : 'false', Type: 'Input' as const },
-    ];
-    if (request.CompanyIntegrationID) {
-      params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' as const });
-    }
-    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
-      params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' as const });
-    }
-
     const actionClient = new GraphQLActionClient(effective);
-    const result = await actionClient.RunAction(actionID, params);
+    const result = await actionClient.RunAction(actionID, BuildFlatFilePreviewActionParams(request));
     return ParseFlatFilePreviewActionResult(result.Success, result.Message, result.Result);
   }
 
@@ -1329,55 +1319,14 @@ export class IntegrationDataService {
   ): Promise<FlatFileImportExecutionOutcome> {
     const effective = provider ?? this.Provider;
     if (!(effective instanceof GraphQLDataProvider)) {
-      return {
-        Success: false,
-        Message: 'Flat file import requires an active GraphQLDataProvider session.',
-        RejectedByPreflight: false,
-        DryRunOnly: false,
-        RecordsProcessed: 0,
-        RecordsCreated: 0,
-        RecordsUpdated: 0,
-        RecordsSkipped: 0,
-        RecordsErrored: 0,
-        LayoutSaved: false,
-        EntityResults: [],
-        Errors: [],
-        DurationMs: 0,
-      };
+      return BuildFailedFlatFileImportOutcome('Flat file import requires an active GraphQLDataProvider session.');
     }
-
     const actionID = await this.lookupActionID('Run Flat File Import', effective);
     if (!actionID) {
-      return {
-        Success: false,
-        Message: 'Action "Run Flat File Import" not found. Ensure the action metadata is synced.',
-        RejectedByPreflight: false,
-        DryRunOnly: false,
-        RecordsProcessed: 0,
-        RecordsCreated: 0,
-        RecordsUpdated: 0,
-        RecordsSkipped: 0,
-        RecordsErrored: 0,
-        LayoutSaved: false,
-        EntityResults: [],
-        Errors: [],
-        DurationMs: 0,
-      };
+      return BuildFailedFlatFileImportOutcome('Action "Run Flat File Import" not found. Ensure the action metadata is synced.');
     }
-
-    const params = [
-      { Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' as const },
-      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' as const },
-      { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' as const },
-      { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' as const },
-      { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' as const },
-    ];
-    if (request.RetryOfRunID) {
-      params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' as const });
-    }
-
     const actionClient = new GraphQLActionClient(effective);
-    const result = await actionClient.RunAction(actionID, params);
+    const result = await actionClient.RunAction(actionID, BuildFlatFileRunActionParams(request));
     return ParseFlatFileActionResult(result.Success, result.Message, result.Result);
   }
 

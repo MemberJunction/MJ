@@ -15,10 +15,13 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
-import type {
-    FlatFileAiSuggestionProvider,
-    FlatFileInputFile,
-    FlatFileSourceDescriptor,
+import {
+    FlatFileConcurrentRunError,
+    FlatFileIntegrationConnector,
+    FlatFileRetryValidationError,
+    type FlatFileAiSuggestionProvider,
+    type FlatFileInputFile,
+    type FlatFileSourceDescriptor,
 } from '@memberjunction/integration-engine';
 import {
     FileStorageEngine,
@@ -85,6 +88,8 @@ export function ClassifyFlatFileActionError(
     }
 
     if (
+        error instanceof FlatFileConcurrentRunError ||
+        error instanceof FlatFileRetryValidationError ||
         (error instanceof FlatFileInvalidInputError && !(error instanceof BoundedDownloadAbortError && error.IsCancelled)) ||
         rawMessage.startsWith('Malformed delimited file:') ||
         rawMessage.startsWith('Invalid delimited text delimiter') ||
@@ -176,17 +181,11 @@ export async function AssertCompanyIntegrationIsFlatFile(
         return;
     }
 
-    const integrationName = (ci.Integration ?? '').trim().toLowerCase();
-    if (integrationName === 'flat file import') {
-        return;
-    }
-
     if (ci.IntegrationID) {
         const integration = await md.GetEntityObject<MJIntegrationEntity>('MJ: Integrations', contextUser);
         if (integration && (await integration.Load(ci.IntegrationID))) {
-            const nameLower = (integration.Name ?? '').trim().toLowerCase();
             const classLower = (integration.ClassName ?? '').trim().toLowerCase();
-            if (classLower === 'flatfileintegrationconnector' || nameLower === 'flat file import') {
+            if (classLower === 'flatfileintegrationconnector') {
                 return;
             }
         }
@@ -198,14 +197,16 @@ export async function AssertCompanyIntegrationIsFlatFile(
 }
 
 /**
- * Verifies that `retryOfRunID` exists, is readable by `contextUser`, and belongs to the
- * specified `companyIntegrationID` so callers cannot forge cross-connection retry audit lineage.
+ * Verifies that `retryOfRunID` exists, is readable by `contextUser`, belongs to
+ * `companyIntegrationID`, is in a retryable terminal status (rejecting `In Progress`, `Queued`,
+ * `Pending`, and `Success`), and did not change `ExternalKeyColumns` relative to the prior run.
  */
 export async function AssertRetryRunBelongsToIntegration(
     retryOfRunID: string,
     companyIntegrationID: string,
     contextUser: UserInfo,
-    provider?: IMetadataProvider
+    provider?: IMetadataProvider,
+    expectedExternalKeySignature?: string
 ): Promise<void> {
     const md = provider ?? new Metadata();
     const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
@@ -225,6 +226,37 @@ export async function AssertRetryRunBelongsToIntegration(
         throw new FlatFileAccessDeniedError(
             `RetryOfRunID '${retryOfRunID}' does not belong to Company Integration '${companyIntegrationID}'.`
         );
+    }
+    const statusLower = (run.Status ?? '').trim().toLowerCase();
+    if (
+        statusLower === 'in progress' ||
+        statusLower === 'queued' ||
+        statusLower === 'pending' ||
+        statusLower === 'success'
+    ) {
+        throw new FlatFileRetryValidationError(
+            retryOfRunID,
+            `RetryOfRunID '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only failed, cancelled, or partially errored runs can be retried.`
+        );
+    }
+    if (expectedExternalKeySignature && run.ConfigData) {
+        try {
+            const parsed = JSON.parse(run.ConfigData) as Record<string, unknown>;
+            const priorSig =
+                typeof parsed['ExternalKeySignature'] === 'string'
+                    ? parsed['ExternalKeySignature']
+                    : null;
+            if (priorSig && priorSig !== expectedExternalKeySignature) {
+                throw new FlatFileRetryValidationError(
+                    retryOfRunID,
+                    `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
+                );
+            }
+        } catch (err) {
+            if (err instanceof FlatFileRetryValidationError) {
+                throw err;
+            }
+        }
     }
 }
 
@@ -827,4 +859,14 @@ function hasUnsafePathCharacteristics(value: string): boolean {
 
 function isAsciiLetter(code: number): boolean {
     return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+// Register the MJ FileStorageEngine-backed content loader as FlatFileIntegrationConnector's
+// process-wide fallback so StoragePath sources work out-of-the-box on IntegrationEngine.RunSync
+// whenever @memberjunction/integration-actions is loaded on the server.
+if (!FlatFileIntegrationConnector.GetDefaultContentLoader()) {
+    const defaultStorageLoader = CreateMJFileStorageContentLoader();
+    FlatFileIntegrationConnector.RegisterDefaultContentLoader(
+        async (source, _companyIntegration, contextUser) => defaultStorageLoader(source, contextUser)
+    );
 }

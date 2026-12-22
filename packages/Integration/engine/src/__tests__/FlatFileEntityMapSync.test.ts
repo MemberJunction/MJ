@@ -245,7 +245,7 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(em.SyncDirection).toBe('Pull');
         expect(em.ConflictResolution).toBe('SourceWins');
         expect(em.DeleteBehavior).toBe('DoNothing');
-        expect(em.SyncEnabled).toBe(true);
+        expect(em.SyncEnabled).toBe(false);
         expect(em.Status).toBe('Active');
         expect(JSON.parse(em.Configuration ?? '{}')).toMatchObject({
             FlatFileSliceID: 'slice-cust',
@@ -324,7 +324,7 @@ describe('SyncFlatFileLayoutToEntityMaps', () => {
         expect(harness.createdEntityMaps).toHaveLength(0);
         expect(existingEm.Save).toHaveBeenCalledTimes(1);
         expect(existingEm.Status).toBe('Active');
-        expect(existingEm.SyncEnabled).toBe(true);
+        expect(existingEm.SyncEnabled).toBe(false);
 
         // 1 existing field updated, 2 new fields created
         expect(existingFm.Save).toHaveBeenCalledTimes(1);

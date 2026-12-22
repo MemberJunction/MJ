@@ -27,6 +27,7 @@ import {
   BuildMappingSpecFromEditableSlices,
   BuildSheetKey,
   FLAT_FILE_SAVED_LAYOUTS_KEY,
+  FLAT_FILE_INTEGRATION_ID,
   IsRetryableFlatFileRunStatus,
   MergeAiSuggestionsIntoSlices,
   ReadSavedLayoutsFromConfig,
@@ -1495,5 +1496,90 @@ describe('FlatFileImportWizardWidgetComponent (DOM)', () => {
     expect(instance.IsStepReachable(3)).toBe(false);
     expect(instance.IsStepReachable(2)).toBe(true);
     expect(fixture.nativeElement.textContent).toContain('Back to Mapping');
+  });
+
+  it('never allows retry on In Progress runs and preserves explicitly cleared columns across Suggest with AI', async () => {
+    expect(IsRetryableFlatFileRunStatus('In Progress')).toBe(false);
+    expect(IsRetryableFlatFileRunStatus('Queued')).toBe(false);
+    expect(IsRetryableFlatFileRunStatus('Pending')).toBe(false);
+
+    const { instance } = await renderWidget({
+      previewImportFn: async () => ({
+        Success: true,
+        Message: 'ok',
+        MatchedSavedLayout: null,
+        Suggestions: [
+          {
+            SourceFileName: 'customers.csv',
+            SourceSheetName: 'customers',
+            SourceColumn: 'Email',
+            SuggestedEntityName: 'Customers',
+            SuggestedFieldName: 'Email',
+            Confidence: 0.96,
+            Rationale: 'Email address',
+            MatchedBy: 'ai',
+          },
+          {
+            SourceFileName: 'customers.csv',
+            SourceSheetName: 'customers',
+            SourceColumn: 'FullName',
+            SuggestedEntityName: 'Customers',
+            SuggestedFieldName: 'FullName',
+            Confidence: 0.95,
+            Rationale: 'Full name',
+            MatchedBy: 'ai',
+          },
+        ],
+      }),
+    });
+
+    instance.HandleParsedFiles([
+      { FileName: 'customers.csv', ContentText: 'CustomerCode,FullName,Email\nC1,Alice,a@example.com' },
+    ]);
+    const slice = instance.EditableSlices[0];
+    const emailMap = slice.ColumnMappings.find(m => m.SourceColumn === 'Email')!;
+    // User explicitly clears Email mapping — Suggest with AI must respect that opt-out
+    instance.OnColumnDestinationChange(slice, emailMap, '');
+    expect(emailMap.ManuallyCleared).toBe(true);
+
+    await instance.RequestAiSuggestions();
+    const afterAiEmail = instance.EditableSlices[0].ColumnMappings.find(m => m.SourceColumn === 'Email')!;
+    expect(afterAiEmail.DestinationField).toBe('');
+    expect(afterAiEmail.ManuallyCleared).toBe(true);
+  });
+
+  it('defers out-of-batch parent reference checks on lookup failure so CanExecuteImport stays unblocked and reacts to post-init CompanyIntegrationID changes', async () => {
+    const OTHER_CI = 'CI-20000000-0000-4000-8000-000000000002';
+    const { instance } = await renderWidget({ targetEntityNames: ['Orders'] });
+    instance.Summaries = [
+      { ID: DEFAULT_INTEGRATION_ID, Name: 'CSV One', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+      { ID: OTHER_CI, Name: 'CSV Two', IntegrationID: FLAT_FILE_INTEGRATION_ID, IsActive: true, Configuration: null },
+      { ID: 'CI-SAAS-SPOOF', Name: 'Flat File Import (HubSpot)', IntegrationID: '99999999-9999-4999-8999-999999999999', IsActive: true, Configuration: null },
+    ];
+    // Strict IntegrationID/ClassName filtering excludes spoofed display names
+    expect(instance.AvailableIntegrations.map(i => i.ID)).toEqual([DEFAULT_INTEGRATION_ID, OTHER_CI]);
+
+    // Changing @Input() CompanyIntegrationID after ngOnInit updates SelectedIntegrationID
+    instance.CompanyIntegrationID = OTHER_CI;
+    expect(instance.SelectedIntegrationID).toBe(OTHER_CI);
+
+    // When LoadExistingParentKeysFn rejects, fail-soft downgrades out-of-batch parent checks to warnings
+    // so CanExecuteImport stays true and server validates strictly before writing
+    instance.EntityDescriptors = DEFAULT_ENTITIES;
+    instance.TargetEntityNames = ['Orders'];
+    instance.LoadExistingParentKeysFn = vi.fn(async () => {
+      throw new Error('network blip');
+    });
+    instance.HandleParsedFiles([
+      { FileName: 'orders.csv', ContentText: 'OrderNumber,CustomerCode,TotalAmount\nORD-1,CUST-EXISTING,45.00' },
+    ]);
+    const ordSlice = instance.EditableSlices[0];
+    instance.AddReferenceMapping(ordSlice);
+    ordSlice.ReferenceMappings[0].SourceParentKeyColumn = 'CustomerCode';
+
+    await instance.RevalidatePreflight();
+    expect(instance.DryRunReport?.IsValid).toBe(true);
+    expect(instance.DryRunReport?.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK' && i.Severity === 'warning')).toBe(true);
+    expect(instance.CanExecuteImport).toBe(true);
   });
 });

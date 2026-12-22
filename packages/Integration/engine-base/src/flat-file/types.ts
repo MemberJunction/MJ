@@ -390,6 +390,10 @@ export interface FlatFileSavedLayout {
     UpdatedAt: string;
     /** Number of times this layout has been used/saved. */
     UsageCount: number;
+    /** Optional MJ User ID that first created this saved layout. */
+    CreatedByUserID?: string;
+    /** Optional MJ User ID that last updated this saved layout. */
+    UpdatedByUserID?: string;
 }
 
 /**
@@ -595,8 +599,24 @@ export interface FlatFileDryRunReport {
     LoadOrder: FlatFileLoadOrderResult;
     /** Record and error counts per target entity in load order. */
     PerEntityCounts: FlatFilePerEntityDryRunCount[];
-    /** All validation issues discovered across all sheets and entities. */
+    /** Validation issues discovered across all sheets and entities (capped to bound payload size). */
     Issues: FlatFileValidationIssue[];
+    /** Number of additional validation issues omitted when Issues was truncated to MaxIssues. */
+    TruncatedIssueCount?: number;
+}
+
+/**
+ * Optional settings controlling pre-flight validation output and remote parent-key deferral.
+ */
+export interface FlatFilePreflightOptions {
+    /** Maximum number of issue entries materialized in `DryRunReport.Issues` (ErrorCount/WarningCount remain exact). */
+    MaxIssues?: number;
+    /**
+     * When true (client-only fail-soft mode when remote parent-key lookup failed or was skipped),
+     * missing references to out-of-batch parent entities are downgraded to warnings so the server
+     * can perform authoritative validation before writes. Never set true on server execution.
+     */
+    DeferMissingExternalParents?: boolean;
 }
 
 /**

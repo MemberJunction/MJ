@@ -10,6 +10,9 @@ import {
 import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
 import { GraphQLActionClient, GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
+  BuildFailedFlatFileImportOutcome,
+  BuildFlatFilePreviewActionParams,
+  BuildFlatFileRunActionParams,
   ParseFlatFileActionResult,
   ParseFlatFilePreviewActionResult,
   type FlatFileImportExecutionOutcome,
@@ -32,6 +35,7 @@ const RECORD_MAP_KEY_CHUNK_SIZE = 200; // Maximum external keys per SQL IN claus
 interface SimpleCompanyIntegrationRow {
   ID: string;
   Name?: string | null;
+  IntegrationID?: string | null;
   Integration?: string | null;
   IsActive?: boolean | null;
   Configuration?: string | null;
@@ -71,7 +75,7 @@ export class FlatFileImportClientService {
     const rv = new RunView(this.asRunViewProvider(provider));
     const res = await rv.RunView<SimpleCompanyIntegrationRow>({
       EntityName: 'MJ: Company Integrations',
-      Fields: ['ID', 'Name', 'Integration', 'IsActive', 'Configuration'],
+      Fields: ['ID', 'Name', 'IntegrationID', 'Integration', 'IsActive', 'Configuration'],
       OrderBy: 'Name ASC',
       ResultType: 'simple',
     });
@@ -84,6 +88,7 @@ export class FlatFileImportClientService {
     return res.Results.map(row => ({
       ID: row.ID,
       Name: (row.Name ?? row.Integration ?? row.ID).trim(),
+      IntegrationID: row.IntegrationID ?? null,
       IntegrationTypeName: row.Integration ?? null,
       IsActive: row.IsActive !== false,
       Configuration: row.Configuration ?? null,
@@ -116,7 +121,7 @@ export class FlatFileImportClientService {
     return res.Results.map(row => {
       const status = (row.Status ?? 'Unknown').trim();
       const integrationType = (row.Integration ?? '').trim().toLowerCase();
-      const isFlatFile = !integrationType || integrationType.includes('flat file');
+      const isFlatFile = !integrationType || integrationType === 'flat file import';
       return {
         RunID: row.ID,
         CompanyIntegrationID: row.CompanyIntegrationID ?? undefined,
@@ -188,40 +193,30 @@ export class FlatFileImportClientService {
     entityNameByID: ReadonlyMap<string, string>,
     referencedKeysByEntity?: ReadonlyMap<string, ReadonlySet<string>>
   ): RunViewParams[] {
-    if (referencedKeysByEntity && referencedKeysByEntity.size > 0) {
-      const queries: RunViewParams[] = [];
-      for (const [entityId, entityName] of entityNameByID.entries()) {
-        const keys = referencedKeysByEntity.get(entityName);
-        if (!keys || keys.size === 0) continue;
-        const uniqueLower = Array.from(keys);
-        const escapedEntityId = EscapeSQLString(entityId);
-        for (let i = 0; i < uniqueLower.length; i += RECORD_MAP_KEY_CHUNK_SIZE) {
-          const chunk = uniqueLower.slice(i, i + RECORD_MAP_KEY_CHUNK_SIZE);
-          const inList = chunk.map(k => `'${EscapeSQLString(k)}'`).join(',');
-          queries.push({
-            EntityName: 'MJ: Company Integration Record Maps',
-            Fields: ['EntityID', 'ExternalSystemRecordID'],
-            ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID='${escapedEntityId}' AND LOWER(ExternalSystemRecordID) IN (${inList})`,
-            IgnoreMaxRows: true,
-            ResultType: 'simple',
-          });
-        }
-      }
-      return queries;
+    // Always require scoped referenced keys so the browser never performs an unbounded
+    // full-table IgnoreMaxRows download of CompanyIntegrationRecordMap.
+    if (!referencedKeysByEntity || referencedKeysByEntity.size === 0) {
+      return [];
     }
-
-    const idList = Array.from(entityNameByID.keys())
-      .map(id => `'${EscapeSQLString(id)}'`)
-      .join(',');
-    return [
-      {
-        EntityName: 'MJ: Company Integration Record Maps',
-        Fields: ['EntityID', 'ExternalSystemRecordID'],
-        ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID IN (${idList})`,
-        IgnoreMaxRows: true,
-        ResultType: 'simple',
-      },
-    ];
+    const queries: RunViewParams[] = [];
+    for (const [entityId, entityName] of entityNameByID.entries()) {
+      const keys = referencedKeysByEntity.get(entityName);
+      if (!keys || keys.size === 0) continue;
+      const uniqueLower = Array.from(keys);
+      const escapedEntityId = EscapeSQLString(entityId);
+      for (let i = 0; i < uniqueLower.length; i += RECORD_MAP_KEY_CHUNK_SIZE) {
+        const chunk = uniqueLower.slice(i, i + RECORD_MAP_KEY_CHUNK_SIZE);
+        const inList = chunk.map(k => `'${EscapeSQLString(k)}'`).join(',');
+        queries.push({
+          EntityName: 'MJ: Company Integration Record Maps',
+          Fields: ['EntityID', 'ExternalSystemRecordID'],
+          ExtraFilter: `CompanyIntegrationID='${escapedCI}' AND EntityID='${escapedEntityId}' AND LOWER(ExternalSystemRecordID) IN (${inList})`,
+          MaxRows: chunk.length * 2,
+          ResultType: 'simple',
+        });
+      }
+    }
+    return queries;
   }
 
   public async PreviewFlatFileImport(
@@ -248,17 +243,7 @@ export class FlatFileImportClientService {
       };
     }
 
-    const params: ActionParam[] = [
-      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
-      { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions !== false ? 'true' : 'false', Type: 'Input' },
-    ];
-    if (request.CompanyIntegrationID) {
-      params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' });
-    }
-    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
-      params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' });
-    }
-
+    const params: ActionParam[] = BuildFlatFilePreviewActionParams(request);
     const client = new GraphQLActionClient(gqlProvider);
     const result = await client.RunAction(actionID, params);
     return ParseFlatFilePreviewActionResult(result.Success, result.Message, result.Result);
@@ -270,27 +255,17 @@ export class FlatFileImportClientService {
   ): Promise<FlatFileImportExecutionOutcome> {
     const gqlProvider = this.resolveGraphQLProvider(provider);
     if (!gqlProvider) {
-      return buildFailedOutcome('Flat file import requires an active GraphQLDataProvider session.');
+      return BuildFailedFlatFileImportOutcome('Flat file import requires an active GraphQLDataProvider session.');
     }
 
     const actionID = await this.lookupActionID('Run Flat File Import', gqlProvider);
     if (!actionID) {
-      return buildFailedOutcome(
+      return BuildFailedFlatFileImportOutcome(
         'Action "Run Flat File Import" not found. Ensure the action metadata is synced.'
       );
     }
 
-    const params: ActionParam[] = [
-      { Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' },
-      { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
-      { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' },
-      { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' },
-      { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' },
-    ];
-    if (request.RetryOfRunID) {
-      params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' });
-    }
-
+    const params: ActionParam[] = BuildFlatFileRunActionParams(request);
     const client = new GraphQLActionClient(gqlProvider);
     const result = await client.RunAction(actionID, params);
     return ParseFlatFileActionResult(result.Success, result.Message, result.Result);
@@ -359,22 +334,4 @@ function formatRelativeTime(startedAt: string | Date | null | undefined): string
   if (diffHours < HOURS_PER_DAY) return `${diffHours}h ago`;
   const diffDays = Math.floor(diffHours / HOURS_PER_DAY);
   return `${diffDays}d ago`;
-}
-
-function buildFailedOutcome(message: string): FlatFileImportExecutionOutcome {
-  return {
-    Success: false,
-    Message: message,
-    RejectedByPreflight: false,
-    DryRunOnly: false,
-    RecordsProcessed: 0,
-    RecordsCreated: 0,
-    RecordsUpdated: 0,
-    RecordsSkipped: 0,
-    RecordsErrored: 0,
-    LayoutSaved: false,
-    EntityResults: [],
-    Errors: [],
-    DurationMs: 0,
-  };
 }

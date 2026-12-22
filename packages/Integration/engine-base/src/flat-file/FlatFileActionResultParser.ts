@@ -49,6 +49,66 @@ export interface FlatFileRunActionRequest {
     SaveLayoutForReuse?: boolean;
 }
 
+/** Input action parameter entry compatible with GraphQLActionClient.RunAction. */
+export interface FlatFileActionInputParam {
+    Name: string;
+    Value: string;
+    Type: 'Input';
+}
+
+/** Serializes a {@link FlatFilePreviewActionRequest} into the canonical `Preview Flat File Import` input params. */
+export function BuildFlatFilePreviewActionParams(
+    request: FlatFilePreviewActionRequest
+): FlatFileActionInputParam[] {
+    const params: FlatFileActionInputParam[] = [
+        { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
+        { Name: 'UseAiSuggestions', Value: request.UseAiSuggestions !== false ? 'true' : 'false', Type: 'Input' },
+    ];
+    if (request.CompanyIntegrationID) {
+        params.push({ Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' });
+    }
+    if (request.TargetEntityNames && request.TargetEntityNames.length > 0) {
+        params.push({ Name: 'TargetEntityNames', Value: JSON.stringify(request.TargetEntityNames), Type: 'Input' });
+    }
+    return params;
+}
+
+/** Serializes a {@link FlatFileRunActionRequest} into the canonical `Run Flat File Import` input params. */
+export function BuildFlatFileRunActionParams(
+    request: FlatFileRunActionRequest
+): FlatFileActionInputParam[] {
+    const params: FlatFileActionInputParam[] = [
+        { Name: 'CompanyIntegrationID', Value: request.CompanyIntegrationID, Type: 'Input' },
+        { Name: 'FilesJSON', Value: JSON.stringify(request.Files), Type: 'Input' },
+        { Name: 'MappingSpecJSON', Value: JSON.stringify(request.MappingSpec), Type: 'Input' },
+        { Name: 'DryRunOnly', Value: request.DryRunOnly ? 'true' : 'false', Type: 'Input' },
+        { Name: 'SaveLayoutForReuse', Value: request.SaveLayoutForReuse ? 'true' : 'false', Type: 'Input' },
+    ];
+    if (request.RetryOfRunID) {
+        params.push({ Name: 'RetryOfRunID', Value: request.RetryOfRunID, Type: 'Input' });
+    }
+    return params;
+}
+
+/** Builds a standardized failed {@link FlatFileImportExecutionOutcome} for pre-flight/transport errors. */
+export function BuildFailedFlatFileImportOutcome(message: string): FlatFileImportExecutionOutcome {
+    return {
+        Success: false,
+        Message: message,
+        RejectedByPreflight: false,
+        DryRunOnly: false,
+        RecordsProcessed: 0,
+        RecordsCreated: 0,
+        RecordsUpdated: 0,
+        RecordsSkipped: 0,
+        RecordsErrored: 0,
+        LayoutSaved: false,
+        EntityResults: [],
+        Errors: [],
+        DurationMs: 0,
+    };
+}
+
 /** Per-entity execution result returned by the Run Flat File Import action. */
 export interface FlatFileEntityImportOutcome {
     EntityName: string;

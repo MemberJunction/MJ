@@ -89,6 +89,22 @@ interface ResolvedFlatFileSheet {
  */
 @RegisterClass(BaseIntegrationConnector, 'FlatFileIntegrationConnector')
 export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
+    private static defaultContentLoader?: FlatFileContentLoader;
+
+    /**
+     * Registers a process-wide fallback content loader (for example, backed by MJ FileStorageEngine)
+     * so `StoragePath` sources resolve automatically on the `IntegrationEngine.RunSync` path even when
+     * no per-instance loader was passed to the constructor.
+     */
+    public static RegisterDefaultContentLoader(loader: FlatFileContentLoader | undefined): void {
+        FlatFileIntegrationConnector.defaultContentLoader = loader;
+    }
+
+    /** Returns the currently registered process-wide fallback content loader, if any. */
+    public static GetDefaultContentLoader(): FlatFileContentLoader | undefined {
+        return FlatFileIntegrationConnector.defaultContentLoader;
+    }
+
     private contentLoader?: FlatFileContentLoader;
     private inMemorySources: FlatFileSourceDescriptor[] = [];
     private inMemoryVersion = 0;
@@ -354,8 +370,9 @@ export class FlatFileIntegrationConnector extends BaseIntegrationConnector {
             contentBytes = DecodeBase64ToUint8Array(descriptor.ContentBase64);
         }
 
-        if (contentText === undefined && contentBytes === undefined && this.contentLoader) {
-            const loaded = await this.contentLoader(descriptor, companyIntegration, contextUser);
+        const activeLoader = this.contentLoader ?? FlatFileIntegrationConnector.defaultContentLoader;
+        if (contentText === undefined && contentBytes === undefined && activeLoader) {
+            const loaded = await activeLoader(descriptor, companyIntegration, contextUser);
             contentText = loaded.ContentText;
             contentBytes = loaded.ContentBytes;
         }

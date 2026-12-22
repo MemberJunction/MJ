@@ -5,7 +5,7 @@ import {
     type SpreadsheetCellSpec,
     type WorksheetSpec,
 } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
     FlatFileCellValue,
     FlatFileColumnDataType,
@@ -258,7 +258,7 @@ function convertWorkbookToParsedSheets(
  * Unified flat-file parser accepting CSV, TSV, or XLSX inputs as text or raw bytes.
  */
 export function ParseFlatFileInput(input: FlatFileParseInput): FlatFileParsedSheet[] {
-    const format = input.Format ?? detectFormatFromFileName(input.FileName);
+    const format = input.Format ?? DetectFlatFileFormat(input.FileName);
 
     if (format === 'xlsx') {
         if (!input.ContentBytes || input.ContentBytes.byteLength === 0) {
@@ -287,7 +287,7 @@ export function ParseFlatFileInput(input: FlatFileParseInput): FlatFileParsedShe
  * {@link ParseXlsxBytesAsync} (worker-isolated on server hosts and deflated-1904 aware).
  */
 export async function ParseFlatFileInputAsync(input: FlatFileParseInput): Promise<FlatFileParsedSheet[]> {
-    const format = input.Format ?? detectFormatFromFileName(input.FileName);
+    const format = input.Format ?? DetectFlatFileFormat(input.FileName);
     if (format === 'xlsx') {
         if (!input.ContentBytes || input.ContentBytes.byteLength === 0) {
             throw new Error(`Flat file '${input.FileName}' requires ContentBytes to parse XLSX format.`);
@@ -449,21 +449,10 @@ function normalizeDescriptorValueListType(raw: string | null | undefined): 'None
 }
 
 /**
- * Validates whether a trimmed string is a canonical 36-character UUID without regex backtracking.
+ * Validates whether a trimmed string is a canonical 36-character UUID using `@memberjunction/global`'s `IsValidUUID`.
  */
 export function IsUuidString(value: string): boolean {
-    if (value.length !== 36) {
-        return false;
-    }
-    for (let i = 0; i < 36; i++) {
-        const code = value.charCodeAt(i);
-        if (i === 8 || i === 13 || i === 18 || i === 23) {
-            if (code !== 45) return false; // '-'
-        } else if (!isHexCharCode(code)) {
-            return false;
-        }
-    }
-    return true;
+    return value.length === 36 && IsValidUUID(value);
 }
 
 const DISALLOWED_EMAIL_CHARS = new Set(['<', '>', ';', ',', '"', "'", '(', ')', '[', ']', '{', '}', '\\', ':', '/']);
@@ -654,7 +643,8 @@ function stripUtf8Bom(text: string): string {
     return text.length > 0 && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
 
-function detectFormatFromFileName(fileName: string): FlatFileFormat {
+/** Detects the flat-file format ('xlsx', 'tsv', or 'csv') from a file name's extension. */
+export function DetectFlatFileFormat(fileName: string): FlatFileFormat {
     const lower = fileName.trim().toLowerCase();
     if (lower.endsWith('.xlsx')) {
         return 'xlsx';
@@ -1463,14 +1453,6 @@ function mergeInferredTypes(
         return 'datetime';
     }
     return 'string';
-}
-
-function isHexCharCode(code: number): boolean {
-    return (
-        (code >= 48 && code <= 57) ||
-        (code >= 65 && code <= 70) ||
-        (code >= 97 && code <= 102)
-    );
 }
 
 function normalizeNumericToken(raw: string): { Cleaned: string; HasExponent: boolean } | null {

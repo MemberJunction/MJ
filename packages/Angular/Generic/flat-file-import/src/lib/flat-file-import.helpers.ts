@@ -4,6 +4,7 @@ import {
   BuildEntityDescriptorFromEntityInfo,
   BuildFlatFileSheetKey,
   ComputeLayoutFingerprint,
+  DetectFlatFileFormat as EngineDetectFlatFileFormat,
   NormalizeColumnName,
   ParseFlatFileSavedLayout,
   ResolveSavedLayoutSheetAssignments,
@@ -27,6 +28,12 @@ import {
 
 /** Configuration JSON key on MJCompanyIntegrationEntity storing reusable flat-file layouts. */
 export const FLAT_FILE_SAVED_LAYOUTS_KEY = 'flatFileLayouts';
+
+/** Canonical `MJ: Integrations` ID for the built-in Flat File Import connector. */
+export const FLAT_FILE_INTEGRATION_ID = 'FE2F3E69-96D2-4D83-893D-7DE42AFDFED5';
+
+/** Canonical `MJ: Integrations.ClassName` for the built-in Flat File Import connector. */
+export const FLAT_FILE_CONNECTOR_CLASS_NAME = 'FlatFileIntegrationConnector';
 
 /** Chunk size in bytes for browser-safe base64 encoding without exceeding argument stack limits. */
 const BASE64_ENCODE_CHUNK_BYTES = 8192;
@@ -76,6 +83,10 @@ export type FlatFileStorageUploader = (file: File) => Promise<FlatFileStorageUpl
 export interface FlatFileIntegrationOption {
   ID: string;
   Name: string;
+  /** Underlying `MJ: Integrations.ID` when available (used for strict flat-file connection matching). */
+  IntegrationID?: string | null;
+  /** Underlying `MJ: Integrations.ClassName` when available (e.g. 'FlatFileIntegrationConnector'). */
+  IntegrationClassName?: string | null;
   IntegrationTypeName?: string | null;
   IsActive: boolean;
   Configuration?: string | null;
@@ -97,18 +108,23 @@ export interface FlatFileRecentRunSummary {
   CanRetry?: boolean;
 }
 
-/** Returns true when a run status represents a failed, interrupted, or partial run eligible for retry. */
+/**
+ * Returns true when a run status represents a terminal failed, cancelled, or partial-error run
+ * eligible for idempotent retry. Active/in-progress/queued/successful runs are NEVER retryable.
+ */
 export function IsRetryableFlatFileRunStatus(status: string): boolean {
   const lower = status.trim().toLowerCase();
   if (!lower) {
     return false;
   }
-  // Check error/failure/partial/warning/in-progress markers BEFORE success/complete
+  if (lower.includes('progress') || lower === 'queued' || lower === 'pending') {
+    return false;
+  }
+  // Check error/failure/partial/warning/cancel markers BEFORE success/complete
   // so statuses like "Completed with Errors" remain retryable.
   if (
     lower.includes('fail') ||
     lower.includes('error') ||
-    lower.includes('progress') ||
     lower.includes('partial') ||
     lower.includes('warn') ||
     lower.includes('cancel')
@@ -147,6 +163,8 @@ export interface FlatFileEditableColumnMapping {
   Confidence?: number;
   Rationale?: string;
   BadgeKind: FlatFileMappingBadgeKind;
+  /** True when the user explicitly cleared/unmapped this column so AI suggestions do not re-map it. */
+  ManuallyCleared?: boolean;
 }
 
 /** Editable cross-entity parent foreign-key reference binding on an entity slice. */
@@ -194,12 +212,9 @@ export interface FlatFileWizardPreferences {
   RejectOnValidationError?: boolean;
 }
 
-/** Detects flat-file format from a filename extension, defaulting to CSV. */
+/** Detects flat-file format from a filename extension, delegating to `@memberjunction/integration-engine-base`. */
 export function DetectFlatFileFormat(fileName: string): FlatFileFormat {
-  const lower = fileName.trim().toLowerCase();
-  if (lower.endsWith('.xlsx')) return 'xlsx';
-  if (lower.endsWith('.tsv') || lower.endsWith('.tab')) return 'tsv';
-  return 'csv';
+  return EngineDetectFlatFileFormat(fileName);
 }
 
 /** Formats a byte count into a compact human-readable label. */
@@ -858,14 +873,17 @@ export function MergeAiSuggestionsIntoSlices(
     return aiSlices;
   }
 
-  // Only treat explicit user edits (manual/saved-layout column overrides, row expansion, or forcePreserveExisting)
-  // as customization — auto-wired heuristic ReferenceMappings should not block AI from improving slice mappings.
+  // Only treat explicit user edits (manual/saved-layout column overrides, explicitly cleared columns,
+  // row expansion, or forcePreserveExisting) as customization — auto-wired heuristic ReferenceMappings
+  // should not block AI from improving slice mappings.
   const hasUserCustomization =
     forcePreserveExisting ||
     existingSlices.some(
       s =>
         s.ExpansionEnabled ||
-        s.ColumnMappings.some(cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout')
+        s.ColumnMappings.some(
+          cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'saved-layout' || cm.ManuallyCleared === true
+        )
     );
   if (!hasUserCustomization) {
     return aiSlices;
@@ -891,7 +909,9 @@ export function MergeAiSuggestionsIntoSlices(
       entityLower.length === 0 &&
       !slice.ExpansionEnabled &&
       slice.ReferenceMappings.length === 0 &&
-      slice.ColumnMappings.every(cm => cm.BadgeKind !== 'manual' && cm.BadgeKind !== 'saved-layout');
+      slice.ColumnMappings.every(
+        cm => cm.BadgeKind !== 'manual' && cm.BadgeKind !== 'saved-layout' && cm.ManuallyCleared !== true
+      );
     if (isUnmappedPlaceholder && (aiSlicesBySheetKey.get(sheetKey)?.length ?? 0) > 0) {
       continue;
     }
@@ -920,7 +940,7 @@ export function MergeAiSuggestionsIntoSlices(
       }
     }
     const updatedCols = slice.ColumnMappings.map(col => {
-      if (col.BadgeKind === 'manual' || col.BadgeKind === 'saved-layout') {
+      if (col.BadgeKind === 'manual' || col.BadgeKind === 'saved-layout' || col.ManuallyCleared === true) {
         return col;
       }
       const hit = byCol.get(col.SourceColumn.toLowerCase());

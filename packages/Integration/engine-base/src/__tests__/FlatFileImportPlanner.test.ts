@@ -15,6 +15,7 @@ import {
     ExpandGroupedRows,
     FormatEscapedCompositeKey,
     FormatExpandedExternalId,
+    HasStructuralValidationErrors,
     IsDateOnlyString,
     IsDateTimeString,
     IsEmailString,
@@ -457,7 +458,7 @@ describe('SplitAndLinkRows & RunPreflightValidation', () => {
         // 3 expanded from L1 + 1 from L2 = 4 order lines
         const lines = plan.PlannedByEntity.get('Order Lines') ?? [];
         expect(lines).toHaveLength(4);
-        expect(lines.map(l => l.ExternalID)).toEqual(['L1#1', 'L1#2', 'L1#3', 'L2']);
+        expect(lines.map(l => l.ExternalID)).toEqual(['L1#1', 'L1#2', 'L1#3', 'L2#1']);
         expect(lines.slice(0, 3).map(l => l.Fields['UnitPrice'])).toEqual([3.34, 3.33, 3.33]);
     });
 
@@ -1885,5 +1886,175 @@ describe('Layout Fingerprints, Heuristics & AI Suggestion Validation', () => {
         const cappedPrompt = BuildAiColumnMappingPromptPayload([accSheet], manyEntities);
         expect(cappedPrompt.TargetEntities.length).toBe(40);
         expect(cappedPrompt.TargetEntities.some(e => e.Name === 'Accounts')).toBe(true);
+    });
+
+    it('respects destination field Scale in proportional row splits and keeps expanded external IDs stable across Quantity 1 -> 2', () => {
+        const scaledEntity: FlatFileEntityDescriptor = {
+            ID: '10000000-0000-4000-8000-000000000099',
+            Name: 'Precision Lines',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'LineCode', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'UnitCost', Type: 'decimal', Precision: 12, Scale: 3, AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-scale',
+            Name: 'Scaled Split',
+            EntitySlices: [{
+                SliceID: 's-line',
+                SourceFileName: 'lines.csv',
+                SourceSheetName: 'lines',
+                TargetEntityName: 'Precision Lines',
+                ExternalKeyColumns: ['LineCode'],
+                FieldMappings: [
+                    { SourceColumn: 'LineCode', DestinationField: 'LineCode' },
+                    { SourceColumn: 'UnitCost', DestinationField: 'UnitCost' },
+                ],
+                RowExpansion: {
+                    QuantityColumn: 'Qty',
+                    SplitAmountColumns: ['UnitCost'],
+                },
+            }],
+        };
+
+        const qty1Sheet = ParseDelimitedText('LineCode,Qty,UnitCost\nL-A,1,0.125\n', { FileName: 'lines.csv', SheetName: 'lines' });
+        const qty2Sheet = ParseDelimitedText('LineCode,Qty,UnitCost\nL-A,2,0.125\n', { FileName: 'lines.csv', SheetName: 'lines' });
+
+        const plan1 = SplitAndLinkRows([qty1Sheet], spec, [scaledEntity]);
+        const plan2 = SplitAndLinkRows([qty2Sheet], spec, [scaledEntity]);
+
+        const rows1 = plan1.PlannedByEntity.get('Precision Lines') ?? [];
+        const rows2 = plan2.PlannedByEntity.get('Precision Lines') ?? [];
+
+        // Stable expanded external ID: Quantity 1 produces 'L-A#1', matching the first row of Quantity 2!
+        expect(rows1.map(r => r.ExternalID)).toEqual(['L-A#1']);
+        expect(rows2.map(r => r.ExternalID)).toEqual(['L-A#1', 'L-A#2']);
+        // Scale=3 preserves 3 decimal places instead of rounding to 2 decimals (0.07 + 0.06)
+        expect(rows1[0].Fields['UnitCost']).toBe(0.125);
+        expect(rows2.map(r => r.Fields['UnitCost'])).toEqual([0.063, 0.062]);
+    });
+
+    it('rejects ReDoS regex transform patterns while allowing safe linear regex transforms', () => {
+        const sheet = ParseDelimitedText('Code,Name\nA1,foo-123\n', { FileName: 'rx.csv', SheetName: 'rx' });
+        const entity: FlatFileEntityDescriptor = {
+            ID: '10000000-0000-4000-8000-000000000098',
+            Name: 'Items',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Name', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const makeSpec = (pattern: string): FlatFileMappingSpec => ({
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-rx',
+            Name: 'Regex Test',
+            EntitySlices: [{
+                SliceID: 's1',
+                SourceFileName: 'rx.csv',
+                SourceSheetName: 'rx',
+                TargetEntityName: 'Items',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [
+                    { SourceColumn: 'Code', DestinationField: 'Code' },
+                    {
+                        SourceColumn: 'Name',
+                        DestinationField: 'Name',
+                        TransformPipelineJson: JSON.stringify([
+                            { Type: 'regex', Config: { Pattern: pattern, Replacement: '', Flags: 'g' } },
+                        ]),
+                    },
+                ],
+            }],
+        });
+
+        const nestedQuantifierPlan = SplitAndLinkRows([sheet], makeSpec('(a+)+$'), [entity]);
+        expect(nestedQuantifierPlan.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+        expect(HasStructuralValidationErrors(nestedQuantifierPlan.DryRun)).toBe(true);
+
+        const repeatedAltPlan = SplitAndLinkRows([sheet], makeSpec('(foo|foobar)+'), [entity]);
+        expect(repeatedAltPlan.DryRun.Issues.some(i => i.Code === 'INVALID_TRANSFORM_PIPELINE')).toBe(true);
+
+        const safePlan = SplitAndLinkRows([sheet], makeSpec('[^a-zA-Z0-9]+'), [entity]);
+        expect(safePlan.DryRun.IsValid).toBe(true);
+    });
+
+    it('caps materialized DryRunReport.Issues, masks PII in issue messages, and supports DeferMissingExternalParents', () => {
+        const rows = ['Code,Amount'];
+        for (let i = 0; i < 30; i++) {
+            rows.push(`C-${i},alice${i}@example.com`);
+        }
+        const sheet = ParseDelimitedText(rows.join('\n'), { FileName: 'bad.csv', SheetName: 'bad' });
+        const entity: FlatFileEntityDescriptor = {
+            ID: '10000000-0000-4000-8000-000000000097',
+            Name: 'Invoices',
+            Fields: [
+                { Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, HasDefault: true, IsPrimaryKey: true },
+                { Name: 'Code', Type: 'nvarchar', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+                { Name: 'Amount', Type: 'decimal', AllowsNull: false, HasDefault: false, IsPrimaryKey: false },
+            ],
+        };
+        const spec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-cap',
+            Name: 'Cap Test',
+            EntitySlices: [{
+                SliceID: 's1',
+                SourceFileName: 'bad.csv',
+                SourceSheetName: 'bad',
+                TargetEntityName: 'Invoices',
+                ExternalKeyColumns: ['Code'],
+                FieldMappings: [
+                    { SourceColumn: 'Code', DestinationField: 'Code' },
+                    { SourceColumn: 'Amount', DestinationField: 'Amount' },
+                ],
+            }],
+        };
+
+        const capped = SplitAndLinkRows([sheet], spec, [entity], undefined, { MaxIssues: 10 });
+        expect(capped.DryRun.ErrorCount).toBe(30);
+        expect(capped.DryRun.Issues).toHaveLength(10);
+        expect(capped.DryRun.TruncatedIssueCount).toBe(20);
+        // Raw email cell values are masked inside issue messages
+        expect(capped.DryRun.Issues[0].Message).not.toContain('alice0@example.com');
+        expect(capped.DryRun.Issues[0].Message).toContain('a***@example.com');
+        // Data-type errors alone are NOT structural errors
+        expect(HasStructuralValidationErrors(capped.DryRun)).toBe(false);
+
+        // DeferMissingExternalParents downgrades out-of-batch parent checks to warnings
+        const ordersSheet = ParseDelimitedText('OrderNum,CustEmail,OrderDate,TotalAmount\nO1,existing@example.com,2026-01-01,25.00\n', {
+            FileName: 'orders.csv',
+            SheetName: 'orders',
+        });
+        const ordersSpec: FlatFileMappingSpec = {
+            Version: '1.0',
+            LayoutFingerprintHash: 'fp-defer',
+            Name: 'Orders Only',
+            EntitySlices: [{
+                SliceID: 's-ord',
+                SourceFileName: 'orders.csv',
+                SourceSheetName: 'orders',
+                TargetEntityName: 'Orders',
+                ExternalKeyColumns: ['OrderNum'],
+                FieldMappings: [
+                    { SourceColumn: 'OrderDate', DestinationField: 'OrderDate' },
+                    { SourceColumn: 'TotalAmount', DestinationField: 'TotalAmount' },
+                ],
+                ReferenceMappings: [
+                    { DestinationField: 'CustomerID', ParentEntityName: 'Customers', SourceParentKeyColumn: 'CustEmail', IsRequired: true },
+                ],
+            }],
+        };
+        const strictPlan = SplitAndLinkRows([ordersSheet], ordersSpec, createCommerceEntities());
+        expect(strictPlan.DryRun.IsValid).toBe(false);
+        expect(HasStructuralValidationErrors(strictPlan.DryRun)).toBe(true);
+
+        const deferredPlan = SplitAndLinkRows([ordersSheet], ordersSpec, createCommerceEntities(), undefined, {
+            DeferMissingExternalParents: true,
+        });
+        expect(deferredPlan.DryRun.IsValid).toBe(true);
+        expect(deferredPlan.DryRun.Issues.some(i => i.Code === 'DEFERRED_PARENT_REFERENCE_CHECK' && i.Severity === 'warning')).toBe(true);
     });
 });

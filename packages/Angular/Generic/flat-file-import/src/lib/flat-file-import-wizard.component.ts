@@ -57,6 +57,8 @@ import {
   DetectFlatFileFormat,
   EncodeUint8ArrayToBase64,
   ExtractEntityDescriptorsFromMetadata,
+  FLAT_FILE_CONNECTOR_CLASS_NAME,
+  FLAT_FILE_INTEGRATION_ID,
   FormatFileSize,
   IsRetryableFlatFileRunStatus,
   MergeAiSuggestionsIntoSlices,
@@ -143,7 +145,32 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   private static readonly PREFS_SETTING = 'mj.integrations.flatFileImport.prefs.v1';
 
   /** Optional explicit Company Integration ID to pre-select (or lock when ShowIntegrationPicker is false). */
-  @Input() CompanyIntegrationID: string | null = null;
+  @Input()
+  set CompanyIntegrationID(value: string | null) {
+    const normalized = value && value.trim().length > 0 ? value.trim() : null;
+    const changed = !UUIDsEqual(this._companyIntegrationID, normalized);
+    this._companyIntegrationID = normalized;
+    if (this.hasInitialized && changed) {
+      this.applyInitialIntegrationSelection(normalized ?? undefined);
+      this.invalidateExistingParentKeys();
+      if (this.ParsedSheets.length > 0) {
+        if (this.hasUserCustomizedSlices()) {
+          this.refreshMatchedSavedLayoutMetadataOnly();
+        } else {
+          this.recomputeSuggestionsAndSlices();
+        }
+        this.invalidateDryRunState();
+      }
+      if (!this.ShowIntegrationPicker) {
+        void this.RefreshHistory();
+      }
+      this.safeDetectChanges();
+      this.emitStateChanged();
+    }
+  }
+  get CompanyIntegrationID(): string | null {
+    return this._companyIntegrationID;
+  }
 
   /** Controls whether the header connection dropdown is shown (set false when embedded for a fixed connection). */
   @Input() ShowIntegrationPicker = true;
@@ -249,6 +276,8 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   public ActiveRetryRunID: string | null = null;
   public ActiveRetryIntegrationID: string | null = null;
 
+  private _companyIntegrationID: string | null = null;
+  private hasInitialized = false;
   private _entityDescriptorsOverride: FlatFileEntityDescriptor[] | null = null;
   private _targetEntityNames: string[] | null = null;
   private allEntityDescriptors: FlatFileEntityDescriptor[] = [];
@@ -256,6 +285,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   private isDestroyed = false;
   private hasManualSliceEdits = false;
   private hasManualLayoutNameEdit = false;
+  private deferMissingExternalParentsToServer = false;
   private uploadGeneration = 0;
   private aiSuggestionGeneration = 0;
   private parentKeysGeneration = 0;
@@ -271,6 +301,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   // ---------------------------------------------------------------------------
 
   async ngOnInit(): Promise<void> {
+    this.hasInitialized = true;
     const prefs = this.readPreferences();
     this.SaveLayoutForReuse = prefs.SaveLayoutForReuse ?? true;
     this.RejectOnValidationError = prefs.RejectOnValidationError ?? true;
@@ -412,12 +443,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
   /** Active flat-file integration options rendered in the header connection dropdown. */
   public get AvailableIntegrations(): FlatFileIntegrationOption[] {
     const active = this.Summaries.filter(s => s.IsActive);
-    const flatFile = active.filter(s => {
-      const typeLower = (s.IntegrationTypeName ?? '').trim().toLowerCase();
-      return typeLower.includes('flat file') || s.Name.toLowerCase().includes('flat file');
-    });
-    const hasExplicitTypeNames = this.Summaries.some(s => Boolean(s.IntegrationTypeName));
-    const base = flatFile.length > 0 ? flatFile : hasExplicitTypeNames ? [] : active;
+    const base = active.filter(s => isFlatFileSummary(s, this.Summaries));
     if (
       this.SelectedIntegrationID &&
       !base.some(s => UUIDsEqual(s.ID, this.SelectedIntegrationID))
@@ -868,10 +894,12 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     mapping: FlatFileEditableColumnMapping,
     fieldName: string
   ): void {
+    const isMapped = fieldName.trim().length > 0;
     mapping.DestinationField = fieldName;
-    mapping.BadgeKind = fieldName.trim().length > 0 ? 'manual' : 'unmapped';
+    mapping.BadgeKind = isMapped ? 'manual' : 'unmapped';
+    mapping.ManuallyCleared = !isMapped;
     mapping.Confidence = undefined;
-    mapping.Rationale = fieldName.trim().length > 0 ? 'Manually mapped by user' : undefined;
+    mapping.Rationale = isMapped ? 'Manually mapped by user' : undefined;
     mapping.TransformPipelineJson = null;
     mapping.DefaultValue = null;
     this.hasManualSliceEdits = true;
@@ -1080,7 +1108,10 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.existingParentKeysIntegrationID &&
         UUIDsEqual(this.existingParentKeysIntegrationID, this.SelectedIntegrationID)
         ? this.existingParentKeysByEntity
-        : undefined
+        : undefined,
+      {
+        DeferMissingExternalParents: this.deferMissingExternalParentsToServer,
+      }
     );
     this.CurrentImportPlan = plan;
     this.DryRunReport = plan.DryRun;
@@ -1116,19 +1147,32 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.existingParentKeysByEntity = new Map();
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
+      this.deferMissingExternalParentsToServer = false;
+      return;
+    }
+    // Never fall back to an unbounded full-table record-map download in the browser when referenced keys
+    // exceed MAX_SCOPED_PARENT_KEYS; defer external parent validation to the server pre-flight instead.
+    if (totalReferencedKeys > MAX_SCOPED_PARENT_KEYS && !this.LoadExistingParentKeysFn) {
+      this.existingParentKeysByEntity = new Map();
+      this.existingParentKeysIntegrationID = ciId;
+      this.existingParentKeysSignature = signature;
+      this.deferMissingExternalParentsToServer = true;
+      if (!this.InfoBanner) {
+        this.InfoBanner =
+          `This upload references ${totalReferencedKeys.toLocaleString()} parent keys (above the browser preview limit of ${MAX_SCOPED_PARENT_KEYS.toLocaleString()}); the server will validate all parent references before writing.`;
+      }
+      this.RunPreflightCheck();
       return;
     }
     const reqGen = ++this.parentKeysGeneration;
     try {
-      const scopedKeys =
-        totalReferencedKeys <= MAX_SCOPED_PARENT_KEYS ? referencedKeysByEntity : undefined;
       const loaded = this.LoadExistingParentKeysFn
         ? await this.LoadExistingParentKeysFn(ciId, parentEntitiesByID)
         : await this.clientService.LoadExistingParentKeys(
             ciId,
             parentEntitiesByID,
             this.effectiveProvider,
-            scopedKeys
+            referencedKeysByEntity
           );
       if (
         this.isDestroyed ||
@@ -1140,6 +1184,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       this.existingParentKeysByEntity = loaded;
       this.existingParentKeysIntegrationID = ciId;
       this.existingParentKeysSignature = signature;
+      this.deferMissingExternalParentsToServer = false;
       this.RunPreflightCheck();
     } catch {
       if (
@@ -1149,14 +1194,16 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       ) {
         return;
       }
-      // Fail soft: local pre-flight report remains visible; server re-validates before writes.
+      // Fail soft: downgrade out-of-batch parent references to warnings locally so the user can submit
+      // to the server, which always validates every parent key strictly before writing.
       this.existingParentKeysIntegrationID = null;
       this.existingParentKeysSignature = '';
+      this.deferMissingExternalParentsToServer = true;
       if (!this.InfoBanner) {
         this.InfoBanner =
           'Could not load previously imported parent keys; the server will re-validate parent references before writing.';
-        this.safeDetectChanges();
       }
+      this.RunPreflightCheck();
     }
   }
 
@@ -1729,15 +1776,21 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
       slice =>
         slice.ExpansionEnabled ||
         slice.ColumnMappings.some(
-          cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'ai' || cm.BadgeKind === 'saved-layout'
+          cm =>
+            cm.BadgeKind === 'manual' ||
+            cm.BadgeKind === 'ai' ||
+            cm.BadgeKind === 'saved-layout' ||
+            cm.ManuallyCleared === true
         )
     );
   }
 
   private hasExplicitUserEdits(): boolean {
     if (this.hasManualSliceEdits) return true;
-    return this.EditableSlices.some(
-      slice => slice.ColumnMappings.some(cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'ai')
+    return this.EditableSlices.some(slice =>
+      slice.ColumnMappings.some(
+        cm => cm.BadgeKind === 'manual' || cm.BadgeKind === 'ai' || cm.ManuallyCleared === true
+      )
     );
   }
 
@@ -1751,6 +1804,7 @@ export class FlatFileImportWizardWidgetComponent implements OnInit, OnDestroy {
     this.existingParentKeysByEntity = new Map();
     this.existingParentKeysIntegrationID = null;
     this.existingParentKeysSignature = '';
+    this.deferMissingExternalParentsToServer = false;
   }
 
   private refreshMatchedSavedLayoutMetadataOnly(): void {
@@ -2195,8 +2249,23 @@ function isFlatFileSummary(
   summary: FlatFileIntegrationOption,
   allSummaries: readonly FlatFileIntegrationOption[]
 ): boolean {
+  if (summary.IntegrationID && UUIDsEqual(summary.IntegrationID, FLAT_FILE_INTEGRATION_ID)) {
+    return true;
+  }
+  if (
+    summary.IntegrationClassName &&
+    summary.IntegrationClassName.trim().toLowerCase() === FLAT_FILE_CONNECTOR_CLASS_NAME.toLowerCase()
+  ) {
+    return true;
+  }
+  const hasExplicitIdsOrClasses = allSummaries.some(
+    s => Boolean(s.IntegrationID) || Boolean(s.IntegrationClassName)
+  );
+  if (hasExplicitIdsOrClasses) {
+    return false;
+  }
   const typeLower = (summary.IntegrationTypeName ?? '').trim().toLowerCase();
-  if (typeLower.includes('flat file') || summary.Name.toLowerCase().includes('flat file')) {
+  if (typeLower === 'flat file import') {
     return true;
   }
   const hasExplicitTypeNames = allSummaries.some(s => Boolean(s.IntegrationTypeName));

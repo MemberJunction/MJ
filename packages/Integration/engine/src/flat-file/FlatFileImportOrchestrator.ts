@@ -26,6 +26,7 @@ import {
     CoerceFlatFileValueForSqlType,
     ComputeEntityLoadOrder,
     FormatEscapedCompositeKey,
+    HasStructuralValidationErrors,
     IsUuidString,
     ParseAiColumnMappingSuggestions,
     ParseFlatFileInputAsync,
@@ -47,15 +48,19 @@ import {
     type FlatFilePlannedEntityRecord,
     type FlatFileSavedLayout,
 } from '@memberjunction/integration-engine-base';
+import { CollapseDuplicateIdentities } from '../BatchIdentity.js';
 import { ComputeContentHash, CONTENT_HASH_COLUMN } from '../ContentHash.js';
 import type { ICompanyIntegrationFieldMap } from '../entity-types.js';
 import { FieldMappingEngine } from '../FieldMappingEngine.js';
+import { IntegrationEngine } from '../IntegrationEngine.js';
 import { BuildContentHashPrefetchFilter, QuoteTextLiteral } from '../prefetchFilter.js';
+import { RecordMapBatch } from '../RecordMapBatch.js';
 import {
     ApplyResolvedReferences,
     DescribeUnresolvedReference,
     type ReferenceLookups,
 } from '../ReferenceResolver.js';
+import { RunOwnershipService } from '../RunOwnershipService.js';
 import type { ExternalRecord, MappedRecord } from '../types.js';
 import { DecodeBase64ToUint8Array } from './FlatFileConnector.js';
 import {
@@ -81,11 +86,42 @@ const FLAT_FILE_LEASE_RENEWAL_INTERVAL_MS = 5 * 60 * 1000;
 /** ConfigData marker distinguishing direct flat-file runs from resumable connector sync runs. */
 export const FLAT_FILE_DIRECT_RUN_TYPE = 'flat-file-direct';
 
+/** Maximum saved layouts retained in a single CompanyIntegration.Configuration JSON blob (evicts oldest by UpdatedAt). */
+export const MAX_SAVED_FLAT_FILE_LAYOUTS = 50;
+
+/** Default batch chunk size when a custom BatchRecordWriter is supplied. */
+const DEFAULT_BATCH_WRITE_SIZE = 250;
+
+/** Page size used when paginating full CompanyIntegrationRecordMap entity loads. */
+const RECORD_MAP_LOAD_PAGE_SIZE = 10_000;
+
 /** Aggregate parsed data-row ceiling across all files in a single flat-file request (guards against multi-file XLSX expansion OOM). */
 const MAX_TOTAL_PARSED_ROWS_PER_REQUEST = 250_000;
 
 /** Per-CompanyIntegration promise queue serializing saved-layout Configuration JSON writes in-process. */
 const layoutSaveQueues = new Map<string, Promise<void>>();
+
+/** Error thrown when an import is started while another flat-file import or sync already holds a live lease/lock on the same CompanyIntegration. */
+export class FlatFileConcurrentRunError extends Error {
+    public readonly CompanyIntegrationID: string;
+    public readonly ActiveRunID?: string;
+    constructor(companyIntegrationID: string, message: string, activeRunID?: string) {
+        super(message);
+        this.name = 'FlatFileConcurrentRunError';
+        this.CompanyIntegrationID = companyIntegrationID;
+        this.ActiveRunID = activeRunID;
+    }
+}
+
+/** Error thrown when `RetryOfRunID` references a missing, foreign, non-retryable, or incompatible-key run. */
+export class FlatFileRetryValidationError extends Error {
+    public readonly RetryOfRunID: string;
+    constructor(retryOfRunID: string, message: string) {
+        super(message);
+        this.name = 'FlatFileRetryValidationError';
+        this.RetryOfRunID = retryOfRunID;
+    }
+}
 
 /** Internal sentinel error thrown when a flat-file import is aborted via AbortSignal or CancelRequestedAt. */
 class FlatFileImportCancelledError extends Error {
@@ -140,6 +176,8 @@ export interface FlatFileRecordWriteInput {
     EntityName: string;
     /** Target MJ entity UUID when known. */
     EntityID?: string;
+    /** Owning CompanyIntegration ID (enables atomic entity + record-map TransactionGroup persistence). */
+    CompanyIntegrationID?: string;
     /** Deterministic external key identifying this source record. */
     ExternalID: string;
     /** Existing MJ primary key ID when updating an already-mapped record. */
@@ -164,6 +202,12 @@ export interface FlatFileRecordWriteResult {
     Action: 'Create' | 'Update' | 'Skip';
     /** Error details when Success is false. */
     ErrorMessage?: string;
+    /**
+     * When true, the writer already persisted the `MJ: Company Integration Record Maps` entry
+     * atomically alongside the target entity (for example via a shared TransactionGroup), so the
+     * orchestrator skips a redundant follow-up RecordMapStore.Upsert call.
+     */
+    RecordMapPersisted?: boolean;
 }
 
 /**
@@ -172,6 +216,43 @@ export interface FlatFileRecordWriteResult {
 export type FlatFileRecordWriter = (
     input: FlatFileRecordWriteInput
 ) => Promise<FlatFileRecordWriteResult>;
+
+/**
+ * Input passed to an optional {@link FlatFileBatchRecordWriter} for high-throughput batched writes
+ * (e.g., TransactionGroup + BatchedSubmit).
+ */
+export interface FlatFileBatchWriteInput {
+    /** Target MJ entity name. */
+    EntityName: string;
+    /** Target MJ entity UUID when known. */
+    EntityID?: string;
+    /** Owning CompanyIntegration ID. */
+    CompanyIntegrationID: string;
+    /** Records to persist in this chunk (already filtered for content-hash skips). */
+    Records: FlatFileRecordWriteInput[];
+    /** Caller context user. */
+    ContextUser: UserInfo;
+}
+
+/** Per-record outcome returned inside {@link FlatFileBatchWriteResult}. */
+export interface FlatFileBatchWriteItemResult extends FlatFileRecordWriteResult {
+    /** Matching ExternalID from the input batch record. */
+    ExternalID: string;
+}
+
+/** Outcome returned by {@link FlatFileBatchRecordWriter}. */
+export interface FlatFileBatchWriteResult {
+    /** Per-record outcomes matching the submitted batch. */
+    Results: FlatFileBatchWriteItemResult[];
+}
+
+/**
+ * Optional high-throughput batch persistence seam for consumers writing via
+ * `TransactionGroup` + `BatchedSubmit = true` or bulk writers.
+ */
+export type FlatFileBatchRecordWriter = (
+    input: FlatFileBatchWriteInput
+) => Promise<FlatFileBatchWriteResult>;
 
 /**
  * Stored mapping from one external ID to an MJ record ID and optional last-synced content hash.
@@ -223,6 +304,24 @@ export interface FlatFileRecordMapStore {
  * Injectable run-audit logger abstracting `MJ: Company Integration Runs` and Run Details.
  */
 export interface FlatFileRunLogger {
+    /**
+     * Optional cross-process lock check: returns the active RunID if another live-lease run is
+     * currently `In Progress` for this CompanyIntegrationID, or `null` when safe to start.
+     */
+    CheckActiveRun?(
+        companyIntegrationID: string,
+        contextUser: UserInfo
+    ): Promise<string | null>;
+    /**
+     * Optional retry validator: verifies `retryOfRunID` exists, belongs to `companyIntegrationID`,
+     * is in a retryable terminal status, and did not change `ExternalKeyColumns`.
+     */
+    ValidateRetryRun?(
+        companyIntegrationID: string,
+        retryOfRunID: string,
+        externalKeySignature: string,
+        contextUser: UserInfo
+    ): Promise<void>;
     /** Starts a run record and returns its RunID. */
     StartRun(
         info: {
@@ -230,6 +329,8 @@ export interface FlatFileRunLogger {
             RetryOfRunID?: string;
             LayoutName: string;
             TotalPlannedRecords: number;
+            MappingSignature?: string;
+            ExternalKeySignature?: string;
         },
         contextUser: UserInfo
     ): Promise<string>;
@@ -238,6 +339,11 @@ export interface FlatFileRunLogger {
         runID: string,
         contextUser: UserInfo
     ): Promise<void | { OwnershipLost?: boolean; CancelRequested?: boolean }>;
+    /** Optional cheap batch-boundary ownership check (backed by `RunOwnershipService.CheckBoundary`). */
+    CheckOwnership?(
+        runID: string,
+        contextUser: UserInfo
+    ): Promise<{ Owned: boolean; CancelRequested: boolean }>;
     /** Records one per-record detail row. */
     LogRecordDetail(
         detail: {
@@ -291,6 +397,10 @@ export type FlatFileAiSuggestionProvider = (
  */
 export interface FlatFileOrchestratorDependencies {
     RecordWriter?: FlatFileRecordWriter;
+    /** Optional high-throughput batch writer seam (falls back to per-row RecordWriter when unset). */
+    BatchRecordWriter?: FlatFileBatchRecordWriter;
+    /** Optional chunk size for BatchRecordWriter (defaults to 250). */
+    BatchSize?: number;
     RecordMapStore?: FlatFileRecordMapStore;
     RunLogger?: FlatFileRunLogger;
     LayoutStore?: FlatFileLayoutStore;
@@ -436,6 +546,10 @@ export interface FlatFileImportResult {
     RecordsErrored: number;
     /** True when the confirmed layout was persisted for reuse. */
     LayoutSaved: boolean;
+    /** True when mirroring the saved layout to EntityMaps/FieldMaps succeeded; false when mirroring failed. */
+    EntityMapSyncSucceeded?: boolean;
+    /** Diagnostic error message when mirroring the saved layout to EntityMaps/FieldMaps failed. */
+    EntityMapSyncError?: string;
     /** Per-entity breakdown ordered by topological layer. */
     EntityResults: FlatFileEntityImportResult[];
     /** Per-record execution errors encountered during persistence. */
@@ -474,8 +588,51 @@ function readSavedFlatFileLayoutsInternal(
 }
 
 /**
+ * Computes a deterministic SHA-256 signature of a mapping specification's external key definitions
+ * (`TargetEntityName -> ExternalKeyColumns + RowExpansion suffix`) so retries detect key-column drift
+ * before risking duplicate creation.
+ */
+export function ComputeFlatFileExternalKeySignature(spec: FlatFileMappingSpec): string {
+    const normalized = spec.EntitySlices
+        .map(s => ({
+            Entity: s.TargetEntityName.trim().toLowerCase(),
+            Keys: s.ExternalKeyColumns.map(k => k.trim().toLowerCase()),
+            Suffix: s.RowExpansion ? (s.RowExpansion.ExternalIdSuffixFormat ?? '#{n}') : null,
+        }))
+        .sort((a, b) => a.Entity.localeCompare(b.Entity) || a.Keys.join('|').localeCompare(b.Keys.join('|')));
+    return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 32);
+}
+
+/**
+ * Computes a deterministic SHA-256 signature of the full mapping specification (slices, keys, field
+ * mappings, reference mappings, and row expansion rules) recorded on `CompanyIntegrationRun.ConfigData`.
+ */
+export function ComputeFlatFileMappingSignature(spec: FlatFileMappingSpec): string {
+    const normalized = spec.EntitySlices
+        .map(s => ({
+            Entity: s.TargetEntityName.trim().toLowerCase(),
+            Keys: s.ExternalKeyColumns.map(k => k.trim().toLowerCase()),
+            Fields: s.FieldMappings.map(f => ({
+                Src: f.SourceColumn.trim().toLowerCase(),
+                Dst: f.DestinationField.trim().toLowerCase(),
+                Def: f.DefaultValue ?? null,
+                Tx: f.TransformPipelineJson ?? null,
+            })).sort((a, b) => a.Dst.localeCompare(b.Dst) || a.Src.localeCompare(b.Src)),
+            Refs: (s.ReferenceMappings ?? []).map(r => ({
+                Dst: r.DestinationField.trim().toLowerCase(),
+                Parent: r.ParentEntityName.trim().toLowerCase(),
+                Col: r.SourceParentKeyColumn.trim().toLowerCase(),
+            })).sort((a, b) => a.Dst.localeCompare(b.Dst)),
+            Expansion: s.RowExpansion ?? null,
+        }))
+        .sort((a, b) => a.Entity.localeCompare(b.Entity));
+    return createHash('sha256').update(JSON.stringify(normalized)).digest('hex').slice(0, 32);
+}
+
+/**
  * Upserts a {@link FlatFileSavedLayout} into a `CompanyIntegration.Configuration` JSON string,
- * matching by `LayoutID` or `FingerprintHash` while preserving all unrelated configuration keys.
+ * matching by `LayoutID` or `FingerprintHash` while preserving all unrelated configuration keys
+ * and bounding total retained layouts to {@link MAX_SAVED_FLAT_FILE_LAYOUTS}.
  */
 export function UpsertSavedFlatFileLayout(
     configJson: string | null | undefined,
@@ -504,6 +661,8 @@ export function UpsertSavedFlatFileLayout(
             LayoutID: savedLayout.LayoutID || prev.LayoutID,
             UsageCount: Math.max(savedLayout.UsageCount, prev.UsageCount + 1),
             UpdatedAt: savedLayout.UpdatedAt || new Date().toISOString(),
+            CreatedByUserID: prev.CreatedByUserID ?? savedLayout.CreatedByUserID,
+            UpdatedByUserID: savedLayout.UpdatedByUserID ?? prev.UpdatedByUserID,
         };
     } else {
         updatedList.push({
@@ -511,6 +670,17 @@ export function UpsertSavedFlatFileLayout(
             UsageCount: Math.max(1, savedLayout.UsageCount || 1),
             UpdatedAt: savedLayout.UpdatedAt || new Date().toISOString(),
         });
+    }
+
+    // Cap saved layout growth to MAX_SAVED_FLAT_FILE_LAYOUTS by evicting oldest UpdatedAt entries.
+    if (updatedList.length > MAX_SAVED_FLAT_FILE_LAYOUTS) {
+        const targetId = (matchIdx >= 0 ? updatedList[matchIdx].LayoutID : savedLayout.LayoutID).toLowerCase();
+        updatedList.sort((a, b) => {
+            if (a.LayoutID.toLowerCase() === targetId) return -1;
+            if (b.LayoutID.toLowerCase() === targetId) return 1;
+            return (b.UpdatedAt || '').localeCompare(a.UpdatedAt || '');
+        });
+        updatedList.length = MAX_SAVED_FLAT_FILE_LAYOUTS;
     }
 
     configObj[FLAT_FILE_SAVED_LAYOUTS_CONFIG_KEY] = updatedList;
@@ -527,6 +697,11 @@ export function UpsertSavedFlatFileLayout(
 export class FlatFileImportOrchestrator {
     private readonly fieldMappingEngine = new FieldMappingEngine();
     private readonly recordWriter: FlatFileRecordWriter;
+    private readonly batchRecordWriter?: FlatFileBatchRecordWriter;
+    private readonly batchSize: number;
+    private readonly hasCustomRecordWriter: boolean;
+    private readonly hasCustomRecordMapStore: boolean;
+    private readonly hasCustomLayoutStore: boolean;
     private readonly recordMapStore: FlatFileRecordMapStore;
     private readonly runLogger?: FlatFileRunLogger;
     private readonly layoutStore: FlatFileLayoutStore;
@@ -538,7 +713,15 @@ export class FlatFileImportOrchestrator {
     constructor(deps?: FlatFileOrchestratorDependencies) {
         this.metadataProvider = deps?.MetadataProvider;
         this.runViewProvider = deps?.RunViewProvider;
+        this.hasCustomRecordWriter = Boolean(deps?.RecordWriter);
+        this.hasCustomRecordMapStore = Boolean(deps?.RecordMapStore);
+        this.hasCustomLayoutStore = Boolean(deps?.LayoutStore);
         this.recordWriter = deps?.RecordWriter ?? ((input) => this.defaultWriteRecord(input));
+        this.batchRecordWriter = deps?.BatchRecordWriter;
+        this.batchSize =
+            deps?.BatchSize !== undefined && Number.isFinite(deps.BatchSize) && deps.BatchSize >= 1
+                ? Math.floor(deps.BatchSize)
+                : DEFAULT_BATCH_WRITE_SIZE;
         this.recordMapStore = deps?.RecordMapStore ?? this.createDefaultRecordMapStore();
         this.runLogger = deps?.RunLogger;
         this.entityMapSyncer = deps?.EntityMapSyncer;
@@ -627,51 +810,169 @@ export class FlatFileImportOrchestrator {
         );
 
         const entityByNameLower = indexEntityDescriptorsByName(entities);
-        const recordMapsByEntity = await this.loadAllEntityRecordMaps(
-            request.CompanyIntegrationID,
-            request.MappingSpec,
-            sheets,
-            entityByNameLower,
-            request.ContextUser,
-            Boolean(request.DryRunOnly)
-        );
-        const preflightParentKeys = buildPreflightKeySets(
-            recordMapsByEntity,
-            request.ExistingParentKeysByEntity
-        );
-
-        const plan = SplitAndLinkRows(sheets, request.MappingSpec, entities, preflightParentKeys);
-
-        if (plan.LoadOrder.HasCycles || (!plan.DryRun.IsValid && request.MappingSpec.RejectOnValidationError)) {
-            return buildEarlyReturnResult({
-                Success: false,
-                RejectedByPreflight: true,
-                DryRunOnly: Boolean(request.DryRunOnly),
-                DryRun: plan.DryRun,
-                RetryOfRunID: request.RetryOfRunID,
-                StartedMs: startedMs,
-            });
+        const acquireLock = !request.DryRunOnly && request.CompanyIntegrationID.trim().length > 0;
+        if (acquireLock) {
+            // Reuses IntegrationEngine's per-CompanyIntegration lock so neither two concurrent flat-file
+            // imports nor a concurrent RunSync/maintenance refresh can overlap on the same connection.
+            const acquired = IntegrationEngine.AcquireMaintenanceLock(
+                request.CompanyIntegrationID,
+                'Flat-file import'
+            );
+            if (!acquired) {
+                throw new FlatFileConcurrentRunError(
+                    request.CompanyIntegrationID,
+                    `Another import or sync is already in progress for Company Integration '${request.CompanyIntegrationID}'. Wait for it to finish before starting another import.`
+                );
+            }
         }
 
-        if (request.DryRunOnly) {
-            return buildEarlyReturnResult({
-                Success: plan.DryRun.IsValid,
-                RejectedByPreflight: false,
-                DryRunOnly: true,
-                DryRun: plan.DryRun,
-                RetryOfRunID: request.RetryOfRunID,
-                StartedMs: startedMs,
-            });
+        try {
+            if (!request.DryRunOnly) {
+                await this.validateConcurrentAndRetryPreconditions(request);
+            }
+
+            const recordMapsByEntity = await this.loadAllEntityRecordMaps(
+                request.CompanyIntegrationID,
+                request.MappingSpec,
+                sheets,
+                entityByNameLower,
+                request.ContextUser,
+                Boolean(request.DryRunOnly)
+            );
+            const preflightParentKeys = buildPreflightKeySets(
+                recordMapsByEntity,
+                request.ExistingParentKeysByEntity
+            );
+
+            const plan = SplitAndLinkRows(sheets, request.MappingSpec, entities, preflightParentKeys);
+            // Server-side structural errors (missing keys, duplicates, dangling parents, cycles, schema errors)
+            // are enforced unconditionally regardless of MappingSpec.RejectOnValidationError.
+            const hasStructuralErrors = HasStructuralValidationErrors(plan.DryRun);
+            if (
+                plan.LoadOrder.HasCycles ||
+                hasStructuralErrors ||
+                (!plan.DryRun.IsValid && request.MappingSpec.RejectOnValidationError)
+            ) {
+                return buildEarlyReturnResult({
+                    Success: false,
+                    RejectedByPreflight: true,
+                    DryRunOnly: Boolean(request.DryRunOnly),
+                    DryRun: plan.DryRun,
+                    RetryOfRunID: request.RetryOfRunID,
+                    StartedMs: startedMs,
+                });
+            }
+
+            if (request.DryRunOnly) {
+                return buildEarlyReturnResult({
+                    Success: plan.DryRun.IsValid,
+                    RejectedByPreflight: false,
+                    DryRunOnly: true,
+                    DryRun: plan.DryRun,
+                    RetryOfRunID: request.RetryOfRunID,
+                    StartedMs: startedMs,
+                });
+            }
+
+            this.assertOperationLevelPermissions(plan, recordMapsByEntity, request.ContextUser);
+
+            return await this.executePlannedLayers(
+                request,
+                sheets,
+                plan,
+                entityByNameLower,
+                recordMapsByEntity,
+                startedMs
+            );
+        } finally {
+            if (acquireLock) {
+                IntegrationEngine.ReleaseMaintenanceLock(request.CompanyIntegrationID);
+            }
+        }
+    }
+
+    private assertOperationLevelPermissions(
+        plan: FlatFileImportPlan,
+        recordMapsByEntity: ReadonlyMap<string, ReadonlyMap<string, FlatFileExistingRecordMapEntry>>,
+        contextUser: UserInfo
+    ): void {
+        const provider = this.metadataProvider ?? Metadata.Provider;
+        if (!provider || !Array.isArray(provider.Entities) || provider.Entities.length === 0) {
+            return;
+        }
+        const liveByLower = new Map<string, EntityInfo>();
+        for (const ent of provider.Entities) {
+            liveByLower.set(ent.Name.toLowerCase(), ent);
+        }
+        for (const [entityName, records] of plan.PlannedByEntity.entries()) {
+            if (records.length === 0) continue;
+            const liveEntity = liveByLower.get(entityName.toLowerCase());
+            if (!liveEntity) continue;
+            const entityMap = recordMapsByEntity.get(entityName.toLowerCase());
+            let needsCreate = false;
+            let needsUpdate = false;
+            for (const rec of records) {
+                const key = rec.ExternalID.trim().toLowerCase();
+                if (key.length > 0 && entityMap?.has(key)) {
+                    needsUpdate = true;
+                } else {
+                    needsCreate = true;
+                }
+                if (needsCreate && needsUpdate) break;
+            }
+            const chain: EntityInfo[] = [liveEntity];
+            if (liveEntity.IsChildType && Array.isArray(liveEntity.ParentChain)) {
+                chain.push(...liveEntity.ParentChain);
+            }
+            for (const item of chain) {
+                if (typeof item.GetUserPermisions !== 'function') {
+                    if (provider instanceof DatabaseProviderBase) {
+                        throw new Error(
+                            `Access denied: unable to verify permissions for entity '${item.Name}'.`
+                        );
+                    }
+                    continue;
+                }
+                const perms = item.GetUserPermisions(contextUser);
+                if (needsCreate && !perms?.CanCreate) {
+                    throw new Error(
+                        `Access denied: user lacks Create permission on '${item.Name}' required to insert new records.`
+                    );
+                }
+                if (needsUpdate && !perms?.CanUpdate) {
+                    throw new Error(
+                        `Access denied: user lacks Update permission on '${item.Name}' required to update existing mapped records.`
+                    );
+                }
+            }
+        }
+    }
+
+    private async validateConcurrentAndRetryPreconditions(request: FlatFileImportRequest): Promise<void> {
+        if (this.runLogger?.CheckActiveRun) {
+            const activeRunId = await this.runLogger.CheckActiveRun(
+                request.CompanyIntegrationID,
+                request.ContextUser
+            );
+            if (activeRunId) {
+                throw new FlatFileConcurrentRunError(
+                    request.CompanyIntegrationID,
+                    `Company Integration '${request.CompanyIntegrationID}' already has an active in-progress run ('${activeRunId}'). Wait for it to finish or cancel it before starting another import.`,
+                    activeRunId
+                );
+            }
         }
 
-        return this.executePlannedLayers(
-            request,
-            sheets,
-            plan,
-            entityByNameLower,
-            recordMapsByEntity,
-            startedMs
-        );
+        const retryId = request.RetryOfRunID?.trim();
+        if (retryId && this.runLogger?.ValidateRetryRun) {
+            const extKeySig = ComputeFlatFileExternalKeySignature(request.MappingSpec);
+            await this.runLogger.ValidateRetryRun(
+                request.CompanyIntegrationID,
+                retryId,
+                extKeySig,
+                request.ContextUser
+            );
+        }
     }
 
     // ─── Layer Execution ─────────────────────────────────────────────
@@ -692,6 +993,8 @@ export class FlatFileImportOrchestrator {
                       RetryOfRunID: request.RetryOfRunID,
                       LayoutName: request.MappingSpec.Name,
                       TotalPlannedRecords: plan.DryRun.TotalPlannedRecords,
+                      MappingSignature: ComputeFlatFileMappingSignature(request.MappingSpec),
+                      ExternalKeySignature: ComputeFlatFileExternalKeySignature(request.MappingSpec),
                   },
                   request.ContextUser
               )
@@ -765,7 +1068,7 @@ export class FlatFileImportOrchestrator {
             }
 
             const success = liveTotals.Errored === 0;
-            const layoutSaved = await this.maybePersistSavedLayout(request, sheets, success);
+            const layoutOutcome = await this.maybePersistSavedLayout(request, sheets, success);
 
             if (runLogger && runId) {
                 runFinished = true;
@@ -804,7 +1107,13 @@ export class FlatFileImportOrchestrator {
                 RecordsUpdated: liveTotals.Updated,
                 RecordsSkipped: liveTotals.Skipped,
                 RecordsErrored: liveTotals.Errored,
-                LayoutSaved: layoutSaved,
+                LayoutSaved: layoutOutcome.LayoutSaved,
+                ...(layoutOutcome.EntityMapSyncSucceeded !== undefined
+                    ? { EntityMapSyncSucceeded: layoutOutcome.EntityMapSyncSucceeded }
+                    : {}),
+                ...(layoutOutcome.EntityMapSyncError
+                    ? { EntityMapSyncError: layoutOutcome.EntityMapSyncError }
+                    : {}),
                 EntityResults: entityResults,
                 Errors: errors,
                 DurationMs: Date.now() - startedMs,
@@ -1107,10 +1416,23 @@ export class FlatFileImportOrchestrator {
         }
 
         const mappedRecords = pairs.map(p => p.Mapped);
+        // Collapse within-slice duplicate external identities deterministically (last-wins) via MJ's shared BatchIdentity helper.
+        const keyedMapped = mappedRecords.filter(m => m.ExternalRecord.ExternalID.trim().length > 0);
+        const unkeyedMapped = mappedRecords.filter(m => m.ExternalRecord.ExternalID.trim().length === 0);
+        const dedupedMapped =
+            keyedMapped.length > 1
+                ? [
+                      ...CollapseDuplicateIdentities(
+                          keyedMapped.map(m => ({ ExternalID: m.ExternalRecord.ExternalID, Record: m }))
+                      ).Records.map(entry => entry.Record),
+                      ...unkeyedMapped,
+                  ]
+                : mappedRecords;
+
         const resolution =
             refFieldNames.length > 0
-                ? ApplyResolvedReferences(mappedRecords, refFieldNames, refLookups)
-                : { Resolved: mappedRecords, Unresolved: [] };
+                ? ApplyResolvedReferences(dedupedMapped, refFieldNames, refLookups)
+                : { Resolved: dedupedMapped, Unresolved: [] };
 
         for (const miss of resolution.Unresolved) {
             throwIfAborted(request.AbortSignal);
@@ -1131,6 +1453,23 @@ export class FlatFileImportOrchestrator {
             );
         }
 
+        if (this.batchRecordWriter) {
+            await this.persistResolvedRecordsInBatches(
+                request,
+                entityName,
+                entityId,
+                resolution.Resolved,
+                plannedByMapped,
+                entityMap,
+                runId,
+                result,
+                errors,
+                liveTotals,
+                maybeRenewLease
+            );
+            return;
+        }
+
         for (const mapped of resolution.Resolved) {
             throwIfAborted(request.AbortSignal);
             const planned = plannedByMapped.get(mapped);
@@ -1147,6 +1486,339 @@ export class FlatFileImportOrchestrator {
                 liveTotals,
                 maybeRenewLease
             );
+        }
+    }
+
+    private async persistResolvedRecordsInBatches(
+        request: FlatFileImportRequest,
+        entityName: string,
+        entityId: string,
+        resolvedRecords: readonly MappedRecord[],
+        plannedByMapped: ReadonlyMap<MappedRecord, FlatFilePlannedEntityRecord>,
+        entityMap: Map<string, FlatFileExistingRecordMapEntry>,
+        runId: string | undefined,
+        result: FlatFileEntityImportResult,
+        errors: FlatFileImportRecordError[],
+        liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number },
+        maybeRenewLease: () => Promise<void>
+    ): Promise<void> {
+        const writer = this.batchRecordWriter;
+        if (!writer) {
+            return;
+        }
+
+        interface PendingBatchEntry {
+            Mapped: MappedRecord;
+            Planned: FlatFilePlannedEntityRecord | undefined;
+            WriteInput: FlatFileRecordWriteInput;
+            ExtKeyLower: string;
+            HasExternalKey: boolean;
+            Existing: FlatFileExistingRecordMapEntry | undefined;
+        }
+
+        const pendingToWrite: PendingBatchEntry[] = [];
+        for (const mapped of resolvedRecords) {
+            const externalId = mapped.ExternalRecord.ExternalID;
+            const extKeyLower = externalId.trim().toLowerCase();
+            const hasExternalKey = extKeyLower.length > 0;
+            const contentHash = ComputeContentHash(mapped.MappedFields);
+            const existing = hasExternalKey ? entityMap.get(extKeyLower) : undefined;
+
+            result.RecordsProcessed++;
+            liveTotals.Processed++;
+
+            if (existing !== undefined && existing.ContentHash !== undefined && existing.ContentHash === contentHash) {
+                result.RecordsSkipped++;
+                liveTotals.Skipped++;
+                continue;
+            }
+
+            pendingToWrite.push({
+                Mapped: mapped,
+                Planned: plannedByMapped.get(mapped),
+                ExtKeyLower: extKeyLower,
+                HasExternalKey: hasExternalKey,
+                Existing: existing,
+                WriteInput: {
+                    EntityName: entityName,
+                    EntityID: entityId || undefined,
+                    CompanyIntegrationID: request.CompanyIntegrationID,
+                    ExternalID: externalId,
+                    ExistingMJRecordID: existing?.EntityRecordID,
+                    MappedFields: mapped.MappedFields,
+                    ContentHash: contentHash,
+                    ContextUser: request.ContextUser,
+                },
+            });
+        }
+
+        const dbProvider = !this.hasCustomRecordMapStore
+            ? resolveDatabaseProvider(this.metadataProvider, this.runViewProvider)
+            : null;
+        const mapBatch =
+            dbProvider && entityId
+                ? new RecordMapBatch(
+                      dbProvider,
+                      request.CompanyIntegrationID,
+                      request.ContextUser,
+                      async (ciId, extId, entId, recId, user, origin) => {
+                          await this.recordMapStore.Upsert(
+                              {
+                                  CompanyIntegrationID: ciId,
+                                  EntityID: entId,
+                                  EntityName: entityName,
+                                  ExternalSystemRecordID: extId,
+                                  EntityRecordID: recId,
+                                  Origin: origin,
+                              },
+                              user
+                          );
+                      }
+                  )
+                : null;
+
+        for (let offset = 0; offset < pendingToWrite.length; offset += this.batchSize) {
+            throwIfAborted(request.AbortSignal);
+            await maybeRenewLease();
+            if (runId && this.runLogger?.CheckOwnership) {
+                const boundary = await this.runLogger.CheckOwnership(runId, request.ContextUser);
+                if (!boundary.Owned) {
+                    throw new FlatFileRunOwnershipLostError(
+                        `Run '${runId}' lost ownership before batch offset ${offset}; stopping writes.`
+                    );
+                }
+                if (boundary.CancelRequested) {
+                    throw new FlatFileImportCancelledError(
+                        `Run '${runId}' was cancelled via CancelRequestedAt.`
+                    );
+                }
+            }
+
+            const chunk = pendingToWrite.slice(offset, offset + this.batchSize);
+            let batchOutcome: FlatFileBatchWriteResult;
+            try {
+                batchOutcome = await writer({
+                    EntityName: entityName,
+                    EntityID: entityId || undefined,
+                    CompanyIntegrationID: request.CompanyIntegrationID,
+                    Records: chunk.map(c => c.WriteInput),
+                    ContextUser: request.ContextUser,
+                });
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                for (const item of chunk) {
+                    result.RecordsErrored++;
+                    liveTotals.Errored++;
+                    errors.push({
+                        EntityName: entityName,
+                        ExternalID: item.WriteInput.ExternalID,
+                        SourceRowNumber: item.Planned?.SourceRowNumber ?? 0,
+                        ErrorCode: 'WRITE_ERROR',
+                        ErrorMessage: msg,
+                    });
+                }
+                continue;
+            }
+
+            const resultByExtLower = new Map<string, FlatFileBatchWriteItemResult>();
+            for (const itemRes of batchOutcome.Results) {
+                resultByExtLower.set(itemRes.ExternalID.trim().toLowerCase(), itemRes);
+            }
+
+            const queuedEntriesByExtLower = new Map<string, { Entry: PendingBatchEntry; WriteResult: FlatFileBatchWriteItemResult }>();
+
+            for (let i = 0; i < chunk.length; i++) {
+                const item = chunk[i];
+                const writeResult =
+                    (item.HasExternalKey ? resultByExtLower.get(item.ExtKeyLower) : undefined) ??
+                    batchOutcome.Results[i];
+                const sourceRowNumber = item.Planned?.SourceRowNumber ?? 0;
+
+                if (!writeResult || !writeResult.Success || !writeResult.MJRecordID) {
+                    result.RecordsErrored++;
+                    liveTotals.Errored++;
+                    errors.push({
+                        EntityName: entityName,
+                        ExternalID: item.WriteInput.ExternalID,
+                        SourceRowNumber: sourceRowNumber,
+                        ErrorCode: 'WRITE_ERROR',
+                        ErrorMessage:
+                            writeResult?.ErrorMessage ??
+                            `Failed to save ${entityName} record '${item.WriteInput.ExternalID}'.`,
+                    });
+                    if (runId) {
+                        await this.safeLogRecordDetail(
+                            {
+                                RunID: runId,
+                                EntityID: entityId || undefined,
+                                EntityName: entityName,
+                                RecordID: item.Existing?.EntityRecordID ?? item.WriteInput.ExternalID,
+                                Action: item.Existing ? 'UPDATE' : 'INSERT',
+                                IsSuccess: false,
+                            },
+                            request.ContextUser
+                        );
+                    }
+                    continue;
+                }
+
+                const needsMapUpsert =
+                    !writeResult.RecordMapPersisted &&
+                    item.HasExternalKey &&
+                    !(
+                        writeResult.Action === 'Skip' &&
+                        item.Existing !== undefined &&
+                        recordIdsMatch(item.Existing.EntityRecordID, writeResult.MJRecordID)
+                    );
+
+                if (needsMapUpsert && mapBatch) {
+                    mapBatch.Queue({
+                        EntityID: entityId,
+                        ExternalID: item.WriteInput.ExternalID,
+                        EntityRecordID: writeResult.MJRecordID,
+                        Origin: writeResult.Action === 'Create' ? 'Created' : 'Adopted',
+                    });
+                    queuedEntriesByExtLower.set(item.ExtKeyLower, { Entry: item, WriteResult: writeResult });
+                    continue;
+                }
+
+                let mapUpsertFailed = false;
+                if (needsMapUpsert) {
+                    try {
+                        await this.recordMapStore.Upsert(
+                            {
+                                CompanyIntegrationID: request.CompanyIntegrationID,
+                                EntityID: entityId,
+                                EntityName: entityName,
+                                ExternalSystemRecordID: item.WriteInput.ExternalID,
+                                EntityRecordID: writeResult.MJRecordID,
+                                ContentHash: item.WriteInput.ContentHash,
+                                Origin: writeResult.Action === 'Create' ? 'Created' : 'Adopted',
+                            },
+                            request.ContextUser
+                        );
+                    } catch (mapErr) {
+                        mapUpsertFailed = true;
+                        result.RecordsErrored++;
+                        liveTotals.Errored++;
+                        errors.push({
+                            EntityName: entityName,
+                            ExternalID: item.WriteInput.ExternalID,
+                            SourceRowNumber: sourceRowNumber,
+                            ErrorCode: 'WRITE_ERROR',
+                            ErrorMessage: `Record persisted (ID '${writeResult.MJRecordID}') but failed to save Company Integration Record Map: ${mapErr instanceof Error ? mapErr.message : String(mapErr)}`,
+                        });
+                    }
+                }
+
+                if (!mapUpsertFailed) {
+                    this.recordSuccessfulWriteOutcome(
+                        entityMap,
+                        item.HasExternalKey,
+                        item.ExtKeyLower,
+                        writeResult,
+                        item.WriteInput.ContentHash,
+                        result,
+                        liveTotals
+                    );
+                }
+
+                if (runId && (writeResult.Action !== 'Skip' || mapUpsertFailed)) {
+                    await this.safeLogRecordDetail(
+                        {
+                            RunID: runId,
+                            EntityID: entityId || undefined,
+                            EntityName: entityName,
+                            RecordID: writeResult.MJRecordID,
+                            Action:
+                                writeResult.Action === 'Skip'
+                                    ? 'SKIP'
+                                    : writeResult.Action === 'Update'
+                                        ? 'UPDATE'
+                                        : 'INSERT',
+                            IsSuccess: !mapUpsertFailed,
+                        },
+                        request.ContextUser
+                    );
+                }
+            }
+
+            if (mapBatch && queuedEntriesByExtLower.size > 0) {
+                await mapBatch.Flush();
+                const mapFailures = mapBatch.TakeFailures();
+                const failedByExtLower = new Map(
+                    mapFailures.map(f => [f.ExternalID.trim().toLowerCase(), f.ErrorMessage])
+                );
+                for (const [extLower, pair] of queuedEntriesByExtLower.entries()) {
+                    const failMsg = failedByExtLower.get(extLower);
+                    if (failMsg) {
+                        result.RecordsErrored++;
+                        liveTotals.Errored++;
+                        errors.push({
+                            EntityName: entityName,
+                            ExternalID: pair.Entry.WriteInput.ExternalID,
+                            SourceRowNumber: pair.Entry.Planned?.SourceRowNumber ?? 0,
+                            ErrorCode: 'WRITE_ERROR',
+                            ErrorMessage: `Record persisted (ID '${pair.WriteResult.MJRecordID}') but failed to save Company Integration Record Map: ${failMsg}`,
+                        });
+                    } else {
+                        this.recordSuccessfulWriteOutcome(
+                            entityMap,
+                            pair.Entry.HasExternalKey,
+                            extLower,
+                            pair.WriteResult,
+                            pair.Entry.WriteInput.ContentHash,
+                            result,
+                            liveTotals
+                        );
+                    }
+                    if (runId && (pair.WriteResult.Action !== 'Skip' || Boolean(failMsg))) {
+                        await this.safeLogRecordDetail(
+                            {
+                                RunID: runId,
+                                EntityID: entityId || undefined,
+                                EntityName: entityName,
+                                RecordID: pair.WriteResult.MJRecordID!,
+                                Action:
+                                    pair.WriteResult.Action === 'Skip'
+                                        ? 'SKIP'
+                                        : pair.WriteResult.Action === 'Update'
+                                            ? 'UPDATE'
+                                            : 'INSERT',
+                                IsSuccess: !failMsg,
+                            },
+                            request.ContextUser
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private recordSuccessfulWriteOutcome(
+        entityMap: Map<string, FlatFileExistingRecordMapEntry>,
+        hasExternalKey: boolean,
+        extKeyLower: string,
+        writeResult: FlatFileRecordWriteResult,
+        contentHash: string,
+        result: FlatFileEntityImportResult,
+        liveTotals: { Processed: number; Created: number; Updated: number; Skipped: number; Errored: number }
+    ): void {
+        if (writeResult.Action === 'Skip') {
+            result.RecordsSkipped++;
+            liveTotals.Skipped++;
+        } else if (writeResult.Action === 'Update') {
+            result.RecordsUpdated++;
+            liveTotals.Updated++;
+        } else {
+            result.RecordsCreated++;
+            liveTotals.Created++;
+        }
+        if (hasExternalKey && writeResult.MJRecordID) {
+            entityMap.set(extKeyLower, {
+                EntityRecordID: writeResult.MJRecordID,
+                ContentHash: contentHash,
+            });
         }
     }
 
@@ -1261,6 +1933,7 @@ export class FlatFileImportOrchestrator {
             writeResult = await this.recordWriter({
                 EntityName: entityName,
                 EntityID: entityId || undefined,
+                CompanyIntegrationID: request.CompanyIntegrationID,
                 ExternalID: externalId,
                 ExistingMJRecordID: existing?.EntityRecordID,
                 MappedFields: mapped.MappedFields,
@@ -1321,6 +1994,7 @@ export class FlatFileImportOrchestrator {
         }
 
         const needsMapUpsert =
+            !writeResult.RecordMapPersisted &&
             hasExternalKey &&
             !(
                 writeResult.Action === 'Skip' &&
@@ -1662,10 +2336,10 @@ export class FlatFileImportOrchestrator {
         request: FlatFileImportRequest,
         sheets: readonly FlatFileParsedSheet[],
         success: boolean
-    ): Promise<boolean> {
+    ): Promise<{ LayoutSaved: boolean; EntityMapSyncSucceeded?: boolean; EntityMapSyncError?: string }> {
         const shouldSave = request.SaveLayoutForReuse ?? request.MappingSpec.SaveLayoutForReuse ?? false;
         if (!shouldSave || !success || !request.CompanyIntegrationID) {
-            return false;
+            return { LayoutSaved: false };
         }
         // Anchor saved-layout FingerprintHash and LayoutID to the sheets actually referenced by EntitySlices
         // so unmapped worksheets (e.g. a workbook 'Summary' tab) never break saved-layout matching on future uploads.
@@ -1690,6 +2364,8 @@ export class FlatFileImportOrchestrator {
             MappingSpec: request.MappingSpec,
             UpdatedAt: new Date().toISOString(),
             UsageCount: 1,
+            CreatedByUserID: request.ContextUser.ID,
+            UpdatedByUserID: request.ContextUser.ID,
         };
         try {
             await this.layoutStore.SaveLayout(request.CompanyIntegrationID, layout, request.ContextUser);
@@ -1699,20 +2375,37 @@ export class FlatFileImportOrchestrator {
                     err instanceof Error ? err.message : String(err)
                 }`
             );
-            return false;
+            return { LayoutSaved: false };
         }
-        if (this.entityMapSyncer) {
+        const syncTarget =
+            this.entityMapSyncer ??
+            (!this.hasCustomLayoutStore
+                ? async (ciId: string, savedLayout: FlatFileSavedLayout, user: UserInfo) =>
+                      SyncFlatFileLayoutToEntityMaps(
+                          ciId,
+                          savedLayout,
+                          user,
+                          this.metadataProvider,
+                          resolveRunViewProvider(this.runViewProvider, this.metadataProvider)
+                      )
+                : undefined);
+        if (syncTarget) {
             try {
-                await this.entityMapSyncer(request.CompanyIntegrationID, layout, request.ContextUser);
+                await syncTarget(request.CompanyIntegrationID, layout, request.ContextUser);
+                return { LayoutSaved: true, EntityMapSyncSucceeded: true };
             } catch (err) {
+                const syncMsg = err instanceof Error ? err.message : String(err);
                 LogError(
-                    `[FlatFileImportOrchestrator] Failed to sync layout to EntityMaps/FieldMaps: ${
-                        err instanceof Error ? err.message : String(err)
-                    }`
+                    `[FlatFileImportOrchestrator] Failed to sync layout to EntityMaps/FieldMaps: ${syncMsg}`
                 );
+                return {
+                    LayoutSaved: true,
+                    EntityMapSyncSucceeded: false,
+                    EntityMapSyncError: syncMsg,
+                };
             }
         }
-        return true;
+        return { LayoutSaved: true };
     }
 
     // ─── Default Live MJ Persistence Implementations ─────────────────
@@ -1767,6 +2460,32 @@ export class FlatFileImportOrchestrator {
             entity.SetMany({ [CONTENT_HASH_COLUMN]: input.ContentHash }, false);
         }
 
+        // Atomic record + record-map write via TransactionGroup when using default persistence on a
+        // DatabaseProviderBase and the entity PK is known pre-Submit (i.e. not a single auto-increment PK).
+        const dbProvider = !this.hasCustomRecordMapStore
+            ? resolveDatabaseProvider(this.metadataProvider, this.runViewProvider)
+            : null;
+        const canAtomicMapWrite =
+            Boolean(dbProvider) &&
+            typeof dbProvider?.CreateTransactionGroup === 'function' &&
+            Boolean(input.CompanyIntegrationID) &&
+            Boolean(input.EntityID) &&
+            input.ExternalID.trim().length > 0 &&
+            !hasSingleAutoIncrementPrimaryKey(entity);
+
+        if (canAtomicMapWrite && dbProvider && input.CompanyIntegrationID && input.EntityID) {
+            const atomicResult = await this.writeEntityAndRecordMapAtomically(
+                dbProvider,
+                md,
+                entity,
+                input,
+                isUpdate
+            );
+            if (atomicResult) {
+                return atomicResult;
+            }
+        }
+
         const saved = await entity.Save();
         if (!saved) {
             const detail = entity.LatestResult?.CompleteMessage ?? 'Entity save returned false.';
@@ -1785,6 +2504,103 @@ export class FlatFileImportOrchestrator {
         };
     }
 
+    private async writeEntityAndRecordMapAtomically(
+        dbProvider: DatabaseProviderBase,
+        md: IMetadataProvider | Metadata,
+        entity: BaseEntity,
+        input: FlatFileRecordWriteInput,
+        isUpdate: boolean
+    ): Promise<FlatFileRecordWriteResult | null> {
+        const companyIntegrationID = input.CompanyIntegrationID!;
+        const entityID = input.EntityID!;
+        const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
+        const filter = buildSingleRecordMapFilter(dbProvider, companyIntegrationID, entityID, input.ExternalID);
+        const existingMapView = await rv.RunView<MJCompanyIntegrationRecordMapEntity>(
+            {
+                EntityName: 'MJ: Company Integration Record Maps',
+                ExtraFilter: filter,
+                MaxRows: 1,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            input.ContextUser
+        );
+        if (!existingMapView.Success) {
+            return {
+                Success: false,
+                Action: isUpdate ? 'Update' : 'Create',
+                ErrorMessage: `Failed to query record map before atomic save: ${existingMapView.ErrorMessage ?? 'unknown error'}`,
+            };
+        }
+
+        const mapEntity =
+            existingMapView.Results.length > 0
+                ? existingMapView.Results[0]
+                : await md.GetEntityObject<MJCompanyIntegrationRecordMapEntity>(
+                      'MJ: Company Integration Record Maps',
+                      input.ContextUser
+                  );
+        if (!mapEntity) {
+            return null;
+        }
+
+        const tg = await dbProvider.CreateTransactionGroup();
+        entity.TransactionGroup = tg;
+        const queuedEntity = await entity.Save();
+        if (!queuedEntity) {
+            const detail = entity.LatestResult?.CompleteMessage ?? 'Entity validation/save failed.';
+            return {
+                Success: false,
+                Action: isUpdate ? 'Update' : 'Create',
+                ErrorMessage: detail,
+            };
+        }
+
+        const recordId = serializeEntityRecordId(entity, input.ExistingMJRecordID);
+        if (!recordId) {
+            return null;
+        }
+
+        if (existingMapView.Results.length === 0) {
+            mapEntity.CompanyIntegrationID = companyIntegrationID;
+            mapEntity.EntityID = entityID;
+            mapEntity.ExternalSystemRecordID = input.ExternalID;
+            mapEntity.Origin = isUpdate ? 'Adopted' : 'Created';
+        }
+        mapEntity.EntityRecordID = recordId;
+        mapEntity.TransactionGroup = tg;
+        const queuedMap = await mapEntity.Save();
+        if (!queuedMap) {
+            const detail = mapEntity.LatestResult?.CompleteMessage ?? 'Record map validation failed.';
+            return {
+                Success: false,
+                Action: isUpdate ? 'Update' : 'Create',
+                ErrorMessage: detail,
+            };
+        }
+
+        const committed = await tg.Submit();
+        if (!committed) {
+            const detail =
+                entity.LatestResult?.CompleteMessage ||
+                mapEntity.LatestResult?.CompleteMessage ||
+                'Atomic TransactionGroup commit failed for entity and record map.';
+            return {
+                Success: false,
+                Action: isUpdate ? 'Update' : 'Create',
+                ErrorMessage: detail,
+            };
+        }
+
+        const finalRecordId = serializeEntityRecordId(entity, recordId);
+        return {
+            Success: true,
+            MJRecordID: finalRecordId,
+            Action: isUpdate ? 'Update' : 'Create',
+            RecordMapPersisted: true,
+        };
+    }
+
     private createDefaultRecordMapStore(): FlatFileRecordMapStore {
         return {
             LoadByEntity: async (companyIntegrationID, _entityName, entityID, contextUser, options) => {
@@ -1793,36 +2609,79 @@ export class FlatFileImportOrchestrator {
                     return map;
                 }
                 const dbProvider = resolveDatabaseProvider(this.metadataProvider, this.runViewProvider);
-                const filter = buildRecordMapFilter(dbProvider, companyIntegrationID, entityID);
                 const rv = new RunView(resolveRunViewProvider(this.runViewProvider, this.metadataProvider));
-                const viewResult = await rv.RunView<{
-                    ExternalSystemRecordID: string;
-                    EntityRecordID: string;
-                }>(
-                    {
-                        EntityName: 'MJ: Company Integration Record Maps',
-                        ExtraFilter: filter,
-                        OrderBy: 'ID ASC',
-                        Fields: ['ExternalSystemRecordID', 'EntityRecordID'],
-                        IgnoreMaxRows: true,
-                        ResultType: 'simple',
-                        BypassCache: true,
-                    },
-                    contextUser
-                );
-                if (!viewResult.Success) {
-                    throw new Error(
-                        `Failed to load record maps: ${viewResult.ErrorMessage ?? 'unknown error'}`
-                    );
-                }
-                for (const row of viewResult.Results) {
-                    const key = row.ExternalSystemRecordID.trim().toLowerCase();
-                    if (key.length > 0 && !map.has(key)) {
-                        map.set(key, {
-                            EntityRecordID: row.EntityRecordID,
-                        });
+
+                // When scoped external IDs are known and fit within RecordMapBatch's chunk ceiling,
+                // read only the needed map rows in bounded chunks instead of scanning the entire table.
+                const targetIds = options?.TargetExternalIDs ? Array.from(options.TargetExternalIDs) : null;
+                if (
+                    dbProvider &&
+                    targetIds &&
+                    targetIds.length > 0 &&
+                    targetIds.length <= RecordMapBatch.CHUNK_SIZE_CEILING
+                ) {
+                    for (let i = 0; i < targetIds.length; i += RecordMapBatch.ChunkSize) {
+                        const chunk = targetIds.slice(i, i + RecordMapBatch.ChunkSize);
+                        const chunkRes = await RecordMapBatch.ReadChunk(
+                            rv,
+                            dbProvider.Dialect,
+                            companyIntegrationID,
+                            entityID,
+                            chunk,
+                            contextUser
+                        );
+                        if (!chunkRes.Success) {
+                            throw new Error(
+                                `Failed to load record maps: ${chunkRes.ErrorMessage ?? 'unknown error'}`
+                            );
+                        }
+                        for (const row of chunkRes.Results) {
+                            const key = row.ExternalSystemRecordID.trim().toLowerCase();
+                            if (key.length > 0 && !map.has(key)) {
+                                map.set(key, { EntityRecordID: row.EntityRecordID });
+                            }
+                        }
+                    }
+                } else {
+                    const filter = buildRecordMapFilter(dbProvider, companyIntegrationID, entityID);
+                    let startRow = 0;
+                    while (true) {
+                        const viewResult = await rv.RunView<{
+                            ExternalSystemRecordID: string;
+                            EntityRecordID: string;
+                        }>(
+                            {
+                                EntityName: 'MJ: Company Integration Record Maps',
+                                ExtraFilter: filter,
+                                OrderBy: 'ID ASC',
+                                Fields: ['ExternalSystemRecordID', 'EntityRecordID'],
+                                StartRow: startRow,
+                                MaxRows: RECORD_MAP_LOAD_PAGE_SIZE,
+                                ResultType: 'simple',
+                                BypassCache: true,
+                            },
+                            contextUser
+                        );
+                        if (!viewResult.Success) {
+                            throw new Error(
+                                `Failed to load record maps: ${viewResult.ErrorMessage ?? 'unknown error'}`
+                            );
+                        }
+                        for (const row of viewResult.Results) {
+                            const key = row.ExternalSystemRecordID.trim().toLowerCase();
+                            if (key.length > 0 && !map.has(key)) {
+                                map.set(key, {
+                                    EntityRecordID: row.EntityRecordID,
+                                });
+                            }
+                        }
+                        if (viewResult.Results.length < RECORD_MAP_LOAD_PAGE_SIZE) {
+                            break;
+                        }
+                        startRow += viewResult.Results.length;
                     }
                 }
+
                 if (map.size > 0 && !options?.SkipContentHashHydration) {
                     await hydrateContentHashesFromTargetEntity(
                         this.metadataProvider ?? Metadata.Provider,
@@ -1932,23 +2791,6 @@ export class FlatFileImportOrchestrator {
                             `Failed to save flat-file layout on CompanyIntegration: ${ci.LatestResult?.CompleteMessage ?? 'unknown error'}`
                         );
                     }
-                    if (!this.entityMapSyncer) {
-                        try {
-                            await SyncFlatFileLayoutToEntityMaps(
-                                companyIntegrationID,
-                                layout,
-                                contextUser,
-                                this.metadataProvider,
-                                resolveRunViewProvider(this.runViewProvider, this.metadataProvider)
-                            );
-                        } catch (err) {
-                            LogError(
-                                `[FlatFileImportOrchestrator] Failed to mirror flat-file layout into EntityMaps/FieldMaps: ${
-                                    err instanceof Error ? err.message : String(err)
-                                }`
-                            );
-                        }
-                    }
                 });
             },
         };
@@ -1956,14 +2798,115 @@ export class FlatFileImportOrchestrator {
 }
 
 /**
- * Creates a live MJ `FlatFileRunLogger` backed by `MJ: Company Integration Runs` and
- * `MJ: Company Integration Run Details` entities.
+ * Creates a live MJ `FlatFileRunLogger` backed by `MJ: Company Integration Runs`,
+ * `MJ: Company Integration Run Details`, and MJ's atomic {@link RunOwnershipService}
+ * (when backed by a live `DatabaseProviderBase`, falling back cleanly to fenced entity saves
+ * on non-DB unit test providers).
  */
-export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFileRunLogger {
+export function CreateMJFlatFileRunLogger(
+    provider?: IMetadataProvider,
+    runViewProvider?: IRunViewProvider
+): FlatFileRunLogger {
     const ownerTokenByRunId = new Map<string, string>();
+    const ownershipByRunId = new Map<string, RunOwnershipService>();
+    const leaseMinutes = Math.max(
+        RunOwnershipService.DEFAULT_LEASE_MINUTES,
+        Math.ceil(FLAT_FILE_RUN_LEASE_MS / 60_000)
+    );
+
+    const resolveDbProvider = (): DatabaseProviderBase | null => {
+        const candidate = provider ?? Metadata.Provider;
+        return candidate instanceof DatabaseProviderBase ? candidate : null;
+    };
+
     return {
+        CheckActiveRun: async (companyIntegrationID, contextUser) => {
+            const rvProvider = resolveRunViewProvider(runViewProvider, provider);
+            if (!rvProvider && !resolveDbProvider()) {
+                return null;
+            }
+            const rv = new RunView(rvProvider);
+            const dbProv = resolveDbProvider();
+            const ciCol = dbProv ? dbProv.Dialect.QuoteIdentifier('CompanyIntegrationID') : 'CompanyIntegrationID';
+            const statusCol = dbProv ? dbProv.Dialect.QuoteIdentifier('Status') : 'Status';
+            const ciLit = QuoteTextLiteral(companyIntegrationID, dbProv?.Dialect);
+            const res = await rv.RunView<{ ID: string; LeaseExpiresAt?: string | Date | null }>(
+                {
+                    EntityName: 'MJ: Company Integration Runs',
+                    ExtraFilter: `${ciCol} = ${ciLit} AND ${statusCol} = 'In Progress'`,
+                    OrderBy: 'StartedAt DESC',
+                    Fields: ['ID', 'LeaseExpiresAt'],
+                    MaxRows: 5,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                contextUser
+            );
+            if (!res.Success) {
+                return null;
+            }
+            const nowMs = Date.now();
+            for (const row of res.Results) {
+                if (row.LeaseExpiresAt == null || new Date(row.LeaseExpiresAt).getTime() >= nowMs) {
+                    return row.ID;
+                }
+            }
+            return null;
+        },
+        ValidateRetryRun: async (companyIntegrationID, retryOfRunID, externalKeySignature, contextUser) => {
+            const md = provider ?? new Metadata();
+            const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
+                'MJ: Company Integration Runs',
+                contextUser
+            );
+            if (!run) {
+                throw new FlatFileRetryValidationError(
+                    retryOfRunID,
+                    `Could not load Company Integration Run '${retryOfRunID}' to validate retry.`
+                );
+            }
+            const loaded = await run.Load(retryOfRunID);
+            if (!loaded || !UUIDsEqual(run.CompanyIntegrationID, companyIntegrationID)) {
+                throw new FlatFileRetryValidationError(
+                    retryOfRunID,
+                    `Retry run '${retryOfRunID}' was not found for Company Integration '${companyIntegrationID}'.`
+                );
+            }
+            const statusLower = (run.Status ?? '').trim().toLowerCase();
+            if (
+                statusLower === 'in progress' ||
+                statusLower === 'queued' ||
+                statusLower === 'pending' ||
+                statusLower === 'success'
+            ) {
+                throw new FlatFileRetryValidationError(
+                    retryOfRunID,
+                    `Run '${retryOfRunID}' has status '${run.Status}' and cannot be retried. Only failed, cancelled, or partially errored runs can be retried.`
+                );
+            }
+            if (run.ConfigData && externalKeySignature) {
+                try {
+                    const parsed = JSON.parse(run.ConfigData) as Record<string, unknown>;
+                    const priorKeySig =
+                        typeof parsed['ExternalKeySignature'] === 'string'
+                            ? parsed['ExternalKeySignature']
+                            : null;
+                    if (priorKeySig && priorKeySig !== externalKeySignature) {
+                        throw new FlatFileRetryValidationError(
+                            retryOfRunID,
+                            `Retry mapping changed ExternalKeyColumns or row-expansion suffix relative to run '${retryOfRunID}'. Restore the original key columns or run a fresh import to avoid duplicate records.`
+                        );
+                    }
+                } catch (err) {
+                    if (err instanceof FlatFileRetryValidationError) {
+                        throw err;
+                    }
+                }
+            }
+        },
         StartRun: async (info, contextUser) => {
             const md = provider ?? new Metadata();
+            const dbProv = resolveDbProvider();
             const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
                 'MJ: Company Integration Runs',
                 contextUser
@@ -1972,22 +2915,47 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
                 throw new Error(`Could not instantiate 'MJ: Company Integration Runs'.`);
             }
             const now = new Date();
-            const ownerToken = randomUUID();
             run.CompanyIntegrationID = info.CompanyIntegrationID;
             run.RunByUserID = contextUser.ID;
             run.StartedAt = now;
             run.TotalRecords = info.TotalPlannedRecords;
             run.Status = 'In Progress';
-            // OwnerToken is UNIQUEIDENTIFIER/UUID in SQL Server and PostgreSQL; tag RunType in ConfigData so
-            // IntegrationEngine.ResumeOrphanedSyncs marks lapsed direct upload runs Failed instead of adopting them.
-            run.OwnerToken = ownerToken;
-            run.HeartbeatAt = now;
-            run.LeaseExpiresAt = new Date(now.getTime() + FLAT_FILE_RUN_LEASE_MS);
+            // Tag RunType in ConfigData so IntegrationEngine.ResumeOrphanedSyncs marks lapsed direct upload runs Failed instead of adopting them.
             run.ConfigData = JSON.stringify({
                 RunType: FLAT_FILE_DIRECT_RUN_TYPE,
                 LayoutName: info.LayoutName,
                 RetryOfRunID: info.RetryOfRunID ?? null,
+                MappingSignature: info.MappingSignature ?? null,
+                ExternalKeySignature: info.ExternalKeySignature ?? null,
             });
+
+            if (dbProv) {
+                // Leave OwnerToken/LeaseExpiresAt null until RunOwnershipService.Claim() atomically claims & bumps FenceToken.
+                run.OwnerToken = null;
+                run.HeartbeatAt = now;
+                run.LeaseExpiresAt = null;
+                const saved = await run.Save();
+                if (!saved) {
+                    throw new Error(
+                        `Failed to create integration run record: ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                    );
+                }
+                const ownership = new RunOwnershipService(dbProv, run.ID, leaseMinutes, contextUser);
+                const claimed = await ownership.Claim();
+                if (!claimed) {
+                    throw new FlatFileRunOwnershipLostError(
+                        `Failed to atomically claim newly created run '${run.ID}' via RunOwnershipService.`
+                    );
+                }
+                ownershipByRunId.set(run.ID, ownership);
+                ownerTokenByRunId.set(run.ID, ownership.OwnerToken);
+                return run.ID;
+            }
+
+            const ownerToken = randomUUID();
+            run.OwnerToken = ownerToken;
+            run.HeartbeatAt = now;
+            run.LeaseExpiresAt = new Date(now.getTime() + FLAT_FILE_RUN_LEASE_MS);
             const saved = await run.Save();
             if (!saved) {
                 throw new Error(
@@ -1998,6 +2966,20 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
             return run.ID;
         },
         RenewLease: async (runID, contextUser) => {
+            const ownership = ownershipByRunId.get(runID);
+            if (ownership) {
+                const res = await ownership.Renew();
+                if (!res.Renewed) {
+                    ownership.StopHeartbeat();
+                    ownershipByRunId.delete(runID);
+                    ownerTokenByRunId.delete(runID);
+                    return { OwnershipLost: true };
+                }
+                if (res.CancelRequested) {
+                    return { CancelRequested: true };
+                }
+                return undefined;
+            }
             const md = provider ?? new Metadata();
             const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
                 'MJ: Company Integration Runs',
@@ -2030,6 +3012,13 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
             }
             return undefined;
         },
+        CheckOwnership: async (runID, _contextUser) => {
+            const ownership = ownershipByRunId.get(runID);
+            if (ownership) {
+                return ownership.CheckBoundary();
+            }
+            return { Owned: true, CancelRequested: false };
+        },
         LogRecordDetail: async (detail, contextUser) => {
             // Skip per-row DB writes for unchanged content-hash SKIP records to keep large idempotent retries fast.
             if (!detail.EntityID || detail.Action === 'SKIP') {
@@ -2060,8 +3049,39 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
             }
         },
         FinishRun: async (info, contextUser) => {
+            const ownership = ownershipByRunId.get(info.RunID);
             const expectedToken = ownerTokenByRunId.get(info.RunID);
             try {
+                if (ownership) {
+                    ownership.StopHeartbeat();
+                    const boundary = await ownership.CheckBoundary();
+                    if (!boundary.Owned) {
+                        LogError(
+                            `[FlatFileImportOrchestrator] Skipping FinishRun for '${info.RunID}' because RunOwnershipService fence check failed.`
+                        );
+                        return;
+                    }
+                    const md = provider ?? new Metadata();
+                    const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
+                        'MJ: Company Integration Runs',
+                        contextUser
+                    );
+                    if (run && (await run.Load(info.RunID))) {
+                        run.TotalRecords = info.TotalRecords;
+                        run.Comments = info.Comments;
+                        run.ErrorLog = info.ErrorLog ?? null;
+                        ownership.SyncEntityOwnershipFields(run);
+                        await run.Save();
+                    }
+                    const released = await ownership.Release(info.Status);
+                    if (!released) {
+                        LogError(
+                            `[FlatFileImportOrchestrator] spReleaseCompanyIntegrationRun returned false for '${info.RunID}' (ownership reclaimed before release).`
+                        );
+                    }
+                    return;
+                }
+
                 const md = provider ?? new Metadata();
                 const run = await md.GetEntityObject<MJCompanyIntegrationRunEntity>(
                     'MJ: Company Integration Runs',
@@ -2099,10 +3119,21 @@ export function CreateMJFlatFileRunLogger(provider?: IMetadataProvider): FlatFil
                     throw new Error(msg);
                 }
             } finally {
+                ownership?.StopHeartbeat();
+                ownershipByRunId.delete(info.RunID);
                 ownerTokenByRunId.delete(info.RunID);
             }
         },
     };
+}
+
+/**
+ * Returns true when an entity's primary key is a single server-assigned auto-increment column
+ * (the one shape whose key is unavailable before `TransactionGroup.Submit()`).
+ */
+function hasSingleAutoIncrementPrimaryKey(entity: BaseEntity): boolean {
+    const pks = entity.EntityInfo?.PrimaryKeys;
+    return Array.isArray(pks) && pks.length === 1 && pks[0].AutoIncrement === true;
 }
 
 // ─── Internal Helpers ────────────────────────────────────────────────
@@ -2157,6 +3188,10 @@ function parseSavedLayoutEntry(
         : 1;
     const companyIntegrationId =
         typeof obj['CompanyIntegrationID'] === 'string' ? obj['CompanyIntegrationID'] : undefined;
+    const createdByUserId =
+        typeof obj['CreatedByUserID'] === 'string' ? obj['CreatedByUserID'] : undefined;
+    const updatedByUserId =
+        typeof obj['UpdatedByUserID'] === 'string' ? obj['UpdatedByUserID'] : undefined;
 
     return {
         LayoutID: layoutId,
@@ -2167,6 +3202,8 @@ function parseSavedLayoutEntry(
         MappingSpec: spec,
         UpdatedAt: updatedAt,
         UsageCount: usageCount,
+        ...(createdByUserId ? { CreatedByUserID: createdByUserId } : {}),
+        ...(updatedByUserId ? { UpdatedByUserID: updatedByUserId } : {}),
     };
 }
 

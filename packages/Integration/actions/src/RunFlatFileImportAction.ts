@@ -2,6 +2,7 @@ import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
 import {
+    ComputeFlatFileExternalKeySignature,
     CreateMJFlatFileRunLogger,
     FlatFileImportOrchestrator,
     type FlatFileImportResult,
@@ -157,7 +158,8 @@ export class RunFlatFileImportAction extends BaseAction {
                         retryOfRunID,
                         companyIntegrationID,
                         params.ContextUser,
-                        params.Provider
+                        params.Provider,
+                        ComputeFlatFileExternalKeySignature(mappingParsed.MappingSpec)
                     );
                 }
             }
