@@ -115,20 +115,24 @@ export class PGConnectionManager {
      * Shared pools are NOT closed when Close() is called.
      */
     private _ownsPool: boolean = true;
+    private _lifecycleGeneration: number = 0;
 
     /**
      * Initializes the connection pool with the given configuration.
      */
     async Initialize(config: PGConnectionConfig): Promise<void> {
-        if (this._pool && this._ownsPool) {
-            await this.Close();
-        }
-
-        this._config = config;
-        this._ownsPool = true;
         const ssl = config.SSL ?? (process.env.NODE_ENV === 'production');
         assertPasswordSourceTransport(config, ssl);
-        this._pool = new pg.Pool({
+
+        const generation = ++this._lifecycleGeneration;
+        if (this._pool && this._ownsPool) {
+            await this.closeCurrentPool();
+            if (this._lifecycleGeneration !== generation) {
+                return;
+            }
+        }
+
+        const pool = new pg.Pool({
             host: config.Host,
             port: config.Port ?? 5432,
             database: config.Database,
@@ -163,17 +167,30 @@ export class PGConnectionManager {
         });
 
         // An idle connection the server drops is emitted on the pool; without a listener Node exits.
-        this._pool.on('error', (err) => {
+        pool.on('error', (err) => {
             console.error('[PGConnectionManager] Idle connection error (connection evicted):', err.message);
         });
 
-        // Verify connectivity
-        const client = await this._pool.connect();
         try {
-            await client.query('SELECT 1');
-        } finally {
-            client.release();
+            const client = await pool.connect();
+            try {
+                await client.query('SELECT 1');
+            } finally {
+                client.release();
+            }
+        } catch (err) {
+            await pool.end().catch(() => undefined);
+            throw err;
         }
+
+        if (this._lifecycleGeneration !== generation) {
+            await pool.end().catch(() => undefined);
+            return;
+        }
+
+        this._pool = pool;
+        this._config = config;
+        this._ownsPool = true;
     }
 
     /** The server-side timeouts to put in the pool config, leaving out any that are unset or 0. */
@@ -194,6 +211,7 @@ export class PGConnectionManager {
      * This is used for per-request providers that share the primary pool.
      */
     InitializeWithExistingPool(pool: pg.Pool, config: PGConnectionConfig): void {
+        this._lifecycleGeneration++;
         this._pool = pool;
         this._config = config;
         this._ownsPool = false;
@@ -229,9 +247,15 @@ export class PGConnectionManager {
      * `pool` reference keeps the awaited end() bound to the correct instance.
      */
     async Close(): Promise<void> {
+        this._lifecycleGeneration++;
+        await this.closeCurrentPool();
+    }
+
+    private async closeCurrentPool(): Promise<void> {
         const pool = this._pool;
         const ownsPool = this._ownsPool;
         this._pool = null;
+        this._config = null;
         if (pool && ownsPool) {
             await pool.end();
         }

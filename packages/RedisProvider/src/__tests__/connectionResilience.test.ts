@@ -724,6 +724,80 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
 
             expect(flushed).not.toHaveBeenCalled();
         });
+
+        it('bumps the epoch on command-client recovery even when the subscriber never disconnected', async () => {
+            const { provider, client } = await withSubscriber();
+            client._setEpoch(7);
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            client._fire('close');
+            await provider.SetItem('k', 'v', 'RunViewCache');
+            client._fire('connect');
+            client._fire('ready');
+            await settle();
+
+            expect(client.incr).toHaveBeenCalledWith(EPOCH_KEY);
+            expect(provider.LastSeenEpoch).toBe(8);
+            expect(flushed).toHaveBeenCalledTimes(1);
+        });
+
+        it('preserves the dirty mutation flag when INCR fails during reconciliation and retries on next recovery', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._setEpoch(7);
+
+            client._fire('close');
+            await provider.SetItem('k', 'v', 'RunViewCache');
+
+            // Subscriber reconnects first while command client INCR still fails
+            client.incr.mockRejectedValueOnce(new Error('Connection is closed'));
+            sub._fire('close');
+            sub._fire('connect');
+            await settle();
+
+            expect(provider.LastSeenEpoch).toBe(0);
+
+            // Command client recovers and must still bump the shared epoch
+            client._fire('connect');
+            client._fire('ready');
+            await settle();
+
+            expect(client.incr).toHaveBeenCalledTimes(2);
+            expect(provider.LastSeenEpoch).toBe(8);
+        });
+
+        it('runs a follow-up reconciliation pass when a second reconnect arrives while reconciling', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            client._setEpoch(5);
+            await provider.SetItem('seed', '1', 'RunViewCache');
+            await settle();
+            expect(provider.LastSeenEpoch).toBe(6);
+
+            const flushed = vi.fn();
+            provider.OnReconciliationRequired(flushed);
+
+            let resolveFirstGet!: (val: string | null) => void;
+            client.get.mockImplementationOnce(() => new Promise<string | null>((resolve) => {
+                resolveFirstGet = resolve;
+            }));
+
+            // First reconnect starts reconciling and suspends on GET
+            sub._fire('close');
+            sub._fire('connect');
+
+            // While pass 1 is in flight, epoch advances in Redis and a second disconnect/reconnect occurs
+            client._setEpoch(10);
+            sub._fire('close');
+            sub._fire('connect');
+
+            // Pass 1 resolves with the stale epoch (6), which would normally skip flushing
+            resolveFirstGet('6');
+            await settle();
+
+            // Follow-up pass reads 10 and flushes local cache
+            expect(provider.LastSeenEpoch).toBe(10);
+            expect(flushed).toHaveBeenCalledTimes(1);
+        });
     });
 });
 

@@ -12,11 +12,15 @@ vi.mock('pg', () => {
     class MockPool {
         static lastConfig: Record<string, unknown> | undefined;
         static lastInstance: MockPool | undefined;
+        static instances: MockPool[] = [];
+        static onConstruct: ((pool: MockPool) => void) | undefined;
         /** Listeners attached via .on(), by event name — stands in for the EventEmitter. */
         listeners: Record<string, ((...args: unknown[]) => void)[]> = {};
         constructor(config?: Record<string, unknown>) {
             MockPool.lastConfig = config;
             MockPool.lastInstance = this;
+            MockPool.instances.push(this);
+            MockPool.onConstruct?.(this);
         }
         on = vi.fn((event: string, handler: (...args: unknown[]) => void) => {
             (this.listeners[event] ??= []).push(handler);
@@ -49,6 +53,12 @@ describe('PGConnectionManager', () => {
     beforeEach(() => {
         manager = new PGConnectionManager();
         vi.clearAllMocks();
+        const PoolClass = pg.Pool as unknown as {
+            instances: unknown[];
+            onConstruct: ((pool: unknown) => void) | undefined;
+        };
+        PoolClass.instances = [];
+        PoolClass.onConstruct = undefined;
     });
 
     describe('initial state', () => {
@@ -247,6 +257,108 @@ describe('PGConnectionManager', () => {
             await manager.Initialize(config);
             expect(manager.Config?.Host).toBe('localhost');
             expect(manager.Config?.Database).toBe('mydb');
+        });
+
+        it('closes and does not publish the pool when connectivity verification fails', async () => {
+            type MockPoolCtor = {
+                instances: Array<{ connect: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }>;
+                onConstruct: ((pool: { connect: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }) => void) | undefined;
+            };
+            const PoolClass = pg.Pool as unknown as MockPoolCtor;
+            const release = vi.fn();
+            let attempt = 0;
+            PoolClass.onConstruct = (pool) => {
+                attempt++;
+                if (attempt === 1) {
+                    pool.connect = vi.fn().mockResolvedValue({
+                        query: vi.fn().mockRejectedValue(new Error('SELECT 1 failed')),
+                        release,
+                    });
+                }
+            };
+
+            const cfg = { Host: 'localhost', Database: 'testdb', User: 'user', Password: 'pass' };
+            await expect(manager.Initialize(cfg)).rejects.toThrow('SELECT 1 failed');
+
+            expect(release).toHaveBeenCalledTimes(1);
+            expect(PoolClass.instances).toHaveLength(1);
+            expect(PoolClass.instances[0].end).toHaveBeenCalledTimes(1);
+            expect(manager.IsConnected).toBe(false);
+            expect(manager.Config).toBeNull();
+
+            // Retry succeeds cleanly with a fresh pool
+            await manager.Initialize(cfg);
+            expect(manager.IsConnected).toBe(true);
+            expect(PoolClass.instances).toHaveLength(2);
+            expect(manager.Pool).toBe(PoolClass.instances[1]);
+        });
+
+        it('does not leak or overwrite a newer pool when concurrent Initialize() calls race across Close()', async () => {
+            type MockPoolInstance = { connect: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+            type MockPoolCtor = {
+                instances: MockPoolInstance[];
+                onConstruct: ((pool: MockPoolInstance) => void) | undefined;
+            };
+            const PoolClass = pg.Pool as unknown as MockPoolCtor;
+            const baseCfg = { Host: 'localhost', Database: 'db0', User: 'user', Password: 'pass' };
+
+            await manager.Initialize(baseCfg);
+            const pool0 = PoolClass.instances[0];
+
+            let resolvePool0End!: () => void;
+            pool0.end = vi.fn(() => new Promise<void>((resolve) => { resolvePool0End = resolve; }));
+
+            // Caller A suspends while ending pool0; Caller B completes Initialize() while A is suspended.
+            const initA = manager.Initialize({ ...baseCfg, Database: 'dbA' });
+            const initB = manager.Initialize({ ...baseCfg, Database: 'dbB' });
+
+            await initB;
+            const poolB = manager.Pool;
+            expect(manager.Config?.Database).toBe('dbB');
+
+            resolvePool0End();
+            await initA;
+
+            expect(pool0.end).toHaveBeenCalledTimes(1);
+            expect(manager.Pool).toBe(poolB);
+            expect(manager.Config?.Database).toBe('dbB');
+            for (const inst of PoolClass.instances) {
+                if (inst !== poolB) {
+                    expect(inst.end).toHaveBeenCalledTimes(1);
+                }
+            }
+        });
+
+        it('closes the pending pool and stays disconnected if Close() is called during Initialize()', async () => {
+            type MockPoolInstance = { connect: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+            type MockPoolCtor = {
+                instances: MockPoolInstance[];
+                onConstruct: ((pool: MockPoolInstance) => void) | undefined;
+            };
+            const PoolClass = pg.Pool as unknown as MockPoolCtor;
+
+            let resolveConnect!: (client: { query: ReturnType<typeof vi.fn>; release: ReturnType<typeof vi.fn> }) => void;
+            PoolClass.onConstruct = (pool) => {
+                pool.connect = vi.fn(() => new Promise((resolve) => { resolveConnect = resolve; }));
+            };
+
+            const initPromise = manager.Initialize({
+                Host: 'localhost',
+                Database: 'testdb',
+                User: 'user',
+                Password: 'pass',
+            });
+
+            await manager.Close();
+            resolveConnect({
+                query: vi.fn().mockResolvedValue({ rows: [{ '?column?': 1 }] }),
+                release: vi.fn(),
+            });
+            await initPromise;
+
+            expect(manager.IsConnected).toBe(false);
+            expect(PoolClass.instances).toHaveLength(1);
+            expect(PoolClass.instances[0].end).toHaveBeenCalledTimes(1);
         });
     });
 
