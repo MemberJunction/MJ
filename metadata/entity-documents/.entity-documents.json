@@ -222,5 +222,22 @@
     "primaryKey": {
       "ID": "043D2272-672D-4B8D-BC2D-E2F9E4235CE5"
     }
+  },
+  {
+    "fields": {
+      "Name": "User Views Search",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Views",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": "@lookup:MJ: Vector Databases.Name=Simple Vector Service Provider",
+      "VectorIndexID": "@lookup:MJ: Vector Indexes.Name=Default - SVS + gte-small (Local)",
+      "AIModelID": "@lookup:MJ: AI Models.Name=gte-small (Local)",
+      "TemplateText": "@file:templates/mj-user-views-search.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95
+    },
+    "primaryKey": {
+      "ID": "BC5C9F19-8122-4D4A-A3E6-CE76257870BC"
+    }
   }
 ]

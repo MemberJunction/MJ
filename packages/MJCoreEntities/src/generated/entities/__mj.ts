@@ -122095,6 +122095,33 @@ export class MJQueryEntity extends BaseEntity<MJQueryEntityType> {
     }
 
     /**
+    * * Field Name: ViewTypeID
+    * * Display Name: View Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: View Types (vwViewTypes.ID)
+    * * Description: Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column.
+    */
+    get ViewTypeID(): string | null {
+        return this.Get('ViewTypeID');
+    }
+    set ViewTypeID(value: string | null) {
+        this.Set('ViewTypeID', value);
+    }
+
+    /**
+    * * Field Name: DisplayState
+    * * Display Name: Display State
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies.
+    */
+    get DisplayState(): string | null {
+        return this.Get('DisplayState');
+    }
+    set DisplayState(value: string | null) {
+        this.Set('DisplayState', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(50)
@@ -122146,6 +122173,15 @@ export class MJQueryEntity extends BaseEntity<MJQueryEntityType> {
     */
     get OwnerUser(): string | null {
         return this.Get('OwnerUser');
+    }
+
+    /**
+    * * Field Name: ViewType
+    * * Display Name: View Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ViewType(): string | null {
+        return this.Get('ViewType');
     }
 }
 
@@ -164478,6 +164514,24 @@ export class MJUserViewEntity extends BaseEntity<MJUserViewEntityType> {
     */
     get EntityBaseView(): string {
         return this.Get('EntityBaseView');
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(100)
+    */
+    get Category(): string | null {
+        return this.Get('Category');
+    }
+
+    /**
+    * * Field Name: ViewType
+    * * Display Name: View Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get ViewType(): string | null {
+        return this.Get('ViewType');
     }
 }
 
