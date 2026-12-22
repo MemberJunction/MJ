@@ -1047,7 +1047,9 @@ ForEach loops now support parallel execution for significant performance improve
 #### Parallel Mode
 - Processes multiple iterations concurrently
 - Dramatically faster for independent operations (I/O-bound tasks, API calls, web scraping)
-- Results collected in parallel, then applied to payload sequentially to maintain order
+- Every iteration starts from the same `initialPayload` snapshot (`AgentIterationHelper.executeForEachIterationsParallel`). Results are collected in parallel, sorted by index, and replayed by `AgentStepDispatcher.ApplyForEachResultsSequentially`:
+  - **With `outputMapping` folds** (`action` or `steps[]` bodies): folds apply sequentially onto the running payload; use array-append targets ending in `[]` (e.g., `{"itemResult": "items[]"}`) to preserve every iteration's output.
+  - **Without output folds** (including `subAgent` bodies, since `ForEachOperation.subAgent` has no `outputMapping`): each changed iteration **replaces** the running payload, so earlier iterations' payloads are overwritten and **only the last changed iteration's payload survives**. (Multi-step `steps[]` bodies without any `outputMapping` leave the running payload at `initialPayload`.) To keep every sub-agent result in parallel mode, save each item's result (e.g., to the database) and read them back after the loop, or use `executionMode: 'sequential'`.
 - Use when iterations don't depend on each other
 
 ### Configuration
@@ -1134,13 +1136,13 @@ ForEach loops now support parallel execution for significant performance improve
 1. **Batch Creation**: Collection divided into batches of `maxConcurrency` size
 2. **Parallel Execution**: All items in a batch execute concurrently
 3. **Result Collection**: Results collected with original indices
-4. **Sequential Application**: Results sorted by index and applied to payload in order
+4. **Sequential Application**: Results sorted by index and replayed in order via `ApplyForEachResultsSequentially` — `outputMapping` folds accumulate onto the running payload (use `target[]` to append), while iterations without folds (including `subAgent` bodies) replace the running payload so only the last changed iteration survives (and `steps[]` bodies with no `outputMapping` leave the payload at `initialPayload`)
 5. **Next Batch**: Process next batch until all items complete
 
 This ensures:
 - **Performance**: Parallel execution for I/O-bound operations
-- **Safety**: Sequential payload updates maintain data consistency
-- **Order**: Results applied in original collection order
+- **Safety**: Deterministic index-ordered replay without concurrent payload mutation races
+- **Order**: Results replayed in original collection order (only `outputMapping` folds merge across iterations)
 
 ---
 
