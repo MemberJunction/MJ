@@ -551,6 +551,10 @@ export class AIRerankerRunner extends BaseModelRunner {
             promptRun.TokensPromptRollup = (promptRun.TokensPrompt ?? 0) + usage.promptTokens;
             promptRun.TokensCompletionRollup = (promptRun.TokensCompletion ?? 0) + usage.completionTokens;
             promptRun.TokensUsedRollup = (promptRun.TokensUsed ?? 0) + usage.promptTokens + usage.completionTokens;
+            // Null-preserving rollup: stays null when neither this run nor child usage reported thinking tokens.
+            if (typeof usage.thinkingTokens === 'number' && Number.isFinite(usage.thinkingTokens)) {
+                promptRun.TokensThinkingRollup = (promptRun.TokensThinking ?? 0) + usage.thinkingTokens;
+            }
         });
     }
 

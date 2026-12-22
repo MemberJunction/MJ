@@ -19,7 +19,11 @@ import {
 import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider.js';
 import { PERMISSION_DOMAIN_ICONS } from '../engines/PermissionEngine.js';
 import {
+    GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID,
+    GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+    GRAPH_SUBSUMED_READ_RLS_FILTER_IDS,
+    UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID,
     UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
 } from '../graph/GraphEngine.js';
 
@@ -132,8 +136,8 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         const syncConfig = readJson<{ directoryOrder: string[] }>('metadata/.mj-sync.json');
 
         it('seeds deterministic grants for all 3 shipped graphs (UI=Read, Developer=Use, Integration=Use) per A27', () => {
-            expect(graphPerms).toHaveLength(9);
             const expectedGraphs = ['MJ Canon', 'Library Knowledge', 'MJ Schema'] as const;
+            expect(graphPerms).toHaveLength(expectedGraphs.length * 3);
             const expectedByRole = [
                 { role: 'UI', level: 'Read' },
                 { role: 'Developer', level: 'Use' },
@@ -204,6 +208,33 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 expect(filterTextHash, `${expected.name} FilterText: ${driftWarning}`).toBe(expected.filterTextSha256);
                 expect(variantsHash, `${expected.name} PlatformVariants: ${driftWarning}`).toBe(expected.platformVariantsSha256);
             }
+        });
+
+        it('exports all 5 stock Graph Read-RLS filter IDs and GRAPH_SUBSUMED_READ_RLS_FILTER_IDS matching .graph-rls-filters.json', () => {
+            const expectedReadFilters = [
+                { name: 'UI: Accessible Graphs', id: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID },
+                { name: 'UI: Accessible Graph Links', id: UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID },
+                { name: 'Graph: Accessible Concepts', id: GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID },
+                { name: 'Graph: Accessible Edges', id: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID },
+                {
+                    name: 'Graph: Accessible Contradiction Sweep Verdicts',
+                    id: GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
+                },
+            ] as const;
+
+            expect(Object.isFrozen(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS)).toBe(true);
+            expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).toHaveLength(expectedReadFilters.length);
+            for (const expected of expectedReadFilters) {
+                const filter = rlsFilters.find((f) => f.fields.Name === expected.name);
+                expect(filter, expected.name).toBeDefined();
+                expect(filter!.primaryKey.ID, expected.name).toBe(expected.id);
+                expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).toContain(expected.id);
+            }
+
+            // Graph: Accessible Permissions has distinct Approve-role semantics and must NOT be in the 5 Read-RLS allow-list.
+            const permsFilter = rlsFilters.find((f) => f.fields.Name === 'Graph: Accessible Permissions');
+            expect(permsFilter).toBeDefined();
+            expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).not.toContain(permsFilter!.primaryKey.ID);
         });
 
         it('binds Wave 3 per-graph RLS filters across UI, Developer, and Integration on all 5 graph data entities and preserves unfiltered UI Read on all 5 graph type tables', () => {

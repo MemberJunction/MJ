@@ -18,7 +18,7 @@ import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memb
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { MJMeetingEntity, MJMeetingRecordingSegmentEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { FileStorageEngine, ResolveAccountStorageConfig } from '@memberjunction/storage';
+import { FileStorageEngine, ResolveAccountStorageConfig, type AccountStorageConfig } from '@memberjunction/storage';
 import {
   E2EERecordingUnsupportedError,
   LiveKitEgressService,
@@ -27,11 +27,20 @@ import {
   NormalizeRecordingMode,
   RecordingMimeTypeForMode,
   type EgressStorageSink,
+  type WebhookEgressType,
   type MeetingRecordingMode,
+  type RecordingFileType,
   type RecordingInfo,
   type RecordingStorageStatus,
+  type TrackRecordingInfo,
 } from '@memberjunction/livekit-room-server';
-import { CorrelateRecordingStart, ResolveStorageAccountForProvider } from './meetingRecordingRegistration.js';
+import {
+  CorrelateRecordingStart,
+  RegisterEgressRecordingFile,
+  ResolveStorageAccountForProvider,
+  type EgressRecordingRegistrationOptions,
+  type EgressRecordingRegistrationResult,
+} from './meetingRecordingRegistration.js';
 
 /**
  * The env var naming the `MJ: File Storage Providers` id whose account holds meeting recordings. Registration reads the
@@ -100,7 +109,7 @@ export async function ResolveMeetingRecordingStorage(contextUser: UserInfo, prov
  * @param accountName The account's name, for error messages.
  * @throws Error when the provider cannot be an egress sink, or a value the sink needs is missing.
  */
-export function BuildEgressSink(driverKey: string, values: Record<string, unknown>, accountName: string): EgressStorageSink {
+export function BuildEgressSink(driverKey: string, values: AccountStorageConfig['Values'], accountName: string): EgressStorageSink {
   const read = (field: string): string => readConfigString(values, field, accountName);
   switch (driverKey) {
     case AWS_S3_DRIVER_KEY:
@@ -126,8 +135,75 @@ export interface StartMeetingRecordingOptions {
   Layout?: string;
   /** Capture mode (`'Composite'` default, `'AudioOnly'`, or `'PerTrack'`). */
   RecordingMode?: MeetingRecordingMode;
+  /** Optional encoded container format (`'MP4'` or `'OGG'`). Defaults to `'MP4'`. */
+  FileType?: RecordingFileType;
   /** When true, signals that E2EE is enabled on the meeting/room (server refuses cloud egress). */
   E2EEEnabled?: boolean;
+}
+
+/** Parameters for {@link StartAudioOnlyRoomRecording}. */
+export interface StartAudioOnlyRecordingStorageParams {
+  /** The LiveKit room name to record. */
+  RoomName: string;
+  /** Encoded audio container format (`'OGG'` default, or `'MP4'`). */
+  FileType?: RecordingFileType;
+  /**
+   * Optional relative filename stem/name (e.g. `'call-audio.ogg'`); a unique timestamp+sequence suffix is
+   * appended before the extension so repeated recordings in the same room never overwrite each other.
+   * Defaults to `<timestamp>-<seq>.<ogg|mp4>`.
+   */
+  FileName?: string;
+  /**
+   * When true, calls {@link CorrelateRecordingStart} on start to stamp `Conversation.EgressID`
+   * (and clear any prior `Conversation.RecordingFileID`) on the room's Meeting-Room Conversation.
+   */
+  CorrelateConversation?: boolean;
+  /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
+  E2EEEnabled?: boolean;
+}
+
+/** Parameters for {@link StartTrackEgressRecording}. */
+export interface StartTrackRecordingStorageParams {
+  /** The LiveKit room name containing the track. */
+  RoomName: string;
+  /** The LiveKit track SID (`TR_...`) to record. */
+  TrackID: string;
+  /** File extension for the direct track file (default: `'ogg'`). */
+  FileExtension?: string;
+  /** When true, omits LiveKit's JSON manifest sidecar alongside the recorded track file. */
+  DisableManifest?: boolean;
+  /**
+   * @deprecated Track egresses are independent of the room's full recording and never stamp or clear
+   * `Conversation.RecordingFileID` / `Conversation.EgressID`. Ignored.
+   */
+  CorrelateConversation?: boolean;
+  /** When true, signals that E2EE is enabled on the room (server refuses cloud egress). */
+  E2EEEnabled?: boolean;
+}
+
+/** Parameters for {@link StopAndRegisterEgressRecording}. */
+export interface StopAndRegisterEgressRecordingParams {
+  /** The LiveKit egress id to stop and register. */
+  EgressID: string;
+  /**
+   * Optional expected LiveKit room name. When provided, server-side ownership verification checks that
+   * `EgressID` belongs to `RoomName` before stopping the egress.
+   */
+  RoomName?: string;
+  /** Canonical recording capture mode (`'Composite'`, `'AudioOnly'`, or `'PerTrack'`). */
+  RecordingMode?: MeetingRecordingMode;
+  /** Optional LiveKit egress request type (`'room_composite'`, `'track'`, `'track_composite'`, etc.). */
+  EgressType?: WebhookEgressType;
+  /** Explicit flag indicating a per-track egress that must never stamp Conversations or MeetingRecordingSegments. */
+  IsTrackEgress?: boolean;
+  /** LiveKit track SID (`TR_...`) for per-track egresses. */
+  TrackID?: string;
+  /** Optional explicit MIME content type override for the `MJ: Files` row. */
+  ContentType?: string;
+  /** Optional explicit `MJ: Files.Name` override. */
+  FileName?: string;
+  /** Optional registration options (provider overrides, `ConversationID`, `ResolveMeetingConversation`). */
+  RegistrationOptions?: EgressRecordingRegistrationOptions;
 }
 
 /** Result of starting, pausing, or resuming a meeting room recording segment. */
@@ -242,9 +318,12 @@ export async function StartMeetingRoomRecording(
   contextUser: UserInfo,
   provider: IMetadataProvider,
   layoutOrOptions?: string | StartMeetingRecordingOptions,
+  extraOptions?: StartMeetingRecordingOptions,
 ): Promise<MeetingRecordingSegmentStartResult> {
   const options: StartMeetingRecordingOptions =
-    typeof layoutOrOptions === 'string' ? { Layout: layoutOrOptions } : (layoutOrOptions ?? {});
+    typeof layoutOrOptions === 'string'
+      ? { Layout: layoutOrOptions, ...(extraOptions ?? {}) }
+      : (layoutOrOptions ?? extraOptions ?? {});
   const mode = NormalizeRecordingMode(options.RecordingMode);
   const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
   const egressService = new LiveKitEgressService();
@@ -260,12 +339,18 @@ export async function StartMeetingRoomRecording(
   const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
   const meetingID = await resolveMeetingIdByRoomName(roomName, contextUser, provider);
   const nextSegmentIndex = meetingID ? await allocateNextSegmentIndex(meetingID, contextUser, provider) : 1;
-  const extension = mode === 'AudioOnly' ? 'm4a' : 'mp4';
+  const extension =
+    options.FileType === 'OGG'
+      ? 'ogg'
+      : mode === 'AudioOnly'
+        ? (options.FileType === 'MP4' ? 'mp4' : 'm4a')
+        : 'mp4';
 
   const info = await egressService.StartRoomRecording({
     RoomName: roomName,
     Layout: options.Layout,
     RecordingMode: mode,
+    ...(options.FileType !== undefined ? { FileType: options.FileType } : {}),
     E2EEEnabled: false,
     Storage: storage.Sink,
     Filepath: storage.StorageKey(`${RecordingKeySegment(roomName)}/seg-${nextSegmentIndex}-${Date.now()}.${extension}`),
@@ -350,13 +435,18 @@ export async function ResumeMeetingRoomRecording(
   return StartMeetingRoomRecording(roomName, contextUser, provider, options);
 }
 
+/** Type guard verifying that a metadata provider exposes `RunView`. */
+function isRunViewProvider(provider: IMetadataProvider | null | undefined): boolean {
+  return Boolean(provider && 'RunView' in provider && typeof provider.RunView === 'function');
+}
+
 /** Looks up the parent `MJ: Meetings` row ID for a LiveKit room name, if one exists. */
 async function resolveMeetingIdByRoomName(
   roomName: string,
   contextUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<string | null> {
-  if (!roomName || !provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
+  if (!roomName || !isRunViewProvider(provider)) {
     return null;
   }
   const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
@@ -463,7 +553,7 @@ async function verifyAndResolveExplicitEgressForRoom(
   let segmentMatch: RecordingSegmentLookupRow | null = null;
   let ownedBySegment = false;
 
-  if (provider && typeof (provider as unknown as { RunView?: unknown }).RunView === 'function') {
+  if (isRunViewProvider(provider)) {
     const rv = RunView.FromMetadataProvider(provider);
     const byEgress = await rv.RunView<RecordingSegmentLookupRow>(
       {
@@ -518,7 +608,7 @@ async function doesRoomConversationOwnEgress(
   systemUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<boolean> {
-  if (!provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
+  if (!isRunViewProvider(provider)) {
     return false;
   }
   const rv = RunView.FromMetadataProvider(provider);
@@ -543,7 +633,7 @@ async function findActiveSegmentForMeeting(
   systemUser: UserInfo,
   provider: IMetadataProvider,
 ): Promise<RecordingSegmentLookupRow | null> {
-  if (!meetingID || !provider || typeof (provider as unknown as { RunView?: unknown }).RunView !== 'function') {
+  if (!meetingID || !isRunViewProvider(provider)) {
     return null;
   }
   const rv = RunView.FromMetadataProvider(provider);
@@ -626,6 +716,128 @@ async function markSegmentProcessing(
 }
 
 /**
+ * Starts an audio-only composite recording of a LiveKit room, writing to the canonical MJStorage egress sink.
+ * Defaults to `'OGG'` container output unless `params.FileType` specifies `'MP4'`.
+ */
+export async function StartAudioOnlyRoomRecording(
+  params: StartAudioOnlyRecordingStorageParams,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<RecordingInfo> {
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+  const serverE2EE = await isRoomE2EEOnServer(params.RoomName, systemUser, provider);
+  if (params.E2EEEnabled || serverE2EE) {
+    throw new E2EERecordingUnsupportedError();
+  }
+  const fileType: RecordingFileType = params.FileType ?? 'OGG';
+  const ext = fileType === 'OGG' ? 'ogg' : 'mp4';
+  const leafName = buildUniqueAudioRecordingLeafName(params.FileName, ext);
+  const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
+  const info = await new LiveKitEgressService().StartRoomRecording({
+    RoomName: params.RoomName,
+    RecordingMode: 'AudioOnly',
+    FileType: fileType,
+    Storage: storage.Sink,
+    Filepath: storage.StorageKey(`${RecordingKeySegment(params.RoomName)}/${leafName}`),
+  });
+  if (params.CorrelateConversation) {
+    void CorrelateRecordingStart(params.RoomName, info.EgressID, contextUser, provider);
+  }
+  return info;
+}
+
+/**
+ * Starts a raw per-track recording (LiveKit track egress) targeting the canonical MJStorage egress sink and
+ * driver storage key.
+ */
+export async function StartTrackEgressRecording(
+  params: StartTrackRecordingStorageParams,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<TrackRecordingInfo> {
+  const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+  const serverE2EE = await isRoomE2EEOnServer(params.RoomName, systemUser, provider);
+  if (params.E2EEEnabled || serverE2EE) {
+    throw new E2EERecordingUnsupportedError();
+  }
+  const storage = await ResolveMeetingRecordingStorage(contextUser, provider);
+  const safeRoom = RecordingKeySegment(params.RoomName);
+  const safeTrack = RecordingKeySegment(params.TrackID);
+  const ext = normalizeFileExtension(params.FileExtension);
+  const info = await new LiveKitEgressService().StartTrackRecording({
+    RoomName: params.RoomName,
+    TrackID: params.TrackID,
+    Storage: storage.Sink,
+    Filepath: storage.StorageKey(`${safeRoom}/tracks/${safeTrack}-${Date.now()}.${ext}`),
+    DisableManifest: params.DisableManifest,
+  });
+  // Never correlate track egresses onto the room Conversation: CorrelateRecordingStart clears RecordingFileID
+  // and overwrites EgressID, which would clobber an active or completed room composite/audio recording.
+  return info;
+}
+
+/**
+ * Stops an active LiveKit egress recording (composite, audio-only, or per-track) and registers its output
+ * into `MJ: Files` via {@link RegisterEgressRecordingFile}, returning `RecordingFileID`.
+ *
+ * **Authorization precondition:** This is a low-level server primitive that performs no user-role
+ * authorization itself. Callers MUST authorize the requesting user and verify egress/room ownership
+ * before calling `StopAndRegisterEgressRecording` (pass `params.RoomName` to additionally verify that
+ * `params.EgressID` belongs to the expected room before stopping).
+ */
+export async function StopAndRegisterEgressRecording(
+  params: StopAndRegisterEgressRecordingParams,
+  contextUser: UserInfo,
+  provider: IMetadataProvider,
+): Promise<EgressRecordingRegistrationResult> {
+  const egressService = new LiveKitEgressService();
+  if (params.RoomName !== undefined && params.RoomName.trim() === '') {
+    return {
+      Success: false,
+      ErrorMessage: 'RoomName must be a non-empty string when provided.',
+    };
+  }
+  const expectedRoom = params.RoomName?.trim();
+  if (expectedRoom) {
+    try {
+      const systemUser = UserCache.Instance.GetSystemUser() ?? contextUser;
+      const meetingID = await resolveMeetingIdByRoomName(expectedRoom, systemUser, provider);
+      await verifyAndResolveExplicitEgressForRoom(
+        expectedRoom,
+        meetingID,
+        params.EgressID,
+        egressService,
+        systemUser,
+        provider,
+      );
+    } catch (error) {
+      return {
+        Success: false,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  const info = await egressService.StopRecording(params.EgressID);
+  return RegisterEgressRecordingFile(
+    {
+      EgressID: info.EgressID,
+      RoomName: info.RoomName,
+      OutputLocation: info.OutputLocation,
+      OutputSizeBytes: info.OutputSizeBytes,
+      RecordingMode: params.RecordingMode,
+      EgressType: params.EgressType,
+      IsTrackEgress: params.IsTrackEgress,
+      TrackID: params.TrackID,
+      ContentType: params.ContentType,
+      FileName: params.FileName,
+    },
+    contextUser,
+    provider,
+    params.RegistrationOptions,
+  );
+}
+
+/**
  * The room name as one safe object-key segment. The room name can come from a client, and LiveKit expands `{...}`
  * templates in a filepath, so anything outside `[A-Za-z0-9_-]` (path separators, `..`, braces) becomes `_`. MJ room
  * names (`mj-mtg-<uuid>`) pass through unchanged.
@@ -639,7 +851,7 @@ export function RecordingKeySegment(roomName: string): string {
 }
 
 /** Reads a required string value from driver config, naming the account and field when it is blank. */
-function readConfigString(values: Record<string, unknown>, field: string, accountName: string): string {
+function readConfigString(values: AccountStorageConfig['Values'], field: string, accountName: string): string {
   const value = optionalConfigString(values, field);
   if (!value) {
     throw new Error(`The meeting recording account '${accountName}' has no '${field}' in its credential, and LiveKit needs it to write recordings.`);
@@ -648,13 +860,53 @@ function readConfigString(values: Record<string, unknown>, field: string, accoun
 }
 
 /** Reads an optional string value from driver config; blank counts as absent. */
-function optionalConfigString(values: Record<string, unknown>, field: string): string | undefined {
+function optionalConfigString(values: AccountStorageConfig['Values'], field: string): string | undefined {
   const value = values[field];
   return typeof value === 'string' && value.trim() !== '' ? value : undefined;
 }
 
+let audioRecordingLeafCounter = 0;
+
+/**
+ * Builds a collision-free recording leaf filename. Even when a fixed `FileName` (such as `'call-audio.ogg'`)
+ * is supplied, a timestamp and monotonic counter suffix are inserted before the extension so repeated starts
+ * in the same room never overwrite previous objects in storage.
+ */
+function buildUniqueAudioRecordingLeafName(fileName: string | undefined, defaultExt: string): string {
+  const uniqueSuffix = `${Date.now()}-${++audioRecordingLeafCounter}`;
+  if (!fileName) {
+    return `${uniqueSuffix}.${defaultExt}`;
+  }
+  const cleaned = sanitizeFileNameSegment(fileName);
+  const dotIdx = cleaned.lastIndexOf('.');
+  if (dotIdx > 0 && dotIdx < cleaned.length - 1) {
+    const stem = cleaned.slice(0, dotIdx);
+    const ext = cleaned.slice(dotIdx + 1);
+    return `${stem}-${uniqueSuffix}.${ext}`;
+  }
+  return `${cleaned}-${uniqueSuffix}.${defaultExt}`;
+}
+
+/** Sanitizes a single filename leaf while preserving a single dot extension. */
+function sanitizeFileNameSegment(fileName: string): string {
+  const cleaned = fileName.replace(/[^A-Za-z0-9._-]/g, '_').replace(/\.{2,}/g, '_');
+  if (!cleaned) {
+    throw new Error('Cannot use an empty recording file name.');
+  }
+  return cleaned;
+}
+
+/** Normalizes an optional file extension to safe alphanumeric characters, defaulting to `'ogg'`. */
+function normalizeFileExtension(ext?: string): string {
+  const trimmed = (ext ?? 'ogg')
+    .replace(/^\.+/, '')
+    .replace(/[^A-Za-z0-9]/g, '')
+    .toLowerCase();
+  return trimmed || 'ogg';
+}
+
 /** Reads the GCS service-account key, which the driver accepts as a JSON string or an object. */
-function readKeyJSON(values: Record<string, unknown>, accountName: string): string {
+function readKeyJSON(values: AccountStorageConfig['Values'], accountName: string): string {
   const keyJSON = values.keyJSON;
   if (keyJSON && typeof keyJSON === 'object') {
     return JSON.stringify(keyJSON);

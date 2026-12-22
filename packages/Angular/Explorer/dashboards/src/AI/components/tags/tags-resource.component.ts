@@ -2189,10 +2189,11 @@ export class TagsResourceComponent extends BaseResourceComponent implements Afte
                 if (entityDocID) {
                     entity.EntityDocumentID = entityDocID;
                 } else {
-                    // Auto-select first doc if only one exists
-                    const docField = this.SelectedSourceTypeFields.find(f => f.Type === 'entity-doc-picker');
-                    const docs = docField ? this.GetDependentOptions(docField) : [];
-                    entity.EntityDocumentID = docs.length > 0 ? docs[0].ID : null;
+                    // None chosen: use the entity's preferred document
+                    const entityName = entity.EntityID ? this.ProviderToUse.EntityByID(entity.EntityID)?.Name : null;
+                    entity.EntityDocumentID = entityName
+                        ? KnowledgeHubMetadataEngine.Instance.GetPreferredEntityDocument(entityName)?.ID ?? null
+                        : null;
                 }
                 entity.URL = '';
             } else {

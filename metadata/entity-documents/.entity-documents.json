@@ -169,6 +169,23 @@
   },
   {
     "fields": {
+      "Name": "Components Search",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Components",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": "@lookup:MJ: Vector Databases.Name=Simple Vector Service Provider",
+      "VectorIndexID": "@lookup:MJ: Vector Indexes.Name=Default - SVS + gte-small (Local)",
+      "AIModelID": "@lookup:MJ: AI Models.Name=gte-small (Local)",
+      "TemplateText": "@file:templates/mj-components-search.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95
+    },
+    "primaryKey": {
+      "ID": "9D062641-50CD-4454-8DF5-0D56C2743D6A"
+    }
+  },
+  {
+    "fields": {
       "Name": "Tours Search",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Tours",
       "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",

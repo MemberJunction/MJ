@@ -26,6 +26,7 @@ const PIPELINE_COLUMN_EXTENSIONS: readonly (readonly [string, string])[] = [
     ['ContentItemID', 'contentItemID'],
     ['DeleteStatus', 'deleteStatus'],
     ['EmbeddingStatus', 'embeddingStatus'],
+    ['SummaryStatus', 'summaryStatus'],
     ['FileID', 'fileID'], // kept bytes, for a record whose URL no longer yields them (an archive member)
     ['ExtractorKey', 'extractorKey'],
     ['ExtractorKeyOverride', 'extractorKeyOverride'],

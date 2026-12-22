@@ -134,6 +134,11 @@ describe('ModalStepRenderer', () => {
     fixture.componentInstance.BackRequested.subscribe(backSpy);
     fixture.componentInstance.DismissRequested.subscribe(dismissSpy);
 
+    const footerButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.mjt-footer-actions button') as NodeListOf<HTMLButtonElement>,
+    ).map((btn) => btn.textContent?.trim());
+    expect(footerButtons).toEqual(['Finish', 'Start next tour', 'Back', 'Close']);
+
     const secondaryBtns = fixture.nativeElement.querySelectorAll('button[variant="secondary"]') as NodeListOf<HTMLButtonElement>;
     expect(secondaryBtns.length).toBe(2);
     secondaryBtns[0].click();
@@ -148,7 +153,7 @@ describe('ModalStepRenderer', () => {
     expect(dismissSpy).toHaveBeenCalledWith({ StepKey: 'modal-1' });
   });
 
-  it('hides Start next tour button when AvailableTourKeys is provided and excludes NextTourKey', () => {
+  it('hides Start next tour button when AvailableTourKeys is empty or excludes NextTourKey', () => {
     const step = makeModalStep(
       { Variant: 'summary', NextTourKey: 'accounting.journal-batches' },
       { StepIndex: 3, Body: 'Order tour complete.' },
@@ -156,6 +161,11 @@ describe('ModalStepRenderer', () => {
     const fixture = TestBed.createComponent(ModalStepRenderer);
     fixture.componentRef.setInput('Step', step);
     fixture.componentRef.setInput('Session', makeSession(step, false));
+    fixture.componentRef.setInput('AvailableTourKeys', new Set<string>());
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Start next tour');
+
     fixture.componentRef.setInput('AvailableTourKeys', new Set(['orders.order-to-cash', 'common.directory']));
     fixture.detectChanges();
 

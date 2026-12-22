@@ -328,7 +328,7 @@ Organizations should **never** edit MJ-shipped or OpenApp-shipped rows in `MJ: T
 Every tour execution streams batched telemetry events (`50 ms` debounced via `TourEngine.RecordEvents`) into two core entities surfaced in **Tour Studio → Analytics**:
 
 - **`MJ: Tour Runs` (`__mj.TourRun`)**:
-  - `UserID` (authenticated user) or `VisitorKey` (anonymous guest session, claimable post-login via `Tours.ClaimGuestRuns`)
+  - `UserID` (authenticated user) or `VisitorKey` (anonymous guest session; claimed server-side on returning-visitor identity resolution via `WidgetRouter`'s `resolve-identity` endpoint, or via `Tours.ClaimGuestRuns` when the authenticated session carries a server-verified `mj_visitor_key` claim)
   - `TourID` and `TourVersionID` (exact immutable SHA-256 version snapshot taken)
   - `Status`: `'In Progress' | 'Completed' | 'Dismissed' | 'Snoozed' | 'Abandoned'`
   - `LaunchSource`: `'Trigger' | 'Launcher' | 'Omnibar' | 'Agent' | 'Learning Path' | 'Link'`
@@ -387,9 +387,9 @@ Every shipped tour and every `Choice` DAG branch across MJ Core (36 tours / 43 b
    ```bash
    npx mj standards check --check tour-anchors
    ```
-2. **Deterministic Server Integration Suite (`IT240`)**:
+2. **Deterministic Server Integration Suite (`IT244`)**:
    ```bash
-   MJ_INTEGRATION_TEST=1 MJ_RLS_STAMPING_CENSUS=1 pnpm mj test run "IT240 - Guided Tours Server Lifecycle and Persistence" -v
+   MJ_INTEGRATION_TEST=1 MJ_RLS_STAMPING_CENSUS=1 pnpm mj test run "IT244 - Guided Tours Server Lifecycle and Persistence" -v
    ```
    Covers seeded metadata, `TourPublisherService` SHA-256 versioning, `MJTourVersionEntityServer` immutability/delete guards, `UI`-role `Tours.RecordEvents` persistence + cross-user `FORBIDDEN` isolation, synthetic `TourVersionId` auto-snapshotting, and `Tours.ClaimGuestRuns`.
 3. **Playwright Branch Enumeration Pattern**:

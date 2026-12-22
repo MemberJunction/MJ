@@ -56,6 +56,8 @@ export interface DisplayCaptureOptions {
      * Chromium browsers read it. Ignored for a panel capture, which asks for this tab.
      */
     PreferredSurface?: DisplayCaptureSurface;
+    /** Offer this browser tab for a host that supports sharing its own UI. Keep the selected source fixed. */
+    PreferCurrentTab?: boolean;
     /**
      * Share only this element of the page. Needs Element or Region Capture (see
      * {@link GetDisplayCaptureSupport}); Element Capture is used where the browser has it. Element Capture emits
@@ -218,16 +220,16 @@ export async function RequestDisplayCapture(options: DisplayCaptureOptions = {})
     return { Status: 'started', Capture: new ActiveDisplayCapture(stream, track, panel, audioTrack, contentHint) };
 }
 
-/** The picker request: this tab for a panel; otherwise any surface but this tab, with the preferred kind first. */
+/** Only a panel or an explicit host request offers the current tab, which can mirror the call UI. */
 function pickerOptions(options: DisplayCaptureOptions): PickerOptions {
     const audio = options.IncludeAudio ?? false;
-    if (options.Panel) {
+    if (options.Panel || options.PreferCurrentTab) {
         return {
             video: { displaySurface: PICKER_SURFACE.tab },
             audio,
             preferCurrentTab: true,
             selfBrowserSurface: 'include',
-            // Switching to another surface would leave the panel narrowing behind.
+            // Keep the chosen source stable for panel cropping and host identity checks.
             surfaceSwitching: 'exclude',
         };
     }

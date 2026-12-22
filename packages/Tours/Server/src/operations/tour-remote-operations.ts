@@ -44,7 +44,7 @@ import {
     type ToursRecordEventsOutput,
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, MJGlobal, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, MJGlobal, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { TourDefinition, TourRunRecord, TourRunStepRecord } from '@memberjunction/tours-runtime';
 import { BaseTourServerPredicate } from '../predicates/base-tour-server-predicate.js';
 import {
@@ -61,8 +61,12 @@ export const TOURS_PUBLISH_TOUR_KEY = 'Tours.PublishTour';
 const TOUR_SURFACE_RESOURCE_TYPE = 'Tour Surface';
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ANCHOR_MISS_MIN_SAMPLES = 5;
+/** Minimum distinct users/visitors required before anchor-miss failures globally pause triggers (blocks single-user DoS). */
+const ANCHOR_MISS_MIN_DISTINCT_PRINCIPALS = 3;
 const ANCHOR_MISS_FAILURE_RATIO = 0.5;
 const ANCHOR_MISS_SAMPLE_WINDOW = 20;
+/** Per-request ceiling on `Tours.RecordEvents` batch length to prevent a single caller from fanning out unbounded System-User DB writes. */
+const MAX_RECORD_EVENTS_BATCH = 100;
 
 export interface VerifiedGuestTourClaims {
     IsGuest: boolean;
@@ -223,6 +227,12 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         if (events.length === 0) {
             return { Success: true, ProcessedCount: 0, RunIdsByClientId: {} };
         }
+        if (events.length > MAX_RECORD_EVENTS_BATCH) {
+            throw new RemoteOperationError(
+                'INVALID_INPUT',
+                `Tours.RecordEvents accepts at most ${MAX_RECORD_EVENTS_BATCH} events per request.`,
+            );
+        }
 
         const guestClaims = await ResolveVerifiedGuestTourClaims(user, provider);
         if (guestClaims.IsGuest && (!guestClaims.SurfaceID || !guestClaims.VisitorKey)) {
@@ -240,8 +250,8 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         const rv = RunView.FromMetadataProvider(provider);
         const runIdsByClientId: Record<string, string> = {};
         const tourCache = new Map<string, MJTourEntity>();
-        const runCache = new Map<string, MJTourRunEntity>();
-        const toursToCheckAnchorHealth = new Set<string>();
+        const runCache = new UUIDMap<MJTourRunEntity>();
+        const toursToCheckAnchorHealth = new UUIDSet();
         let processedCount = 0;
 
         for (const ev of events) {
@@ -274,7 +284,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
                 (ev.RunClientId ? runIdsByClientId[ev.RunClientId] : undefined) ||
                 clientUuid;
 
-            let run = existingRunId ? runCache.get(existingRunId.toLowerCase()) : undefined;
+            let run = existingRunId ? runCache.Get(existingRunId) : undefined;
             if (!run && existingRunId) {
                 const existingRes = await rv.RunView<MJTourRunEntity>(
                     {
@@ -292,7 +302,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
                     }
                     this.assertRunOwnership(loaded, user, guestClaims);
                     run = loaded;
-                    runCache.set(loaded.ID.toLowerCase(), loaded);
+                    runCache.Set(loaded.ID, loaded);
                 }
             }
 
@@ -329,7 +339,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
                 continue;
             }
 
-            runCache.set(run.ID.toLowerCase(), run);
+            runCache.Set(run.ID, run);
             if (ev.RunClientId) {
                 runIdsByClientId[ev.RunClientId] = run.ID;
             }
@@ -337,7 +347,7 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             if (ev.EventType === 'StepEntered' || ev.EventType === 'StepCompleted') {
                 await this.upsertRunStep(provider, rv, dataUser, run.ID, ev);
                 if (ev.AnchorResolution === 'Failed' || ev.StepOutcome === 'Anchor Missing') {
-                    toursToCheckAnchorHealth.add(tour.ID);
+                    toursToCheckAnchorHealth.Add(tour.ID);
                 }
             }
 
@@ -384,8 +394,11 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
             }
             return;
         }
-        if (run.UserID && !UUIDsEqual(run.UserID, user.ID)) {
-            throw new RemoteOperationError('FORBIDDEN', 'Cannot modify another user tour run.');
+        if (!run.UserID || !UUIDsEqual(run.UserID, user.ID)) {
+            throw new RemoteOperationError(
+                'FORBIDDEN',
+                'Cannot modify another user or guest tour run.',
+            );
         }
     }
 
@@ -553,10 +566,25 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         dataUser: UserInfo,
     ): Promise<string | null> {
         const trimmedRequested = requestedVersionId?.trim();
-        if (trimmedRequested && UUID_PATTERN.test(trimmedRequested)) {
-            return trimmedRequested;
-        }
         const currentVersion = tour.CurrentVersionID?.trim();
+        if (trimmedRequested && UUID_PATTERN.test(trimmedRequested)) {
+            if (currentVersion && UUIDsEqual(trimmedRequested, currentVersion)) {
+                return currentVersion;
+            }
+            const verifiedRes = await rv.RunView<{ ID: string }>(
+                {
+                    EntityName: 'MJ: Tour Versions',
+                    ExtraFilter: `ID='${EscapeSQLString(trimmedRequested)}' AND TourID='${EscapeSQLString(tour.ID)}'`,
+                    Fields: ['ID'],
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                dataUser,
+            );
+            if (verifiedRes.Success && verifiedRes.Results.length > 0 && UUID_PATTERN.test(verifiedRes.Results[0].ID)) {
+                return verifiedRes.Results[0].ID;
+            }
+        }
         if (currentVersion && UUID_PATTERN.test(currentVersion)) {
             return currentVersion;
         }
@@ -599,12 +627,12 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         dataUser: UserInfo,
         tourCache: Map<string, MJTourEntity>,
     ): Promise<string | null> {
-        const runsRes = await rv.RunView<{ ID: string }>(
+        const runsRes = await rv.RunView<{ ID: string; UserID?: string | null; VisitorKey?: string | null }>(
             {
                 EntityName: 'MJ: Tour Runs',
                 ExtraFilter: `TourID='${EscapeSQLString(tourId)}'`,
                 OrderBy: '__mj_CreatedAt DESC',
-                Fields: ['ID'],
+                Fields: ['ID', 'UserID', 'VisitorKey'],
                 MaxRows: ANCHOR_MISS_SAMPLE_WINDOW,
                 ResultType: 'simple',
             },
@@ -612,6 +640,15 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         );
         if (!runsRes.Success || runsRes.Results.length === 0) {
             return null;
+        }
+        const principalByRunId = new UUIDMap<string>();
+        for (const r of runsRes.Results) {
+            const principal = r.UserID?.trim()
+                ? `user:${r.UserID.trim().toLowerCase()}`
+                : r.VisitorKey?.trim()
+                  ? `visitor:${r.VisitorKey.trim()}`
+                  : `run:${r.ID.toLowerCase()}`;
+            principalByRunId.Set(r.ID, principal);
         }
         const runIds = runsRes.Results.map((r) => `'${EscapeSQLString(r.ID)}'`).join(', ');
         const stepsRes = await rv.RunView<MJTourRunStepEntity>(
@@ -629,10 +666,20 @@ export class ToursRecordEventsServerOperation extends ToursRecordEventsOperation
         }
 
         const steps = stepsRes.Results;
-        const failedCount = steps.filter(
+        const failedSteps = steps.filter(
             (s) => s.AnchorResolution === 'Failed' || s.Outcome === 'Anchor Missing',
-        ).length;
-        if (failedCount / steps.length <= ANCHOR_MISS_FAILURE_RATIO) {
+        );
+        if (failedSteps.length / steps.length <= ANCHOR_MISS_FAILURE_RATIO) {
+            return null;
+        }
+        // Require failures across multiple distinct users/visitors so a single user or guest
+        // cannot globally disable a tour's proactive triggers with one fabricated batch.
+        const distinctFailedPrincipals = new Set<string>();
+        for (const step of failedSteps) {
+            const principal = principalByRunId.Get(step.TourRunID) ?? `run:${step.TourRunID.toLowerCase()}`;
+            distinctFailedPrincipals.add(principal);
+        }
+        if (distinctFailedPrincipals.size < ANCHOR_MISS_MIN_DISTINCT_PRINCIPALS) {
             return null;
         }
 
@@ -874,7 +921,7 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
             .map((t) => t.CurrentVersionID)
             .filter((id): id is string => Boolean(id));
 
-        const versionsById = new Map<string, MJTourVersionEntity>();
+        const versionsById = new UUIDMap<MJTourVersionEntity>();
         if (versionIds.length > 0) {
             const verIn = versionIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const versionsRes = await rv.RunView<MJTourVersionEntity>(
@@ -887,14 +934,15 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
             );
             if (versionsRes.Success) {
                 for (const v of versionsRes.Results ?? []) {
-                    versionsById.set(v.ID.toLowerCase(), v);
+                    versionsById.Set(v.ID, v);
                 }
             }
         }
 
-        const toursById = new Map<string, MJTourEntity>(
-            activeTours.map((t) => [t.ID.toLowerCase(), t]),
-        );
+        const toursById = new UUIDMap<MJTourEntity>();
+        for (const t of activeTours) {
+            toursById.Set(t.ID, t);
+        }
 
         const triggersByTourId = new UUIDMap<MJTourTriggerEntity[]>();
         for (const tr of triggers) {
@@ -905,9 +953,9 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
 
         const runtimeTours: TourDefinition[] = [];
         for (const assignment of assignments) {
-            const tour = toursById.get(assignment.TourID.toLowerCase());
+            const tour = toursById.Get(assignment.TourID);
             if (!tour || !tour.CurrentVersionID) continue;
-            const version = versionsById.get(tour.CurrentVersionID.toLowerCase());
+            const version = versionsById.Get(tour.CurrentVersionID);
             if (!version) continue;
 
             const parsedDef = parseJsonSafely<MJTourVersionEntity_ITourVersionDefinition>(
@@ -964,7 +1012,7 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
         caller: UserInfo,
         guestClaims: VerifiedGuestTourClaims,
         surfaceId: string,
-        toursById: Map<string, MJTourEntity>,
+        toursById: UUIDMap<MJTourEntity>,
     ): Promise<TourRunRecord[]> {
         let extraFilter: string;
         if (guestClaims.IsGuest) {
@@ -1001,10 +1049,9 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
             dataUser,
         );
         const runSteps = stepsRes.Success ? stepsRes.Results : [];
-        const stepsByRunId = new Map<string, TourRunStepRecord[]>();
+        const stepsByRunId = new UUIDMap<TourRunStepRecord[]>();
         for (const rs of runSteps) {
-            const key = rs.TourRunID.toLowerCase();
-            const list = stepsByRunId.get(key) ?? [];
+            const list = stepsByRunId.Get(rs.TourRunID) ?? [];
             list.push({
                 StepKey: rs.StepKey,
                 EnteredAt: new Date(rs.EnteredAt).toISOString(),
@@ -1013,14 +1060,14 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
                 AnchorResolution: mapEntityAnchorResToRuntime(rs.AnchorResolution),
                 QuestionCount: rs.QuestionCount,
             });
-            stepsByRunId.set(key, list);
+            stepsByRunId.Set(rs.TourRunID, list);
         }
 
         return runs.map((r) => {
             const pathEntries = parseJsonSafely<MJTourRunEntity_ITourRunPathEntry[]>(r.PathTaken) ?? [];
             const launchSource =
                 r.LaunchSource === 'Empty State' ? 'Launcher' : r.LaunchSource;
-            const tour = toursById.get(r.TourID.toLowerCase());
+            const tour = toursById.Get(r.TourID);
             return {
                 RunID: r.ID,
                 TourKey: tour?.TourKey ?? '',
@@ -1041,7 +1088,7 @@ export class ToursGetSurfaceToursServerOperation extends ToursGetSurfaceToursOpe
                 GoalMetAt: r.GoalMetAt ? new Date(r.GoalMetAt).toISOString() : null,
                 SnoozedUntil: r.SnoozedUntil ? new Date(r.SnoozedUntil).toISOString() : null,
                 IsHoldout: r.IsHoldout,
-                Steps: stepsByRunId.get(r.ID.toLowerCase()) ?? [],
+                Steps: stepsByRunId.Get(r.ID) ?? [],
             };
         });
     }

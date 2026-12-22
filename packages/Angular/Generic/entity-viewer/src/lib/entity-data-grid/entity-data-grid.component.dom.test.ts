@@ -1,3 +1,4 @@
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, Input } from '@angular/core';
 import { renderComponentFixture, query, text, capture, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
@@ -78,6 +79,48 @@ function render(inputs: Record<string, unknown> = {}, rowCount = 0, entityInfo: 
 type Fx = ReturnType<typeof render>;
 
 afterEach(() => vi.restoreAllMocks());
+
+@Component({
+  standalone: false,
+  template: '<mj-entity-data-grid (AfterRowDoubleClick)="opened.push(1)" /><mj-entity-data-grid (AfterRowDoubleClick)="opened.push(2)" />'
+})
+class TwoGridDashboard {
+  public readonly opened: number[] = [];
+}
+
+describe('Grid agent discovery', () => {
+  it('addresses only the requested grid on a dashboard with no agent declarations', async () => {
+    vi.spyOn(EntityDataGridComponent.prototype, 'Refresh').mockResolvedValue(undefined);
+    const fixture = renderComponentFixture(TwoGridDashboard, {
+      imports: CHILDREN,
+      declarations: [TwoGridDashboard, EntityDataGridComponent],
+      providers: [{ provide: ExportService, useValue: {} }]
+    });
+    const grids = fixture.debugElement.queryAll(node => node.providerTokens.includes(EntityDataGridComponent));
+    expect(grids).toHaveLength(2);
+    for (const child of grids) {
+      const grid = child.injector.get(EntityDataGridComponent);
+      Object.defineProperty(grid, 'CurrentGridUser', { value: null });
+      Object.defineProperty(grid, '_entityInfo', { value: ANIMALS });
+      const [data] = grid['buildGridRows']([{ Name: 'Private name' }], 0);
+      Object.defineProperty(grid, 'gridApi', { value: {
+        isDestroyed: () => false, getEditingCells: () => [], getDisplayedRowCount: () => 1,
+        getDisplayedRowAtIndex: () => ({ data }), getAllDisplayedColumns: () => []
+      } });
+    }
+    const directory = fixture.debugElement.injector.get(AgentComponentDirectory);
+    const entries = (await directory.Dispatch({ operation: 'describe' })).Data?.Components;
+    if (!Array.isArray(entries)) throw new Error('Expected a directory');
+    expect(entries).toMatchObject([{ Type: 'grid' }, { Type: 'grid' }]);
+    expect(entries[0].ID).not.toEqual(entries[1].ID);
+    const result = await directory.Dispatch({
+      operation: 'execute', component: String(entries[1].ID), action: 'openRow', parameters: { row: 1 }
+    });
+    expect(result.Success).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('Private name');
+    expect(fixture.componentInstance.opened).toEqual([2]);
+  });
+});
 
 describe('EntityDataGridComponent (DOM)', () => {
   it('only materializes the selection for an open bulk editor', () => {

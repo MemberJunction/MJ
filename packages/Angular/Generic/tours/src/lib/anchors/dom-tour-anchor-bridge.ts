@@ -323,6 +323,17 @@ export class DomTourAnchorBridge implements ITourAnchorDomBridge {
       return direct && IsElementVisible(direct) ? direct : null;
     }
     if (anchorType === 'Section') {
+      if (anchorKey === '*' || anchorKey.toLowerCase() === 'first') {
+        const candidates = document.querySelectorAll<HTMLElement>(
+          'mj-collapsible-panel[data-section-key] .mj-forms-panel, [data-section-key]',
+        );
+        for (let i = 0; i < candidates.length; i++) {
+          if (IsElementVisible(candidates[i])) {
+            return candidates[i];
+          }
+        }
+        return null;
+      }
       const direct =
         document.querySelector<HTMLElement>(`mj-collapsible-panel[data-section-key="${esc}"] .mj-forms-panel`) ??
         document.querySelector<HTMLElement>(`[data-section-key="${esc}"]`);
@@ -349,9 +360,11 @@ export class DomTourAnchorBridge implements ITourAnchorDomBridge {
 
     const findNow = (): HTMLElement | null => {
       for (const selector of selectors) {
-        const el = document.querySelector<HTMLElement>(selector);
-        if (el && IsElementVisible(el)) {
-          return el;
+        const matches = document.querySelectorAll<HTMLElement>(selector);
+        for (let i = 0; i < matches.length; i++) {
+          if (IsElementVisible(matches[i])) {
+            return matches[i];
+          }
         }
       }
       return null;

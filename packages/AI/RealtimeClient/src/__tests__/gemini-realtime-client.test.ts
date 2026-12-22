@@ -670,6 +670,23 @@ describe('GeminiRealtimeClient', () => {
             ]);
         });
 
+        it('reports cached audio and total cache hits without increasing input tokens', () => {
+            const usages: RealtimeClientUsage[] = [];
+            client.OnUsage((usage) => usages.push(usage));
+            client.Emit({
+                usageMetadata: {
+                    promptTokenCount: 120,
+                    promptTokensDetails: [{ modality: 'AUDIO', tokenCount: 90 }],
+                    cachedContentTokenCount: 50,
+                    cacheTokensDetails: [{ modality: 'AUDIO', tokenCount: 40 }],
+                },
+            } as LiveServerMessage);
+            expect(usages[0]).toMatchObject({
+                InputTokens: 120,
+                InputTokenDetails: { AudioTokens: 90, CachedTokens: 50, CachedAudioTokens: 40 },
+            });
+        });
+
         it('should emit one delta PER usageMetadata frame (per-turn reports, not cumulative)', () => {
             const usages: RealtimeClientUsage[] = [];
             client.OnUsage((u) => usages.push(u));

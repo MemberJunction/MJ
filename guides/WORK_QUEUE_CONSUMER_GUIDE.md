@@ -208,3 +208,14 @@ delivery settles, including when the handler throws. Do not keep the provider pa
 - Set `CorrelationID` from the originating request so one user action can be traced across subscriptions.
 - Report progress on long work (`context.Heartbeat({ Percent, Message })`, persisted on the Database transport), so a stuck item is
   recognisable in the operator views.
+
+---
+
+## Related Guides & Package References
+
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Separating worker roles from web replicas
+- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md) — Using queues for large batch record jobs
+- [`packages/WorkQueue/README.md`](../packages/WorkQueue/README.md) — Work queue architecture overview
+- [`packages/WorkQueue/core/README.md`](../packages/WorkQueue/core/README.md) — Core message and consumer interfaces
+- [`packages/WorkQueue/engine/README.md`](../packages/WorkQueue/engine/README.md) — Queue engine orchestration
+- [`packages/WorkQueue/server/README.md`](../packages/WorkQueue/server/README.md) — Server-side worker host integration

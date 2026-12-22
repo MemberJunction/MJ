@@ -25,6 +25,7 @@ const mockConfig = vi.hoisted(() => ({
         realtime: { enabled: true, identityVerification: { enabled: true } },
         magicLink: { enabled: true },
         widget: { enabled: true },
+        engagementBeacon: { enabled: true },
     } as Record<string, unknown>,
 }));
 vi.mock('../config.js', () => mockConfig);
@@ -51,6 +52,10 @@ vi.mock('../rest/LiveKitWebhookHandler.js', () => ({
     LIVEKIT_WEBHOOK_ROUTE_PATH: '/livekit/webhook',
 }));
 vi.mock('../auth/AuthProviderCatalogRouter.js', () => ({ CreateAuthProviderCatalogRouter: stubRouter, AUTH_CATALOG_MOUNT_PATH: '/auth' }));
+vi.mock('../clientVersionPolicy/ClientVersionPolicyRouter.js', () => ({
+    CreateClientVersionPolicyRouter: stubRouter,
+    CLIENT_VERSION_POLICY_MOUNT_PATH: '/client-version-policy',
+}));
 vi.mock('../auth/magicLink/index.js', () => ({
     CreateMagicLinkHandler: stubHandler,
     CreateMagicLinkJwksRouter: stubRouter,
@@ -65,15 +70,28 @@ vi.mock('../realtimeSessions/index.js', () => ({
     RealtimeSessionVerificationService: { Instance: { IsEnabled: true } },
 }));
 vi.mock('@memberjunction/ai', () => ({ REALTIME_SDP_EXCHANGE_PATH: '/realtime/sdp-exchange' }));
+// Records the options coreRoutes composes for the beacon so the production wiring is asserted, not assumed.
+const beaconRouterOptions = vi.hoisted((): EngagementBeaconRouterOptions[] => []);
+vi.mock('../visitors/EngagementBeaconRouter.js', () => ({
+    CreateEngagementBeaconRouter: (options: EngagementBeaconRouterOptions) => {
+        beaconRouterOptions.push(options);
+        return stubRouter();
+    },
+    ENGAGEMENT_BEACON_MOUNT_PATH: '/engagement',
+}));
+vi.mock('../pages/index.js', () => ({ CreatePagesEdgeRouter: stubRouter, PAGES_MOUNT_PATH: '/pages', PAGES_BEACON_PATH: '/_beacon' }));
 
 import {
     MountHealthcheckRoute,
     MountPublicCoreRoutes,
+    MountEngagementBeaconPublicRoute,
     MountExtensionHealthRoute,
     MountAuthCatalogRoute,
+    MountClientVersionPolicyRoute,
     MountAuthenticatedCoreRoutes,
 } from '../coreRoutes.js';
 import { ApiRoute } from '../apiRoot.js';
+import type { EngagementBeaconRouterOptions } from '../visitors/EngagementBeaconRouter.js';
 import { CoreReservedServerExtensionRoots } from '../serverExtensionReservedRoots.js';
 
 const MOUNT_METHODS = ['use', 'get', 'post', 'put', 'patch', 'delete', 'all'] as const;
@@ -93,8 +111,10 @@ function bootCoreRoutes(): { app: Application; paths: string[] } {
     }
     MountHealthcheckRoute(app);
     const routers = MountPublicCoreRoutes(app, 'http://localhost:4000/', log);
+    MountEngagementBeaconPublicRoute(app, log);
     MountExtensionHealthRoute(app, loader);
     MountAuthCatalogRoute(app, log);
+    MountClientVersionPolicyRoute(app, log);
     MountAuthenticatedCoreRoutes(app, routers, log);
     return { app, paths };
 }
@@ -117,14 +137,17 @@ const ROOT_MOUNTS_BEFORE_5674 = [
     '/oauth',
     '/esignature',
     '/comms',
+    '/pages', // MJ Pages SSR edge (Slice 7)
     '/media',
     '/realtime/sdp-exchange',
     '/livekit/webhook',
     '/magic-link',
     '/widget',
     '/realtime/verify',
+    '/engagement', // public engagement beacon (engagementBeacon.enabled, default true)
     '/health/extensions',
     '/auth',
+    '/client-version-policy',
     '/oauth',
     '/magic-link',
     '/widget',
@@ -134,6 +157,7 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
     beforeEach(() => {
         mockConfig.configInfo.apiBasePath = '/api';
         mockConfig.configInfo.magicLink = { enabled: true };
+        mockConfig.configInfo.engagementBeacon = { enabled: true };
     });
 
     it('registers every route under /api/', () => {
@@ -149,6 +173,33 @@ describe('core routes under MJAPI_BASE_PATH=/api', () => {
         const { paths } = bootCoreRoutes();
         expect(paths).toContain('/api/magic-link');
         expect(paths.every((p) => p.startsWith('/api/'))).toBe(true);
+    });
+
+    it('mounts the engagement beacon under /api/ and skips it when engagementBeacon.enabled is false', () => {
+        expect(bootCoreRoutes().paths).toContain('/api/engagement');
+        mockConfig.configInfo.engagementBeacon = { enabled: false };
+        const { paths } = bootCoreRoutes();
+        expect(paths).not.toContain('/api/engagement');
+        expect(paths.length).toBe(ROOT_MOUNTS_BEFORE_5674.length - 1);
+    });
+
+    it('wires the beacon with one already-isolated provider per request and no JSON key echo unless configured', () => {
+        beaconRouterOptions.length = 0;
+        bootCoreRoutes();
+        expect(beaconRouterOptions).toHaveLength(1);
+        expect(beaconRouterOptions[0].ProviderAlreadyIsolated).toBe(true);
+        expect(typeof beaconRouterOptions[0].ResolveProvider).toBe('function');
+        expect(beaconRouterOptions[0].ReturnVisitorKeyInResponse).toBe(false);
+
+        mockConfig.configInfo.engagementBeacon = { enabled: true, returnVisitorKeyInResponse: true };
+        bootCoreRoutes();
+        expect(beaconRouterOptions[1].ReturnVisitorKeyInResponse).toBe(true);
+    });
+
+    it('mounts the MJ Pages edge at ApiRoute(PAGES_MOUNT_PATH)', () => {
+        const { paths } = bootCoreRoutes();
+        expect(paths).toContain('/api/pages');
+        expect(paths).not.toContain('/pages');
     });
 
     it('answers at /api/healthcheck and 404s at the origin root', async () => {
@@ -174,6 +225,7 @@ describe('backward compatibility at MJAPI_BASE_PATH=/', () => {
         mockConfig.configInfo.graphqlRootPath = '/';
         mockConfig.configInfo.publicUrl = '';
         mockConfig.configInfo.magicLink = { enabled: true };
+        mockConfig.configInfo.engagementBeacon = { enabled: true };
     });
 
     it('mounts byte-identical paths', () => {

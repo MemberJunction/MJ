@@ -55,6 +55,17 @@ describe('MJMeetAgentPickerComponent (DOM)', () => {
     expect(q('agent-picker-clear')).not.toBeNull();
   });
 
+  it('fills the row and pins the chevron (and clear button) flush right, reserving their width only when shown', () => {
+    const plain = render();
+    const row = plain.f.nativeElement.querySelector('.mj-agent-picker__trigger-row') as HTMLElement;
+    expect(row.classList.contains('mj-agent-picker__trigger-row--clearable')).toBe(false);
+    const chosen = render({ SelectedAgentID: 'agent-sage' });
+    const chosenRow = chosen.f.nativeElement.querySelector('.mj-agent-picker__trigger-row') as HTMLElement;
+    expect(chosenRow.classList.contains('mj-agent-picker__trigger-row--clearable')).toBe(true);
+    const required = render({ SelectedAgentID: 'agent-sage', AllowNone: false });
+    expect((required.f.nativeElement.querySelector('.mj-agent-picker__trigger-row') as HTMLElement).classList.contains('mj-agent-picker__trigger-row--clearable')).toBe(false);
+  });
+
   it('opens a list of the people-only choice and every agent, with each description on its own truncated line', () => {
     const { q, click, optionNames, f } = render();
     click('agent-picker-trigger');

@@ -63,7 +63,7 @@
             },
             "Anchor": {
               "Strategy": "Registered",
-              "Key": "core.data-explorer.search"
+              "Key": "core.data-explorer.entity-search"
             },
             "Prepare": {
               "ApplicationName": "Data Explorer"

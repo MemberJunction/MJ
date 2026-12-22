@@ -7,6 +7,11 @@ import { ResourceData } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import { Metadata, CompositeKey, EntityInfo, IMetadataProvider, IsNewEntityRecordUrlId, LogError } from '@memberjunction/core';
 import { FormModeFromQueryParams, FormModeQueryParams, IsRecordTabOwner, ReconcileFormMode } from './record-form-mode';
+import {
+    BuildRecordCommentDeepLink,
+    RecordCommentDeepLink,
+    RecordCommentDeepLinksEqual,
+} from './record-comment-deep-link';
 import { SingleRecordComponent } from '../single-record/single-record.component';
 import { BuildFormAgentContext, EntityFormMode, type FormAgentContext, type FormCompositionSnapshot } from '@memberjunction/ng-base-forms';
 @RegisterClass(BaseResourceComponent, 'RecordResource')
@@ -14,7 +19,7 @@ import { BuildFormAgentContext, EntityFormMode, type FormAgentContext, type Form
   standalone: false,
     selector: 'mj-record-resource',
     styles: [`:host { display: block; height: 100%; width: 100%; }`],
-    template: `<mj-single-record [PrimaryKey]="this.PrimaryKey" [entityName]="Data.Configuration.Entity" [newRecordValues]="Data.Configuration.NewRecordValues" [FormMode]="FormMode" (FormModeChange)="OnFormModeChange($event)" (loadComplete)="NotifyLoadComplete()" (recordSaved)="ResourceRecordSaved($event)" (recordDismissed)="NotifyCloseRequested()" (EditModeChanged)="ResourceEditModeChanged($event)" (CompositionChanged)="OnCompositionChanged($event)" (AskAIRequested)="OnAskAIRequested()"></mj-single-record>`
+    template: `<mj-single-record [PrimaryKey]="this.PrimaryKey" [entityName]="Data.Configuration.Entity" [newRecordValues]="Data.Configuration.NewRecordValues" [FormMode]="FormMode" [CommentDeepLink]="CommentDeepLink" (FormModeChange)="OnFormModeChange($event)" (loadComplete)="NotifyLoadComplete()" (recordSaved)="ResourceRecordSaved($event)" (recordDismissed)="NotifyCloseRequested()" (EditModeChanged)="ResourceEditModeChanged($event)" (CompositionChanged)="OnCompositionChanged($event)" (AskAIRequested)="OnAskAIRequested()"></mj-single-record>`
 })
 export class EntityRecordResource extends BaseResourceComponent implements OnInit {
     @ViewChild(SingleRecordComponent) private singleRecord?: SingleRecordComponent;
@@ -100,14 +105,23 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
         return this._formMode;
     }
 
+    private _commentDeepLink: RecordCommentDeepLink | null = null;
+
+    /** Comment-thread deep link read from the tab's query params (`conversationId`, `anchorType`, `anchorKey`, etc.). */
+    public get CommentDeepLink(): RecordCommentDeepLink | null {
+        return this._commentDeepLink;
+    }
+
     public override set Data(value: ResourceData) {
         super.Data = value;
+        const params = this.GetQueryParams();
         // Seed only before the form mounts: afterwards a changed input would
         // remount the host WITHOUT its unsaved-work guard. Later changes arrive
         // through OnQueryParamsChanged instead.
         if (!this.singleRecord) {
-            this._formMode = FormModeFromQueryParams(this.GetQueryParams());
+            this._formMode = FormModeFromQueryParams(params);
         }
+        this.updateCommentDeepLink(params);
     }
     public override get Data(): ResourceData {
         return super.Data;
@@ -122,7 +136,8 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
 
     /**
      * Follow the tab's `form` param — a standard-form open that dedup routed
-     * to this tab, a deep link, back/forward, or a plain URL clearing it.
+     * to this tab, a deep link, back/forward, or a plain URL clearing it — and
+     * forward any comment-anchor query params to `<mj-single-record>`.
      */
     protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
         this.applyFormModeParams(params);
@@ -157,11 +172,11 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
     }
 
     /**
-     * Reconcile the mounted form with a tab's `form` param. Ignored unless this
-     * component still owns its tab: a cached (detached) record stays subscribed
-     * to its birth tab id, which may now host another record — whose params
-     * would otherwise reload this form in the background or raise a spurious
-     * "save or discard" warning.
+     * Reconcile the mounted form with a tab's `form` and comment-anchor params.
+     * Ignored unless this component still owns its tab: a cached (detached)
+     * record stays subscribed to its birth tab id, which may now host another
+     * record — whose params would otherwise reload this form in the background
+     * or raise a spurious "save or discard" warning.
      */
     private applyFormModeParams(params: Record<string, string>): void {
         if (!this.ownsTab()) return;
@@ -169,6 +184,14 @@ export class EntityRecordResource extends BaseResourceComponent implements OnIni
         this._formMode = result.Mode;
         if (result.WriteBack) {
             this.writeBackRefusedMode(result.WriteBack);
+        }
+        this.updateCommentDeepLink(params);
+    }
+
+    private updateCommentDeepLink(params: Record<string, string>): void {
+        const next = BuildRecordCommentDeepLink(params);
+        if (!RecordCommentDeepLinksEqual(this._commentDeepLink, next)) {
+            this._commentDeepLink = next;
         }
     }
 

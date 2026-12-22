@@ -522,6 +522,11 @@ describe('ShellChromePolicyService', () => {
             navBarApps: true,
             appNav: true,
             chatOverlay: true,
+            activity: true,
+            mobileNavActions: true,
+            tabStrip: true,
+            appConfigure: true,
+            shiftClickOpensNewTab: true,
             recordOpenStyle: 'records',
         };
 
@@ -535,6 +540,11 @@ describe('ShellChromePolicyService', () => {
             navBarApps: false,
             appNav: true,
             chatOverlay: false,
+            activity: true,
+            mobileNavActions: true,
+            tabStrip: true,
+            appConfigure: true,
+            shiftClickOpensNewTab: true,
             recordOpenStyle: 'records',
         });
 

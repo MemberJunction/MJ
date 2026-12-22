@@ -96,9 +96,9 @@
                     <td class="text-center actions-cell">
                       <button
                         class="sync-btn"
-                        [disabled]="IsSyncing(row.EntityDocumentID)"
+                        [disabled]="!row.CanSync || IsSyncing(row.EntityDocumentID)"
                         (click)="SyncEntity(row.EntityDocumentID)"
-                        title="Sync now">
+                        [title]="row.CanSync ? 'Sync now' : 'This document has no vector index, so it cannot be synced from here'">
                         @if (IsSyncing(row.EntityDocumentID)) {
                           <i class="fa-solid fa-spinner fa-spin"></i>
                           {{ row.PercentComplete > 0 ? row.PercentComplete + '%' : 'Sync' }}
@@ -109,8 +109,9 @@
                       </button>
                       <button
                         class="schedule-btn"
+                        [disabled]="!row.CanSync"
                         (click)="OpenScheduleSyncDialog(row.EntityDocumentID)"
-                        title="Schedule recurring sync">
+                        [title]="row.CanSync ? 'Schedule recurring sync' : 'This document has no vector index, so a sync cannot be scheduled'">
                         <i class="fa-regular fa-clock"></i>
                       </button>
                       <button

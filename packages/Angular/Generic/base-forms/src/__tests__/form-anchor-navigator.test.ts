@@ -216,4 +216,28 @@ describe('NavigateToFormAnchor / FormAnchorNavigator', () => {
     expect(GetFormAnchorContainerForElement(el)).toBeNull();
     expect(FindFormAnchorContainerByEntity('MJ: Users')).toBeNull();
   });
+
+  it('resolves wildcard "*" SectionKey to the first chrome panel section', async () => {
+    const firstPanelEl = createMockElement('div', { class: 'mj-forms-panel' });
+    const hostEl = createMockElement(
+      'mj-record-form-container',
+      {},
+      { 'mj-collapsible-panel[data-section-key="user-identity"] .mj-forms-panel': firstPanelEl },
+    );
+    const { adapter, expandSection } = createAdapter({
+      HostElement: hostEl as unknown as HTMLElement,
+      GetAllChromePanels: () => [
+        { SectionKey: 'user-identity', ClaimableFieldNames: ['Name', 'Email'] },
+        { SectionKey: 'audit', ClaimableFieldNames: ['__mj_CreatedAt'] },
+      ],
+    });
+
+    const result = await NavigateToFormAnchor(adapter, {
+      AnchorType: 'Section',
+      AnchorKey: '*',
+      SectionKey: '*',
+    });
+    expect(expandSection).toHaveBeenCalledWith('user-identity');
+    expect(result).toBe(firstPanelEl);
+  });
 });

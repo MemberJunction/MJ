@@ -1,0 +1,33 @@
+[
+  {
+    "fields": {
+      "Name": "MJ: Messaging Apps",
+      "CascadeDeletes": true
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "IMessagingAppConfiguration",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMessagingAppConfiguration.ts"
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Messaging Apps&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:25:34.995Z",
+            "checksum": "df80b5f5bb39bdef65e569423d87fcd5d75b64dbb180bd641d501b8d32c811ec"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Messaging Apps"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:25:34.982Z",
+      "checksum": "224414adaee4cf364a3729bf3024740438c622b3deb9671f9614569104973e2a"
+    }
+  }
+]

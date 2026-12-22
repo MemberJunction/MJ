@@ -392,10 +392,10 @@
                         <button
                           type="button"
                           class="ts-surface-chip"
-                          [class.ts-surface-chip--selected]="SelectedTourAssignedSurfaceIDs.has(surface.ID.toLowerCase())"
+                          [class.ts-surface-chip--selected]="SelectedTourAssignedSurfaceIDs.Has(surface.ID)"
                           (click)="ToggleTourSurfaceAssignment(surface)">
                           <i
-                            [class]="SelectedTourAssignedSurfaceIDs.has(surface.ID.toLowerCase()) ? 'fa-solid fa-square-check' : 'fa-regular fa-square'"
+                            [class]="SelectedTourAssignedSurfaceIDs.Has(surface.ID) ? 'fa-solid fa-square-check' : 'fa-regular fa-square'"
                             aria-hidden="true"></i>
                           <span>{{ surface.Name }} ({{ surface.SurfaceType }})</span>
                         </button>
@@ -480,28 +480,28 @@
                       <h4 class="ts-subsection-title">Branch Edges (MJ: Tour Step Paths)</h4>
                       <div class="ts-form-grid">
                         <div class="ts-field">
-                          <label class="ts-label">From Step</label>
-                          <select class="ts-select" [value]="NewEdgeFromStepId" (change)="NewEdgeFromStepId = GetSelectValue($event)">
+                          <label class="ts-label" for="ts-edge-from-step">From Step</label>
+                          <select id="ts-edge-from-step" class="ts-select" [value]="NewEdgeFromStepId" (change)="NewEdgeFromStepId = GetSelectValue($event)">
                             @for (s of SelectedTourSteps; track s.ID) {
                               <option [value]="s.ID" [selected]="IsSameId(s.ID, NewEdgeFromStepId)">{{ s.Sequence }}. {{ s.Title }}</option>
                             }
                           </select>
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">To Step</label>
-                          <select class="ts-select" [value]="NewEdgeToStepId" (change)="NewEdgeToStepId = GetSelectValue($event)">
+                          <label class="ts-label" for="ts-edge-to-step">To Step</label>
+                          <select id="ts-edge-to-step" class="ts-select" [value]="NewEdgeToStepId" (change)="NewEdgeToStepId = GetSelectValue($event)">
                             @for (s of SelectedTourSteps; track s.ID) {
                               <option [value]="s.ID" [selected]="IsSameId(s.ID, NewEdgeToStepId)">{{ s.Sequence }}. {{ s.Title }}</option>
                             }
                           </select>
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Label</label>
-                          <input class="ts-input" placeholder="e.g. Sales Role" [value]="NewEdgeLabel" (input)="NewEdgeLabel = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-edge-label">Label</label>
+                          <input id="ts-edge-label" class="ts-input" placeholder="e.g. Sales Role" [value]="NewEdgeLabel" (input)="NewEdgeLabel = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Condition (Choice key / CompositeFilter)</label>
-                          <input class="ts-input" placeholder="e.g. Choice:sales or true" [value]="NewEdgeCondition" (input)="NewEdgeCondition = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-edge-condition">Condition (Choice key / CompositeFilter)</label>
+                          <input id="ts-edge-condition" class="ts-input" placeholder="e.g. Choice:sales or true" [value]="NewEdgeCondition" (input)="NewEdgeCondition = GetInputValue($event)" />
                         </div>
                       </div>
                       <div class="ts-inline-actions">
@@ -567,63 +567,63 @@
 
                     <div class="ts-form-grid">
                       <div class="ts-field">
-                        <label class="ts-label">Title</label>
-                        <input class="ts-input" [value]="SelectedStep.Title" (input)="SelectedStep.Title = GetInputValue($event)" />
+                        <label class="ts-label" for="ts-step-title">Title</label>
+                        <input id="ts-step-title" class="ts-input" [value]="SelectedStep.Title" (input)="SelectedStep.Title = GetInputValue($event)" />
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Step Key</label>
-                        <input class="ts-input" [value]="SelectedStep.StepKey" (input)="SelectedStep.StepKey = GetInputValue($event)" />
+                        <label class="ts-label" for="ts-step-key">Step Key</label>
+                        <input id="ts-step-key" class="ts-input" [value]="SelectedStep.StepKey" (input)="SelectedStep.StepKey = GetInputValue($event)" />
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Step Type</label>
-                        <select class="ts-select" [value]="SelectedStep.StepTypeID" (change)="OnStepTypeChange(GetSelectValue($event))">
+                        <label class="ts-label" for="ts-step-type">Step Type</label>
+                        <select id="ts-step-type" class="ts-select" [value]="SelectedStep.StepTypeID" (change)="OnStepTypeChange(GetSelectValue($event))">
                           @for (st of StepTypes; track st.ID) {
                             <option [value]="st.ID" [selected]="IsSameId(st.ID, SelectedStep.StepTypeID)">{{ st.Name }}</option>
                           }
                         </select>
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Sequence</label>
-                        <input type="number" class="ts-input" [value]="SelectedStep.Sequence" (input)="SelectedStep.Sequence = GetNumberValue($event, 1)" />
+                        <label class="ts-label" for="ts-step-sequence">Sequence</label>
+                        <input id="ts-step-sequence" type="number" class="ts-input" [value]="SelectedStep.Sequence" (input)="SelectedStep.Sequence = GetNumberValue($event, 1)" />
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Placement</label>
-                        <select class="ts-select" [value]="SelectedStep.Placement" (change)="OnStepPlacementChange(GetSelectValue($event))">
+                        <label class="ts-label" for="ts-step-placement">Placement</label>
+                        <select id="ts-step-placement" class="ts-select" [value]="SelectedStep.Placement" (change)="OnStepPlacementChange(GetSelectValue($event))">
                           @for (pl of StepPlacements; track pl) {
                             <option [value]="pl" [selected]="pl === SelectedStep.Placement">{{ pl }}</option>
                           }
                         </select>
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Interaction Mode</label>
-                        <select class="ts-select" [value]="SelectedStep.Mode" (change)="OnStepModeChange(GetSelectValue($event))">
+                        <label class="ts-label" for="ts-step-mode">Interaction Mode</label>
+                        <select id="ts-step-mode" class="ts-select" [value]="SelectedStep.Mode" (change)="OnStepModeChange(GetSelectValue($event))">
                           @for (sm of StepModes; track sm) {
                             <option [value]="sm" [selected]="sm === SelectedStep.Mode">{{ sm }}</option>
                           }
                         </select>
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">On Missing Anchor</label>
-                        <select class="ts-select" [value]="SelectedStep.OnMissing" (change)="OnStepOnMissingChange(GetSelectValue($event))">
+                        <label class="ts-label" for="ts-step-on-missing">On Missing Anchor</label>
+                        <select id="ts-step-on-missing" class="ts-select" [value]="SelectedStep.OnMissing" (change)="OnStepOnMissingChange(GetSelectValue($event))">
                           @for (om of StepOnMissingOptions; track om) {
                             <option [value]="om" [selected]="om === SelectedStep.OnMissing">{{ om }}</option>
                           }
                         </select>
                       </div>
                       <div class="ts-field">
-                        <label class="ts-label">Optional Step</label>
+                        <label class="ts-label" for="ts-step-optional">Optional Step</label>
                         <label class="ts-checkbox-row" style="margin-top: 6px;">
-                          <input type="checkbox" [checked]="SelectedStep.IsOptional" (change)="SelectedStep.IsOptional = GetCheckboxChecked($event)" />
+                          <input id="ts-step-optional" type="checkbox" [checked]="SelectedStep.IsOptional" (change)="SelectedStep.IsOptional = GetCheckboxChecked($event)" />
                           <span>User can skip without blocking completion</span>
                         </label>
                       </div>
                       <div class="ts-field ts-field--full">
-                        <label class="ts-label">Body (Markdown)</label>
-                        <textarea class="ts-textarea" rows="3" [value]="SelectedStep.Body ?? ''" (input)="SelectedStep.Body = GetInputValue($event)"></textarea>
+                        <label class="ts-label" for="ts-step-body">Body (Markdown)</label>
+                        <textarea id="ts-step-body" class="ts-textarea" rows="3" [value]="SelectedStep.Body ?? ''" (input)="SelectedStep.Body = GetInputValue($event)"></textarea>
                       </div>
                       <div class="ts-field ts-field--full">
-                        <label class="ts-label">Agent Guide Notes (Chat/Voice grounding only)</label>
-                        <textarea class="ts-textarea" rows="2" [value]="SelectedStep.GuideNotes ?? ''" (input)="SelectedStep.GuideNotes = GetInputValue($event) || null"></textarea>
+                        <label class="ts-label" for="ts-step-guide-notes">Agent Guide Notes (Chat/Voice grounding only)</label>
+                        <textarea id="ts-step-guide-notes" class="ts-textarea" rows="2" [value]="SelectedStep.GuideNotes ?? ''" (input)="SelectedStep.GuideNotes = GetInputValue($event) || null"></textarea>
                       </div>
                     </div>
 
@@ -634,11 +634,12 @@
                         <div class="ts-form-grid">
                           @for (field of ActiveSchemaFields; track field.Key) {
                             <div class="ts-field" [class.ts-field--full]="field.Type === 'json'">
-                              <label class="ts-label">{{ field.Title }}</label>
+                              <label class="ts-label" [attr.for]="'ts-step-cfg-' + field.Key">{{ field.Title }}</label>
                               @switch (field.Type) {
                                 @case ('boolean') {
                                   <label class="ts-checkbox-row">
                                     <input
+                                      [id]="'ts-step-cfg-' + field.Key"
                                       type="checkbox"
                                       [checked]="GetStepConfigBooleanValue(field)"
                                       (change)="SetStepConfigFieldValue(field, GetCheckboxChecked($event))" />
@@ -647,6 +648,7 @@
                                 }
                                 @case ('enum') {
                                   <select
+                                    [id]="'ts-step-cfg-' + field.Key"
                                     class="ts-select"
                                     [value]="GetStepConfigFieldValue(field)"
                                     (change)="SetStepConfigFieldValue(field, GetSelectValue($event))">
@@ -658,6 +660,7 @@
                                 }
                                 @case ('number') {
                                   <input
+                                    [id]="'ts-step-cfg-' + field.Key"
                                     type="number"
                                     class="ts-input"
                                     [value]="GetStepConfigFieldValue(field)"
@@ -665,6 +668,7 @@
                                 }
                                 @case ('integer') {
                                   <input
+                                    [id]="'ts-step-cfg-' + field.Key"
                                     type="number"
                                     step="1"
                                     class="ts-input"
@@ -673,6 +677,7 @@
                                 }
                                 @case ('json') {
                                   <textarea
+                                    [id]="'ts-step-cfg-' + field.Key"
                                     class="ts-textarea ts-textarea--mono"
                                     rows="3"
                                     [value]="GetStepConfigFieldValue(field)"
@@ -681,6 +686,7 @@
                                 }
                                 @default {
                                   <input
+                                    [id]="'ts-step-cfg-' + field.Key"
                                     type="text"
                                     class="ts-input"
                                     [value]="GetStepConfigFieldValue(field)"
@@ -701,8 +707,8 @@
                       <h4 class="ts-subsection-title">Interactive Component (ComponentID / ComponentSpec)</h4>
                       <div class="ts-form-grid">
                         <div class="ts-field">
-                          <label class="ts-label">MJ Component</label>
-                          <select class="ts-select" [value]="StepComponentID" (change)="StepComponentID = GetSelectValue($event)">
+                          <label class="ts-label" for="ts-step-component">MJ Component</label>
+                          <select id="ts-step-component" class="ts-select" [value]="StepComponentID" (change)="StepComponentID = GetSelectValue($event)">
                             <option value="" [selected]="!StepComponentID">(None — standard renderer)</option>
                             @for (cmp of Components; track cmp.ID) {
                               <option [value]="cmp.ID" [selected]="IsSameId(cmp.ID, StepComponentID)">{{ cmp.Name }}</option>
@@ -710,8 +716,9 @@
                           </select>
                         </div>
                         <div class="ts-field ts-field--full">
-                          <label class="ts-label">Inline ComponentSpec JSON (optional)</label>
+                          <label class="ts-label" for="ts-step-component-spec">Inline ComponentSpec JSON (optional)</label>
                           <textarea
+                            id="ts-step-component-spec"
                             class="ts-textarea ts-textarea--mono"
                             rows="3"
                             placeholder="{ &quot;name&quot;: &quot;...&quot; }"
@@ -727,36 +734,36 @@
                       <h4 class="ts-subsection-title">Anchor Strategy</h4>
                       <div class="ts-form-grid">
                         <div class="ts-field">
-                          <label class="ts-label">Strategy</label>
-                          <select class="ts-select" [value]="StepAnchorStrategy" (change)="OnStepAnchorStrategyChange(GetSelectValue($event))">
+                          <label class="ts-label" for="ts-anchor-strategy">Strategy</label>
+                          <select id="ts-anchor-strategy" class="ts-select" [value]="StepAnchorStrategy" (change)="OnStepAnchorStrategyChange(GetSelectValue($event))">
                             @for (strat of AnchorStrategies; track strat) {
                               <option [value]="strat" [selected]="strat === StepAnchorStrategy">{{ strat }}</option>
                             }
                           </select>
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Anchor Key (data-mj-tour-anchor)</label>
-                          <input class="ts-input" [value]="StepAnchorKey" (input)="StepAnchorKey = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-key">Anchor Key (data-mj-tour-anchor)</label>
+                          <input id="ts-anchor-key" class="ts-input" [value]="StepAnchorKey" (input)="StepAnchorKey = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Entity Name</label>
-                          <input class="ts-input" [value]="StepAnchorEntity" (input)="StepAnchorEntity = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-entity">Entity Name</label>
+                          <input id="ts-anchor-entity" class="ts-input" [value]="StepAnchorEntity" (input)="StepAnchorEntity = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Field Name</label>
-                          <input class="ts-input" [value]="StepAnchorField" (input)="StepAnchorField = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-field">Field Name</label>
+                          <input id="ts-anchor-field" class="ts-input" [value]="StepAnchorField" (input)="StepAnchorField = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">ARIA Role</label>
-                          <input class="ts-input" [value]="StepAnchorRole" (input)="StepAnchorRole = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-role">ARIA Role</label>
+                          <input id="ts-anchor-role" class="ts-input" [value]="StepAnchorRole" (input)="StepAnchorRole = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Accessible Name</label>
-                          <input class="ts-input" [value]="StepAnchorName" (input)="StepAnchorName = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-name">Accessible Name</label>
+                          <input id="ts-anchor-name" class="ts-input" [value]="StepAnchorName" (input)="StepAnchorName = GetInputValue($event)" />
                         </div>
                         <div class="ts-field ts-field--full">
-                          <label class="ts-label">CSS Selector Fallback</label>
-                          <input class="ts-input" [value]="StepAnchorSelector" (input)="StepAnchorSelector = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-anchor-selector">CSS Selector Fallback</label>
+                          <input id="ts-anchor-selector" class="ts-input" [value]="StepAnchorSelector" (input)="StepAnchorSelector = GetInputValue($event)" />
                         </div>
                         <div class="ts-field ts-field--full">
                           <label class="ts-checkbox-row">
@@ -775,44 +782,44 @@
                       <h4 class="ts-subsection-title">Prepare Navigation &amp; Completion Check</h4>
                       <div class="ts-form-grid">
                         <div class="ts-field">
-                          <label class="ts-label">Prepare: Application</label>
-                          <input class="ts-input" placeholder="e.g. Data Explorer" [value]="StepPrepareApp" (input)="StepPrepareApp = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-prepare-app">Prepare: Application</label>
+                          <input id="ts-prepare-app" class="ts-input" placeholder="e.g. Data Explorer" [value]="StepPrepareApp" (input)="StepPrepareApp = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Prepare: Nav Item</label>
-                          <input class="ts-input" placeholder="NavItem key or label" [value]="StepPrepareNavItem" (input)="StepPrepareNavItem = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-prepare-nav">Prepare: Nav Item</label>
+                          <input id="ts-prepare-nav" class="ts-input" placeholder="NavItem key or label" [value]="StepPrepareNavItem" (input)="StepPrepareNavItem = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Prepare: URL</label>
-                          <input class="ts-input" placeholder="/app/..." [value]="StepPrepareUrl" (input)="StepPrepareUrl = GetInputValue($event)" />
+                          <label class="ts-label" for="ts-prepare-url">Prepare: URL</label>
+                          <input id="ts-prepare-url" class="ts-input" placeholder="/app/..." [value]="StepPrepareUrl" (input)="StepPrepareUrl = GetInputValue($event)" />
                         </div>
                         <div class="ts-field">
-                          <label class="ts-label">Completion Check</label>
-                          <select class="ts-select" [value]="StepCompletionMode" (change)="OnStepCompletionModeChange(GetSelectValue($event))">
-                            <option value="Manual">Manual Next Button</option>
-                            <option value="Action">DOM Click / Interaction</option>
-                            <option value="Signal">Component Signal</option>
-                            <option value="EntityEvent">Entity Save / Delete Event</option>
+                          <label class="ts-label" for="ts-completion-mode">Completion Check</label>
+                          <select id="ts-completion-mode" class="ts-select" [value]="StepCompletionMode" (change)="OnStepCompletionModeChange(GetSelectValue($event))">
+                            <option value="Manual" [selected]="StepCompletionMode === 'Manual'">Manual Next Button</option>
+                            <option value="Action" [selected]="StepCompletionMode === 'Action'">DOM Click / Interaction</option>
+                            <option value="Signal" [selected]="StepCompletionMode === 'Signal'">Component Signal</option>
+                            <option value="EntityEvent" [selected]="StepCompletionMode === 'EntityEvent'">Entity Save / Delete Event</option>
                           </select>
                         </div>
                         @if (StepCompletionMode === 'Signal') {
                           <div class="ts-field ts-field--full">
-                            <label class="ts-label">Signal Key</label>
-                            <input class="ts-input" placeholder="e.g. core.omnibar.howDoISearch" [value]="StepCompletionSignal" (input)="StepCompletionSignal = GetInputValue($event)" />
+                            <label class="ts-label" for="ts-completion-signal">Signal Key</label>
+                            <input id="ts-completion-signal" class="ts-input" placeholder="e.g. core.omnibar.howDoISearch" [value]="StepCompletionSignal" (input)="StepCompletionSignal = GetInputValue($event)" />
                           </div>
                         }
                         @if (StepCompletionMode === 'EntityEvent') {
                           <div class="ts-field">
-                            <label class="ts-label">Entity Name</label>
-                            <input class="ts-input" placeholder="e.g. Deals" [value]="StepCompletionEntity" (input)="StepCompletionEntity = GetInputValue($event)" />
+                            <label class="ts-label" for="ts-completion-entity">Entity Name</label>
+                            <input id="ts-completion-entity" class="ts-input" placeholder="e.g. Deals" [value]="StepCompletionEntity" (input)="StepCompletionEntity = GetInputValue($event)" />
                           </div>
                           <div class="ts-field">
-                            <label class="ts-label">Event Action</label>
-                            <select class="ts-select" [value]="StepCompletionEventAction" (change)="OnStepCompletionEventActionChange(GetSelectValue($event))">
-                              <option value="Save">Save</option>
-                              <option value="Create">Create</option>
-                              <option value="Update">Update</option>
-                              <option value="Delete">Delete</option>
+                            <label class="ts-label" for="ts-completion-event-action">Event Action</label>
+                            <select id="ts-completion-event-action" class="ts-select" [value]="StepCompletionEventAction" (change)="OnStepCompletionEventActionChange(GetSelectValue($event))">
+                              <option value="Save" [selected]="StepCompletionEventAction === 'Save'">Save</option>
+                              <option value="Create" [selected]="StepCompletionEventAction === 'Create'">Create</option>
+                              <option value="Update" [selected]="StepCompletionEventAction === 'Update'">Update</option>
+                              <option value="Delete" [selected]="StepCompletionEventAction === 'Delete'">Delete</option>
                             </select>
                           </div>
                         }
@@ -857,16 +864,16 @@
 
               <div class="ts-form-grid">
                 <div class="ts-field">
-                  <label class="ts-label">Path Name</label>
-                  <input class="ts-input" placeholder="New User Onboarding" [value]="NewPathName" (input)="NewPathName = GetInputValue($event)" />
+                  <label class="ts-label" for="ts-new-path-name">Path Name</label>
+                  <input id="ts-new-path-name" class="ts-input" placeholder="New User Onboarding" [value]="NewPathName" (input)="NewPathName = GetInputValue($event)" />
                 </div>
                 <div class="ts-field">
-                  <label class="ts-label">Path Key</label>
-                  <input class="ts-input" placeholder="core.onboarding" [value]="NewPathKey" (input)="NewPathKey = GetInputValue($event)" />
+                  <label class="ts-label" for="ts-new-path-key">Path Key</label>
+                  <input id="ts-new-path-key" class="ts-input" placeholder="core.onboarding" [value]="NewPathKey" (input)="NewPathKey = GetInputValue($event)" />
                 </div>
                 <div class="ts-field ts-field--full">
-                  <label class="ts-label">Description</label>
-                  <input class="ts-input" [value]="NewPathDescription" (input)="NewPathDescription = GetInputValue($event)" />
+                  <label class="ts-label" for="ts-new-path-desc">Description</label>
+                  <input id="ts-new-path-desc" class="ts-input" [value]="NewPathDescription" (input)="NewPathDescription = GetInputValue($event)" />
                 </div>
               </div>
               <div class="ts-inline-actions">
@@ -880,16 +887,16 @@
                   <h4 class="ts-subsection-title">Add Tour to Learning Path</h4>
                   <div class="ts-form-grid">
                     <div class="ts-field">
-                      <label class="ts-label">Learning Path</label>
-                      <select class="ts-select" [value]="AddMemberPathId" (change)="AddMemberPathId = GetSelectValue($event)">
+                      <label class="ts-label" for="ts-member-path">Learning Path</label>
+                      <select id="ts-member-path" class="ts-select" [value]="AddMemberPathId" (change)="AddMemberPathId = GetSelectValue($event)">
                         @for (lpv of LearningPathViews; track lpv.Path.ID) {
                           <option [value]="lpv.Path.ID" [selected]="IsSameId(lpv.Path.ID, AddMemberPathId)">{{ lpv.Path.Name }}</option>
                         }
                       </select>
                     </div>
                     <div class="ts-field">
-                      <label class="ts-label">Tour</label>
-                      <select class="ts-select" [value]="AddMemberTourId" (change)="AddMemberTourId = GetSelectValue($event)">
+                      <label class="ts-label" for="ts-member-tour">Tour</label>
+                      <select id="ts-member-tour" class="ts-select" [value]="AddMemberTourId" (change)="AddMemberTourId = GetSelectValue($event)">
                         @for (t of Tours; track t.ID) {
                           <option [value]="t.ID" [selected]="IsSameId(t.ID, AddMemberTourId)">{{ t.Name }}</option>
                         }
@@ -956,16 +963,16 @@
 
               <div class="ts-form-grid">
                 <div class="ts-field">
-                  <label class="ts-label">Tour</label>
-                  <select class="ts-select" [value]="NewOverrideTourId" (change)="NewOverrideTourId = GetSelectValue($event)">
+                  <label class="ts-label" for="ts-override-tour">Tour</label>
+                  <select id="ts-override-tour" class="ts-select" [value]="NewOverrideTourId" (change)="NewOverrideTourId = GetSelectValue($event)">
                     @for (t of Tours; track t.ID) {
                       <option [value]="t.ID" [selected]="IsSameId(t.ID, NewOverrideTourId)">{{ t.Name }}</option>
                     }
                   </select>
                 </div>
                 <div class="ts-field">
-                  <label class="ts-label">Scope</label>
-                  <select class="ts-select" [value]="NewOverrideScope" (change)="OnOverrideScopeChange(GetSelectValue($event))">
+                  <label class="ts-label" for="ts-override-scope">Scope</label>
+                  <select id="ts-override-scope" class="ts-select" [value]="NewOverrideScope" (change)="OnOverrideScopeChange(GetSelectValue($event))">
                     @for (sc of OverrideScopes; track sc) {
                       <option [value]="sc" [selected]="sc === NewOverrideScope">{{ sc }}</option>
                     }
@@ -973,8 +980,8 @@
                 </div>
                 @if (NewOverrideScope === 'Role') {
                   <div class="ts-field">
-                    <label class="ts-label">Target Role</label>
-                    <select class="ts-select" [value]="NewOverrideRoleId" (change)="NewOverrideRoleId = GetSelectValue($event)">
+                    <label class="ts-label" for="ts-override-role">Target Role</label>
+                    <select id="ts-override-role" class="ts-select" [value]="NewOverrideRoleId" (change)="NewOverrideRoleId = GetSelectValue($event)">
                       <option value="" [selected]="!NewOverrideRoleId">Select Role…</option>
                       @for (r of Roles; track r.ID) {
                         <option [value]="r.ID" [selected]="IsSameId(r.ID, NewOverrideRoleId)">{{ r.Name }}</option>
@@ -984,8 +991,8 @@
                 }
                 @if (NewOverrideScope === 'User') {
                   <div class="ts-field">
-                    <label class="ts-label">Target User</label>
-                    <select class="ts-select" [value]="NewOverrideUserId" (change)="NewOverrideUserId = GetSelectValue($event)">
+                    <label class="ts-label" for="ts-override-user">Target User</label>
+                    <select id="ts-override-user" class="ts-select" [value]="NewOverrideUserId" (change)="NewOverrideUserId = GetSelectValue($event)">
                       <option value="" [selected]="!NewOverrideUserId">Select User…</option>
                       @for (u of Users; track u.ID) {
                         <option [value]="u.ID" [selected]="IsSameId(u.ID, NewOverrideUserId)">{{ u.Name }}</option>
@@ -994,8 +1001,8 @@
                   </div>
                 }
                 <div class="ts-field">
-                  <label class="ts-label">Precedence</label>
-                  <input type="number" class="ts-input" [value]="NewOverridePrecedence" (input)="NewOverridePrecedence = GetNumberValue($event, 0)" />
+                  <label class="ts-label" for="ts-override-precedence">Precedence</label>
+                  <input id="ts-override-precedence" type="number" class="ts-input" [value]="NewOverridePrecedence" (input)="NewOverridePrecedence = GetNumberValue($event, 0)" />
                 </div>
               </div>
               <div class="ts-inline-actions">

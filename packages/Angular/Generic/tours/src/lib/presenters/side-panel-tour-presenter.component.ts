@@ -8,6 +8,7 @@ import {
   OnDestroy,
   SimpleChanges,
   TemplateRef,
+  Type,
   ViewChild,
   ViewContainerRef,
   ViewEncapsulation,
@@ -167,6 +168,7 @@ export class SidePanelTourPresenterComponent
     ref.setInput('VoiceGuideActive', this.VoiceGuideActive);
     ref.setInput('EstimatedMinutes', this.EstimatedMinutes);
     ref.setInput('AvailableTourKeys', this.AvailableTourKeys);
+    ref.setInput('HostedInDialog', true);
   }
 
   private async mountStep(step: TourStepView, session: TourSessionView): Promise<void> {
@@ -181,14 +183,15 @@ export class SidePanelTourPresenterComponent
     }
     this.teardownRenderer();
 
-    const created = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourStepRenderer>(
-      BaseTourStepRenderer,
-      rendererKey,
-    );
-    if (!created.Resolved || !created.Instance) {
+    const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, rendererKey);
+    const fallbackReg =
+      !reg?.SubClass && rendererKey !== step.StepType
+        ? MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourStepRenderer, step.StepType)
+        : null;
+    const cls: Type<BaseTourStepRenderer> | null = reg?.SubClass ?? fallbackReg?.SubClass ?? null;
+    if (!cls) {
       return;
     }
-    const cls = created.Instance.constructor as typeof BaseTourStepRenderer & (new () => BaseTourStepRenderer);
     const ref = this.stepHost.createComponent(cls);
     this.syncRendererInputs(ref, step, session);
 

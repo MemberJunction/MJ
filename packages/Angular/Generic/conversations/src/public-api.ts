@@ -36,7 +36,8 @@ export * from './lib/services/conversation-tasks-filter';
 export * from './lib/services/conversation-streaming.service';
 export * from './lib/services/dialog.service';
 export * from './lib/services/export.service';
-export * from './lib/services/notification.service';
+// NOTE: OS-level and in-app notifications live in `@memberjunction/ng-notifications`
+// (`OSNotificationService` and `MJNotificationService`).
 export * from './lib/services/toast.service';
 export * from './lib/services/mention-parser.service';
 // AI-aware mention suggestion engine (BaseSingleton — use MentionAutocompleteService.Instance).
@@ -55,6 +56,9 @@ export * from './lib/services/ui-command-handler.service';
 export * from './lib/services/conversation-bridge.service';
 export * from './lib/services/home-conversation.service';
 export * from './lib/services/realtime-session.service';
+export * from './lib/services/realtime-desktop-control.service';
+export { BrowserTabControlHost, MJ_SHARED_SURFACE_CONTROL_HOST } from './lib/services/realtime-tab-control.service';
+export type { RealtimeTabNavigationPolicy } from './lib/services/realtime-tab-actions';
 export * from './lib/services/browser-realtime-media-host';
 // NOTE: the realtime session types (RealtimeCaption, RealtimeConnectionState,
 // RealtimeSessionRunOptions, …), the channel plugin base class, and the delegation-result
@@ -139,6 +143,7 @@ export * from './lib/components/export/export-modal.component';
 export * from './lib/components/library/library-full-view.component';
 export * from './lib/components/library/library.models';
 export * from './lib/components/library/library-workspace.component';
+export * from './lib/components/library/library-prefetch.service';
 export * from './lib/components/library/library-remote-drive-pane.component';
 export * from './lib/components/library/library-create-dialog.component';
 export * from './lib/components/members/members-modal.component';

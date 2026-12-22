@@ -409,10 +409,16 @@ export class RemoteBrowserActionResolver extends ResolverBase {
         ProviderName: providerName,
       });
       if (recovered) {
-        // Retrying is safe precisely BECAUSE the handle was dead: the action never reached a browser,
-        // so it cannot run twice. A `navigate` therefore heals in place; a click or a type truthfully
-        // reports that its selector is missing on the replacement's blank page, which is the answer
-        // the agent needs to re-navigate — and either way the surface is live again for the next call.
+        // G14: only safe read/navigation actions may auto-retry after dead-browser recovery.
+        // Mutating actions (click, type, fill, press_key, etc.) may have committed before the
+        // transport dropped, so we refuse to re-dispatch them on the replacement browser.
+        const safeRetryKinds = new Set(['navigate', 'inspect', 'screenshot', 'wait', 'scroll']);
+        if (!safeRetryKinds.has(action.Kind)) {
+          return {
+            Success: false,
+            Detail: `The browser disconnected after '${action.Kind}' was sent and was replaced. Refusing to resubmit an uncertain write; inspect the target state before taking further action.`,
+          };
+        }
         try {
           const retried = await recovered.ExecuteAction(action);
           return {

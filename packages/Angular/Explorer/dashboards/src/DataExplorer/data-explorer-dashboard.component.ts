@@ -48,6 +48,7 @@ import { DataExplorerState, DataExplorerFilter, BreadcrumbItem, DataExplorerDeep
 import { OpenRecordEvent, SelectRecordEvent } from './components/navigation-panel/navigation-panel.component';
 import { DisplaySimpleNotificationRequestData, MJEventType, MJGlobal } from '@memberjunction/global';
 import { BuildDashboardAgentContextFromLiveState, GetAvailableViewModesForEntity } from './data-explorer-agent-context';
+import { DescribeSavedViews } from './views-library/saved-view-agent-tools';
 import { BuildDataExplorerAgentTools, DataExplorerAgentToolHost } from './data-explorer-agent-tools';
 import {
   BuildAppEntityGroupsFromApplications,
@@ -125,6 +126,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   protected override destroy$ = new Subject<void>();
   private get metadata() { return this.ProviderToUse; }
   private appManager = inject(ApplicationManager);
+  private readonly hostElement = inject<ElementRef<HTMLElement>>(ElementRef, { optional: true });
   private readonly sanitizer = inject(DomSanitizer, { optional: true });
   private readonly trustedPreviewSvgCache = new Map<string, SafeHtml>();
   private inputsInitialized = false;
@@ -272,6 +274,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** All accessible saved views enriched with entity, category, view-type, and pin metadata. */
   public AccessibleSavedViews: SavedViewCardModel[] = [];
+  private savedViewsLoading = true;
 
   /** Active scope filter for the Command Studio Home "Jump Back In — Saved Views" section. */
   public HomeViewsScope: SavedViewScope = 'all';
@@ -781,6 +784,19 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   ngAfterViewInit(): void {
     this.publishAgentContext();
     this.syncAgentToolsForMode();
+    // A direct URL can render Overview before the shell finishes activating its app.
+    // The interim Home registration may have replaced ours without any change of mode.
+    this.appManager.ActiveApp.pipe(takeUntil(this.destroy$)).subscribe(app => {
+      const host = this.hostElement?.nativeElement;
+      if (app?.Name !== 'Data Explorer' || !host?.isConnected || host.checkVisibility?.() === false) return;
+      this.republishActiveSurface();
+    });
+  }
+
+  private republishActiveSurface(): void {
+    this.lastRegisteredToolMode = null;
+    this.syncAgentToolsForMode();
+    this.publishAgentContext();
   }
 
   // ========================================
@@ -789,7 +805,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Publish the current Data Explorer state to the AI agent via NavigationService. */
   private publishAgentContext(): void {
+    const visible = this.visibleSavedViews;
     const context = BuildDashboardAgentContextFromLiveState({
+      EntityViews: this.SelectedEntity ? visible : [],
       SelectedEntity: this.SelectedEntity,
       Provider: this.ProviderToUse,
       State: this.State,
@@ -806,7 +824,28 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
       IncludeAppGroups: !this.EntityFilter?.applicationId,
       FilteredAppEntityGroups: this.FilteredAppEntityGroups,
     });
-    this.navigationService.SetAgentContext(this, context);
+    const pinned = this.RailPinnedViews;
+    this.navigationService.SetAgentContext(this, {
+      ...context,
+      Workspace: this.ViewWorkspaceRef?.AgentSummary,
+      SavedViewsLoading: this.savedViewsLoading,
+      SavedViewCount: this.AccessibleSavedViews.length,
+      VisibleSavedViews: DescribeSavedViews(visible),
+      VisibleSavedViewCount: visible.length,
+      PinnedViews: DescribeSavedViews(pinned),
+      PinnedViewCount: pinned.length,
+      ...(!this.SelectedEntity ? {
+        SavedViewScope: this.HomeViewsScope,
+        SavedViewSearch: this.HomeViewsSearchText,
+        SavedViewsExpanded: this.HomeViewsExpanded,
+        WorkbenchTab: this.HomeWorkbenchTab,
+      } : {}),
+    });
+  }
+
+  private get visibleSavedViews(): SavedViewCardModel[] {
+    const entity = this.SelectedEntity;
+    return entity ? this.AccessibleSavedViews.filter(card => UUIDsEqual(card.EntityID, entity.ID)) : this.HomeSpotlightViews;
   }
 
   /**
@@ -843,21 +882,27 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   private createAgentToolHost(): DataExplorerAgentToolHost {
+    // Registration is mode-scoped, but data loads asynchronously and the user may switch
+    // entities without changing mode. Read the current dashboard on every tool invocation.
+    const self = this;
     return {
-      Entities: this.Entities,
-      SelectedEntity: this.SelectedEntity,
-      SelectedViewEntity: this.SelectedViewEntity,
-      SelectedRecord: this.SelectedRecord,
-      EntityFilter: this.EntityFilter,
-      EntityFilterText: this.EntityFilterText,
-      FilteredEntityCount: this.FilteredEntityCount,
-      AppEntityGroups: this.AppEntityGroups,
-      LoadedRecords: this.loadedRecords,
-      ProviderToUse: this.ProviderToUse,
-      CurrentUser: this.metadata.CurrentUser,
+      get Entities() { return self.Entities; },
+      get SelectedEntity() { return self.SelectedEntity; },
+      get SelectedViewEntity() { return self.SelectedViewEntity; },
+      get SelectedRecord() { return self.SelectedRecord; },
+      get EntityFilter() { return self.EntityFilter; },
+      get EntityFilterText() { return self.EntityFilterText; },
+      set EntityFilterText(value) { self.EntityFilterText = value; },
+      get FilteredEntityCount() { return self.FilteredEntityCount; },
+      get AppEntityGroups() { return self.AppEntityGroups; },
+      get LoadedRecords() { return self.loadedRecords; },
+      get ProviderToUse() { return self.ProviderToUse; },
+      get CurrentUser() { return self.metadata.CurrentUser; },
       StateService: this.StateService,
-      GetAccessibleViewsForSelectedEntity: () =>
-        this.SelectedEntity ? UserViewEngine.Instance.GetAccessibleViewsForEntity(this.SelectedEntity.ID) : [],
+      get SavedViewsLoading() { return self.savedViewsLoading; },
+      get AccessibleSavedViews() { return self.AccessibleSavedViews; },
+      get VisibleSavedViews() { return self.visibleSavedViews; },
+      OpenSavedView: card => this.OnSavedViewCardSelected(card),
       GetAvailableViewTypesForSelectedEntity: () =>
         GetAvailableViewModesForEntity(this.SelectedEntity, this.ProviderToUse),
       GetVisibleRecordNames: () =>
@@ -1022,6 +1067,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     await this.StateService.setContext(this.EntityFilter);
     this.State = this.StateService.CurrentState;
     await this.loadEntities();
+    if (!this.isDestroyed) this.rebuildAccessibleSavedViewModels();
   }
 
   protected initDashboard(): void {
@@ -1884,25 +1930,39 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
 
   /** Loads accessible saved views and optional categories to populate Command Studio Home & Left Rail. */
   private async loadAccessibleSavedViews(forceRefresh = false): Promise<void> {
+    this.savedViewsLoading = true;
+    if (forceRefresh) this.publishAgentContext();
     try {
       await Promise.all([
         UserViewEngine.Instance.Config(forceRefresh, this.metadata.CurrentUser, this.ProviderToUse),
         this.configureViewTypeEngineSafely(forceRefresh),
       ]);
-      if (this.viewCategories.length === 0 || forceRefresh) {
-        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-        const catResult = await rv.RunView<MJUserViewCategoryEntity>({
-          EntityName: 'MJ: User View Categories',
-          OrderBy: 'Name ASC',
-          ResultType: 'entity_object',
-        });
-        if (catResult.Success && catResult.Results) {
-          this.viewCategories = catResult.Results;
-        }
-      }
+      if (this.viewCategories.length === 0 || forceRefresh) await this.loadViewCategories();
+      if (this.isDestroyed) return;
+      this.savedViewsLoading = false;
       this.rebuildAccessibleSavedViewModels();
     } catch {
-      // Offline or constrained permissions — keep Home usable with empty saved views list
+      if (this.isDestroyed) return;
+      // Fail closed rather than publishing stale views after a permission or load failure.
+      this.savedViewsLoading = false;
+      this.AccessibleSavedViews = [];
+      this.EntityViewCounts = new UUIDMap<number>();
+      this.publishAgentContext();
+      this.cdr.detectChanges();
+    }
+  }
+
+  private async loadViewCategories(): Promise<void> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const result = await rv.RunView<MJUserViewCategoryEntity>({
+        EntityName: 'MJ: User View Categories',
+        OrderBy: 'Name ASC',
+        ResultType: 'entity_object',
+      });
+      if (!this.isDestroyed && result.Success && result.Results) this.viewCategories = result.Results;
+    } catch {
+      // Category labels are optional. The permission-filtered views remain usable without them.
     }
   }
 
@@ -1930,6 +1990,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     });
     this.EntityViewCounts = CountSavedViewsByEntity(this.AccessibleSavedViews);
     if (!this.isDestroyed) {
+      this.publishAgentContext();
       this.cdr.detectChanges();
     }
   }
@@ -1962,7 +2023,9 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.CloseMobileNav();
     this.HomeViewsScope = 'all';
     this.HomeViewsExpanded = false;
+    const alreadyHome = this.IsAtHomeLevel;
     this.goToEntityBrowser();
+    if (alreadyHome) this.republishActiveSurface();
   }
 
   /** Opens a saved view card or pinned rail view straight into `<mj-view-workspace>`. */
@@ -2018,30 +2081,35 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   public SetHomeViewsScope(scope: SavedViewScope): void {
     this.HomeViewsScope = scope;
     this.HomeViewsExpanded = false;
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
   /** Updates the inline search query for Command Studio Home saved views. */
   public OnHomeViewsSearchChanged(value: string): void {
     this.HomeViewsSearchText = value ?? '';
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
   /** Clears the inline search query for Command Studio Home saved views. */
   public ClearHomeViewsSearch(): void {
     this.HomeViewsSearchText = '';
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
   /** Expands or collapses Command Studio Home saved views beyond the initial 8-card fold. */
   public ToggleHomeViewsExpanded(): void {
     this.HomeViewsExpanded = !this.HomeViewsExpanded;
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
   /** Switches the active tab in the Command Studio Home lower Workbench Activity card. */
   public SetHomeWorkbenchTab(tab: 'recentRecords' | 'recentEntities' | 'favoriteRecords'): void {
     this.HomeWorkbenchTab = tab;
+    this.publishAgentContext();
     this.cdr.detectChanges();
   }
 
@@ -2074,6 +2142,7 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
     this.HomeViewsScope = targetScope;
     this.HomeViewsSearchText = '';
     this.HomeViewsExpanded = true;
+    this.publishAgentContext();
     this.cdr.detectChanges();
 
     const scrollToSavedViews = (): void => {

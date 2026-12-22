@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BehaviorSubject, Observable, Subject } from 'rxjs';
-import type {
-  ITourAnchorDomBridge,
-  TourDefinition,
-  TourResolvedAnchorInfo,
-  TourRunRecord,
-  TourStepDefinition,
+import {
+  MemoryProgressStore,
+  TourSession,
+  type ITourAnchorDomBridge,
+  type TourDefinition,
+  type TourResolvedAnchorInfo,
+  type TourRunRecord,
+  type TourStepDefinition,
 } from '@memberjunction/tours-runtime';
-import type { TourPendingOffer } from '@memberjunction/ng-tours';
+import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
 
 interface MockAgentRecord {
   ID: string;
@@ -78,6 +80,8 @@ const mocks = vi.hoisted(() => {
     SetSettingDebounced: vi.fn(),
   };
 
+  const createSimpleNotification = vi.fn();
+
   const tokenServices = new Map<unknown, unknown>();
 
   return {
@@ -95,6 +99,7 @@ const mocks = vi.hoisted(() => {
     switchToApp,
     mockTourEngine,
     mockUserInfoEngine,
+    createSimpleNotification,
     tokenServices,
   };
 });
@@ -121,7 +126,10 @@ vi.mock('@memberjunction/core', () => ({
     }),
   },
   CompositeKey: {
-    FromURLSegment: () => ({ KeyValuePairs: [] }),
+    FromURLSegment: (_entityInfo: unknown, segment: string) => ({
+      KeyValuePairs: [{ FieldName: 'ID', Value: segment }],
+      ToURLSegment: () => segment,
+    }),
   },
   LogError: vi.fn(),
   LogStatus: vi.fn(),
@@ -156,6 +164,14 @@ vi.mock('@memberjunction/ng-shared', () => ({
   NavigationService: class {},
 }));
 
+vi.mock('@memberjunction/ng-notifications', () => ({
+  MJNotificationService: {
+    Instance: {
+      CreateSimpleNotification: mocks.createSimpleNotification,
+    },
+  },
+}));
+
 vi.mock('@memberjunction/ng-conversations', () => ({
   LoadTourChannel: mocks.loadTourChannel,
   RealtimeSessionService: class {},
@@ -182,7 +198,7 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     Name: 'Home',
   });
   const config$ = new BehaviorSubject<{
-    tabs: Array<{ id: string; applicationId: string; configuration?: Record<string, unknown> }>;
+    tabs: Array<{ id: string; applicationId: string; resourceRecordId?: string; configuration?: Record<string, unknown> }>;
     activeTabId: string | null;
   } | null>({
     tabs: [],
@@ -407,10 +423,35 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
 
     const host = new ExplorerTourHost();
+    let activeHostSession: TourSession | null = null;
+    const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'Stop' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+      Start: vi.fn(async (tour: string | TourDefinition, opts?: { LaunchSource?: 'Trigger' | 'Launcher' }) => {
+        const def = typeof tour === 'string' ? homeFirstVisitTour : tour;
+        activeHostSession = new TourSession({
+          Tour: def,
+          Host: host,
+          LaunchSource: opts?.LaunchSource ?? 'Launcher',
+          ProgressStore: new MemoryProgressStore(),
+        });
+        activeHostSession.AttachDirector('Visual');
+        return activeHostSession.Start();
+      }),
+      Stop: vi.fn(async (reason?: string) => {
+        await activeHostSession?.Dismiss(reason);
+      }),
+      get ActiveSession() {
+        return activeHostSession;
+      },
+      ActiveDirectorToken: null,
+    };
     const seenOffers: Array<TourPendingOffer | null> = [];
     const sub = host.PendingOffer$.subscribe((offer) => seenOffers.push(offer));
 
-    await host.EvaluateProactiveTriggers();
+    // Proactive triggers wait until mj-tour-host attaches, then publish PendingOffer$
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+    await vi.waitFor(() => {
+      expect(seenOffers[seenOffers.length - 1]).not.toBeNull();
+    });
 
     const latestOffer = seenOffers[seenOffers.length - 1];
     expect(latestOffer).toEqual({
@@ -580,6 +621,196 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     });
     expect(okQuery).toBe(true);
     expect(mocks.switchToApp).toHaveBeenCalledTimes(1);
+
+    host.ngOnDestroy();
+  });
+
+  it('blocks RequireOpenRecord tours when no record is open, allows with an open record or TourOverride, and passes EligibleTourKeys to mj-tour-host', async () => {
+    mocks.createSimpleNotification.mockClear();
+    const recordTour: TourDefinition = {
+      ID: 'tour-records',
+      TourKey: 'core.records',
+      Name: 'Working with a Record',
+      Status: 'Active',
+      StartLocation: { RequireOpenRecord: true },
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Record step' }],
+      Paths: [],
+    };
+    const restrictedTour: TourDefinition = {
+      ID: 'tour-lists',
+      TourKey: 'lists.create-refresh',
+      Name: 'Lists Tour',
+      ApplicationName: 'Lists',
+      Status: 'Active',
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Lists' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValue(recordTour);
+    mocks.mockTourEngine.GetTours.mockResolvedValue([recordTour, restrictedTour]);
+    mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+    config$.next({
+      tabs: [{ id: 'tab-home', applicationId: 'app-home', configuration: {} }],
+      activeTabId: 'tab-home',
+    });
+
+    const host = new ExplorerTourHost();
+    const blocked = await host.StartTour('core.records', { LaunchSource: 'Launcher' });
+    expect(blocked).toBeNull();
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      'Open any record to start this tour.',
+      'info',
+      4000,
+    );
+
+    const capturedOptions: Array<{ EligibleTourKeys?: ReadonlySet<string> }> = [];
+    const hostStart = vi.fn(
+      async (_tour: string | TourDefinition, opts?: { EligibleTourKeys?: ReadonlySet<string> }) => {
+        if (opts) {
+          capturedOptions.push(opts);
+        }
+        return true;
+      },
+    );
+    const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+      Start: hostStart,
+      ActiveSession: null,
+      ActiveDirectorToken: null,
+    };
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+
+    // TourOverride bypasses RequireOpenRecord (for Tour Studio preview) and passes filtered EligibleTourKeys
+    await host.StartTour('core.records', { TourOverride: recordTour });
+    expect(hostStart).toHaveBeenCalledTimes(1);
+    expect(capturedOptions[0].EligibleTourKeys?.has('core.records')).toBe(true);
+    expect(capturedOptions[0].EligibleTourKeys?.has('lists.create-refresh')).toBe(false);
+
+    host.ngOnDestroy();
+  });
+
+  it('opens fallback user record for RequireOpenRecord tours with EntityName/RecordId and preserves an already-open record', async () => {
+    mocks.openEntityRecord.mockClear();
+    mocks.createSimpleNotification.mockClear();
+    const recordTourWithFallback: TourDefinition = {
+      ID: 'tour-records',
+      TourKey: 'core.records',
+      Name: 'Working with a Record',
+      Status: 'Active',
+      StartLocation: {
+        RequireOpenRecord: true,
+        EntityName: 'MJ: Users',
+        RecordId: '{{Context.User.ID}}',
+      },
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Record step' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValue(recordTourWithFallback);
+    mocks.mockTourEngine.GetTours.mockResolvedValue([recordTourWithFallback]);
+
+    const navSvc = mocks.tokenServices.get(NavigationService) as {
+      OpenEntityRecord: ReturnType<typeof vi.fn>;
+    };
+    navSvc.OpenEntityRecord = vi.fn((entityName: string, key: { ToURLSegment: () => string }) => {
+      mocks.openEntityRecord(entityName, key);
+      resourceLoaded$.next({ ResourceType: 'Records', RecordId: key.ToURLSegment() });
+    });
+
+    config$.next({
+      tabs: [{ id: 'tab-home', applicationId: 'app-home', configuration: {} }],
+      activeTabId: 'tab-home',
+    });
+
+    const host = new ExplorerTourHost();
+    const session = await host.StartTour('core.records', { LaunchSource: 'Launcher' });
+    expect(session).not.toBeNull();
+    expect(mocks.openEntityRecord).toHaveBeenCalledTimes(1);
+    expect(mocks.openEntityRecord.mock.calls[0][0]).toBe('MJ: Users');
+    expect(host.GetCurrentLocation().EntityName).toBe('MJ: Users');
+    expect(host.GetCurrentLocation().RecordId).toBe('user-1');
+
+    // When a record is already open, do not navigate away to MJ: Users
+    mocks.openEntityRecord.mockClear();
+    config$.next({
+      tabs: [
+        {
+          id: 'tab-rec',
+          applicationId: 'app-home',
+          resourceRecordId: 'agent-99',
+          configuration: { Entity: 'AI Agents', recordId: 'agent-99' },
+        },
+      ],
+      activeTabId: 'tab-rec',
+    });
+    const session2 = await host.StartTour('core.records', { LaunchSource: 'Launcher' });
+    expect(session2).not.toBeNull();
+    expect(mocks.openEntityRecord).not.toHaveBeenCalled();
+    expect(host.GetCurrentLocation().EntityName).toBe('AI Agents');
+
+    host.ngOnDestroy();
+  });
+
+  it('defers proactive triggers until mj-tour-host attaches and shows a profile-menu hint toast on user dismiss', async () => {
+    mocks.createSimpleNotification.mockClear();
+    const welcomeTour: TourDefinition = {
+      ID: 'tour-welcome',
+      TourKey: 'core.welcome',
+      Name: 'Welcome to MemberJunction',
+      Status: 'Active',
+      Priority: 100,
+      Steps: [{ StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: 'Welcome' }],
+      Paths: [],
+      Triggers: [
+        {
+          TriggerType: 'FirstVisit',
+          Delivery: 'Auto',
+          Status: 'Active',
+          Configuration: { Application: 'Home' },
+        },
+      ],
+    };
+    mocks.mockTourEngine.GetTours.mockResolvedValue([welcomeTour]);
+    mocks.mockTourEngine.GetTourByKey.mockResolvedValue(welcomeTour);
+    mocks.mockTourEngine.GetRuns.mockResolvedValue([]);
+
+    const host = new ExplorerTourHost();
+    // Early boot evaluation before mj-tour-host attaches must be a no-op (must not start headless or burn budget)
+    await host.EvaluateProactiveTriggers();
+    expect(mocks.mockTourEngine.GetTours).not.toHaveBeenCalled();
+
+    let createdSession: TourSession | null = null;
+    const hostStart = vi.fn(async (tour: string | TourDefinition) => {
+      const def = typeof tour === 'string' ? welcomeTour : tour;
+      createdSession = new TourSession({
+        Tour: def,
+        Host: host,
+        ProgressStore: new MemoryProgressStore(),
+      });
+      createdSession.AttachDirector('Visual');
+      return createdSession.Start();
+    });
+    const stubHostComponent: Pick<MJTourHostComponent, 'Start' | 'Stop' | 'ActiveSession' | 'ActiveDirectorToken'> = {
+      Start: hostStart,
+      Stop: vi.fn(async (reason?: string) => {
+        await createdSession?.Dismiss(reason);
+      }),
+      get ActiveSession() {
+        return createdSession;
+      },
+      ActiveDirectorToken: null,
+    };
+
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+    await vi.waitFor(() => {
+      expect(hostStart).toHaveBeenCalledTimes(1);
+    });
+
+    // User dismissing the tour shows a helpful profile-menu hint toast
+    await host.StopActiveTour('user');
+    expect(mocks.createSimpleNotification).toHaveBeenCalledWith(
+      'You can restart guided tours anytime from your profile menu.',
+      'info',
+      4500,
+    );
 
     host.ngOnDestroy();
   });

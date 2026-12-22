@@ -1,5 +1,11 @@
 # @memberjunction/theme-engine
 
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 4924d0b: Extend `BrandKitEngine` with multi-entity caching (`MJ: Brands`, `MJ: Brand Kits`, `MJ: Brand Kit Assets`, `MJ: Brand Kit Versions`), immutable version publishing (`PublishBrandKitVersion`), and pin-vs-follow-latest resolution (`ResolveBrandKit`); add `CanonGraphEngine` polymorphic scope lookups (`GetGraphsForScope`, `GetGraphsForScopes`, `GetGraphsForBrand`); add `ThemeEngine` BrandKit CSS token synchronization; and wire `CommunicationSender.BrandKitID` inheritance into template context resolution.
+
 ## 6.3.0-edge.5
 
 ## 6.3.0-edge.4

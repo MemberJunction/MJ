@@ -5,7 +5,7 @@ import {
   UnregisterFormAnchorContainer,
 } from '@memberjunction/ng-base-forms';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AnchorRegistry } from './anchor-registry';
+import { AnchorRegistry, IsElementVisible } from './anchor-registry';
 import { DomTourAnchorBridge } from './dom-tour-anchor-bridge';
 import { MJTourAnchorDirective } from './mj-tour-anchor.directive';
 
@@ -111,5 +111,30 @@ describe('AnchorRegistry, MJTourAnchorDirective & DomTourAnchorBridge', () => {
     } finally {
       UnregisterFormAnchorContainer(formHost);
     }
+  });
+
+  it('IsElementVisible rejects zero-width, zero-height, and 0x0 elements while accepting non-empty rects', () => {
+    const makeBox = (width: number, height: number): HTMLDivElement => {
+      const el = document.createElement('div');
+      document.body.appendChild(el);
+      el.getBoundingClientRect = () =>
+        ({
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: width,
+          bottom: height,
+          width,
+          height,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      return el;
+    };
+
+    expect(IsElementVisible(makeBox(0, 0))).toBe(false);
+    expect(IsElementVisible(makeBox(120, 0))).toBe(false);
+    expect(IsElementVisible(makeBox(0, 40))).toBe(false);
+    expect(IsElementVisible(makeBox(120, 40))).toBe(true);
   });
 });

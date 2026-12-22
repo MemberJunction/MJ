@@ -142,8 +142,8 @@ npm run ios                # build + run on the iOS Simulator (needs Xcode + MJA
 To exercise UI without a live conversation, deep-link the dev-harness routes:
 
 ```
-mjmobile://markdown-preview     # render markdown/charts/HTML fixtures
-mjmobile://devchat              # automated end-to-end send (needs ready provider)
+memberjunction://markdown-preview     # render markdown/charts/HTML fixtures
+memberjunction://devchat              # automated end-to-end send (needs ready provider)
 ```
 
 Before opening a PR, confirm: `typecheck` clean, `lint` clean, tests green, and any

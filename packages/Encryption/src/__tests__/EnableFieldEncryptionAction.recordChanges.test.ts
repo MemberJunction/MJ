@@ -56,13 +56,15 @@ vi.mock('../EncryptionEngine', () => ({
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
             Encrypt: vi.fn().mockImplementation(async (val: string) => `${ENCRYPTION_MARKER}key-1$AES-256-GCM$iv$${val}$tag`),
-            IsEncrypted: vi.fn().mockImplementation((val: string) => typeof val === 'string' && val.startsWith(ENCRYPTION_MARKER)),
+            IsEncrypted: vi.fn().mockImplementation((val: string, marker?: string) => typeof val === 'string' && val.startsWith(marker || ENCRYPTION_MARKER)),
             ValidateKeyMaterial: vi.fn().mockResolvedValue(undefined),
+            GetKeyMarker: vi.fn().mockReturnValue(ENCRYPTION_MARKER),
         },
     },
 }));
 
 import { EnableFieldEncryptionAction } from '../actions/EnableFieldEncryptionAction';
+import { EncryptionEngine } from '../EncryptionEngine';
 
 type MockEntityRecord = {
     data: Record<string, unknown>;
@@ -121,6 +123,7 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         action = new EnableFieldEncryptionAction();
+        vi.mocked(EncryptionEngine.Instance.GetKeyMarker).mockReturnValue(ENCRYPTION_MARKER);
         mockGetSystemUserFn.mockResolvedValue(SYSTEM_USER);
         mockMetadataProvider.current = { ProviderType: 'Database' };
         mockMetadataEntities.current = [
@@ -457,5 +460,79 @@ describe('EnableFieldEncryptionAction Record Changes scrubbing', () => {
         expect(result.Success).toBe(false);
         expect(result.ResultCode).toBe('ENCRYPTION_FAILED');
         expect(result.Message).toMatch(/MJ: Record Changes/i);
+    });
+
+    it('uses a custom key marker for queries, double-encryption checks, and Record Changes scrubbing', async () => {
+        const customMarker = '$CUSTOM$';
+        const customCiphertext = `${customMarker}key-1$AES-256-GCM$ivdata$cipherdata$tagdata`;
+        vi.mocked(EncryptionEngine.Instance.GetKeyMarker).mockReturnValue(customMarker);
+
+        const plainRecord = makeMockRecord({ ID: 'int-custom-1', AccessToken: 'plain-custom' });
+        const encryptedRecord = makeMockRecord({ ID: 'int-custom-2', AccessToken: customCiphertext });
+        const rcDeleteCiphertext = makeMockRecordChange({
+            ID: 'rc-custom-delete',
+            EntityID: ENTITY_ID,
+            Type: 'Delete',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Deleted',
+            FullRecordJSON: JSON.stringify({ ID: 'int-custom-2', AccessToken: customCiphertext }),
+        });
+        const rcPlain = makeMockRecordChange({
+            ID: 'rc-custom-plain',
+            EntityID: ENTITY_ID,
+            Type: 'Create',
+            ChangesJSON: '',
+            ChangesDescription: 'Record Created',
+            FullRecordJSON: JSON.stringify({ ID: 'int-custom-1', AccessToken: 'plain-custom' }),
+        });
+
+        const entityFilters: string[] = [];
+        let entityBatchCalls = 0;
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+            if (params.EntityName === 'MJ: Entity Fields') {
+                return {
+                    Success: true,
+                    Results: [{
+                        ID: FIELD_ID,
+                        Entity: 'Integrations',
+                        Name: 'AccessToken',
+                        Encrypt: true,
+                        EncryptionKeyID: 'key-1',
+                    }],
+                };
+            }
+            if (params.EntityName === 'Integrations' && params.ResultType === 'entity_object') {
+                entityFilters.push(params.ExtraFilter ?? '');
+                entityBatchCalls++;
+                return {
+                    Success: true,
+                    Results: entityBatchCalls === 1 ? [plainRecord, encryptedRecord] : [],
+                };
+            }
+            if (params.EntityName === 'Integrations') {
+                return { Success: true, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Record Changes') {
+                return { Success: true, Results: [rcDeleteCiphertext, rcPlain] };
+            }
+            return { Success: true, Results: [] };
+        });
+
+        const result = await action.Run({
+            Params: [
+                { Name: 'EntityFieldID', Value: FIELD_ID },
+                { Name: 'BatchSize', Value: 50 },
+            ],
+            ContextUser: CALLER_USER,
+        } as Record<string, unknown> as Parameters<typeof action.Run>[0]);
+
+        expect(result.Success).toBe(true);
+        expect(entityFilters[0]).toContain("NOT LIKE '$CUSTOM$%'");
+        expect(plainRecord.Save).toHaveBeenCalledTimes(1);
+        expect(encryptedRecord.Save).not.toHaveBeenCalled();
+        expect(rcDeleteCiphertext.Save).not.toHaveBeenCalled();
+        expect(JSON.parse(rcDeleteCiphertext.FullRecordJSON).AccessToken).toBe(customCiphertext);
+        expect(rcPlain.Save).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(rcPlain.FullRecordJSON).AccessToken).toBe(ENCRYPTED_SENTINEL);
     });
 });

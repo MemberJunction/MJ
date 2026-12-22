@@ -46,8 +46,19 @@
         },
         {
           "fields": {
-            "TourID": "@lookup:MJ: Tours.TourKey=core.records",
+            "TourID": "@lookup:MJ: Tours.TourKey=core.views-filters",
             "Sequence": 3,
+            "IsRequired": true,
+            "TourLearningPathID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "CDECD818-70BE-465B-88CA-08D97695DACB"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@lookup:MJ: Tours.TourKey=core.records",
+            "Sequence": 4,
             "IsRequired": false,
             "TourLearningPathID": "@parent:ID"
           },
@@ -58,23 +69,12 @@
         {
           "fields": {
             "TourID": "@lookup:MJ: Tours.TourKey=core.chat",
-            "Sequence": 4,
-            "IsRequired": true,
-            "TourLearningPathID": "@parent:ID"
-          },
-          "primaryKey": {
-            "ID": "2221F96E-10BB-4EE7-AAC1-B4CA650DC27C"
-          }
-        },
-        {
-          "fields": {
-            "TourID": "@lookup:MJ: Tours.TourKey=core.views-filters",
             "Sequence": 5,
             "IsRequired": true,
             "TourLearningPathID": "@parent:ID"
           },
           "primaryKey": {
-            "ID": "CDECD818-70BE-465B-88CA-08D97695DACB"
+            "ID": "2221F96E-10BB-4EE7-AAC1-B4CA650DC27C"
           }
         },
         {

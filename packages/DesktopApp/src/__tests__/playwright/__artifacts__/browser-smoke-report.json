@@ -8,7 +8,7 @@
   "titlebarCheck": {
     "titlebarDrag": "drag",
     "pillNoDrag": "no-drag",
-    "bgCanvas": "oklch(0.968 0.007 247)",
+    "bgCanvas": "#f1f5f9",
     "brokenImages": 0,
     "pillText": "Update ready · Restart"
   },

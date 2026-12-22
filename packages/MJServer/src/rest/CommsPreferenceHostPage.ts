@@ -13,6 +13,12 @@
  * @module @memberjunction/server/rest/CommsPreferenceHostPage
  */
 
+import type { UserInfo } from '@memberjunction/core';
+import { RenderServerMetadataTemplate } from '../generic/metadataTemplateRender.js';
+
+/** Seeded `MJ: Templates` name for the double opt-in confirmation HTML page. */
+export const COMMS_CONFIRM_SUBSCRIPTION_TEMPLATE_NAME = 'Comms - Confirm Subscription Page';
+
 export interface CommsPreferenceHostPageOptions {
     /** UUIDv4 unsubscribe / preference token from `GET /comms/preferences/:token`. */
     Token: string;
@@ -189,6 +195,43 @@ export function RenderCommsConfirmPage(options: CommsConfirmPageOptions): string
   <script${nonceAttr}>${CONFIRM_BOOT_SCRIPT}</script>
 </body>
 </html>`;
+}
+
+/**
+ * Renders the double opt-in confirmation page using the seeded
+ * `Comms - Confirm Subscription Page` metadata template when loaded in `TemplateEngineServer`,
+ * falling back to {@link RenderCommsConfirmPage}.
+ *
+ * Untrusted fields are passed raw with `autoescape: true` so Nunjucks escapes them exactly once.
+ * Trusted static `PAGE_CSS` and `CONFIRM_BOOT_SCRIPT` are marked `| safe` in the template.
+ */
+export async function RenderCommsConfirmPageAsync(
+    options: CommsConfirmPageOptions,
+    contextUser?: UserInfo,
+): Promise<string> {
+    const normalizedApiRoot = options.ApiRoot.replace(/\/+$/, '');
+    const actionUrl = `${normalizedApiRoot}/confirm/${encodeURIComponent(options.Token)}`;
+    const rendered = await RenderServerMetadataTemplate(
+        COMMS_CONFIRM_SUBSCRIPTION_TEMPLATE_NAME,
+        {
+            title: options.PageTitle ?? 'Confirm Subscription',
+            cspNonce: options.CspNonce,
+            pageCss: PAGE_CSS,
+            brandHeading: options.BrandName ?? 'Confirm Your Subscription',
+            confirmed: Boolean(options.Confirmed),
+            statusMessage: options.StatusMessage ?? 'Your subscription has been confirmed. Thank you!',
+            token: options.Token,
+            apiRoot: normalizedApiRoot,
+            actionUrl,
+            confirmBootScript: CONFIRM_BOOT_SCRIPT,
+        },
+        {
+            contentTypeName: 'HTML',
+            autoescape: true,
+            contextUser,
+        },
+    );
+    return rendered ?? RenderCommsConfirmPage(options);
 }
 
 /** Renders an error page for invalid/expired communication tokens. */

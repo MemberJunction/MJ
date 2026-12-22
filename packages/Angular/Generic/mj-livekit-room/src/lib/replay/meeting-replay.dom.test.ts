@@ -530,4 +530,44 @@ describe('<mj-meeting-replay> (P4-B synchronized post-meeting replay workspace)'
       URL.revokeObjectURL = origRevoke;
     }
   });
+
+  it('discards an Ask reply from the previous meeting and preserves the new meeting\'s draft (M2-R2)', async () => {
+    let releaseB: (r: { Success: boolean; Answer?: string }) => void = () => undefined;
+    const handler = vi.fn(() => new Promise<{ Success: boolean; Answer?: string }>((res) => (releaseB = res)));
+    const meetingB = makeMeeting({ ID: 'mtg-B', Title: 'Meeting B' });
+    const meetingA = makeMeeting({ ID: 'mtg-A', Title: 'Meeting A' });
+    const f = renderComponentFixture(MJMeetingReplayComponent, {
+      inputs: {
+        Provider: makeProvider('user-host-1'),
+        Meeting: meetingB,
+        SegmentsOverride: [],
+        TranscriptCuesOverride: [],
+        ChatMessagesOverride: [],
+        SavedWhiteboardsOverride: [],
+        AskAgentHandler: handler,
+      },
+    });
+    await settle(f);
+    const comp = f.componentInstance;
+    const asked: string[] = [];
+    comp.AskAgentRequested.subscribe((r) => asked.push(r.MeetingID));
+    comp.AskQuestion = 'What did B decide?';
+    const pending = comp.SubmitAskAgent();
+    expect(handler).toHaveBeenCalledWith({ MeetingID: 'mtg-B', Question: 'What did B decide?' });
+
+    // Switch the recap to meeting A while B's question is in flight, and start a new draft there.
+    f.componentRef.setInput('Meeting', meetingA);
+    await settle(f);
+    expect(comp.ResolvedMeeting?.ID).toBe('mtg-A');
+    comp.AskQuestion = 'Draft for A';
+
+    releaseB({ Success: true, Answer: 'B decided to ship.' });
+    await pending;
+
+    expect(comp.AskQuestion).toBe('Draft for A');
+    expect(comp.AskAgentAnswer).toBeNull();
+    expect(comp.AskAgentNote).toBeNull();
+    expect(comp.AskingAgent).toBe(false);
+    expect(asked).toEqual([]);
+  });
 });

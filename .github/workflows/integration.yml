@@ -74,6 +74,8 @@ on:
       - 'turbo.json'
       - '.github/workflows/integration.yml'
       - '.github/actions/restore-sqlserver-db-snapshot/**'
+      - '.github/actions/mj-setup/**'
+      - '.github/actions/restore-pr-build-cache/action.yml'
       # The drift gate's own script. The changed-paths filter in the `changes` job below also
       # matches it, but that job only runs if the workflow starts at all — so without this entry
       # a script-only PR never reaches the filter and the gate cannot catch its own regressions.
@@ -84,6 +86,7 @@ on:
       - '.github/scripts/wait-for-mjapi.sh'
       - '.github/scripts/integration-sql-images.sh'
       - '.github/scripts/integration-build.mjs'
+      - '.github/scripts/pr-build-cache.mjs'
       - '.github/scripts/lockfile-inputs.mjs'
       - '.github/scripts/check-fls-wire-bundles-ran.mjs'
       - '.github/scripts/select-integration-tier.mjs'
@@ -207,7 +210,9 @@ jobs:
               exit 0
             fi
             # Exercise a changed producer on its own PR, even before next has a seed index.
-            if grep -Fxq '.github/scripts/integration-build.mjs' <<< "$CHANGED"; then
+            if grep -Fxq -e '.github/scripts/integration-build.mjs' \
+                         -e '.github/scripts/pr-build-cache.mjs' \
+                         -e '.github/actions/restore-pr-build-cache/action.yml' <<< "$CHANGED"; then
               echo "exercise_shared=true" >> "$GITHUB_OUTPUT"
             fi
             # scripts/codegen-idempotency-check.mjs IS the gate: a change to it must run the gate,
@@ -242,7 +247,7 @@ jobs:
             # save path and the SQL Server provider that binds the binary column, the job and
             # document metadata, and the BF checks that read the result. Keep in step with the
             # vector-writing paths in the `full` key of .github/actions/restore-sqlserver-db-snapshot.
-            if echo "$CHANGED" | grep -qE '^(packages/AI/Vectors/|packages/AI/EntityDocuments/|packages/AI/Prompts/src/embedding/|packages/AI/Providers/LocalEmbeddings/|packages/Scheduling/|packages/Actions/CoreActions/src/custom/utilities/vectorize-entity\.action\.ts|packages/MJGlobal/src/util/BinaryEncoding\.ts|packages/MJCore/src/generic/baseEntity\.ts|packages/SQLServerDataProvider/src/|metadata/scheduled-jobs/|metadata/entity-documents/|packages/TestingFramework/integration-test-suite/src/checks/binary-fields\.checks\.ts)'; then
+            if echo "$CHANGED" | grep -qE '^(packages/AI/Vectors/|packages/AI/EntityDocuments/|packages/AI/Prompts/src/embedding/|packages/AI/Providers/LocalEmbeddings/|packages/Scheduling/|packages/Actions/CoreActions/src/custom/utilities/vectorize-entity\.action\.ts|packages/MJGlobal/src/util/BinaryEncoding\.ts|packages/MJCore/src/generic/baseEntity\.ts|packages/SQLServerDataProvider/src/|metadata/scheduled-jobs/|metadata/entity-documents/|metadata/entity-document-types/|packages/TestingFramework/integration-test-suite/src/checks/binary-fields\.checks\.ts)'; then
               echo "vectors=true" >> "$GITHUB_OUTPUT"
             else
               echo "vectors=false" >> "$GITHUB_OUTPUT"
@@ -321,6 +326,8 @@ jobs:
           node .github/scripts/select-integration-tier.mjs --build-graph="$RUNNER_TEMP/build-graph.json" \
             --passed-marker=.integration-pass/run.txt --fingerprint="$FINGERPRINT" --pr="$PR_NUMBER"
 
+      # Prefer the tested base commit. A later merge may have finished first.
+      # If the base is still building, fall back to the latest available seed.
       # Compare the existing dry run to next's tiny index. A lookup also catches
       # eviction of the actual seed. Neither a cache nor a planning failure gates tests.
       - name: Locate next's build seed
@@ -330,7 +337,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
           lookup-only: true
@@ -342,7 +349,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/seed-hashes.txt
-          key: turbo-index-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-index-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-index-v1-${{ runner.os }}-
 
@@ -455,6 +462,29 @@ jobs:
         working-directory: packages/AI/PredictiveStudio/Sidecar
         run: pnpm run test:python
 
+  emeans-service-pytest:
+    name: Clustering e-means service (pytest)
+    needs: [preflight]
+    if: github.event_name != 'schedule' || github.event.schedule == '0 6 * * *'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install e-means service test dependencies
+        working-directory: packages/AI/Clustering/services/emeans
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt pytest httpx
+
+      - name: Run e-means service pytest suite
+        working-directory: packages/AI/Clustering/services/emeans
+        run: pytest -v test_app.py
+
   # Only cold PRs pay for this runner. No matrix VM is allocated while it builds.
   # A missing artifact (including a partial re-run) falls back to the normal seed.
   integration-build:
@@ -480,9 +510,15 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
+
+      # Reuse missing build entries from earlier revisions of this PR once,
+      # before packaging this attempt's graph for the deterministic workers.
+      - uses: ./.github/actions/restore-pr-build-cache
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        continue-on-error: true
 
       - name: Build and collect integration graph
         run: |
@@ -606,7 +642,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -884,6 +920,20 @@ jobs:
             fail "Pre-bake first-run scheduled jobs still pending (${PENDING}) after 420 s; skipping snapshot save." "timed out with ${PENDING} job(s) pending after 420 s"
           fi
 
+          # Finished is not succeeded: a Failed run has a CompletedAt too. Baked in, it would stand in
+          # for the job on every warm run, so nothing would run it again and show the failure (MJ#7923).
+          PHASE="checking that the first-run jobs succeeded"
+          FAILED=$(run_sql "SET NOCOUNT ON; SELECT COUNT(*) FROM [__mj].[ScheduledJob] j
+            WHERE j.[Status] = 'Active' AND j.[RunImmediatelyIfNeverRun] = 1
+              AND NOT EXISTS (SELECT 1 FROM [__mj].[ScheduledJobRun] r
+                              WHERE r.[ScheduledJobID] = j.[ID] AND r.[Status] = 'Completed');" | tr -d '[:space:]')
+          if [ "${FAILED:-1}" != "0" ]; then
+            run_sql "SET NOCOUNT ON; SELECT j.[Name], r.[Status], r.[ErrorMessage] FROM [__mj].[ScheduledJobRun] r
+              INNER JOIN [__mj].[ScheduledJob] j ON j.[ID] = r.[ScheduledJobID]
+              WHERE j.[RunImmediatelyIfNeverRun] = 1 AND r.[Status] <> 'Completed';"
+            fail "${FAILED} first-run scheduled job(s) did not succeed; skipping snapshot save." "${FAILED} first-run job(s) did not succeed"
+          fi
+
           # Stop MJAPI cleanly and restore paused jobs BEFORE verifying the snapshot state. No
           # `|| true` here: a failed restore must fail the step (the EXIT trap reports it).
           PHASE="stopping MJAPI"
@@ -1140,6 +1190,26 @@ jobs:
             done
             exit 1
           fi
+
+      # The client shard waits for Entity Vector Sync - Daily to FINISH, and a run that failed has
+      # finished too. BF2/BF3 read whatever rows it wrote, so a run that failed on some documents
+      # still left them green, and the job shipped failing on every install (MJ#7923). Only a PR on
+      # the vector path is checked: its run is this PR's own (see "Reset baked vector-sync state"),
+      # where any other PR may carry one baked into the snapshot by older code.
+      - name: Verify Entity Vector Sync - Daily succeeded
+        if: matrix.worker == 'client' && github.event_name == 'pull_request' && needs.changes.outputs.vectors == 'true'
+        run: |
+          set -euo pipefail
+          RUNS=$(docker exec sql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U SA -P 'VeryStr0ngP@ssw0rd' \
+            -d test -h -1 -W -b -I -Q "SET NOCOUNT ON; SELECT r.[Status], r.[ErrorMessage] FROM [__mj].[ScheduledJobRun] r
+              INNER JOIN [__mj].[ScheduledJob] j ON j.[ID] = r.[ScheduledJobID]
+              WHERE j.[Name] = 'Entity Vector Sync - Daily' ORDER BY r.[StartedAt] DESC;")
+          if [[ "${RUNS}" != Completed* ]]; then
+            echo "::error::The latest Entity Vector Sync - Daily run did not succeed. Every Active Search Entity Document must vectorize."
+            echo "${RUNS:-(the job never ran)}"
+            exit 1
+          fi
+          echo "Entity Vector Sync - Daily completed."
 
       # IT92 and IT134 are the only checks that prove field-level security through MJAPI's
       # GraphQL and REST endpoints. The suite counts a skipped check as a skip, not a failure, so a
@@ -1401,7 +1471,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1744,7 +1814,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -1987,7 +2057,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2184,7 +2254,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2416,7 +2486,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 
@@ -2492,7 +2562,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .turbo/cache
-          key: turbo-v1-${{ runner.os }}-${{ github.sha }}
+          key: turbo-v1-${{ runner.os }}-${{ github.event.pull_request.base.sha || github.sha }}
           restore-keys: |
             turbo-v1-${{ runner.os }}-
 

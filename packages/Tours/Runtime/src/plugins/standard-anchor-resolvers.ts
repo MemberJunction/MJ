@@ -72,7 +72,14 @@ export class FormSectionAnchorResolver extends BaseTourAnchorResolver {
     }
 
     protected override GetSelectorHints(anchor: ITourAnchor): string[] {
-        return anchor.SectionKey ? [`[data-section-key="${anchor.SectionKey}"]`] : [];
+        const key = anchor.SectionKey?.trim();
+        if (!key) {
+            return [];
+        }
+        if (key === '*' || key.toLowerCase() === 'first') {
+            return ['mj-collapsible-panel[data-section-key] .mj-forms-panel', '[data-section-key]'];
+        }
+        return [`[data-section-key="${key}"]`];
     }
 }
 

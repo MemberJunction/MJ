@@ -112,17 +112,15 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           }
         </div>
         <div class="mjt-footer-actions">
-          @if (!IsLastStep) {
-            <button
-              type="button"
-              mjButton
-              variant="flat"
-              [disabled]="!!Session.IsTransitioning"
-              (click)="OnDismiss()"
-            >
-              {{ SecondaryLabel }}
-            </button>
-          }
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            [disabled]="!!Session.IsTransitioning"
+            (click)="OnPrimary()"
+          >
+            {{ Session.IsTransitioning ? 'Loading…' : PrimaryLabel }}
+          </button>
           @if (ShowNextTourButton) {
             <button
               type="button"
@@ -145,15 +143,17 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               Back
             </button>
           }
-          <button
-            type="button"
-            mjButton
-            variant="primary"
-            [disabled]="!!Session.IsTransitioning"
-            (click)="OnPrimary()"
-          >
-            {{ Session.IsTransitioning ? 'Loading…' : PrimaryLabel }}
-          </button>
+          @if (!IsLastStep) {
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnDismiss()"
+            >
+              {{ SecondaryLabel }}
+            </button>
+          }
         </div>
       </div>
     </div>
@@ -240,7 +240,7 @@ export class ModalStepRenderer extends BaseTourStepRenderer<IModalStepConfig> im
     if (!key) {
       return false;
     }
-    if (this.AvailableTourKeys && this.AvailableTourKeys.size > 0) {
+    if (this.AvailableTourKeys !== null) {
       return this.AvailableTourKeys.has(key);
     }
     return true;

@@ -6,8 +6,13 @@
  * @module @memberjunction/ai-agents
  */
 
+import {
+    ResolveCumulativeWorkflowCostUsd,
+    ResolveEffectiveWorkflowCostCap,
+} from '@memberjunction/ai-core-plus';
 import type {
     AgentChatMessage,
+    AgentTreeBudget,
     AgentConfiguration,
     AgentDecisionRequest,
     AgentScratchpad,
@@ -36,6 +41,7 @@ import type { ArtifactToolCall } from '../../ArtifactToolManager';
 import { BindingsForAction, UnboundParams } from '../../bound-action-params';
 import { WrapUntrustedExternalData } from '../../client-tool-results';
 import { CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
+import type { RuntimeStateMeter } from '../../runtime-state-fragment';
 import {
     ConversationToolNames,
     GetMaxConversationToolCallsPerTurn,
@@ -754,6 +760,11 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const includeDateTime = agentTypePromptParams?.includeDateTimeInPrompt !== false;
         const includeScratchpad = agentTypePromptParams?.includeScratchpadDocs !== false;
         const includePayload = agentTypePromptParams?.includePayloadInPrompt !== false;
+        const includeMeter =
+            agentTypePromptParams?.includeRuntimeMeter === true ||
+            process.env.MJ_AGENT_RUNTIME_METER === '1';
+
+        const meter = includeMeter ? this.buildRuntimeMeter(ctx, promptParams) : null;
 
         const specialization = await ctx.Hooks.ResolveRelocatedSpecialization(
             promptParams,
@@ -770,6 +781,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             Scratchpad: includeScratchpad ? ctx.Hooks.ReadScratchpadFromTemplateData(data) : null,
             Payload: payload || {},
             IncludePayload: includePayload,
+            Meter: meter,
             Specialization: specialization,
         });
         if (!fragment) {
@@ -781,6 +793,39 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             params
         );
         return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
+    }
+
+    private buildRuntimeMeter(ctx: AgentRunContext, promptParams: AIPromptParams): RuntimeStateMeter {
+        const budget: AgentTreeBudget | undefined = ctx.TreeBudget;
+        const runCost = budget ? ResolveCumulativeWorkflowCostUsd(budget) : undefined;
+        const effectiveCostCap = budget ? ResolveEffectiveWorkflowCostCap(budget) : undefined;
+        const budgetRemaining =
+            runCost !== undefined && effectiveCostCap !== undefined
+                ? Math.max(0, effectiveCostCap - runCost)
+                : undefined;
+        const startedAtMs = budget?.workflowStartedAtMs ?? budget?.startedAtMs;
+        const elapsedSeconds =
+            typeof startedAtMs === 'number' && startedAtMs > 0
+                ? Math.max(0, (Date.now() - startedAtMs) / 1000)
+                : undefined;
+        const conversationMessages = promptParams.conversationMessages;
+        const contextTokens =
+            Array.isArray(conversationMessages) && conversationMessages.length > 0
+                ? ctx.Hooks.EstimateConversationTokens(conversationMessages)
+                : undefined;
+        const treeTokens =
+            typeof budget?.totalTokens === 'number' && Number.isFinite(budget.totalTokens) && budget.totalTokens > 0
+                ? budget.totalTokens
+                : undefined;
+
+        return {
+            TurnNumber: ctx.PromptTurnCount + 1,
+            ...(contextTokens !== undefined ? { ContextTokens: contextTokens } : {}),
+            ...(treeTokens !== undefined ? { TreeTokens: treeTokens } : {}),
+            ...(runCost !== undefined ? { RunCostUsd: runCost } : {}),
+            ...(budgetRemaining !== undefined ? { BudgetRemainingUsd: budgetRemaining } : {}),
+            ...(elapsedSeconds !== undefined ? { ElapsedSeconds: elapsedSeconds } : {}),
+        };
     }
 
     public async ResolveRelocatedSpecialization(

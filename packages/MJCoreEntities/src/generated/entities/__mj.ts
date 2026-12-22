@@ -380,6 +380,9 @@ import type {
   MJMeetingRecordingSegmentEntityType,
   MJMeetingWaitingRoomEntryEntityType,
   MJMeetingEntityType,
+  MJMessagingAppAgentEntityType,
+  MJMessagingAppUserConversationEntityType,
+  MJMessagingAppEntityType,
   MJMetadataOverrideEntityType,
   MJNotetakerNoteEntityType,
   MJNotetakerRecordingShardEntityType,
@@ -399,6 +402,7 @@ import type {
   MJOutputFormatTypeEntityType,
   MJPageDomainEntityType,
   MJPageVersionEntityType,
+  MJPageWidgetTypeEntityType,
   MJPageEntityType,
   MJPermissionDomainEntityType,
   MJPhoneNumberEntityType,
@@ -461,6 +465,7 @@ import type {
   MJScheduledJobEntityType,
   MJSchemaInfoEntityType,
   MJScopedNotificationConfigEntityType,
+  MJScopedNotificationTargetEntityType,
   MJScopedPromptConfigEntityType,
   MJScopedPromptPartEntityType,
   MJSearchExecutionLogEntityType,
@@ -544,6 +549,7 @@ import type {
   MJUserNotificationPreferenceEntityType,
   MJUserNotificationTypeEntityType,
   MJUserNotificationEntityType,
+  MJUserPushDeviceEntityType,
   MJUserRecordLogEntityType,
   MJUserRoleEntityType,
   MJUserRoutineRecipientEntityType,
@@ -12639,6 +12645,19 @@ each time the agent processes a prompt step.
     }
 
     /**
+    * * Field Name: TotalThinkingTokensUsed
+    * * Display Name: Total Thinking Tokens Used
+    * * SQL Data Type: int
+    * * Description: Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately.
+    */
+    get TotalThinkingTokensUsed(): number | null {
+        return this.Get('TotalThinkingTokensUsed');
+    }
+    set TotalThinkingTokensUsed(value: number | null) {
+        this.Set('TotalThinkingTokensUsed', value);
+    }
+
+    /**
     * * Field Name: Agent
     * * Display Name: Agent Name
     * * SQL Data Type: nvarchar(255)
@@ -23859,13 +23878,13 @@ export class MJAIModelPriceUnitTypeEntity extends BaseEntity<MJAIModelPriceUnitT
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelTypeEntity_LLMConfigurationSettings`, `MJAIModelTypeEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelTypeEntity_VisionConfigurationSettings`, `MJAIModelTypeEntity_AudioConfigurationSettings`, `MJAIModelTypeEntity_DecisionConfigurationSettings`,
- *    `MJAIModelTypeEntity_PrivacyConfigurationSettings`, `MJAIModelTypeEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelTypeEntity_IAIModelConfiguration`, `MJAIModelTypeEntity_IAIPromptConfiguration`,
- *    `MJAIModelTypeEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -23932,7 +23951,7 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelTypeEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -23950,7 +23969,7 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelTypeEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -23990,6 +24009,72 @@ export interface MJAIModelTypeEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelTypeEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelTypeEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -24091,7 +24176,7 @@ export type MJAIModelTypeEntity_RealtimeModalityKey = MJAIModelTypeEntity_Realti
 export type MJAIModelTypeEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelTypeEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelTypeEntity_RealtimeTrackDescriptor {
@@ -24144,7 +24229,7 @@ export interface MJAIModelTypeEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelTypeEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelTypeEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -24190,6 +24275,18 @@ export interface MJAIModelTypeEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelTypeEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -24353,7 +24450,7 @@ export interface MJAIModelTypeEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelTypeEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelTypeEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -24656,13 +24753,13 @@ export class MJAIModelTypeEntity extends BaseEntity<MJAIModelTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelVendorEntity_LLMConfigurationSettings`, `MJAIModelVendorEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelVendorEntity_VisionConfigurationSettings`, `MJAIModelVendorEntity_AudioConfigurationSettings`, `MJAIModelVendorEntity_DecisionConfigurationSettings`,
- *    `MJAIModelVendorEntity_PrivacyConfigurationSettings`, `MJAIModelVendorEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelVendorEntity_IAIModelConfiguration`, `MJAIModelVendorEntity_IAIPromptConfiguration`,
- *    `MJAIModelVendorEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -24729,7 +24826,7 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -24747,7 +24844,7 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -24787,6 +24884,72 @@ export interface MJAIModelVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -24888,7 +25051,7 @@ export type MJAIModelVendorEntity_RealtimeModalityKey = MJAIModelVendorEntity_Re
 export type MJAIModelVendorEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelVendorEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelVendorEntity_RealtimeTrackDescriptor {
@@ -24941,7 +25104,7 @@ export interface MJAIModelVendorEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelVendorEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelVendorEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -24987,6 +25150,18 @@ export interface MJAIModelVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -25150,7 +25325,7 @@ export interface MJAIModelVendorEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelVendorEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelVendorEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -25645,13 +25820,13 @@ export class MJAIModelVendorEntity extends BaseEntity<MJAIModelVendorEntityType>
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIModelEntity_LLMConfigurationSettings`, `MJAIModelEntity_RealtimeConfigurationSettings`,
- *    `MJAIModelEntity_VisionConfigurationSettings`, `MJAIModelEntity_AudioConfigurationSettings`, `MJAIModelEntity_DecisionConfigurationSettings`,
- *    `MJAIModelEntity_PrivacyConfigurationSettings`, `MJAIModelEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIModelEntity_IAIModelConfiguration`, `MJAIModelEntity_IAIPromptConfiguration`,
- *    `MJAIModelEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -25718,7 +25893,7 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -25736,7 +25911,7 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -25776,6 +25951,72 @@ export interface MJAIModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -25877,7 +26118,7 @@ export type MJAIModelEntity_RealtimeModalityKey = MJAIModelEntity_RealtimeWellKn
 export type MJAIModelEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIModelEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIModelEntity_RealtimeTrackDescriptor {
@@ -25930,7 +26171,7 @@ export interface MJAIModelEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIModelEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIModelEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -25976,6 +26217,18 @@ export interface MJAIModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -26139,7 +26392,7 @@ export interface MJAIModelEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIModelEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIModelEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -27360,13 +27613,13 @@ export class MJAIPromptCategoryEntity extends BaseEntity<MJAIPromptCategoryEntit
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIPromptModelEntity_LLMConfigurationSettings`, `MJAIPromptModelEntity_RealtimeConfigurationSettings`,
- *    `MJAIPromptModelEntity_VisionConfigurationSettings`, `MJAIPromptModelEntity_AudioConfigurationSettings`, `MJAIPromptModelEntity_DecisionConfigurationSettings`,
- *    `MJAIPromptModelEntity_PrivacyConfigurationSettings`, `MJAIPromptModelEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIPromptModelEntity_IAIModelConfiguration`, `MJAIPromptModelEntity_IAIPromptConfiguration`,
- *    `MJAIPromptModelEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -27433,7 +27686,7 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIPromptModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -27451,7 +27704,7 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIPromptModelEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -27491,6 +27744,72 @@ export interface MJAIPromptModelEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptModelEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptModelEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -27592,7 +27911,7 @@ export type MJAIPromptModelEntity_RealtimeModalityKey = MJAIPromptModelEntity_Re
 export type MJAIPromptModelEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIPromptModelEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIPromptModelEntity_RealtimeTrackDescriptor {
@@ -27645,7 +27964,7 @@ export interface MJAIPromptModelEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIPromptModelEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIPromptModelEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -27691,6 +28010,18 @@ export interface MJAIPromptModelEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptModelEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -27854,7 +28185,7 @@ export interface MJAIPromptModelEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIPromptModelEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIPromptModelEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -30039,6 +30370,32 @@ export class MJAIPromptRunEntity extends BaseEntity<MJAIPromptRunEntityType> {
     }
 
     /**
+    * * Field Name: TokensThinking
+    * * Display Name: Tokens Thinking
+    * * SQL Data Type: int
+    * * Description: Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately.
+    */
+    get TokensThinking(): number | null {
+        return this.Get('TokensThinking');
+    }
+    set TokensThinking(value: number | null) {
+        this.Set('TokensThinking', value);
+    }
+
+    /**
+    * * Field Name: TokensThinkingRollup
+    * * Display Name: Tokens Thinking Rollup
+    * * SQL Data Type: int
+    * * Description: Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately.
+    */
+    get TokensThinkingRollup(): number | null {
+        return this.Get('TokensThinkingRollup');
+    }
+    set TokensThinkingRollup(value: number | null) {
+        this.Set('TokensThinkingRollup', value);
+    }
+
+    /**
     * * Field Name: Prompt
     * * Display Name: Prompt
     * * SQL Data Type: nvarchar(255)
@@ -30296,13 +30653,13 @@ export class MJAIPromptTypeEntity extends BaseEntity<MJAIPromptTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIPromptEntity_LLMConfigurationSettings`, `MJAIPromptEntity_RealtimeConfigurationSettings`,
- *    `MJAIPromptEntity_VisionConfigurationSettings`, `MJAIPromptEntity_AudioConfigurationSettings`, `MJAIPromptEntity_DecisionConfigurationSettings`,
- *    `MJAIPromptEntity_PrivacyConfigurationSettings`, `MJAIPromptEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIPromptEntity_IAIModelConfiguration`, `MJAIPromptEntity_IAIPromptConfiguration`,
- *    `MJAIPromptEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -30369,7 +30726,7 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIPromptEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -30387,7 +30744,7 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIPromptEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -30427,6 +30784,72 @@ export interface MJAIPromptEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIPromptEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIPromptEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -30528,7 +30951,7 @@ export type MJAIPromptEntity_RealtimeModalityKey = MJAIPromptEntity_RealtimeWell
 export type MJAIPromptEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIPromptEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIPromptEntity_RealtimeTrackDescriptor {
@@ -30581,7 +31004,7 @@ export interface MJAIPromptEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIPromptEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIPromptEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -30627,6 +31050,18 @@ export interface MJAIPromptEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIPromptEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIPromptEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -30790,7 +31225,7 @@ export interface MJAIPromptEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIPromptEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIPromptEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -33918,13 +34353,13 @@ export class MJAIVendorTypeEntity extends BaseEntity<MJAIVendorTypeEntityType> {
  *
  * Two kinds of type live here, and the distinction is the whole point of the file:
  *
- * 1. **Shared modality sections** (`MJAIVendorEntity_LLMConfigurationSettings`, `MJAIVendorEntity_RealtimeConfigurationSettings`,
- *    `MJAIVendorEntity_VisionConfigurationSettings`, `MJAIVendorEntity_AudioConfigurationSettings`, `MJAIVendorEntity_DecisionConfigurationSettings`,
- *    `MJAIVendorEntity_PrivacyConfigurationSettings`, `MJAIVendorEntity_EmbeddingConfigurationSettings`) —
+ * 1. **Shared modality sections** (`LLMConfigurationSettings`, `RealtimeConfigurationSettings`,
+ *    `VisionConfigurationSettings`, `AudioConfigurationSettings`, `DecisionConfigurationSettings`,
+ *    `PrivacyConfigurationSettings`, `EmbeddingConfigurationSettings`) —
  *    what "the LLM configuration"
  *    MEANS, defined once and reused by every layer that carries a configuration bag.
- * 2. **Per-table outer types** (`MJAIVendorEntity_IAIModelConfiguration`, `MJAIVendorEntity_IAIPromptConfiguration`,
- *    `MJAIVendorEntity_IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
+ * 2. **Per-table outer types** (`IAIModelConfiguration`, `IAIPromptConfiguration`,
+ *    `IAIPromptModelConfiguration`) — one per `JSONType`, so each table names its own type even
  *    though they compose the same sections.
  *
  * ```
@@ -33991,7 +34426,7 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
     /**
      * **Catalog layers only.** Whether prompts run against this model default to native tool calling
      * when they express no preference of their own. POLICY flag — subordinate to
-     * {@link MJAIVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     DefaultToNativeToolCalling?: boolean | null;
 
@@ -34009,7 +34444,7 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
      * else — completion, chat, delegation, payload changes — is the JSON envelope. `'implicit'` is the
      * implicit protocol: sub-agents, `payload_change_request` and `ask_user` are tools too, a tool call
      * continues the loop, and plain text with no call ends the turn as task completion. Consulted only
-     * when the gate resolves native; subordinate to {@link MJAIVendorEntity_LLMConfigurationSettings.SupportsNativeToolCalling}.
+     * when the gate resolves native; subordinate to {@link LLMConfigurationSettings.SupportsNativeToolCalling}.
      */
     NativeControlFlow?: 'envelope' | 'implicit' | null;
 
@@ -34049,6 +34484,72 @@ export interface MJAIVendorEntity_LLMConfigurationSettings {
      * Consumed by the loop agent's trailing runtime-state layout.
      */
     PrefixPromptCache?: boolean | null;
+
+    /**
+     * **Catalog layers only.** Endpoint, authentication, and compatibility settings for the
+     * metadata-driven `OpenAICompatibleLLM` driver (`@memberjunction/ai-openai`). Set vendor-wide
+     * defaults (`BaseURL`, `APIKeyEnvSuffix`, `Headers`) under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+     * and override per-model quirks (e.g. `FixedTemperature`, `MirrorMaxTokens`) on the
+     * `AIModelVendor.ModelConfiguration` row.
+     */
+    OpenAICompatible?: MJAIVendorEntity_OpenAICompatibleProviderSettings | null;
+}
+
+/**
+ * Metadata-driven configuration for {@link OpenAICompatibleLLM} (`@memberjunction/ai-openai`).
+ * Enables onboarding any OpenAI-compatible inference vendor purely via metadata (with zero new
+ * provider packages). Set vendor-wide fields under `AIVendor.Configuration.ModelDefaults.LLM.OpenAICompatible`
+ * and override per-model behavior on `AIModelVendor.ModelConfiguration.LLM.OpenAICompatible`.
+ */
+export interface MJAIVendorEntity_OpenAICompatibleProviderSettings {
+    /**
+     * Base URL of the OpenAI-compatible API (e.g. `'https://api.subq.ai/v1'`).
+     * Must use `https://` unless `AllowInsecureLocalHTTP` is explicitly `true` for a loopback host
+     * (`localhost`, `127.0.0.1`, `[::1]`).
+     */
+    BaseURL?: string | null;
+    /**
+     * Suffix appended to `AI_VENDOR_API_KEY__` when resolving legacy environment API keys
+     * (e.g. `'SubQ'` resolves `AI_VENDOR_API_KEY__SUBQ`, matched case-insensitively).
+     * Never falls back to `AI_VENDOR_API_KEY__OPENAILLM` or `OPENAI_API_KEY`.
+     */
+    APIKeyEnvSuffix?: string | null;
+    /**
+     * Optional non-secret static HTTP headers forwarded on every request to this endpoint
+     * (e.g. `HTTP-Referer`, `X-Title`). Never store credentials here.
+     */
+    Headers?: Record<string, string> | null;
+    /**
+     * When set (e.g. `1` for SubQ Savant reasoning models), any non-matching `temperature`
+     * passed by callers is normalized to this value so the endpoint does not reject it with HTTP 400.
+     * Omitted (`undefined`) temperatures remain unset.
+     */
+    FixedTemperature?: number | null;
+    /**
+     * When `true`, callers' `maxOutputTokens` is also mirrored onto the legacy `max_tokens` body
+     * field alongside `max_completion_tokens` (for hosts that ignore `max_completion_tokens`).
+     */
+    MirrorMaxTokens?: boolean | null;
+    /**
+     * When `false`, drops `response_format` if the request also declares `tools` (for routers
+     * whose upstream providers reject combining both). Absent / `true` sends both.
+     */
+    SupportsResponseFormatWithTools?: boolean | null;
+    /**
+     * When `false`, omits `stream_options: { include_usage: true }` on streaming requests.
+     * Absent / `true` requests trailing streaming usage.
+     */
+    IncludeStreamingUsage?: boolean | null;
+    /**
+     * When `true`, explicitly ensures deprecated `functions` / `function_call` fields are never
+     * sent and only modern `tools` / `tool_choice` are used.
+     */
+    RejectsLegacyFunctions?: boolean | null;
+    /**
+     * Permits `http://` ONLY for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`) such as local
+     * vLLM or oMLX servers. Non-loopback `http://` is always rejected.
+     */
+    AllowInsecureLocalHTTP?: boolean | null;
 }
 
 /**
@@ -34150,7 +34651,7 @@ export type MJAIVendorEntity_RealtimeModalityKey = MJAIVendorEntity_RealtimeWell
 export type MJAIVendorEntity_RealtimeTrackUsageBasis = 'tokens' | 'seconds' | 'frames' | 'bytes';
 
 /**
- * One directional stream of one modality, as {@link MJAIVendorEntity_RealtimeConfigurationSettings.RequestedTracks}
+ * One directional stream of one modality, as {@link RealtimeConfigurationSettings.RequestedTracks}
  * requests it. Mirrors the track descriptor in `@memberjunction/ai` (`realtimeTracks.ts`).
  */
 export interface MJAIVendorEntity_RealtimeTrackDescriptor {
@@ -34203,7 +34704,7 @@ export interface MJAIVendorEntity_RealtimeToolingSettings {
  * as no price.
  */
 export interface MJAIVendorEntity_RealtimeUnitPrice {
-    /** The amount charged per {@link MJAIVendorEntity_RealtimeUnitPrice.Unit}. Never negative. */
+    /** The amount charged per {@link RealtimeUnitPrice.Unit}. Never negative. */
     Price?: number | null;
     /**
      * The billing unit, named as in `MJ: AI Model Price Unit Types`. `'Per Minute'`: one minute.
@@ -34249,6 +34750,18 @@ export interface MJAIVendorEntity_RealtimePricingSettings {
      * marked as blended.
      */
     AudioOutput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Surcharge for active inbound video / screen sharing, charged on top of the active audio
+     * duration rate (e.g. GPT-Live 1.2: `+$0.02 / minute`, bringing active audio + video to
+     * `$0.07 / minute` while video is shared). `'Per Minute'` only; any other unit is not applied.
+     */
+    VideoInput?: MJAIVendorEntity_RealtimeUnitPrice | null;
+    /**
+     * Rate for WebRTC standby duration (while inference is paused between `session.paused` and
+     * `session.resumed`), billed instead of the active audio duration rate (e.g. GPT-Live 1.2:
+     * `$0.02 / minute`). `'Per Minute'` only; any other unit is not applied.
+     */
+    Standby?: MJAIVendorEntity_RealtimeUnitPrice | null;
 }
 
 /** Realtime (speech-to-speech) knobs. */
@@ -34412,7 +34925,7 @@ export interface MJAIVendorEntity_DecisionCalibrationEntry {
  * provider truncate or reject it. Each limit is a property of the model itself: set it on the catalog
  * layers (`MJ: AI Models`, `MJ: AI Model Vendors`). Absent means no limit is declared. A decision always
  * needs at least two Choice options or Score levels; that minimum belongs to `BaseDecision`, not to this
- * bag. `Calibrations` holds the model's fitted calibrations ({@link MJAIVendorEntity_DecisionCalibrationEntry}).
+ * bag. `Calibrations` holds the model's fitted calibrations ({@link DecisionCalibrationEntry}).
  */
 export interface MJAIVendorEntity_DecisionConfigurationSettings {
     /** The most questions one call may carry. */
@@ -40126,6 +40639,8 @@ export interface MJApplicationEntity_IDefaultNavItem {
     DriverClass?: string | null;
     /** Whether this is the default tab when the app opens */
     isDefault?: boolean;
+    /** Optional MJ: Authorizations name required to display this nav item */
+    AuthorizationName?: string | null;
 }
 
 /**
@@ -42913,11 +43428,38 @@ export type MJArtifactVersionEntity_ArtifactVersionConfigurationValue =
   | MJArtifactVersionEntity_ArtifactVersionConfigurationValue[]
   | { [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue };
 
+/**
+ * Metadata persisted inside `MJ: Artifact Versions.Configuration.sourceArchive` so exports can
+ * retrieve the original Office/ODF archive bytes and run lossless `Patch*Bytes` round-trip patching.
+ */
+export type MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry = {
+  OriginalIndex: number;
+  XmlNodeID?: string;
+  Kind: 'p' | 'h' | 'tbl';
+  HeadingLevel?: number;
+  BaselineText: string;
+  MarkdownText: string;
+};
+
+export type MJArtifactVersionEntity_ISourceArchiveMetadata = {
+  Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+  OriginalFileName: string;
+  MimeType: string;
+  SizeBytes: number;
+  Sha256: string;
+  FileID?: string;
+  InlineBase64?: string;
+  PreservedParts?: string[];
+  ParagraphNodeMap?: MJArtifactVersionEntity_ISourceArchiveParagraphNodeMapEntry[];
+  ImportedAt: string;
+};
+
 export interface MJArtifactVersionEntity_IArtifactVersionConfiguration {
   previewSnapshot?: MJArtifactVersionEntity_IArtifactPreviewSnapshot;
   thumbnailDataUrl?: string;
   connectedDriveLink?: MJArtifactVersionEntity_IConnectedDriveLinkMetadata;
   guestShareLinks?: MJArtifactVersionEntity_IGuestShareLinkRecord[];
+  sourceArchive?: MJArtifactVersionEntity_ISourceArchiveMetadata;
   [key: string]: MJArtifactVersionEntity_ArtifactVersionConfigurationValue;
 }
 
@@ -60323,6 +60865,39 @@ export class MJContentItemChunkEntity extends BaseEntity<MJContentItemChunkEntit
     }
 
     /**
+    * * Field Name: SummaryStatus
+    * * Display Name: Summary Status
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Complete
+    *   * Failed
+    *   * Pending
+    *   * Processing
+    *   * Skipped
+    * * Description: Status of the opt-in Section Summary stage for this chunk: Pending, Processing, Complete, Failed or Skipped. NULL means section summarization was not requested for this chunk.
+    */
+    get SummaryStatus(): 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null {
+        return this.Get('SummaryStatus');
+    }
+    set SummaryStatus(value: 'Complete' | 'Failed' | 'Pending' | 'Processing' | 'Skipped' | null) {
+        this.Set('SummaryStatus', value);
+    }
+
+    /**
+    * * Field Name: LastSummarizedAt
+    * * Display Name: Last Summarized At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when the Section Summary stage last wrote a summary onto this chunk's Description. NULL when no summary has been generated.
+    */
+    get LastSummarizedAt(): Date | null {
+        return this.Get('LastSummarizedAt');
+    }
+    set LastSummarizedAt(value: Date | null) {
+        this.Set('LastSummarizedAt', value);
+    }
+
+    /**
     * * Field Name: ContentItem
     * * Display Name: Content Item Name
     * * SQL Data Type: nvarchar(250)
@@ -62775,6 +63350,13 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      */
     GraphOverlay?: MJContentSourceEntity_IContentSourceGraphOverlayConfig;
     /**
+     * Optional Section Summary configuration for the Content Pipeline `SectionSummary` stage
+     * (`@RegisterClass(BasePipelineStage, 'SectionSummary')`). Opt-in: when `Enabled` is true,
+     * `SegmentStage` sets `SummaryStatus = 'Pending'` on headed chunks so the Section Summary
+     * process writes a short summary onto each section's first chunk (`Description`).
+     */
+    SectionSummaries?: MJContentSourceEntity_IContentSourceSectionSummaryConfig;
+    /**
      * Optional artifact indexing for a push-only (`Upload`) source. When set, the Content Pipeline's
      * `ArtifactGraphIndexer` pushes the latest version of every artifact of these types into this
      * source as it is saved, one Content Item per artifact, linked to the `MJ: Artifacts` record
@@ -62782,6 +63364,27 @@ export interface MJContentSourceEntity_IContentSourceConfiguration {
      * the documents into a graph.
      */
     Artifacts?: MJContentSourceEntity_IContentSourceArtifactsConfiguration;
+}
+
+/**
+ * Per-source Section Summary configuration for the Content Pipeline `SectionSummary` stage.
+ * Opt-in (`Enabled: true`), with pluggable `BaseSectionSummarizer` driver selection.
+ */
+export interface MJContentSourceEntity_IContentSourceSectionSummaryConfig {
+    /** Enable section summarization for headed chunks produced from this source. Default false. */
+    Enabled?: boolean;
+    /** ClassFactory key of the `BaseSectionSummarizer` driver. Default 'ManagedPrompt'. */
+    SummarizerKey?: string;
+    /** `MJ: AI Prompts` name used by the default `ManagedPrompt` summarizer. Default 'Content Section Summary'. */
+    PromptName?: string;
+    /** Optional `MJ: AI Configurations` ID selecting the model tier for summarization. */
+    AIConfigurationID?: string | null;
+    /** Sections shorter than this many characters are skipped without a model call. Default 400. */
+    MinSectionCharacters?: number;
+    /** Maximum section text characters handed to the summarizer. Default 12000. */
+    MaxInputCharacters?: number;
+    /** Target word budget for each generated summary. Default 60. */
+    MaxWords?: number;
 }
 
 /**
@@ -112125,6 +112728,573 @@ export class MJMeetingEntity extends BaseEntity<MJMeetingEntityType> {
 
 
 /**
+ * MJ: Messaging App Agents - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MessagingAppAgent
+ * * Base View: vwMessagingAppAgents
+ * * @description Maps a MessagingApp to the AI agent or agents it serves when RoutingMode is Assigned Agents.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Messaging App Agents')
+export class MJMessagingAppAgentEntity extends BaseEntity<MJMessagingAppAgentEntityType> {
+    /**
+    * Loads the MJ: Messaging App Agents record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging App Agents record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMessagingAppAgentEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MessagingAppID
+    * * Display Name: Messaging App ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+    * * Description: The messaging app to which the agent is assigned.
+    */
+    get MessagingAppID(): string {
+        return this.Get('MessagingAppID');
+    }
+    set MessagingAppID(value: string) {
+        this.Set('MessagingAppID', value);
+    }
+
+    /**
+    * * Field Name: AgentID
+    * * Display Name: Agent ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: AI Agents (vwAIAgents.ID)
+    * * Description: The AI agent served by the messaging app.
+    */
+    get AgentID(): string {
+        return this.Get('AgentID');
+    }
+    set AgentID(value: string) {
+        this.Set('AgentID', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Marks the single default agent when a messaging app serves more than one assigned agent.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MessagingApp
+    * * Display Name: Messaging App
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MessagingApp(): string | null {
+        return this.Get('MessagingApp');
+    }
+
+    /**
+    * * Field Name: Agent
+    * * Display Name: Agent
+    * * SQL Data Type: nvarchar(255)
+    */
+    get Agent(): string | null {
+        return this.Get('Agent');
+    }
+}
+
+
+/**
+ * MJ: Messaging App User Conversations - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MessagingAppUserConversation
+ * * Base View: vwMessagingAppUserConversations
+ * * @description Server-written per-user direct message conversation reference for a MessagingApp, used to deliver proactive DMs without storing outbound routing data in user-writable settings.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Messaging App User Conversations')
+export class MJMessagingAppUserConversationEntity extends BaseEntity<MJMessagingAppUserConversationEntityType> {
+    /**
+    * Loads the MJ: Messaging App User Conversations record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging App User Conversations record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMessagingAppUserConversationEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: MessagingAppID
+    * * Display Name: Messaging App ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+    * * Description: The MessagingApp that owns this 1:1 direct message conversation.
+    */
+    get MessagingAppID(): string {
+        return this.Get('MessagingAppID');
+    }
+    set MessagingAppID(value: string) {
+        this.Set('MessagingAppID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: The MemberJunction user who has a 1:1 direct message conversation with this MessagingApp.
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: PlatformUserID
+    * * Display Name: Platform User ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Platform user identifier observed on a verified activity from a trusted tenant (for example Microsoft Entra AAD object ID or Slack user ID), stored for proactive DM delivery.
+    */
+    get PlatformUserID(): string | null {
+        return this.Get('PlatformUserID');
+    }
+    set PlatformUserID(value: string | null) {
+        this.Set('PlatformUserID', value);
+    }
+
+    /**
+    * * Field Name: ConversationReference
+    * * Display Name: Conversation Reference
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON conversation reference payload required by the messaging platform SDK (for example a Bot Framework ConversationReference) to proactively message the user.
+    */
+    get ConversationReference(): string {
+        return this.Get('ConversationReference');
+    }
+    set ConversationReference(value: string) {
+        this.Set('ConversationReference', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Blocked
+    *   * Inactive
+    * * Description: Delivery state of this DM conversation reference: Active (deliverable), Inactive (app removed or paused), or Blocked (user blocked app messages).
+    */
+    get Status(): 'Active' | 'Blocked' | 'Inactive' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Blocked' | 'Inactive') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: MessagingApp
+    * * Display Name: Messaging App
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MessagingApp(): string | null {
+        return this.Get('MessagingApp');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
+    }
+}
+
+
+/** Provider-specific manifest and runtime configuration of a MessagingApp. */
+export interface MJMessagingAppEntity_IMessagingAppConfiguration {
+    /** Teams only: semantic version of the last built Teams app package (for example "1.0.0"). */
+    AppVersion?: string | null;
+    /** Short app name. Teams: at most 30 characters. Slack: app name, at most 35 characters. */
+    ShortName?: string | null;
+    /** Full app name, at most 100 characters. Teams only. */
+    FullName?: string | null;
+    /** Short description. Teams: at most 80 characters. Slack: at most 140 characters. */
+    ShortDescription?: string | null;
+    /** Full description. Teams: at most 4000 characters. Slack: empty or 175 to 4000 characters. */
+    FullDescription?: string | null;
+    /** Where people can use the app. Teams only. Default: personal and team. */
+    Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+    /** Requests permission to read files that users attach. Teams only. Default: false. */
+    RequestFileUploadPermission?: boolean | null;
+    /** Shows Excel, CSV, or JSON export buttons on replies with artifacts. Default: false. */
+    SendArtifactFiles?: boolean | null;
+    /** Slack only: connects with Socket Mode instead of a public Request URL. Default: false. */
+    SocketMode?: boolean | null;
+}
+
+/**
+ * MJ: Messaging Apps - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: MessagingApp
+ * * Base View: vwMessagingApps
+ * * @description Registered external chat platform app (such as a Microsoft Teams app or Slack app) hosted by MJAPI.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Messaging Apps')
+export class MJMessagingAppEntity extends BaseEntity<MJMessagingAppEntityType> {
+    /**
+    * Loads the MJ: Messaging Apps record from the database
+    * @param ID: string - primary key value to load the MJ: Messaging Apps record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJMessagingAppEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * MJ: Messaging Apps - Delete method override to wrap in transaction since CascadeDeletes is true.
+    * Wrapping in a transaction ensures that all cascade delete operations are handled atomically.
+    * @public
+    * @method
+    * @override
+    * @memberof MJMessagingAppEntity
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    */
+    public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
+        if (Metadata.Provider.ProviderType === ProviderType.Database) { // global-provider-ok: codegen runs offline against a single provider
+            // For database providers, use the transaction methods directly
+            const provider = Metadata.Provider as DatabaseProviderBase; // global-provider-ok: codegen runs offline against a single provider
+            
+            try {
+                await provider.BeginTransaction();
+                const result = await super.Delete(options);
+                
+                if (result) {
+                    await provider.CommitTransaction();
+                    return true;
+                } else {
+                    await provider.RollbackTransaction();
+                    return false;
+                }
+            } catch (error) {
+                await provider.RollbackTransaction();
+                throw error;
+            }
+        } else {
+            // For network providers, cascading deletes are handled server-side
+            return super.Delete(options);
+        }
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Display name of the messaging app in MJ, for example MJ Teams or Sage.
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: CommunicationProviderID
+    * * Display Name: Communication Provider
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Communication Providers (vwCommunicationProviders.ID)
+    * * Description: Communication provider of this app (such as Microsoft Teams or Slack), filtered to providers supporting the Messaging base message type.
+    */
+    get CommunicationProviderID(): string {
+        return this.Get('CommunicationProviderID');
+    }
+    set CommunicationProviderID(value: string) {
+        this.Set('CommunicationProviderID', value);
+    }
+
+    /**
+    * * Field Name: ExternalAppID
+    * * Display Name: External App ID
+    * * SQL Data Type: nvarchar(100)
+    * * Description: External platform app identifier: Microsoft Azure App ID (GUID) for Teams, or Slack App ID (A...) for Slack. Unique per provider.
+    */
+    get ExternalAppID(): string {
+        return this.Get('ExternalAppID');
+    }
+    set ExternalAppID(value: string) {
+        this.Set('ExternalAppID', value);
+    }
+
+    /**
+    * * Field Name: CredentialID
+    * * Display Name: Credential
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Credentials (vwCredentials.ID)
+    * * Description: Encrypted credential holding this app's authentication secrets. No secrets are stored directly on MessagingApp.
+    */
+    get CredentialID(): string {
+        return this.Get('CredentialID');
+    }
+    set CredentialID(value: string) {
+        this.Set('CredentialID', value);
+    }
+
+    /**
+    * * Field Name: WebhookPath
+    * * Display Name: Webhook Path
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Webhook URL path slug, for example sage in /webhook/teams/sage. Required for non-default apps; may be NULL only for the provider's default app (which also handles the provider root path). Unique per provider when set.
+    */
+    get WebhookPath(): string | null {
+        return this.Get('WebhookPath');
+    }
+    set WebhookPath(value: string | null) {
+        this.Set('WebhookPath', value);
+    }
+
+    /**
+    * * Field Name: RoutingMode
+    * * Display Name: Routing Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: All Agents
+    * * Value List Type: List
+    * * Possible Values 
+    *   * All Agents
+    *   * Assigned Agents
+    * * Description: Whether this app routes to All Agents the sender can access or only to Assigned Agents listed in MessagingAppAgent.
+    */
+    get RoutingMode(): 'All Agents' | 'Assigned Agents' {
+        return this.Get('RoutingMode');
+    }
+    set RoutingMode(value: 'All Agents' | 'Assigned Agents') {
+        this.Set('RoutingMode', value);
+    }
+
+    /**
+    * * Field Name: IsDefault
+    * * Display Name: Is Default
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Marks at most one default app per provider for proactive user notification direct messages and default platform actions.
+    */
+    get IsDefault(): boolean {
+        return this.Get('IsDefault');
+    }
+    set IsDefault(value: boolean) {
+        this.Set('IsDefault', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    * * Description: Active apps run in MJAPI. Disabled apps do not run and their webhook endpoints return 404.
+    */
+    get Status(): 'Active' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: Configuration
+    * * Display Name: Configuration
+    * * SQL Data Type: nvarchar(MAX)
+    * * JSON Type: MJMessagingAppEntity_IMessagingAppConfiguration
+    * * Description: JSON (IMessagingAppConfiguration): provider-specific manifest and runtime settings such as Teams app version, display text, scopes, file export switch, or Slack Socket Mode.
+    */
+    get Configuration(): string | null {
+        return this.Get('Configuration');
+    }
+    set Configuration(value: string | null) {
+        this.Set('Configuration', value);
+    }
+
+    /**
+    * Typed accessor for Configuration — a live view of the parsed JSON as MJMessagingAppEntity_IMessagingAppConfiguration.
+    * Edits made through it, at any depth (`obj.a.b = 1`, `arr.push(x)`, `delete obj.k`), update the
+    * underlying Configuration field, so it becomes dirty and Save() persists them. If the raw value changes by
+    * any other route (Load, Set, revert) the next read re-parses, and objects obtained earlier are
+    * detached: writing through one throws. To clone, structuredClone or postMessage the value use
+    * ToPlainJSON() from @memberjunction/core.
+    */
+    get ConfigurationObject(): MJMessagingAppEntity_IMessagingAppConfiguration | null {
+        return this.GetJSONFieldObject<MJMessagingAppEntity_IMessagingAppConfiguration>('Configuration');
+    }
+    set ConfigurationObject(value: MJMessagingAppEntity_IMessagingAppConfiguration | null) {
+        this.SetJSONFieldObject<MJMessagingAppEntity_IMessagingAppConfiguration>('Configuration', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: CommunicationProvider
+    * * Display Name: Communication Provider Name
+    * * SQL Data Type: nvarchar(255)
+    */
+    get CommunicationProvider(): string | null {
+        return this.Get('CommunicationProvider');
+    }
+
+    /**
+    * * Field Name: Credential
+    * * Display Name: Credential Name
+    * * SQL Data Type: nvarchar(200)
+    */
+    get Credential(): string | null {
+        return this.Get('Credential');
+    }
+}
+
+
+/**
  * MJ: Metadata Overrides - strongly typed entity sub-class
  * * Schema: __mj
  * * Base Table: MetadataOverride
@@ -117379,6 +118549,286 @@ export class MJPageVersionEntity extends BaseEntity<MJPageVersionEntityType> {
     */
     get PublishedByUser(): string | null {
         return this.Get('PublishedByUser');
+    }
+}
+
+
+/**
+ * MJ: Page Widget Types - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: PageWidgetType
+ * * Base View: vwPageWidgetTypes
+ * * @description Registry of external and Open App widget block types available in MJ Pages SSR rendering, AI page authoring, and Web Studio.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Page Widget Types')
+export class MJPageWidgetTypeEntity extends BaseEntity<MJPageWidgetTypeEntityType> {
+    /**
+    * Loads the MJ: Page Widget Types record from the database
+    * @param ID: string - primary key value to load the MJ: Page Widget Types record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJPageWidgetTypeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Code
+    * * Display Name: Code
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Canonical kebab-case block type code registered in BlockRegistry (for example event-registration).
+    */
+    get Code(): string {
+        return this.Get('Code');
+    }
+    set Code(value: string) {
+        this.Set('Code', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(200)
+    * * Description: Human-friendly name shown in the Web Studio block palette and inspector.
+    */
+    get DisplayName(): string {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional description of what the widget renders and when authors or AI agents should use it.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: Category
+    * * Display Name: Category
+    * * SQL Data Type: nvarchar(50)
+    * * Default Value: embed
+    * * Value List Type: List
+    * * Possible Values 
+    *   * content
+    *   * conversion
+    *   * embed
+    *   * layout
+    *   * navigation
+    * * Description: Palette category grouping: layout, content, conversion, embed, or navigation.
+    */
+    get Category(): 'content' | 'conversion' | 'embed' | 'layout' | 'navigation' {
+        return this.Get('Category');
+    }
+    set Category(value: 'content' | 'conversion' | 'embed' | 'layout' | 'navigation') {
+        this.Set('Category', value);
+    }
+
+    /**
+    * * Field Name: Icon
+    * * Display Name: Icon
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class (for example fa-solid fa-calendar-check) rendered in the block palette.
+    */
+    get Icon(): string | null {
+        return this.Get('Icon');
+    }
+    set Icon(value: string | null) {
+        this.Set('Icon', value);
+    }
+
+    /**
+    * * Field Name: IslandKind
+    * * Display Name: Island Kind
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: custom
+    * * Value List Type: List
+    * * Possible Values 
+    *   * checkout
+    *   * custom
+    *   * form
+    *   * widget
+    * * Description: Island hydration category emitted on mj-page-island: form, checkout, widget, or custom.
+    */
+    get IslandKind(): 'checkout' | 'custom' | 'form' | 'widget' {
+        return this.Get('IslandKind');
+    }
+    set IslandKind(value: 'checkout' | 'custom' | 'form' | 'widget') {
+        this.Set('IslandKind', value);
+    }
+
+    /**
+    * * Field Name: IslandScriptPath
+    * * Display Name: Island Script Path
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Relative path or allowlisted origin URL of the ES module script that hydrates this widget island.
+    */
+    get IslandScriptPath(): string | null {
+        return this.Get('IslandScriptPath');
+    }
+    set IslandScriptPath(value: string | null) {
+        this.Set('IslandScriptPath', value);
+    }
+
+    /**
+    * * Field Name: CustomElementTag
+    * * Display Name: Custom Element Tag
+    * * SQL Data Type: nvarchar(150)
+    * * Description: Optional custom element tag name (for example mj-event-registration) mounted inside the island.
+    */
+    get CustomElementTag(): string | null {
+        return this.Get('CustomElementTag');
+    }
+    set CustomElementTag(value: string | null) {
+        this.Set('CustomElementTag', value);
+    }
+
+    /**
+    * * Field Name: PropsSchemaJSON
+    * * Display Name: Props Schema JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: JSON object mapping prop names to BlockPropSchema definitions used for validation, sanitization, and fallback editor forms.
+    */
+    get PropsSchemaJSON(): string | null {
+        return this.Get('PropsSchemaJSON');
+    }
+    set PropsSchemaJSON(value: string | null) {
+        this.Set('PropsSchemaJSON', value);
+    }
+
+    /**
+    * * Field Name: DefaultPropsJSON
+    * * Display Name: Default Props JSON
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object of default prop values applied when adding a new instance of this widget block.
+    */
+    get DefaultPropsJSON(): string | null {
+        return this.Get('DefaultPropsJSON');
+    }
+    set DefaultPropsJSON(value: string | null) {
+        this.Set('DefaultPropsJSON', value);
+    }
+
+    /**
+    * * Field Name: ConfigDriverClass
+    * * Display Name: Config Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional MJ ClassFactory registration key for a custom BasePageWidgetConfigComponent inspector UI in Web Studio.
+    */
+    get ConfigDriverClass(): string | null {
+        return this.Get('ConfigDriverClass');
+    }
+    set ConfigDriverClass(value: string | null) {
+        this.Set('ConfigDriverClass', value);
+    }
+
+    /**
+    * * Field Name: ConversionEventType
+    * * Display Name: Conversion Event Type
+    * * SQL Data Type: nvarchar(50)
+    * * Description: Optional default conversion engagement event type emitted by this widget (for example Form Submit, Checkout Start, or Widget Open).
+    */
+    get ConversionEventType(): string | null {
+        return this.Get('ConversionEventType');
+    }
+    set ConversionEventType(value: string | null) {
+        this.Set('ConversionEventType', value);
+    }
+
+    /**
+    * * Field Name: Aliases
+    * * Display Name: Aliases
+    * * SQL Data Type: nvarchar(500)
+    * * Description: Optional comma-separated alternate type names resolved to this widget in BlockRegistry.
+    */
+    get Aliases(): string | null {
+        return this.Get('Aliases');
+    }
+    set Aliases(value: string | null) {
+        this.Set('Aliases', value);
+    }
+
+    /**
+    * * Field Name: PackageName
+    * * Display Name: Package Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional npm package or Open App identifier that owns this widget type.
+    */
+    get PackageName(): string | null {
+        return this.Get('PackageName');
+    }
+    set PackageName(value: string | null) {
+        this.Set('PackageName', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(30)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Deprecated
+    * * Description: Lifecycle status of the widget type: Active or Deprecated.
+    */
+    get Status(): 'Active' | 'Deprecated' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Deprecated') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
     }
 }
 
@@ -134027,6 +135477,40 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     }
 
     /**
+    * * Field Name: Messaging
+    * * Display Name: Messaging
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Messaging channel (a chat app direct message): Allow, Deny, or NULL to leave it to the next row.
+    */
+    get Messaging(): 'Allow' | 'Deny' | null {
+        return this.Get('Messaging');
+    }
+    set Messaging(value: 'Allow' | 'Deny' | null) {
+        this.Set('Messaging', value);
+    }
+
+    /**
+    * * Field Name: Push
+    * * Display Name: Push
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Allow
+    *   * Deny
+    * * Description: The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row.
+    */
+    get Push(): 'Allow' | 'Deny' | null {
+        return this.Get('Push');
+    }
+    set Push(value: 'Allow' | 'Deny' | null) {
+        this.Set('Push', value);
+    }
+
+    /**
     * * Field Name: NotificationType
     * * Display Name: Notification Type Name
     * * SQL Data Type: nvarchar(100)
@@ -134042,6 +135526,224 @@ export class MJScopedNotificationConfigEntity extends BaseEntity<MJScopedNotific
     */
     get PrimaryScopeEntity(): string | null {
         return this.Get('PrimaryScopeEntity');
+    }
+}
+
+
+/**
+ * MJ: Scoped Notification Targets - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: ScopedNotificationTarget
+ * * Base View: vwScopedNotificationTargets
+ * * @description Routes a notification type or scoped entity record to an external chat channel via a registered MessagingApp.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Scoped Notification Targets')
+export class MJScopedNotificationTargetEntity extends BaseEntity<MJScopedNotificationTargetEntityType> {
+    /**
+    * Loads the MJ: Scoped Notification Targets record from the database
+    * @param ID: string - primary key value to load the MJ: Scoped Notification Targets record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJScopedNotificationTargetEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: NotificationTypeID
+    * * Display Name: Notification Type ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: User Notification Types (vwUserNotificationTypes.ID)
+    * * Description: The user notification type that triggers delivery to this target.
+    */
+    get NotificationTypeID(): string {
+        return this.Get('NotificationTypeID');
+    }
+    set NotificationTypeID(value: string) {
+        this.Set('NotificationTypeID', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Why the row exists, for the administrator who finds it.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: PrimaryScopeEntityID
+    * * Display Name: Primary Scope Entity ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Entities (vwEntities.ID)
+    * * Description: Optional entity scope (for example MJ: Scheduled Jobs). Null applies to all notifications of this type.
+    */
+    get PrimaryScopeEntityID(): string | null {
+        return this.Get('PrimaryScopeEntityID');
+    }
+    set PrimaryScopeEntityID(value: string | null) {
+        this.Set('PrimaryScopeEntityID', value);
+    }
+
+    /**
+    * * Field Name: PrimaryScopeRecordID
+    * * Display Name: Primary Scope Record ID
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional record identifier within PrimaryScopeEntityID (for example a specific ScheduledJob ID).
+    */
+    get PrimaryScopeRecordID(): string | null {
+        return this.Get('PrimaryScopeRecordID');
+    }
+    set PrimaryScopeRecordID(value: string | null) {
+        this.Set('PrimaryScopeRecordID', value);
+    }
+
+    /**
+    * * Field Name: SecondaryScopes
+    * * Display Name: Secondary Scopes
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON map of secondary scope dimensions to match (for example {"status":["Failed","Timeout"]}).
+    */
+    get SecondaryScopes(): string | null {
+        return this.Get('SecondaryScopes');
+    }
+    set SecondaryScopes(value: string | null) {
+        this.Set('SecondaryScopes', value);
+    }
+
+    /**
+    * * Field Name: MessagingAppID
+    * * Display Name: Messaging App ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Messaging Apps (vwMessagingApps.ID)
+    * * Description: The MessagingApp that delivers notifications to this external target.
+    */
+    get MessagingAppID(): string {
+        return this.Get('MessagingAppID');
+    }
+    set MessagingAppID(value: string) {
+        this.Set('MessagingAppID', value);
+    }
+
+    /**
+    * * Field Name: ExternalTargetID
+    * * Display Name: External Target ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Platform channel or conversation identifier (for example a Teams channel ID or Slack channel ID).
+    */
+    get ExternalTargetID(): string {
+        return this.Get('ExternalTargetID');
+    }
+    set ExternalTargetID(value: string) {
+        this.Set('ExternalTargetID', value);
+    }
+
+    /**
+    * * Field Name: DisplayName
+    * * Display Name: Display Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional human-readable label for this channel target, such as #ops-alerts.
+    */
+    get DisplayName(): string | null {
+        return this.Get('DisplayName');
+    }
+    set DisplayName(value: string | null) {
+        this.Set('DisplayName', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Archived
+    *   * Provisional
+    * * Description: Lifecycle state of this target: Active, Provisional, or Archived.
+    */
+    get Status(): 'Active' | 'Archived' | 'Provisional' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Archived' | 'Provisional') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: NotificationType
+    * * Display Name: Notification Type
+    * * SQL Data Type: nvarchar(100)
+    */
+    get NotificationType(): string | null {
+        return this.Get('NotificationType');
+    }
+
+    /**
+    * * Field Name: PrimaryScopeEntity
+    * * Display Name: Primary Scope Entity
+    * * SQL Data Type: nvarchar(255)
+    */
+    get PrimaryScopeEntity(): string | null {
+        return this.Get('PrimaryScopeEntity');
+    }
+
+    /**
+    * * Field Name: MessagingApp
+    * * Display Name: Messaging App
+    * * SQL Data Type: nvarchar(255)
+    */
+    get MessagingApp(): string | null {
+        return this.Get('MessagingApp');
     }
 }
 
@@ -154943,6 +156645,32 @@ export class MJUserNotificationPreferenceEntity extends BaseEntity<MJUserNotific
     }
 
     /**
+    * * Field Name: MessagingEnabled
+    * * Display Name: Messaging Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for chat app direct messages (Messaging channel) (NULL = use default).
+    */
+    get MessagingEnabled(): boolean | null {
+        return this.Get('MessagingEnabled');
+    }
+    set MessagingEnabled(value: boolean | null) {
+        this.Set('MessagingEnabled', value);
+    }
+
+    /**
+    * * Field Name: PushEnabled
+    * * Display Name: Push Enabled
+    * * SQL Data Type: bit
+    * * Description: User preference for mobile/web push notifications (Push channel) (NULL = use default).
+    */
+    get PushEnabled(): boolean | null {
+        return this.Get('PushEnabled');
+    }
+    set PushEnabled(value: boolean | null) {
+        this.Set('PushEnabled', value);
+    }
+
+    /**
     * * Field Name: User
     * * Display Name: User Name
     * * SQL Data Type: nvarchar(100)
@@ -155182,6 +156910,34 @@ export class MJUserNotificationTypeEntity extends BaseEntity<MJUserNotificationT
     }
 
     /**
+    * * Field Name: DefaultMessaging
+    * * Display Name: Default Messaging
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type.
+    */
+    get DefaultMessaging(): boolean {
+        return this.Get('DefaultMessaging');
+    }
+    set DefaultMessaging(value: boolean) {
+        this.Set('DefaultMessaging', value);
+    }
+
+    /**
+    * * Field Name: DefaultPush
+    * * Display Name: Default Push
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: Whether mobile/web push notifications (Push channel) are enabled by default for this type.
+    */
+    get DefaultPush(): boolean {
+        return this.Get('DefaultPush');
+    }
+    set DefaultPush(value: boolean) {
+        this.Set('DefaultPush', value);
+    }
+
+    /**
     * * Field Name: EmailTemplate
     * * Display Name: Email Template Name
     * * SQL Data Type: nvarchar(255)
@@ -155408,6 +157164,251 @@ export class MJUserNotificationEntity extends BaseEntity<MJUserNotificationEntit
     */
     get NotificationType(): string | null {
         return this.Get('NotificationType');
+    }
+}
+
+
+/**
+ * MJ: User Push Devices - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: UserPushDevice
+ * * Base View: vwUserPushDevices
+ * * @description Registered mobile, web, or desktop push notification device endpoints owned by a MemberJunction user.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: User Push Devices')
+export class MJUserPushDeviceEntity extends BaseEntity<MJUserPushDeviceEntityType> {
+    /**
+    * Loads the MJ: User Push Devices record from the database
+    * @param ID: string - primary key value to load the MJ: User Push Devices record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJUserPushDeviceEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: UserID
+    * * Display Name: User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    */
+    get UserID(): string {
+        return this.Get('UserID');
+    }
+    set UserID(value: string) {
+        this.Set('UserID', value);
+    }
+
+    /**
+    * * Field Name: Platform
+    * * Display Name: Platform
+    * * SQL Data Type: nvarchar(20)
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Android
+    *   * Desktop
+    *   * Web
+    *   * iOS
+    * * Description: Client operating system or runtime platform for this push device (iOS, Android, Web, or Desktop).
+    */
+    get Platform(): 'Android' | 'Desktop' | 'Web' | 'iOS' {
+        return this.Get('Platform');
+    }
+    set Platform(value: 'Android' | 'Desktop' | 'Web' | 'iOS') {
+        this.Set('Platform', value);
+    }
+
+    /**
+    * * Field Name: Provider
+    * * Display Name: Provider
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Expo
+    * * Value List Type: List
+    * * Possible Values 
+    *   * APNs
+    *   * Expo
+    *   * FCM
+    *   * WebPush
+    * * Description: Push transport provider that accepts DeviceToken (Expo, WebPush, APNs, or FCM).
+    */
+    get Provider(): 'APNs' | 'Expo' | 'FCM' | 'WebPush' {
+        return this.Get('Provider');
+    }
+    set Provider(value: 'APNs' | 'Expo' | 'FCM' | 'WebPush') {
+        this.Set('Provider', value);
+    }
+
+    /**
+    * * Field Name: DeviceToken
+    * * Display Name: Device Token
+    * * SQL Data Type: nvarchar(400)
+    * * Description: Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...]).
+    */
+    get DeviceToken(): string {
+        return this.Get('DeviceToken');
+    }
+    set DeviceToken(value: string) {
+        this.Set('DeviceToken', value);
+    }
+
+    /**
+    * * Field Name: SubscriptionData
+    * * Display Name: Subscription Data
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys).
+    */
+    get SubscriptionData(): string | null {
+        return this.Get('SubscriptionData');
+    }
+    set SubscriptionData(value: string | null) {
+        this.Set('SubscriptionData', value);
+    }
+
+    /**
+    * * Field Name: InstallationID
+    * * Display Name: Installation ID
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional stable per-installation identifier allowing token refreshes to update the same logical device row.
+    */
+    get InstallationID(): string | null {
+        return this.Get('InstallationID');
+    }
+    set InstallationID(value: string | null) {
+        this.Set('InstallationID', value);
+    }
+
+    /**
+    * * Field Name: DeviceName
+    * * Display Name: Device Name
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Optional human-readable device label displayed in user notification settings.
+    */
+    get DeviceName(): string | null {
+        return this.Get('DeviceName');
+    }
+    set DeviceName(value: string | null) {
+        this.Set('DeviceName', value);
+    }
+
+    /**
+    * * Field Name: AppSlug
+    * * Display Name: App Slug
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional white-label application slug associating this device registration with a specific client app.
+    */
+    get AppSlug(): string | null {
+        return this.Get('AppSlug');
+    }
+    set AppSlug(value: string | null) {
+        this.Set('AppSlug', value);
+    }
+
+    /**
+    * * Field Name: IsActive
+    * * Display Name: Is Active
+    * * SQL Data Type: bit
+    * * Default Value: 1
+    * * Description: Whether this device is eligible to receive push notifications. Automatically set to 0 when the provider reports DeviceNotRegistered.
+    */
+    get IsActive(): boolean {
+        return this.Get('IsActive');
+    }
+    set IsActive(value: boolean) {
+        this.Set('IsActive', value);
+    }
+
+    /**
+    * * Field Name: LastSeenAt
+    * * Display Name: Last Seen At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    * * Description: UTC timestamp when this device last registered or refreshed its push token.
+    */
+    get LastSeenAt(): Date {
+        return this.Get('LastSeenAt');
+    }
+    set LastSeenAt(value: Date) {
+        this.Set('LastSeenAt', value);
+    }
+
+    /**
+    * * Field Name: LastError
+    * * Display Name: Last Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Most recent push delivery error reported for this device, such as DeviceNotRegistered.
+    */
+    get LastError(): string | null {
+        return this.Get('LastError');
+    }
+    set LastError(value: string | null) {
+        this.Set('LastError', value);
+    }
+
+    /**
+    * * Field Name: LastErrorAt
+    * * Display Name: Last Error At
+    * * SQL Data Type: datetimeoffset
+    * * Description: UTC timestamp of the most recent push delivery error recorded in LastError.
+    */
+    get LastErrorAt(): Date | null {
+        return this.Get('LastErrorAt');
+    }
+    set LastErrorAt(value: Date | null) {
+        this.Set('LastErrorAt', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
+    }
+
+    /**
+    * * Field Name: User
+    * * Display Name: User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get User(): string | null {
+        return this.Get('User');
     }
 }
 

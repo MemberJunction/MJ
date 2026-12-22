@@ -79,7 +79,7 @@ class EmbeddedPresenterHostComponent {
 }
 
 describe('EmbeddedTourPresenterComponent', () => {
-  it('renders live region, hairline progress, step renderer, and forwards step actions', async () => {
+  it('renders live region, non-modal region card without hairline, step renderer, and forwards step actions', async () => {
     const fixture = TestBed.createComponent(EmbeddedPresenterHostComponent);
     const step = makeStep();
     fixture.componentInstance.Session = makeSession(step);
@@ -93,7 +93,9 @@ describe('EmbeddedTourPresenterComponent', () => {
     expect(liveRegion.getAttribute('aria-live')).toBe('polite');
     expect(liveRegion.textContent).toContain('Step 1 of 2: Embedded Step Title');
 
-    expect(fixture.nativeElement.querySelector('mj-tour-card-hairline')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('mj-tour-card-hairline')).toBeNull();
+    expect(fixture.nativeElement.querySelector('[aria-modal="true"]')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')?.getAttribute('role')).toBe('region');
     expect(fixture.nativeElement.querySelector('mj-tour-spotlight-step')).not.toBeNull();
 
     const nextSpy = vi.fn();

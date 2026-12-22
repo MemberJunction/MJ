@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import express from 'express';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 
 /** Mutable server config the mocked `config.js` serves. */
 const config = vi.hoisted(() => ({
@@ -12,6 +15,8 @@ const config = vi.hoisted(() => ({
             identityVerification: {
                 enabled: true as boolean,
                 communicationProvider: 'SendGrid' as string | undefined,
+                smsCommunicationProvider: undefined as string | undefined,
+                smsFromNumber: undefined as string | undefined,
                 hmacSecret: 'unit-test-hmac-secret-0123456789' as string | undefined,
                 deliveryMode: 'send' as 'send' | 'dry-run',
                 fromAddress: 'noreply@example.com' as string | undefined,
@@ -41,6 +46,8 @@ vi.mock('@memberjunction/communication-engine', () => ({
 import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { IsTrustedSessionConfigWriteActive } from '@memberjunction/core-entities-server';
 import { RealtimeSessionVerificationService, RuntimeVerificationPorts } from '../../realtimeSessions/RealtimeSessionVerificationService.js';
+import { CreateRealtimeVerifyRouter, REALTIME_VERIFY_MOUNT_PATH } from '../../realtimeSessions/RealtimeVerifyRouter.js';
+import { InMemoryVerificationChallengeStore } from '../../realtimeSessions/inMemoryChallengeStore.js';
 import { REALTIME_IDENTITY_VERIFIED_AUDIT_TYPE } from '../../realtimeSessions/SessionVerificationPortsBase.js';
 import { RealtimeSessionEventService } from '../../realtimeSessions/RealtimeSessionEventService.js';
 import type { VerificationCaller } from '../../realtimeSessions/verificationWorkflow.js';
@@ -130,6 +137,8 @@ describe('RuntimeVerificationPorts', () => {
         const cfg = config.configInfo.realtime.identityVerification;
         cfg.enabled = true;
         cfg.communicationProvider = 'SendGrid';
+        cfg.smsCommunicationProvider = undefined;
+        cfg.smsFromNumber = undefined;
         cfg.hmacSecret = 'unit-test-hmac-secret-0123456789';
         cfg.deliveryMode = 'send';
         cfg.fromAddress = 'noreply@example.com';
@@ -142,8 +151,15 @@ describe('RuntimeVerificationPorts', () => {
     describe('GetSettings', () => {
         it('is enabled only when switched on AND a communication provider is configured', () => {
             expect(ports.GetSettings().Enabled).toBe(true);
+            expect(ports.GetSettings().EmailEnabled).toBe(true);
+            expect(ports.GetSettings().SmsEnabled).toBe(false);
             config.configInfo.realtime.identityVerification.communicationProvider = undefined;
             expect(ports.GetSettings().Enabled).toBe(false);
+            config.configInfo.realtime.identityVerification.smsCommunicationProvider = 'Twilio';
+            expect(ports.GetSettings().Enabled).toBe(true);
+            expect(ports.GetSettings().EmailEnabled).toBe(false);
+            expect(ports.GetSettings().SmsEnabled).toBe(true);
+            config.configInfo.realtime.identityVerification.smsCommunicationProvider = undefined;
             config.configInfo.realtime.identityVerification.communicationProvider = 'SendGrid';
             config.configInfo.realtime.identityVerification.enabled = false;
             expect(ports.GetSettings().Enabled).toBe(false);
@@ -166,6 +182,33 @@ describe('RuntimeVerificationPorts', () => {
             cfg.publicBaseUrl = undefined;
             config.configInfo.publicUrl = '';
             expect(ports.GetSettings().PublicBaseUrl).toBe('http://localhost:4000');
+        });
+
+        it('validates publicBaseUrl only when enabled: reports unavailable and logs the key once for invalid non-loopback http URLs', () => {
+            const cfg = config.configInfo.realtime.identityVerification;
+            const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            try {
+                // Disabled with non-loopback http URL: stays disabled without logging an error.
+                cfg.enabled = false;
+                cfg.publicBaseUrl = 'http://mjapi.internal:4000';
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(errorSpy).not.toHaveBeenCalled();
+
+                // Enabled with invalid non-loopback http URL: reports unavailable and logs once naming the key.
+                cfg.enabled = true;
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(ports.GetSettings().Enabled).toBe(false);
+                expect(errorSpy).toHaveBeenCalledTimes(1);
+                expect(errorSpy.mock.calls.flat().map(String).join('\n')).toContain('realtime.identityVerification.publicBaseUrl');
+
+                // Loopback http and https URLs are accepted when enabled.
+                cfg.publicBaseUrl = 'http://localhost:4000';
+                expect(ports.GetSettings().Enabled).toBe(true);
+                cfg.publicBaseUrl = 'https://verify.example.com';
+                expect(ports.GetSettings().Enabled).toBe(true);
+            } finally {
+                errorSpy.mockRestore();
+            }
         });
 
         it('reads the policy base layer and the rate limits, with defaults', () => {
@@ -226,20 +269,24 @@ describe('RuntimeVerificationPorts', () => {
             expect(result).toMatchObject({ Persisted: false, Outcome: 1, ErrorMessage: 'validation refused' });
         });
 
-        it('reports a missing session and a missing service principal without writing', async () => {
+        it('reports a missing session with NotFound=true and a missing service principal without NotFound', async () => {
             const h = harness();
             h.session.Load.mockResolvedValueOnce(false);
-            expect(await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }))).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('could not be read') });
+            const missing = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
+            expect(missing).toMatchObject({ Persisted: false, NotFound: true, ErrorMessage: expect.stringContaining('could not be read') });
             mocks.serviceUser = null;
-            expect(await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }))).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('service principal') });
+            const noPrincipal = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
+            expect(noPrincipal).toMatchObject({ Persisted: false, ErrorMessage: expect.stringContaining('service principal') });
+            expect(noPrincipal.NotFound).toBeUndefined();
             expect(h.session.Save).not.toHaveBeenCalled();
         });
 
-        it('turns a thrown error into a failed result instead of rejecting', async () => {
+        it('turns a thrown error into a transient failed result (without NotFound) instead of rejecting', async () => {
             const h = harness();
             h.session.Save.mockRejectedValueOnce(new Error('connection reset'));
             const result = await ports.MutateSessionConfig(SESSION_ID, principalCaller(h.provider), () => ({ NextConfigRaw: '{}', Outcome: 1 }));
             expect(result).toMatchObject({ Persisted: false, ErrorMessage: 'connection reset' });
+            expect(result.NotFound).toBeUndefined();
         });
     });
 
@@ -295,6 +342,64 @@ describe('RuntimeVerificationPorts', () => {
         });
     });
 
+    describe('SendSms', () => {
+        const sms = { To: '+15551234567', Body: 'Your verification code is 123456.' };
+
+        beforeEach(() => {
+            config.configInfo.realtime.identityVerification.smsCommunicationProvider = 'Twilio';
+            config.configInfo.realtime.identityVerification.smsFromNumber = '+15550001111';
+        });
+
+        it('sends through smsCommunicationProvider with message type SMS, ContainsSecrets=true, and DryRun=false', async () => {
+            mocks.sendSingleMessage.mockResolvedValue({ Success: true });
+            expect(await ports.SendSms(sms)).toEqual({ Success: true });
+            expect(mocks.engineConfig).toHaveBeenCalledWith(false, mocks.serviceUser);
+            const [providerName, messageType, message] = mocks.sendSingleMessage.mock.calls[0];
+            expect(providerName).toBe('Twilio');
+            expect(messageType).toBe('SMS');
+            expect(message).toMatchObject({
+                From: '+15550001111',
+                To: '+15551234567',
+                Body: 'Your verification code is 123456.',
+                DryRun: false,
+                ContainsSecrets: true,
+            });
+        });
+
+        it('sets DryRun=true and ContainsSecrets=false in dry-run delivery mode', async () => {
+            config.configInfo.realtime.identityVerification.deliveryMode = 'dry-run';
+            mocks.sendSingleMessage.mockResolvedValue({ Success: true, DryRun: true });
+            expect(await ports.SendSms(sms)).toEqual({ Success: true });
+            expect(mocks.sendSingleMessage.mock.calls[0][2]).toMatchObject({
+                DryRun: true,
+                ContainsSecrets: false,
+            });
+        });
+
+        it('redacts phone numbers from provider errors and thrown exceptions and fails cleanly when provider is missing', async () => {
+            mocks.sendSingleMessage.mockResolvedValueOnce({
+                Success: false,
+                Error: 'Twilio 21211: invalid number +15551234567',
+            });
+            const failResult = await ports.SendSms(sms);
+            expect(failResult.Success).toBe(false);
+            expect(failResult.ErrorMessage).not.toContain('5551234567');
+            expect(failResult.ErrorMessage).toContain('[redacted');
+
+            mocks.sendSingleMessage.mockRejectedValueOnce(new Error('carrier reject +15551234567'));
+            const throwResult = await ports.SendSms(sms);
+            expect(throwResult.Success).toBe(false);
+            expect(throwResult.ErrorMessage).not.toContain('5551234567');
+
+            config.configInfo.realtime.identityVerification.smsCommunicationProvider = undefined;
+            const missingResult = await ports.SendSms(sms);
+            expect(missingResult).toMatchObject({
+                Success: false,
+                ErrorMessage: expect.stringContaining('No SMS communication provider'),
+            });
+        });
+    });
+
     describe('PublishVerified', () => {
         it('publishes identity.verified through the event service with the routing it was given', () => {
             const spy = vi.spyOn(RealtimeSessionEventService.Instance, 'PublishRouted').mockReturnValue({ Success: true });
@@ -335,14 +440,52 @@ describe('RuntimeVerificationPorts', () => {
             harness({ auditSaves: false });
             await expect(ports.WriteAudit(entry)).resolves.toBeUndefined();
         });
+
+        it('records SMS channel wording and masked phone last 4 (without email or raw phone) for SMS code and SMS link', async () => {
+            const h = harness();
+            await ports.WriteAudit({
+                AgentSessionID: SESSION_ID,
+                OwnerUserID: OWNER,
+                Email: '',
+                Method: 'code',
+                Channel: 'sms',
+                PhoneLast4: '4567',
+                ClientIp: '203.0.113.8',
+            });
+            await ports.WriteAudit({
+                AgentSessionID: SESSION_ID,
+                OwnerUserID: OWNER,
+                Email: '',
+                Method: 'link',
+                Channel: 'sms',
+                PhoneLast4: '4567',
+                ClientIp: '203.0.113.8',
+            });
+            expect(h.auditRows).toHaveLength(2);
+            expect(h.auditRows[0].Description).toBe('Realtime session verified phone ***4567 by SMS code.');
+            expect(h.auditRows[1].Description).toBe('Realtime session verified phone ***4567 by SMS link.');
+            expect(JSON.parse(h.auditRows[0].Details as string)).toEqual({
+                email: '',
+                channel: 'sms',
+                phoneLast4: '4567',
+                method: 'code',
+                ipAddress: '203.0.113.8',
+                maxSessionDeadlineIso: null,
+            });
+        });
     });
 });
 
 describe('RealtimeSessionVerificationService', () => {
+    afterEach(() => {
+        RealtimeSessionVerificationService.Instance.ConfigureChallengeStore(null);
+    });
+
     it('is a process-wide singleton and reflects whether verification is enabled', () => {
         expect(RealtimeSessionVerificationService.Instance).toBe(RealtimeSessionVerificationService.Instance);
         config.configInfo.realtime.identityVerification.enabled = true;
         config.configInfo.realtime.identityVerification.communicationProvider = 'SendGrid';
+        config.configInfo.realtime.identityVerification.smsCommunicationProvider = undefined;
         config.configInfo.realtime.identityVerification.hmacSecret = 'unit-test-hmac-secret-0123456789';
         expect(RealtimeSessionVerificationService.Instance.IsEnabled).toBe(true);
         config.configInfo.realtime.identityVerification.enabled = false;
@@ -358,5 +501,119 @@ describe('RealtimeSessionVerificationService', () => {
         expect(await service.SubmitCode({ AgentSessionID: SESSION_ID, Code: '123456' }, caller)).toMatchObject({ ErrorCode: 'verification_unavailable' });
         expect(await service.GetStatus({ AgentSessionID: SESSION_ID }, caller)).toMatchObject({ ErrorCode: 'verification_unavailable' });
         expect(await service.RedeemLink('mj_rv_x', '192.0.2.1')).toMatchObject({ ErrorCode: 'verification_unavailable' });
+    });
+
+    it('routes store-backed SMS verification links end to end through the shipped service and CreateRealtimeVerifyRouter', async () => {
+        config.configInfo.realtime.identityVerification.enabled = true;
+        config.configInfo.realtime.identityVerification.communicationProvider = undefined;
+        config.configInfo.realtime.identityVerification.smsCommunicationProvider = 'Twilio';
+        config.configInfo.realtime.identityVerification.smsFromNumber = '+15550001111';
+        config.configInfo.realtime.identityVerification.hmacSecret = 'unit-test-hmac-secret-0123456789';
+        config.configInfo.realtime.identityVerification.deliveryMode = 'send';
+        config.configInfo.realtime.identityVerification.rateLimits = { redeemWindowMs: 60_000, redeemPerIp: 30 };
+        mocks.serviceUser = { ID: 'SERVICE-USER' };
+        mocks.sendSingleMessage.mockReset();
+        mocks.sendSingleMessage.mockResolvedValue({ Success: true });
+        mocks.engineConfig.mockReset();
+
+        const store = new InMemoryVerificationChallengeStore();
+        const service = RealtimeSessionVerificationService.Instance;
+        service.ConfigureChallengeStore({
+            ChallengeStore: store,
+            AuthorizeScope: async (scopeKey) => scopeKey === 'shipped:scope:1',
+        });
+
+        // Second non-null call refuses rather than swapping stores underneath live challenges.
+        expect(() =>
+            service.ConfigureChallengeStore({
+                ChallengeStore: new InMemoryVerificationChallengeStore(),
+                AuthorizeScope: async () => true,
+            }),
+        ).toThrow(/already configured/i);
+
+        const app = express();
+        app.use(REALTIME_VERIFY_MOUNT_PATH, CreateRealtimeVerifyRouter());
+        const server = http.createServer(app);
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+        try {
+            const port = (server.address() as AddressInfo).port;
+            const baseUrl = `http://127.0.0.1:${port}`;
+            config.configInfo.realtime.identityVerification.publicBaseUrl = baseUrl;
+
+            const h = harness();
+            const caller = principalCaller(h.provider) as Extract<VerificationCaller, { Kind: 'principal' }>;
+
+            // Email request on SMS-only server fails closed before reserving or consuming quota.
+            const emailOnSmsOnly = await service.RequestVerification(
+                { AgentSessionID: SESSION_ID, Name: 'Pat', Email: 'pat@corp.example' },
+                caller,
+            );
+            expect(emailOnSmsOnly).toMatchObject({ Success: false, ErrorCode: 'verification_unavailable' });
+
+            const storeEmailOnSmsOnly = await service.RequestChallengeVerification(
+                { ScopeKey: 'shipped:scope:1', Channel: 'email', Destination: 'pat@corp.example', Name: 'Pat' },
+                caller,
+            );
+            expect(storeEmailOnSmsOnly).toMatchObject({ Success: false, ErrorCode: 'verification_unavailable' });
+
+            // SMS request issues an opaque link targeting /realtime/verify.
+            const smsReq = await service.RequestChallengeVerification(
+                { ScopeKey: 'shipped:scope:1', Channel: 'sms', Destination: '+15552223333', Name: 'Pat' },
+                caller,
+            );
+            expect(smsReq.Success).toBe(true);
+            const sentMsg = mocks.sendSingleMessage.mock.calls[0][2] as { Body: string };
+            const tokenMatch = sentMsg.Body.match(/\/realtime\/verify\/(mj_rv_[0-9a-f]{64})/);
+            expect(tokenMatch).not.toBeNull();
+            const token = tokenMatch![1];
+
+            // GET renders channel-neutral confirmation page (no "email" wording).
+            const getRes = await fetch(`${baseUrl}${REALTIME_VERIFY_MOUNT_PATH}/${token}`);
+            expect(getRes.status).toBe(200);
+            const getHtml = await getRes.text();
+            expect(getHtml).toContain('Confirm your identity');
+            expect(getHtml.toLowerCase()).not.toContain('email');
+
+            // POST redeems through RealtimeSessionVerificationService.Instance.RedeemLink -> ChallengeStore.
+            const postRes = await fetch(`${baseUrl}${REALTIME_VERIFY_MOUNT_PATH}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token }).toString(),
+            });
+            expect(postRes.status).toBe(200);
+            expect(await postRes.text()).toContain("You're verified");
+
+            const status = await service.GetChallengeStatus({ ScopeKey: 'shipped:scope:1' }, caller);
+            expect(status).toMatchObject({
+                Success: true,
+                VerificationState: 'verified',
+                Channel: 'sms',
+                VerifiedPhoneLast4: '3333',
+            });
+            expect(status.VerifiedEmail).toBeUndefined();
+
+            // Replay returns uniform 410.
+            const replayRes = await fetch(`${baseUrl}${REALTIME_VERIFY_MOUNT_PATH}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({ token }).toString(),
+            });
+            expect(replayRes.status).toBe(410);
+        } finally {
+            await new Promise<void>((resolve) => server.close(() => resolve()));
+            config.configInfo.realtime.identityVerification.publicBaseUrl = undefined;
+            config.configInfo.realtime.identityVerification.smsCommunicationProvider = undefined;
+            config.configInfo.realtime.identityVerification.communicationProvider = 'SendGrid';
+        }
+    });
+
+    it('rejects ConfigureChallengeStore without a valid AuthorizeScope function at runtime', () => {
+        const service = RealtimeSessionVerificationService.Instance;
+        expect(() =>
+            service.ConfigureChallengeStore({
+                ChallengeStore: new InMemoryVerificationChallengeStore(),
+                AuthorizeScope: undefined as unknown as NonNullable<VerificationPorts['AuthorizeScope']>,
+            }),
+        ).toThrow(TypeError);
     });
 });

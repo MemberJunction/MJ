@@ -46,6 +46,15 @@ export * from './custom/ResourcePermissions/ResourcePermissionEngine';
 export * from './custom/ResourcePermissions/MJResourcePermissionEntityExtended';
 export * from './custom/ResourcePermissions/ResourceData';
 
+export * from './custom/MessagingApps/messaging-app-rules';
+export * from './custom/MessagingApps/messaging-app-input';
+export * from './custom/MessagingApps/MJMessagingAppEntityExtended';
+export * from './custom/MessagingApps/teams-publisher-details';
+export * from './custom/MessagingApps/agent-icon-rules';
+export * from './custom/MessagingApps/messaging-app-store';
+export * from './custom/MessagingApps/slack-app-manifest';
+export * from './custom/MessagingApps/slack-login';
+
 export * from './engines/component-metadata';
 export * from './engines/interactive-forms';
 export * from './engines/tours';
@@ -59,6 +68,7 @@ export * from './engines/RemoteOperationEngineBase';
 export * from './engines/UserInfoEngine';
 export * from './engines/UserRoutineEngine';
 export * from './engines/ApplicationSettingEngine';
+export * from './engines/MessagingAppEngine';
 export * from './engines/UserViewEngine';
 export * from './engines/FileStorageEngine';
 export * from './engines/MCPEngine';
@@ -94,6 +104,13 @@ export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';
 export * from './custom/operations/ArtifactGuestShareOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
 export * from './custom/operations/WorkSurfaceRemoteOperations';
+export * from './custom/operations/OfficeTransferOperations';
+export * from './custom/office/OfficeRoundTripTypes';
+export * from './custom/office/OfficeZipUtil';
+export * from './custom/office/DocxOpenXmlAdapter';
+export * from './custom/office/OdfOpenDocumentAdapter';
+export * from './custom/office/PptxPatchAdapter';
+export * from './custom/office/XlsxCommentSyncAdapter';
 export { AuthorizationCheckServerOperation, LoadAuthorizationCheckOperation } from './custom/operations/AuthorizationCheckOperation';
 
 export * from './artifact-extraction/artifact-extract-rules';

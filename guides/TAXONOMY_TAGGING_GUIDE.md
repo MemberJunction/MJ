@@ -727,9 +727,12 @@ That is correct. The audit log and historical `TaggedItem` / `ContentItemTag` re
 
 ---
 
-## Related guides
-
+## Related Guides & Package References
 - [Content Autotagging Guide](CONTENT_AUTOTAGGING_GUIDE.md) — the upstream pipeline that feeds tags
 - [Caching & PubSub Guide](CACHING_AND_PUBSUB_GUIDE.md) — relevant for the BaseEntity event-driven cache invalidation that keeps `TagEngineBase` fresh across providers
 - [UUID Comparison Guide](UUID_COMPARISON_GUIDE.md) — every tag lookup hinges on `UUIDsEqual` / `NormalizeUUID`
 - [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — relevant if you're building Tag Health or Suggestion Inbox dashboards
+- [Content Pipeline Guide](CONTENT_PIPELINE_GUIDE.md) — Upstream content ingestion and training pipeline
+- [Content Segmentation Guide](CONTENT_SEGMENTATION_GUIDE.md) — Chunking content prior to classification
+- [`packages/AI/Knowledge/TagEngine/README.md`](../packages/AI/Knowledge/TagEngine/README.md) — Server-side tagging engine
+- [`packages/AI/Knowledge/TagEngineBase/README.md`](../packages/AI/Knowledge/TagEngineBase/README.md) — Shared tag metadata and base engine

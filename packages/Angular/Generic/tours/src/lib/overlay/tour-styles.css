@@ -539,15 +539,22 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-block-size: 24px;
-  min-inline-size: 24px;
-  padding: 4px;
+  min-block-size: 32px;
+  min-inline-size: 32px;
+  padding: 6px;
   border: 1px solid transparent;
   border-radius: var(--mj-radius-sm, 6px);
   background: transparent;
   color: var(--mj-text-muted);
   cursor: pointer;
   flex-shrink: 0;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  :where(.mjt-close-btn) {
+    min-block-size: 44px;
+    min-inline-size: 44px;
+  }
 }
 
 :where(.mjt-close-btn:hover:not(:disabled)) {
@@ -898,9 +905,9 @@
 /* Non-modal proactive tour offer toast — bottom-center to avoid bottom-right chat & Report a Problem buttons */
 :where(.mjt-offer-toast) {
   position: fixed;
-  left: 50%;
+  inset-inline: 0;
+  margin-inline: auto;
   bottom: 24px;
-  transform: translateX(-50%);
   z-index: var(--mj-z-tour-popover, 1150);
   inline-size: min(23rem, calc(100vw - 2rem));
   padding: 14px 16px;

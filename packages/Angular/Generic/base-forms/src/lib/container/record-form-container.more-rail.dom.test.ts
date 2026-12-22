@@ -1,3 +1,5 @@
+import { AgentComponentDirectory } from '@memberjunction/ui-primitives-core/angular';
+import { VisibleFieldCaptions } from './record-form-agent';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
@@ -257,6 +259,48 @@ describe('MjRecordFormContainerComponent (DOM) — Unified Rail Filter, Whole-Ra
   const groupHeaders = (f: ReturnType<typeof mountPeopleMoreRail>['fixture']): string[] =>
     Array.from(f.nativeElement.querySelectorAll('.mj-forms-chrome-rail-more-group-header'))
       .map((el) => (el as HTMLElement).textContent?.trim() ?? '');
+
+  it('offers only visible rail targets and honors cancelled section activation through the agent directory', async () => {
+    const { fixture } = mountPeopleMoreRail({
+      includeTopLevelRelated: true, moreExpanded: false,
+      counts: { mJBizAppsSalesOrders: 0, mJBizAppsMarketplaceInquiries: 2 }
+    });
+    const directory = fixture.debugElement.injector.get(AgentComponentDirectory);
+    const result = await directory.Dispatch({ operation: 'describe' });
+    const entries = result.Data?.Components;
+    if (!Array.isArray(entries)) throw new Error('Missing directory');
+    const component: string = entries.find(entry => entry.Type === 'recordForm')?.ID;
+    expect(component).toBeTruthy();
+    const show = (key: string) => directory.Dispatch({ operation: 'execute', action: 'showSection', component, parameters: { key } });
+    expect((await show('mJBizAppsSalesOrders')).Success).toBe(false);
+    const veto = fixture.componentInstance.BeforeSectionActivate.subscribe(event => { event.Cancel = true; });
+    expect((await show('mJBizAppsMarketplaceInquiries')).Success).toBe(false);
+    veto.unsubscribe();
+    expect((await show('mJBizAppsMarketplaceInquiries')).Success).toBe(true);
+    expect(fixture.componentInstance.ChromeActiveGroupKey).toBe('mJBizAppsMarketplaceInquiries');
+    expect(fixture.componentInstance.EffectiveMoreExpanded).toBe(true);
+    const search = await directory.Dispatch({ operation: 'execute', action: 'search', component, parameters: { text: 'Caller' } });
+    expect(search.Success).toBe(true);
+    expect(fixture.componentInstance.EffectiveSearchFilter).toBe('Caller');
+    expect((await show('mJBizAppsMarketplaceInquiries')).Success).toBe(false);
+  });
+
+  it('projects authorized captions only from rendered labels in the current form', () => {
+    const host = document.createElement('mj-record-form-container');
+    host.innerHTML = `
+      <mj-form-field data-field-name="Name"><label class="mj-forms-field-label">private text</label></mj-form-field>
+      <mj-form-field data-field-name="Denied"><label class="mj-forms-field-label">private text</label></mj-form-field>
+      <mj-form-field data-field-name="Hidden" hidden><label class="mj-forms-field-label"></label></mj-form-field>
+      <mj-form-field data-field-name="Sensitive" data-mj-sensitive><label class="mj-forms-field-label"></label></mj-form-field>
+      <mj-record-form-container><mj-form-field data-field-name="Nested"><label class="mj-forms-field-label"></label></mj-form-field></mj-record-form-container>`;
+    host.querySelectorAll('label').forEach(label => {
+      Object.defineProperty(label, 'getClientRects', { value: () => [new DOMRect()] });
+      Object.defineProperty(label, 'checkVisibility', { value: () => true });
+    });
+    const permitted = vi.fn((name: string) => name === 'Denied' ? null : name);
+    expect(VisibleFieldCaptions(host, permitted)).toEqual(['Name']);
+    expect(permitted).toHaveBeenCalledTimes(2);
+  });
 
   it('defaults HideEmptySections to true, hides 0-count sections across both top-level and More, and exposes zero-height header eye icon', () => {
     const { fixture: f } = mountPeopleMoreRail({

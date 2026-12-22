@@ -536,3 +536,8 @@ not have to be clean to start; it has to stop getting dirtier.
 - [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md) — session-owning L2 wrap (`mj-task-graph-debugger`)
 - [packages/Angular/Generic/CLAUDE.md](../packages/Angular/Generic/CLAUDE.md) — the no-Router rule
 - [packages/Angular/Explorer/CLAUDE.md](../packages/Angular/Explorer/CLAUDE.md) — `NotifyLoadComplete`, query params
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — Decision guide for extending vs creating UI surfaces
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Client tool contracts across L2/L3 Explorer surfaces
+- [MJ Meet Guide](MJ_MEET_GUIDE.md) — Reference L0 → L1 → L2 → L3 conferencing & replay stack
+- [Angular Testing Guide](ANGULAR_TESTING_GUIDE.md) — Testing strategy across Generic and Explorer layers
+- [App Color Architecture](APP_COLOR_ARCHITECTURE.md) — Semantic design tokens shared across all UI layers

@@ -31,7 +31,7 @@ describe('FindActiveTrigger', () => {
 
     it('does NOT open inside an email address', () => {
         // The single most common false positive in a chat composer.
-        expect(FindActiveTrigger('mail me at amith@bluecypress.io', 24)).toBeNull();
+        expect(FindActiveTrigger('mail me at alex.rivera@northstar-demo.example', 30)).toBeNull();
     });
 
     it('does NOT open on a slash inside a URL or path', () => {

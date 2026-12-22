@@ -262,6 +262,148 @@ describe('RunOwnershipService', () => {
             vi.spyOn(provider, 'ExecuteSQL').mockRejectedValue(new Error('deadlock'));
             await expect(svc.WriteProgress('{}')).resolves.toBeUndefined();
         });
+
+        it('flushes the latest burst update on the trailing edge instead of dropping it (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}');
+            await svc.WriteProgress('{"n":3}');
+            expect(executed).toHaveLength(1);
+
+            await vi.advanceTimersByTimeAsync(5_000);
+            expect(executed).toHaveLength(2);
+            expect(executed[1].params[0]).toBe('{"n":3}');
+        });
+
+        it('writes immediately when force=true even inside the throttle window (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}', 5_000, true);
+            expect(executed).toHaveLength(2);
+            expect(executed[1].params[0]).toBe('{"n":2}');
+        });
+
+        it('cancels any pending trailing progress flush on Release so no post-release write fires (A4)', async () => {
+            const { svc, executed } = await claimed();
+            await svc.WriteProgress('{"n":1}');
+            await svc.WriteProgress('{"n":2}');
+            expect(executed).toHaveLength(1);
+
+            await svc.Release('Success');
+            const countAfterRelease = executed.length;
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(executed).toHaveLength(countAfterRelease);
+        });
+
+        it('serializes overlapping WriteProgress calls and coalesces intermediate payloads to the latest', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 2, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, undefined, mockContextUser);
+            await svc.Claim();
+
+            let activeWrites = 0;
+            let maxConcurrentWrites = 0;
+            const writtenPayloads: string[] = [];
+            const resolvers: Array<() => void> = [];
+
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async (_sql, params) => {
+                activeWrites++;
+                maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites);
+                writtenPayloads.push(String(params?.[0]));
+                await new Promise<void>(resolve => { resolvers.push(resolve); });
+                activeWrites--;
+                return [];
+            });
+
+            // Start write A (blocks in flight)
+            const pA = svc.WriteProgress('{"seq":1}', 0);
+            expect(writtenPayloads).toEqual(['{"seq":1}']);
+            expect(activeWrites).toBe(1);
+
+            // While A is in flight, queue B then C — neither may start concurrently with A
+            const pB = svc.WriteProgress('{"seq":2}', 0);
+            const pC = svc.WriteProgress('{"seq":3}', 0);
+            await Promise.all([pB, pC]);
+            expect(maxConcurrentWrites).toBe(1);
+            expect(writtenPayloads).toEqual(['{"seq":1}']);
+
+            // Finish A and allow the trailing timer (0ms) to flush coalesced C (skipping B)
+            resolvers.shift()!();
+            await pA;
+            await vi.advanceTimersByTimeAsync(10);
+            expect(writtenPayloads).toEqual(['{"seq":1}', '{"seq":3}']);
+            expect(maxConcurrentWrites).toBe(1);
+
+            resolvers.shift()!();
+            await svc.FlushProgress();
+            expect(activeWrites).toBe(0);
+        });
+
+        it('concurrent forced WriteProgress calls wait until the latest payload finishes persisting', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 2, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, undefined, mockContextUser);
+            await svc.Claim();
+
+            const writtenPayloads: string[] = [];
+            const resolvers: Array<() => void> = [];
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async (_sql, params) => {
+                writtenPayloads.push(String(params?.[0]));
+                await new Promise<void>(resolve => { resolvers.push(resolve); });
+                return [];
+            });
+
+            const p1 = svc.WriteProgress('{"seq":1}', 5_000, true);
+            const p2 = svc.WriteProgress('{"seq":2}', 5_000, true);
+            const p3 = svc.WriteProgress('{"seq":3}', 5_000, true);
+
+            let p3Settled = false;
+            void p3.then(() => { p3Settled = true; });
+
+            // Release write 1; write 3 now starts in flight — p3 MUST NOT have resolved yet!
+            resolvers.shift()!();
+            await p1;
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(writtenPayloads).toEqual(['{"seq":1}', '{"seq":3}']);
+            expect(p3Settled).toBe(false);
+
+            // Release write 3 -> both p2 and p3 settle
+            resolvers.shift()!();
+            await Promise.all([p2, p3]);
+            expect(p3Settled).toBe(true);
+        });
+
+        it('FlushProgress waits for both in-flight progress writes and in-flight heartbeat renewals', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 2, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID, 30, mockContextUser);
+            await svc.Claim();
+
+            let resolveRenew!: () => void;
+            let renewDone = false;
+            vi.spyOn(mock.provider, 'ExecuteSQL').mockImplementation(async () => {
+                await new Promise<void>(resolve => { resolveRenew = resolve; });
+                renewDone = true;
+                return [{ FenceToken: 2, LeaseExpiresAt: new Date().toISOString(), CancelRequestedAt: null }];
+            });
+
+            svc.StartHeartbeat({ progressSupplier: () => '{"hb":1}' });
+            await vi.advanceTimersByTimeAsync(10 * 60_000 + 10);
+            expect(renewDone).toBe(false);
+
+            let flushDone = false;
+            const flushPromise = svc.FlushProgress().then(() => { flushDone = true; });
+            await Promise.resolve();
+            await Promise.resolve();
+            expect(flushDone).toBe(false);
+
+            resolveRenew();
+            await flushPromise;
+            expect(renewDone).toBe(true);
+            expect(flushDone).toBe(true);
+            svc.StopHeartbeat();
+        });
     });
 
     describe('StartHeartbeat', () => {
@@ -409,6 +551,17 @@ describe('RunOwnershipService', () => {
             const run = { OwnerToken: null, LeaseExpiresAt: null, HeartbeatAt: null, FenceToken: 99 } as unknown as MJCompanyIntegrationRunEntity;
             svc.SyncEntityOwnershipFields(run);
             expect(run.FenceToken).toBe(99);
+        });
+
+        it('syncs ProgressJSON onto the entity when supplied so full-row Save cannot clobber it (A3)', async () => {
+            const mock = createMockProvider();
+            mock.setResult([{ FenceToken: 7, LeaseExpiresAt: new Date().toISOString() }]);
+            const svc = new RunOwnershipService(mock.provider, RUN_ID);
+            await svc.Claim();
+
+            const run = { OwnerToken: null, LeaseExpiresAt: null, HeartbeatAt: null, FenceToken: 0, ProgressJSON: null } as unknown as MJCompanyIntegrationRunEntity;
+            svc.SyncEntityOwnershipFields(run, '{"RecordsProcessed":42}');
+            expect(run.ProgressJSON).toBe('{"RecordsProcessed":42}');
         });
     });
 

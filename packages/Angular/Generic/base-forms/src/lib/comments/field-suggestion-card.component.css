@@ -166,7 +166,31 @@
   background: var(--mj-bg-surface-card);
   border: 1px solid var(--mj-border-subtle);
   color: var(--mj-text-secondary);
+  font-family: inherit;
   font-size: 11px;
+  text-align: left;
+}
+
+.mj-field-suggestion-card__evidence-chip--clickable {
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.mj-field-suggestion-card__evidence-chip--clickable:hover {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary);
+}
+
+.mj-field-suggestion-card__evidence-chip--clickable:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 1px;
+}
+
+.mj-field-suggestion-card__evidence-open-icon {
+  font-size: 9px;
+  opacity: 0.7;
+  margin-left: 2px;
 }
 
 .mj-field-suggestion-card__evidence-entity {
@@ -225,10 +249,12 @@
 }
 
 .mj-field-suggestion-card__value-code {
-  font-family: var(--mj-font-mono, monospace);
-  font-size: 12px;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--mj-text-secondary);
   word-break: break-word;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 

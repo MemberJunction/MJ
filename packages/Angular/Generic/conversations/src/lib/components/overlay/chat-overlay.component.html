@@ -1,6 +1,52 @@
 @if (IsVisible) {
-    <!-- Floating Button (collapsed state, not hidden) -->
-    @if (State === 'collapsed' && !IsHidden) {
+    @let onCall = RealtimeSession.Active$ | async;
+    @if (State === 'collapsed' && onCall) {
+        @let controlling = (TabControl.State$ | async)?.Enabled;
+        <div #callPill class="chat-overlay-live-call" data-mj-tab-control-exclude
+             [class.chat-overlay-live-call--controlling]="controlling"
+             [style.--call-header]="TopBoundaryPx + 'px'"
+             [style.--call-top]="(CallPosition?.Top ?? LiveCallTopPx) + 'px'"
+             [style.--call-left]="CallPosition ? CallPosition.Left + 'px' : null">
+            <button #grip type="button" class="chat-overlay-live-call-grip"
+                    aria-label="Move live call with arrow keys"
+                    title="Drag to move or use arrow keys"
+                    (pointerdown)="StartCallDrag($event, callPill, grip)"
+                    (pointermove)="MoveCallDrag($event, callPill)"
+                    (pointerup)="EndCallDrag($event)"
+                    (pointercancel)="EndCallDrag($event)"
+                    (lostpointercapture)="EndCallDrag($event)"
+                    (keydown)="MoveCallByKey($event, callPill)">
+                <i class="fa-solid fa-grip-vertical" aria-hidden="true"></i>
+            </button>
+            <button type="button" class="chat-overlay-live-call-expand"
+                    aria-label="Expand live call"
+                    title="Expand floating call panel"
+                    (click)="OpenLiveCall()">
+                <i class="fa-solid fa-phone-volume" aria-hidden="true"></i>
+                Live call
+                <span class="chat-overlay-live-call-time" aria-hidden="true">{{ CallElapsed$ | async }}</span>
+                <span class="chat-overlay-live-call-action">
+                    Expand <i class="fa-solid fa-expand" aria-hidden="true"></i>
+                </span>
+            </button>
+            @let muted = RealtimeSession.MicrophoneMuted$ | async;
+            @let canMute = RealtimeSession.CanMuteMicrophone;
+            @let micAction = !canMute ? 'Microphone unavailable' : muted ? 'Unmute microphone' : 'Mute microphone';
+            <button type="button" class="chat-overlay-live-call-mic"
+                    [class.is-muted]="muted"
+                    [disabled]="!canMute"
+                    [attr.aria-label]="micAction"
+                    [title]="micAction"
+                    (click)="RealtimeSession.ToggleMute()">
+                <i class="fa-solid" [class.fa-microphone]="canMute && !muted"
+                   [class.fa-microphone-slash]="!canMute || muted" aria-hidden="true"></i>
+            </button>
+            @if (controlling) {
+                <button type="button" class="chat-overlay-stop-control"
+                        (click)="TabControl.Revoke()">Stop control</button>
+            }
+        </div>
+    } @else if (State === 'collapsed' && !IsHidden) {
         <div class="chat-overlay-bubble"
              data-mj-tour-anchor="core.shell.chat"
              [class.is-pressed]="IsBubblePressed"
@@ -23,12 +69,7 @@
                 <i class="fa-solid fa-times" aria-hidden="true"></i>
             </button>
         </div>
-    }
-
-    <!-- Collapsed sliver — flush with the right edge when the bubble is hidden.
-         Click opens the chat directly; closing returns to the bubble (not the
-         sliver). To re-enter hidden mode the user clicks the × pill again. -->
-    @if (State === 'collapsed' && IsHidden) {
+    } @else if (State === 'collapsed' && IsHidden) {
         <button type="button"
                 class="chat-overlay-sliver"
                 data-mj-tour-anchor="core.shell.chat"
@@ -45,10 +86,14 @@
 
     <!-- Expanded / Maximized Chat Panel -->
     @if (State === 'expanded' || State === 'maximized') {
+        @let callId = onCall ? RealtimeSession.ActiveConversationId : null;
         <div class="chat-overlay-panel"
+             [class.chat-overlay-panel--call]="ShowingCall"
+             [style.--call-height-delta.px]="ShowingCall ? CallHeightDelta : null"
+             [attr.data-mj-tab-control-exclude]="ShowingCall ? '' : null"
              [class.maximized]="State === 'maximized'"
-             [style.width.px]="State === 'maximized' ? null : PanelWidth"
-             [style.height.px]="State === 'maximized' ? null : PanelHeight"
+             [style.width.px]="State === 'maximized' ? null : VisibleWidth"
+             [style.height.px]="State === 'maximized' ? null : VisibleHeight"
              [style.bottom.px]="State === 'maximized' ? null : PanelBottomPx">
 
             <!-- Resize handles (only in expanded, not maximized) -->
@@ -61,44 +106,47 @@
                      (mousedown)="OnResizeStart($event, 'top-left')"></div>
             }
 
-            <!-- Panel Header -->
-            <div class="chat-overlay-header">
-                <div class="chat-overlay-title">
-                    <i class="fa-solid fa-robot"></i>
-                    <span>AI Assistant</span>
-                </div>
-                <div class="chat-overlay-header-actions">
-                    <button
-                        class="chat-overlay-header-btn"
-                        title="New conversation"
-                        (click)="StartNewConversation()">
-                        <i class="fa-solid fa-plus"></i>
-                    </button>
-                    @if (ConversationId) {
+            <!-- During calls the session owns the only header and minimize action. -->
+            @if (!ShowingCall) {
+                <div class="chat-overlay-header">
+                    <div class="chat-overlay-title">
+                        <i class="fa-solid fa-robot"></i>
+                        <span>AI Assistant</span>
+                    </div>
+                    <div class="chat-overlay-header-actions">
                         <button
                             class="chat-overlay-header-btn"
-                            title="Open in full chat workspace"
-                            (click)="OnOpenFullChatWorkspace()">
-                            <i class="fa-solid fa-up-right-from-square"></i>
+                            title="New conversation"
+                            (click)="StartNewConversation()">
+                            <i class="fa-solid fa-plus"></i>
                         </button>
-                    }
-                    <button
-                        class="chat-overlay-header-btn"
-                        [title]="State === 'maximized' ? 'Restore size' : 'Maximize'"
-                        (click)="ToggleMaximize()">
-                        <i class="fa-solid" [class.fa-expand]="State !== 'maximized'" [class.fa-compress]="State === 'maximized'"></i>
-                    </button>
-                    <button
-                        class="chat-overlay-header-btn"
-                        title="Minimize"
-                        (click)="Collapse()">
-                        <i class="fa-solid fa-minus"></i>
-                    </button>
+                        @if (callId || ConversationId) {
+                            <button
+                                class="chat-overlay-header-btn"
+                                title="Open in full chat workspace"
+                                (click)="OnOpenFullChatWorkspace()">
+                                <i class="fa-solid fa-up-right-from-square"></i>
+                            </button>
+                        }
+                        <button
+                            class="chat-overlay-header-btn"
+                            [title]="State === 'maximized' ? 'Restore size' : 'Maximize'"
+                            (click)="ToggleMaximize()">
+                            <i class="fa-solid" [class.fa-expand]="State !== 'maximized'" [class.fa-compress]="State === 'maximized'"></i>
+                        </button>
+                        <button
+                            class="chat-overlay-header-btn"
+                            title="Minimize"
+                            aria-label="Minimize"
+                            (click)="Collapse()">
+                            <i class="fa-solid fa-minus" aria-hidden="true"></i>
+                        </button>
+                    </div>
                 </div>
-            </div>
+            }
 
             <!-- Active Record Context Bar (when viewing an entity record form) -->
-            @if (ActiveRecordContext; as ctx) {
+            @if (!ShowingCall && ActiveRecordContext; as ctx) {
                 <div class="chat-overlay-record-context-bar" role="status" aria-live="polite">
                     <div class="chat-overlay-context-main">
                         <i class="fa-solid fa-wand-magic-sparkles chat-overlay-context-icon" aria-hidden="true"></i>
@@ -153,7 +201,7 @@
             }
 
             <!-- Inline AI Assistant Context Bar (Docs / Slides / Sheets /ai or Ask AI) -->
-            @if (ActiveArtifactAiRequest; as aiReq) {
+            @if (!ShowingCall && ActiveArtifactAiRequest; as aiReq) {
                 <div class="chat-overlay-artifact-ai-bar" data-testid="overlay-artifact-ai-bar" role="region" aria-label="Inline AI Assistant context">
                     <div class="chat-overlay-artifact-ai-top">
                         <div class="chat-overlay-context-main">
@@ -200,9 +248,9 @@
                     [Provider]="Provider"
                     [environmentId]="EnvironmentId"
                     [currentUser]="CurrentUser"
-                    [conversationId]="ConversationId"
-                    [conversation]="Conversation"
-                    [isNewConversation]="IsNewConversation"
+                    [conversationId]="callId ?? ConversationId"
+                    [conversation]="callId ? null : Conversation"
+                    [isNewConversation]="!callId && IsNewConversation"
                     [pendingMessage]="PendingMessage"
                     [pendingAttachments]="PendingAttachments"
                     [pendingMessageConversationId]="PendingMessageConversationId"

@@ -224,7 +224,7 @@
             "Sequence": 7,
             "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
             "Title": "Track: Automate & Monitor",
-            "Body": "Track background jobs, scheduled list refreshes, workflow completions, and platform alerts right from **Notifications & Activity** in the top bar.",
+            "Body": "Track background jobs, scheduled list refreshes, workflow completions, and platform alerts right from **Notifications & Activity** in the top bar (or the navigation menu on mobile).",
             "Configuration": {
               "ShowProgress": true
             },
@@ -415,7 +415,7 @@
             "Configuration": {
               "Application": "Home"
             },
-            "Delivery": "Offer",
+            "Delivery": "Auto",
             "CooldownDays": 30,
             "Priority": 100,
             "Status": "Active"

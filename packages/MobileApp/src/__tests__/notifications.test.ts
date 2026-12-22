@@ -16,12 +16,25 @@ const state = vi.hoisted(() => ({
     tokenThrows: false,
     saveResult: true,
     currentUser: { ID: 'user-1' } as UserOrNull,
+    /** Whether `MJ: User Push Devices` exists in server metadata (Slice 0B). */
+    hasPushDevicesEntity: false,
+    /** Saved `MJ: User Push Devices` mock records. */
+    pushDevices: [] as Array<Record<string, unknown>>,
     /** What `UserInfoEngine.GetSetting` returns — i.e. what is already stored for this user. */
     storedValue: null as string | null,
     /** What `UserInfoEngine.SetSetting` was last asked to write. */
     lastSavedValue: null as string | null,
     /** Keys any code under test tried to DELETE — must stay empty; the UI role cannot delete. */
     deletedKeys: [] as string[],
+}));
+
+vi.mock('expo-constants', () => ({
+    default: {
+        expoConfig: {
+            slug: 'mj-mobile',
+            version: '6.3.0',
+        },
+    },
 }));
 
 vi.mock('@/data/preferences', () => {
@@ -45,12 +58,57 @@ vi.mock('expo-notifications', () => ({
 }));
 
 vi.mock('@memberjunction/core', () => {
+    class FakePushDevice {
+        ID = `dev-${state.pushDevices.length + 1}`;
+        UserID = '';
+        Platform = 'iOS';
+        Provider = 'Expo';
+        DeviceToken = '';
+        InstallationID: string | null = null;
+        AppSlug: string | null = null;
+        IsActive = true;
+        LastSeenAt = new Date();
+        LastError: string | null = null;
+        LatestResult = { CompleteMessage: 'push device save failed' };
+        NewRecord(): void {}
+        async Save(): Promise<boolean> {
+            if (!state.saveResult) return false;
+            const existingIdx = state.pushDevices.findIndex((d) => d.ID === this.ID);
+            if (existingIdx >= 0) {
+                state.pushDevices[existingIdx] = this as unknown as Record<string, unknown>;
+            } else {
+                state.pushDevices.push(this as unknown as Record<string, unknown>);
+            }
+            return true;
+        }
+    }
     class Metadata {
         get CurrentUser(): UserOrNull {
             return state.currentUser;
         }
+        EntityByName(name: string) {
+            if (name === 'MJ: User Push Devices' && state.hasPushDevicesEntity) {
+                return { Name: name };
+            }
+            return undefined;
+        }
+        async GetEntityObject() {
+            return new FakePushDevice();
+        }
     }
-    return { Metadata };
+    class RunView {
+        async RunView(params: { EntityName: string; ExtraFilter?: string }) {
+            if (params.EntityName === 'MJ: User Push Devices') {
+                const matched = state.pushDevices.filter((d) => {
+                    const inst = String(d.InstallationID ?? '');
+                    return params.ExtraFilter ? params.ExtraFilter.includes(inst) : true;
+                });
+                return { Success: true, Results: matched };
+            }
+            return { Success: true, Results: [] };
+        }
+    }
+    return { Metadata, RunView };
 });
 
 vi.mock('@memberjunction/core-entities', () => {
@@ -85,6 +143,8 @@ beforeEach(() => {
     state.tokenThrows = false;
     state.saveResult = true;
     state.currentUser = { ID: 'user-1' };
+    state.hasPushDevicesEntity = false;
+    state.pushDevices = [];
     state.storedValue = null;
     state.lastSavedValue = null;
     state.deletedKeys = [];
@@ -243,5 +303,41 @@ describe('UnregisterDeviceToken', () => {
         const map = savedMap();
         expect(map['other-device'].token).toBe('keep-me');
         expect(Object.keys(map)).toHaveLength(1);
+    });
+});
+
+describe('MJ: User Push Devices persistence (Slice 0B + 2B)', () => {
+    beforeEach(() => {
+        state.hasPushDevicesEntity = true;
+    });
+
+    it('creates an active MJ: User Push Devices row with Expo provider and normalized platform', async () => {
+        expect(await RegisterDeviceToken('ExponentPushToken[new-device]')).toBe(true);
+        expect(state.pushDevices).toHaveLength(1);
+        expect(state.pushDevices[0]).toMatchObject({
+            UserID: 'user-1',
+            Platform: 'iOS',
+            Provider: 'Expo',
+            DeviceToken: 'ExponentPushToken[new-device]',
+            AppSlug: 'mj-mobile',
+            IsActive: true,
+        });
+        expect(state.lastSavedValue).toBeNull();
+    });
+
+    it('upserts the same installation row on token refresh instead of creating duplicates', async () => {
+        expect(await RegisterDeviceToken('ExponentPushToken[v1]')).toBe(true);
+        expect(await RegisterDeviceToken('ExponentPushToken[v2]')).toBe(true);
+        expect(state.pushDevices).toHaveLength(1);
+        expect(state.pushDevices[0].DeviceToken).toBe('ExponentPushToken[v2]');
+        expect(state.pushDevices[0].IsActive).toBe(true);
+    });
+
+    it('soft-deactivates (IsActive=false) this device on UnregisterDeviceToken', async () => {
+        expect(await RegisterDeviceToken('ExponentPushToken[active]')).toBe(true);
+        expect(state.pushDevices[0].IsActive).toBe(true);
+
+        expect(await UnregisterDeviceToken()).toBe(true);
+        expect(state.pushDevices[0].IsActive).toBe(false);
     });
 });

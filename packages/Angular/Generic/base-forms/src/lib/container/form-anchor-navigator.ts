@@ -193,6 +193,15 @@ function resolveTargetSectionKey(
   if (!targetSectionKey && req.AnchorType === 'Section' && req.AnchorKey) {
     targetSectionKey = req.AnchorKey.trim();
   }
+  if (req.AnchorType === 'Section' && (targetSectionKey === '*' || targetSectionKey.toLowerCase() === 'first')) {
+    const firstPanel = host.GetAllChromePanels()[0];
+    if (firstPanel?.SectionKey) {
+      targetSectionKey = firstPanel.SectionKey;
+    } else {
+      const firstEl = hostEl.querySelector<HTMLElement>('mj-collapsible-panel[data-section-key], [data-section-key]');
+      targetSectionKey = firstEl?.getAttribute('data-section-key')?.trim() ?? '';
+    }
+  }
   if (!targetSectionKey && req.AnchorType === 'Field' && req.AnchorKey) {
     const fKeyLower = req.AnchorKey.trim().toLowerCase();
     for (const panel of host.GetAllChromePanels()) {
@@ -262,6 +271,12 @@ function locateTargetElement(
   if (req.AnchorType === 'Section') {
     const secKey = targetSectionKey || anchorKey;
     if (!secKey) return null;
+    if (secKey === '*' || secKey.toLowerCase() === 'first') {
+      return (
+        hostEl.querySelector<HTMLElement>('mj-collapsible-panel[data-section-key] .mj-forms-panel') ??
+        hostEl.querySelector<HTMLElement>('[data-section-key]')
+      );
+    }
     const escaped = escapeCssAttrValue(secKey);
     const exact =
       hostEl.querySelector<HTMLElement>(`mj-collapsible-panel[data-section-key="${escaped}"] .mj-forms-panel`) ??

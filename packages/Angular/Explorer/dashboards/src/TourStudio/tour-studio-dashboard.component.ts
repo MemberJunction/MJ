@@ -34,7 +34,7 @@ import {
   ResourceData,
   TourEngine,
 } from '@memberjunction/core-entities';
-import { GroupByUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseResourceComponent, SafeDetectChanges } from '@memberjunction/ng-shared';
 import { MJ_TOUR_HOST } from '@memberjunction/ng-tours';
 import { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
@@ -155,7 +155,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
   public SelectedTourSteps: MJTourStepEntity[] = [];
   public SelectedTourPaths: MJTourStepPathEntity[] = [];
   public SelectedTourVersions: MJTourVersionEntity[] = [];
-  public SelectedTourAssignedSurfaceIDs = new Set<string>();
+  public SelectedTourAssignedSurfaceIDs = new UUIDSet();
   public SelectedTourCapabilityWarnings: TourSurfaceCapabilityWarning[] = [];
   public SelectedStep: MJTourStepEntity | null = null;
   public SelectedStepType: MJTourStepTypeEntity | null = null;
@@ -254,9 +254,9 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
   public readonly PreviewModes: TourSessionGuideMode[] = ['Visual', 'Chat', 'Voice'];
 
   private stepTypeById = new Map<string, MJTourStepTypeEntity>();
-  private appById = new Map<string, MJApplicationEntity>();
-  private surfaceById = new Map<string, MJTourSurfaceEntity>();
-  private tourById = new Map<string, MJTourEntity>();
+  private appById = new UUIDMap<MJApplicationEntity>();
+  private surfaceById = new UUIDMap<MJTourSurfaceEntity>();
+  private tourById = new UUIDMap<MJTourEntity>();
   private pendingTourKeyFromQuery: string | null = null;
 
   public get Tabs(): TabConfig[] {
@@ -541,7 +541,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
   }
 
   public OnTourSelectById(tourId: string): void {
-    const found = this.tourById.get(tourId.toLowerCase());
+    const found = this.tourById.Get(tourId);
     if (found) {
       this.OpenTourInBuilder(found);
     }
@@ -585,10 +585,10 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
     this.SelectedTourVersions = this.Versions
       .filter((v) => UUIDsEqual(v.TourID, tour.ID))
       .sort((a, b) => b.VersionNumber - a.VersionNumber);
-    this.SelectedTourAssignedSurfaceIDs = new Set(
+    this.SelectedTourAssignedSurfaceIDs = new UUIDSet(
       this.SurfaceTours
         .filter((st) => UUIDsEqual(st.TourID, tour.ID))
-        .map((st) => st.SurfaceID.toLowerCase()),
+        .map((st) => st.SurfaceID),
     );
 
     const prevStepId = this.SelectedStep?.ID;
@@ -612,9 +612,12 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
 
   private rebuildIndexes(): void {
     this.stepTypeById = new Map(this.StepTypes.map((st) => [st.ID.toLowerCase(), st]));
-    this.appById = new Map(this.Applications.map((a) => [a.ID.toLowerCase(), a]));
-    this.surfaceById = new Map(this.Surfaces.map((s) => [s.ID.toLowerCase(), s]));
-    this.tourById = new Map(this.Tours.map((t) => [t.ID.toLowerCase(), t]));
+    this.appById = new UUIDMap<MJApplicationEntity>();
+    for (const a of this.Applications) this.appById.Set(a.ID, a);
+    this.surfaceById = new UUIDMap<MJTourSurfaceEntity>();
+    for (const s of this.Surfaces) this.surfaceById.Set(s.ID, s);
+    this.tourById = new UUIDMap<MJTourEntity>();
+    for (const t of this.Tours) this.tourById.Set(t.ID, t);
   }
 
   private rebuildCatalog(): void {
@@ -636,7 +639,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
       const tourVersions = versionsByTourId.Get(tour.ID) ?? [];
       const latestVersionNumber = tourVersions.reduce((max, v) => Math.max(max, v.VersionNumber), 0);
       const assignedSurfaces = (surfaceToursByTourId.Get(tour.ID) ?? [])
-        .map((st) => this.surfaceById.get(st.SurfaceID.toLowerCase()))
+        .map((st) => this.surfaceById.Get(st.SurfaceID))
         .filter((s): s is MJTourSurfaceEntity => s != null);
       const warnings = ComputeSurfaceCapabilityWarnings(tourSteps, this.stepTypeById, assignedSurfaces);
 
@@ -670,7 +673,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
 
       return {
         Tour: tour,
-        ApplicationName: tour.ApplicationID ? (this.appById.get(tour.ApplicationID.toLowerCase())?.Name ?? tour.Application) : null,
+        ApplicationName: tour.ApplicationID ? (this.appById.Get(tour.ApplicationID)?.Name ?? tour.Application) : null,
         StepCount: tourSteps.length,
         LatestVersionNumber: latestVersionNumber,
         AssignedSurfaces: assignedSurfaces,
@@ -806,10 +809,10 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
         }
         this.SurfaceTours = [...this.SurfaceTours, link];
       }
-      this.SelectedTourAssignedSurfaceIDs = new Set(
+      this.SelectedTourAssignedSurfaceIDs = new UUIDSet(
         this.SurfaceTours
           .filter((st) => UUIDsEqual(st.TourID, this.SelectedTour?.ID))
-          .map((st) => st.SurfaceID.toLowerCase()),
+          .map((st) => st.SurfaceID),
       );
       this.rebuildCatalog();
       this.applyCatalogFilters();
@@ -991,7 +994,14 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
         (p) => UUIDsEqual(p.FromStepID, step.ID) || UUIDsEqual(p.ToStepID, step.ID),
       );
       for (const path of relatedPaths) {
-        await path.Delete();
+        const pathDeleted = await path.Delete();
+        if (!pathDeleted) {
+          this.showBanner(
+            `Failed to remove branch edge before deleting step: ${path.LatestResult?.Message ?? 'Unknown error'}`,
+            'error',
+          );
+          return;
+        }
       }
       const deleted = await step.Delete();
       if (!deleted) {
@@ -1517,7 +1527,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
         .sort((a, b) => a.Sequence - b.Sequence)
         .map((m) => ({
           Membership: m,
-          Tour: this.tourById.get(m.TourID.toLowerCase()) ?? null,
+          Tour: this.tourById.Get(m.TourID) ?? null,
         }));
       return { Path: lp, Members: members };
     });
@@ -1536,7 +1546,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
     const userMap = new Map(this.Users.map((u) => [u.ID.toLowerCase(), u.Name]));
 
     this.OverrideViews = this.Overrides.map((ov) => {
-      const tour = this.tourById.get(ov.TourID.toLowerCase());
+      const tour = this.tourById.Get(ov.TourID);
       let targetLabel = 'All Users (Global)';
       if (ov.Scope === 'Role') {
         targetLabel = `Role: ${ov.RoleID ? (roleMap.get(ov.RoleID.toLowerCase()) ?? ov.RoleID) : '(none)'}`;
@@ -1563,7 +1573,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
 
   private recomputeAnalytics(): void {
     const tour =
-      (this.AnalyticsTourId ? this.tourById.get(this.AnalyticsTourId.toLowerCase()) : undefined) ??
+      (this.AnalyticsTourId ? this.tourById.Get(this.AnalyticsTourId) : undefined) ??
       this.SelectedTour ??
       this.Tours[0] ??
       null;
@@ -1749,7 +1759,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
     }
     const assignedSurfaces = this.SurfaceTours
       .filter((st) => UUIDsEqual(st.TourID, this.SelectedTour?.ID))
-      .map((st) => this.surfaceById.get(st.SurfaceID.toLowerCase()))
+      .map((st) => this.surfaceById.Get(st.SurfaceID))
       .filter((s): s is MJTourSurfaceEntity => s != null);
     this.SelectedTourCapabilityWarnings = ComputeSurfaceCapabilityWarnings(
       this.SelectedTourSteps,
@@ -1953,7 +1963,7 @@ export class TourStudioDashboardComponent extends BaseResourceComponent implemen
           if (!v.ok) return v.result;
           const candidates = this.Tours.map((t) => ({ ID: t.ID, TourKey: t.TourKey, Name: t.Name, Status: t.Status }));
           const match = ResolveTourByIdOrKeyOrName(v.value, candidates);
-          const tourEntity = match ? this.tourById.get(match.ID.toLowerCase()) : undefined;
+          const tourEntity = match ? this.tourById.Get(match.ID) : undefined;
           if (!tourEntity) {
             return { Success: false, ErrorMessage: BuildTourNotFoundError(v.value, candidates) };
           }

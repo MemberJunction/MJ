@@ -259,4 +259,83 @@ describe('MJTourHostComponent', () => {
     await fixture.componentInstance.Host.Stop('done');
     fixture.destroy();
   });
+
+  it('uses EligibleTourKeys instead of unfiltered Definitions when hiding Start next tour', async () => {
+    const fixture = TestBed.createComponent(HostWrapperTestComponent);
+    const chainedTour: TourDefinition = {
+      TourKey: 'core.chain',
+      Name: 'Chain Tour',
+      Status: 'Active',
+      PresenterClass: 'Embedded',
+      Steps: [
+        {
+          StepKey: 'summary',
+          Sequence: 10,
+          StepType: 'Modal',
+          Title: 'All done',
+          Configuration: { Variant: 'summary', NextTourKey: 'lists.create-refresh' },
+        },
+      ],
+    };
+    const restrictedTour: TourDefinition = {
+      TourKey: 'lists.create-refresh',
+      Name: 'Lists Tour',
+      Status: 'Active',
+      PresenterClass: 'Embedded',
+      Steps: [{ StepKey: 's1', Sequence: 10, StepType: 'Modal', Title: 'Lists' }],
+    };
+    fixture.componentInstance.Definitions = [chainedTour, restrictedTour];
+    fixture.detectChanges();
+
+    await fixture.componentInstance.Host.Start('core.chain', {
+      EligibleTourKeys: new Set(['core.chain']),
+    });
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Start next tour');
+    await fixture.componentInstance.Host.Stop('done');
+
+    await fixture.componentInstance.Host.Start('core.chain', {
+      EligibleTourKeys: new Set<string>(),
+    });
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Start next tour');
+    await fixture.componentInstance.Host.Stop('done');
+    fixture.destroy();
+  });
+
+  it('tears down presenter when paused while keeping ActiveSession alive, and remounts on Resume', async () => {
+    const fixture = TestBed.createComponent(HostWrapperTestComponent);
+    fixture.componentInstance.Definitions = [makeInlineTour()];
+    fixture.detectChanges();
+
+    await fixture.componentInstance.Host.Start('core.host-test');
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).not.toBeNull();
+
+    await fixture.componentInstance.Host.Pause();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).toBeNull();
+    expect(fixture.componentInstance.Host.ActiveSession).not.toBeNull();
+    const lastView = fixture.componentInstance.SessionChanges[fixture.componentInstance.SessionChanges.length - 1];
+    expect(lastView?.IsPaused).toBe(true);
+
+    await fixture.componentInstance.Host.Resume();
+    fixture.detectChanges();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mjt-embedded-card')).not.toBeNull();
+
+    await fixture.componentInstance.Host.Stop('done');
+    fixture.destroy();
+  });
 });

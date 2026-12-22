@@ -128,6 +128,159 @@ export interface ArtifactEvaluateAiFormulaOutput {
     Results: ArtifactAiFormulaCellResult[];
 }
 
+/** Input payload for `Artifact.ExportDocument`. */
+export interface ArtifactExportDocumentInput {
+    /** Target `MJ: Artifacts.ID` to export. */
+    ArtifactID: string;
+    /** Optional specific version number; defaults to the latest version. */
+    VersionNumber?: number | null;
+    /** Desired target format. When omitted, exports to the artifact's native or preserved source format. */
+    TargetFormat?: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv' | null;
+    /** Export fidelity mode: `'clean'` (default) or `'markup'` (native comments & tracked changes). */
+    ExportMode?: 'clean' | 'markup' | null;
+    /** When `true` (default in `'markup'` mode), includes anchored `MJ: Comments` threads as native comments. */
+    IncludeComments?: boolean | null;
+    /** When `true` (default in `'markup'` mode), includes pending suggestions as native tracked changes. */
+    IncludeSuggestions?: boolean | null;
+    /** Optional flag to include hidden slides when exporting presentations (defaults to `false`). */
+    IncludeHiddenSlides?: boolean | null;
+}
+
+/** Fidelity diagnostic notice returned by document export. */
+export interface ArtifactExportFidelityWarning {
+    Severity: 'info' | 'warning';
+    Code: string;
+    Count: number;
+    Message: string;
+}
+
+/** Fidelity and lossless pass-through summary for an exported artifact. */
+export interface ArtifactExportFidelityReport {
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    FileName: string;
+    UsedLosslessPatch: boolean;
+    PreservedPassThroughParts: string[];
+    HeadingsCount: number;
+    TablesCount: number;
+    ItemCount: number;
+    TrackedChangesCount: number;
+    CommentsCount: number;
+    RestoredMjBlocksCount: number;
+    RestoredDesignPresetID?: string | null;
+    Warnings: ArtifactExportFidelityWarning[];
+    SummaryText: string;
+}
+
+/** Output payload for `Artifact.ExportDocument`. */
+export interface ArtifactExportDocumentOutput {
+    /** Exported artifact ID. */
+    ArtifactID: string;
+    /** Exported version number. */
+    VersionNumber: number;
+    /** Suggested download filename including extension. */
+    FileName: string;
+    /** Canonical MIME type of the returned bytes. */
+    MimeType: string;
+    /** Resolved exported format. */
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** Base64-encoded exported file payload. */
+    Base64Bytes: string;
+    /** Raw payload byte length. */
+    SizeBytes: number;
+    /** True when the original source archive was patched losslessly instead of regenerated from scratch. */
+    UsedLosslessPatch: boolean;
+    /** Detailed fidelity and preserved pass-through summary. */
+    FidelityReport: ArtifactExportFidelityReport;
+}
+
+/** Input payload for `Artifact.ImportDocument`. */
+export interface ArtifactImportDocumentInput {
+    /** Original uploaded filename including extension (e.g., `'proposal.docx'`, `'model.xlsx'`, `'deck.odp'`). */
+    FileName: string;
+    /** Base64-encoded raw file bytes. */
+    Base64Bytes: string;
+    /** Optional MIME type hint; server detects format via magic bytes first. */
+    MimeType?: string | null;
+    /** Optional target collection ID to link the imported artifact into. */
+    CollectionID?: string | null;
+    /** Optional existing artifact ID to create a new version on (instead of creating a new artifact). */
+    ExistingArtifactID?: string | null;
+    /** Optional custom artifact title (defaults to filename stem). */
+    Title?: string | null;
+    /** Optional version comment recorded on the new `MJ: Artifact Versions` row. */
+    VersionComment?: string | null;
+    /** When `true` (default), imports native comments as `MJ: Comments` and tracked changes as `suggestions`. */
+    ImportCommentsAndSuggestions?: boolean;
+    /** When `true` (default), preserves original archive bytes for lossless `Patch*Bytes` round-trip export. */
+    PreserveSourceArchive?: boolean;
+}
+
+/** Fidelity diagnostic notice returned by document import/export operations. */
+export interface ArtifactTransferFidelityWarning {
+    /** Diagnostic severity (`'info' | 'warning'`). */
+    Severity: 'info' | 'warning';
+    /** Machine-readable diagnostic code. */
+    Code: string;
+    /** Number of affected elements or archive parts. */
+    Count: number;
+    /** Human-readable description. */
+    Message: string;
+}
+
+/** Fidelity and pass-through preservation summary for a single transferred document. */
+export interface ArtifactTransferFidelityReport {
+    /** Detected or exported format (`'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv'`). */
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** File name inspected or produced. */
+    FileName: string;
+    /** True when export patched an original preserved source archive byte-for-byte. */
+    UsedLosslessPatch: boolean;
+    /** Archive member paths preserved byte-for-byte from the source file. */
+    PreservedPassThroughParts: string[];
+    /** Heading count parsed or emitted. */
+    HeadingsCount: number;
+    /** Table count parsed or emitted. */
+    TablesCount: number;
+    /** Slide or worksheet count parsed or emitted. */
+    ItemCount: number;
+    /** Tracked changes / suggestions count imported or emitted. */
+    TrackedChangesCount: number;
+    /** Native comments count imported or emitted. */
+    CommentsCount: number;
+    /** Restored MJ live/frozen block count. */
+    RestoredMjBlocksCount: number;
+    /** Restored MJ design preset ID, if any. */
+    RestoredDesignPresetID?: string | null;
+    /** Detailed preservation notices and warnings. */
+    Warnings: ArtifactTransferFidelityWarning[];
+    /** Concise single-line human summary. */
+    SummaryText: string;
+}
+
+/** Output payload for `Artifact.ImportDocument`. */
+export interface ArtifactImportDocumentOutput {
+    /** Created or updated `MJ: Artifacts.ID`. */
+    ArtifactID: string;
+    /** Created `MJ: Artifact Versions.ID`. */
+    ArtifactVersionID: string;
+    /** Created version number. */
+    VersionNumber: number;
+    /** Resolved artifact display name. */
+    Name: string;
+    /** Resolved MJ Artifact Type name (`'Markdown Document' | 'Excel Spreadsheet' | 'Presentation'`). */
+    ArtifactTypeName: string;
+    /** Detected source file format. */
+    DetectedFormat: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    /** True when the original archive bytes were preserved for future lossless round-trip export. */
+    SourceArchivePreserved: boolean;
+    /** Number of anchored `MJ: Comments` threads created from native comments. */
+    ImportedCommentsCount: number;
+    /** Number of structured suggestions persisted from native tracked changes. */
+    ImportedSuggestionsCount: number;
+    /** Detailed fidelity summary. */
+    FidelityReport: ArtifactTransferFidelityReport;
+}
+
 export type ArtifactComplianceAuditDetailPrimitive = string | number | boolean | null | undefined;
 
 export type ArtifactComplianceAuditDetails = Record<
@@ -588,6 +741,294 @@ export interface GraphFindPathOutput {
     LimitReached?: boolean;
     /** True when one or both endpoints could not be traversed (e.g. inactive/deprecated entity under D45, Finding 320). */
     EndpointUnavailable?: boolean;
+}
+
+/** Per-artifact-type target format selection for bulk Library/Collection ZIP export. */
+export interface LibraryExportTargetFormats {
+    /** Format for `Markdown Document` artifacts (`'docx' | 'odt' | 'md'`). Defaults to preserved source or `'docx'`. */
+    Doc?: 'docx' | 'odt' | 'md' | null;
+    /** Format for `Excel Spreadsheet` artifacts (`'xlsx' | 'ods' | 'csv'`). Defaults to preserved source or `'xlsx'`. */
+    Sheet?: 'xlsx' | 'ods' | 'csv' | null;
+    /** Format for `Presentation` artifacts (`'pptx' | 'odp'`). Defaults to preserved source or `'pptx'`. */
+    Slide?: 'pptx' | 'odp' | null;
+}
+
+/** Input payload for `Library.ExportCollection`. */
+export interface LibraryExportCollectionInput {
+    /** Root `MJ: Collections.ID` to export. Omit to export the entire readable Library. */
+    CollectionID?: string | null;
+    /** When `true` (default), recursively includes nested subcollections and preserves folder paths. */
+    IncludeSubcollections?: boolean | null;
+    /** Optional explicit list of `MJ: Artifacts.ID` values to export instead of walking a collection. */
+    ArtifactIDs?: string[] | null;
+    /** Per-type target export formats. */
+    TargetFormats?: LibraryExportTargetFormats | null;
+    /** `'clean'` (default) or `'markup'` (includes anchored comments & tracked changes). */
+    ExportMode?: 'clean' | 'markup' | null;
+    /** When `true` (default), writes `.mj-library-manifest.json` inside the ZIP root. */
+    IncludeManifest?: boolean | null;
+}
+
+/** Manifest record describing a single artifact exported inside a Library ZIP archive. */
+export interface LibraryExportItemSummary {
+    ArtifactID: string;
+    Name: string;
+    ArchivePath: string;
+    Format: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv';
+    VersionNumber: number;
+    UsedLosslessPatch: boolean;
+    SizeBytes: number;
+    CommentsCount: number;
+    TrackedChangesCount: number;
+}
+
+/** Output payload for `Library.ExportCollection`. */
+export interface LibraryExportCollectionOutput {
+    /** Suggested ZIP download filename. */
+    FileName: string;
+    /** Always `'application/zip'`. */
+    MimeType: string;
+    /** Base64-encoded ZIP archive bytes. */
+    ZipBase64Bytes: string;
+    /** Raw ZIP archive byte length. */
+    SizeBytes: number;
+    /** Number of artifacts successfully exported. */
+    ExportedCount: number;
+    /** Number of artifacts exported via lossless `Patch*Bytes` round-trip. */
+    LosslessPatchedCount: number;
+    /** Number of unauthorized artifacts skipped safely under `ArtifactPermissionEngine`. */
+    SkippedUnauthorizedCount: number;
+    /** Number of artifacts that failed to export with a non-fatal error. */
+    FailedCount: number;
+    /** Number of nested collection folders represented inside the archive. */
+    CollectionsIncludedCount: number;
+    /** Per-artifact export details. */
+    Items: LibraryExportItemSummary[];
+    /** Non-fatal warnings (e.g., skipped artifacts or fallback conversions). */
+    Warnings: string[];
+}
+
+/** Single uploaded file entry for recursive folder import into MJ Library collections. */
+export interface LibraryImportFileEntry {
+    /** Folder-relative path inside the selected root (e.g., `'Q4 Plan/Finance/budget.xlsx'`). */
+    RelativePath: string;
+    /** Original filename including extension. */
+    FileName: string;
+    /** Base64-encoded raw file bytes. */
+    Base64Bytes: string;
+    /** Optional MIME type hint. */
+    MimeType?: string | null;
+}
+
+/** Input payload for `Library.ImportFolder`. */
+export interface LibraryImportFolderInput {
+    /** Optional parent `MJ: Collections.ID` under which imported folders are created. */
+    TargetCollectionID?: string | null;
+    /** Explicit list of files with relative folder paths (e.g. from `webkitdirectory` or drag-and-drop). */
+    Files?: LibraryImportFileEntry[] | null;
+    /** Optional base64-encoded ZIP archive containing nested folders and Office/ODF/text files. */
+    ZipBase64Bytes?: string | null;
+    /** Behavior when an artifact with the same name already exists in the destination collection. */
+    ConflictPolicy: 'Skip' | 'NewVersion' | 'Rename';
+    /** When `true` (default), imports native Office/ODF comments and tracked changes. */
+    ImportCommentsAndSuggestions?: boolean | null;
+    /** When `true` (default), preserves original archive bytes for future lossless round-trip export. */
+    PreserveSourceArchive?: boolean | null;
+}
+
+/** Per-file outcome returned by `Library.ImportFolder`. */
+export interface LibraryImportFileResult {
+    /** Normalized folder-relative source path. */
+    RelativePath: string;
+    /** Original filename. */
+    FileName: string;
+    /** Import outcome status. */
+    Status: 'Imported' | 'UpdatedVersion' | 'Renamed' | 'Skipped' | 'Failed';
+    /** Created or updated `MJ: Artifacts.ID` (when not skipped/failed). */
+    ArtifactID?: string | null;
+    /** Created `MJ: Artifact Versions.ID` (when not skipped/failed). */
+    ArtifactVersionID?: string | null;
+    /** Destination `MJ: Collections.ID` (when linked to a folder collection). */
+    CollectionID?: string | null;
+    /** Detected format. */
+    DetectedFormat?: 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'md' | 'csv' | null;
+    /** Number of imported native comments. */
+    ImportedCommentsCount: number;
+    /** Number of imported native tracked changes/suggestions. */
+    ImportedSuggestionsCount: number;
+    /** Number of preserved pass-through archive parts recorded. */
+    PreservedPartsCount: number;
+    /** Optional error or skip reason message. */
+    Message?: string | null;
+}
+
+/** Output payload for `Library.ImportFolder`. */
+export interface LibraryImportFolderOutput {
+    /** Total files discovered inside the upload or ZIP archive. */
+    TotalFiles: number;
+    /** Files created as new artifacts (including renamed copies). */
+    ImportedCount: number;
+    /** Existing artifacts updated with a new version under `'NewVersion'` policy. */
+    UpdatedVersionCount: number;
+    /** Files skipped cleanly (unsupported extension, manifest, or `'Skip'` conflict). */
+    SkippedCount: number;
+    /** Files that failed to import. */
+    FailedCount: number;
+    /** Number of new nested `MJ: Collections` rows created for folder paths. */
+    CollectionsCreated: number;
+    /** Number of existing `MJ: Collections` rows reused for folder paths. */
+    CollectionsReused: number;
+    /** Per-file transfer results in deterministic path order. */
+    Results: LibraryImportFileResult[];
+    /** Aggregate fidelity summary across all imported files. */
+    FidelitySummary: string;
+}
+
+/** Supported messaging platform names (matching CommunicationProvider.Name). */
+export type MessagingAppsPlatform = 'Microsoft Teams' | 'Slack';
+
+/** A validation problem on one input field of `MessagingApps.Save`. */
+export interface MessagingAppsFieldError {
+  Field: string;
+  Message: string;
+}
+
+/** Organization-wide Teams publisher details. */
+export interface MessagingAppsPublisherDetails {
+  PublisherName: string;
+  WebsiteURL: string;
+  PrivacyURL: string;
+  TermsURL: string;
+  DefaultTenantID?: string | null;
+  AccentColor?: string | null;
+}
+
+/** Live runtime state of one messaging app on this server. */
+export interface MessagingAppsAppState {
+  AppID: string;
+  WebhookPath: string | null;
+  State: 'Running' | 'Disabled' | 'Failed';
+  Reason?: string | null;
+}
+
+/** Provider-specific configuration of a MessagingApp. */
+export interface MessagingAppsConfiguration {
+  AppVersion?: string | null;
+  ShortName?: string | null;
+  FullName?: string | null;
+  ShortDescription?: string | null;
+  FullDescription?: string | null;
+  Scopes?: Array<'personal' | 'team' | 'groupChat'> | null;
+  RequestFileUploadPermission?: boolean | null;
+  SendArtifactFiles?: boolean | null;
+  SocketMode?: boolean | null;
+}
+
+/** Runtime status of one messaging provider on this server. */
+export interface MessagingAppsProviderInfo {
+  ProviderID: string;
+  ProviderName: string;
+  Enabled: boolean;
+  EndpointBaseURL: string | null;
+  States: MessagingAppsAppState[];
+}
+
+/** Input of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusInput {}
+
+/** Output of `MessagingApps.GetStatus`. */
+export interface MessagingAppsGetStatusOutput {
+  Providers: MessagingAppsProviderInfo[];
+  PublisherDetails: MessagingAppsPublisherDetails | null;
+  MissingPublisherFields: string[];
+}
+
+/** Input of `MessagingApps.VerifyCredentials`. With `AppID`, omitted fields use stored credentials. */
+export interface MessagingAppsVerifyCredentialsInput {
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  AppID?: string | null;
+  ExternalAppID?: string | null;
+  TenantID?: string | null;
+  ClientSecret?: string | null;
+  BotToken?: string | null;
+}
+
+/** Output of `MessagingApps.VerifyCredentials`. */
+export interface MessagingAppsVerifyCredentialsOutput {
+  Success: boolean;
+  Message: string;
+}
+
+/** Input of `MessagingApps.Save`. */
+export interface MessagingAppsSaveInput {
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  Name: string;
+  ExternalAppID: string;
+  RoutingMode?: 'All Agents' | 'Assigned Agents' | null;
+  /** Agent IDs served when RoutingMode is Assigned Agents (first or DefaultAgentID is marked IsDefault). */
+  AgentIDs?: string[] | null;
+  DefaultAgentID?: string | null;
+  IsDefault?: boolean | null;
+  Status?: 'Active' | 'Disabled' | null;
+  WebhookPath?: string | null;
+  /** Teams: tenant GUID or botframework.com. Empty on update keeps stored value. */
+  TenantID?: string | null;
+  /** Teams: client secret. Empty on update keeps stored value. */
+  ClientSecret?: string | null;
+  /** Slack: bot token (xoxb-). Empty on update keeps stored value. */
+  BotToken?: string | null;
+  /** Slack: signing secret. Empty on update keeps stored value. */
+  SigningSecret?: string | null;
+  /** Slack: app-level token (xapp-) for Socket Mode. Empty on update keeps stored value. */
+  AppToken?: string | null;
+  Configuration?: MessagingAppsConfiguration | null;
+}
+
+/** Output of `MessagingApps.Save`. */
+export interface MessagingAppsSaveOutput {
+  Success: boolean;
+  Errors: MessagingAppsFieldError[];
+  AppID: string | null;
+  WebhookPath: string | null;
+  EndpointURL: string | null;
+}
+
+/** Input of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestInput {
+  /** Existing app ID. Required for Teams packages; optional for Slack new-app manifest previews. */
+  AppID?: string | null;
+  CommunicationProviderID?: string | null;
+  ProviderName?: MessagingAppsPlatform | null;
+  AgentIDs?: string[] | null;
+  Name?: string | null;
+  ShortDescription?: string | null;
+  FullDescription?: string | null;
+  SendArtifactFiles?: boolean | null;
+  SocketMode?: boolean | null;
+}
+
+/** Output of `MessagingApps.BuildManifest`. */
+export interface MessagingAppsBuildManifestOutput {
+  ProviderName: string;
+  /** Teams: zip file name. */
+  FileName?: string | null;
+  /** Teams: base64-encoded app package zip. */
+  ZipBase64?: string | null;
+  /** Teams: incremented package version saved on the app. */
+  AppVersion?: string | null;
+  /** Slack: manifest JSON string. */
+  ManifestJSON?: string | null;
+  /** Slack: prefilled Slack app creation URL. */
+  CreateAppURL?: string | null;
+  /** Slack: reserved webhook path for the new app. */
+  WebhookPath?: string | null;
+  /** Slack: public request URL (null in Socket Mode). */
+  RequestURL?: string | null;
+  /** Slack: public agent icon URL if available. */
+  IconURL?: string | null;
 }
 
 /** The control action to apply to a running/paused experiment session. */
@@ -2592,6 +3033,40 @@ export class ArtifactEvaluateAiFormulaOperation extends BaseRemotableOperation<A
 }
 
 // ============================================================
+// Artifact.ExportDocument — Export Artifact Document
+// ============================================================
+/**
+ * Export Artifact Document
+ * Exports an authorized MJ Artifact to Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv), using lossless surgical Patch*Bytes when a matching preserved source archive exists and emitting native comments/tracked changes in markup mode. Implemented by ArtifactExportDocumentServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Artifact.ExportDocument'. This generated base provides the typed contract only (client-safe).
+ */
+export class ArtifactExportDocumentOperation extends BaseRemotableOperation<ArtifactExportDocumentInput, ArtifactExportDocumentOutput> {
+    public readonly OperationKey = "Artifact.ExportDocument";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "artifact:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d1e0fe4c3b1b9ab7";
+}
+
+// ============================================================
+// Artifact.ImportDocument — Import Document Into Artifact
+// ============================================================
+/**
+ * Import Document Into Artifact
+ * Imports an Office OpenXML (.docx, .xlsx, .pptx), OpenDocument (.odt, .ods, .odp), Markdown (.md), or CSV (.csv) file into a governed MJ Artifact, preserving the source binary archive for lossless round-trip export and importing native comments and tracked changes. Implemented by ArtifactImportDocumentServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Artifact.ImportDocument'. This generated base provides the typed contract only (client-safe).
+ */
+export class ArtifactImportDocumentOperation extends BaseRemotableOperation<ArtifactImportDocumentInput, ArtifactImportDocumentOutput> {
+    public readonly OperationKey = "Artifact.ImportDocument";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiredScope = "artifact:edit";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_afbd7ea3a8b916c0";
+}
+
+// ============================================================
 // Artifact.LogComplianceAudit — Log Artifact Compliance Audit
 // ============================================================
 /**
@@ -2954,6 +3429,104 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
+}
+
+// ============================================================
+// Library.ExportCollection — Export Library Collection Archive
+// ============================================================
+/**
+ * Export Library Collection Archive
+ * Recursively exports a Library or nested MJ Collection tree (or explicit artifact list) into a single ZIP archive preserving folder hierarchy, lossless Patch*Bytes round-trip fidelity, permission filtering, and .mj-library-manifest.json with live progress updates. Implemented by LibraryExportCollectionServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Library.ExportCollection'. This generated base provides the typed contract only (client-safe).
+ */
+export class LibraryExportCollectionOperation extends BaseRemotableOperation<LibraryExportCollectionInput, LibraryExportCollectionOutput> {
+    public readonly OperationKey = "Library.ExportCollection";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "artifact:read";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_34ca03e9221b7b42";
+}
+
+// ============================================================
+// Library.ImportFolder — Import Folder Into Library
+// ============================================================
+/**
+ * Import Folder Into Library
+ * Recursively imports a folder tree of files or a ZIP archive into nested MJ Collections with conflict handling (Skip, NewVersion, Rename), lossless source archive preservation, native comments/tracked changes import, and live progress updates. Implemented by LibraryImportFolderServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Library.ImportFolder'. This generated base provides the typed contract only (client-safe).
+ */
+export class LibraryImportFolderOperation extends BaseRemotableOperation<LibraryImportFolderInput, LibraryImportFolderOutput> {
+    public readonly OperationKey = "Library.ImportFolder";
+    public readonly ExecutionMode = 'LongRunning' as const;
+    public readonly RequiredScope = "artifact:edit";
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_0beed79ef7b21067";
+}
+
+// ============================================================
+// MessagingApps.BuildManifest — Build Messaging App Manifest
+// ============================================================
+/**
+ * Build Messaging App Manifest
+ * Builds a Teams app package zip (incrementing its AppVersion) or a Slack app manifest JSON and creation link. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsBuildManifestServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.BuildManifest'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsBuildManifestOperation extends BaseRemotableOperation<MessagingAppsBuildManifestInput, MessagingAppsBuildManifestOutput> {
+    public readonly OperationKey = "MessagingApps.BuildManifest";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_958cfc9ea3c86c52";
+}
+
+// ============================================================
+// MessagingApps.GetStatus — Get Messaging Apps Status
+// ============================================================
+/**
+ * Get Messaging Apps Status
+ * Returns server extension status, public endpoint base URLs, live app states per messaging Communication Provider, and Teams publisher details. Needs read permission on MJ: Messaging Apps. Implemented by MessagingAppsGetStatusServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.GetStatus'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsGetStatusOperation extends BaseRemotableOperation<MessagingAppsGetStatusInput, MessagingAppsGetStatusOutput> {
+    public readonly OperationKey = "MessagingApps.GetStatus";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_8427bd25e798559d";
+}
+
+// ============================================================
+// MessagingApps.Save — Save Messaging App
+// ============================================================
+/**
+ * Save Messaging App
+ * Validates and atomically saves a MessagingApp, its MessagingAppAgent assignments, and its encrypted Credential as the caller. Implemented by MessagingAppsSaveServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.Save'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsSaveOperation extends BaseRemotableOperation<MessagingAppsSaveInput, MessagingAppsSaveOutput> {
+    public readonly OperationKey = "MessagingApps.Save";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_d662e144c8af2aa7";
+}
+
+// ============================================================
+// MessagingApps.VerifyCredentials — Verify Messaging App Credentials
+// ============================================================
+/**
+ * Verify Messaging App Credentials
+ * Verifies Teams or Slack app credentials server-side without exposing secrets. With AppID, empty fields use stored credentials. Needs create or update permission on MJ: Messaging Apps. Implemented by MessagingAppsVerifyCredentialsServerOperation in @memberjunction/server.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'MessagingApps.VerifyCredentials'. This generated base provides the typed contract only (client-safe).
+ */
+export class MessagingAppsVerifyCredentialsOperation extends BaseRemotableOperation<MessagingAppsVerifyCredentialsInput, MessagingAppsVerifyCredentialsOutput> {
+    public readonly OperationKey = "MessagingApps.VerifyCredentials";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_be465f2ef15ae944";
 }
 
 // ============================================================

@@ -11,6 +11,16 @@
       "Priority": 80,
       "DefaultGuideMode": "Visual",
       "AllowAgentActions": false,
+      "AudienceFilter": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "user.Roles",
+            "operator": "contains",
+            "value": "Developer"
+          }
+        ]
+      },
       "Goal": {
         "Type": "Navigation",
         "Description": "Administrator reviews identity, roles, entity CRUD permissions, and scoped API keys."
@@ -166,6 +176,16 @@
       "Priority": 75,
       "DefaultGuideMode": "Visual",
       "AllowAgentActions": false,
+      "AudienceFilter": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "user.Roles",
+            "operator": "contains",
+            "value": "Developer"
+          }
+        ]
+      },
       "Goal": {
         "Type": "Navigation",
         "Description": "Administrator inspects Health Observatory probes, diagnostics bundles, and version history."
@@ -303,6 +323,16 @@
       "Priority": 75,
       "DefaultGuideMode": "Visual",
       "AllowAgentActions": false,
+      "AudienceFilter": {
+        "logic": "and",
+        "filters": [
+          {
+            "field": "user.Roles",
+            "operator": "contains",
+            "value": "Developer"
+          }
+        ]
+      },
       "Goal": {
         "Type": "Navigation",
         "Description": "Builder explores Component Studio, Theme Studio, and Login Studio."

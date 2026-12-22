@@ -113,6 +113,11 @@ describe('SpotlightStepRenderer', () => {
     fixture.componentInstance.DismissRequested.subscribe(dismissSpy);
     fixture.componentInstance.StepSelected.subscribe(stepSelectedSpy);
 
+    const footerButtons = Array.from(
+      fixture.nativeElement.querySelectorAll('.mjt-footer-actions button') as NodeListOf<HTMLButtonElement>,
+    ).map((btn) => btn.textContent?.trim());
+    expect(footerButtons).toEqual(['Continue', 'Previous', 'Skip tour']);
+
     const backBtn = fixture.nativeElement.querySelector('button[variant="secondary"]') as HTMLButtonElement;
     const nextBtn = fixture.nativeElement.querySelector('button[variant="primary"]') as HTMLButtonElement;
     const dismissBtn = fixture.nativeElement.querySelector('button[variant="flat"]') as HTMLButtonElement;

@@ -20,6 +20,24 @@ import {
 } from './template-utils';
 
 /**
+ * Interpolates `{{Context...}}` template placeholders in any string (step copy,
+ * anchor fields, or start-location templates) using linear-time scanning.
+ */
+export function InterpolateContextTemplate(
+    input: string,
+    context: Record<string, unknown>,
+): string {
+    if (!input || !input.includes('{{')) {
+        return input;
+    }
+    return InterpolateDoubleBraceString(input, (rawPath) => {
+        const path = StripContextPrefix(rawPath);
+        const value = readNestedPath(context, path) ?? readNestedPath(context, rawPath);
+        return value == null ? '' : String(value);
+    });
+}
+
+/**
  * Interpolates `{{Context...}}` template placeholders in an anchor descriptor
  * (e.g. `"Entity": "{{Context.Record.EntityName}}"`).
  */
@@ -27,16 +45,8 @@ export function InterpolateAnchorTemplate(
     anchor: ITourAnchor,
     context: Record<string, unknown>,
 ): ITourAnchor {
-    const resolveStr = (val?: string): string | undefined => {
-        if (!val || !val.includes('{{')) {
-            return val;
-        }
-        return InterpolateDoubleBraceString(val, (rawPath) => {
-            const path = StripContextPrefix(rawPath);
-            const value = readNestedPath(context, path) ?? readNestedPath(context, rawPath);
-            return value == null ? '' : String(value);
-        });
-    };
+    const resolveStr = (val?: string): string | undefined =>
+        val ? InterpolateContextTemplate(val, context) : val;
 
     return {
         ...anchor,

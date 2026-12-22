@@ -4,7 +4,7 @@ import {
   MJUserViewEntityExtended,
   UserInfoEngine,
 } from '@memberjunction/core-entities';
-import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   FindViewTypeConfigEntry,
   ResolveViewTypePreviewMotif,
@@ -681,19 +681,17 @@ export function ResolveSavedViewByIdOrName(
   input: string,
   models: readonly SavedViewCardModel[]
 ): SavedViewCardModel | null {
+  const matches = FindSavedViewMatches(input, models);
+  return matches.length === 1 ? matches[0] : null;
+}
+
+/** Preserve ties so callers can ask for an ID instead of opening an arbitrary first match. */
+export function FindSavedViewMatches(input: string, models: readonly SavedViewCardModel[]): SavedViewCardModel[] {
   const trimmed = input.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const normalizedTarget = NormalizeUUID(trimmed);
-  const byId = models.find((m) => NormalizeUUID(m.ID) === normalizedTarget);
-  if (byId) {
-    return byId;
-  }
+  if (!trimmed) return [];
+  const byId = models.find(m => UUIDsEqual(m.ID, trimmed));
+  if (byId) return [byId];
   const lowered = trimmed.toLowerCase();
-  const byExactName = models.find((m) => m.Name.toLowerCase() === lowered);
-  if (byExactName) {
-    return byExactName;
-  }
-  return models.find((m) => m.Name.toLowerCase().includes(lowered)) ?? null;
+  const exact = models.filter(m => m.Name.trim().toLowerCase() === lowered);
+  return exact.length ? exact : models.filter(m => m.Name.toLowerCase().includes(lowered));
 }

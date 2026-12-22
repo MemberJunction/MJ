@@ -83,9 +83,10 @@ export class MJTourVersionEntityServer extends MJTourVersionEntity {
         if (this.IsSaved) {
             const defField = this.GetFieldByName('Definition');
             const versionNumField = this.GetFieldByName('VersionNumber');
-            if (defField?.Dirty || versionNumField?.Dirty) {
+            const hashField = this.GetFieldByName('ContentHash');
+            if (defField?.Dirty || versionNumField?.Dirty || hashField?.Dirty) {
                 const msg =
-                    'MJ: Tour Versions rows are immutable: Definition and VersionNumber cannot be modified after creation.';
+                    'MJ: Tour Versions rows are immutable: Definition, VersionNumber, and ContentHash cannot be modified after creation.';
                 this.RegisterResultHistoryEntry(buildRefusalResult('update', msg));
                 return false;
             }

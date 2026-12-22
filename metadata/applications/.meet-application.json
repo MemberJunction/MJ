@@ -10,25 +10,24 @@
       "Status": "Active",
       "DefaultNavItems": [
         {
-          "Label": "Meet Home",
-          "Icon": "fa-solid fa-video",
+          "Label": "Meetings",
+          "Icon": "fa-solid fa-calendar-days",
           "ResourceType": "Custom",
           "DriverClass": "MeetingsResource",
-          "isDefault": true
+          "isDefault": true,
+          "Configuration": {
+            "View": "home"
+          }
         },
         {
-          "Label": "Conversation Console",
-          "Icon": "fa-solid fa-headset",
+          "Label": "Library",
+          "Icon": "fa-solid fa-photo-film",
           "ResourceType": "Custom",
-          "DriverClass": "HumanHandoffConsoleResource",
-          "isDefault": false
-        },
-        {
-          "Label": "Operations",
-          "Icon": "fa-solid fa-chart-line",
-          "ResourceType": "Custom",
-          "DriverClass": "TelephonyOperationsDashboard",
-          "isDefault": false
+          "DriverClass": "MeetLibraryResource",
+          "isDefault": false,
+          "Configuration": {
+            "View": "library"
+          }
         }
       ]
     },
@@ -70,6 +69,10 @@
           },
           "primaryKey": {
             "ID": "D46EE69E-ED53-4B34-A702-4A4EF2BF3352"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:21.486Z",
+            "checksum": "56a8def0944390a4c1ac90006cd5ce1c07c68f2411871f827db776167f334bd8"
           }
         },
         {
@@ -107,6 +110,10 @@
           },
           "primaryKey": {
             "ID": "9AD850AB-FE50-4616-8FD9-36D1E17A016B"
+          },
+          "sync": {
+            "lastModified": "2026-12-17T18:27:21.513Z",
+            "checksum": "b4c6d566c0a574ff26ed85c515becbc5409bda98be47dd3ce084540fedb279fb"
           }
         }
       ]
@@ -115,8 +122,8 @@
       "ID": "4FBD1C76-BE86-448D-815F-42100DCEC010"
     },
     "sync": {
-      "lastModified": "2026-12-10T03:04:57.915Z",
-      "checksum": "1fabcaa4ef7ea0eb8b866628b0b010d28e99e62c04aa8fc4c697c428913c270e"
+      "lastModified": "2026-12-17T18:27:21.363Z",
+      "checksum": "b260a235d940247c50c9f54a16b80fa603cd5fc8810a2e1393b6efa4272459a8"
     }
   }
 ]

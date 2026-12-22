@@ -46,17 +46,15 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           </span>
         </div>
         <div class="mjt-footer-actions">
-          @if (!IsLastStep) {
-            <button
-              type="button"
-              mjButton
-              variant="flat"
-              [disabled]="!!Session.IsTransitioning"
-              (click)="OnDismiss()"
-            >
-              {{ DismissLabel }}
-            </button>
-          }
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            [disabled]="!!Session.IsTransitioning"
+            (click)="OnNext()"
+          >
+            {{ Session.IsTransitioning ? 'Loading…' : NextLabel }}
+          </button>
           @if (Session.CanGoBack) {
             <button
               type="button"
@@ -68,15 +66,17 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               {{ BackLabel }}
             </button>
           }
-          <button
-            type="button"
-            mjButton
-            variant="primary"
-            [disabled]="!!Session.IsTransitioning"
-            (click)="OnNext()"
-          >
-            {{ Session.IsTransitioning ? 'Loading…' : NextLabel }}
-          </button>
+          @if (!IsLastStep) {
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnDismiss()"
+            >
+              {{ DismissLabel }}
+            </button>
+          }
         </div>
       </div>
     </div>

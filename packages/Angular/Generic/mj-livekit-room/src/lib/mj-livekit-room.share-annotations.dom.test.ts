@@ -202,7 +202,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     hintSelect.value = 'motion';
     hintSelect.dispatchEvent(new Event('change'));
 
-    (query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement).click();
+    // MJ Meet 2.0 has ONE Share button (the dock's); the binding's share request runs the same policy + takeover path.
+    await f.componentInstance.OnRequestScreenShare();
     f.detectChanges();
 
     const dialog = query(f, '[data-testid="share-takeover-dialog"]') as HTMLElement;
@@ -217,7 +218,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
 
     // Confirm takeover starts screen share with IncludeAudio + ContentHint
-    (query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement).click();
+    // MJ Meet 2.0 has ONE Share button (the dock's); the binding's share request runs the same policy + takeover path.
+    await f.componentInstance.OnRequestScreenShare();
     f.detectChanges();
     (query(f, '[data-testid="share-takeover-confirm"]') as HTMLButtonElement).click();
     await Promise.resolve();
@@ -241,8 +243,8 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     });
     f.detectChanges();
 
-    const shareBtn = query(f, '[data-testid="mj-share-screen-action"]') as HTMLButtonElement;
-    expect(shareBtn.disabled).toBe(true);
+    // The dock's one Share control is gated off for a non-host under HostOnly.
+    expect(f.componentInstance.CanLocalShareScreen).toBe(false);
     expect(query(f, '[data-testid="mj-share-policy-locked-notice"]')).not.toBeNull();
     expect(query(f, '[data-testid="annotate-locked-badge"]')).not.toBeNull();
 
@@ -315,5 +317,57 @@ describe('MJLiveKitRoomComponent SharePolicy, Takeover Dialog & Annotations (DOM
     (query(f, '[data-testid="host-allow-annotations-toggle"]') as HTMLButtonElement).click();
     await Promise.resolve();
     expect(fake.setAllowAnnotations).toHaveBeenCalledWith(false);
+  });
+
+  it('honors optional BeforeScreenShareRequest pre-flight hook and ToggleScreenShare() for Electron desktop hosts', async () => {
+    const fake = makeRoomController({
+      Status: 'connected',
+      RoomName: 'desktop-voice',
+      Local: makeParticipant('local-user', { IsLocal: true }),
+      Remote: [],
+      ActiveSpeakerIdentities: [],
+      LocalMedia: { MicrophoneEnabled: true, CameraEnabled: false, ScreenShareEnabled: false },
+      AudioPlaybackBlocked: false,
+      NoiseFilterEnabled: false,
+      BackgroundEffect: { Kind: 'none' },
+      E2EEEnabled: false,
+      SharePolicy: 'Everyone',
+      AllowAnnotations: true,
+    });
+
+    const preflight = vi.fn<() => Promise<boolean>>();
+    const f = renderComponentFixture(MJLiveKitRoomComponent, {
+      providers: [
+        { provide: LIVEKIT_ROOM_CONTROLLER_FACTORY, useValue: () => fake.controller },
+        { provide: LOCAL_MEDIA_CONTROLLER_FACTORY, useValue: () => makeLocalMediaController() },
+      ],
+      inputs: {
+        Mode: 'join',
+        RoomName: 'desktop-voice',
+        AutoStart: false,
+        BeforeScreenShareRequest: preflight,
+      },
+    });
+    f.componentInstance.ServerUrl = 'wss://lk.example.test';
+    f.componentInstance.Token = 'tok';
+    f.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+    f.detectChanges();
+    await Promise.resolve();
+    fake.events.Emit('stateChanged', fake.state.value);
+    f.detectChanges();
+
+    // When host pre-flight rejects (e.g., macOS Screen Recording TCC denied), screen share does not start
+    preflight.mockResolvedValueOnce(false);
+    await f.componentInstance.ToggleScreenShare();
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(fake.setScreenShareEnabled).not.toHaveBeenCalled();
+
+    // When host pre-flight allows, ToggleScreenShare proceeds to SetScreenShareEnabled(true, ...)
+    preflight.mockResolvedValueOnce(true);
+    await f.componentInstance.ToggleScreenShare();
+    expect(preflight).toHaveBeenCalledTimes(2);
+    expect(fake.setScreenShareEnabled).toHaveBeenCalledWith(true, { IncludeAudio: false, ContentHint: 'detail' });
+
+    f.destroy();
   });
 });

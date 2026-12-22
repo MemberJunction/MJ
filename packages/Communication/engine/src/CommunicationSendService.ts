@@ -5,6 +5,7 @@ import {
   BaseCommunicationSender,
   BlockedRecipient,
   CommunicationEngineBase,
+  CommunicationJsonObject,
   ComplianceGateResult,
   ComplianceObligations,
   DelegatedSenderTokenResolver,
@@ -12,6 +13,8 @@ import {
   EnforcementMode,
   EvaluateEligibilityParams,
   EvaluateEligibilityResult,
+  ExternalConsentBridgeDecision,
+  ExternalConsentEvalContext,
   Message,
   MessageClass,
   MessagePayload,
@@ -19,17 +22,20 @@ import {
   PrincipalMessageContext,
   PrincipalRecordRef,
   ProviderCredentialsBase,
+  RecipientSendTarget,
   ResolvedEndpoint,
   SendableRecipient,
   SendingEnvelope,
   RunChunkPosition,
   SendToPrincipalsParams,
   SendRecipientOutcome,
+  StructuredAgentPayload,
   CommunicationSendResult,
 } from '@memberjunction/communication-types';
 import { AuthorizationEvaluator, EntityInfo, EntityPermissionType, HasRegisteredVisibilityRule, IMetadataProvider, LogError, Metadata, ProjectEntityValuesForUser, ResolveVisibility, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
   MJCommunicationEndpointEntity,
+  MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata,
   MJCommunicationLogEntity,
   MJCommunicationPreferenceEntity,
   MJCommunicationPrincipalEntity,
@@ -58,11 +64,20 @@ import {
 import { EscapeSQLString, IndexByUUID, IsValidUUID, MJGlobal, NormalizeUUID, UUIDSet, UUIDsEqual, UserScopedCacheKey } from '@memberjunction/global';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { ProcessedMessageServer } from './BaseProvider';
+import { CreatePrincipalDriver, PrincipalDriverClass } from './PrincipalDriver';
 import { ComplianceGate } from './compliance/ComplianceGate';
+import {
+  ConsentBridgeDiscoveryCache,
+  EvaluateConsentBridges,
+  EvaluateConsentBridgesBatch,
+} from './ConsentService';
 import { JurisdictionResolver } from './compliance/JurisdictionResolver';
 import {
+  BuildPrincipalRecordIdSqlFilter,
+  BuildPrincipalRecordIdSqlInList,
   ComputeEndpointHash,
   NormalizeEndpointAddress,
+  NormalizePrincipalRecordID,
   PrincipalRecordKey,
 } from './DefaultCommunicationPrincipal';
 
@@ -103,6 +118,11 @@ export interface CommunicationDispatchConfig {
    * organization credentials.
    */
   ResolveDelegatedToken?: DelegatedSenderTokenResolver;
+  /**
+   * Per-bridge timeout in milliseconds for `BaseCommunicationConsentBridge.EvaluateExternalConsent`.
+   * Defaults to `DEFAULT_BRIDGE_EVAL_TIMEOUT_MS` (5,000 ms); timed-out bridges fail closed (`Opted Out`).
+   */
+  BridgeEvalTimeoutMs?: number;
 }
 
 /** Reserved `ComplianceDecision` key marking logs created by a delegated send so they can never be re-claimed or replayed. */
@@ -348,6 +368,9 @@ function createEmptySenderCaches(): ProviderScopedSenderCaches {
   };
 }
 
+/** The columns of a principal that decide which driver handles its messages. */
+type PrincipalDriverRow = Pick<MJCommunicationPrincipalEntity, 'ID' | 'EntityID' | 'Status' | 'DriverClass'>;
+
 /**
  * The compliance-gated send pipeline behind `CommunicationEngine.Send()`, `EvaluateEligibility()` and
  * `ResolveEndpoints()`: resolves endpoints, runs the compliance gate, writes the log, adds the
@@ -358,6 +381,8 @@ export class CommunicationSendService {
   private config: CommunicationDispatchConfig = {};
   private providerCaches = new WeakMap<IMetadataProvider, ProviderScopedSenderCaches>();
   private defaultCaches: ProviderScopedSenderCaches = createEmptySenderCaches();
+  /** Entities already logged as having no principal driver here, so the sweep does not repeat it every minute. */
+  private readonly missingPrincipalDriverLogged = new UUIDSet();
 
   private getProviderCaches(provider: IMetadataProvider | undefined = this.getMetadataProvider()): ProviderScopedSenderCaches {
     if (!provider) {
@@ -414,7 +439,7 @@ export class CommunicationSendService {
     }
 
     for (const group of byEntity.values()) {
-      const driver = this.getPrincipalDriver(group[0].EntityID);
+      const driver = CreatePrincipalDriver(group[0].EntityID);
       if (!driver) continue;
       const resolved = await driver.ResolveEndpoints(group, channelID, contextUser);
       for (const [k, v] of resolved.entries()) {
@@ -467,22 +492,78 @@ export class CommunicationSendService {
 
     const endpointIds = this.collectEndpointIds(resolvedMap, params.Recipients);
     const endpointIdSet = new UUIDSet(endpointIds);
-    const adHocEndpointMap = await this.batchLoadAdHocEndpoints(params.Recipients, params.Envelope.ChannelID, contextUser);
+    const loadedEndpointIdSet = new UUIDSet();
+    const allEndpointEntities: MJCommunicationEndpointEntity[] = [];
+    for (const list of resolvedMap.values()) {
+      for (const ep of list) {
+        if (ep.EndpointEntity && !loadedEndpointIdSet.Has(ep.EndpointEntity.ID)) {
+          loadedEndpointIdSet.Add(ep.EndpointEntity.ID);
+          allEndpointEntities.push(ep.EndpointEntity);
+        }
+      }
+    }
+    const missingResolvedEndpointIds = endpointIds.filter((id) => !loadedEndpointIdSet.Has(id));
+    const adHocEndpointMap = await this.batchLoadAdHocEndpoints(
+      params.Recipients,
+      params.Envelope.ChannelID,
+      contextUser,
+      missingResolvedEndpointIds,
+    );
     for (const ep of adHocEndpointMap.values()) {
+      if (!loadedEndpointIdSet.Has(ep.ID)) {
+        loadedEndpointIdSet.Add(ep.ID);
+        allEndpointEntities.push(ep);
+      }
       if (!endpointIdSet.Has(ep.ID)) {
         endpointIdSet.Add(ep.ID);
         endpointIds.push(ep.ID);
       }
     }
-    const suppressions = await this.loadSuppressions(endpointIds, principalRefs, contextUser);
+    for (const list of resolvedMap.values()) {
+      for (const ep of list) {
+        if (!ep.EndpointEntity) {
+          const loaded = adHocEndpointMap.get(ep.CommunicationEndpointID.toLowerCase());
+          if (loaded) {
+            ep.EndpointEntity = loaded;
+          }
+        }
+      }
+    }
+
+    // Collect owning principals of Agent endpoints so owner opt-outs and suppressions are inherited.
+    const compliancePrincipals = collectPrincipalsWithAgentOwners(principalRefs, allEndpointEntities, metadataProvider);
+    const preloadedPrincipalKeys = new Set<string>(compliancePrincipals.map((p) => PrincipalRecordKey(p, metadataProvider)));
+    const suppressions = await this.loadSuppressions(endpointIds, compliancePrincipals, contextUser);
+    const loadedSuppressionIds = new UUIDSet(suppressions.map((s) => s.ID));
     const prefMap = preference
-      ? await this.loadPrincipalPreferences(principalRefs, preference.ID, senderChain, contextUser)
+      ? await this.loadPrincipalPreferences(compliancePrincipals, preference.ID, senderChain, contextUser)
       : new Map<string, MJCommunicationPrincipalPreferenceEntity>();
 
     const gate = new ComplianceGate(new JurisdictionResolver());
     const sendable: SendableRecipient[] = [];
     const blocked: BlockedRecipient[] = [];
     const now = new Date();
+
+    // Discover registered consent bridges once per EvaluateEligibility/Send call (cached by entity)
+    // and evaluate all known recipients/owners concurrently with bounded concurrency.
+    const bridgeDiscoveryCache = new ConsentBridgeDiscoveryCache();
+    const bridgeEvalContexts: ExternalConsentEvalContext[] = compliancePrincipals.map((ref) => ({
+      Principal: ref,
+      ChannelID: params.Envelope.ChannelID,
+      PreferenceID: params.Envelope.PreferenceID,
+      SenderID: sender.ID,
+      MessageClass: params.Envelope.MessageClass,
+      Now: now,
+      Provider: metadataProvider,
+    }));
+    const preEvaluatedBridgeDecisions = await EvaluateConsentBridgesBatch(
+      bridgeEvalContexts,
+      contextUser,
+      {
+        DiscoveryCache: bridgeDiscoveryCache,
+        TimeoutMs: this.config.BridgeEvalTimeoutMs,
+      },
+    );
 
     for (const rec of params.Recipients) {
       const endpoint = await this.pickEndpointForRecipient(
@@ -501,7 +582,7 @@ export class CommunicationSendService {
         continue;
       }
 
-      const key = rec.Principal ? PrincipalRecordKey(rec.Principal) : undefined;
+      const key = rec.Principal ? PrincipalRecordKey(rec.Principal, metadataProvider) : undefined;
       const attrs = key ? attrMap.get(key) : undefined;
       const jur = key ? jurMap.get(key) : null;
       const pp = key ? prefMap.get(key) : undefined;
@@ -515,6 +596,52 @@ export class CommunicationSendService {
         continue;
       }
 
+      const resolvedEndpoint: ResolvedEndpoint = endpoint.EndpointEntity
+        ? endpoint
+        : { ...endpoint, EndpointEntity: endpointEntity };
+
+      const ownerPrincipal: PrincipalRecordRef | undefined =
+        endpointEntity.EndpointKind === 'Agent' &&
+        endpointEntity.OwnerPrincipalEntityID &&
+        endpointEntity.OwnerPrincipalRecordID
+          ? {
+              EntityID: endpointEntity.OwnerPrincipalEntityID,
+              RecordID: endpointEntity.OwnerPrincipalRecordID,
+            }
+          : undefined;
+      if (ownerPrincipal) {
+        const ownerKey = PrincipalRecordKey(ownerPrincipal, metadataProvider);
+        if (!preloadedPrincipalKeys.has(ownerKey)) {
+          preloadedPrincipalKeys.add(ownerKey);
+          const ownerSuppressions = await this.loadSuppressions([], [ownerPrincipal], contextUser);
+          for (const sup of ownerSuppressions) {
+            if (!loadedSuppressionIds.Has(sup.ID)) {
+              loadedSuppressionIds.Add(sup.ID);
+              suppressions.push(sup);
+            }
+          }
+          if (preference) {
+            const ownerPrefs = await this.loadPrincipalPreferences([ownerPrincipal], preference.ID, senderChain, contextUser);
+            for (const [k, v] of ownerPrefs) {
+              prefMap.set(k, v);
+            }
+          }
+        }
+      }
+      const ownerPref = ownerPrincipal ? prefMap.get(PrincipalRecordKey(ownerPrincipal, metadataProvider)) : undefined;
+
+      const bridgeDecisions = await this.evaluateBridgesForRecipient(
+        rec.Principal,
+        ownerPrincipal,
+        params.Envelope,
+        sender.ID,
+        now,
+        metadataProvider,
+        contextUser,
+        preEvaluatedBridgeDecisions,
+        bridgeDiscoveryCache,
+      );
+
       const gateResult = gate.Evaluate(
         {
           Sender: sender,
@@ -525,6 +652,8 @@ export class CommunicationSendService {
           MessageClass: params.Envelope.MessageClass,
           ChannelID: params.Envelope.ChannelID,
           PrincipalPreference: pp,
+          OwnerPrincipal: ownerPrincipal,
+          OwnerPrincipalPreference: ownerPref,
           PrincipalAttributes: attrs,
           Now: now,
         },
@@ -533,20 +662,22 @@ export class CommunicationSendService {
           RecipientJurisdiction: jur,
           SenderJurisdiction: sender.JurisdictionID,
           InstanceEnforcementMode: this.config.InstanceEnforcementMode,
+          ExternalBridgeDecisions: bridgeDecisions.PrincipalDecisions,
+          OwnerExternalBridgeDecisions: bridgeDecisions.OwnerDecisions,
         },
       );
 
       if (gateResult.Decision === 'Blocked') {
         blocked.push({
           Principal: rec.Principal,
-          Endpoint: endpoint,
+          Endpoint: resolvedEndpoint,
           Reason: gateResult.Reason ?? 'Blocked',
           Detail: gateResult.Detail,
         });
       } else {
         sendable.push({
           Principal: rec.Principal,
-          Endpoint: endpoint,
+          Endpoint: resolvedEndpoint,
           Decision: gateResult.Decision,
           DeferUntil: gateResult.DeferUntil,
           Obligations: gateResult.Obligations,
@@ -939,20 +1070,14 @@ export class CommunicationSendService {
       target: SendableRecipient;
       deferUntil: Date | undefined;
       deferredPayload: MessagePayload;
+      correlationData?: RecipientSendTarget['CorrelationData'];
     }> = [];
 
+    const matchedIndices = new Set<number>();
+    const channelType = this.resolveChannelType(params.Envelope.ChannelID);
     for (let i = 0; i < eligibility.Sendable.length; i++) {
       const target = eligibility.Sendable[i];
-      const rawRecipient = params.Recipients.find((r) => {
-        if (r.Principal && target.Principal) {
-          return PrincipalRecordKey(r.Principal) === PrincipalRecordKey(target.Principal);
-        }
-        if (!r.Principal && !target.Principal && r.Endpoint?.Address) {
-          const norm = NormalizeEndpointAddress(r.Endpoint.Address, params.Envelope.ChannelID);
-          return norm?.NormalizedValue === target.Endpoint.NormalizedValue;
-        }
-        return false;
-      });
+      const rawRecipient = findMatchingRecipient(params.Recipients, target, matchedIndices, channelType);
 
       if (target.Decision === 'Deferred' || scheduledInFuture) {
         if (delegatedContext) {
@@ -981,7 +1106,12 @@ export class CommunicationSendService {
             ...(rawRecipient?.PayloadOverride?.Headers ?? {}),
           },
         };
-        deferredSaves.push({ target, deferUntil, deferredPayload });
+        deferredSaves.push({
+          target,
+          deferUntil,
+          deferredPayload,
+          correlationData: rawRecipient?.CorrelationData,
+        });
         continue;
       }
 
@@ -999,6 +1129,7 @@ export class CommunicationSendService {
         existingLogsByEndpoint,
         undefined,
         delegatedContext,
+        rawRecipient?.CorrelationData,
       );
       if (outcome.Status === 'Sent' || outcome.Status === 'Queued') {
         queuedCount++;
@@ -1012,8 +1143,8 @@ export class CommunicationSendService {
     for (let i = 0; i < deferredSaves.length; i += LOG_BATCH_SIZE) {
       const batch = deferredSaves.slice(i, i + LOG_BATCH_SIZE);
       const claims = await Promise.all(
-        batch.map((item) =>
-          this.claimOrCreateCommunicationLog(
+        batch.map((item) => {
+          const claimArgs: Parameters<CommunicationSendService['claimOrCreateCommunicationLog']> = [
             params,
             sender,
             providerEntity.ID,
@@ -1024,8 +1155,12 @@ export class CommunicationSendService {
             contextUser,
             item.deferredPayload,
             existingLogsByEndpoint,
-          ),
-        ),
+          ];
+          if (item.correlationData) {
+            claimArgs.push(undefined, item.correlationData);
+          }
+          return this.claimOrCreateCommunicationLog(...claimArgs);
+        }),
       );
       for (let j = 0; j < batch.length; j++) {
         const claim = claims[j];
@@ -1083,6 +1218,7 @@ export class CommunicationSendService {
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     preclaimedLog?: MJCommunicationLogEntity,
     delegatedContext?: ResolvedDelegatedSendContext,
+    recipientCorrelationData?: RecipientSendTarget['CorrelationData'],
   ): Promise<SendRecipientOutcome> {
     const claim = preclaimedLog
       ? { Log: preclaimedLog }
@@ -1098,6 +1234,7 @@ export class CommunicationSendService {
           undefined,
           existingLogsByEndpoint,
           delegatedContext,
+          recipientCorrelationData,
         );
     if (claim.AlreadySent) {
       return {
@@ -1148,7 +1285,7 @@ export class CommunicationSendService {
     });
     const expectedHash = ComputeProtectedElementsHash(snapshot);
 
-    const driver = target.Principal ? this.getPrincipalDriver(target.Principal.EntityID) : undefined;
+    const driver = target.Principal ? CreatePrincipalDriver(target.Principal.EntityID) : undefined;
     const hookState = this.createMessageContext(params.Envelope, target, payload);
 
     try {
@@ -1162,6 +1299,12 @@ export class CommunicationSendService {
         throw new Error('Protected compliance elements failed SHA-256 integrity assertion after PostProcess');
       }
 
+      if (hookState.CorrelationDataMutations) {
+        const currentCorrelation = parseCorrelationData(log.CorrelationData);
+        const mergedWithHook = mergeCorrelationData(currentCorrelation, hookState.CorrelationDataMutations);
+        log.CorrelationData = mergedWithHook ? JSON.stringify(mergedWithHook) : log.CorrelationData;
+      }
+
       const finalPayload = this.finalizePayload(
         payload,
         hookState,
@@ -1173,10 +1316,18 @@ export class CommunicationSendService {
         baseUrl,
       );
 
+      const agentFormatResult = applyAgentEndpointDualFormat(
+        finalPayload,
+        target.Endpoint.EndpointEntity,
+        payload.AgentPayload,
+        { Obligations: obligations, FooterText: snapshot.FooterText },
+      );
+      const dispatchPayload = agentFormatResult.Payload;
+
       const enforcementMode =
         sender.EnforcementMode ?? this.config.InstanceEnforcementMode ?? 'Enforce';
       if (enforcementMode === 'Enforce') {
-        const obligationError = this.validateBodyObligations(finalPayload, obligations);
+        const obligationError = this.validateBodyObligations(dispatchPayload, obligations);
         if (obligationError) {
           log.Status = 'Failed';
           log.ErrorMessage = obligationError;
@@ -1194,17 +1345,17 @@ export class CommunicationSendService {
         }
       }
 
-      this.assertProtectedElementsIntact(finalPayload, snapshot);
+      this.assertProtectedElementsIntact(dispatchPayload, snapshot);
 
       const msg = new Message();
       msg.MessageType = pmt as NonNullable<typeof pmt>;
       msg.From = snapshot.From;
       msg.FromName = delegatedContext?.FromName ?? sender.FromName ?? sender.Name;
       msg.To = snapshot.To;
-      msg.Subject = finalPayload.Subject;
-      msg.Body = finalPayload.Body;
-      msg.HTMLBody = finalPayload.HTMLBody;
-      msg.Headers = finalPayload.Headers;
+      msg.Subject = dispatchPayload.Subject;
+      msg.Body = dispatchPayload.Body;
+      msg.HTMLBody = dispatchPayload.HTMLBody;
+      msg.Headers = dispatchPayload.Headers;
       msg.DryRun = params.Envelope.DryRun;
       msg.CorrelationLogID = log.ID;
       msg.DisableProviderTracking = true;
@@ -1214,11 +1365,17 @@ export class CommunicationSendService {
           saveToSentItems: delegatedContext.SaveToSentItems,
         };
       }
+      if (agentFormatResult.AgentContext) {
+        msg.ContextData = {
+          ...(msg.ContextData ?? {}),
+          ...agentFormatResult.AgentContext,
+        };
+      }
 
       const processed = new ProcessedMessageServer(msg);
-      processed.ProcessedSubject = finalPayload.Subject ?? '';
-      processed.ProcessedBody = finalPayload.Body ?? '';
-      processed.ProcessedHTMLBody = finalPayload.HTMLBody ?? '';
+      processed.ProcessedSubject = dispatchPayload.Subject ?? '';
+      processed.ProcessedBody = dispatchPayload.Body ?? '';
+      processed.ProcessedHTMLBody = dispatchPayload.HTMLBody ?? '';
 
       const sendRes = await provider.SendSingleMessage(processed, senderCredentials);
       const isDryRun = Boolean(params.Envelope.DryRun) && sendRes.Success;
@@ -1349,6 +1506,7 @@ export class CommunicationSendService {
     CustomHeaders: Record<string, string>;
     SubjectOverride?: string;
     PreviewTextOverride?: string;
+    CorrelationDataMutations?: RecipientSendTarget['CorrelationData'];
   } {
     const state = {
       HeaderHTML: '',
@@ -1358,6 +1516,7 @@ export class CommunicationSendService {
       CustomHeaders: {} as Record<string, string>,
       SubjectOverride: undefined as string | undefined,
       PreviewTextOverride: undefined as string | undefined,
+      CorrelationDataMutations: undefined as RecipientSendTarget['CorrelationData'],
       Context: {} as PrincipalMessageContext,
     };
 
@@ -1390,6 +1549,12 @@ export class CommunicationSendService {
       RequestMutation(mutation) {
         if (mutation.Subject !== undefined) state.SubjectOverride = mutation.Subject;
         if (mutation.PreviewText !== undefined) state.PreviewTextOverride = mutation.PreviewText;
+        if (mutation.CorrelationData !== undefined) {
+          state.CorrelationDataMutations = mergeCorrelationData(
+            state.CorrelationDataMutations,
+            mutation.CorrelationData,
+          );
+        }
       },
     };
 
@@ -1431,18 +1596,6 @@ export class CommunicationSendService {
     }
     if (parts.length === 0) return undefined;
     return `\n\n---\n${parts.join(' | ')}`;
-  }
-
-  private getPrincipalDriver(entityID: string): BaseCommunicationPrincipal | undefined {
-    const principal: MJCommunicationPrincipalEntity | undefined =
-      CommunicationEngineBase.Instance.Principals.find(
-        (p) => p.Status === 'Active' && UUIDsEqual(p.EntityID, entityID),
-      );
-    const driverClass = principal?.DriverClass ?? 'DefaultCommunicationPrincipal';
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationPrincipal>(
-      BaseCommunicationPrincipal,
-      driverClass,
-    );
   }
 
   private async resolveSender(
@@ -2262,13 +2415,63 @@ export class CommunicationSendService {
     return res.Results[0];
   }
 
+  private async evaluateBridgesForRecipient(
+    principal: PrincipalRecordRef | undefined,
+    ownerPrincipal: PrincipalRecordRef | undefined,
+    envelope: SendingEnvelope,
+    senderID: string,
+    now: Date,
+    provider: IMetadataProvider | undefined,
+    contextUser: UserInfo,
+    preEvaluated: Map<string, ExternalConsentBridgeDecision[]>,
+    discoveryCache: ConsentBridgeDiscoveryCache,
+  ): Promise<{
+    PrincipalDecisions: ExternalConsentBridgeDecision[];
+    OwnerDecisions: ExternalConsentBridgeDecision[];
+  }> {
+    const evaluateRef = async (ref: PrincipalRecordRef): Promise<ExternalConsentBridgeDecision[]> => {
+      const key = PrincipalRecordKey(ref, provider);
+      let res = preEvaluated.get(key);
+      if (!res) {
+        res = await EvaluateConsentBridges(
+          {
+            Principal: ref,
+            ChannelID: envelope.ChannelID,
+            PreferenceID: envelope.PreferenceID,
+            SenderID: senderID,
+            MessageClass: envelope.MessageClass,
+            Now: now,
+            Provider: provider,
+          },
+          contextUser,
+          discoveryCache,
+          this.config.BridgeEvalTimeoutMs,
+        );
+        preEvaluated.set(key, res);
+      }
+      return res;
+    };
+
+    const principalDecisions = principal ? await evaluateRef(principal) : [];
+    const hasDistinctOwner = Boolean(
+      ownerPrincipal &&
+        (!principal || PrincipalRecordKey(ownerPrincipal, provider) !== PrincipalRecordKey(principal, provider)),
+    );
+    const ownerDecisions = hasDistinctOwner && ownerPrincipal ? await evaluateRef(ownerPrincipal) : [];
+
+    return {
+      PrincipalDecisions: principalDecisions,
+      OwnerDecisions: ownerDecisions,
+    };
+  }
+
   private async resolveAllAttributes(
     records: PrincipalRecordRef[],
     contextUser: UserInfo,
   ): Promise<Map<string, PrincipalAttributes>> {
     const out = new Map<string, PrincipalAttributes>();
     if (records.length === 0) return out;
-    const driver = this.getPrincipalDriver(records[0].EntityID);
+    const driver = CreatePrincipalDriver(records[0].EntityID);
     if (!driver) return out;
     return driver.ResolveAttributes(records, contextUser);
   }
@@ -2279,7 +2482,7 @@ export class CommunicationSendService {
   ): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     if (records.length === 0) return out;
-    const driver = this.getPrincipalDriver(records[0].EntityID);
+    const driver = CreatePrincipalDriver(records[0].EntityID);
     if (!driver) return out;
     return driver.ResolveJurisdiction(records, contextUser);
   }
@@ -2300,32 +2503,39 @@ export class CommunicationSendService {
     return Array.from(ids);
   }
 
+  private resolveChannelType(channelID: string): string | undefined {
+    return CommunicationEngineBase.Instance.BaseMessageTypes.find((t) => UUIDsEqual(t.ID, channelID))?.Type;
+  }
+
   private async batchLoadAdHocEndpoints(
     recipients: EvaluateEligibilityParams['Recipients'],
     channelID: string,
     contextUser: UserInfo,
+    additionalEndpointIds: ReadonlyArray<string> = [],
   ): Promise<Map<string, MJCommunicationEndpointEntity>> {
     const out = new Map<string, MJCommunicationEndpointEntity>();
-    const ids = new Set<string>();
+    const ids = new UUIDSet(additionalEndpointIds);
     const hashes = new Set<string>();
+    const channelType = this.resolveChannelType(channelID);
 
     for (const rec of recipients) {
       if (rec.Endpoint?.CommunicationEndpointID) {
-        ids.add(rec.Endpoint.CommunicationEndpointID);
-      } else if (rec.Endpoint?.Address) {
-        const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
+        ids.Add(rec.Endpoint.CommunicationEndpointID);
+      }
+      if (rec.Endpoint?.Address) {
+        const norm = NormalizeEndpointAddress(rec.Endpoint.Address, channelType);
         if (norm) {
-          hashes.add(ComputeEndpointHash(norm.NormalizedValue));
+          hashes.add(norm.ValueHash);
         }
       }
     }
 
-    if (ids.size === 0 && hashes.size === 0) {
+    if (ids.Size === 0 && hashes.size === 0) {
       return out;
     }
 
     const clauses: string[] = [];
-    if (ids.size > 0) {
+    if (ids.Size > 0) {
       const idList = Array.from(ids).map((id) => `'${EscapeSQLString(id)}'`).join(',');
       clauses.push(`ID IN (${idList})`);
     }
@@ -2365,22 +2575,27 @@ export class CommunicationSendService {
       const entity =
         adHocEndpointMap?.get(rec.Endpoint.CommunicationEndpointID.toLowerCase()) ??
         (await this.loadEndpointEntity(rec.Endpoint.CommunicationEndpointID, contextUser));
-      if (!entity) return undefined;
-      return {
-        CommunicationEndpointID: entity.ID,
-        ChannelID: entity.BaseMessageTypeID,
-        NormalizedValue: entity.NormalizedValue ?? '',
-        ValueHash: entity.ValueHash,
-        RawValue: entity.NormalizedValue ?? '',
-        Domain: entity.Domain ?? undefined,
-        EndpointEntity: entity,
-      };
+      if (entity) {
+        return {
+          CommunicationEndpointID: entity.ID,
+          ChannelID: entity.BaseMessageTypeID,
+          NormalizedValue: entity.NormalizedValue ?? '',
+          ValueHash: entity.ValueHash,
+          RawValue: entity.NormalizedValue ?? '',
+          Domain: entity.Domain ?? undefined,
+          EndpointEntity: entity,
+        };
+      }
+      if (!rec.Endpoint.Address) {
+        return undefined;
+      }
     }
 
     if (rec.Endpoint?.Address) {
-      const norm = NormalizeEndpointAddress(rec.Endpoint.Address);
+      const channelType = this.resolveChannelType(channelID);
+      const norm = NormalizeEndpointAddress(rec.Endpoint.Address, channelType);
       if (!norm) return undefined;
-      const hash = ComputeEndpointHash(norm.NormalizedValue);
+      const hash = norm.ValueHash;
       const cachedEp = adHocEndpointMap?.get(`hash:${hash}`);
       if (cachedEp) {
         return {
@@ -2417,7 +2632,7 @@ export class CommunicationSendService {
     }
 
     if (rec.Principal) {
-      return resolvedMap.get(PrincipalRecordKey(rec.Principal))?.[0];
+      return resolvedMap.get(PrincipalRecordKey(rec.Principal, this.getMetadataProvider()))?.[0];
     }
 
     return undefined;
@@ -2450,7 +2665,7 @@ export class CommunicationSendService {
       clauses.push(`CommunicationEndpointID IN (${quoted})`);
     }
     if (principals.length > 0) {
-      const quoted = principals.map((p) => `'${EscapeSQLString(p.RecordID)}'`).join(',');
+      const quoted = BuildPrincipalRecordIdSqlInList(principals, this.getMetadataProvider());
       clauses.push(`RecordID IN (${quoted})`);
     }
     if (clauses.length === 0) return [];
@@ -2484,7 +2699,8 @@ export class CommunicationSendService {
     const out = new Map<string, MJCommunicationPrincipalPreferenceEntity>();
     if (principals.length === 0) return out;
 
-    const quoted = principals.map((p) => `'${EscapeSQLString(p.RecordID)}'`).join(',');
+    const metadataProvider = this.getMetadataProvider();
+    const quoted = BuildPrincipalRecordIdSqlInList(principals, metadataProvider);
     const senderIds = senderChain.map((s) => `'${EscapeSQLString(s.ID)}'`).join(',');
     const rv = this.getRunView();
     const res = await rv.RunView<MJCommunicationPrincipalPreferenceEntity>(
@@ -2500,7 +2716,7 @@ export class CommunicationSendService {
     }
     const byPrincipal = new Map<string, MJCommunicationPrincipalPreferenceEntity[]>();
     for (const pp of res.Results) {
-      const key = `${pp.EntityID.toLowerCase()}:${pp.RecordID}`;
+      const key = PrincipalRecordKey({ EntityID: pp.EntityID, RecordID: pp.RecordID }, metadataProvider);
       byPrincipal.set(key, [...(byPrincipal.get(key) ?? []), pp]);
     }
     const chainIds = senderChain.map((s) => s.ID);
@@ -2653,6 +2869,7 @@ export class CommunicationSendService {
     deferredPayload?: MessagePayload,
     existingLogsByEndpoint?: Map<string, MJCommunicationLogEntity>,
     delegatedContext?: ResolvedDelegatedSendContext,
+    recipientCorrelationData?: RecipientSendTarget['CorrelationData'],
   ): Promise<{
     Log?: MJCommunicationLogEntity;
     AlreadySent?: boolean;
@@ -2782,7 +2999,9 @@ export class CommunicationSendService {
     log.CommunicationEndpointID = target.Endpoint.CommunicationEndpointID;
     log.RecipientAddress = target.Endpoint.NormalizedValue;
     log.EntityID = target.Principal?.EntityID ?? null;
-    log.RecordID = target.Principal?.RecordID ?? null;
+    log.RecordID = target.Principal
+      ? NormalizePrincipalRecordID(target.Principal.EntityID, target.Principal.RecordID, md)
+      : null;
     log.MessageClass = params.Envelope.MessageClass;
     log.ScheduledAt = target.DeferUntil ?? params.Envelope.ScheduledAt ?? null;
     log.UnsubscribeToken = randomUUID();
@@ -2792,7 +3011,8 @@ export class CommunicationSendService {
     log.MessageDate = new Date();
     log.IsDryRun = Boolean(params.Envelope.DryRun);
     log.DeferredPayload = initialStatus === 'Pending' && deferredPayload ? JSON.stringify(deferredPayload) : null;
-    log.CorrelationData = params.Envelope.CorrelationData ? JSON.stringify(params.Envelope.CorrelationData) : null;
+    const mergedCorrelation = mergeCorrelationData(params.Envelope.CorrelationData, recipientCorrelationData);
+    log.CorrelationData = mergedCorrelation ? JSON.stringify(mergedCorrelation) : null;
     log.ComplianceDecision = JSON.stringify({
       Decision: target.Decision,
       Obligations: target.Obligations,
@@ -3035,11 +3255,12 @@ export class CommunicationSendService {
     messageClass: MessageClass,
     contextUser: UserInfo,
   ): Promise<{ Allowed: boolean; Reason?: string; Detail?: string }> {
+    const channelType = this.resolveChannelType(channelID);
     const hashes = new Set<string>();
     for (const raw of recipientAddresses) {
       const trimmed = raw.trim();
       if (!trimmed) continue;
-      const norm = NormalizeEndpointAddress(trimmed, channelID);
+      const norm = NormalizeEndpointAddress(trimmed, channelType);
       hashes.add(norm?.ValueHash ?? ComputeEndpointHash(trimmed.toLowerCase()));
     }
     if (hashes.size === 0) {
@@ -3116,9 +3337,11 @@ export class CommunicationSendService {
     if (!linkRes.Success) {
       return { ErrorMessage: linkRes.ErrorMessage ?? 'Failed to query communication endpoint principals' };
     }
+    const metadataProvider = this.getMetadataProvider();
     const clauses = [`CommunicationEndpointID IN (${epList})`];
     for (const link of linkRes.Results) {
-      clauses.push(`(EntityID='${EscapeSQLString(link.EntityID)}' AND RecordID='${EscapeSQLString(link.RecordID)}')`);
+      const recordClause = BuildPrincipalRecordIdSqlFilter('RecordID', link.EntityID, link.RecordID, metadataProvider);
+      clauses.push(`(EntityID='${EscapeSQLString(link.EntityID)}' AND ${recordClause})`);
     }
     const supRes = await rv.RunView<MJCommunicationSuppressionEntity>(
       {
@@ -3364,17 +3587,21 @@ export class CommunicationSendService {
   }
 
   /**
-   * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= GETUTCDATE()`) created by
+   * Queries due `Pending` CommunicationLog rows (`ScheduledAt <= nowUtc`) created by
    * quiet-hours deferrals or future `Envelope.ScheduledAt`, re-evaluates compliance eligibility,
    * and dispatches each eligible message (or marks Failed / re-defers if still in quiet hours).
+   *
+   * A log for a principal whose driver this server does not have is not claimed: it stays `Pending`
+   * for a server that has the driver, or for this one after its next deploy.
    */
   public async ProcessDueScheduledLogs(
     contextUser: UserInfo,
     getProvider: (name: string) => BaseCommunicationProvider,
     batchSize = 50,
+    asOfUtc?: Date,
   ): Promise<{ Processed: number; Sent: number; Failed: number; Redeferred: number }> {
     const bookkeepingUser = CommunicationEngineBase.Instance.ContextUser ?? contextUser;
-    const claimedLogs = await this.claimDueDeferredLogs(batchSize, bookkeepingUser);
+    const claimedLogs = await this.claimDueDeferredLogs(batchSize, bookkeepingUser, asOfUtc);
     if (claimedLogs.length === 0) {
       return { Processed: 0, Sent: 0, Failed: 0, Redeferred: 0 };
     }
@@ -3453,7 +3680,10 @@ export class CommunicationSendService {
         };
         const recipient = {
           Principal: log.EntityID && log.RecordID ? { EntityID: log.EntityID, RecordID: log.RecordID } : undefined,
-          Endpoint: { Address: log.RecipientAddress },
+          Endpoint: {
+            ...(log.CommunicationEndpointID ? { CommunicationEndpointID: log.CommunicationEndpointID } : {}),
+            Address: log.RecipientAddress,
+          },
         };
 
         const eligibility = await this.EvaluateEligibility(
@@ -3536,6 +3766,7 @@ export class CommunicationSendService {
     logId: string,
     contextUser: UserInfo,
     reclaimStale = false,
+    asOfUtc?: Date,
   ): Promise<{ Result: 'claimed' | 'already-claimed' | 'failed'; Detail?: string }> {
     const provider = CommunicationEngineBase.Instance.ProviderToUse;
     if (!isSqlCapableProvider(provider)) {
@@ -3544,28 +3775,56 @@ export class CommunicationSendService {
     const schema = provider.MJCoreSchemaName ?? '__mj';
     const isPostgres = provider.PlatformKey === 'postgresql';
     try {
-      const claimSql = isPostgres
-        ? `UPDATE "${schema}"."CommunicationLog"
-           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
-           WHERE "ID" = $1
-             AND ("Status" IN ('Pending', 'Failed')
-                  OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
-                      AND "__mj_UpdatedAt" < NOW() - ($3 * INTERVAL '1 minute')))
-           RETURNING "ID"`
-        : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
-          // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
-          `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
-           UPDATE [${schema}].[CommunicationLog]
-           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
-           OUTPUT INSERTED.ID INTO @Claimed
-           WHERE ID = @p0
-             AND (Status IN ('Pending', 'Failed')
-                  OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
-                      AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, GETUTCDATE())));
-           SELECT ID FROM @Claimed;`;
+      let claimSql: string;
+      let claimParams: Array<string | number>;
+      if (asOfUtc) {
+        const nowUtcIso = asOfUtc.toISOString();
+        const staleCutoffIso = new Date(asOfUtc.getTime() - STALE_IN_PROGRESS_MINUTES * 60_000).toISOString();
+        claimSql = isPostgres
+          ? `UPDATE "${schema}"."CommunicationLog"
+             SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $3::timestamptz
+             WHERE "ID" = $1
+               AND ("Status" IN ('Pending', 'Failed')
+                    OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                        AND "__mj_UpdatedAt" < $4::timestamptz))
+             RETURNING "ID"`
+          : // OUTPUT goes INTO a table variable: CommunicationLog has CodeGen's update trigger, and
+            // SQL Server refuses a bare OUTPUT clause on a table with an enabled trigger.
+            `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+             UPDATE [${schema}].[CommunicationLog]
+             SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p2 AS DATETIMEOFFSET(7))
+             OUTPUT INSERTED.ID INTO @Claimed
+             WHERE ID = @p0
+               AND (Status IN ('Pending', 'Failed')
+                    OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                        AND __mj_UpdatedAt < CAST(@p3 AS DATETIMEOFFSET(7))));
+             SELECT ID FROM @Claimed;`;
+        claimParams = [logId, reclaimStale ? 1 : 0, nowUtcIso, staleCutoffIso];
+      } else {
+        // Compute stale cutoff using the database clock so app-vs-DB clock skew cannot prematurely
+        // reclaim active In-Progress rows or delay genuine stale recovery.
+        claimSql = isPostgres
+          ? `UPDATE "${schema}"."CommunicationLog"
+             SET "Status" = 'In-Progress', "__mj_UpdatedAt" = CURRENT_TIMESTAMP
+             WHERE "ID" = $1
+               AND ("Status" IN ('Pending', 'Failed')
+                    OR ($2 = 1 AND "Status" = 'In-Progress' AND "ProviderMessageID" IS NULL
+                        AND "__mj_UpdatedAt" < CURRENT_TIMESTAMP - ($3 * INTERVAL '1 minute')))
+             RETURNING "ID"`
+          : `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
+             UPDATE [${schema}].[CommunicationLog]
+             SET Status = 'In-Progress', __mj_UpdatedAt = SYSDATETIMEOFFSET()
+             OUTPUT INSERTED.ID INTO @Claimed
+             WHERE ID = @p0
+               AND (Status IN ('Pending', 'Failed')
+                    OR (@p1 = 1 AND Status = 'In-Progress' AND ProviderMessageID IS NULL
+                        AND __mj_UpdatedAt < DATEADD(MINUTE, -@p2, SYSDATETIMEOFFSET())));
+             SELECT ID FROM @Claimed;`;
+        claimParams = [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES];
+      }
       const rows = await provider.ExecuteSQL<{ ID: string }>(
         claimSql,
-        [logId, reclaimStale ? 1 : 0, STALE_IN_PROGRESS_MINUTES],
+        claimParams,
         { isMutation: true, description: 'CommunicationSendService.tryAtomicClaimLog' },
         contextUser,
       );
@@ -3575,46 +3834,139 @@ export class CommunicationSendService {
     }
   }
 
+  /**
+   * The claim's condition that leaves out logs addressed to a principal of an unservable entity. Their
+   * IDs are the parameters after the batch size and the time. A log with no principal needs no driver.
+   */
+  private servableLogPredicate(unservableCount: number, isPostgres: boolean): string {
+    if (unservableCount === 0) return '';
+    const placeholders = Array.from({ length: unservableCount }, (_, i) => (isPostgres ? `$${i + 3}::uuid` : `@p${i + 2}`)).join(', ');
+    return isPostgres
+      ? ` AND ("EntityID" IS NULL OR "RecordID" IS NULL OR "EntityID" NOT IN (${placeholders}))`
+      : ` AND (EntityID IS NULL OR RecordID IS NULL OR EntityID NOT IN (${placeholders}))`;
+  }
+
+  /**
+   * Entities whose active principal names a driver this process does not have. Logged once per entity,
+   * and again only if the driver was there in between.
+   */
+  private entitiesWithoutPrincipalDriver(): string[] {
+    const factory = MJGlobal.Instance.ClassFactory;
+    const missing: string[] = [];
+    for (const principal of CommunicationEngineBase.Instance.Principals) {
+      if (principal.Status !== 'Active') continue;
+      const driverClass = PrincipalDriverClass(principal);
+      if (factory.GetRegistration(BaseCommunicationPrincipal, driverClass)) {
+        this.missingPrincipalDriverLogged.Delete(principal.EntityID);
+        continue;
+      }
+      missing.push(principal.EntityID);
+      if (!this.missingPrincipalDriverLogged.Has(principal.EntityID)) {
+        this.missingPrincipalDriverLogged.Add(principal.EntityID);
+        LogError(
+          `CommunicationSendService: deferred messages for entity ${principal.EntityID} stay Pending on this server. ` +
+            factory.DescribeMissingRegistration(BaseCommunicationPrincipal, driverClass),
+        );
+      }
+    }
+    return missing;
+  }
+
+  /**
+   * Reloads the engine's metadata when its principals differ from the database. A migration or an Open
+   * App install writes them without a cache event, and a server that still has the old rows would send a
+   * new principal's messages through the default driver (#7922).
+   * @throws when the rows cannot be read or reloaded, so that the sweep claims nothing on a guess.
+   */
+  private async refreshStalePrincipals(contextUser: UserInfo): Promise<void> {
+    const live = await this.getRunView().RunView<PrincipalDriverRow>(
+      {
+        EntityName: 'MJ: Communication Principals',
+        Fields: ['ID', 'EntityID', 'Status', 'DriverClass'],
+        ResultType: 'simple',
+        BypassCache: true,
+        Telemetry: { Exempt: true, Reason: 'Detects principal rows written without a cache event' },
+      },
+      contextUser,
+    );
+    if (!live.Success) {
+      throw new Error(`Reading the communication principals failed, so no deferred message was claimed: ${live.ErrorMessage}`);
+    }
+    if (this.principalsMatch(live.Results)) return;
+    await CommunicationEngineBase.Instance.Config(true, contextUser);
+    // Compared again because a failed engine load is logged, not thrown, and leaves the old rows in memory.
+    if (!this.principalsMatch(live.Results)) {
+      throw new Error('Reloading the communication principals did not bring in the rows in the database, so no deferred message was claimed');
+    }
+  }
+
+  /** Whether the engine's principals in memory are the given rows, in everything that selects a driver. */
+  private principalsMatch(rows: PrincipalDriverRow[]): boolean {
+    const principals = CommunicationEngineBase.Instance.Principals;
+    const cached = IndexByUUID(principals, (p) => p.ID);
+    return (
+      rows.length === principals.length &&
+      rows.every((row) => {
+        const known = cached.Get(row.ID);
+        return (
+          known !== undefined &&
+          known.Status === row.Status &&
+          UUIDsEqual(known.EntityID, row.EntityID) &&
+          PrincipalDriverClass(known) === PrincipalDriverClass(row)
+        );
+      })
+    );
+  }
+
   private async claimDueDeferredLogs(
     batchSize: number,
     bookkeepingUser: UserInfo,
+    asOfUtc?: Date,
   ): Promise<MJCommunicationLogEntity[]> {
     const provider = CommunicationEngineBase.Instance.ProviderToUse;
     const rv = this.getRunView();
     if (isSqlCapableProvider(provider)) {
       const schema = provider.MJCoreSchemaName ?? '__mj';
       const isPostgres = provider.PlatformKey === 'postgresql';
+      const nowUtcIso = (asOfUtc ?? new Date()).toISOString();
+      // Left out before the claim, not after it: a claimed log can only be sent or failed (#7922).
+      await this.refreshStalePrincipals(bookkeepingUser);
+      const unservable = this.entitiesWithoutPrincipalDriver();
+      const servable = this.servableLogPredicate(unservable.length, isPostgres);
       const claimDueSql = isPostgres
         ? `WITH "Due" AS (
              SELECT "ID"
              FROM "${schema}"."CommunicationLog"
-             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= NOW() AND "Direction" = 'Sending'
+             WHERE "Status" = 'Pending' AND "ScheduledAt" IS NOT NULL AND "ScheduledAt" <= $2::timestamptz AND "Direction" = 'Sending'${servable}
              ORDER BY "ScheduledAt" ASC
              LIMIT $1
-             FOR UPDATE
+             FOR UPDATE SKIP LOCKED
            )
            UPDATE "${schema}"."CommunicationLog" AS target
-           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = NOW()
+           SET "Status" = 'In-Progress', "__mj_UpdatedAt" = $2::timestamptz
            FROM "Due"
            WHERE target."ID" = "Due"."ID" AND target."Status" = 'Pending'
            RETURNING target."ID"`
         : // OUTPUT INTO a table variable for the same trigger reason as tryAtomicClaimLog.
+          // UPDLOCK + READPAST mirror PG's FOR UPDATE SKIP LOCKED, and target.Status = 'Pending'
+          // guards against concurrent reclaim races.
           `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
            WITH Due AS (
              SELECT TOP (@p0) ID
-             FROM [${schema}].[CommunicationLog]
-             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= GETUTCDATE() AND Direction = 'Sending'
+             FROM [${schema}].[CommunicationLog] WITH (UPDLOCK, READPAST)
+             WHERE Status = 'Pending' AND ScheduledAt IS NOT NULL AND ScheduledAt <= CAST(@p1 AS DATETIMEOFFSET(7)) AND Direction = 'Sending'${servable}
              ORDER BY ScheduledAt ASC
            )
            UPDATE target
-           SET Status = 'In-Progress', __mj_UpdatedAt = GETUTCDATE()
+           SET Status = 'In-Progress', __mj_UpdatedAt = CAST(@p1 AS DATETIMEOFFSET(7))
            OUTPUT INSERTED.ID INTO @Claimed
            FROM [${schema}].[CommunicationLog] target
-           INNER JOIN Due ON target.ID = Due.ID;
+           INNER JOIN Due ON target.ID = Due.ID
+           WHERE target.Status = 'Pending';
            SELECT ID FROM @Claimed;`;
       const claimedIds = await provider.ExecuteSQL<{ ID: string }>(
         claimDueSql,
-        [batchSize],
+        [batchSize, nowUtcIso, ...unservable],
         { isMutation: true, description: 'CommunicationSendService.claimDueDeferredLogs' },
         bookkeepingUser,
       );
@@ -3765,12 +4117,289 @@ function parseDeferredPayload(raw: string | null | undefined): MessagePayload | 
   }
 }
 
+/**
+ * Collects all direct principals plus any owning principals of AI Agent endpoints (`EndpointKind === 'Agent'`),
+ * deduplicated by `PrincipalRecordKey`, so owner opt-outs and suppressions are preloaded alongside direct ones.
+ */
+function collectPrincipalsWithAgentOwners(
+  directPrincipals: ReadonlyArray<PrincipalRecordRef>,
+  endpoints: ReadonlyArray<MJCommunicationEndpointEntity>,
+  provider?: IMetadataProvider,
+): PrincipalRecordRef[] {
+  const byKey = new Map<string, PrincipalRecordRef>();
+  for (const p of directPrincipals) {
+    byKey.set(PrincipalRecordKey(p, provider), p);
+  }
+  for (const ep of endpoints) {
+    if (ep.EndpointKind === 'Agent' && ep.OwnerPrincipalEntityID && ep.OwnerPrincipalRecordID) {
+      const owner: PrincipalRecordRef = {
+        EntityID: ep.OwnerPrincipalEntityID,
+        RecordID: ep.OwnerPrincipalRecordID,
+      };
+      const key = PrincipalRecordKey(owner, provider);
+      if (!byKey.has(key)) {
+        byKey.set(key, owner);
+      }
+    }
+  }
+  return Array.from(byKey.values());
+}
+
+function parseAgentEndpointMetadata(
+  endpoint: MJCommunicationEndpointEntity,
+): MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null {
+  if (!endpoint.AgentMetadataJSON) return null;
+  try {
+    const parsed = JSON.parse(
+      endpoint.AgentMetadataJSON,
+    ) as MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? parsed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+interface StructuredAgentEnvelope {
+  '@context': 'https://schema.org';
+  '@type': 'Message';
+  protocol: string;
+  schema: string;
+  action: string;
+  subject: string;
+  text: string;
+  data: CommunicationJsonObject;
+  compliance?: Record<string, string>;
+  correlationData?: CommunicationJsonObject;
+  agentCardUrl?: string;
+}
+
+interface AgentEndpointDispatchContext {
+  AgentEndpoint: {
+    EndpointKind: MJCommunicationEndpointEntity['EndpointKind'];
+    AgentProtocol: string;
+    OwnerPrincipalEntityID: string | null;
+    OwnerPrincipalRecordID: string | null;
+    Metadata: MJCommunicationEndpointEntity_ICommunicationAgentEndpointMetadata | null;
+  };
+  AgentPayload: StructuredAgentEnvelope;
+}
+
+/** Default agent protocol header value when omitted or rejected by header validation. */
+const DEFAULT_AGENT_PROTOCOL = 'Email';
+
+/** Default JSON-LD agent message schema URI when omitted or rejected by header validation. */
+const DEFAULT_AGENT_MESSAGE_SCHEMA_URI = 'https://memberjunction.org/schemas/agent-message/v1';
+
+/** Maximum character length for outbound `X-MJ-Agent-Protocol` and `X-MJ-Agent-Schema` headers. */
+const MAX_AGENT_HEADER_VALUE_LENGTH = 256; // bounded header length preventing header-bloat and MIME folding abuse
+
+const AGENT_HEADER_CONTROL_CHAR_REGEX = /[\x00-\x1f\x7f]/;
+const AGENT_PROTOCOL_HEADER_REGEX = /^[A-Za-z0-9._:/-]+$/;
+const AGENT_SCHEMA_HEADER_REGEX = /^[^\s\x00-\x1f\x7f]+$/;
+
+function sanitizeAgentHeaderValue(
+  raw: string | null | undefined,
+  pattern: RegExp,
+  fallback: string,
+): string {
+  if (typeof raw !== 'string') {
+    return fallback;
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_AGENT_HEADER_VALUE_LENGTH ||
+    AGENT_HEADER_CONTROL_CHAR_REGEX.test(trimmed) ||
+    !pattern.test(trimmed)
+  ) {
+    return fallback;
+  }
+  return trimmed;
+}
+
+/**
+ * Formats an outgoing payload for an AI Agent endpoint (`EndpointKind === 'Agent'`).
+ * Produces dual-format human HTML/text + embedded JSON-LD structured agent payload (`PreferDualFormat !== false`)
+ * along with sanitized `X-MJ-Endpoint-Kind` / `X-MJ-Agent-Protocol` / `X-MJ-Agent-Schema` headers and
+ * `ContextData.AgentPayload`. Only caller-explicit `AgentPayload.CorrelationData` is included in the
+ * outbound envelope — internal `CommunicationLog.CorrelationData` is never leaked externally.
+ */
+function applyAgentEndpointDualFormat(
+  payload: MessagePayload,
+  endpoint: MJCommunicationEndpointEntity | undefined,
+  agentPayload: StructuredAgentPayload | undefined,
+  compliance?: { Obligations: ComplianceObligations; FooterText?: string },
+): { Payload: MessagePayload; AgentContext?: AgentEndpointDispatchContext } {
+  if (!endpoint || endpoint.EndpointKind !== 'Agent') {
+    return { Payload: payload };
+  }
+
+  const metadata = parseAgentEndpointMetadata(endpoint);
+  const protocol = sanitizeAgentHeaderValue(
+    agentPayload?.Protocol ?? endpoint.AgentProtocol,
+    AGENT_PROTOCOL_HEADER_REGEX,
+    DEFAULT_AGENT_PROTOCOL,
+  );
+  const schema = sanitizeAgentHeaderValue(
+    agentPayload?.Schema ?? metadata?.SupportedSchemas?.[0],
+    AGENT_SCHEMA_HEADER_REGEX,
+    DEFAULT_AGENT_MESSAGE_SCHEMA_URI,
+  );
+
+  const complianceEnvelope: Record<string, string> = {};
+  if (compliance?.Obligations.RequireFooterUnsubscribe && compliance.Obligations.UnsubscribeURL) {
+    complianceEnvelope.unsubscribeUrl = compliance.Obligations.UnsubscribeURL;
+  }
+  if (compliance?.Obligations.RequireSenderPostalAddress && compliance.Obligations.SenderPostalAddress) {
+    complianceEnvelope.senderPostalAddress = compliance.Obligations.SenderPostalAddress;
+  }
+
+  const footerText = compliance?.FooterText;
+  const rawTextBody = payload.Body ?? '';
+  const humanTextWithoutFooter =
+    footerText && rawTextBody.endsWith(footerText)
+      ? rawTextBody.slice(0, rawTextBody.length - footerText.length)
+      : rawTextBody;
+
+  const structuredEnvelope: StructuredAgentEnvelope = {
+    '@context': 'https://schema.org',
+    '@type': 'Message',
+    protocol,
+    schema,
+    action: agentPayload?.Action ?? 'notify',
+    subject: payload.Subject ?? '',
+    text: humanTextWithoutFooter,
+    data: agentPayload?.Data ?? {},
+    ...(Object.keys(complianceEnvelope).length > 0 ? { compliance: complianceEnvelope } : {}),
+    ...(agentPayload?.CorrelationData ? { correlationData: agentPayload.CorrelationData } : {}),
+    ...(metadata?.AgentCardURL ? { agentCardUrl: metadata.AgentCardURL } : {}),
+  };
+
+  const headers: Record<string, string> = {
+    ...(payload.Headers ?? {}),
+    'X-MJ-Endpoint-Kind': 'Agent',
+    'X-MJ-Agent-Protocol': protocol,
+    'X-MJ-Agent-Schema': schema,
+  };
+
+  let htmlBody = payload.HTMLBody;
+  let textBody = payload.Body;
+  const hasHtml = Boolean(htmlBody && htmlBody.trim().length > 0);
+  const preferDualFormat = metadata?.PreferDualFormat !== false;
+
+  if (!preferDualFormat) {
+    // Standalone mode: clear HTML so agent receivers get the structured JSON envelope
+    // followed by any required compliance footer text without duplicating the footer inside `text`.
+    const serializedEnvelope = JSON.stringify(structuredEnvelope);
+    htmlBody = undefined;
+    textBody = footerText ? `${serializedEnvelope}${footerText}` : serializedEnvelope;
+  } else if (hasHtml && htmlBody) {
+    // HTML dual-format mode: embed JSON-LD structured payload alongside the human HTML body.
+    const safeJsonLd = JSON.stringify(structuredEnvelope).replace(/</g, '\\u003c');
+    const scriptTag = `<script type="application/ld+json" data-mj-agent-payload="true">${safeJsonLd}</script>`;
+    htmlBody = /<\/body>/i.test(htmlBody)
+      ? htmlBody.replace(/<\/body>/i, () => `${scriptTag}</body>`)
+      : `${htmlBody}${scriptTag}`;
+  } else {
+    // Plain-text dual-format mode: preserve non-empty human text and required compliance footer
+    // while appending the serialized structured agent envelope.
+    const serializedEnvelope = JSON.stringify(structuredEnvelope);
+    const bodyWithEnvelope =
+      humanTextWithoutFooter.trim().length > 0
+        ? `${humanTextWithoutFooter}\n\n${serializedEnvelope}`
+        : serializedEnvelope;
+    textBody = footerText ? `${bodyWithEnvelope}${footerText}` : bodyWithEnvelope;
+  }
+
+  return {
+    Payload: {
+      ...payload,
+      Body: textBody,
+      HTMLBody: htmlBody,
+      Headers: headers,
+    },
+    AgentContext: {
+      AgentEndpoint: {
+        EndpointKind: endpoint.EndpointKind,
+        AgentProtocol: protocol,
+        OwnerPrincipalEntityID: endpoint.OwnerPrincipalEntityID ?? null,
+        OwnerPrincipalRecordID: endpoint.OwnerPrincipalRecordID ?? null,
+        Metadata: metadata,
+      },
+      AgentPayload: structuredEnvelope,
+    },
+  };
+}
+
+/**
+ * Matches a sendable target back to its original `RecipientSendTarget` entry so per-recipient
+ * overrides (`PayloadOverride`, `CorrelationData`) are preserved for principals, explicit endpoint IDs,
+ * CommunicationEndpointID-to-Address fallbacks, and shared/multi-endpoint batches without consuming any
+ * recipient index more than once.
+ */
+function findMatchingRecipient(
+  recipients: ReadonlyArray<RecipientSendTarget>,
+  target: SendableRecipient,
+  matchedIndices: Set<number>,
+  channelType?: string,
+): RecipientSendTarget | undefined {
+  for (let idx = 0; idx < recipients.length; idx++) {
+    if (matchedIndices.has(idx)) {
+      continue;
+    }
+    const r = recipients[idx];
+    if (Boolean(r.Principal) !== Boolean(target.Principal)) {
+      continue;
+    }
+    if (r.Principal && target.Principal && PrincipalRecordKey(r.Principal) !== PrincipalRecordKey(target.Principal)) {
+      continue;
+    }
+    if (r.Endpoint) {
+      const idMatches = Boolean(
+        r.Endpoint.CommunicationEndpointID &&
+          UUIDsEqual(r.Endpoint.CommunicationEndpointID, target.Endpoint.CommunicationEndpointID),
+      );
+      const addrMatches = Boolean(
+        r.Endpoint.Address &&
+          NormalizeEndpointAddress(r.Endpoint.Address, channelType)?.NormalizedValue === target.Endpoint.NormalizedValue,
+      );
+      if (!idMatches && !addrMatches) {
+        continue;
+      }
+    }
+    matchedIndices.add(idx);
+    return r;
+  }
+  return undefined;
+}
+
+/**
+ * Merges base and override `CorrelationData` objects (override keys win). Returns `undefined`
+ * when both inputs are empty or absent.
+ */
+function mergeCorrelationData(
+  base: RecipientSendTarget['CorrelationData'],
+  override: RecipientSendTarget['CorrelationData'],
+): RecipientSendTarget['CorrelationData'] {
+  const hasBase = base && Object.keys(base).length > 0;
+  const hasOverride = override && Object.keys(override).length > 0;
+  if (!hasBase && !hasOverride) {
+    return undefined;
+  }
+  return {
+    ...(hasBase ? base : {}),
+    ...(hasOverride ? override : {}),
+  };
+}
+
 /** Reads a log's caller correlation data back into the object the caller passed. */
-function parseCorrelationData(raw: string | null | undefined): Record<string, unknown> | undefined {
+function parseCorrelationData(raw: string | null | undefined): RecipientSendTarget['CorrelationData'] {
   if (!raw) return undefined;
   try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : undefined;
+    const parsed = JSON.parse(raw) as RecipientSendTarget['CorrelationData'];
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }

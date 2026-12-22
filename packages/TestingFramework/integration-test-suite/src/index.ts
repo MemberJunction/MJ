@@ -359,9 +359,13 @@ export * from './checks/notetaker-security.checks';
 export * from './checks/notetaker-live-call-agent.checks';
 export * from './checks/inbound-comms-log-security.checks';
 export * from './checks/messaging-adapters.checks';
+export * from './checks/messaging-apps.checks';
 export * from './checks/user-views-platform.checks';
 export * from './checks/lists-and-views-graphql.checks';
 export * from './checks/ai-config-vendor-ranking.checks';
 export * from './checks/guided-tours.checks';
+export * from './checks/document-structure.checks';
+export * from './checks/document-structure-world';
+export * from './checks/credential-usage-stamps.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

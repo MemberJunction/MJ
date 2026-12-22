@@ -11,12 +11,13 @@
 
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
-// @memberjunction/ai-realtime-client (10 classes)
+// @memberjunction/ai-realtime-client (11 classes)
 import {
     AssemblyAIRealtimeClient,
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -96,7 +97,7 @@ import {
     VisualTourDirector,
 } from '@memberjunction/tours-runtime';
 
-// @memberjunction/core-entities (649 classes)
+// @memberjunction/core-entities (656 classes)
 import {
     AIAgentAccessPolicy,
     AIAgentExampleCanonMemberAdapter,
@@ -529,6 +530,10 @@ import {
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -549,6 +554,7 @@ import {
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -613,6 +619,7 @@ import {
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -699,6 +706,7 @@ import {
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -870,7 +878,7 @@ import {
     WhiteboardArtifactViewerComponent,
 } from '@memberjunction/ng-conversations';
 
-// @memberjunction/ng-core-entity-forms (89 classes)
+// @memberjunction/ng-core-entity-forms (93 classes)
 import {
     AIAgentCategoryHeaderPanel,
     AIAgentCategoryHierarchyPanel,
@@ -910,6 +918,8 @@ import {
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -927,6 +937,8 @@ import {
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -1012,7 +1024,7 @@ import {
     TagEngineBase,
 } from '@memberjunction/tag-engine-base';
 
-// @memberjunction/ng-dashboards (143 classes)
+// @memberjunction/ng-dashboards (166 classes)
 import {
     AIAgentActivityWidgetComponent,
     AIAnalyticsResourceComponent,
@@ -1023,13 +1035,28 @@ import {
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -1037,6 +1064,7 @@ import {
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
+    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -1110,6 +1138,7 @@ import {
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
+    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
@@ -1124,6 +1153,7 @@ import {
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
+    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -1152,7 +1182,12 @@ import {
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
+    VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -1189,6 +1224,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     AssemblyAIVoiceRealtimeClient,
     ElevenLabsRealtimeClient,
     ElevenRealtimeClient,
+    GeminiDuplexClient,
     GeminiEnterpriseRealtimeClient,
     GeminiRealtimeClient,
     HuggingFaceRealtimeClient,
@@ -1384,11 +1420,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAPIKeyScopeEntity,
     MJAPIKeyUsageLogEntity,
     MJAPIScopeEntity,
-    MJAccessControlRuleEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAccessControlRuleEntity,
     MJAccessControlRuleEntityExtended,
     MJActionAuthorizationEntity,
     MJActionCategoryEntity,
@@ -1588,11 +1624,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJExplorerNavigationItemEntity,
     MJExternalDataSourceEntity,
     MJExternalDataSourceTypeEntity,
-    MJFeaturePipelineRederivationLeaseEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJFeaturePipelineRederivationLeaseEntity,
     MJFeaturePipelineTypeEntity,
     MJFeaturePipelineVersionEntity,
     MJFeatureValueCacheEntity,
@@ -1689,6 +1725,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJMeetingProviderEntity,
     MJMeetingRecordingSegmentEntity,
     MJMeetingWaitingRoomEntryEntity,
+    MJMessagingAppAgentEntity,
+    MJMessagingAppEntity,
+    MJMessagingAppEntityExtended,
+    MJMessagingAppUserConversationEntity,
     MJMetadataOverrideEntity,
     MJNotetakerNoteEntity,
     MJNotetakerRecordingShardEntity,
@@ -1709,6 +1749,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageDomainEntity,
     MJPageEntity,
     MJPageVersionEntity,
+    MJPageWidgetTypeEntity,
     MJPermissionDomainEntity,
     MJPhoneNumberEntity,
     MJPrincipalGroupMemberEntity,
@@ -1773,6 +1814,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
     MJScopedNotificationConfigEntity,
+    MJScopedNotificationTargetEntity,
     MJScopedPromptConfigEntity,
     MJScopedPromptPartEntity,
     MJSearchExecutionLogEntity,
@@ -1786,6 +1828,10 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSearchScopeStorageAccountEntity,
     MJSearchScopeTestQueryEntity,
     MJSignatureAccountEntity,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_3: any[] = [
     MJSignatureProviderEntity,
     MJSignatureRequestDocumentEntity,
     MJSignatureRequestEntity,
@@ -1793,10 +1839,6 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJSignatureRequestRecipientEntity,
     MJSkillEntity,
     MJSplitTestAssignmentEntity,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
     MJSplitTestEntity,
     MJSplitTestGoalEntity,
     MJSplitTestGroupEntity,
@@ -1863,6 +1905,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJUserNotificationEntity,
     MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
+    MJUserPushDeviceEntity,
     MJUserRecordLogEntity,
     MJUserRoleEntity,
     MJUserRoutineEntity,
@@ -1989,6 +2032,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AgentCapabilitiesPanel,
     AgentGovernancePanel,
     AgentGuardrailsPayloadPanel,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_4: any[] = [
     AgentKnowledgeMemoryPanel,
     AgentOverviewPanel,
     AgentPromptsPanel,
@@ -1997,10 +2044,6 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AgentTypeStudioPanel,
     BrandKitAssetsPanelComponent,
     BrandKitGenerationPolicyPanelComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
     CompanyHeaderPanel,
     CompanyOverviewPanel,
     ContentItemHierarchyPanel,
@@ -2022,6 +2065,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJAIPromptRunFormComponentExtended,
     MJActionExecutionLogFormComponentExtended,
     MJActionFormComponentExtended,
+    MJBrandKitFormComponentExtended,
+    MJBrandKitFormPolicy,
     MJContentItemFormComponentExtended,
     MJContentSourceFormComponentExtended,
     MJEntityActionFormComponentExtended,
@@ -2039,6 +2084,8 @@ const CLASS_REGISTRATIONS_4: any[] = [
     MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
+    MJSplitTestFormComponentExtended,
+    MJSplitTestFormPolicy,
     MJTemplateFormComponentExtended,
     MJTestFormComponentExtended,
     MJTestRubricFormComponentExtended,
@@ -2111,13 +2158,28 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ActionsOverviewComponent,
     ActionsSummaryWidgetComponent,
     ActivityComponent,
+    AdminAnalyticsAuditComponent,
+    AdminAuditErrorsComponent,
+    AdminAuthorizationsResourceComponent,
     AdminDataSchemaComponent,
     AdminDevToolsResourceComponent,
+    AdminEgressGovernanceResourceComponent,
     AdminIdentityAccessComponent,
     AdminLimitsResourceComponent,
+    AdminMemberAdoptionWidgetComponent,
     AdminMetadataOverridesResourceComponent,
     AdminMonitoringComponent,
+    AdminOverviewResourceComponent,
+    AdminRuntimeTelemetryWidgetComponent,
+    AdminSecurityWatchlistWidgetComponent,
+    AdminSystemDevComponent,
+    AdminTopMembersWidgetComponent,
+    AdminUsageAIComponent,
+    AdminUsageContentComponent,
+    AdminUsageMembersComponent,
     AgentConfigurationComponent,
+    AgentRelaySlackResourceComponent,
+    AgentRelayTeamsResourceComponent,
     AgentRequestsResourceComponent,
     AnalyticsResourceComponent,
     AppStateInspectorComponent,
@@ -2125,6 +2187,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
     ArchiveConfigResourceComponent,
     ArchiveRunsResourceComponent,
     AutotaggingPipelineResourceComponent,
+    BrandKitsResourceComponent,
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffApprovalsComponent,
     ChiefOfStaffFollowedSurfacesComponent,
@@ -2173,6 +2236,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_5: any[] = [
     KnowledgeConfigResourceComponent,
     LayoutInspectorComponent,
     LazyModuleStatusComponent,
@@ -2198,13 +2265,10 @@ const CLASS_REGISTRATIONS_4: any[] = [
     PSProtocolVersionsPanel,
     PSStudioResourceComponent,
     PSUnitVersionsPanel,
+    PagesResourceComponent,
     PermissionsAuditLogResourceComponent,
     PermissionsResourceAccessResourceComponent,
     PermissionsUserAccessResourceComponent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
     PipelinesComponent,
     PromptManagementComponent,
     QueryBrowserResourceComponent,
@@ -2216,6 +2280,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     SchedulingJobsResourceComponent,
     SchedulingOverviewResourceComponent,
     SettingsExplorerComponent,
+    SplitTestsResourceComponent,
     SystemConfigurationComponent,
     SystemDiagnosticsComponent,
     SystemHealthWidgetComponent,
@@ -2244,7 +2309,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     VideoStudioArchetypesResourceComponent,
     VideoStudioBrandKitsResourceComponent,
     VideoStudioProductionsResourceComponent,
+    VisitorsResourceComponent,
     VisualizeResourceComponent,
+    WebStudioBrandKitsWidgetComponent,
+    WebStudioPagesWidgetComponent,
+    WebStudioSplitTestsWidgetComponent,
+    WebStudioVisitorsWidgetComponent,
     WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
@@ -2278,7 +2348,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1057;
+export const CLASS_REGISTRATIONS_COUNT = 1092;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -3,7 +3,8 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useExplorerCounts } from '@/hooks/useExplorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Data Explorer home / hub screen.
@@ -20,6 +21,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
  * Mockup: `plans/mobile-app-react-native/html/explorer-home.html`.
  */
 export default function ExplorerHomeScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const counts = useExplorerCounts();
 
     return (
@@ -83,6 +86,7 @@ function Tile({
     icon: React.ReactNode;
     onPress: () => void;
 }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable style={[styles.tile, wide && styles.tileWide]} onPress={onPress}>
             <View style={[styles.tileIcon, { backgroundColor: iconBg }]}>{icon}</View>
@@ -95,7 +99,7 @@ function Tile({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     navTop: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },

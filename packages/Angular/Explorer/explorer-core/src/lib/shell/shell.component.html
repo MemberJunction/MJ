@@ -1,4 +1,5 @@
-<div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible">
+<div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible && ShowTabStrip && !IsMeetImmersiveMode"
+  [class.shell-container--meet-immersive]="IsMeetImmersiveMode">
   <!-- Skip link (WCAG 2.4.1) — MUST stay the first focusable element in the shell.
        Consuming apps that added their own skip link should remove it on upgrade. -->
   <a class="mj-skip-link" href="#mj-main-content" (click)="skipToMainContent($event)">Skip to main content</a>
@@ -19,7 +20,7 @@
   <!-- Header -->
   <header class="shell-header">
     <!-- MJ Logo -->
-    <div class="mj-logo" title="MemberJunction"></div>
+    <button type="button" class="mj-logo" [attr.aria-label]="LogoAriaLabel" title="MemberJunction" (click)="OnLogoClick($event)"></button>
 
     <!-- Mobile Hamburger Button -->
     <button class="hamburger-btn" #mobileNavToggle (click)="toggleMobileNav()" title="Menu"
@@ -54,6 +55,7 @@
         [isViewingSystemTab]="isViewingSystemTab"
         [loadingAppId]="loadingAppId"
         [SwitcherStyle]="AppSwitcherStyle"
+        [ShowConfigure]="ShowAppConfigure"
         [Provider]="Provider"
         (appSelected)="onAppSwitch($event)">
       </mj-app-switcher>
@@ -138,7 +140,7 @@
         }
       }
       <!-- Global Activity indicator -->
-      @if (activityItems.length > 0) {
+      @if (ShowActivity && activityItems.length > 0) {
         <div class="activity-wrap">
           <button class="icon-btn desktop-only activity-btn" title="Activity" (click)="toggleActivity($event)">
             <i class="fa-solid fa-wave-square" [class.activity-pulse]="activityRunningCount > 0"></i>
@@ -175,21 +177,6 @@
           }
         </div>
       }
-      <!-- Active Guided Tour quick status pill (only while a tour is in progress; full launcher lives in User Menu) -->
-      @if (ActiveTourView && ActiveTourView.Status === 'In Progress') {
-        <button
-          type="button"
-          class="icon-btn tours-launcher-btn is-active-tour desktop-only"
-          aria-label="Active Tour Controls"
-          title="Active Tour Controls"
-          [attr.aria-expanded]="ToursMenuOpen"
-          aria-haspopup="dialog"
-          (click)="ToggleToursMenu($event)">
-          <i class="fa-solid fa-route" aria-hidden="true"></i>
-          <span class="tours-active-dot" aria-hidden="true"></span>
-        </button>
-      }
-
       @if (ShowNotifications) {
         <div class="notification-wrap">
           <button type="button"
@@ -314,7 +301,7 @@
         }
 
         @if (ToursMenuOpen) {
-          <div class="tours-launcher-popover" role="dialog" aria-label="Tours and Learning Paths" (click)="$event.stopPropagation()">
+          <div class="tours-launcher-popover" data-mj-tour-control="true" role="dialog" aria-label="Tours and Learning Paths" (click)="$event.stopPropagation()">
             <div class="tours-popover-header">
               <div class="tours-popover-title">
                 <i class="fa-solid fa-route" aria-hidden="true"></i>
@@ -335,7 +322,7 @@
             @if (ActiveTourView && ActiveTourView.Status === 'In Progress') {
               <div class="tours-active-banner">
                 <div class="tours-active-meta">
-                  <span class="tours-active-status">{{ ActiveTourView.IsPaused ? 'Paused' : ActiveTourView.Status }}</span>
+                  <span class="tours-active-status">{{ ActiveTourView.Status }}</span>
                   <strong class="tours-active-name">{{ ActiveTourView.TourName }}</strong>
                   @if (ActiveTourView.CurrentStep) {
                     <span class="tours-active-step">
@@ -344,15 +331,6 @@
                   }
                 </div>
                 <div class="tours-active-controls">
-                  @if (ActiveTourView.IsPaused) {
-                    <button type="button" mjButton variant="primary" size="sm" (click)="ResumeLauncherTour()">
-                      <i class="fa-solid fa-play" aria-hidden="true"></i> Resume
-                    </button>
-                  } @else {
-                    <button type="button" mjButton variant="secondary" size="sm" (click)="PauseLauncherTour()">
-                      <i class="fa-solid fa-pause" aria-hidden="true"></i> Pause
-                    </button>
-                  }
                   <button type="button" mjButton variant="flat" size="sm" (click)="StopLauncherTour()">
                     Stop
                   </button>
@@ -618,31 +596,31 @@
         <mj-records-hub-pill (Activated)="closeMobileNav()"></mj-records-hub-pill>
       </div>
     }
-    <div class="mobile-nav-footer">
-      @if (ShowSearchBar) {
-        <button class="mobile-nav-action" title="Search" (click)="toggleSearch(); closeMobileNav()">
-          <i class="fa-solid fa-search"></i>
-          <span>Search</span>
-        </button>
-      }
-      @if (UseOmnibar && ShowSearchBar) {
-        <button class="mobile-nav-action" title="Tours & Learning Paths" (click)="OpenToursFromMenu(); closeMobileNav()">
+    @if (ShowMobileNavActions) {
+      <div class="mobile-nav-footer">
+        @if (ShowSearchBar) {
+          <button class="mobile-nav-action" title="Search" (click)="OnMobileNavSearchClick()">
+            <i class="fa-solid fa-search"></i>
+            <span>Search</span>
+          </button>
+        }
+        <button class="mobile-nav-action" title="Tours & Learning Paths" (click)="OpenToursFromMenu(); CloseMobileNav()">
           <i class="fa-solid fa-route"></i>
           <span>Tours &amp; Learning Paths</span>
         </button>
-      }
-      @if (ShowNotifications) {
-        <button class="mobile-nav-action" title="Notifications" (click)="showNotifications(); closeMobileNav()">
-          <i class="fa-solid fa-bell"></i>
-          <span>Notifications</span>
-          @if (unreadNotificationCount > 0) {
-            <span class="notification-badge-mobile">
-              {{ unreadNotificationCount > 99 ? '99+' : unreadNotificationCount }}
-            </span>
-          }
-        </button>
-      }
-    </div>
+        @if (ShowNotifications) {
+          <button class="mobile-nav-action" title="Notifications" (click)="OnMobileNavNotificationsClick()">
+            <i class="fa-solid fa-bell"></i>
+            <span>Notifications</span>
+            @if (unreadNotificationCount > 0) {
+              <span class="notification-badge-mobile">
+                {{ unreadNotificationCount > 99 ? '99+' : unreadNotificationCount }}
+              </span>
+            }
+          </button>
+        }
+      </div>
+    }
   </div>
   }
 
@@ -667,7 +645,7 @@
       data-mj-tour-anchor="core.shell.tab-strip"
       mjSharePanel="Main content"
       mjSharePanelIcon="fa-solid fa-table-cells-large"
-      [class.hide-tab-bar]="!tabBarVisible || TabStripHidden"
+      [class.hide-tab-bar]="!tabBarVisible || !ShowTabStrip || TabStripHidden || IsMeetImmersiveMode"
       (firstResourceLoadComplete)="onFirstResourceLoadComplete()"
       (layoutInitError)="handleLayoutError()">
     </mj-tab-container>
@@ -810,7 +788,8 @@
 <mj-user-impersonation-dialog></mj-user-impersonation-dialog>
 
 <!-- Persistent Explorer-wide Floating PiP overlay for an active MJ Meet call -->
+<!-- Shown whenever the call is not on screen: on another tab, or minimized to the PiP from its own tab. -->
 <mj-meet-floating-pip
-  [Hidden]="IsViewingMeetCallTab"
+  [Hidden]="IsMeetImmersiveMode"
   (ReturnRequested)="OnReturnToMeetCall()">
 </mj-meet-floating-pip>

@@ -1,4 +1,13 @@
-import { ChangeDetectionStrategy, Component, ViewEncapsulation, signal } from '@angular/core';
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  OnDestroy,
+  ViewEncapsulation,
+  inject,
+  signal,
+} from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type { IChoiceOption, IChoiceStepConfig } from '@memberjunction/tours-runtime';
@@ -124,26 +133,6 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
           />
         </div>
         <div class="mjt-footer-actions">
-          <button
-            type="button"
-            mjButton
-            variant="flat"
-            [disabled]="!!Session.IsTransitioning"
-            (click)="OnDismiss()"
-          >
-            Dismiss
-          </button>
-          @if (Session.CanGoBack) {
-            <button
-              type="button"
-              mjButton
-              variant="secondary"
-              [disabled]="!!Session.IsTransitioning"
-              (click)="OnBack()"
-            >
-              Back
-            </button>
-          }
           @if (ShowContinueButton) {
             <button
               type="button"
@@ -155,13 +144,63 @@ import { TourProgressRailComponent, TourStepHeaderComponent } from './tour-step-
               {{ Session.IsTransitioning ? 'Loading…' : 'Continue' }}
             </button>
           }
+          @if (Session.CanGoBack) {
+            <button
+              type="button"
+              mjButton
+              variant="secondary"
+              [disabled]="!!Session.IsTransitioning"
+              (click)="OnBack()"
+            >
+              Back
+            </button>
+          }
+          <button
+            type="button"
+            mjButton
+            variant="flat"
+            [disabled]="!!Session.IsTransitioning"
+            (click)="OnDismiss()"
+          >
+            Dismiss
+          </button>
         </div>
       </div>
     </div>
   `,
 })
-export class ChoiceStepRenderer extends BaseTourStepRenderer<IChoiceStepConfig> {
+export class ChoiceStepRenderer
+  extends BaseTourStepRenderer<IChoiceStepConfig>
+  implements AfterViewInit, OnDestroy
+{
+  private readonly hostEl: ElementRef<HTMLElement> = inject(ElementRef);
+  private enclosingDialog: HTMLElement | null = null;
+  private readonly onEnclosingDialogKeyDown = (event: KeyboardEvent): void => {
+    // Only handle events dispatched directly on the enclosing dialog shell (e.g. immediately after
+    // FocusStepDialog() focuses #floatingDialog). Events from children inside .mjt-step-content
+    // are already handled by (keydown) on .mjt-step-content, avoiding double-firing.
+    if (event.target === this.enclosingDialog) {
+      this.OnStepKeyDown(event);
+    }
+  };
+
   protected readonly selectedOption = signal<IChoiceOption | null>(null);
+
+  public ngAfterViewInit(): void {
+    const host = this.hostEl.nativeElement;
+    const dialog = host.closest('[role="dialog"]');
+    if (dialog instanceof HTMLElement && dialog !== host && !host.contains(dialog)) {
+      this.enclosingDialog = dialog;
+      dialog.addEventListener('keydown', this.onEnclosingDialogKeyDown);
+    }
+  }
+
+  public ngOnDestroy(): void {
+    if (this.enclosingDialog) {
+      this.enclosingDialog.removeEventListener('keydown', this.onEnclosingDialogKeyDown);
+      this.enclosingDialog = null;
+    }
+  }
 
   public get QuestionText(): string {
     return this.Step?.Configuration?.Question ?? this.Step?.Body ?? '';

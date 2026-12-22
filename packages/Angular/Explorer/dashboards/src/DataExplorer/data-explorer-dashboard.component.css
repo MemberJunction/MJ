@@ -41,6 +41,23 @@
   background: var(--mj-bg-page);
 }
 
+/* Floating chat FAB clearance for the Data Explorer pager.
+   The collapsed bubble is position:fixed at the viewport's bottom-right:
+   desktop right inset --mj-space-6 (1.5rem) + diameter --mj-space-14 (3.5rem);
+   <=768px right inset --mj-space-3 (0.75rem) + diameter --mj-space-11 (2.75rem).
+   --mj-space-2 is the gap so the next-page button is not flush with the bubble,
+   plus the same safe-area the bubble adds. The record drawer (min 280px) already
+   covers that corner, so the desktop inset applies only while the drawer is closed.
+   At <=768px the workspace split stacks and the pager is full-bleed either way,
+   and the bubble is the smaller size — that override lives in the 768px query below.
+   The expanded chat panel and the live-call pill are wider transient surfaces;
+   reserving their full width would swallow the pager on every visit. */
+.content-body:not(.dx-record-detail-open) {
+  --mj-pagination-padding-right: calc(
+    var(--mj-space-6) + var(--mj-space-14) + var(--mj-space-2) + env(safe-area-inset-right, 0px)
+  );
+}
+
 /* Consolidated Context Strip & Home Header */
 .content-header {
   display: flex;
@@ -148,6 +165,9 @@
 
 .smart-filter-input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 7px 34px 7px 34px;
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
@@ -330,6 +350,9 @@
   position: relative;
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .studio-views-search-icon {
@@ -342,6 +365,9 @@
 
 .studio-views-search-input {
   width: 210px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 5px 26px 5px 28px;
   border-radius: 999px;
   border: 1px solid var(--mj-border-default);
@@ -680,11 +706,15 @@
   position: relative;
   flex: 1;
   min-width: 240px;
-  max-width: 480px;
+  max-width: min(480px, 100%);
+  box-sizing: border-box;
 }
 
 .search-hero-input {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 9px 36px 9px 38px;
   font-size: 13.5px;
   border: 1px solid var(--mj-border-default);
@@ -1129,6 +1159,16 @@
 }
 
 @media (max-width: 768px) {
+  /* Equal specificity to the desktop FAB rule above, later in the file, so the
+     smaller bubble wins on phones — including when the record drawer is open
+     and the split pane has stacked the pager to full width. */
+  .content-body:not(.dx-record-detail-open),
+  .content-body.dx-record-detail-open {
+    --mj-pagination-padding-right: calc(
+      var(--mj-space-3) + var(--mj-space-11) + var(--mj-space-2) + env(safe-area-inset-right, 0px)
+    );
+  }
+
   .content-header,
   .content-header.home-header {
     padding: 10px 14px;
@@ -1147,12 +1187,45 @@
   }
 
   .home-main-area {
-    padding: 14px 14px 88px;
+    padding: 14px 14px calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .studio-section-controls {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .studio-views-search {
+    width: 100%;
+    flex: 1 1 100%;
   }
 
   .studio-views-search-input {
     width: 100%;
     max-width: 100%;
+  }
+
+  .search-hero-container {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  /* Keep preview badges grouped on the left on phones so corner badges stay clear of the right-edge floating chat FAB. */
+  .svc-preview-badges {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .dx-mobile-nav-backdrop,
+  .dx-mobile-nav-drawer {
+    top: calc(60px + env(safe-area-inset-top, 0px));
+  }
+
+  .dx-mobile-nav-drawer {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    box-sizing: border-box;
   }
 }
 

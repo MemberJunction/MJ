@@ -1,5 +1,18 @@
 @if (ConnectionState$ | async; as state) {
+  @let floating = FloatingCall && !IsReviewing;
+  @let sharePip = ScreenSharePip;
+  @let minimizedShare = (floating ? !PreviewOpened : sharePip?.Model?.PreviewMinimized) ? sharePip : null;
+  @let control = TabControl.State$ | async;
+  @if ((Hidden || Ui.surfaceOnly) && !IsReviewing && control?.Enabled) {
+    <div class="tab-control-floating" data-mj-tab-control-exclude>
+      <button type="button" mjButton Variant="danger" (click)="TabControl.Revoke()">Stop control</button>
+    </div>
+  }
   <div class="call-overlay"
+       [class.floating-call]="floating"
+       [class.compact-call]="floating && SmallOrb && ShowHero && !ShowConnectingScreen(state)
+                            && !PresenterOnStage && !ChannelFocusMode && !ComposerOpen && !CameraOn
+                            && !PreviewOpened && !MicrophoneNotice && !AvatarNotice && !HasPendingCapturePrompt"
        [class.call-overlay--hidden]="Hidden"
        [class.call-overlay--review]="IsReviewing"
        [class.call-overlay--bar]="!IsReviewing && Ui.chrome === 'bar'"
@@ -69,7 +82,71 @@
     <div class="call-main" [hidden]="Ui.surfaceOnly">
       @if (!Ui.surfaceOnly) {
       <!-- The UNIFIED APP-BAR: identity + state + every session action (Redesign A). -->
-      @if (Ui.showHeader) {
+      @if (Ui.showHeader && floating) {
+        <header class="floating-call-header" data-mj-tab-control-exclude>
+          <span class="call-dot" aria-hidden="true"></span>
+          <strong [title]="AgentName">{{ AgentName }}</strong>
+          <span class="elapsed">{{ FloatingHost?.CallElapsed$ | async }}</span>
+          @if (!ShowHero) {
+            <span class="floating-status" role="status">{{ HeroStateLabel(state) }}</span>
+          }
+          <button type="button" aria-label="Call options" title="Call options" [mjMenuTriggerFor]="options">
+            <i class="fa-solid fa-ellipsis" aria-hidden="true"></i>
+          </button>
+          @if (Ui.showMinimize) {
+            <button type="button" aria-label="Minimize" title="Minimize" (click)="OnMinimize()">
+              <i class="fa-solid fa-minus" aria-hidden="true"></i>
+            </button>
+          }
+        </header>
+        <ng-template #options>
+          <mj-menu data-mj-tab-control-exclude AriaLabel="Call options">
+            @if (ShowHero && !PresenterOnStage) {
+              <mj-menu-item Icon="fa-solid fa-circle-dot" (Triggered)="SmallOrb = !SmallOrb">{{ SmallOrb ? 'Show full orb' : 'Compact view' }}</mj-menu-item>
+            }
+            @if (Ui.allowTyping) {
+              <mj-menu-item Icon="fa-regular fa-keyboard" (Triggered)="OnComposerOpenChanged(!ComposerOpen)">{{ ComposerOpen ? 'Hide typing' : 'Type a message' }}</mj-menu-item>
+            }
+            @if (ShowDetailsControl) {
+              <mj-menu-item Icon="fa-solid fa-table-columns" (Triggered)="OnDetailsToggled()">{{ DetailsPeek ? 'Hide details' : 'Show details' }}</mj-menu-item>
+            }
+            @if (CaptureOffers.Camera) {
+              <mj-menu-item Icon="fa-solid fa-video" (Triggered)="OnCameraToggled(!CameraOn)">{{ CameraOn ? 'Turn off camera' : 'Turn on camera' }}</mj-menu-item>
+            }
+            @if (CallDevices.length) {
+              <mj-menu-item Icon="fa-solid fa-sliders" [mjMenuTriggerFor]="devices">Devices</mj-menu-item>
+            }
+            @if (CaptureOffers.Screen && !Sharing) {
+              <mj-menu-item Icon="fa-solid fa-display" [mjMenuTriggerFor]="surfaces">Share options</mj-menu-item>
+            }
+            @if (FloatingHost; as host) {
+              <mj-menu-item Icon="fa-solid fa-expand" (Triggered)="host.ToggleMaximize()">{{ host.Maximized ? 'Restore' : 'Maximize' }}</mj-menu-item>
+              <mj-menu-item Icon="fa-solid fa-arrow-up-right-from-square" (Triggered)="host.OnOpenFullChatWorkspace()">Open full chat workspace</mj-menu-item>
+            }
+          </mj-menu>
+        </ng-template>
+        <ng-template #devices>
+          <mj-menu data-mj-tab-control-exclude AriaLabel="Devices">
+            @for (device of CallDevices; track device.Kind + device.DeviceID) {
+              @let mic = device.Kind === 'microphone';
+              @let selected = device.DeviceID === (mic ? SelectedMicrophoneID : SelectedCameraID);
+              <mj-menu-item [Icon]="mic ? 'fa-solid fa-microphone' : 'fa-solid fa-video'" (Triggered)="OnDeviceSelected(device)">
+                {{ device.Label || (mic ? 'Microphone' : 'Camera') }}{{ selected ? ' (current)' : '' }}
+              </mj-menu-item>
+            }
+          </mj-menu>
+        </ng-template>
+        <ng-template #surfaces>
+          <mj-menu data-mj-tab-control-exclude AriaLabel="Share options">
+            <mj-menu-item Icon="fa-solid fa-display" (Triggered)="OnShareRequested({Kind:'display', PreferredSurface:'screen'})">Entire screen</mj-menu-item>
+            <mj-menu-item Icon="fa-regular fa-window-maximize" (Triggered)="OnShareRequested({Kind:'display', PreferredSurface:'window'})">Window</mj-menu-item>
+            <mj-menu-item Icon="fa-solid fa-globe" (Triggered)="OnShareRequested({Kind:'display', PreferredSurface:'tab'})">Browser tab</mj-menu-item>
+            @for (panel of SharePanels; track panel.Key) {
+              <mj-menu-item [Icon]="panel.Icon ?? null" (Triggered)="OnShareRequested({Kind:'panel', PanelKey:panel.Key})">{{ panel.Label }}</mj-menu-item>
+            }
+          </mj-menu>
+        </ng-template>
+      } @else if (Ui.showHeader) {
       <mj-realtime-agent-banner
         [State]="state"
         [Compact]="!IsReviewing && Ui.compact && Ui.chrome === 'orb'"
@@ -85,13 +162,13 @@
         [ReviewClosedAt]="ReviewClosedAt"
         [ReviewCloseReason]="ReviewCloseReason"
         [ShowGear]="!IsReviewing && Ui.showGear"
-        [ShowDensityPicker]="Ui.showDensityPicker"
+        [ShowDetails]="ShowDetailsControl"
+        [DetailsOn]="DetailsPeek"
         [ShowMinimize]="!IsReviewing && Ui.showMinimize"
         [ShowStartLive]="AllowStartLive"
-        [Density]="Disclosure.Milestones.Density"
         (OpenSessionRequested)="OnOpenSessionRequested($event)"
         (DevModeToggled)="OnDevModeToggled($event)"
-        (DensityChanged)="OnDensityChanged($event)"
+        (DetailsToggled)="OnDetailsToggled()"
         (MinimizeRequested)="OnMinimize()"
         (StartLiveRequested)="OnStartLive()"
         (CloseRequested)="OnReviewClose()">
@@ -149,7 +226,7 @@
         } @else if (ShowHero) {
           <!-- PURE-AUDIO HERO (level 0): the orb IS the interface — it breathes with the
                audio inside expanding sound-wave rings; nothing to read, nothing to configure. -->
-          <div class="hero" [class.hero--presenting]="PresenterOnStage" [attr.data-state]="state" role="status" aria-live="polite">
+          <div class="hero" [class.small-orb]="floating && SmallOrb && !PresenterOnStage" [class.hero--presenting]="PresenterOnStage" [attr.data-state]="state" role="status" aria-live="polite">
             @if (!PresenterOnStage) {
               <mj-realtime-agent-orb class="hero__orb" [State]="HeroOrbState(state)"></mj-realtime-agent-orb>
               <div class="hero__eq" aria-hidden="true">
@@ -176,7 +253,7 @@
               }
             </div>
             @if (!PresenterOnStage) {
-              <div class="hero__name">{{ AgentName }}</div>
+              @if (!floating) { <div class="hero__name">{{ AgentName }}</div> }
               <div class="hero__sub">{{ HeroStateLabel(state) }}</div>
             } @else {
               <!-- The agent's tile names it and says what it is doing; this live region still says it for screen readers. -->
@@ -210,28 +287,143 @@
       }
       <div class="call-controls" #callControls>
         @if (!Ui.surfaceOnly && !IsReviewing) {
+          @let visibleSources = VisibleVideoSources;
+          @if (floating && PendingScreenShareAsk; as ask) {
+            <div class="floating-share floating-share-ask" role="alertdialog" aria-label="Screen share request" data-mj-tab-control-exclude>
+              <div class="floating-share-ask__body">
+                <i class="fa-solid fa-display" aria-hidden="true"></i>
+                <span>
+                  <strong>{{ AgentName }} asked to see your screen</strong>
+                  @if (ask.Reason) {
+                    <span class="floating-share-ask__reason">{{ ask.Reason }}</span>
+                  }
+                </span>
+              </div>
+              <div class="floating-share-ask__actions">
+                <button type="button" mjButton Size="sm" Variant="primary" (click)="OnApproveScreenShareAsk()">Share screen</button>
+                <button type="button" mjButton Size="sm" Variant="secondary" (click)="OnDeclineScreenShareAsk()">Not now</button>
+              </div>
+            </div>
+          }
+          @if (floating && (Sharing || visibleSources.length)) {
+            <div class="floating-share" data-mj-tab-control-exclude>
+              <div class="floating-source">
+                @if (visibleSources.length) {
+                  <mj-realtime-perception-chip [FloatingCall]="true" [Sources]="visibleSources"
+                    (SourceToggled)="OnVideoSourceToggled($event)" (SourcePicked)="OnVideoSourcePicked($event)">
+                  </mj-realtime-perception-chip>
+                } @else {
+                  <span role="status">{{ CaptureStates.Screen.Status === 'on' ? 'Sharing screen' : 'Starting share…' }}</span>
+                }
+                @if (minimizedShare) {
+                  <button type="button" class="share-preview-restore" aria-label="Restore screen share preview"
+                          title="Show preview" (click)="SetSharePreviewMinimized(false)">
+                    <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+                  </button>
+                }
+                @if (Sharing) {
+                  <button type="button" class="stop-sharing" (click)="OnStopShareRequested()">Stop sharing</button>
+                }
+              </div>
+              <ng-container [ngTemplateOutlet]="permission"></ng-container>
+            </div>
+          }
+          @if (!floating && minimizedShare) {
+            <div class="share-preview-bar" role="group" aria-label="Screen sharing">
+              <i class="fa-solid fa-display" aria-hidden="true"></i>
+              <span class="share-preview-label" role="status">
+                @if (CaptureStates.Screen.PanelLabel) {
+                  Sharing a panel
+                } @else {
+                  @switch (CaptureStates.Screen.Surface) {
+                    @case ('window') { Sharing a window }
+                    @case ('tab') { Sharing a tab }
+                    @case ('screen') { Sharing entire screen }
+                    @default { Screen sharing }
+                  }
+                }
+              </span>
+              <button type="button" mjButton Size="sm" Variant="icon" class="share-preview-restore"
+                      AriaLabel="Restore screen share preview" title="Restore screen share preview"
+                      (click)="SetSharePreviewMinimized(false)">
+                <i class="fa-solid fa-window-restore" aria-hidden="true"></i>
+              </button>
+              @if (!visibleSources.length) {
+                <button type="button" mjButton Size="sm" Variant="danger" AriaLabel="Stop sharing" title="Stop sharing"
+                        (click)="OnStopShareRequested()">Stop sharing</button>
+              }
+            </div>
+          }
+          <ng-template #permission>
+          @let desktopControlState = DesktopControl.State$ | async;
+          @if (desktopControlState?.Available && CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && CaptureStates.Screen.Surface !== 'tab') {
+            <div class="tab-control desktop-control" data-mj-tab-control-exclude>
+              @if (desktopControlState?.LeaseStatus === 'active' || desktopControlState?.LeaseStatus === 'paused') {
+                <span>
+                  Desktop control {{ desktopControlState?.LeaseStatus === 'paused' ? 'paused' : 'active' }}
+                  <span class="tab-control-message" role="status">This agent can act on your desktop until you stop or the timer expires.</span>
+                </span>
+                <button type="button" mjButton Size="sm" Variant="danger" (click)="DesktopControl.StopControl()">Stop control</button>
+              } @else {
+                <span>
+                  Allow desktop control
+                  <span class="tab-control-message" role="status">
+                    {{ desktopControlState?.Pending ? 'Waiting for consent dialog…' : 'Open the desktop control consent prompt so this agent can help outside this app.' }}
+                  </span>
+                </span>
+                <button type="button" mjButton Size="sm" Variant="primary"
+                        [disabled]="desktopControlState?.Pending"
+                        (click)="DesktopControl.RequestControl()">
+                  {{ desktopControlState?.LeaseStatus === 'pending' ? 'Consent open…' : 'Allow desktop control' }}
+                </button>
+              }
+            </div>
+          } @else if (CaptureStates.Screen.Status === 'on' && !CaptureStates.Screen.PanelLabel && control
+               && (control.Enabled || control.Available || control.Message)) {
+            @let controlLabel = 'Allow control of ' + (control.Label || 'this MJ tab');
+            <div class="tab-control" data-mj-tab-control-exclude>
+              <label>
+                <input #allowControl type="checkbox" [attr.role]="floating ? 'switch' : null" [checked]="control.Enabled"
+                       [attr.aria-label]="controlLabel" [attr.aria-description]="control.Message"
+                       [disabled]="!control.Available && !control.Enabled"
+                       (click)="TabControl.SetEnabled(allowControl.checked, $event)" />
+                <span>
+                  {{ controlLabel }}
+                  @if (!floating || !control.Enabled) {
+                    <span class="tab-control-message" role="status">{{ control.Message }}</span>
+                  }
+                </span>
+              </label>
+              @if (control.Enabled && !floating) {
+                <button type="button" mjButton Size="sm" Variant="danger" (click)="TabControl.Revoke()">Stop control</button>
+              }
+            </div>
+          }
+          </ng-template>
+          @if (!floating) {
+          <ng-container [ngTemplateOutlet]="permission"></ng-container>
           <!-- "Agent can see": what the agent is looking at, with a switch per source. Shown while the user
                captures camera/screen (or when [ShowPerceptionChip]="true"). -->
-          <mj-realtime-perception-chip [Sources]="VisibleVideoSources"
+          <mj-realtime-perception-chip [Sources]="visibleSources"
+                                       [Sharing]="Sharing"
+                                       (StopShareRequested)="OnStopShareRequested()"
                                        (SourceToggled)="OnVideoSourceToggled($event)"
                                        (SourcePicked)="OnVideoSourcePicked($event)">
           </mj-realtime-perception-chip>
 
-          <!-- Active channels (earned with the console at level 2+, host-gated via [ShowChannels]).
-               The strip component self-hides when there are no active channels. -->
-          @if (ChannelStripVisible) {
-            <mj-realtime-channel-strip></mj-realtime-channel-strip>
           }
-
-          <!-- The BOTTOM DOCK: phone-call strip ⇄ fused minis+composer — the user's own
-               two-way toggle (Type opens, hide closes), never level-forced. -->
+          <!-- The BOTTOM DOCK: one bar at every width (mute with its device menu, camera, captions, More, End) ⇄ the
+               fused minis+composer — the user's own two-way toggle (Type opens, hide closes), never level-forced.
+               Details lives in the header beside the gear, since it opens a panel instead of controlling the call. -->
           @if (Ui.showComposer) {
           <mj-realtime-composer
+            [FloatingCall]="floating"
             [Open]="ComposerOpen"
             [Compact]="Ui.chrome === 'orb' || Ui.compact"
             (OpenChanged)="OnComposerOpenChanged($event)"
             [AllowTyping]="Ui.allowTyping"
             [ShowEnd]="Ui.showEnd"
+            [Ending]="EndingCall"
             [ShowCaptionsControl]="Ui.showCaptionsControl"
             [CaptionsOn]="ShowCaptions"
             [IsMuted]="Muted"
@@ -247,10 +439,7 @@
             (ShareRequested)="OnShareRequested($event)"
             (StopShareRequested)="OnStopShareRequested()"
             (DeviceSelected)="OnDeviceSelected($event)"
-            [ShowDetails]="ShowDetailsControl"
-            [DetailsOn]="DetailsPeek"
             (CaptionsToggled)="OnCaptionsToggled($event)"
-            (DetailsToggled)="OnDetailsToggled()"
             (MuteChanged)="OnComposerMuteChanged($event)"
             (EndRequested)="OnEndCall()">
           </mj-realtime-composer>
@@ -309,7 +498,7 @@
          offers under "This panel" while it is on screen. A picture-in-picture box the user has not moved starts
          clear of the call's controls. -->
     <mj-media-stage class="call-stage"
-                    [Surfaces]="SurfaceStage.Surfaces"
+                    [Surfaces]="SurfaceStage.WithMinimizedPip(minimizedShare?.ChannelName ?? null)"
                     [TabSlot]="StageSlot?.Element ?? null"
                     [StageSlot]="StageSurfaceSlot"
                     [ActiveTabKey]="StageSlot?.Key ?? null"
@@ -339,6 +528,13 @@
       <!-- A picture-in-picture box's bar carries the same "Move to…" menu. -->
       <ng-template mjMediaStagePipActions let-key>
         @if (SurfaceStage.PluginFor(key); as plugin) {
+          @if (sharePip && sharePip === plugin) {
+            <button type="button" mjButton Size="sm" Variant="icon" class="share-preview-minimize"
+                    AriaLabel="Minimize screen share preview" title="Minimize screen share preview"
+                    (click)="SetSharePreviewMinimized(true)">
+              <i class="fa-solid fa-minus" aria-hidden="true"></i>
+            </button>
+          }
           <mj-media-move-menu
             [Key]="key"
             [Title]="plugin.TabTitle"

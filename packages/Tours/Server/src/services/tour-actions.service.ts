@@ -20,7 +20,7 @@ import {
     MJUserNotificationEntity,
     MJUserRoleEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { TourPublisherService } from './tour-publisher.service.js';
 
 export interface StartTourForUserRequest {
@@ -303,15 +303,15 @@ export class TourActionsService {
                 .map((r) => r.TourID.toLowerCase()),
         );
 
-        const disabledTourIds = new Set<string>();
+        const disabledTourIds = new UUIDSet();
         for (const ov of overrides) {
             if (!ov.IsDisabled) continue;
             if (ov.Scope === 'Global') {
-                disabledTourIds.add(ov.TourID.toLowerCase());
+                disabledTourIds.Add(ov.TourID);
             } else if (ov.Scope === 'Role' && ov.RoleID && userRoleIds.has(ov.RoleID.toLowerCase())) {
-                disabledTourIds.add(ov.TourID.toLowerCase());
+                disabledTourIds.Add(ov.TourID);
             } else if (ov.Scope === 'User' && ov.UserID && UUIDsEqual(ov.UserID, targetUserId)) {
-                disabledTourIds.add(ov.TourID.toLowerCase());
+                disabledTourIds.Add(ov.TourID);
             }
         }
 
@@ -333,7 +333,7 @@ export class TourActionsService {
         const scored: SuggestedTourItem[] = [];
         for (const tour of tours) {
             const tid = tour.ID.toLowerCase();
-            if (disabledTourIds.has(tid) || completedTourIds.has(tid) || snoozedOrDismissedTourIds.has(tid)) {
+            if (disabledTourIds.Has(tour.ID) || completedTourIds.has(tid) || snoozedOrDismissedTourIds.has(tid)) {
                 continue;
             }
 
@@ -447,12 +447,11 @@ export class TourActionsService {
         const paths = (pathsRes.Results ?? []) as MJTourLearningPathEntity[];
         const pathTours = (pathToursRes.Results ?? []) as MJTourLearningPathTourLinkEntity[];
 
-        const runsByTourId = new Map<string, MJTourRunEntity[]>();
+        const runsByTourId = new UUIDMap<MJTourRunEntity[]>();
         for (const run of runs) {
-            const key = run.TourID.toLowerCase();
-            const list = runsByTourId.get(key) ?? [];
+            const list = runsByTourId.Get(run.TourID) ?? [];
             list.push(run);
-            runsByTourId.set(key, list);
+            runsByTourId.Set(run.TourID, list);
         }
 
         let completedCount = 0;
@@ -461,7 +460,7 @@ export class TourActionsService {
         let goalMetCount = 0;
 
         const tourSummaries: TourProgressSummary[] = tours.map((t) => {
-            const tRuns = runsByTourId.get(t.ID.toLowerCase()) ?? [];
+            const tRuns = runsByTourId.Get(t.ID) ?? [];
             const completedRun = tRuns.find((r) => r.Status === 'Completed');
             const latest = completedRun ?? tRuns[0];
             const latestStatus = latest ? latest.Status : 'Not Started';
@@ -628,9 +627,10 @@ export class TourActionsService {
                 ErrorMessage: toursRes.ErrorMessage || 'Failed loading tours for learning path.',
             };
         }
-        const toursById = new Map<string, MJTourEntity>(
-            (toursRes.Results ?? []).map((t) => [t.ID.toLowerCase(), t]),
-        );
+        const toursById = new UUIDMap<MJTourEntity>();
+        for (const t of toursRes.Results ?? []) {
+            toursById.Set(t.ID, t);
+        }
 
         let createdRunCount = 0;
         let createdNotificationCount = 0;
@@ -644,16 +644,16 @@ export class TourActionsService {
                 },
                 contextUser,
             );
-            const existingTourIds = new Set(
-                ((existingRes.Results ?? []) as MJTourRunEntity[]).map((r) => r.TourID.toLowerCase()),
+            const existingTourIds = new UUIDSet(
+                ((existingRes.Results ?? []) as MJTourRunEntity[]).map((r) => r.TourID),
             );
 
             let firstAssignedRun: { Tour: MJTourEntity; RunID: string } | null = null;
 
             for (const member of members) {
-                const tour = toursById.get(member.TourID.toLowerCase());
+                const tour = toursById.Get(member.TourID);
                 if (!tour || tour.Status === 'Retired') continue;
-                if (existingTourIds.has(tour.ID.toLowerCase())) continue;
+                if (existingTourIds.Has(tour.ID)) continue;
 
                 const versionId = await resolveTourVersionId(tour, contextUser, this.provider);
                 if (!versionId) continue;
@@ -743,10 +743,10 @@ export class TourActionsService {
         if (!urRes.Success) {
             return [];
         }
-        const uniqueIds = new Set<string>();
+        const uniqueIds = new UUIDSet();
         for (const ur of urRes.Results ?? []) {
             if (ur.UserID) {
-                uniqueIds.add(ur.UserID);
+                uniqueIds.Add(ur.UserID);
             }
         }
         return [...uniqueIds];

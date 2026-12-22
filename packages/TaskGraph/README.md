@@ -8,6 +8,12 @@ that turn a node into work.
 > use one, and every rule that decides what happens next. To **step a live run**, see the
 > [Workflow Debugger Guide](../../guides/WORKFLOW_DEBUGGER_GUIDE.md). This README is the package tour.
 
+### Approved work in progress-aware workflows
+
+For [registered host agents](../AI/Agents/README.md#long-running-work-with-verified-progress), a durable ForEach processes the finite collection. A lower explicit step or policy ceiling rejects the whole operation before dispatch. The concurrency limit still governs simultaneous work.
+
+To bind While to an approved plan, register the same optional third argument to `RegisterObjectiveProgressAgent` in every worker. This callback returns a safe, non-negative count from a verified server step, preserved on resume. Validate the source and mapping when publishing the definition and enforce actual reduction of approved work in the body. Do not use requester input as an approval. The smaller of the verified scope and all explicit ceilings applies. If the condition is still true at the bound, the step fails. Older pinned definitions keep their explicit iteration limits. A missing binding without a finite limit requires republishing. Regular unregistered graphs retain their existing behavior.
+
 ---
 
 ## What this package is for
@@ -221,6 +227,28 @@ section](../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md#cost-and-tokens-the-seam)
 
 ---
 
+## Workflow enrollment (journeys)
+
+A **workflow enrollment** (`MJ: Workflow Enrollments`) is one subject record (a contact, member,
+account) running through one Flow AI Agent as exactly one durable root graph.
+`WorkflowEnrollmentService` (`src/WorkflowEnrollmentService.ts`) owns the lifecycle:
+
+| Concern | API | Notes |
+|---|---|---|
+| Enroll an audience | `EnrollAudience(request)` → `{ BatchID, QueuedCount, ChunkCount, RejectedCount, … }` | Splits subjects into chunks bounded by count AND serialized size (`MaxChunkPayloadBytes`) and publishes one `workflow.enroll` message per chunk through `TaskGraphQueueRegistry`, with the queue's real `DeduplicationKey`. Every per-message outcome is inspected: retryable rejections are re-published, and `QueuedCount` counts only accepted (or duplicate) chunks — `Success` is false when any chunk was rejected. |
+| Worker | `ProcessEnrollmentChunk(payload, provider, user)` | Resolves the ORIGINATING user (`RequestedByUserID`), re-stamps the request's carried API-key restrictions on a clone of them (`RequesterScope` — see `workflow-enrollment-scope.ts`; `EnrollAudience` refuses requests carrying magic-link / support / impersonation / widget-guest / tenant scopes it cannot reproduce, and a malformed scope fails closed), and checks they may create enrollments. A FAILED user or permission lookup is retryable; only an authoritative "not found / inactive / denied" is permanent. Then per subject re-evaluates the policy under a per-subject lock (`workflow-enrollment-lock.ts`: `sp_getapplock` / `pg_advisory_xact_lock` inside a transaction; an in-process mutex elsewhere). On a SQL provider the insert, graph submission and link commit or roll back together. A row an earlier delivery inserted but never linked is RESUMED. `Failed` entries carry `Retryable`; MJServer's `WorkflowEnrollmentWorkHandler` dead-letters permanent failures and exhausted retries. |
+| Re-enrollment | `Configuration.ReenrollmentPolicy` | `Once` (default) stores `<key>`; `Cooldown` stores `<key>:cd:<window>` (window from the chunk's `PublishedAt`, so a late redelivery is a duplicate) and blocks live runs and runs inside `CooldownHours`; `Multiple` stores `<key>:run:<EnrollmentEventID ?? BatchID>` and blocks while a run is live. The unique constraint backs identical keys; the subject lock enforces the cross-key invariants. Only those exact suffix shapes relate a stored key to a base key, so a caller key containing a colon (`spring:vip`) is a separate campaign from `spring`. Each row records its delivery identity (`Configuration.Custom.WorkflowEnrollmentDeliveryID` — the subject's `DeliveryID` when it carries one, else the chunk's `BatchID`), so the same delivery replayed after the queue's de-duplication ledger expired is skipped as `DuplicateDelivery`. Resuming a never-started row is refused while another related run is live (or inside its cooldown), and the resumed row adopts the recovering delivery's configuration, source and list. |
+| Graph start | `RegisterGraphStarter(starter)` | Default `FlowAgentEnrollmentGraphStarter` reads the agent as the requester, requires an `Active` agent of type `Flow` the requester may `run`, compiles it with `CompileFlowToTaskGraph`, and submits a durable graph as the requester (a FAILED read aborts — it never compiles a truncated flow). The subject rides on root nodes as `payload.WorkflowEnrollment`. |
+| Step sync | `ApplyGraphFrame(frame, …)` / `WorkflowEnrollmentTaskGraphObserver` / `ReconcileLiveEnrollments` | `TaskStarted` → Active, `TaskWaiting` / `TaskAwaitingHuman` → Waiting, `GraphResumed` → re-derived from the graph's rows, `GraphSettled` → Completed / Failed / Cancelled. Every write re-reads the enrollment under its lock and only changes a live row (no cross-host negative cache). A `Step` frame is applied only while its task is still the graph's durable current work (an out-of-order frame for a finished or superseded task re-derives from the rows instead), and settlement takes the final step from the graph's last-active task. Concurrently parked tasks (parallel Wait branches) resolve through one rule shared by frame validation and reconciliation (`SelectCurrentTask`: latest `StartedAt`, then the normalized task ID), so the enrollment's step never depends on frame arrival or database row order. `ReconcileLiveEnrollments` is the durable backstop for dropped frames and failed saves, and also retries every outstanding goal-exit cancellation (`ReconcilePendingGoalCancellations`) without needing a new event or frame (MJServer runs it periodically). |
+| List deltas | `ListDeltaEnrollmentWatcher.RunOnce(request)` | Follows `__mj_UpdatedAt` past a caller-persisted watermark (so `Pending → Active` approvals enroll — a re-update at or after its processed millisecond + 1 ms is always a fresh delta). The watermark is a bounded keyset: `Phase: 'Forward'` reads `__mj_UpdatedAt >= SliceEnd`; after a full page, `Phase: 'Slice'` drains the ±1 ms slice around the newest row by `ID > AfterID` (database `ORDER BY ID`), excluding at most one page of already-processed rows (`Boundary`), so any number of equal-timestamp rows enroll exactly once. The original `{ UpdatedAt, Boundary }` shape is still accepted. Never reads rows newer than `now − SettleLagMs`, and every resumed pass first runs a bounded **late-commit sweep** over `[cursor − LateCommitLookbackMs, cursor)` (default one minute, `0` disables), paged by `ID` over that fixed window, re-publishing its Active members — so a membership that committed behind the watermark is still enrolled when its commit lag is within `SettleLagMs + LateCommitLookbackMs − pass interval`. Tags each member with its `MJ: List Details` ID as `EnrollmentEventID` and a per-membership-version `DeliveryID` (campaign + row ID + `__mj_UpdatedAt`), so every re-read — the sweep, a replayed page, a full rescan from `Watermark: null` — is absorbed under every policy (under `Cooldown`, an unchanged member is a `DuplicateDelivery` even after its window expired; a re-updated membership is a new delivery). Derives each page's `BatchID` from the list, agent, re-enrollment key and page content (campaigns never collide at the queue), never advances past a page that was not fully enqueued, and refuses a `PageSize` that is not a positive integer. |
+| Goal exits | `HandleEngagementEvent(event, …)` | A new `MJ: Engagement Events` row matching a live enrollment's `GoalExitRules` sets `'Exited Goal'` (with a durable pending-cancel marker) and cancels the graph's pending/waiting tasks; a failed cancel is retried on the next event, on link, on progress, and by the reconcile sweep. `TaskGraphService.Cancel` treats a failed child-task read as a failed cancel, never as "nothing to cancel". Consent fails closed: machine events, erased/denied visitors, GPC, `analytics=false`, unverifiable visitors, and visitor rows whose `TrackingConsentState` / `IsErased` is absent or unrecognized never trigger an exit — only explicit `Granted` or `Unknown` passes. MJServer runs the post-save listener on every node. |
+| Funnel | `GetStepFunnelCounts(agentID, …)` | One `GROUP BY` over the base view on SQL providers, governed like a `RunView`: entity read permission, the EFFECTIVE row filter (role RLS + API-key filters), and field-level read permission (with the step ID hidden, buckets are keyed by step name). A `RunView` fallback of identical shape serves non-SQL providers. |
+
+The dispatcher announces a reached waiting step with the `TaskWaiting` frame (distinct from
+`TaskAwaitingHuman`). `CombineTaskGraphObservers` lets a host give the dispatcher several observers.
+
+---
+
 ## Testing
 
 ```bash
@@ -235,6 +263,12 @@ agent-submitted `Tasks` settlement against `ActionEngineServer`), and `IT148` (l
 tool-calling LLM providers emitting and settling durable task graphs) in
 `@memberjunction/integration-test-suite`.
 
+Workflow enrollment is covered by `WorkflowEnrollmentService.test.ts` (chunked dispatch and
+re-enrollment policy) and `WorkflowEnrollmentLifecycle.test.ts` (step sync, list deltas, goal exits,
+funnel counts), and against SQL Server / PostgreSQL by
+`packages/IntegrationTests/checks/workflow-enrollment-slice6.check.mjs`
+(`node test-harnesses/integration.mjs --check workflow-enrollment-slice6`).
+
 ---
 
 ## Related
@@ -246,3 +280,9 @@ tool-calling LLM providers emitting and settling durable task graphs) in
   payload mapping and layout
 - [`@memberjunction/ai-agents`](../AI/Agents) — the agent framework and `FlowAgentType`
 - [`packages/Actions/CLAUDE.md`](../Actions/CLAUDE.md) — Actions as boundaries
+
+## Related Guides
+
+- [Workflow & Task Graph Guide](../../guides/WORKFLOW_AND_TASK_GRAPH_GUIDE.md)
+- [Workflow Debugger Guide](../../guides/WORKFLOW_DEBUGGER_GUIDE.md)
+- [Workflows for Business Users](../../guides/WORKFLOWS_FOR_BUSINESS_USERS.md)

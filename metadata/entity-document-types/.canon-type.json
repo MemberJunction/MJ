@@ -1,0 +1,11 @@
+[
+  {
+    "fields": {
+      "Name": "Canon",
+      "Description": "Entity Document Type for documents that Canon (the content pipeline's knowledge graph) vectorizes itself, into the vector index named by canon.embedding.vectorIndexId. Such a document supplies only the template and field configuration, so its vector index, vector database and AI model are null. The Entity Vector Sync job and Provider.SearchEntity do not use documents of this type."
+    },
+    "primaryKey": {
+      "ID": "340E20E3-FECC-4AB7-896D-DA90E0AC96D0"
+    }
+  }
+]

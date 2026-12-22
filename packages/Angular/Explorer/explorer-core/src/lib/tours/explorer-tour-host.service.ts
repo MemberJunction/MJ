@@ -22,9 +22,11 @@ import { GroupByUUID, IndexByUUID, MJEventType, MJGlobal, UUIDSet, UUIDsEqual } 
 import { ApplicationManager, BaseApplication, NavItem, WorkspaceStateManager } from '@memberjunction/ng-base-application';
 import { LoadTourChannel, RealtimeSessionService } from '@memberjunction/ng-conversations';
 import { NavigationService, ResourceLoadedEvent } from '@memberjunction/ng-shared';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { MJTourHostComponent, TourPendingOffer } from '@memberjunction/ng-tours';
 import {
   EvaluateTourCondition,
+  InterpolateContextTemplate,
   ITourAnchor,
   ITourAnchorDomBridge,
   ITourHost,
@@ -60,6 +62,12 @@ const TOUR_NAVIGATION_SETTLE_TIMEOUT_MS = 4500;
 
 /** Maximum ms to wait for a step's target anchor element during DemonstrateStep(). */
 const DEMONSTRATE_ANCHOR_TIMEOUT_MS = 2500;
+
+/** Info toast shown when a user dismisses a guided tour or tour offer so they know where to find tours later. */
+const TOUR_DISMISS_HINT_TOAST = 'You can restart guided tours anytime from your profile menu.';
+
+/** Duration (ms) for the post-dismiss guidance toast. */
+const TOUR_DISMISS_HINT_DURATION_MS = 4500;
 import {
   BehaviorSubject,
   Observable,
@@ -166,6 +174,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
   private currentLocationSnapshot: TourLocation = {};
   private isRealtimeActive = false;
   private pendingVoiceGuideMinimize = false;
+  private evaluatingProactiveTriggers = false;
+  private pendingProactiveEvalArgs:
+    | { SignalKey?: string; SignalPayload?: Record<string, unknown>; EntityEvent?: TourEntityEventPayload }
+    | null
+    | undefined = undefined;
+  private activeTourIsPreview = false;
+  private lastDismissNotifiedRunId: string | null = null;
   private sessionViewSub: Subscription | null = null;
   private locationSub: Subscription | null = null;
   private realtimeActiveSub: Subscription | null = null;
@@ -578,56 +593,82 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     SignalPayload?: Record<string, unknown>;
     EntityEvent?: TourEntityEventPayload;
   }): Promise<void> {
-    if (this.Principal.Kind !== 'MJUser' || this.isTourInProgress() || !this.providerToUse) {
+    if (
+      !this.tourHostComponent ||
+      this.Principal.Kind !== 'MJUser' ||
+      this.isTourInProgress() ||
+      this.pendingOfferSubject.getValue() !== null ||
+      !this.providerToUse
+    ) {
       return;
     }
 
-    const engine = this.tourEngine;
-    await engine.Config(false, this.providerToUse?.CurrentUser, this.providerToUse).catch(() => undefined);
-
-    if (this.isTourInProgress()) {
+    if (this.evaluatingProactiveTriggers) {
+      this.pendingProactiveEvalArgs = extra ?? null;
       return;
     }
 
-    const location = this.GetCurrentLocation();
-    const [tours, runs] = await Promise.all([
-      engine.GetTours(location),
-      engine.GetRuns(),
-    ]);
-    const prefs = this.GetPreferences();
+    this.evaluatingProactiveTriggers = true;
+    try {
+      const engine = this.tourEngine;
+      await engine.Config(false, this.providerToUse?.CurrentUser, this.providerToUse).catch(() => undefined);
 
-    const match = this.triggerCoordinator.EvaluateForContext({
-      Tours: tours,
-      Host: this,
-      Location: location,
-      Principal: this.Principal,
-      Runs: runs,
-      Preferences: prefs,
-      ActiveSessionStatus: this.activeSessionViewSubject.getValue()?.Status ?? null,
-      SignalKey: extra?.SignalKey,
-      SignalPayload: extra?.SignalPayload,
-      EntityEvent: extra?.EntityEvent,
-    });
+      if (!this.tourHostComponent || this.isTourInProgress() || this.pendingOfferSubject.getValue() !== null) {
+        return;
+      }
 
-    if (!match) {
-      return;
+      const location = this.GetCurrentLocation();
+      const [tours, runs] = await Promise.all([
+        engine.GetTours(location),
+        engine.GetRuns(),
+      ]);
+
+      if (!this.tourHostComponent || this.isTourInProgress() || this.pendingOfferSubject.getValue() !== null) {
+        return;
+      }
+
+      const prefs = this.GetPreferences();
+
+      const match = this.triggerCoordinator.EvaluateForContext({
+        Tours: tours,
+        Host: this,
+        Location: location,
+        Principal: this.Principal,
+        Runs: runs,
+        Preferences: prefs,
+        ActiveSessionStatus: this.activeSessionViewSubject.getValue()?.Status ?? null,
+        SignalKey: extra?.SignalKey,
+        SignalPayload: extra?.SignalPayload,
+        EntityEvent: extra?.EntityEvent,
+      });
+
+      if (!match) {
+        return;
+      }
+
+      this.triggerCoordinator.RecordOfferShown(match.Tour.TourKey, undefined, match.Delivery);
+
+      if (match.Delivery === 'Auto') {
+        await this.StartTour(match.Tour.TourKey, { LaunchSource: 'Trigger' });
+        return;
+      }
+
+      this.pendingOfferSubject.next({
+        TourKey: match.Tour.TourKey,
+        Title: match.Tour.Name,
+        Description: match.Tour.Description,
+        EstimatedMinutes: match.Tour.EstimatedMinutes,
+        StepCount: match.Tour.Steps.length,
+        Delivery: match.Delivery,
+      });
+    } finally {
+      this.evaluatingProactiveTriggers = false;
+      const queued = this.pendingProactiveEvalArgs;
+      if (queued !== undefined) {
+        this.pendingProactiveEvalArgs = undefined;
+        void this.EvaluateProactiveTriggers(queued ?? undefined);
+      }
     }
-
-    this.triggerCoordinator.RecordOfferShown(match.Tour.TourKey);
-
-    if (match.Delivery === 'Auto') {
-      await this.StartTour(match.Tour.TourKey, { LaunchSource: 'Trigger' });
-      return;
-    }
-
-    this.pendingOfferSubject.next({
-      TourKey: match.Tour.TourKey,
-      Title: match.Tour.Name,
-      Description: match.Tour.Description,
-      EstimatedMinutes: match.Tour.EstimatedMinutes,
-      StepCount: match.Tour.Steps.length,
-      Delivery: match.Delivery,
-    });
   }
 
   /** Accepts the pending proactive tour offer, clearing the card and starting the tour. */
@@ -649,6 +690,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       this.triggerCoordinator.DismissOffer(targetKey);
     }
     this.pendingOfferSubject.next(null);
+    if (current) {
+      MJNotificationService.Instance.CreateSimpleNotification(
+        TOUR_DISMISS_HINT_TOAST,
+        'info',
+        TOUR_DISMISS_HINT_DURATION_MS,
+      );
+    }
   }
 
   /** Expands the embedded Sage voice bar back into the full realtime session overlay. */
@@ -661,9 +709,20 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     hostComponent: MJTourHostComponent | undefined,
     anchorBridge?: ITourAnchorDomBridge,
   ): void {
+    const prevHost = this.tourHostComponent;
     this.tourHostComponent = hostComponent ?? null;
     if (anchorBridge) {
       this.attachedAnchorBridge = anchorBridge;
+    }
+    if (
+      this.tourHostComponent &&
+      this.tourHostComponent !== prevHost &&
+      this.providerToUse &&
+      (this.currentLocationSnapshot.ApplicationName ||
+        this.currentLocationSnapshot.NavItemKey ||
+        this.currentLocationSnapshot.EntityName)
+    ) {
+      void this.EvaluateProactiveTriggers();
     }
   }
 
@@ -787,6 +846,19 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         view.Status === 'Abandoned' ||
         view.Status === 'Failed'
       ) {
+        if (
+          view.Status === 'Dismissed' &&
+          !this.activeTourIsPreview &&
+          this.lastDismissNotifiedRunId !== view.RunID
+        ) {
+          this.lastDismissNotifiedRunId = view.RunID;
+          MJNotificationService.Instance.CreateSimpleNotification(
+            TOUR_DISMISS_HINT_TOAST,
+            'info',
+            TOUR_DISMISS_HINT_DURATION_MS,
+          );
+        }
+        this.activeTourIsPreview = false;
         this.simulatedRolesOverride = null;
         this.agentBridge?.ClearSessionTools();
       } else if (this.toolkit) {
@@ -838,6 +910,20 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
       return null;
     }
 
+    if (!options.TourOverride && tour.StartLocation?.RequireOpenRecord && !location.RecordId) {
+      const openedFallback = await this.tryOpenFallbackRecord(tour);
+      if (!openedFallback) {
+        MJNotificationService.Instance.CreateSimpleNotification(
+          'Open any record to start this tour.',
+          'info',
+          4000,
+        );
+        return null;
+      }
+    }
+
+    this.activeTourIsPreview = Boolean(options.TourOverride);
+
     const prefs = this.GetPreferences();
     this.pendingOfferSubject.next(null);
     const rawPreferredMode: TourSessionGuideMode =
@@ -854,11 +940,13 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
     if (this.tourHostComponent) {
       this.simulatedRolesOverride = options.SimulatedRoles ?? null;
+      const eligibleTours = await this.GetEligibleTours(false);
       const started = await this.tourHostComponent.Start(tour, {
         GuideMode: preferredMode,
         LaunchSource: options.LaunchSource ?? 'Launcher',
         StartAtStepKey: options.StartAtStepKey,
         EntityEvents$: this.entityEventsSubject.asObservable(),
+        EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
       });
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {
@@ -1236,14 +1324,51 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     return true;
   }
 
+  private async tryOpenFallbackRecord(tour: TourDefinition): Promise<boolean> {
+    const startLoc = tour.StartLocation;
+    const fallbackEntity = startLoc?.EntityName?.trim();
+    const rawFallbackRecordId = startLoc?.RecordId?.trim();
+    if (!fallbackEntity || !rawFallbackRecordId) {
+      return false;
+    }
+    const userId =
+      this.providerToUse?.CurrentUser?.ID ??
+      (this.Principal.Kind === 'MJUser' ? this.Principal.UserId : undefined);
+    const fallbackRecordId = InterpolateContextTemplate(rawFallbackRecordId, {
+      user: { ID: userId, UserId: userId },
+      principal: this.Principal,
+    }).trim();
+    if (!fallbackRecordId) {
+      return false;
+    }
+    const navigated = await this.Navigate({
+      EntityName: fallbackEntity,
+      RecordId: fallbackRecordId,
+    });
+    if (!navigated) {
+      return false;
+    }
+    if (!this.currentLocationSnapshot.RecordId || !this.currentLocationSnapshot.EntityName) {
+      this.currentLocationSnapshot = {
+        ...this.currentLocationSnapshot,
+        EntityName: fallbackEntity,
+        RecordId: fallbackRecordId,
+      };
+    }
+    return true;
+  }
+
   private matchesLocation(tour: TourDefinition, location: TourLocation): boolean {
     if (tour.StartLocation?.RequireOpenRecord && !location.RecordId) {
       return false;
     }
+    const requiredEntity = tour.StartLocation?.RequireOpenRecord
+      ? tour.StartLocation?.RequiresEntity
+      : (tour.StartLocation?.RequiresEntity ?? tour.StartLocation?.EntityName);
     if (
-      tour.StartLocation?.EntityName &&
+      requiredEntity &&
       (!location.EntityName ||
-        tour.StartLocation.EntityName.toLowerCase() !== location.EntityName.toLowerCase())
+        requiredEntity.toLowerCase() !== location.EntityName.toLowerCase())
     ) {
       return false;
     }
@@ -1270,7 +1395,11 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         ? config['Entity']
         : typeof config['entity'] === 'string'
           ? config['entity']
-          : undefined;
+          : typeof config['EntityName'] === 'string'
+            ? config['EntityName']
+            : typeof config['entityName'] === 'string'
+              ? config['entityName']
+              : undefined;
     const recordId =
       activeTab?.resourceRecordId ||
       (typeof config['recordId'] === 'string' ? config['recordId'] : undefined);

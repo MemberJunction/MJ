@@ -103,6 +103,7 @@ export type {
 } from './graphQLLiveKitClient';
 export { GraphQLHandoffClient } from './graphQLHandoffClient';
 export type {
+    HandoffContext,
     HandoffOfferInfo,
     HandoffOfferStatus,
     HandoffOfferChange,
@@ -174,7 +175,11 @@ export type {
     ApplyAllEntityMapCreated,
     ApplyAllResult,
     SourceObjectListItem,
-    SourceObjectSelectionInput
+    SourceObjectSelectionInput,
+    MapProgressInfo,
+    OperationProgressResult,
+    ActiveOperationInfo,
+    ActiveOperationsResult
 } from './graphQLIntegrationClient';
 export { GraphQLConversationClient } from './graphQLConversationClient';
 export type { ConversationRunEvent, ConversationTailResult, HomeConversationResult } from './graphQLConversationClient';

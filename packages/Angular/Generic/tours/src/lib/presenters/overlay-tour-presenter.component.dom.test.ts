@@ -136,9 +136,46 @@ describe('OverlayTourPresenterComponent', () => {
       expect(dialog.classList.contains('mjt-dialog--modal')).toBe(false);
       expect(arrow).not.toBeNull();
       expect(arrow.classList.contains(arrowClass)).toBe(true);
+      expect(fixture.nativeElement.querySelector('.mjt-pointer-ring')).not.toBeNull();
+      expect(fixture.nativeElement.querySelector('.mjt-pointer-caption')).toBeNull();
+      expect(fixture.nativeElement.querySelector('.mjt-spotlight-backdrop')).toBeNull();
 
       fixture.destroy();
     }
+  });
+
+  it('mounts Choice and AskAgent steps via Angular DI without NG0203', async () => {
+    const choiceStep = makeStep('Choice', 'center', {
+      Anchor: null,
+      Configuration: {
+        Question: 'Choose a track',
+        Options: [
+          { Key: 'data', Label: 'Data' },
+          { Key: 'sage', Label: 'Sage' },
+        ],
+      },
+    });
+    const choiceFixture = TestBed.createComponent(OverlayTourPresenterComponent);
+    choiceFixture.componentRef.setInput('Session', makeSession(choiceStep));
+    choiceFixture.detectChanges();
+    await vi.waitFor(() => {
+      choiceFixture.detectChanges();
+      expect(choiceFixture.nativeElement.querySelectorAll('.mjt-choice-option').length).toBe(2);
+    });
+    choiceFixture.destroy();
+
+    const askStep = makeStep('AskAgent', 'center', {
+      Anchor: null,
+      Configuration: { SeedPrompt: 'Show me recent orders' },
+    });
+    const askFixture = TestBed.createComponent(OverlayTourPresenterComponent);
+    askFixture.componentRef.setInput('Session', makeSession(askStep));
+    askFixture.detectChanges();
+    await vi.waitFor(() => {
+      askFixture.detectChanges();
+      expect(askFixture.nativeElement.querySelector('.mjt-agent-input')).not.toBeNull();
+    });
+    askFixture.destroy();
   });
 
   it('renders centered Modal, floating Banner, Beacon wrap, and secondary Sage PointerHighlight', async () => {
@@ -184,10 +221,12 @@ describe('OverlayTourPresenterComponent', () => {
   it('supports ArrowLeft/ArrowRight keyboard navigation while ignoring editable inputs and keeps mj-realtime-session-overlay active (non-inert)', async () => {
     const sibling = document.createElement('div');
     const realtimeOverlay = document.createElement('mj-realtime-session-overlay');
+    const headerTourControl = document.createElement('button');
+    headerTourControl.setAttribute('data-mj-tour-control', 'true');
     const target = document.createElement('button');
     const input = document.createElement('input');
     setElementRect(target, { left: 200, top: 180, width: 120, height: 40 });
-    document.body.append(sibling, realtimeOverlay, target, input);
+    document.body.append(sibling, realtimeOverlay, headerTourControl, target, input);
 
     const step = makeStep('Spotlight', 'bottom');
     const fixture = TestBed.createComponent(OverlayTourPresenterComponent);
@@ -198,9 +237,10 @@ describe('OverlayTourPresenterComponent', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
     fixture.detectChanges();
 
-    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay
+    // Modal inert applies to normal sibling, NOT to mj-realtime-session-overlay or [data-mj-tour-control="true"]
     expect(sibling.inert).toBe(true);
     expect(Boolean(realtimeOverlay.inert)).toBe(false);
+    expect(Boolean(headerTourControl.inert)).toBe(false);
 
     const nextSpy = vi.fn();
     const backSpy = vi.fn();

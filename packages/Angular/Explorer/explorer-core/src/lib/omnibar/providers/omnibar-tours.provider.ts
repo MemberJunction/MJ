@@ -52,6 +52,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
 
         const suggestions: MentionSuggestion[] = [];
         const seenTourTargets = new Set<string>();
+        const eligibleTourKeys = new Set(eligible.map((item) => item.Tour.TourKey));
 
         const scoredTours = eligible
             .map(({ Tour }) => {
@@ -99,7 +100,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
                 for (const sem of semanticResult.Suggestions) {
                     if (suggestions.length >= request.MaxResults) break;
                     const nav = GetOmnibarNavPayload(sem);
-                    if (!nav || nav.kind !== 'tour') {
+                    if (!nav || nav.kind !== 'tour' || !eligibleTourKeys.has(nav.tourKey)) {
                         continue;
                     }
                     const dedupeKey = `${nav.tourKey}::${nav.startAtStepKey ?? ''}`;
@@ -126,7 +127,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
                 learningPathKey: lp.Path.PathKey,
             };
             suggestions.push({
-                type: 'learning-path',
+                type: 'Learning Path',
                 id: `lp:${lp.Path.PathKey}`,
                 name: lp.Path.Name,
                 displayName: `${lp.Path.Name} (${lp.CompletedCount}/${lp.TotalCount})`,
@@ -176,7 +177,7 @@ export class OmnibarToursProvider extends OmnibarProvider {
                 learningPathKey: lp.Path.PathKey,
             };
             suggestions.push({
-                type: 'learning-path',
+                type: 'Learning Path',
                 id: `lp:${lp.Path.PathKey}`,
                 name: lp.Path.Name,
                 displayName: `${lp.Path.Name} (${lp.CompletedCount}/${lp.TotalCount})`,

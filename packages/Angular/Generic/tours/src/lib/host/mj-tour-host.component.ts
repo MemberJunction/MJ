@@ -12,6 +12,7 @@ import {
   Output,
   SimpleChanges,
   TemplateRef,
+  Type,
   ViewChild,
   ViewContainerRef,
   ViewEncapsulation,
@@ -289,13 +290,16 @@ export class MJTourHostComponent
       LaunchSource?: TourLaunchSource;
       StartAtStepKey?: string;
       EntityEvents$?: Observable<TourEntityEventPayload>;
+      EligibleTourKeys?: ReadonlySet<string>;
     },
   ): Promise<boolean> {
     const host = this.resolveHost();
     const { source, store, predicates } = await this.resolveDataAdapters();
 
     const allKnownTours = await source.GetTours(host.GetCurrentLocation?.() ?? {}).catch(() => []);
-    this.availableTourKeys = allKnownTours.length > 0 ? new Set(allKnownTours.map((t) => t.TourKey)) : null;
+    this.availableTourKeys =
+      options?.EligibleTourKeys ??
+      (allKnownTours.length > 0 ? new Set(allKnownTours.map((t) => t.TourKey)) : null);
 
     const definition =
       typeof tourOrKey === 'string'
@@ -395,6 +399,14 @@ export class MJTourHostComponent
       return;
     }
 
+    if (view.IsPaused) {
+      this.resolvedAnchorEl = null;
+      this.resolvedExtraAnchorEls = [];
+      this.syncPresenterInputs();
+      this.destroyPresenter();
+      return;
+    }
+
     if (view.CurrentStep) {
       await EnsureStepRendererLoaded(ResolveTourStepRendererKey(view.CurrentStep));
       if (seq !== this.viewSeq) {
@@ -449,20 +461,12 @@ export class MJTourHostComponent
     this.destroyPresenter();
     this.mountedPresenterClass = presenterKey;
 
-    const created = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourPresenter>(
-      BaseTourPresenter,
-      presenterKey,
-    );
-    const fallback =
-      !created.Resolved && presenterKey !== 'Overlay'
-        ? MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseTourPresenter>(BaseTourPresenter, 'Overlay')
+    const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourPresenter, presenterKey);
+    const fallbackReg =
+      !reg?.SubClass && presenterKey !== 'Overlay'
+        ? MJGlobal.Instance.ClassFactory.GetRegistration(BaseTourPresenter, 'Overlay')
         : null;
-    const presenterCls =
-      created.Resolved && created.Instance
-        ? (created.Instance.constructor as typeof BaseTourPresenter & (new () => BaseTourPresenter))
-        : fallback?.Resolved && fallback.Instance
-          ? (fallback.Instance.constructor as typeof BaseTourPresenter & (new () => BaseTourPresenter))
-          : null;
+    const presenterCls: Type<BaseTourPresenter> | null = reg?.SubClass ?? fallbackReg?.SubClass ?? null;
 
     if (!presenterCls) {
       return;

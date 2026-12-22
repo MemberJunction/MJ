@@ -422,3 +422,14 @@ it). Alongside it, `scripts/classify-explorer-components.mjs --min 85` gates Exp
 coverage at 85% (new Explorer components land as in-scope-uncovered and push the percentage down,
 so the gate forces either a spec or a reviewed deferral — see
 `plans/testing/phase-3-explorer-deferral-register.md`).
+
+---
+
+## Related Guides & Package References
+
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — UI engineering checklist including testing and `check:ui`
+- [UI Layering Guide](UI_LAYERING_GUIDE.md) — L0–L3 boundaries that keep DOM and unit specs decoupled
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Testing conventions for Explorer dashboards and resource components
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Headless deterministic and live-model integration tiers
+- [`packages/Angular/CLAUDE.md`](../packages/Angular/CLAUDE.md) — Angular package conventions
+- [`packages/TestingFramework/README.md`](../packages/TestingFramework/README.md) — MemberJunction testing framework overview

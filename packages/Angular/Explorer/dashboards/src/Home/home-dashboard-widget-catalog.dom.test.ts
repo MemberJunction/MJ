@@ -43,6 +43,7 @@ import {
     PropertyDefaultEditorComponent,
     ResolvedCardGridLayout,
     ResolveLayeredCardGridLayout,
+    WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -475,7 +476,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
             OpenQuery: vi.fn(() => 'query-tab'),
             OpenView: vi.fn(() => 'view-tab'),
             OpenDynamicView: vi.fn(() => 'dyn-tab'),
-            SwitchToApp: vi.fn(async () => undefined),
+            SwitchToApp: vi.fn(async () => true),
             SetAgentContext: vi.fn(),
             SetAgentClientTools: vi.fn(),
         };
@@ -574,6 +575,7 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
                 CatalogTestDashboardViewerStub,
                 DashboardLayerBarComponent,
                 DashboardNameDialogComponent,
+                WidgetNamespaceBrowserComponent,
             ],
             declarations: [
                 HomeDashboardComponent,
@@ -630,89 +632,76 @@ describe('HomeDashboardComponent Widget Catalog Picker & End-to-End Persistence 
         await settle();
         f1.detectChanges();
 
-        // Gallery renders as a modal dialog overlay using <mj-surface>, <mj-card>, <mj-row>, and <mj-badge>
+        // Gallery renders as a modal dialog overlay hosting <mj-widget-namespace-browser Mode="dialog">
         expect(Query(f1, '.widget-catalog-backdrop')).not.toBeNull();
         const pickerSurface = Query(f1, 'mj-surface.widget-catalog-picker');
         expect(pickerSurface).not.toBeNull();
-        expect(pickerSurface?.getAttribute('role')).toBe('dialog');
-        expect(pickerSurface?.getAttribute('aria-modal')).toBe('true');
-        expect(pickerSurface?.getAttribute('aria-label')).toBe('Part Gallery');
-        expect(Query(f1, '.widget-catalog-title')?.textContent).toContain('Part Gallery');
-        expect(Query(f1, '.widget-catalog-close-btn')).not.toBeNull();
-        const cards = QueryAll(f1, 'mj-surface.widget-catalog-picker mj-card.widget-catalog-card');
-        expect(cards.length).toBeGreaterThanOrEqual(5); // 3 compiled Home widgets + 2 runtime ComponentSpec widgets
-        expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-row').length).toBeGreaterThanOrEqual(5);
-        expect(QueryAll(f1, 'mj-surface.widget-catalog-picker mj-badge.widget-catalog-app-badge').length).toBeGreaterThanOrEqual(5);
+        const browserDialog = Query(f1, 'mj-surface.widget-catalog-picker [role="dialog"]');
+        expect(browserDialog).not.toBeNull();
+        expect(browserDialog?.getAttribute('aria-modal')).toBe('true');
+        expect(browserDialog?.getAttribute('aria-label')).toBe('Part Gallery');
+        expect(Query(f1, '.wnb-title')?.textContent).toContain('Part Gallery');
+        expect(Query(f1, '.wnb-close-btn')).not.toBeNull();
+        expect(Query(f1, '[role="tree"]')).not.toBeNull();
+        const cards = QueryAll(f1, 'mj-surface.widget-catalog-picker article.wnb-card');
+        expect(cards.length).toBeGreaterThanOrEqual(5); // 4 Data & Views + compiled Home widgets + 2 runtime ComponentSpec widgets
 
-        // Verify raw Markdown stripped and clean App badge + Category chip rendered on cards
-        const pulseCard = Query(f1, 'mj-card[data-widget-id="crm/RevenuePulseWidget"]');
+        // Verify raw Markdown stripped and clean Application + Category chips rendered on cards
+        const pulseCard = Query(f1, 'article.wnb-card[data-widget-id="crm/RevenuePulseWidget"]');
         expect(pulseCard).not.toBeNull();
         expect(pulseCard?.textContent).toContain('Live pipeline conversion metrics');
         expect(pulseCard?.textContent).not.toContain('**Live**');
-        expect(pulseCard?.querySelector('mj-badge.widget-catalog-app-badge')?.textContent?.trim()).toContain('CRM');
-        expect(pulseCard?.querySelector('.widget-catalog-category-chip')?.textContent?.trim()).toBe('Sales');
+        expect(pulseCard?.textContent).toContain('CRM');
+        expect(pulseCard?.textContent).toContain('Sales');
 
-        const queueCard = Query(f1, 'mj-card[data-widget-id="ops/SupportQueueWidget"]');
-        expect(queueCard?.querySelector('mj-badge.widget-catalog-app-badge')?.textContent?.trim()).toContain('Custom');
+        const queueCard = Query(f1, 'article.wnb-card[data-widget-id="ops/SupportQueueWidget"]');
+        expect(queueCard?.textContent).toContain('Custom');
 
-        // 2. Test dynamic App filter pills (All, Data & Views, CRM, Home, Custom) — NO Compiled/Runtime primary tabs!
-        const appPills = QueryAll(f1, '.widget-catalog-app-pill') as HTMLButtonElement[];
-        const pillLabels = appPills.map(p => p.querySelector('.widget-catalog-pill-label')?.textContent?.trim());
-        expect(pillLabels).toEqual(['All', 'Data & Views', 'CRM', 'Home', 'Custom']);
-
-        // Filter to Data & Views pill -> shows the 4 built-in Data & Views parts
-        const dataViewsPill = Query(f1, '.widget-catalog-app-pill[data-app-key="__data_views__"]') as HTMLButtonElement;
-        dataViewsPill.click();
+        // 2. Test hierarchical Namespace tree nodes & By App toggle (persisted via UserInfoEngine, NOT localStorage)
+        Click(f1, '[role="treeitem"][data-node-key="__data_views__"]');
         f1.detectChanges();
-        const dataViewCards = QueryAll(f1, 'mj-card.widget-catalog-card[data-part-kind="data-view"]');
+        const dataViewCards = QueryAll(f1, 'article.wnb-card[data-part-kind="data-view"]');
         expect(dataViewCards).toHaveLength(4);
         expect(dataViewCards.map(c => c.getAttribute('data-part-type'))).toEqual(['View', 'Query', 'Artifact', 'WebURL']);
 
-        // Filter to Home app pill -> shows only Home parts
-        const homePill = Query(f1, '.widget-catalog-app-pill[data-app-key="home"]') as HTMLButtonElement;
-        homePill.click();
+        // Switch tree grouping to By App -> Home node shows Home parts
+        Click(f1, 'button[data-groupby="app"]');
         f1.detectChanges();
-        const homeOnly = QueryAll(f1, 'mj-card.widget-catalog-card');
+        Click(f1, '[role="treeitem"][data-node-key="home"]');
+        f1.detectChanges();
+        const homeOnly = QueryAll(f1, 'article.wnb-card');
         expect(homeOnly).toHaveLength(1);
         expect(homeOnly[0].getAttribute('data-widget-id')).toBe(HOME_PINNED_SHORTCUTS_WIDGET_CLASS);
 
-        // Reset to All pill, verify Advanced Filters row is collapsed by default, then open it
-        const allPill = Query(f1, '.widget-catalog-app-pill[data-app-key="__all__"]') as HTMLButtonElement;
-        allPill.click();
+        // Reset to All Parts and filter to Compiled via execution-mode selector, then add one compiled part
+        Click(f1, '[role="treeitem"][data-node-key="__all__"]');
         f1.detectChanges();
-        expect(Query(f1, '.widget-catalog-advanced-row')).toBeNull();
-
-        const advBtn = Query(f1, '.widget-catalog-advanced-btn') as HTMLButtonElement;
-        expect(advBtn).not.toBeNull();
-        advBtn.click();
+        const kindSelect = Query(f1, 'select[data-testid="wnb-kind-filter"]') as HTMLSelectElement;
+        expect(kindSelect).not.toBeNull();
+        kindSelect.value = 'compiled-angular';
+        kindSelect.dispatchEvent(new Event('change'));
         f1.detectChanges();
-        expect(Query(f1, '.widget-catalog-advanced-row')).not.toBeNull();
-
-        // Filter to Compiled via Advanced Filters row and add one compiled part
-        const compiledTypeBtn = Query(f1, '.widget-catalog-type-pill[data-type-filter="compiled-angular"]') as HTMLButtonElement;
-        compiledTypeBtn.click();
-        f1.detectChanges();
-        const compiledOnly = QueryAll(f1, 'mj-card.widget-catalog-card');
+        const compiledOnly = QueryAll(f1, 'article.wnb-card');
         expect(compiledOnly.length).toBeGreaterThanOrEqual(3);
         expect(compiledOnly.every(c => c.getAttribute('data-widget-kind') === 'compiled-angular')).toBe(true);
 
-        const addCompiledBtn = compiledOnly[0].querySelector('button.widget-catalog-add-btn') as HTMLButtonElement | null;
+        const addCompiledBtn = compiledOnly[0].querySelector('button.wnb-add-btn') as HTMLButtonElement | null;
         expect(addCompiledBtn?.textContent).toContain('Add');
         addCompiledBtn?.click();
         f1.detectChanges();
 
-        // Filter to Runtime via Advanced Filters row and search by title/app
-        const runtimeTypeBtn = Query(f1, '.widget-catalog-type-pill[data-type-filter="runtime-spec"]') as HTMLButtonElement;
-        runtimeTypeBtn.click();
+        // Filter to Runtime and search by title/app
+        kindSelect.value = 'runtime-spec';
+        kindSelect.dispatchEvent(new Event('change'));
         f1.detectChanges();
-        expect(QueryAll(f1, 'mj-card.widget-catalog-card')).toHaveLength(2);
+        expect(QueryAll(f1, 'article.wnb-card')).toHaveLength(2);
 
-        TypeInto(f1, 'input.widget-catalog-search-input', 'CRM');
+        TypeInto(f1, 'input.wnb-search-input', 'CRM');
         f1.detectChanges();
-        expect(QueryAll(f1, 'mj-card.widget-catalog-card')).toHaveLength(1);
+        expect(QueryAll(f1, 'article.wnb-card')).toHaveLength(1);
 
         // Add runtime TSX widget
-        const addRuntimeBtn = Query(f1, 'mj-card[data-widget-id="crm/RevenuePulseWidget"] button.widget-catalog-add-btn') as HTMLButtonElement;
+        const addRuntimeBtn = Query(f1, 'article.wnb-card[data-widget-id="crm/RevenuePulseWidget"] button.wnb-add-btn') as HTMLButtonElement;
         addRuntimeBtn.click();
         f1.detectChanges();
 
