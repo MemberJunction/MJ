@@ -126,7 +126,11 @@ export type MJEmptyStateAlign = 'center' | 'start';
 
     .mj-empty-state__title {
       margin: 0;
-      font-family: var(--mj-empty-state-title-font-family, var(--mj-font-family-display, inherit));
+      /* Same chain as Explorer's h3 rule, so the title keeps the app font inside a container that sets its own. */
+      font-family: var(
+        --mj-empty-state-title-font-family,
+        var(--mj-font-family-display, var(--mj-font-family, inherit))
+      );
       font-size: var(--mj-empty-state-title-font-size, var(--_mj-empty-state-title-font-size));
       font-weight: var(--mj-empty-state-title-font-weight, var(--_mj-empty-state-title-font-weight));
       color: var(--mj-empty-state-title-text, var(--mj-text-primary));
@@ -154,6 +158,8 @@ export type MJEmptyStateAlign = 'center' | 'start';
     }
 
     /* ── Sizes ────────────────────────────────────────────────── */
+    /* Sizes set private defaults only. Padding is declared once, on :host, so a consumer class that sets padding
+       always wins. It used to tie with the size rule, and the stylesheet that loaded later won. */
     :host(.mj-empty-state--inline) {
       --_mj-empty-state-padding: 8px 12px;
       --_mj-empty-state-icon-size: 1.25rem;

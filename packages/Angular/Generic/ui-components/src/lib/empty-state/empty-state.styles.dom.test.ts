@@ -82,9 +82,11 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
     expect(uncommented).toContain('margin: var(--mj-space-2) 0 0;');
     expect(uncommented).toContain('margin-top: var(--mj-space-6);');
     expect(uncommented).toContain('max-width: var(--mj-empty-state-message-max-width, 420px);');
-    // The title is an <h3>: its fallback must keep the theme's display heading font.
-    expect(uncommented).toContain(
-      'font-family: var(--mj-empty-state-title-font-family, var(--mj-font-family-display, inherit));'
+    // The title is an <h3>: its fallback repeats Explorer's h3 chain (display, then the app font), so a
+    // container that sets its own font-family does not take the title over.
+    const titleBody = ExtractRuleBody(uncommented, '.mj-empty-state__title') ?? '';
+    expect(titleBody.replace(/\s+/g, ' ')).toContain(
+      'font-family: var( --mj-empty-state-title-font-family, var(--mj-font-family-display, var(--mj-font-family, inherit)) );'
     );
     expect(uncommented).toContain(
       'font-weight: var(--mj-empty-state-title-font-weight, var(--_mj-empty-state-title-font-weight));'
@@ -119,6 +121,22 @@ describe('ui-components stylesheets: empty-state.component.ts contract', () => {
     }
 
     expect(uncommented).not.toMatch(/:host\(\.mj-empty-state--(?:inline|compact|large)\)\s+\./);
+  });
+
+  it('each size keeps its own defaults and leaves padding to :host', () => {
+    const sizeDefaults = {
+      inline: ['--_mj-empty-state-padding: 8px 12px;', '--_mj-empty-state-icon-size: 1.25rem;'],
+      compact: ['--_mj-empty-state-padding: var(--mj-space-8);', '--_mj-empty-state-icon-size: 2rem;'],
+      large: ['--_mj-empty-state-padding: var(--mj-space-16) var(--mj-space-10);', '--_mj-empty-state-icon-size: 4rem;'],
+    };
+    for (const [size, defaults] of Object.entries(sizeDefaults)) {
+      const body = ExtractRuleBody(uncommented, `:host(.mj-empty-state--${size})`) ?? '';
+      // Padding is declared once, on :host, so a consumer class that sets padding wins whatever the load order.
+      expect(body, `${size} padding`).not.toMatch(/(?:^|[;\s])padding\s*:/);
+      for (const declaration of defaults) {
+        expect(body, `${size} default`).toContain(declaration);
+      }
+    }
   });
 
   it('status variants ignore the icon tint', () => {
