@@ -1,5 +1,5 @@
 import { CompositeKey, EntityFieldInfo, EntityFieldTSType, EntityInfo, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJConversationEntity,
     MJConversationEntity_IConversationAnchorMetadata
@@ -320,13 +320,149 @@ export async function UserCanReadLinkedRecord(
     }
 }
 
+/** Linked records confirmed per bulk read, at most. */
+const LINKED_RECORDS_PER_BULK_READ = 100;
+
+function linkedRecordCacheKey(entityId: string, recordId: string): string {
+    return `${entityId.trim().toLowerCase()}::${recordId.trim()}`;
+}
+
+/**
+ * Decisions for linked records of `user`, made in one read per entity per
+ * {@link LINKED_RECORDS_PER_BULK_READ} records instead of one read each, keyed like
+ * {@link FilterAnchoredConversationsForUser}'s cache. Each read runs as `user` with every record's
+ * own primary-key filter ORed together (see {@link decideChunk}). Records a read leaves undecided
+ * get the one-by-one check of {@link UserCanReadLinkedRecord}.
+ */
+async function decideLinkedRecordsInBulk(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    conversations: readonly AnchoredConversationCandidate[]
+): Promise<Map<string, Promise<LinkedRecordReadDecision>>> {
+    const decided = new Map<string, Promise<LinkedRecordReadDecision>>();
+    if (provider?.ProviderType !== 'Database') {
+        return decided;
+    }
+    const recordsByEntity = new Map<string, Set<string>>();
+    for (const conv of conversations) {
+        if (conv.LinkedEntityID && conv.LinkedRecordID?.trim()) {
+            const key = conv.LinkedEntityID.trim().toLowerCase();
+            const records = recordsByEntity.get(key) ?? new Set<string>();
+            records.add(conv.LinkedRecordID.trim());
+            recordsByEntity.set(key, records);
+        }
+    }
+    for (const [entityId, records] of recordsByEntity) {
+        const entityInfo = resolveEntityInfoById(provider, entityId);
+        if (records.size < 2 || !entityInfo || !entityInfo.GetUserPermisions(user)?.CanRead) {
+            continue; // the one-by-one check decides these without a bulk read
+        }
+        const ids = [...records];
+        for (let i = 0; i < ids.length; i += LINKED_RECORDS_PER_BULK_READ) {
+            const chunk = ids.slice(i, i + LINKED_RECORDS_PER_BULK_READ);
+            for (const [recordId, allowed] of await decideChunk(provider, user, entityInfo, chunk)) {
+                const decision: LinkedRecordReadDecision = allowed
+                    ? { Allowed: true, Reason: null, EntityInfo: entityInfo }
+                    : { Allowed: false, Reason: 'You do not have access to the linked record.', EntityInfo: entityInfo };
+                decided.set(linkedRecordCacheKey(entityId, recordId), Promise.resolve(decision));
+            }
+        }
+    }
+    return decided;
+}
+
+/** The single UUID primary key of `entityInfo`, or null when its key is composite or of another type. */
+function singleUuidKey(entityInfo: EntityInfo): EntityFieldInfo | null {
+    const keys = entityInfo.PrimaryKeys;
+    return keys.length === 1 && keys[0].IsUniqueIdentifier ? keys[0] : null;
+}
+
+/**
+ * The UUID a linked record ID names under `key`: the ID itself, or the value of its `Key|value`
+ * form. Null when it names something else.
+ */
+function uuidKeyValue(key: EntityFieldInfo, recordId: string): string | null {
+    if (IsValidUUID(recordId)) {
+        return recordId;
+    }
+    const parts = recordId.split('|');
+    const named = parts.length === 2 && parts[0].trim().toLowerCase() === key.Name.toLowerCase() ? parts[1].trim() : '';
+    return IsValidUUID(named) ? named : null;
+}
+
+/**
+ * Decides the records of `recordIds` that one read as `user` can, by record ID:
+ * - with a single UUID key, each record naming a UUID (plain, or in `Key|value` form) is readable
+ *   exactly when the read returns its row (UUIDs compare reliably); the rest are left undecided;
+ * - otherwise every record is readable when the read returns one row per record (each filter
+ *   matches at most one row, so every filter matched), and all are left undecided when it does not.
+ * A read that fails leaves every record undecided.
+ */
+async function decideChunk(provider: IMetadataProvider, user: UserInfo, entityInfo: EntityInfo, recordIds: readonly string[]): Promise<Map<string, boolean>> {
+    const decided = new Map<string, boolean>();
+    const filters = recordIds.map((id) => BuildLinkedRecordPrimaryKeyFilter(entityInfo, id, provider));
+    if (filters.some((f) => !f)) {
+        return decided;
+    }
+    const rows = await readChunk(provider, user, entityInfo, filters as string[], recordIds.length + 1);
+    if (!rows) {
+        return decided;
+    }
+    const uuidKey = singleUuidKey(entityInfo);
+    if (uuidKey) {
+        const returned = new Set(rows.map((row) => NormalizeUUID(String(row[uuidKey.Name] ?? ''))));
+        for (const id of recordIds) {
+            const value = uuidKeyValue(uuidKey, id);
+            if (value) {
+                decided.set(id, returned.has(NormalizeUUID(value)));
+            }
+        }
+        return decided;
+    }
+    if (rows.length === recordIds.length) {
+        recordIds.forEach((id) => decided.set(id, true));
+    }
+    return decided;
+}
+
+/** The key columns of the rows one read as `user` returns for `filters` ORed together, or null when it fails. */
+async function readChunk(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityInfo: EntityInfo,
+    filters: readonly string[],
+    maxRows: number
+): Promise<Record<string, unknown>[] | null> {
+    try {
+        const result = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>(
+            {
+                EntityName: entityInfo.Name,
+                ExtraFilter: filters.map((f) => `(${f})`).join(' OR '),
+                Fields: entityInfo.PrimaryKeys.map((pk) => pk.Name),
+                MaxRows: maxRows,
+                ResultType: 'simple'
+            },
+            user
+        );
+        if (!result.Success || !Array.isArray(result.Results)) {
+            LogError(`FilterAnchoredConversationsForUser: bulk read failed on ${entityInfo.Name}, checking records one by one: ${result.ErrorMessage}`);
+            return null;
+        }
+        return result.Results;
+    } catch (error) {
+        LogError(`FilterAnchoredConversationsForUser: bulk read failed on ${entityInfo.Name}, checking records one by one: ${error instanceof Error ? error.message : String(error)}`);
+        return null;
+    }
+}
+
 /**
  * Filters a list of anchored conversations (or simple rows) for `user`, removing any thread where:
  * - `user` is denied read access to the linked record via entity permissions or Row-Level Security (RLS), OR
  * - `user` is denied read access to the anchored field or any field in `AnchorMetadata.restrictedFields` (FLS).
  *
  * Deduplicates `(LinkedEntityID, LinkedRecordID)` checks so N comment threads on the same record
- * require at most one RLS check.
+ * require at most one RLS check, and confirms the records of one entity in bulk reads first
+ * ({@link decideLinkedRecordsInBulk}).
  */
 export async function FilterAnchoredConversationsForUser<T extends AnchoredConversationCandidate>(
     provider: IMetadataProvider,
@@ -337,9 +473,9 @@ export async function FilterAnchoredConversationsForUser<T extends AnchoredConve
         return [];
     }
 
-    const rlsCache = new Map<string, Promise<LinkedRecordReadDecision>>();
+    const rlsCache = await decideLinkedRecordsInBulk(provider, user, conversations);
     const checkRecordAccess = (entityId: string, recordId: string): Promise<LinkedRecordReadDecision> => {
-        const cacheKey = `${entityId.trim().toLowerCase()}::${recordId.trim()}`;
+        const cacheKey = linkedRecordCacheKey(entityId, recordId);
         let pending = rlsCache.get(cacheKey);
         if (!pending) {
             pending = UserCanReadLinkedRecord(provider, user, entityId, recordId);
