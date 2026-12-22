@@ -21,10 +21,16 @@ import {
     type GraphExpandedNode,
     type IGraphExpansionService,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseSearchProvider, SearchProviderConfig } from './ISearchProvider';
 import { ScopeConstraints, ScopeGraphConstraint, SearchFilters, SearchResultItem, SearchSource } from './search.types';
 import type { LaneKind } from './ScopeExplanation';
+import {
+    HasDynamicGraphScopingConfig,
+    ReadDimensionGraphIds,
+    ReadDynamicGraphConfig,
+    ResolveTenantGraphIdsFromEngine,
+} from './dynamicGraphScoping';
 
 /** Default graph lane knobs (`plans/next-gen-ai-agents-and-durable-graphs.md` WS-4.2). */
 const DEFAULT_MAX_DEPTH = 2;
@@ -117,12 +123,8 @@ export class GraphSearchProvider extends BaseSearchProvider {
             return [];
         }
 
-        const graphRefs = this.resolveGraphRefs(scopeConstraints);
-        if (graphRefs !== undefined && graphRefs.length === 0) {
-            return [];
-        }
         // Finding 433: ensure GraphEngine is configured before GetGraph / ResolveReadableActiveGraphs
-        // so live graph names and active-graph status are available on the very first search.
+        // and before tenantScopedGraphs inspects live active graphs on the very first search.
         if (this.Provider && !GraphEngine.Instance.Loaded) {
             try {
                 await GraphEngine.Instance.Config(false, contextUser, this.Provider);
@@ -130,6 +132,10 @@ export class GraphSearchProvider extends BaseSearchProvider {
                 const msg = err instanceof Error ? err.message : String(err);
                 LogError(`GraphSearchProvider.Search: failed configuring GraphEngine: ${msg}`);
             }
+        }
+        const graphRefs = this.resolveGraphRefs(scopeConstraints);
+        if (graphRefs !== undefined && graphRefs.length === 0) {
+            return [];
         }
         const minWeight = Math.min(1, this.resolveNumericOption(scopeConstraints, 'minWeight', this.minWeight));
         const effectiveTopK = this.resolveEffectiveTopK(topK, scopeConstraints);
@@ -164,13 +170,22 @@ export class GraphSearchProvider extends BaseSearchProvider {
         return transforms?.['GraphSearchProvider'] ?? transforms?.['SemanticGraph'] ?? transforms?.['graph'] ?? query ?? '';
     }
 
+    private hasDynamicGraphScopingConfig(scopeConstraints: ScopeConstraints | undefined): boolean {
+        return HasDynamicGraphScopingConfig(scopeConstraints?.ScopeConfig);
+    }
+
     private isScopeExplicitlyEmpty(scopeConstraints: ScopeConstraints | undefined): boolean {
         if (!scopeConstraints) {
             return false;
         }
-        // D8 / U4: an explicit empty `Graphs: []` lane means the scope reaches NO graph at all.
+        // D8 / U4: an explicit empty `Graphs: []` lane means the scope reaches NO graph at all,
+        // unless the scope opts into dynamic multi-tenant graph resolution via `ScopeConfig`
+        // (`graphIdDimension` or `tenantScopedGraphs`) and has no retired governed rows.
         if (scopeConstraints.Graphs !== undefined) {
-            return scopeConstraints.Graphs.length === 0;
+            if (scopeConstraints.Graphs.length === 0) {
+                return !this.hasDynamicGraphScopingConfig(scopeConstraints);
+            }
+            return false;
         }
         return false;
     }
@@ -180,31 +195,83 @@ export class GraphSearchProvider extends BaseSearchProvider {
      * Finding 405: for governed `MJ: Search Scope Graphs` rows, ALWAYS pass `GraphID` (never the
      * cached display name) so renames never lose the graph or cross-bind onto another graph that
      * took the old name. Falls back to `GraphName` only for legacy `ScopeConfig.graphNames` entries.
+     *
+     * Multi-tenant narrowing:
+     * - `ScopeConfig.graphIdDimension` (e.g. `'EntitledGraphIDs'`): reads graph IDs from
+     *   `SearchContext.SecondaryScopes[dimension]`. Fails closed (`[]`) when missing/empty; when
+     *   governed `Graphs` rows exist, intersects (narrowing only). Note: `SearchEngine` enforces
+     *   that the named dimension is declared `trust: 'ServerDerived'` / `restricts: true` in
+     *   `SearchContextConfig`; direct in-process callers of `GraphSearchProvider` must supply
+     *   trusted context.
+     * - `ScopeConfig.tenantScopedGraphs === true`: resolves active graphs whose `ScopeRecordID`
+     *   matches `SearchContext.PrimaryScopeRecordID` (and `ScopeEntityID` when `PrimaryScopeEntityID`
+     *   is set), optionally including unscoped global graphs when `includeGlobalGraphs === true`.
+     *   Fails closed (`[]`) when `PrimaryScopeRecordID` is absent (unless `includeGlobalGraphs`).
      */
     private resolveGraphRefs(scopeConstraints: ScopeConstraints | undefined): readonly string[] | undefined {
+        let baseRefs: readonly string[] | undefined;
         // D8 / U4: governed `MJ: Search Scope Graphs` rows take precedence; an empty array means
-        // "no graph" and MUST NOT fall back to `ScopeConfig.graphNames` or `defaultGraphNames`.
+        // "no graph" (unless opted into dynamic multi-tenant scoping) and MUST NOT fall back to
+        // `ScopeConfig.graphNames` or `defaultGraphNames`.
         if (scopeConstraints?.Graphs !== undefined) {
-            const ordered = [...scopeConstraints.Graphs].sort(
-                (a, b) => (a.Priority - b.Priority) || (a.GraphID < b.GraphID ? -1 : a.GraphID > b.GraphID ? 1 : 0),
-            );
-            return ordered
-                .map((g) => (g.GraphID && g.GraphID.trim().length > 0 ? g.GraphID.trim() : (g.GraphName ?? '').trim()))
-                .filter((idOrName) => idOrName.length > 0);
-        }
-        // Finding 432: once a scope has ever had governed rows, NEVER fall back to legacy graphNames.
-        if (scopeConstraints?.ScopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            if (scopeConstraints.Graphs.length > 0) {
+                const ordered = [...scopeConstraints.Graphs].sort(
+                    (a, b) => (a.Priority - b.Priority) || (a.GraphID < b.GraphID ? -1 : a.GraphID > b.GraphID ? 1 : 0),
+                );
+                baseRefs = ordered
+                    .map((g) => (g.GraphID && g.GraphID.trim().length > 0 ? g.GraphID.trim() : (g.GraphName ?? '').trim()))
+                    .filter((idOrName) => idOrName.length > 0);
+            } else if (!this.hasDynamicGraphScopingConfig(scopeConstraints)) {
+                return [];
+            }
+        } else if (scopeConstraints?.ScopeConfig?.[SCOPE_CONFIG_HAS_GOVERNED_GRAPH_ROWS_KEY] === true) {
+            // Finding 432: once a scope has ever had governed rows, NEVER fall back to legacy graphNames.
             return [];
-        }
-        // Legacy fallback when a caller supplies `ScopeConfig.graphNames` directly without `Graphs`.
-        const scopedGraphs = scopeConstraints?.ScopeConfig?.['graphNames'];
-        if (Array.isArray(scopedGraphs)) {
-            const names = scopedGraphs.filter((g): g is string => typeof g === 'string' && g.trim().length > 0);
-            if (names.length > 0) {
-                return names;
+        } else if (!this.hasDynamicGraphScopingConfig(scopeConstraints)) {
+            // Legacy fallback when a caller supplies `ScopeConfig.graphNames` directly without `Graphs`
+            // and without dynamic multi-tenant graph scoping (`graphIdDimension` / `tenantScopedGraphs`).
+            const scopedGraphs = scopeConstraints?.ScopeConfig?.['graphNames'];
+            if (Array.isArray(scopedGraphs)) {
+                const names = scopedGraphs.filter((g): g is string => typeof g === 'string' && g.trim().length > 0);
+                if (names.length > 0) {
+                    baseRefs = names;
+                }
+            }
+            if (baseRefs === undefined) {
+                baseRefs = this.defaultGraphNames;
             }
         }
-        return this.defaultGraphNames;
+
+        const cfg = scopeConstraints?.ScopeConfig;
+        const { GraphIdDimension: dimName, TenantScopedGraphs: tenantScoped } = ReadDynamicGraphConfig(cfg);
+        if (dimName.length > 0) {
+            const dimIds = ReadDimensionGraphIds(scopeConstraints?.Context, dimName);
+            if (dimIds.length === 0) {
+                return [];
+            }
+            baseRefs = this.intersectGraphRefs(baseRefs, dimIds);
+            if (baseRefs.length === 0) {
+                return [];
+            }
+        }
+
+        if (tenantScoped) {
+            const tenantIds = ResolveTenantGraphIdsFromEngine(cfg, scopeConstraints?.Context);
+            if (tenantIds.length === 0) {
+                return [];
+            }
+            baseRefs = this.intersectGraphRefs(baseRefs, tenantIds);
+        }
+
+        return baseRefs;
+    }
+
+    private intersectGraphRefs(baseRefs: readonly string[] | undefined, allowedIds: readonly string[]): string[] {
+        if (baseRefs === undefined) {
+            return [...allowedIds];
+        }
+        const allowed = new UUIDSet(allowedIds);
+        return baseRefs.filter((ref) => allowed.Has(ref));
     }
 
     private resolveEffectiveTopK(topK: number, scopeConstraints: ScopeConstraints | undefined): number {
@@ -380,7 +447,23 @@ export class GraphSearchProvider extends BaseSearchProvider {
 
     private buildAllowedEntitySet(filters: SearchFilters | undefined, scopeConstraints: ScopeConstraints | undefined): Set<string> | null {
         const filterNames = filters?.EntityNames?.map((n) => n.trim().toLowerCase()).filter(Boolean);
-        const scopeNames = scopeConstraints?.Entities?.map((e) => e.EntityName.trim().toLowerCase()).filter(Boolean);
+        const rawGraphEntityNames = scopeConstraints?.ScopeConfig?.['graphEntityNames'];
+        let scopeNames: string[] | undefined;
+        if (Array.isArray(rawGraphEntityNames)) {
+            // Optional Graph-lane entity allow-list overrides `scopeConstraints.Entities` so hybrid
+            // Entity/Vector + Graph scopes do not drop `MJ: Graph Concepts` or linked nodes. An
+            // explicit empty or blank array fails closed to an empty set.
+            const normalized = rawGraphEntityNames
+                .filter((n): n is string => typeof n === 'string')
+                .map((n) => n.trim().toLowerCase())
+                .filter(Boolean);
+            if (normalized.length === 0) {
+                return new Set<string>();
+            }
+            scopeNames = normalized;
+        } else {
+            scopeNames = scopeConstraints?.Entities?.map((e) => e.EntityName.trim().toLowerCase()).filter(Boolean);
+        }
         if (filterNames && filterNames.length > 0 && scopeNames && scopeNames.length > 0) {
             const scopeSet = new Set(scopeNames);
             return new Set(filterNames.filter((n) => scopeSet.has(n)));
