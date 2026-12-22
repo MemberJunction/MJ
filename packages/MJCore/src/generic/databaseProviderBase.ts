@@ -226,6 +226,33 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
+     * Scopes local/shared storage keys — including all metadata snapshot keys
+     * (`Timestamps`, `AllMetadata`, `Format`, `DatasetMembership`, `DatasetItems`) — by this
+     * provider's database connection identity (`InstanceConnectionString`) so server processes
+     * connected to different databases can share one Redis logical database without overwriting
+     * or reading each other's metadata snapshots.
+     *
+     * Mirrors `GraphQLDataProvider`'s endpoint-URL prefixing using a trailing `.` separator,
+     * while preserving collision freedom across distinct connection strings via percent-encoding
+     * (with `*` escaped so the prefix contains no Redis glob metacharacters). Degrades safely to
+     * `''` if `InstanceConnectionString` is empty or throws before the pool is initialized.
+     */
+    protected override get LocalStoragePrefix(): string {
+        let connectionString = '';
+        try {
+            connectionString = this.InstanceConnectionString ?? '';
+        } catch {
+            // Subclasses such as SQLServerDataProvider read pool config without a null guard before Config() completes.
+            connectionString = '';
+        }
+        const trimmed = connectionString.trim();
+        if (!trimmed) {
+            return '';
+        }
+        return `${encodeURIComponent(trimmed).replace(/\*/g, '%2A')}.`;
+    }
+
+    /**
      * Server in-process transport for Remote Operations: resolves the registered operation by key
      * and runs it via `ExecuteServer`. Inherited by both SQL Server and PostgreSQL providers. The
      * client (GraphQL) provider overrides this to marshal over the wire instead.
