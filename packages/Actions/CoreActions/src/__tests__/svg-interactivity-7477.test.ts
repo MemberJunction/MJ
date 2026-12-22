@@ -58,11 +58,17 @@ function assertDirectTitle(el: Element, expectedText: string): void {
     expect(titleEl?.textContent).toBe(expectedText);
 }
 
-function getWarningsOutputParam(params: RunActionParams): string[] | undefined {
-    const warningsParam = params.Params.find(
-        (p) => p.Name.trim().toLowerCase() === 'warnings' && p.Type === 'Output'
-    );
-    return Array.isArray(warningsParam?.Value) ? (warningsParam.Value as string[]) : undefined;
+function getOutputParams(params: RunActionParams) {
+    return params.Params.filter((p) => p.Type === 'Output' || p.Type === 'Both');
+}
+
+function getDirectiveMessages(result: { AIDirectives?: Array<{ Message: string; Type: string; Priority: string }> }): string[] | undefined {
+    if (!result.AIDirectives) return undefined;
+    for (const d of result.AIDirectives) {
+        expect(d.Type).toBe('context');
+        expect(d.Priority).toBe('medium');
+    }
+    return result.AIDirectives.map((d) => d.Message);
 }
 
 describe('Issue #6477: SVG network & sketch interactivity after sanitization', () => {
@@ -114,9 +120,12 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
             assertDirectTitle(nodeA!, 'Node A (G1)');
 
             expect(result.warnings?.some((w) => /<script>|sanitiz/i.test(w) && /pan\/zoom|host-side/i.test(w))).toBe(true);
-            const outputWarnings = getWarningsOutputParam(runParams);
-            expect(outputWarnings).toEqual(result.warnings);
-            expect(outputWarnings?.some((w) => /<script>|sanitiz/i.test(w) && /pan\/zoom|host-side/i.test(w))).toBe(true);
+            expect(getOutputParams(runParams)).toEqual([]);
+            expect(result.Message).toBe(result.svg);
+            expect(result.Message).toContain('<svg');
+            const directiveWarnings = getDirectiveMessages(result);
+            expect(directiveWarnings).toEqual(result.warnings);
+            expect(directiveWarnings?.some((w) => /<script>|sanitiz/i.test(w) && /pan\/zoom|host-side/i.test(w))).toBe(true);
         });
 
         it('delivers script-free tooltips and host-side pan/zoom metadata for tree networks', async () => {
@@ -147,7 +156,10 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
             assertDirectTitle(optA!, 'Option A: 0.6');
 
             expect(result.warnings?.some((w) => /pan\/zoom|host-side/i.test(w))).toBe(true);
-            expect(getWarningsOutputParam(runParams)).toEqual(result.warnings);
+            expect(getOutputParams(runParams)).toEqual([]);
+            expect(result.Message).toBe(result.svg);
+            expect(result.Message).toContain('<svg');
+            expect(getDirectiveMessages(result)).toEqual(result.warnings);
         });
 
         it('delivers script-free tooltips and host-side pan/zoom metadata for radial networks', async () => {
@@ -179,7 +191,10 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
             assertDirectTitle(nodeA!, 'Node A (G1)');
 
             expect(result.warnings?.some((w) => /pan\/zoom|host-side/i.test(w))).toBe(true);
-            expect(getWarningsOutputParam(runParams)).toEqual(result.warnings);
+            expect(getOutputParams(runParams)).toEqual([]);
+            expect(result.Message).toBe(result.svg);
+            expect(result.Message).toContain('<svg');
+            expect(getDirectiveMessages(result)).toEqual(result.warnings);
         });
 
         it('omits interactivity metadata and warnings when EnableTooltips and EnablePanZoom are false', async () => {
@@ -199,7 +214,8 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
             expect(svg.querySelector('#content-container')).not.toBeNull();
             expect(svg.querySelector('[data-node-id="1"] > title')).toBeNull();
             expect(result.warnings).toBeUndefined();
-            expect(getWarningsOutputParam(runParams)).toBeUndefined();
+            expect(result.AIDirectives).toBeUndefined();
+            expect(getOutputParams(runParams)).toEqual([]);
         });
 
         it('warns when ShowZoomControls is enabled without EnablePanZoom', async () => {
@@ -215,7 +231,10 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
 
             expect(result.Success).toBe(true);
             expect(result.warnings?.some((w) => /ShowZoomControls/i.test(w) && /EnablePanZoom/i.test(w))).toBe(true);
-            expect(getWarningsOutputParam(runParams)).toEqual(result.warnings);
+            expect(getOutputParams(runParams)).toEqual([]);
+            expect(result.Message).toBe(result.svg);
+            expect(result.Message).toContain('<svg');
+            expect(getDirectiveMessages(result)).toEqual(result.warnings);
         });
     });
 
@@ -293,9 +312,12 @@ describe('Issue #6477: SVG network & sketch interactivity after sanitization', (
             assertDirectTitle(targetNode!, expectedTooltip);
 
             expect(result.warnings?.some((w) => /<script>|sanitiz/i.test(w) && /host-side/i.test(w))).toBe(true);
-            const outputWarnings = getWarningsOutputParam(runParams);
-            expect(outputWarnings).toEqual(result.warnings);
-            expect(outputWarnings?.some((w) => /<script>|sanitiz/i.test(w) && /host-side/i.test(w))).toBe(true);
+            expect(getOutputParams(runParams)).toEqual([]);
+            expect(result.Message).toBe(result.svg);
+            expect(result.Message).toContain('<svg');
+            const directiveWarnings = getDirectiveMessages(result);
+            expect(directiveWarnings).toEqual(result.warnings);
+            expect(directiveWarnings?.some((w) => /<script>|sanitiz/i.test(w) && /host-side/i.test(w))).toBe(true);
         });
     });
 

@@ -14,7 +14,7 @@ MemberJunction SVG visualization actions now support interactive features includ
 
 ### 2. **Pan and Zoom (Host-Side Contract)**
 - Inline `<script>` elements are stripped by `SVGUtils.SanitizeSVG` by design, so the SVG actions do **not** embed pan/zoom JavaScript or interactive SVG buttons.
-- When `EnablePanZoom` is `true`, the actions wrap content in `<g id="pan-zoom-container">`, annotate the root `<svg>` with `data-pan-zoom="true"`, `data-pan-zoom-container="pan-zoom-container"`, `data-pan-zoom-min-scale="0.5"`, `data-pan-zoom-max-scale="3"` (and `data-zoom-controls="true"` when `ShowZoomControls` is `true`), and emit a `Warnings` output param (also returned on `result.warnings` for direct callers).
+- When `EnablePanZoom` is `true`, the actions wrap content in `<g id="pan-zoom-container">`, annotate the root `<svg>` with `data-pan-zoom="true"`, `data-pan-zoom-container="pan-zoom-container"`, `data-pan-zoom-min-scale="0.5"`, `data-pan-zoom-max-scale="3"` (and `data-zoom-controls="true"` when `ShowZoomControls` is `true`), and surface warnings via `AIDirectives` on `ActionResultSimple` (forwarded by `ActionEngine` without adding an `Output` parameter that would shadow `Message` in agent pipelines; also returned on `result.warnings` for direct callers).
 - Host-side viewers read these attributes to attach mouse wheel zoom, drag pan, touch gestures, and optional zoom controls safely outside the SVG markup.
 
 ### 3. **Scrolling Containers**

@@ -1,4 +1,4 @@
-import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { ActionResultSimple, AIDirective, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass } from '@memberjunction/global';
 import { JSDOM } from 'jsdom';
@@ -156,14 +156,20 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
                 svg = SVGUtils.wrapWithScrollContainer(svg, maxContainerWidth, maxContainerHeight);
             }
 
-            if (warnings.length > 0) {
-                this.setWarningsOutputParam(params, warnings);
-            }
+            const aiDirectives: AIDirective[] | undefined =
+                warnings.length > 0
+                    ? warnings.map((warning) => ({
+                          Message: warning,
+                          Type: 'context',
+                          Priority: 'medium',
+                      }))
+                    : undefined;
 
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
                 Message: svg,
+                AIDirectives: aiDirectives,
                 svg,
                 width,
                 height,
@@ -865,25 +871,6 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             `Parameter '${paramName}' must be a string, number, or boolean. ` +
             `Received ${typeof value}.`
         );
-    }
-
-    /**
-     * Records warnings as an output parameter so they survive ActionEngine.InternalRunAction
-     * without altering Message (which carries the SVG markup).
-     */
-    private setWarningsOutputParam(params: RunActionParams, warnings: string[]): void {
-        const existing = params.Params.find(
-            (p) => p.Name.trim().toLowerCase() === 'warnings' && p.Type === 'Output'
-        );
-        if (existing) {
-            existing.Value = warnings;
-        } else {
-            params.Params.push({
-                Name: 'Warnings',
-                Type: 'Output',
-                Value: warnings,
-            });
-        }
     }
 
     /**
