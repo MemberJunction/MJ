@@ -111,6 +111,7 @@ export function BuildMJTestMapping(
     const inputDefinition = JSON.stringify(
         {
             harborTaskId: manifest.Task.Id,
+            taskTitle: manifest.Task.Title ?? null,
             taskDigestSha256,
             instructionMarkdown,
             sandboxPolicy: manifest.Sandbox ?? null,

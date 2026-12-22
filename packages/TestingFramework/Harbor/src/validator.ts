@@ -20,6 +20,7 @@ import type {
 
 const PINNED_IMAGE_DIGEST_REGEX = /@sha256:[0-9a-f]{64}$/;
 const SAFE_TASK_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const UPSTREAM_TASK_NAME_REGEX = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/;
 
 /**
  * Inertly validates an array of Harbor bundle files:
@@ -104,56 +105,66 @@ function loadAndValidateManifest(
         return null;
     }
 
-    return extractManifest(parsed.Data, limits, issues, options);
+    return extractManifest(parsed.Data, manifestFile.Content, limits, issues, options);
 }
 
 function extractManifest(
     doc: TomlTable,
+    manifestBytes: Uint8Array,
     limits: HarborSecurityLimits,
     issues: HarborValidationIssue[],
     options?: HarborImportOptions,
 ): HarborTaskManifest | null {
     const rawTask = getTable(doc, 'task');
-    if (!rawTask) {
+    const rawMetadata = getTable(doc, 'metadata');
+    const rawAgent = getTable(doc, 'agent');
+    const rawSandbox = getTable(doc, 'sandbox');
+    const rawEnvironment = getTable(doc, 'environment');
+    const rawVerifier = getTable(doc, 'verifier');
+
+    const hasUpstreamShape = Boolean(
+        rawMetadata
+        || rawAgent
+        || rawEnvironment
+        || rawVerifier
+        || getString(doc, 'schema_version')
+        || getString(doc, 'version'),
+    );
+    if (!rawTask && !hasUpstreamShape) {
         issues.push({
             Severity: 'error',
             Code: 'MISSING_TASK_SECTION',
-            Message: 'task.toml must contain a [task] section.',
+            Message: 'task.toml must contain a [task] section (or upstream Harbor [metadata]/[environment]/[agent]/[verifier] sections).',
             Path: 'task.toml',
         });
         return null;
     }
 
-    const rawMetadata = getTable(doc, 'metadata');
-    const rawAgent = getTable(doc, 'agent');
-    const task = extractTaskSection(doc, rawTask, rawMetadata, rawAgent, limits, issues);
+    const task = extractTaskSection(doc, rawTask, rawMetadata, rawAgent, manifestBytes, limits, issues);
     if (!task) {
         return null;
     }
 
-    const sandbox = extractSandboxSection(getTable(doc, 'sandbox'), getTable(doc, 'environment'), issues, options);
-    const verifier = extractVerifierSection(getTable(doc, 'verifier'), limits, issues);
+    const verifier = extractVerifierSection(rawVerifier, limits, issues);
+    const sandbox = extractSandboxSection(rawSandbox, rawEnvironment, rawVerifier, issues, options);
     const metadata = extractMetadataSection(rawMetadata);
 
-    return { Task: task, Sandbox: sandbox, Verifier: verifier, Metadata: metadata };
+    const manifest: HarborTaskManifest = { Task: task, Sandbox: sandbox, Verifier: verifier, Metadata: metadata };
+    enforceStrictSandboxPolicies(manifest, issues, options);
+    return manifest;
 }
 
 function extractTaskSection(
     doc: TomlTable,
-    raw: TomlTable,
+    raw: TomlTable | undefined,
     rawMetadata: TomlTable | undefined,
     rawAgent: TomlTable | undefined,
+    manifestBytes: Uint8Array,
     limits: HarborSecurityLimits,
     issues: HarborValidationIssue[],
 ): HarborTaskSection | null {
-    const id = getString(raw, 'id');
-    if (!id || !SAFE_TASK_ID_REGEX.test(id)) {
-        issues.push({
-            Severity: 'error',
-            Code: 'INVALID_TASK_ID',
-            Message: 'task.toml [task].id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$.',
-            Path: 'task.toml',
-        });
+    const resolved = resolveTaskIdAndTitle(raw, rawMetadata, manifestBytes, issues);
+    if (!resolved) {
         return null;
     }
 
@@ -163,8 +174,8 @@ function extractTaskSection(
     }
 
     return {
-        Id: id,
-        Title: getString(raw, 'title') ?? getString(rawMetadata, 'title'),
+        Id: resolved.Id,
+        Title: resolved.Title,
         Version: getString(raw, 'version') ?? getString(doc, 'version') ?? getString(doc, 'schema_version'),
         Difficulty: getString(raw, 'difficulty') ?? getString(rawMetadata, 'difficulty'),
         Category: getString(raw, 'category') ?? getString(rawMetadata, 'category'),
@@ -173,17 +184,94 @@ function extractTaskSection(
     };
 }
 
+function resolveTaskIdAndTitle(
+    raw: TomlTable | undefined,
+    rawMetadata: TomlTable | undefined,
+    manifestBytes: Uint8Array,
+    issues: HarborValidationIssue[],
+): { Id: string; Title?: string } | null {
+    const explicitTitle = getString(raw, 'title') ?? getString(rawMetadata, 'title');
+
+    const explicitId = getString(raw, 'id');
+    if (explicitId !== undefined) {
+        if (!SAFE_TASK_ID_REGEX.test(explicitId)) {
+            issues.push({
+                Severity: 'error',
+                Code: 'INVALID_TASK_ID',
+                Message: 'task.toml [task].id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$.',
+                Path: 'task.toml',
+            });
+            return null;
+        }
+        return { Id: explicitId, Title: explicitTitle };
+    }
+
+    const metaId = getString(rawMetadata, 'id') ?? getString(rawMetadata, 'task_id');
+    if (metaId !== undefined) {
+        if (!SAFE_TASK_ID_REGEX.test(metaId)) {
+            issues.push({
+                Severity: 'error',
+                Code: 'INVALID_TASK_ID',
+                Message: 'task.toml metadata task id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$.',
+                Path: 'task.toml',
+            });
+            return null;
+        }
+        return { Id: metaId, Title: explicitTitle };
+    }
+
+    const upstreamName = getString(raw, 'name') ?? getString(rawMetadata, 'name');
+    if (upstreamName !== undefined) {
+        if (SAFE_TASK_ID_REGEX.test(upstreamName)) {
+            return { Id: upstreamName, Title: explicitTitle ?? upstreamName };
+        }
+        if (
+            UPSTREAM_TASK_NAME_REGEX.test(upstreamName)
+            && !upstreamName.includes('..')
+            && !upstreamName.includes('//')
+            && !upstreamName.startsWith('/')
+            && !upstreamName.endsWith('/')
+        ) {
+            return {
+                Id: upstreamName.replace(/\//g, '--'),
+                Title: explicitTitle ?? upstreamName,
+            };
+        }
+        issues.push({
+            Severity: 'error',
+            Code: 'INVALID_TASK_ID',
+            Message: 'task.toml [task].name must match ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ without traversal segments.',
+            Path: 'task.toml',
+        });
+        return null;
+    }
+
+    const shortDigest = ComputeBytesSha256(manifestBytes).slice('sha256:'.length, 'sha256:'.length + 12);
+    const derivedId = `harbor-task-${shortDigest}`;
+    issues.push({
+        Severity: 'warning',
+        Code: 'DERIVED_TASK_ID',
+        Message: `Upstream Harbor manifest omits [task].id; derived deterministic ID "${derivedId}".`,
+        Path: 'task.toml',
+    });
+    return { Id: derivedId, Title: explicitTitle };
+}
+
 function extractSandboxSection(
     raw: TomlTable | undefined,
     rawEnvironment: TomlTable | undefined,
+    rawVerifier: TomlTable | undefined,
     issues: HarborValidationIssue[],
     options?: HarborImportOptions,
 ): HarborSandboxSection | undefined {
-    if (!raw && !rawEnvironment) {
+    const verifierEnvMode = getString(rawVerifier, 'environment_mode');
+    if (!raw && !rawEnvironment && verifierEnvMode === undefined) {
         return undefined;
     }
 
-    const image = getString(raw, 'image') ?? getString(rawEnvironment, 'docker_image');
+    const image = getString(raw, 'image')
+        ?? getString(rawEnvironment, 'docker_image')
+        ?? getString(rawEnvironment, 'image');
     if (image && !PINNED_IMAGE_DIGEST_REGEX.test(image)) {
         issues.push({
             Severity: options?.RequirePinnedImage ? 'error' : 'warning',
@@ -204,15 +292,45 @@ function extractSandboxSection(
         });
     }
 
+    const separateVerifier = getBoolean(raw, 'separate_verifier')
+        ?? (verifierEnvMode === 'separate' ? true : verifierEnvMode === 'shared' ? false : undefined);
+
     return {
         Provider: getString(raw, 'provider'),
         Image: image,
         NetworkPolicy: networkPolicy,
-        SeparateVerifier: getBoolean(raw, 'separate_verifier'),
+        SeparateVerifier: separateVerifier,
         AllowLocalFallback: allowLocalFallback,
         MemoryMb: getNumber(raw, 'memory_mb') ?? getNumber(rawEnvironment, 'memory_mb'),
         CpuCount: getNumber(raw, 'cpu_count') ?? getNumber(rawEnvironment, 'cpus'),
     };
+}
+
+function enforceStrictSandboxPolicies(
+    manifest: HarborTaskManifest,
+    issues: HarborValidationIssue[],
+    options?: HarborImportOptions,
+): void {
+    if (options?.RequirePinnedImage && !manifest.Sandbox?.Image) {
+        issues.push({
+            Severity: 'error',
+            Code: 'IMAGE_NOT_DIGEST_PINNED',
+            Message: 'Strict policy requires sandbox.image pinned with @sha256:<64-hex>, but no image was declared.',
+            Path: 'task.toml',
+        });
+    }
+    if (
+        options?.RequireAirGappedNetwork
+        && manifest.Sandbox?.NetworkPolicy === undefined
+        && !issues.some(i => i.Code === 'INVALID_NETWORK_POLICY')
+    ) {
+        issues.push({
+            Severity: 'error',
+            Code: 'NETWORK_NOT_AIR_GAPPED',
+            Message: 'Strict policy requires sandbox.network_policy = "none", but no network policy was declared.',
+            Path: 'task.toml',
+        });
+    }
 }
 
 function resolveNetworkPolicy(
@@ -226,22 +344,29 @@ function resolveNetworkPolicy(
         return validateNetworkPolicyValue(rawPolicy, issues, options);
     }
     const rawMode = getString(rawEnvironment, 'network_mode');
-    if (rawMode === undefined) {
+    if (rawMode !== undefined) {
+        if (rawMode === 'none') return 'none';
+        if (rawMode === 'allowlist') {
+            return validateNetworkPolicyValue('restricted', issues, options);
+        }
+        if (rawMode === 'public') {
+            return validateNetworkPolicyValue('allow', issues, options);
+        }
+        issues.push({
+            Severity: 'error',
+            Code: 'INVALID_NETWORK_POLICY',
+            Message: `Invalid environment network_mode "${rawMode}". Expected "none", "allowlist", or "public".`,
+            Path: 'task.toml',
+        });
         return undefined;
     }
-    if (rawMode === 'none') return 'none';
-    if (rawMode === 'allowlist') {
-        return validateNetworkPolicyValue('restricted', issues, options);
+    const allowInternet = getBoolean(rawEnvironment, 'allow_internet');
+    if (allowInternet === false) {
+        return 'none';
     }
-    if (rawMode === 'public') {
+    if (allowInternet === true) {
         return validateNetworkPolicyValue('allow', issues, options);
     }
-    issues.push({
-        Severity: 'error',
-        Code: 'INVALID_NETWORK_POLICY',
-        Message: `Invalid environment network_mode "${rawMode}". Expected "none", "allowlist", or "public".`,
-        Path: 'task.toml',
-    });
     return undefined;
 }
 

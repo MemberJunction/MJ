@@ -295,4 +295,177 @@ describe('validator / importer / exporter', () => {
             }
         }
     });
+
+    it('accepts real upstream Harbor task.toml shapes without [task] or with [task].name (F2)', () => {
+        const v1WithoutTask = [
+            'version = "1.0"',
+            '[metadata]',
+            'author_name = "Alice"',
+            'difficulty = "medium"',
+            'category = "software-engineering"',
+            '[verifier]',
+            'timeout_sec = 300.0',
+            'environment_mode = "separate"',
+            '[agent]',
+            'timeout_sec = 600.0',
+            '[environment]',
+            'build_timeout_sec = 600.0',
+            'cpus = 2',
+            'memory_mb = 4096',
+            'storage_mb = 10240',
+            'allow_internet = false',
+            '',
+        ].join('\n');
+        const resNoTask = ValidateHarborBundleFiles([
+            { Path: 'task.toml', Content: enc(v1WithoutTask) },
+            { Path: 'instruction.md', Content: enc('# Benchmark\n') },
+        ]);
+        expect(resNoTask.IsValid).toBe(true);
+        expect(resNoTask.Manifest?.Task.Id).toMatch(/^harbor-task-[0-9a-f]{12}$/);
+        expect(resNoTask.Issues.some(i => i.Code === 'DERIVED_TASK_ID')).toBe(true);
+        expect(resNoTask.Manifest?.Task.TimeoutSec).toBe(600);
+        expect(resNoTask.Manifest?.Verifier?.TimeoutSec).toBe(300);
+        expect(resNoTask.Manifest?.Sandbox?.SeparateVerifier).toBe(true);
+        expect(resNoTask.Manifest?.Sandbox?.NetworkPolicy).toBe('none');
+
+        const v14WithOrgName = [
+            'schema_version = "1.4"',
+            '[task]',
+            'name = "my-org/my-task"',
+            'authors = [{ name = "Jane Doe", email = "jane@example.com" }]',
+            '[environment]',
+            `docker_image = "${PINNED_IMAGE}"`,
+            'allowed_hosts = [\n  "pypi.org",\n]',
+            'network_mode = "allowlist"',
+            '[verifier]',
+            'timeout_sec = 120.0',
+            '[[verifier.collect]]',
+            'path = "logs/out.json"',
+            '',
+        ].join('\n');
+        const resOrg = ValidateHarborBundleFiles([
+            { Path: 'task.toml', Content: enc(v14WithOrgName) },
+            { Path: 'instruction.md', Content: enc('# Org Task\n') },
+        ]);
+        expect(resOrg.IsValid).toBe(true);
+        expect(resOrg.Manifest?.Task.Id).toBe('my-org--my-task');
+        expect(resOrg.Manifest?.Task.Title).toBe('my-org/my-task');
+        expect(resOrg.Manifest?.Sandbox?.NetworkPolicy).toBe('restricted');
+
+        // Manifest with neither [task] nor any upstream section still fails
+        const emptyManifest = ValidateHarborBundleFiles([
+            { Path: 'task.toml', Content: enc('[unrelated]\nfoo = 1\n') },
+            { Path: 'instruction.md', Content: enc('# Bad\n') },
+        ]);
+        expect(emptyManifest.IsValid).toBe(false);
+        expect(emptyManifest.Issues.some(i => i.Code === 'MISSING_TASK_SECTION')).toBe(true);
+    });
+
+    it('fails closed when RequirePinnedImage or RequireAirGappedNetwork is set and fields are absent (F3)', () => {
+        const noSandbox = [
+            { Path: 'task.toml', Content: enc('[task]\nid = "no-sandbox-01"\n') },
+            { Path: 'instruction.md', Content: enc('# Test\n') },
+        ];
+        const resNoSandbox = ValidateHarborBundleFiles(noSandbox, {
+            RequirePinnedImage: true,
+            RequireAirGappedNetwork: true,
+        });
+        expect(resNoSandbox.IsValid).toBe(false);
+        expect(resNoSandbox.Issues.filter(i => i.Severity === 'error').map(i => i.Code)).toContain('IMAGE_NOT_DIGEST_PINNED');
+        expect(resNoSandbox.Issues.filter(i => i.Severity === 'error').map(i => i.Code)).toContain('NETWORK_NOT_AIR_GAPPED');
+
+        const emptySandbox = [
+            { Path: 'task.toml', Content: enc('[task]\nid = "empty-sandbox-01"\n[sandbox]\nprovider = "Substrate"\n') },
+            { Path: 'instruction.md', Content: enc('# Test\n') },
+        ];
+        const resPinnedOnly = ValidateHarborBundleFiles(emptySandbox, { RequirePinnedImage: true });
+        expect(resPinnedOnly.IsValid).toBe(false);
+        expect(resPinnedOnly.Issues.some(i => i.Severity === 'error' && i.Code === 'IMAGE_NOT_DIGEST_PINNED')).toBe(true);
+
+        const resAirGapOnly = ValidateHarborBundleFiles(emptySandbox, { RequireAirGappedNetwork: true });
+        expect(resAirGapOnly.IsValid).toBe(false);
+        expect(resAirGapOnly.Issues.some(i => i.Severity === 'error' && i.Code === 'NETWORK_NOT_AIR_GAPPED')).toBe(true);
+    });
+
+    it('preserves task title (no double "Harbor: " prefix) and verifier settings across export/re-import (F6)', () => {
+        const files: HarborBundleFile[] = [
+            {
+                Path: 'task.toml',
+                Content: enc([
+                    '[task]',
+                    'id = "roundtrip-meta-01"',
+                    'title = "Custom Verifier Task"',
+                    'timeout_sec = 90',
+                    '[sandbox]',
+                    `image = "${PINNED_IMAGE}"`,
+                    'network_policy = "none"',
+                    '[verifier]',
+                    'entrypoint = "tests/custom.sh"',
+                    'timeout_sec = 45',
+                    'reward_path = "out/reward.json"',
+                    '',
+                ].join('\n')),
+            },
+            { Path: 'instruction.md', Content: enc('# Custom Verifier\n') },
+            { Path: 'tests/custom.sh', Content: enc('#!/bin/sh\necho ok\n') },
+        ];
+        const imported = ImportHarborBundleFromFiles(files);
+        expect(imported.Validation.IsValid).toBe(true);
+        const exported = ExportHarborBundle({
+            Configuration: imported.Mapping!.Configuration,
+            Name: imported.Mapping!.Name,
+            Verifier: imported.Validation.Manifest?.Verifier,
+            VerifierScript: '#!/bin/sh\necho ok\n',
+        });
+        expect(exported.Manifest.Task.Title).toBe('Custom Verifier Task');
+        expect(exported.Manifest.Verifier).toEqual({
+            Entrypoint: 'tests/custom.sh',
+            TimeoutSec: 45,
+            RewardPath: 'out/reward.json',
+        });
+        expect(exported.Files.some(f => f.Path === 'tests/custom.sh')).toBe(true);
+
+        const reimported = ImportHarborBundleFromFiles(exported.Files);
+        expect(reimported.Mapping?.Name).toBe('Harbor: Custom Verifier Task');
+        expect(reimported.Validation.Manifest?.Verifier).toEqual({
+            Entrypoint: 'tests/custom.sh',
+            TimeoutSec: 45,
+            RewardPath: 'out/reward.json',
+        });
+    });
+
+    it('excludes host artifacts from taskDigestSha256 and prunes stale export files (F7)', () => {
+        const work = makeTempDir('harbor-clean-digest-');
+        const srcDir = path.join(work, 'src');
+        fs.mkdirSync(path.join(srcDir, '__MACOSX'), { recursive: true });
+        fs.writeFileSync(path.join(srcDir, 'task.toml'), '[task]\nid = "digest-clean"\n[sandbox]\nnetwork_policy = "none"\n');
+        fs.writeFileSync(path.join(srcDir, 'instruction.md'), '# Clean\n');
+        const cleanImport = ImportHarborBundleFromDirectory(srcDir);
+
+        fs.writeFileSync(path.join(srcDir, '.DS_Store'), 'junk');
+        fs.writeFileSync(path.join(srcDir, 'Thumbs.db'), 'junk');
+        fs.writeFileSync(path.join(srcDir, '._task.toml'), 'junk');
+        fs.writeFileSync(path.join(srcDir, '__MACOSX', '._instruction.md'), 'junk');
+        const dirtyImport = ImportHarborBundleFromDirectory(srcDir);
+        expect(dirtyImport.Validation.TaskDigestSha256).toBe(cleanImport.Validation.TaskDigestSha256);
+
+        // Stale files in export destination are pruned so re-import digest matches exported bundle
+        const exportDir = path.join(work, 'exported');
+        fs.mkdirSync(path.join(exportDir, 'tests'), { recursive: true });
+        fs.writeFileSync(path.join(exportDir, 'stale.txt'), 'old');
+        fs.writeFileSync(path.join(exportDir, 'tests', 'old.sh'), 'old');
+
+        const exported = ExportHarborBundle({
+            Configuration: {
+                schemaVersion: 1,
+                harbor: { taskId: 'digest-clean', taskDigestSha256: `sha256:${'0'.repeat(64)}` },
+            },
+            Name: 'Harbor: digest-clean',
+        });
+        WriteHarborBundleToDirectory(exported, exportDir);
+        expect(fs.existsSync(path.join(exportDir, 'stale.txt'))).toBe(false);
+        expect(fs.existsSync(path.join(exportDir, 'tests'))).toBe(false);
+        const reimported = ImportHarborBundleFromDirectory(exportDir);
+        expect(reimported.Validation.TaskDigestSha256).toBe(exported.TaskDigestSha256);
+    });
 });

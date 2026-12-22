@@ -218,6 +218,8 @@ export interface HarborExportInput {
     Configuration: MJTestEntity_ITestConfiguration;
     /** Test name (used as default task title in `task.toml` and `instruction.md`). */
     Name: string;
+    /** Optional explicit `task.toml` `[task].title` override (takes precedence over `Name`). */
+    Title?: string;
     /** Optional test description / prompt instruction fallback. */
     Description?: string;
     /** Optional explicit Markdown content for `instruction.md`. */
@@ -230,7 +232,9 @@ export interface HarborExportInput {
     Category?: string;
     /** Optional tags array. */
     Tags?: string[];
-    /** Optional verifier script text emitted to `tests/test.sh` (never executed by C/S-1). */
+    /** Optional verifier section metadata preserved in `task.toml` `[verifier]`. */
+    Verifier?: HarborVerifierSection;
+    /** Optional verifier script text emitted to `Verifier.Entrypoint` or `tests/test.sh` (never executed by C/S-1). */
     VerifierScript?: string;
     /** Optional extra bundle files (validated for path safety and limits). */
     AdditionalFiles?: HarborBundleFile[];

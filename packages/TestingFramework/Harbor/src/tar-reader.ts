@@ -1,6 +1,6 @@
 import { gunzipSync } from 'node:zlib';
 import type { HarborSecurityLimits } from './limits.js';
-import { ValidateArchiveEntries } from './path-safety.js';
+import { IsHarborHostArtifactPath, ValidateArchiveEntries } from './path-safety.js';
 import type {
     HarborArchiveEntryMetadata,
     HarborArchiveEntryType,
@@ -278,35 +278,36 @@ function parsePaxRecords(
     payload: Uint8Array,
     limits: HarborSecurityLimits,
 ): { Ok: boolean; Path?: string; Size?: number; Code?: string; Error?: string } {
-    const text = Buffer.from(payload).toString('utf8');
+    const buf = Buffer.from(payload.buffer, payload.byteOffset, payload.byteLength);
     let cursor = 0;
     let foundPath: string | undefined;
     let foundSize: number | undefined;
 
-    while (cursor < text.length) {
-        const spaceIdx = text.indexOf(' ', cursor);
+    while (cursor < buf.byteLength) {
+        const spaceIdx = buf.indexOf(0x20, cursor);
         if (spaceIdx <= cursor) {
             return { Ok: false, Error: 'Malformed PAX record length delimiter.' };
         }
-        const lenStr = text.slice(cursor, spaceIdx);
+        const lenStr = buf.subarray(cursor, spaceIdx).toString('ascii');
         if (!/^[0-9]+$/.test(lenStr)) {
             return { Ok: false, Error: 'Non-numeric PAX record length.' };
         }
         const recordLen = Number(lenStr);
-        if (!Number.isSafeInteger(recordLen) || recordLen <= spaceIdx - cursor + 1 || cursor + recordLen > text.length) {
+        if (!Number.isSafeInteger(recordLen) || recordLen <= spaceIdx - cursor + 1 || cursor + recordLen > buf.byteLength) {
             return { Ok: false, Error: 'Out-of-bounds PAX record length.' };
         }
-        const record = text.slice(spaceIdx + 1, cursor + recordLen);
-        cursor += recordLen;
-        if (!record.endsWith('\n')) {
+        const recordEnd = cursor + recordLen;
+        if (buf[recordEnd - 1] !== 0x0a) {
             return { Ok: false, Error: 'PAX record missing trailing newline.' };
         }
-        const eqIdx = record.indexOf('=');
+        const kvBuf = buf.subarray(spaceIdx + 1, recordEnd - 1);
+        cursor = recordEnd;
+        const eqIdx = kvBuf.indexOf(0x3d);
         if (eqIdx <= 0) {
             return { Ok: false, Error: 'PAX record missing key=value separator.' };
         }
-        const key = record.slice(0, eqIdx);
-        const value = record.slice(eqIdx + 1, -1);
+        const key = kvBuf.subarray(0, eqIdx).toString('utf8');
+        const value = kvBuf.subarray(eqIdx + 1).toString('utf8');
         if (key === 'path') {
             if (value.length > limits.MaxPathLength) {
                 return { Ok: false, Code: 'PATH_TOO_LONG', Error: `PAX path exceeds maximum length of ${limits.MaxPathLength}.` };
@@ -364,6 +365,11 @@ function consumeTarEntry(
         ? 'directory'
         : baseEntry.EntryType;
     const cleanedPath = stripSafeLeadingDotSlash(rawPath, entryType);
+    const isIgnorableHostArtifact = (entryType === 'file' || entryType === 'directory')
+        && IsHarborHostArtifactPath(cleanedPath);
+    if (isIgnorableHostArtifact) {
+        return { NextOffset: dataOffset + padded, TotalBytes: currentTotalBytes };
+    }
     const entryInfo: HarborArchiveEntryMetadata = { Path: cleanedPath, EntryType: entryType, UncompressedBytes: entrySize };
     let nextTotalBytes = currentTotalBytes;
 

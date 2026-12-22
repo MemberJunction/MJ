@@ -12,6 +12,7 @@ export * from './limits.js';
 export * from './types.js';
 export { ComputeBytesSha256, ComputeTaskDigestSha256 } from './digest.js';
 export {
+    IsHarborHostArtifactPath,
     IsPathContained,
     NormalizeBundlePath,
     ReadDirectorySafely,

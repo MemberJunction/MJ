@@ -20,7 +20,7 @@
     "@memberjunction/core-entities": "6.3.0-edge.6"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "24.10.11",
     "typescript": "^5.9.3",
     "vitest": "^4.0.18"
   },

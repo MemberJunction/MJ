@@ -19,6 +19,7 @@ import {
     type HarborImportResult,
     type HarborNetworkPolicy,
     type HarborTaskBundle,
+    type HarborVerifierSection,
     type RewardParseOutcome,
 } from '@memberjunction/testing-harbor';
 import type { MJTestEntity_ITestConfiguration } from '@memberjunction/core-entities';
@@ -189,6 +190,8 @@ function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPoli
     const inputDef = parseInputDefinitionRecord(data.InputDefinition);
     const instructionMarkdown = extractInstructionMarkdown(data, inputDef);
     const networkPolicy = networkPolicyOverride ?? extractNetworkPolicy(inputDef);
+    const verifier = extractVerifier(data, inputDef);
+    const explicitTitle = extractTaskTitle(data, inputDef);
     const tags = Array.isArray(data.Tags)
         ? data.Tags.filter((tag): tag is string => typeof tag === 'string')
         : typeof data.Tags === 'string'
@@ -198,15 +201,67 @@ function parseExportInput(raw: string, networkPolicyOverride?: HarborNetworkPoli
     return {
         Configuration: config,
         Name: name,
+        ...(explicitTitle !== undefined ? { Title: explicitTitle } : {}),
         Description: typeof data.Description === 'string' ? data.Description : undefined,
         InstructionMarkdown: instructionMarkdown,
         Version: typeof data.Version === 'string' ? data.Version : undefined,
         Difficulty: typeof data.Difficulty === 'string' ? data.Difficulty : undefined,
         Category: typeof data.Category === 'string' ? data.Category : undefined,
         Tags: tags,
+        ...(verifier !== undefined ? { Verifier: verifier } : {}),
         VerifierScript: typeof data.VerifierScript === 'string' ? data.VerifierScript : undefined,
         NetworkPolicy: networkPolicy,
         MaxExecutionTimeMS: typeof data.MaxExecutionTimeMS === 'number' ? data.MaxExecutionTimeMS : null,
+    };
+}
+
+function extractTaskTitle(
+    data: Record<string, unknown>,
+    inputDef: Record<string, unknown> | null,
+): string | undefined {
+    if (typeof data.Title === 'string') {
+        return data.Title;
+    }
+    if (inputDef && Object.prototype.hasOwnProperty.call(inputDef, 'taskTitle')) {
+        return typeof inputDef.taskTitle === 'string' ? inputDef.taskTitle : '';
+    }
+    return undefined;
+}
+
+function extractVerifier(
+    data: Record<string, unknown>,
+    inputDef: Record<string, unknown> | null,
+): HarborVerifierSection | undefined {
+    const raw = (data.Verifier && typeof data.Verifier === 'object' && !Array.isArray(data.Verifier))
+        ? data.Verifier as Record<string, unknown>
+        : (inputDef?.verifier && typeof inputDef.verifier === 'object' && !Array.isArray(inputDef.verifier))
+            ? inputDef.verifier as Record<string, unknown>
+            : null;
+    if (!raw) {
+        return undefined;
+    }
+    const entrypoint = typeof raw.Entrypoint === 'string'
+        ? raw.Entrypoint
+        : typeof raw.entrypoint === 'string'
+            ? raw.entrypoint
+            : undefined;
+    const timeoutSec = typeof raw.TimeoutSec === 'number' && Number.isFinite(raw.TimeoutSec)
+        ? raw.TimeoutSec
+        : typeof raw.timeout_sec === 'number' && Number.isFinite(raw.timeout_sec)
+            ? raw.timeout_sec
+            : undefined;
+    const rewardPath = typeof raw.RewardPath === 'string'
+        ? raw.RewardPath
+        : typeof raw.reward_path === 'string'
+            ? raw.reward_path
+            : undefined;
+    if (entrypoint === undefined && timeoutSec === undefined && rewardPath === undefined) {
+        return undefined;
+    }
+    return {
+        ...(entrypoint !== undefined ? { Entrypoint: entrypoint } : {}),
+        ...(timeoutSec !== undefined ? { TimeoutSec: timeoutSec } : {}),
+        ...(rewardPath !== undefined ? { RewardPath: rewardPath } : {}),
     };
 }
 

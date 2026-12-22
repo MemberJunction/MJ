@@ -16,8 +16,33 @@ const RESERVED_WINDOWS_NAMES = new Set<string>([
     'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9',
 ]);
 
+const HOST_ARTIFACT_BASENAMES = new Set<string>([
+    '.ds_store',
+    'thumbs.db',
+    'desktop.ini',
+]);
+
 const CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
 const WINDOWS_DRIVE_REGEX = /^[A-Za-z]:/;
+
+/**
+ * Returns true when a relative POSIX path represents an OS/host metadata artifact
+ * (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `__MACOSX/...`, or macOS AppleDouble `._*`)
+ * that should be excluded from bundle files and `taskDigestSha256`.
+ */
+export function IsHarborHostArtifactPath(relativePath: string): boolean {
+    const normalized = relativePath.replace(/\\/g, '/');
+    const segments = normalized.split('/').filter(s => s.length > 0);
+    if (segments.length === 0) {
+        return false;
+    }
+    if (segments.some(segment => segment.toLowerCase() === '__macosx')) {
+        return true;
+    }
+    const baseName = segments[segments.length - 1];
+    const lowerBase = baseName.toLowerCase();
+    return HOST_ARTIFACT_BASENAMES.has(lowerBase) || baseName.startsWith('._');
+}
 
 /** Result of validating and normalizing a single bundle-relative path. */
 export interface NormalizedPathResult {
@@ -266,6 +291,9 @@ export function SanitizeBundleFiles(
             if (norm.Issue) issues.push(norm.Issue);
             continue;
         }
+        if (IsHarborHostArtifactPath(norm.NormalizedPath)) {
+            continue;
+        }
         const key = norm.NormalizedPath.toLowerCase();
         if (seen.has(key)) {
             issues.push({
@@ -372,6 +400,9 @@ function walkDirectory(
         const norm = NormalizeBundlePath(relPath, limits);
         if (!norm.Ok || !norm.NormalizedPath) {
             if (norm.Issue) issues.push(norm.Issue);
+            continue;
+        }
+        if (IsHarborHostArtifactPath(norm.NormalizedPath)) {
             continue;
         }
         if (stat.isDirectory()) {

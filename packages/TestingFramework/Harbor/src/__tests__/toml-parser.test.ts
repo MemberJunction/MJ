@@ -103,4 +103,44 @@ describe('toml-parser', () => {
         expect(ParseTomlSafe('[task]\nid = "bad"\ntitle = "\\q"\n', limits).Ok).toBe(false);
         expect(ParseTomlSafe('[task]\nid = "bad"\ntitle = "a" "b"\n', limits).Ok).toBe(false);
     });
+
+    it('parses upstream Harbor multiline arrays, inline tables, author tables, and [[array.of.tables]] (F2)', () => {
+        const toml = [
+            'schema_version = "1.4"',
+            '[task]',
+            'name = "my-org/my-task"',
+            'authors = [{ name = "Jane Doe", email = "jane@example.com" }]',
+            '[environment]',
+            'docker_image = "python:3.11-slim"',
+            'env = { FOO = "bar", DEBUG = false }',
+            'allowed_hosts = [',
+            '  "pypi.org", # python packages',
+            '  "files.pythonhosted.org",',
+            ']',
+            '[verifier]',
+            'timeout_sec = 120.0',
+            '[[verifier.collect]]',
+            'path = "logs/out.json"',
+            '',
+        ].join('\n');
+
+        const result = ParseTomlSafe(toml, limits);
+        expect(result.Ok, result.Error).toBe(true);
+        expect((result.Data?.task as { name: string }).name).toBe('my-org/my-task');
+        expect((result.Data?.environment as { allowed_hosts: string[] }).allowed_hosts).toEqual([
+            'pypi.org',
+            'files.pythonhosted.org',
+        ]);
+        expect((result.Data?.environment as { env: { FOO: string; DEBUG: boolean } }).env).toEqual({
+            FOO: 'bar',
+            DEBUG: false,
+        });
+        expect((result.Data?.verifier as { collect: Array<{ path: string }> }).collect).toEqual([
+            { path: 'logs/out.json' },
+        ]);
+
+        // Reject forbidden keys inside inline tables and array-of-tables headers
+        expect(ParseTomlSafe('[env]\nbad = { __proto__ = "x" }', limits).Ok).toBe(false);
+        expect(ParseTomlSafe('[[__proto__.items]]\nx = 1', limits).Ok).toBe(false);
+    });
 });

@@ -4,12 +4,19 @@ import { ComputeTaskDigestSha256 } from './digest.js';
 import { ResolveHarborSecurityLimits, type HarborSecurityLimits } from './limits.js';
 import { IsPathContained, NormalizeBundlePath, SanitizeBundleFiles } from './path-safety.js';
 import { SerializeTomlSafe, type TomlTable } from './toml-parser.js';
-import type { HarborBundleFile, HarborExportInput, HarborTaskBundle, HarborTaskManifest } from './types.js';
+import type {
+    HarborBundleFile,
+    HarborExportInput,
+    HarborTaskBundle,
+    HarborTaskManifest,
+    HarborVerifierSection,
+} from './types.js';
 import { ValidateHarborBundleFiles } from './validator.js';
 
 const MS_PER_SECOND = 1000; // Conversion factor from milliseconds to seconds
 const DEFAULT_EXPORT_VERSION = '1.0.0'; // Default Harbor manifest version emitted when unset
 const EXPORT_FILE_MODE = 0o644; // Non-executable owner-writable regular file permissions for exported files
+const IMPORT_NAME_PREFIX = 'Harbor: '; // Prefix added by BuildMJTestMapping when creating MJ: Tests.Name
 
 /**
  * Exports an `MJ: Tests` configuration mapping back into a deterministic,
@@ -31,7 +38,7 @@ export function ExportHarborBundle(
     const manifest: HarborTaskManifest = {
         Task: {
             Id: harborConfig.taskId,
-            Title: input.Name,
+            Title: resolveExportTitle(input, harborConfig.taskId),
             Version: input.Version ?? DEFAULT_EXPORT_VERSION,
             Difficulty: input.Difficulty,
             Category: input.Category,
@@ -45,9 +52,7 @@ export function ExportHarborBundle(
             SeparateVerifier: true,
             AllowLocalFallback: false,
         },
-        Verifier: input.VerifierScript
-            ? { Entrypoint: 'tests/test.sh', RewardPath: 'logs/verifier/reward.json' }
-            : undefined,
+        Verifier: resolveExportVerifier(input),
     };
 
     const rawFiles = assembleExportFiles(input, manifest);
@@ -80,6 +85,9 @@ export function ExportHarborBundle(
  * Safely writes an exported {@link HarborTaskBundle} to a target directory,
  * refusing symlink directories, dangling/existing symlink targets, hardlinks,
  * path escapes, and files exceeding security limits.
+ *
+ * Prunes stale regular files and empty subdirectories not present in `bundle.Files`
+ * so re-validating the output directory produces the exact `bundle.TaskDigestSha256`.
  */
 export function WriteHarborBundleToDirectory(
     bundle: HarborTaskBundle,
@@ -110,10 +118,109 @@ export function WriteHarborBundleToDirectory(
         return { NormalizedPath: norm.NormalizedPath, TargetPath: targetPath, Content: file.Content };
     });
 
+    const keepFiles = new Set<string>();
+    const keepDirs = new Set<string>();
+    for (const target of plannedTargets) {
+        keepFiles.add(target.NormalizedPath);
+        const segments = target.NormalizedPath.split('/');
+        for (let i = 1; i < segments.length; i++) {
+            keepDirs.add(segments.slice(0, i).join('/'));
+        }
+    }
+
+    // Scan existing entries before writing anything so symlinks/special files fail atomically.
+    const staleFiles: string[] = [];
+    const staleDirs: string[] = [];
+    collectStaleEntries(canonicalRoot, canonicalRoot, '', keepFiles, keepDirs, staleFiles, staleDirs);
+
     for (const target of plannedTargets) {
         ensureSafeParentDirectories(canonicalRoot, target.NormalizedPath);
         writeFileSafelyNoFollow(canonicalRoot, target.TargetPath, target.NormalizedPath, target.Content);
     }
+
+    for (const filePath of staleFiles) {
+        fs.unlinkSync(filePath);
+    }
+    // Remove deepest stale directories first.
+    staleDirs.sort((a, b) => b.length - a.length);
+    for (const dirPath of staleDirs) {
+        fs.rmdirSync(dirPath);
+    }
+}
+
+function collectStaleEntries(
+    canonicalRoot: string,
+    currentDir: string,
+    relativePrefix: string,
+    keepFiles: Set<string>,
+    keepDirs: Set<string>,
+    staleFiles: string[],
+    staleDirs: string[],
+): void {
+    const entries = fs.readdirSync(currentDir).sort();
+    for (const name of entries) {
+        const relPath = relativePrefix ? `${relativePrefix}/${name}` : name;
+        const absPath = path.join(currentDir, name);
+        const stat = lstatSafe(absPath);
+        if (!stat) {
+            continue;
+        }
+        if (stat.isSymbolicLink()) {
+            throw new Error(`Refusing to export into directory containing symlink "${relPath}".`);
+        }
+        if (stat.isDirectory()) {
+            const realDir = fs.realpathSync(absPath);
+            if (!IsPathContained(canonicalRoot, realDir)) {
+                throw new Error(`Refusing to traverse directory outside target root: "${relPath}".`);
+            }
+            collectStaleEntries(canonicalRoot, absPath, relPath, keepFiles, keepDirs, staleFiles, staleDirs);
+            if (!keepDirs.has(relPath)) {
+                staleDirs.push(absPath);
+            }
+            continue;
+        }
+        if (!stat.isFile()) {
+            throw new Error(`Refusing to export into directory containing non-regular file "${relPath}".`);
+        }
+        if (!keepFiles.has(relPath)) {
+            staleFiles.push(absPath);
+        }
+    }
+}
+
+function resolveExportTitle(input: HarborExportInput, taskId: string): string | undefined {
+    if (input.Title !== undefined) {
+        const trimmed = input.Title.trim();
+        return trimmed.length > 0 ? trimmed : undefined;
+    }
+    if (input.Name.startsWith(IMPORT_NAME_PREFIX)) {
+        const stripped = input.Name.slice(IMPORT_NAME_PREFIX.length).trim();
+        if (stripped.length === 0 || stripped === taskId) {
+            return undefined;
+        }
+        return stripped;
+    }
+    return input.Name;
+}
+
+function resolveExportVerifier(input: HarborExportInput): HarborVerifierSection | undefined {
+    if (input.Verifier) {
+        const entrypoint = input.Verifier.Entrypoint
+            ?? (input.VerifierScript !== undefined ? 'tests/test.sh' : undefined);
+        const timeoutSec = input.Verifier.TimeoutSec;
+        const rewardPath = input.Verifier.RewardPath;
+        if (entrypoint !== undefined || timeoutSec !== undefined || rewardPath !== undefined) {
+            return {
+                ...(entrypoint !== undefined ? { Entrypoint: entrypoint } : {}),
+                ...(timeoutSec !== undefined ? { TimeoutSec: timeoutSec } : {}),
+                ...(rewardPath !== undefined ? { RewardPath: rewardPath } : {}),
+            };
+        }
+    }
+    if (input.VerifierScript !== undefined) {
+        return { Entrypoint: 'tests/test.sh', RewardPath: 'logs/verifier/reward.json' };
+    }
+    return undefined;
 }
 
 function assembleExportFiles(
@@ -133,7 +240,7 @@ function assembleExportFiles(
 
     if (input.VerifierScript !== undefined) {
         files.push({
-            Path: 'tests/test.sh',
+            Path: manifest.Verifier?.Entrypoint ?? 'tests/test.sh',
             Content: new TextEncoder().encode(input.VerifierScript),
         });
     }

@@ -126,4 +126,47 @@ describe('HarborCommand', () => {
         const outcome = cmd.ParseReward(link);
         expect(outcome.Ok).toBe(false);
     });
+
+    it('preserves network policy, task title, and verifier metadata on round-trip export (F5, F6)', () => {
+        const work = makeTempDir('harbor-cli-rt-');
+        const srcDir = path.join(work, 'src');
+        fs.mkdirSync(srcDir, { recursive: true });
+        const pinnedImage = `ghcr.io/memberjunction/runner@sha256:${'c'.repeat(64)}`;
+        fs.writeFileSync(
+            path.join(srcDir, 'task.toml'),
+            [
+                '[task]',
+                'id = "cli-meta-rt"',
+                'title = "Restricted Network Task"',
+                '[sandbox]',
+                `image = "${pinnedImage}"`,
+                'network_policy = "restricted"',
+                '[verifier]',
+                'entrypoint = "tests/verify.sh"',
+                'timeout_sec = 45',
+                'reward_path = "custom/reward.json"',
+                '',
+            ].join('\n'),
+        );
+        fs.writeFileSync(path.join(srcDir, 'instruction.md'), '# Meta RT\n');
+
+        const mappingOut = path.join(work, 'mapping.json');
+        const imported = cmd.Import(srcDir, { OutputPath: mappingOut });
+        expect(imported.Validation.IsValid).toBe(true);
+
+        const exportDir = path.join(work, 'exported');
+        const exported = cmd.Export(mappingOut, exportDir);
+        expect(exported.Manifest.Task.Title).toBe('Restricted Network Task');
+        expect(exported.Manifest.Sandbox?.NetworkPolicy).toBe('restricted');
+        expect(exported.Manifest.Verifier).toEqual({
+            Entrypoint: 'tests/verify.sh',
+            TimeoutSec: 45,
+            RewardPath: 'custom/reward.json',
+        });
+
+        // Explicit NetworkPolicy override still takes precedence
+        const exportOverrideDir = path.join(work, 'exported-override');
+        const overridden = cmd.Export(mappingOut, exportOverrideDir, { NetworkPolicy: 'none' });
+        expect(overridden.Manifest.Sandbox?.NetworkPolicy).toBe('none');
+    });
 });

@@ -12,7 +12,7 @@ graph TD
         B --> D["Database & Code: migrate, codegen, baseline, sql-convert, translate-sql, sql-audit"]
         B --> E["Metadata & Queries: sync, query, querygen, dbdoc, cache, artifacts, user"]
         B --> F["Apps & Quality: app, standards, doctor, diag, explorer, plugin"]
-        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, queue, usage"]
+        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, harbor, queue, usage"]
 
         A --> M[Hooks]
         M --> N[init]
@@ -869,6 +869,41 @@ mj explorer postbuild --dir dist/MJExplorer/browser --quiet
 ```
 
 Flags: `--dir <path>` (required), `-q, --quiet`.
+
+---
+
+### mj harbor
+
+Inertly validate, import, export, and parse rewards for Harbor task bundles (`mj harbor` prints domain help). All operations are strictly read-only/inert with zero untrusted code execution, zero shell spawning, zero container execution, and no database bootstrap required.
+
+#### Subcommands & examples
+
+```bash
+# Validate a Harbor bundle directory, .tar, or .tar.gz archive
+mj harbor validate ./my-harbor-task
+mj harbor validate ./task.tar.gz --require-pinned-image --require-air-gapped
+mj harbor validate ./my-harbor-task --json
+
+# Import a validated Harbor bundle into an MJ: Tests Configuration mapping JSON
+mj harbor import ./my-harbor-task
+mj harbor import ./task.tar.gz --out ./mj-test-mapping.json
+mj harbor import ./my-harbor-task --include-previews --json
+
+# Export an MJ: Tests Harbor mapping JSON back into a deterministic bundle directory
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle --network-policy none
+
+# Safely parse a Harbor reward.json or reward.txt file
+mj harbor reward ./logs/verifier/reward.json
+mj harbor reward ./logs/verifier/reward.txt --threshold 0.8 --json
+```
+
+| Subcommand | Args & Key Flags |
+|------------|------------------|
+| `mj harbor validate <path>` | `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor import <path>` | `-o, --out <file>`, `--include-previews`, `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor export <input>` | `-o, --out <dir>` (required), `--network-policy <none\|restricted\|allow>` |
+| `mj harbor reward <file>` | `--threshold <number>`, `--json` |
 
 ---
 

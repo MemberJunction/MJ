@@ -164,13 +164,57 @@ describe('tar-reader', () => {
         ]);
         expect(DecodeTarSafely(trav, limits).Issues.some(i => i.Code === 'PATH_TRAVERSAL')).toBe(true);
     });
+
+    it('parses PAX records using UTF-8 byte lengths for non-ASCII paths and multi-record headers (F4)', () => {
+        const utf8Path = 'docs/café-résumé-日本語.md';
+        const multiPaxBody = [
+            formatPaxRecord('comment', 'héllo wörld 🚀'),
+            formatPaxRecord('path', utf8Path),
+            formatPaxRecord('size', String(Buffer.byteLength('# UTF-8 ok\n', 'utf8'))),
+        ].join('');
+        const content = Buffer.from('# UTF-8 ok\n', 'utf8');
+
+        const blocks: Buffer[] = [
+            ...buildRawTarHeader('task.toml', Buffer.from('[task]\nid = "utf8-pax"\n', 'utf8'), '0', 'ustar\0'),
+            ...buildRawTarHeader('instruction.md', Buffer.from('# Main\n', 'utf8'), '0', 'ustar\0'),
+            ...buildRawTarHeader('PaxHeader/utf8', Buffer.from(multiPaxBody, 'utf8'), 'x', 'ustar\0'),
+            ...buildRawTarHeader('short', content, '0', 'ustar\0'),
+            Buffer.alloc(1024, 0),
+        ];
+
+        const res = DecodeTarSafely(new Uint8Array(Buffer.concat(blocks)), limits);
+        expect(res.Issues).toEqual([]);
+        expect(res.Files.map(f => f.Path)).toEqual([utf8Path, 'instruction.md', 'task.toml']);
+        const matched = res.Files.find(f => f.Path === utf8Path);
+        expect(Buffer.from(matched!.Content).toString('utf8')).toBe('# UTF-8 ok\n');
+    });
+
+    it('skips host OS metadata artifacts in tar archives while still rejecting symlinked ones (F7)', () => {
+        const tar = createTarArchive([
+            { name: 'task.toml', content: '[task]\nid = "host-clean"\n' },
+            { name: 'instruction.md', content: '# Clean\n' },
+            { name: '.DS_Store', content: 'finder-junk' },
+            { name: '__MACOSX/._instruction.md', content: 'appledouble' },
+            { name: '._task.toml', content: 'appledouble' },
+            { name: 'Thumbs.db', content: 'win-junk' },
+        ]);
+        const res = DecodeTarSafely(tar, limits);
+        expect(res.Issues).toEqual([]);
+        expect(res.Files.map(f => f.Path)).toEqual(['instruction.md', 'task.toml']);
+
+        const evilSym = createTarArchive([
+            { name: '.DS_Store', content: '', typeFlag: '2' },
+        ]);
+        expect(DecodeTarSafely(evilSym, limits).Issues.some(i => i.Code === 'ARCHIVE_SYMLINK_FORBIDDEN')).toBe(true);
+    });
 });
 
 function formatPaxRecord(key: string, value: string): string {
     const body = ` ${key}=${value}\n`;
-    let len = body.length + String(body.length).length;
-    while (`${len}${body}`.length !== len) {
-        len = `${len}${body}`.length;
+    const bodyBytes = Buffer.byteLength(body, 'utf8');
+    let len = bodyBytes + String(bodyBytes).length;
+    while (String(len).length + bodyBytes !== len) {
+        len = String(len).length + bodyBytes;
     }
     return `${len}${body}`;
 }
