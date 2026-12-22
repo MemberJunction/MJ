@@ -209,8 +209,10 @@ export class MJActionEntityServer extends MJActionEntityExtended {
             );
 
         // Seeded metadata pushes deliver framework/operator definitions rather than interactive
-        // code edits: preserve the pushed approval status, clear stale human approver stamps when
-        // code/config changes or status is not Approved, and preserve stored stamps otherwise.
+        // code edits: preserve the record's approval status (whether explicitly specified in the
+        // pushed metadata or inherited from the existing record), clear stale human approver
+        // stamps when code/config changes or status is not Approved, and preserve stored stamps
+        // otherwise.
         if (!newCodeGenerated && IsMetadataPushInProgress()) {
             if (this.CodeApprovalStatus === 'Approved' && !codeOrConfigEdited) {
                 this.CodeApprovedByUserID = stored?.CodeApprovedByUserID ?? null;

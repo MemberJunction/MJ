@@ -103,4 +103,20 @@ describe('PostgreSQL post-baseline runtime role grants', () => {
         expect(grantMigration!.sql).toContain('has_table_privilege');
         expect(grantMigration!.sql).toContain('has_function_privilege');
     });
+
+    it('restores SELECT on ungranted (relacl IS NULL) entity BaseView and GeneratedBaseViewName views including virtual entities', () => {
+        const postBaseline = loadPostBaselineMigrations();
+        const grantMigration = postBaseline.find(
+            ({ sql }) =>
+                /GRANT\s+USAGE\s+ON\s+SCHEMA/i.test(sql) &&
+                /ALTER\s+DEFAULT\s+PRIVILEGES\s+IN\s+SCHEMA/i.test(sql) &&
+                sql.includes('cdp_Developer')
+        );
+        expect(grantMigration).toBeDefined();
+        const stripped = grantMigration!.sql
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/--.*$/gm, '');
+        expect(stripped).toContain('GeneratedBaseViewName');
+        expect(stripped).toMatch(/\brelacl\s+IS\s+NULL\b/i);
+    });
 });

@@ -1,13 +1,18 @@
 -- ============================================================================
 -- Restore PostgreSQL runtime role schema usage, default privileges, and
--- EntityPermission-aligned base-table/sequence/introspection grants for
+-- EntityPermission-aligned view/base-table/sequence/introspection grants for
 -- cdp_Developer, cdp_Integration, and cdp_UI.
 --
 -- Idempotent and safe on managed PostgreSQL (uses pg_catalog.pg_roles and
 -- pg_has_role, never pg_authid, and handles non-superuser database owners).
--- Preserves all sensitive-entity revocations by gating every base-table grant
--- on both EntityPermission (Allow minus Deny) and existing BaseView / CRUD
--- routine privileges.
+-- Restores SELECT on ungranted (relacl IS NULL) entity BaseView and
+-- GeneratedBaseViewName views (such as virtual and layered views) for
+-- Read-allowed roles, and gates every base-table grant on both
+-- EntityPermission (Allow minus Deny) and existing BaseView / CRUD routine
+-- privileges. Sensitive entities whose views and routines were revoked stay
+-- closed; lookup tables whose security_invoker views remain readable by those
+-- roles (such as UserConnectedAccountType) deliberately receive base-table
+-- SELECT so those views succeed for non-owner runtime logins.
 -- ============================================================================
 
 DO $mj_restore_runtime_role_grants$
@@ -18,9 +23,11 @@ DECLARE
     v_role text;
     v_rec RECORD;
     v_seq_grants int := 0;
+    v_view_grants int := 0;
     v_table_grants int := 0;
     v_support_grants int := 0;
     v_has_metadata boolean := FALSE;
+    v_has_gen_view_col boolean := FALSE;
     v_has_deleted_at boolean := FALSE;
 BEGIN
     -- 1. Ensure standard MJ runtime roles exist (non-fatal if current_user lacks CREATEROLE).
@@ -131,16 +138,92 @@ BEGIN
         END IF;
     END LOOP;
 
-    -- 5. Restore missing base-table privileges strictly for registered non-virtual entities,
-    --    dual-gated on EntityPermission (Allow minus Deny) AND existing BaseView / CRUD routine
-    --    privileges so sensitive entities revoked in V202612150620 (and internal non-entity tables
-    --    such as UserEffectivePrincipal) are never re-granted.
+    -- 4b. Grant SELECT to Read-allowed roles on any entity BaseView or GeneratedBaseViewName
+    --     whose relacl IS NULL (never touches views with explicit/revoked ACLs). This restores
+    --     virtual-entity views (e.g. vwLatestFeatureValues) and layered generated inner views
+    --     (e.g. vwRubricEvaluationsGenerated) that upgraded databases receive via default
+    --     privileges.
     v_has_metadata := (
         to_regclass(format('%I."Entity"', v_schema)) IS NOT NULL
         AND to_regclass(format('%I."EntityPermission"', v_schema)) IS NOT NULL
         AND to_regclass(format('%I."Role"', v_schema)) IS NOT NULL
     );
 
+    IF v_has_metadata THEN
+        SELECT EXISTS (
+            SELECT 1
+              FROM pg_catalog.pg_attribute a
+              JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+             WHERE c.relnamespace = v_schema_oid
+               AND c.relname = 'Entity'
+               AND a.attname = 'GeneratedBaseViewName'
+               AND a.attnum > 0
+               AND NOT a.attisdropped
+        ) INTO v_has_gen_view_col;
+
+        FOR v_rec IN EXECUTE format(
+            $q$
+            WITH target_roles AS (
+                SELECT pr.oid AS role_oid, pr.rolname AS role_name
+                  FROM pg_catalog.pg_roles pr
+                 WHERE pr.rolname IN ('cdp_Developer', 'cdp_Integration', 'cdp_UI')
+            ),
+            entity_views AS (
+                SELECT e."ID" AS entity_id, e."BaseView" AS view_name
+                  FROM %I."Entity" e
+                 WHERE e."SchemaName" = %L
+                   AND btrim(COALESCE(e."BaseView", '')) <> ''
+                UNION
+                SELECT e."ID" AS entity_id, %s AS view_name
+                  FROM %I."Entity" e
+                 WHERE e."SchemaName" = %L
+                   AND btrim(COALESCE(%s, '')) <> ''
+            ),
+            ungranted_views AS (
+                SELECT DISTINCT
+                    ev.entity_id,
+                    v.oid AS view_oid,
+                    v.relname AS view_name
+                  FROM entity_views ev
+                  JOIN pg_catalog.pg_class v
+                    ON v.relnamespace = %L::oid
+                   AND v.relname = ev.view_name
+                   AND v.relkind = 'v'
+                   AND v.relacl IS NULL
+                   AND pg_catalog.pg_has_role(current_user, v.relowner, 'USAGE')
+            )
+            SELECT
+                uv.view_oid,
+                uv.view_name,
+                tr.role_oid,
+                tr.role_name
+              FROM ungranted_views uv
+              JOIN %I."EntityPermission" ep ON ep."EntityID" = uv.entity_id
+              JOIN %I."Role" r ON r."ID" = ep."RoleID"
+              JOIN target_roles tr ON lower(btrim(r."SQLName")) = lower(tr.role_name)
+             GROUP BY uv.view_oid, uv.view_name, tr.role_oid, tr.role_name
+            HAVING BOOL_OR(ep."CanRead" = TRUE AND lower(btrim(COALESCE(ep."Type", 'Allow'))) <> 'deny')
+               AND NOT BOOL_OR(ep."CanRead" = TRUE AND lower(btrim(COALESCE(ep."Type", 'Allow'))) = 'deny')
+             ORDER BY uv.view_name, tr.role_name
+            $q$,
+            v_schema, v_schema,
+            CASE WHEN v_has_gen_view_col THEN 'e."GeneratedBaseViewName"' ELSE 'NULL::text' END,
+            v_schema, v_schema,
+            CASE WHEN v_has_gen_view_col THEN 'e."GeneratedBaseViewName"' ELSE 'NULL::text' END,
+            v_schema_oid,
+            v_schema, v_schema
+        ) LOOP
+            IF NOT pg_catalog.has_table_privilege(v_rec.role_oid, v_rec.view_oid, 'SELECT') THEN
+                EXECUTE format('GRANT SELECT ON %I.%I TO %I', v_schema, v_rec.view_name, v_rec.role_name);
+                v_view_grants := v_view_grants + 1;
+            END IF;
+        END LOOP;
+    END IF;
+
+    -- 5. Restore missing base-table privileges strictly for registered non-virtual entities,
+    --    dual-gated on EntityPermission (Allow minus Deny) AND existing BaseView / CRUD routine
+    --    privileges so sensitive entities whose views/routines were revoked (and internal
+    --    non-entity tables such as UserEffectivePrincipal) are never re-granted.
     IF v_has_metadata THEN
         FOR v_rec IN EXECUTE format(
             $q$
@@ -305,6 +388,6 @@ BEGIN
         END LOOP;
     END IF;
 
-    RAISE NOTICE 'Restored PostgreSQL runtime role grants on schema %: % table grant(s), % sequence grant(s), % metadata support grant(s).',
-        v_schema, v_table_grants, v_seq_grants, v_support_grants;
+    RAISE NOTICE 'Restored PostgreSQL runtime role grants on schema %: % view grant(s), % table grant(s), % sequence grant(s), % metadata support grant(s).',
+        v_schema, v_view_grants, v_table_grants, v_seq_grants, v_support_grants;
 END $mj_restore_runtime_role_grants$;

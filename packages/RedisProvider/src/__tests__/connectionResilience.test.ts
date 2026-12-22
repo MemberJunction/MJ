@@ -842,14 +842,16 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
             await flushAsync();
 
             expect(client._store.has('mj:RunViewCache:Users|PeerOnlyView')).toBe(false);
-            expect(client._sets.has('mj:__group__:RunViewCache:Users')).toBe(false);
+            // Group set stays intact so concurrent Peer 2 writes are never orphaned (GetIndexGroupKeys prunes dead members)
+            expect(client._sets.has('mj:__group__:RunViewCache:Users')).toBe(true);
             expect(client._store.has('mj:RunViewCache:Orders|Unrelated')).toBe(true);
             expect(provider.LastSeenEpoch).toBe(6);
 
             const published = client.publish.mock.calls.map(c => JSON.parse(String(c[1])));
             expect(published.some(e =>
                 e.Category === 'RunViewCache' &&
-                e.Action === 'category_cleared' &&
+                e.CacheKey === 'Users|PeerOnlyView' &&
+                e.Action === 'removed' &&
                 e.Epoch === 6
             )).toBe(true);
         });
@@ -1202,6 +1204,190 @@ describe('RedisLocalStorageProvider — surviving an outage', () => {
 
             expect(flushed).toHaveBeenCalledTimes(1);
             expect(provider.LastSeenEpoch).toBe(2);
+        });
+
+        it('Point 2a: clears a connected-failure dirty mark when a later SetItem succeeds without needing a reconnect', async () => {
+            const { provider, client } = await withSubscriber();
+            client.pipeline.mockImplementationOnce(() => ({
+                setex: vi.fn().mockReturnThis(),
+                set: vi.fn().mockReturnThis(),
+                eval: vi.fn().mockReturnThis(),
+                exec: vi.fn().mockResolvedValue([[new Error('OOM command not allowed when used memory > maxmemory'), null]]),
+            }));
+
+            await provider.SetItem('hot-key', { v: 1 }, 'RunViewCache', { ttlSeconds: 60 });
+            expect(await provider.GetItem('hot-key', 'RunViewCache')).toBeNull();
+
+            // Subsequent write succeeds while still connected -> dirty mark must clear immediately
+            client.pipeline.mockImplementationOnce(() => ({
+                setex: vi.fn().mockImplementation((k: string, _ttl: number, v: string) => {
+                    client._store.set(k, v);
+                    return undefined;
+                }),
+                set: vi.fn().mockReturnThis(),
+                eval: vi.fn().mockReturnThis(),
+                exec: vi.fn().mockResolvedValue([[null, 'OK']]),
+            }));
+            await provider.SetItem('hot-key', { v: 2 }, 'RunViewCache', { ttlSeconds: 60 });
+            expect(await provider.GetItem('hot-key', 'RunViewCache')).toEqual({ v: 2 });
+        });
+
+        it('Point 2b: does not mark a key dirty when SET succeeds and only index-group EVAL registration fails (NOPERM)', async () => {
+            const { provider, client } = await withSubscriber();
+            client.pipeline.mockImplementationOnce(() => ({
+                setex: vi.fn().mockImplementation((k: string, _ttl: number, v: string) => {
+                    client._store.set(k, v);
+                    return undefined;
+                }),
+                set: vi.fn().mockReturnThis(),
+                eval: vi.fn().mockReturnThis(),
+                exec: vi.fn().mockResolvedValue([
+                    [null, 'OK'],
+                    [new Error('NOPERM this user has no permissions to run the eval command'), null],
+                ]),
+            }));
+
+            await provider.SetItem('k-no-eval', { rows: [1] }, 'RunViewCache', { ttlSeconds: 60, group: 'Users' });
+            expect(await provider.GetItem('k-no-eval', 'RunViewCache')).toEqual({ rows: [1] });
+        });
+
+        it('Point 2c: GetIndexGroupKeys falls back cleanly when Redis user lacks EVAL permission without poisoning RunViewCache', async () => {
+            const { provider, client } = await withSubscriber();
+            client._store.set('mj:RunViewCache:other-slot', JSON.stringify({ ok: true }));
+            client._sets.set('mj:__group__:RunViewCache:Users', new Set(['slot-a']));
+            client.eval.mockRejectedValueOnce(new Error('NOPERM this user has no permissions to run the eval command'));
+
+            const keys = await provider.GetIndexGroupKeys('RunViewCache', 'Users');
+            expect(keys).toEqual(['slot-a']);
+            // Other RunViewCache reads must continue hitting Redis immediately
+            expect(await provider.GetItem('other-slot', 'RunViewCache')).toEqual({ ok: true });
+        });
+
+        it('Point 2d: connected transient GetIndexGroupKeys failure arms retry replay and heals without dropping full local cache', async () => {
+            vi.useFakeTimers();
+            try {
+                const { provider, client } = await withSubscriber();
+                const flushed = vi.fn();
+                provider.OnReconciliationRequired(flushed);
+                client._store.set('mj:RunViewCache:stale-user-view', JSON.stringify({ v: 'OLD' }));
+                client._store.set('mj:RunViewCache:fresh-order-view', JSON.stringify({ v: 'FRESH' }));
+                client._sets.set('mj:__group__:RunViewCache:Users', new Set(['stale-user-view']));
+                client._setEpoch(3);
+
+                client.eval.mockRejectedValueOnce(new Error('BUSY Redis is busy running a script'));
+                expect(await provider.GetIndexGroupKeys('RunViewCache', 'Users')).toEqual([]);
+
+                // Retry timer fires while still connected -> replays surgically and clears dirty group
+                await vi.advanceTimersByTimeAsync(1100);
+                await flushAsync();
+
+                expect(client._store.has('mj:RunViewCache:stale-user-view')).toBe(false);
+                expect(await provider.GetItem('fresh-order-view', 'RunViewCache')).toEqual({ v: 'FRESH' });
+                // Connected transient failure must NOT flush the entire local cache
+                expect(flushed).not.toHaveBeenCalled();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('Point 3: index-group replay deletes only member slots and leaves the group set intact so concurrent Peer 2 writes are never orphaned', async () => {
+            const { provider, sub, client } = await withSubscriber();
+            const groupSetKey = 'mj:__group__:RunViewCache:Users';
+            client._store.set('mj:RunViewCache:old-slot', JSON.stringify({ v: 'OLD' }));
+            client._sets.set(groupSetKey, new Set(['old-slot']));
+            client._setEpoch(5);
+
+            // Simulate Peer 2 registering a brand-new slot right after SMEMBERS returns ['old-slot']
+            client.smembers.mockImplementationOnce(async (k: string) => {
+                const snapshot = [...(client._sets.get(k) ?? [])];
+                client._store.set('mj:RunViewCache:concurrent-new-slot', JSON.stringify({ v: 'NEW' }));
+                client._sets.get(k)!.add('concurrent-new-slot');
+                return snapshot;
+            });
+
+            client._fire('close');
+            sub._fire('close');
+            expect(await provider.GetIndexGroupKeys('RunViewCache', 'Users')).toEqual([]);
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:RunViewCache:old-slot')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:concurrent-new-slot')).toBe(true);
+            // Group set MUST survive with concurrent-new-slot still indexed so future saves can invalidate it
+            expect(client._sets.has(groupSetKey)).toBe(true);
+            expect(client._sets.get(groupSetKey)?.has('concurrent-new-slot')).toBe(true);
+        });
+
+        it('Point 4: flushes local cache at most once per failing outage and backs off exponentially instead of flushing every second', async () => {
+            vi.useFakeTimers();
+            try {
+                const { provider, sub, client } = await withSubscriber();
+                const flushed = vi.fn();
+                provider.OnReconciliationRequired(flushed);
+                client._store.set('mj:RunViewCache:k1', JSON.stringify({ v: 'OLD' }));
+                client._setEpoch(1);
+
+                // Redis stays READONLY on every DEL attempt
+                client.del.mockRejectedValue(new Error('READONLY You can\'t write against a read only replica.'));
+
+                client._fire('close');
+                sub._fire('close');
+                await provider.Remove('k1', 'RunViewCache');
+
+                client._fire('connect');
+                client._fire('ready');
+                sub._fire('connect');
+                await flushAsync();
+
+                const initialDelCalls = client.del.mock.calls.length;
+                expect(flushed).toHaveBeenCalledTimes(1);
+
+                // Advance 10 seconds while Redis keeps refusing writes:
+                // - local cache flush must NOT repeat (still 1, not 10!)
+                // - retries must back off exponentially (1s, 2s, 4s -> only ~3 retries in 10s, not 10!)
+                await vi.advanceTimersByTimeAsync(10000);
+                await flushAsync();
+
+                expect(flushed).toHaveBeenCalledTimes(1);
+                const retryCalls = client.del.mock.calls.length - initialDelCalls;
+                expect(retryCalls).toBeLessThanOrEqual(4);
+                expect(retryCalls).toBeGreaterThanOrEqual(2);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('full namespace cache clear does not delete sibling-prefix or rate-limiter keys outside cache categories', async () => {
+            const { provider, sub, client } = await withSubscriber({
+                maxPendingInvalidationCategories: 2,
+            });
+            client._store.set('mj:Cat1:a', '"old"');
+            client._store.set('mj:Cat2:b', '"old"');
+            client._store.set('mj:Cat3:c', '"old"');
+            client._store.set('mj:RunViewCache:d', '"old"');
+            // Unrelated keys sharing the "mj:" prefix (sibling staging instance + public rate limiter)
+            client._store.set('mj:staging:RunViewCache:keep', '"keep-staging"');
+            client._store.set('mj:pub:rl:127.0.0.1', '42');
+            client._store.set(EPOCH_KEY, '1');
+
+            client._fire('close');
+            sub._fire('close');
+            await provider.ClearCategory('Cat1');
+            await provider.ClearCategory('Cat2');
+            await provider.ClearCategory('Cat3');
+
+            client._fire('connect');
+            client._fire('ready');
+            sub._fire('connect');
+            await flushAsync();
+
+            expect(client._store.has('mj:Cat1:a')).toBe(false);
+            expect(client._store.has('mj:RunViewCache:d')).toBe(false);
+            expect(client._store.get('mj:staging:RunViewCache:keep')).toBe('"keep-staging"');
+            expect(client._store.get('mj:pub:rl:127.0.0.1')).toBe('42');
         });
     });
 });

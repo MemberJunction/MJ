@@ -144,6 +144,7 @@ V[YYYYMMDDHHMM]__v[VERSION].x_[DESCRIPTION].sql
 - **Never freehand-translate** a `.pg.sql` migration from scratch, never invoke legacy `mj sql-convert` on schema migrations containing CodeGen blocks, and do not build bespoke scripts to bypass the converter. T-SQL → PG is deterministic AST transpilation (`@memberjunction/sql-converter` / `SQLDialect`) — if conversion output looks wrong, **fix the converter**.
 - **Committed historical baselines are immutable**: never reconvert existing `migrations-pg/v5/*.pg.sql` or `*.pg-only.sql` files.
 - **CI content & delete parity**: `scripts/check-pg-migration-content.mjs` (run by `.github/workflows/pg-migrations.yml` when `migrations-pg/**` or the converter changes) rejects empty/stubbed `.pg.sql` counterparts and DELETE-parity mismatches.
+- **PostgreSQL default privileges for sensitive tables/views/functions**: Both fresh and upgraded PostgreSQL databases configure `ALTER DEFAULT PRIVILEGES IN SCHEMA __mj` for the migration login (granting `SELECT`/`INSERT`/`UPDATE`/`DELETE` on tables and `EXECUTE` on functions to `cdp_Developer`, `cdp_Integration`, and read/execute to `cdp_UI`). Any migration that introduces a sensitive or system-only table, view, or routine MUST explicitly `REVOKE` from `"cdp_Developer"`, `"cdp_Integration"`, and `"cdp_UI"` by name in addition to `PUBLIC`.
 
 ### 🚨 Appending CodeGen Output to a Migration — Separator Convention (REQUIRED)
 
