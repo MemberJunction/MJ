@@ -123,6 +123,11 @@ describe('ui-components stylesheets: menu.component.ts contract', () => {
     expect(focusBody).toContain(`var(--mj-menu-item-bg-hover, ${overlayHover})`);
   });
 
+  it('the divider border token colors a real border, not a background', () => {
+    const declarations = Array.from(uncommented.matchAll(/([a-z-]+)\s*:\s*[^;{}]*--mj-menu-divider-border[^;{}]*;/g));
+    expect(declarations.map((m) => m[1])).toEqual(['border-top']);
+  });
+
   it('coarse pointers keep a 44px floor', () => {
     expect(uncommented).toContain('@media (pointer: coarse)');
     expect(uncommented).toContain(

@@ -214,9 +214,8 @@ export class MJMenuItemComponent {
     `
       :host {
         display: block;
-        height: 1px;
         margin: 4px 0;
-        background: var(--mj-menu-divider-border, var(--mj-border-default));
+        border-top: 1px solid var(--mj-menu-divider-border, var(--mj-border-default));
       }
     `,
   ],
