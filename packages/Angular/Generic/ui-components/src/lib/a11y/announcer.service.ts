@@ -1,8 +1,17 @@
-import { CSP_NONCE, DOCUMENT, Injectable, OnDestroy, inject } from '@angular/core';
-import { AriaLivePoliteness, LiveAnnouncer } from '@angular/cdk/a11y';
+import { CSP_NONCE, DOCUMENT, Injectable, NgZone, OnDestroy, inject } from '@angular/core';
+import { LiveAnnouncer } from '@angular/cdk/a11y';
 
 /** Politeness levels supported by {@link MJAnnouncerService}. */
 export type MJAnnouncerPoliteness = 'polite' | 'assertive' | 'off';
+
+interface QueuedAnnouncement {
+  Message: string;
+  Politeness: MJAnnouncerPoliteness;
+  Duration: number | undefined;
+  /** Settles when the message is shown, or when it is cleared before that. */
+  Shown: Promise<void>;
+  MarkShown: () => void;
+}
 
 const VISUALLY_HIDDEN_STYLE_ID = 'mj-cdk-visually-hidden';
 
@@ -22,20 +31,32 @@ const VISUALLY_HIDDEN_CSS =
   '[dir="rtl"] .cdk-visually-hidden{left:auto;right:0;}';
 
 /**
- * Shared live-region announcement service backed by `@angular/cdk/a11y` `LiveAnnouncer`.
+ * Shared live-region announcement service backed by `@angular/cdk/a11y` `LiveAnnouncer`, so
+ * components do not each manage a private live region.
  *
- * Centralizes screen reader announcements across MJ UI components so widgets do not each manage
- * private live-region DOM nodes. Supports `polite` and `assertive` announcements, skips blank
- * strings, supports repeated identical announcements via CDK's clear-then-populate cycle, ensures
- * `.cdk-visually-hidden` styling is active, and cleans up on destroy.
+ * `LiveAnnouncer` alone keeps only the latest message: a second one sent within its 100ms delay
+ * replaces the first, which is then never read. This service queues instead, so messages from
+ * unrelated components do not cancel each other. For fast-changing progress, announce milestones
+ * rather than every step, since each queued message is read in turn.
  */
 @Injectable({ providedIn: 'root' })
 export class MJAnnouncerService implements OnDestroy {
+  /**
+   * How long a message stays in the live region before the next replaces it. Screen readers pick up
+   * the change asynchronously, so text replaced at once can be missed. The next message is itself
+   * delayed 100ms by `LiveAnnouncer`, which brings the spacing to 250ms.
+   */
+  public static readonly MIN_DISPLAY_MS = 150;
+
   private readonly liveAnnouncer = inject(LiveAnnouncer);
+  private readonly ngZone = inject(NgZone);
   private readonly doc = inject(DOCUMENT, { optional: true });
   private readonly cspNonce = inject(CSP_NONCE, { optional: true });
   private injectedStyleEl: HTMLStyleElement | null = null;
-  private cleared = false;
+
+  private waiting: QueuedAnnouncement[] = [];
+  private current: QueuedAnnouncement | null = null;
+  private nextTimer: ReturnType<typeof setTimeout> | undefined;
   private destroyed = false;
 
   constructor() {
@@ -43,41 +64,95 @@ export class MJAnnouncerService implements OnDestroy {
   }
 
   /**
-   * Announces a message to assistive technology with the requested politeness.
-   * Whitespace-only strings are ignored and resolve immediately.
+   * Announces a message to assistive technology, after any already waiting. An `assertive` message
+   * goes ahead of waiting polite ones. Blank strings are ignored, and a message identical to the
+   * one last in line is announced once.
+   *
+   * @returns a promise that settles when the message is shown, or cleared before that.
    */
-  public async Announce(
+  public Announce(
     message: string,
     politeness: MJAnnouncerPoliteness = 'polite',
     duration?: number,
   ): Promise<void> {
-    if (!message.trim()) {
-      return;
+    if (!message.trim() || this.destroyed) {
+      return Promise.resolve();
     }
-    this.ensureVisuallyHiddenStyles();
-    this.cleared = false;
-    const cdkPoliteness: AriaLivePoliteness = politeness;
-    const pending =
-      duration !== undefined
-        ? this.liveAnnouncer.announce(message, cdkPoliteness, duration)
-        : this.liveAnnouncer.announce(message, cdkPoliteness);
-    await pending;
-    if (this.cleared || this.destroyed) {
-      this.liveAnnouncer.clear();
+    const last = this.waiting.at(-1);
+    if (last?.Message === message && last.Politeness === politeness) {
+      return last.Shown;
     }
+    const item = this.createItem(message, politeness, duration);
+    this.enqueue(item);
+    if (!this.current) {
+      this.showNext();
+    }
+    return item.Shown;
   }
 
-  /** Clears any active or pending live-region announcement. */
+  /** Clears the live region and drops every message still waiting. */
   public Clear(): void {
-    this.cleared = true;
+    clearTimeout(this.nextTimer);
+    const dropped = this.current ? [this.current, ...this.waiting] : this.waiting;
+    this.current = null;
+    this.waiting = [];
     this.liveAnnouncer.clear();
+    dropped.forEach((item) => item.MarkShown());
   }
 
   ngOnDestroy(): void {
     this.destroyed = true;
-    this.liveAnnouncer.clear();
+    this.Clear();
     this.injectedStyleEl?.remove();
     this.injectedStyleEl = null;
+  }
+
+  private createItem(
+    message: string,
+    politeness: MJAnnouncerPoliteness,
+    duration: number | undefined,
+  ): QueuedAnnouncement {
+    let markShown = (): void => undefined;
+    const shown = new Promise<void>((resolve) => (markShown = resolve));
+    return { Message: message, Politeness: politeness, Duration: duration, Shown: shown, MarkShown: markShown };
+  }
+
+  private enqueue(item: QueuedAnnouncement): void {
+    const firstPolite = this.waiting.findIndex((waiting) => waiting.Politeness !== 'assertive');
+    if (item.Politeness === 'assertive' && firstPolite !== -1) {
+      this.waiting.splice(firstPolite, 0, item);
+    } else {
+      this.waiting.push(item);
+    }
+  }
+
+  private showNext(): void {
+    const item = this.waiting.shift() ?? null;
+    this.current = item;
+    if (!item) {
+      return;
+    }
+    this.ensureVisuallyHiddenStyles();
+    const shown =
+      item.Duration === undefined
+        ? this.liveAnnouncer.announce(item.Message, item.Politeness)
+        : this.liveAnnouncer.announce(item.Message, item.Politeness, item.Duration);
+    void shown.then(() => this.onShown(item));
+  }
+
+  private onShown(item: QueuedAnnouncement): void {
+    if (this.current !== item) {
+      // Cleared during LiveAnnouncer's delay, which it cannot cancel. Remove the late text unless a
+      // newer message has already taken its place.
+      if (!this.current) {
+        this.liveAnnouncer.clear();
+      }
+      return;
+    }
+    item.MarkShown();
+    this.ngZone.runOutsideAngular(() => {
+      this.nextTimer = setTimeout(() => this.showNext(), MJAnnouncerService.MIN_DISPLAY_MS);
+    });
   }
 
   private ensureVisuallyHiddenStyles(): void {

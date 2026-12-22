@@ -42,6 +42,7 @@ describe('MJAnnouncerService (DOM)', () => {
     await assertivePromise;
     expect(liveRegion?.textContent).toBe('Connection lost');
 
+    await vi.advanceTimersByTimeAsync(MJAnnouncerService.MIN_DISPLAY_MS);
     const politePromise = service.Announce('Reconnected', 'polite');
     expect(liveRegion?.getAttribute('aria-live')).toBe('polite');
 
@@ -74,7 +75,8 @@ describe('MJAnnouncerService (DOM)', () => {
     const liveRegion = getLiveRegion();
     expect(liveRegion?.textContent).toBe('Moved Alpha to position 2 of 3');
 
-    // Second identical announcement synchronously clears the text node so assistive tech re-announces.
+    await vi.advanceTimersByTimeAsync(MJAnnouncerService.MIN_DISPLAY_MS);
+    // The region empties before the same text returns, so assistive tech sees a change to announce.
     const secondPromise = service.Announce('Moved Alpha to position 2 of 3');
     expect(liveRegion?.textContent).toBe('');
 
@@ -87,17 +89,102 @@ describe('MJAnnouncerService (DOM)', () => {
     expect(announceSpy).toHaveBeenNthCalledWith(2, 'Moved Alpha to position 2 of 3', 'polite');
   });
 
-  it('supersedes rapid back-to-back announcements with the latest message', async () => {
-    vi.useFakeTimers();
-    const service = TestBed.inject(MJAnnouncerService);
+  /** Every message the live region has shown, in order. Clearing between messages is not recorded. */
+  function recordShown(): string[] {
+    const shown: string[] = [];
+    const region = getLiveRegion();
+    if (!region) {
+      throw new Error('the live region is created with the service');
+    }
+    new MutationObserver(() => {
+      if (region.textContent) {
+        shown.push(region.textContent);
+      }
+    }).observe(region, { childList: true, characterData: true, subtree: true });
+    return shown;
+  }
 
-    const firstPromise = service.Announce('First');
-    const secondPromise = service.Announce('Second');
+  describe('messages sent while another is being announced', () => {
+    it('announces every message, in order', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
 
-    await vi.advanceTimersByTimeAsync(100);
-    await Promise.all([firstPromise, secondPromise]);
+      void service.Announce('First');
+      void service.Announce('Second');
+      void service.Announce('Third');
+      await vi.advanceTimersByTimeAsync(5000);
 
-    expect(getLiveRegion()?.textContent).toBe('Second');
+      expect(shown).toEqual(['First', 'Second', 'Third']);
+    });
+
+    it('leaves a message in the region long enough to be picked up before the next replaces it', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+
+      const first = service.Announce('First');
+      void service.Announce('Second');
+      await vi.advanceTimersByTimeAsync(100);
+      await first;
+      await vi.advanceTimersByTimeAsync(MJAnnouncerService.MIN_DISPLAY_MS - 1);
+
+      expect(getLiveRegion()?.textContent).toBe('First');
+    });
+
+    it('announces an assertive message ahead of polite ones that are waiting', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Saving');
+      void service.Announce('Saved draft');
+      void service.Announce('Connection lost', 'assertive');
+      void service.Announce('Working offline', 'assertive');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Saving', 'Connection lost', 'Working offline', 'Saved draft']);
+    });
+
+    it('announces a message once when the same one is already next in line', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('Loading');
+      const queued = service.Announce('3 results');
+      const repeat = service.Announce('3 results');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Loading', '3 results']);
+      await expect(Promise.all([queued, repeat])).resolves.toBeDefined();
+    });
+
+    it('resolves each promise when its own message is shown', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const atResolve: (string | null | undefined)[] = [];
+
+      void service.Announce('First').then(() => atResolve.push(getLiveRegion()?.textContent));
+      void service.Announce('Second').then(() => atResolve.push(getLiveRegion()?.textContent));
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(atResolve).toEqual(['First', 'Second']);
+    });
+
+    it('drops waiting messages on Clear() and settles their promises', async () => {
+      vi.useFakeTimers();
+      const service = TestBed.inject(MJAnnouncerService);
+      const shown = recordShown();
+
+      void service.Announce('First');
+      const waiting = service.Announce('Second');
+      service.Clear();
+      const fresh = service.Announce('Fresh');
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(shown).toEqual(['Fresh']);
+      await expect(Promise.all([waiting, fresh])).resolves.toBeDefined();
+    });
   });
 
   it('forwards optional auto-clear duration to CDK LiveAnnouncer', async () => {

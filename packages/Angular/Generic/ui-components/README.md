@@ -75,12 +75,14 @@ Three things hold across all six:
 
 ## Screen reader announcements (`MJAnnouncerService`)
 
-`MJAnnouncerService` wraps `@angular/cdk/a11y`'s `LiveAnnouncer` as a shared root singleton for polite/assertive assistive-tech announcements without component-local live-region markup:
+`MJAnnouncerService` is one shared live region for the whole app, built on `@angular/cdk/a11y`'s `LiveAnnouncer`, so a component does not need its own live-region markup:
 
 ```typescript
 private announcer = inject(MJAnnouncerService);
-void this.announcer.Announce('Moved card to position 2 of 4', 'polite');
+void this.announcer.Announce('Moved card to position 2 of 4');
 ```
+
+Announcements are `polite` unless you pass `'assertive'`. Messages sent close together are queued and each is announced in turn; an assertive one goes ahead of the polite ones waiting. For progress that changes quickly, announce milestones, not every step.
 
 ---
 

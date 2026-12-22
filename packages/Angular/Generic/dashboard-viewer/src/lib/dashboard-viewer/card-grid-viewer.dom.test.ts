@@ -1830,7 +1830,7 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 1 of 3');
             expect(document.activeElement).toBe(cardBtn('k1', 'down'));
 
-            // 5. Identical consecutive announcement clears and re-populates the CDK live region cleanly without NBSP suffix
+            // 5. An identical consecutive message is announced again, as the same text without an NBSP suffix
             cardBtn('k1', 'down').click(); // ['k2', 'k1', 'k3']
             await settle();
             fixture.detectChanges();
@@ -1838,28 +1838,34 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             await flushLastAnnouncement();
             expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
 
-            await viewer.ResetToDefault();
-            await settle();
-            fixture.detectChanges();
-            cardBtn('k1', 'down').click();
-            expect(cdkLiveRegion()?.textContent).toBe('');
-            await settle();
-            fixture.detectChanges();
-            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
-            await flushLastAnnouncement();
-            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
+            const reannounced: string[] = [];
+            new MutationObserver(() => {
+                const text = cdkLiveRegion()?.textContent;
+                if (text) {
+                    reannounced.push(text);
+                }
+            }).observe(liveRegion as HTMLElement, { childList: true, characterData: true, subtree: true });
 
-            // A third identical announcement also clears and re-announces cleanly
             await viewer.ResetToDefault();
             await settle();
             fixture.detectChanges();
             cardBtn('k1', 'down').click();
-            expect(cdkLiveRegion()?.textContent).toBe('');
             await settle();
             fixture.detectChanges();
             expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
             await flushLastAnnouncement();
-            expect(cdkLiveRegion()?.textContent).toBe('Moved Alpha to position 2 of 3');
+            expect(reannounced).toEqual(['Moved Alpha to position 2 of 3']);
+
+            // And again for a third
+            await viewer.ResetToDefault();
+            await settle();
+            fixture.detectChanges();
+            cardBtn('k1', 'down').click();
+            await settle();
+            fixture.detectChanges();
+            expect(announceSpy).toHaveBeenLastCalledWith('Moved Alpha to position 2 of 3', 'polite');
+            await flushLastAnnouncement();
+            expect(reannounced).toEqual(Array(2).fill('Moved Alpha to position 2 of 3'));
         } finally {
             Object.defineProperty(window, 'innerWidth', { value: originalInnerWidth, configurable: true });
             window.dispatchEvent(new Event('resize'));
