@@ -1,6 +1,7 @@
 /**
  * Composed CTEs join the outer query's own WITH clause: one WITH, the dependencies first, and
- * `RECURSIVE` kept at the front on PostgreSQL when the outer query or a dependency needs it.
+ * `RECURSIVE` kept at the front on PostgreSQL when the outer query or a dependency needs it, and
+ * each dependency CTE marked `NOT MATERIALIZED` on PostgreSQL.
  */
 import { describe, it, expect } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
@@ -69,4 +70,32 @@ describe('a dependency CTE named like one of the outer query\'s CTEs', () => {
             expect(split.Definitions[1].Body).toContain(`FROM ${innerCTE.Name}`);
         });
     }
+});
+
+describe('a composed dependency\'s CTE on PostgreSQL is NOT MATERIALIZED', () => {
+    it('marks the dependency CTE, and keeps the dependency\'s own CTEs and the outer query\'s CTEs as written', () => {
+        const out = resolve('WITH activemembers AS (SELECT a FROM t2) SELECT x.a FROM activemembers x JOIN {{query:"Lib/Shadow"}} d ON d.a = x.a', 'postgresql');
+        const split = SplitLeadingCTEs(out, GetDialect('postgresql'))!;
+        expect(split.Definitions).toHaveLength(3);
+        expect(split.Definitions[0].Text).toMatch(/^\S+ AS \(SELECT a FROM t WHERE a > 0\)$/);
+        expect(split.Definitions[1].Text).toMatch(/^"__cte_Shadow_\w+" AS NOT MATERIALIZED \(\n/);
+        expect(split.Definitions[2].Text).toBe('activemembers AS (SELECT a FROM t2)');
+    });
+
+    it('marks the one CTE that two references with the same arguments share', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/Dep"}} x WHERE EXISTS (SELECT 1 FROM {{query:"Lib/Dep"}} y WHERE y.a = x.a)', 'postgresql');
+        expect(out.match(/"__cte_Dep_\w+" AS /g)).toHaveLength(1);
+        expect(out).toMatch(/^WITH "__cte_Dep_\w+" AS NOT MATERIALIZED \(\nSELECT a FROM t\n\)\n/);
+    });
+
+    it('marks a recursive dependency\'s CTE and leaves its recursive CTE as written', () => {
+        const out = resolve('SELECT d.n FROM {{query:"Lib/RecDep"}} d', 'postgresql');
+        expect(out).toMatch(/^WITH RECURSIVE r AS \(SELECT 1 AS n UNION ALL SELECT n \+ 1 FROM r WHERE n < 3\),\n"__cte_RecDep_\w+" AS NOT MATERIALIZED \(\nSELECT n FROM r\n\)\n/);
+    });
+
+    it('leaves SQL Server output unmarked', () => {
+        const out = resolve('SELECT x.a FROM {{query:"Lib/Dep"}} x WHERE EXISTS (SELECT 1 FROM {{query:"Lib/Dep"}} y WHERE y.a = x.a)', 'sqlserver');
+        expect(out).toMatch(/^WITH \[__cte_Dep_\w+\] AS \(\nSELECT a FROM t\n\)\nSELECT x\.a FROM \[__cte_Dep_\w+\] x WHERE EXISTS/);
+        expect(out).not.toMatch(/MATERIALIZED/i);
+    });
 });
