@@ -124,3 +124,112 @@ describe('ComponentCacheManager — entity record tabs (IS-A hierarchies)', () =
     expect(m.GetCachedComponent(RECORD_DRIVER, SHARED_PK, APP, 'MJ_BizApps_Tasks_GitHub: Git Hub Pull Request Tasks')).toBeNull();
   });
 });
+
+describe('ComponentCacheManager — destruction and overwrite cleanup', () => {
+  const RECORD_DRIVER = 'RecordResource';
+
+  function createManagedCache() {
+    const appRef = { detachView: vi.fn() };
+    const navigationService = {
+      ForgetResource: vi.fn(),
+      NotifyResourceDetached: vi.fn(),
+      NotifyResourceReattached: vi.fn(),
+    };
+    const m = new ComponentCacheManager(
+      appRef as unknown as ConstructorParameters<typeof ComponentCacheManager>[0],
+      navigationService as unknown as ConstructorParameters<typeof ComponentCacheManager>[1]
+    );
+    return { m, appRef, navigationService };
+  }
+
+  function makeRef(tag: string) {
+    return {
+      instance: { tag },
+      hostView: { tag },
+      destroy: vi.fn(),
+    } as unknown as CacheArgs[0];
+  }
+
+  function makeResourceData(recordId: string, entity = 'MJ: Companies'): CacheArgs[2] {
+    return {
+      ResourceType: 'Records',
+      ResourceRecordID: recordId,
+      Configuration: { applicationId: APP, resourceTypeDriverClass: RECORD_DRIVER, Entity: entity },
+    } as unknown as CacheArgs[2];
+  }
+
+  it('ClearCache calls navigationService.ForgetResource for every destroyed component', () => {
+    const { m, appRef, navigationService } = createManagedCache();
+    const ref1 = makeRef('r1');
+    const ref2 = makeRef('r2');
+    m.CacheComponent(ref1, {} as HTMLElement, makeResourceData('id-1'), 'tab-1');
+    m.CacheComponent(ref2, {} as HTMLElement, makeResourceData('id-2'), 'tab-2');
+
+    m.ClearCache();
+
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(ref1.instance);
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(ref2.instance);
+    expect(appRef.detachView).toHaveBeenCalledTimes(2);
+    expect(ref1.destroy).toHaveBeenCalledTimes(1);
+    expect(ref2.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('ClearCacheByPredicate calls navigationService.ForgetResource only for destroyed components', () => {
+    const { m, navigationService } = createManagedCache();
+    const ref1 = makeRef('r1');
+    const ref2 = makeRef('r2');
+    m.CacheComponent(ref1, {} as HTMLElement, makeResourceData('id-1'), 'tab-1');
+    m.CacheComponent(ref2, {} as HTMLElement, makeResourceData('id-2'), 'tab-2');
+
+    const count = m.ClearCacheByPredicate(info => info.resourceRecordId === 'id-1');
+
+    expect(count).toBe(1);
+    expect(navigationService.ForgetResource).toHaveBeenCalledTimes(1);
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(ref1.instance);
+    expect(ref1.destroy).toHaveBeenCalledTimes(1);
+    expect(ref2.destroy).not.toHaveBeenCalled();
+  });
+
+  it('DestroyComponentByTabId calls navigationService.ForgetResource before destroying', () => {
+    const { m, navigationService } = createManagedCache();
+    const ref1 = makeRef('r1');
+    m.CacheComponent(ref1, {} as HTMLElement, makeResourceData('id-1'), 'tab-1');
+
+    m.DestroyComponentByTabId('tab-1');
+
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(ref1.instance);
+    expect(ref1.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('RekeyComponent destroys and forgets any pre-existing displaced component at the target key', () => {
+    const { m, appRef, navigationService } = createManagedCache();
+    const existingTargetRef = makeRef('existing-target');
+    const newRecordRef = makeRef('new-record');
+
+    m.CacheComponent(existingTargetRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-old');
+    m.CacheComponent(newRecordRef, {} as HTMLElement, makeResourceData(''), 'tab-new');
+
+    const rekeyed = m.RekeyComponent(RECORD_DRIVER, '', 'pk-1', APP, 'MJ: Companies');
+
+    expect(rekeyed).toBe(true);
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(existingTargetRef.instance);
+    expect(appRef.detachView).toHaveBeenCalledWith(existingTargetRef.hostView);
+    expect(existingTargetRef.destroy).toHaveBeenCalledTimes(1);
+    expect(newRecordRef.destroy).not.toHaveBeenCalled();
+    expect(m.GetComponentByTabId('tab-new')?.componentRef).toBe(newRecordRef);
+  });
+
+  it('CacheComponent destroys and forgets a displaced component when overwriting an existing key', () => {
+    const { m, appRef, navigationService } = createManagedCache();
+    const oldRef = makeRef('old');
+    const replacementRef = makeRef('replacement');
+
+    m.CacheComponent(oldRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-1');
+    m.CacheComponent(replacementRef, {} as HTMLElement, makeResourceData('pk-1'), 'tab-2');
+
+    expect(navigationService.ForgetResource).toHaveBeenCalledWith(oldRef.instance);
+    expect(appRef.detachView).toHaveBeenCalledWith(oldRef.hostView);
+    expect(oldRef.destroy).toHaveBeenCalledTimes(1);
+    expect(replacementRef.destroy).not.toHaveBeenCalled();
+  });
+});

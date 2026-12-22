@@ -41,6 +41,7 @@ export class ServerConnectivityService implements OnDestroy {
    * transient 'unknown' emitted by our own ForceSocketReconnect() reads as recovery.
    */
   private degraded = false;
+  private lifecycleGeneration = 0;
 
   /** Synchronous getter for the current connectivity state */
   public get IsConnected(): boolean {
@@ -56,6 +57,7 @@ export class ServerConnectivityService implements OnDestroy {
     if (this.healthCheckUrl) {
       this.Stop(); // idempotent restart
     }
+    this.lifecycleGeneration++;
     this.healthCheckUrl = healthCheckUrl;
     this.degraded = false;
     this.isConnected.next(true);
@@ -66,6 +68,8 @@ export class ServerConnectivityService implements OnDestroy {
 
   /** Stop monitoring and clean up resources */
   public Stop(): void {
+    this.lifecycleGeneration++;
+    this.degraded = false;
     this.clearDisconnectGraceTimer();
     this.clearPollTimer();
     this.detachVisibilityListener();
@@ -80,6 +84,9 @@ export class ServerConnectivityService implements OnDestroy {
   public async CheckNow(): Promise<boolean> {
     if (!this.healthCheckUrl) {
       return this.isConnected.value;
+    }
+    if (!this.degraded && this.isConnected.value) {
+      return true;
     }
     await this.runHealthCheck();
     return this.isConnected.value;
@@ -194,7 +201,14 @@ export class ServerConnectivityService implements OnDestroy {
   }
 
   private async runHealthCheck(): Promise<void> {
+    if (!this.healthCheckUrl || !this.degraded) {
+      return;
+    }
+    const generation = this.lifecycleGeneration;
     const reachable = await this.ping();
+    if (generation !== this.lifecycleGeneration || !this.healthCheckUrl || !this.degraded) {
+      return;
+    }
     if (reachable) {
       // Reachable over HTTP is a cue to retry the socket, NOT evidence the socket works.
       //
@@ -235,6 +249,10 @@ export class ServerConnectivityService implements OnDestroy {
 
   private scheduleNextPoll(): void {
     this.clearPollTimer();
+
+    if (!this.healthCheckUrl || !this.degraded) {
+      return;
+    }
 
     // Don't poll while the tab is hidden — we'll check on focus
     if (typeof document !== 'undefined' && document.hidden) {

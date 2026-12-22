@@ -211,6 +211,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   private singleResourceCacheIdentity: { driverClass: string; recordId: string; appId: string; tabId: string; discriminator?: string } | null = null;
   private previousTabBarVisible: boolean | null = null;
   private currentSingleResourceSignature: string | null = null; // Track loaded content signature to avoid unnecessary reloads
+  private singleResourceLoadGeneration = 0;
   private isCreatingInitialTabs = false; // Flag to prevent syncTabsWithConfiguration during initial tab creation
 
   // Context menu state
@@ -1531,11 +1532,111 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    */
   public ClearComponentCache(predicate?: (info: CachedComponentInfo) => boolean): number {
     if (predicate) {
-      return this.cacheManager.ClearCacheByPredicate(predicate);
+      const destroyedRefs = new Set<ComponentRef<BaseResourceComponent>>();
+      const destroyedTabIds = new Set<string>();
+      const count = this.cacheManager.ClearCacheByPredicate(info => {
+        const shouldDestroy = predicate(info);
+        if (shouldDestroy) {
+          destroyedRefs.add(info.componentRef);
+          if (info.attachedToTabId) {
+            destroyedTabIds.add(info.attachedToTabId);
+          }
+        }
+        return shouldDestroy;
+      });
+      this.cleanupDestroyedTabReferences(destroyedRefs, destroyedTabIds);
+      return count;
     }
     const stats = this.cacheManager.getCacheStats();
+    this.resetAllTabComponentTracking();
     this.cacheManager.clearCache();
     return stats.total;
+  }
+
+  /** Remove destroyed component references and pane tracking for entries evicted by predicate. */
+  private cleanupDestroyedTabReferences(
+    destroyedRefs: Set<ComponentRef<BaseResourceComponent>>,
+    destroyedTabIds: Set<string>
+  ): void {
+    const affectedTabIds = new Set<string>(destroyedTabIds);
+    this.componentRefs?.forEach((ref, tabId) => {
+      if (destroyedRefs.has(ref)) {
+        affectedTabIds.add(tabId);
+      }
+    });
+
+    for (const tabId of affectedTabIds) {
+      this.tabLoadGenerations?.set(tabId, (this.tabLoadGenerations.get(tabId) ?? 0) + 1);
+      this.queuedTabLoads?.delete(tabId);
+      this.componentRefs?.delete(tabId);
+      this.mountedTabContent?.delete(tabId);
+      this.destroyOriginCrumb(tabId);
+    }
+
+    if (this.singleResourceComponentRef && destroyedRefs.has(this.singleResourceComponentRef)) {
+      this.bumpSingleResourceLoadGeneration();
+      this.singleResourceComponentRef = null;
+      this.singleResourceCacheIdentity = null;
+      this.currentSingleResourceSignature = null;
+      const directContainer = this.DirectContentContainer?.nativeElement;
+      if (directContainer) {
+        while (directContainer.firstChild) {
+          directContainer.removeChild(directContainer.firstChild);
+        }
+      }
+    }
+  }
+
+  /** Clear all per-tab component references, pane tracking, and supersede in-flight loads before a full cache clear. */
+  private resetAllTabComponentTracking(): void {
+    const trackedTabIds = new Set<string>();
+    this.componentRefs?.forEach((_, tabId) => trackedTabIds.add(tabId));
+    this.mountedTabContent?.forEach((_, tabId) => trackedTabIds.add(tabId));
+    this.tabsCurrentlyLoading?.forEach(tabId => trackedTabIds.add(tabId));
+    this.queuedTabLoads?.forEach((_, tabId) => trackedTabIds.add(tabId));
+    if (this.layoutManager?.GetAllTabIds) {
+      for (const tabId of this.layoutManager.GetAllTabIds()) {
+        trackedTabIds.add(tabId);
+      }
+    }
+    if (this.recordsLayoutInitialized && this.recordsLayoutManager?.GetAllTabIds) {
+      for (const tabId of this.recordsLayoutManager.GetAllTabIds()) {
+        trackedTabIds.add(tabId);
+      }
+    }
+
+    for (const tabId of trackedTabIds) {
+      this.tabLoadGenerations?.set(tabId, (this.tabLoadGenerations.get(tabId) ?? 0) + 1);
+    }
+
+    this.queuedTabLoads?.clear();
+    this.componentRefs?.clear();
+    this.mountedTabContent?.clear();
+    this.originCrumbRefs?.forEach(ref => ref.destroy());
+    this.originCrumbRefs?.clear();
+
+    this.bumpSingleResourceLoadGeneration();
+    this.currentSingleResourceSignature = null;
+    this.singleResourceComponentRef = null;
+    this.singleResourceCacheIdentity = null;
+    const directContainer = this.DirectContentContainer?.nativeElement;
+    if (directContainer) {
+      while (directContainer.firstChild) {
+        directContainer.removeChild(directContainer.firstChild);
+      }
+    }
+  }
+
+  /** Advance the single-resource load generation to supersede any in-flight load. */
+  private bumpSingleResourceLoadGeneration(): number {
+    const next = (this.singleResourceLoadGeneration ?? 0) + 1;
+    this.singleResourceLoadGeneration = next;
+    return next;
+  }
+
+  /** True when a single-resource load started at `generation` must stand down. */
+  private isSingleResourceLoadSuperseded(generation: number): boolean {
+    return this.isDestroyed || !this.UseSingleResourceMode || (this.singleResourceLoadGeneration ?? 0) !== generation;
   }
 
   /**
@@ -1553,14 +1654,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * are recreated fresh with the new org context.
    */
   public async ReloadAllTabs(): Promise<void> {
+    this.resetAllTabComponentTracking();
+
     // Destroy all cached component instances
     this.cacheManager.clearCache();
 
     if (this.UseSingleResourceMode) {
-      // Force reload by clearing the signature check
-      this.currentSingleResourceSignature = null;
-      this.singleResourceComponentRef = null;
-      this.singleResourceCacheIdentity = null;
       await this.loadSingleResourceContent();
     } else {
       // Mark all tabs as not-loaded so onTabShown will trigger loadTabContent
@@ -1627,6 +1726,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
   ngOnDestroy(): void {
     // Loads still awaiting check this and stand down; queued ones never run.
     this.isDestroyed = true;
+    this.bumpSingleResourceLoadGeneration();
     this.queuedTabLoads.clear();
     // Pane crumbs are appRef-attached views — destroy them or they stay in
     // every CD pass after the container is gone (logout/tenant teardown).
@@ -1691,6 +1791,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         // **CRITICAL FIX**: Wait for the template to render directContentContainer
         // before trying to load content. detectChanges() only marks dirty, doesn't render immediately.
         setTimeout(() => {
+          if (this.isDestroyed || !this.UseSingleResourceMode) {
+            return;
+          }
           // First, destroy Golden Layout if it was initialized (prevents stale state)
           if (this.layoutInitialized) {
             this.layoutManager.Destroy();
@@ -1735,6 +1838,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         }
 
         // Clean up direct component, Golden Layout will handle tabs
+        this.bumpSingleResourceLoadGeneration();
         this.cleanupSingleResourceComponent();
         this.currentSingleResourceSignature = null; // Reset tracking
 
@@ -1749,6 +1853,9 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
         // IMPORTANT: Use forceCreateTabs=true to create tabs fresh from config.tabs
         // instead of restoring potentially stale saved layout structure
         setTimeout(() => {
+          if (this.isDestroyed || this.UseSingleResourceMode) {
+            return;
+          }
           this.initializeGoldenLayout(true /* forceCreateTabs */);
         }, 0);
       }
@@ -1759,8 +1866,14 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
    * Load content directly for single-resource mode (bypasses Golden Layout)
    */
   private async loadSingleResourceContent(): Promise<void> {
+    const entryGeneration = this.singleResourceLoadGeneration ?? 0;
+
     // Wait for next tick to ensure the container is rendered
     await Promise.resolve();
+
+    if (this.isSingleResourceLoadSuperseded(entryGeneration)) {
+      return;
+    }
 
     const config = this.workspaceManager.GetConfiguration();
     if (!config || config.tabs.length === 0) {
@@ -1789,24 +1902,33 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       return;
     }
 
+    // Get the container element before stamping signature so a missing container can retry
+    const container = this.DirectContentContainer?.nativeElement;
+    if (!container) {
+      this.bumpSingleResourceLoadGeneration();
+      this.currentSingleResourceSignature = null;
+      setTimeout(() => {
+        if (!this.isDestroyed && this.UseSingleResourceMode) {
+          void this.loadSingleResourceContent();
+        }
+      }, 50);
+      return;
+    }
+
     // Track which content we're loading (signature includes resource type and record ID)
     const newSignature = this.getTabContentSignature(activeTab);
     if (this.currentSingleResourceSignature === newSignature) {
-      // Content already loaded, no action needed
+      // Content already loaded or currently loading for this signature
       return;
     }
+    const generation = this.bumpSingleResourceLoadGeneration();
     this.currentSingleResourceSignature = newSignature;
-
-    // Get the container element
-    const container = this.DirectContentContainer?.nativeElement;
-    if (!container) {
-      // Retry after view is updated
-      setTimeout(() => this.loadSingleResourceContent(), 50);
-      return;
-    }
 
     // Create ResourceData from tab
     const resourceData = await this.getResourceDataFromTab(activeTab);
+    if (this.isSingleResourceLoadSuperseded(generation)) {
+      return;
+    }
     if (!resourceData) {
       LogError(`Unable to create ResourceData for tab: ${activeTab.title}`);
       // Unblock the shell's loading overlay — stale or malformed tab config shouldn't
@@ -1830,6 +1952,17 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     );
 
     if (cached) {
+      const liveContainer = this.DirectContentContainer?.nativeElement;
+      if (!liveContainer) {
+        this.currentSingleResourceSignature = null;
+        setTimeout(() => {
+          if (!this.isDestroyed && this.UseSingleResourceMode) {
+            void this.loadSingleResourceContent();
+          }
+        }, 50);
+        return;
+      }
+
       // Clean up previous single-resource component (if different)
       this.cleanupSingleResourceComponent();
 
@@ -1845,7 +1978,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       );
 
       // Record panes lead with their origin crumb
-      this.ensureRecordOriginCrumb(activeTab, container);
+      this.ensureRecordOriginCrumb(activeTab, liveContainer);
 
       // Re-home the component's tab binding (see loadTabContent's cached
       // branch — same cross-tab reattach hazard).
@@ -1855,7 +1988,7 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
 
       // Reattach the cached wrapper element to single-resource container
       // (sizing via the pane-layout CSS: crumb fixed, content flex-fills)
-      container.appendChild(cached.wrapperElement);
+      liveContainer.appendChild(cached.wrapperElement);
 
       // Store reference and identity for cleanup/detachment
       this.singleResourceComponentRef = cached.componentRef;
@@ -1899,13 +2032,27 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
       BaseResourceComponent,
       driverClass
     );
+    if (this.isSingleResourceLoadSuperseded(generation)) {
+      return;
+    }
+
+    const mountContainer = this.DirectContentContainer?.nativeElement;
+    if (!mountContainer) {
+      this.currentSingleResourceSignature = null;
+      setTimeout(() => {
+        if (!this.isDestroyed && this.UseSingleResourceMode) {
+          void this.loadSingleResourceContent();
+        }
+      }, 50);
+      return;
+    }
 
     if (!resourceReg) {
       LogError(`Unable to find resource registration for driver class: ${driverClass}`);
       // Show the user something actionable instead of an empty pane, and unblock the
       // shell's first-load gate so the loading overlay clears.
       this.cleanupSingleResourceComponent();
-      this.renderMissingResourceError(container, driverClass, {
+      this.renderMissingResourceError(mountContainer, driverClass, {
         mode: 'single-resource',
         appId: activeTab.applicationId,
         tabId: activeTab.id,
@@ -1968,12 +2115,12 @@ export class TabContainerComponent extends BaseAngularComponent implements OnIni
     this.wireEditModePromotion(instance);
 
     // Record panes lead with their origin crumb
-    this.ensureRecordOriginCrumb(activeTab, container);
+    this.ensureRecordOriginCrumb(activeTab, mountContainer);
 
     // Get the native element and append to container
     // (sizing via the pane-layout CSS: crumb fixed, content flex-fills)
     const nativeElement = (componentRef.hostView as unknown as { rootNodes: HTMLElement[] }).rootNodes[0];
-    container.appendChild(nativeElement);
+    mountContainer.appendChild(nativeElement);
 
     // Cache the component for reuse when switching between nav items within the same app.
     // Without this, every nav switch creates a brand new component from scratch.

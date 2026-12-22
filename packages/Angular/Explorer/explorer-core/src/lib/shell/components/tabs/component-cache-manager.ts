@@ -215,6 +215,11 @@ export class ComponentCacheManager {
       discriminator
     );
 
+    const existing = this.cache.get(key);
+    if (existing && existing.componentRef !== componentRef) {
+      this.destroyEntry(existing);
+    }
+
     const info: CachedComponentInfo = {
       componentRef,
       wrapperElement,
@@ -323,6 +328,11 @@ export class ComponentCacheManager {
       return false;
     }
 
+    const existingAtNewKey = this.cache.get(newKey);
+    if (existingAtNewKey && existingAtNewKey.componentRef !== info.componentRef) {
+      this.destroyEntry(existingAtNewKey);
+    }
+
     info.resourceRecordId = newRecordId;
     info.keyDiscriminator = effectiveNewDiscriminator;
     info.lastUsed = new Date();
@@ -381,10 +391,7 @@ export class ComponentCacheManager {
 
     while (detached.length > ComponentCacheManager.MaxDetachedComponents) {
       const [key, info] = detached.shift()!;
-      // Drop the destroyed component's cached agent tools so the registry doesn't retain a dead ref.
-      this.navigationService?.ForgetResource(info.componentRef.instance);
-      this.appRef.detachView(info.componentRef.hostView);
-      info.componentRef.destroy();
+      this.destroyEntry(info);
       this.cache.delete(key);
     }
   }
@@ -414,9 +421,7 @@ export class ComponentCacheManager {
 
     if (!info) return;
 
-    this.navigationService?.ForgetResource(info.componentRef.instance);
-    this.appRef.detachView(info.componentRef.hostView);
-    info.componentRef.destroy();
+    this.destroyEntry(info);
     this.cache.delete(key);
   }
 
@@ -435,8 +440,7 @@ export class ComponentCacheManager {
     if (!entry) return;
 
     const [key, info] = entry;
-    this.appRef.detachView(info.componentRef.hostView);
-    info.componentRef.destroy();
+    this.destroyEntry(info);
     this.cache.delete(key);
   }
 
@@ -451,8 +455,7 @@ export class ComponentCacheManager {
    */
   ClearCache(): void {
     this.cache.forEach(info => {
-      this.appRef.detachView(info.componentRef.hostView);
-      info.componentRef.destroy();
+      this.destroyEntry(info);
     });
     this.cache.clear();
   }
@@ -478,8 +481,7 @@ export class ComponentCacheManager {
 
     this.cache.forEach((info, key) => {
       if (predicate(info)) {
-        this.appRef.detachView(info.componentRef.hostView);
-        info.componentRef.destroy();
+        this.destroyEntry(info);
         toRemove.push(key);
         destroyed++;
       }
@@ -490,6 +492,13 @@ export class ComponentCacheManager {
     }
 
     return destroyed;
+  }
+
+  /** Detach view, clear detached-tool registrations, and destroy a cached component entry. */
+  private destroyEntry(info: CachedComponentInfo): void {
+    this.navigationService?.ForgetResource(info.componentRef.instance);
+    this.appRef.detachView(info.componentRef.hostView);
+    info.componentRef.destroy();
   }
 
   /**
