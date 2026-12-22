@@ -70,6 +70,7 @@ const NON_SECRET_OPERATIONAL_FIELD_ALLOWLIST: Record<string, readonly string[]> 
     'MJ: Experiment Session Iterations': ['TokensUsed'],
     'MJ: ML Training Runs': ['TokensUsed'],
     'MJ: Scheduled Jobs': ['LockToken'],
+    'MJ: Split Test Run Scores': ['ClaimToken'],
     'MJ: Work Queue Deliveries': ['LeaseToken'],
 };
 
