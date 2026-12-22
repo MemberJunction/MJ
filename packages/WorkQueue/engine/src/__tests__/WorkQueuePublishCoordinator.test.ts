@@ -194,7 +194,7 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         const options = driver.Calls[0].Options;
         expect(IsDatabaseTransportPublishOptions(options) && options.Executor).toBe(caller);
         expect(executor.Events).toEqual([]);
-        expect(caller.Events).toEqual(['begin', 'commit']);
+        expect(caller.Events).toEqual(['begin', 'begin', 'commit', 'commit']);
         expect(notified).toEqual(['import.ready']);
     });
 
@@ -224,6 +224,52 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         await coordinator.Publish('import.ready', [{ PartitionKey: 'b' }, { PartitionKey: 'a' }], { ...INTERNAL, CallerExecutor: caller });
         expect(driver.LockCalls).toEqual([{ Keys: ['b', 'a'], Executor: caller }]);
         expect(driver.Calls).toHaveLength(2);
+    });
+
+    it('takes the publish-order locks inside a transaction when the caller has none open', async () => {
+        const { coordinator, driver } = Setup();
+        const caller = new RecordingExecutor();
+        const eventsAtLock: string[][] = [];
+        const acquire = driver.AcquirePublishOrderLocks.bind(driver);
+        driver.AcquirePublishOrderLocks = async (...args) => {
+            eventsAtLock.push([...caller.Events]);
+            return acquire(...args);
+        };
+        await coordinator.Publish('import.ready', [{ PartitionKey: 'p1', DeduplicationKey: 'k1' }], { ...INTERNAL, CallerExecutor: caller });
+        expect(eventsAtLock).toEqual([['begin']]);
+        expect(driver.Timeline).toEqual(['lock:p1', 'reserve:k1', 'publish', 'confirm:k1']);
+    });
+
+    it('rolls back the whole enlisted batch when a later message fails', async () => {
+        const { coordinator, driver } = Setup();
+        const caller = new RecordingExecutor();
+        const publish = driver.Publish.bind(driver);
+        driver.Publish = async (...args) => {
+            if (driver.Calls.length === 1) {
+                throw new Error('connection reset');
+            }
+            return publish(...args);
+        };
+        await expect(coordinator.Publish('import.ready', [{}, {}], { ...INTERNAL, CallerExecutor: caller })).rejects.toThrow('connection reset');
+        expect(caller.Events).toEqual(['begin', 'begin', 'commit', 'begin', 'rollback', 'rollback']);
+    });
+
+    it('reserves the deduplication keys of an enlisted batch in sorted order and publishes in request order', async () => {
+        const { coordinator, driver } = Setup();
+        const caller = new RecordingExecutor();
+        await coordinator.Publish('import.ready', [{ DeduplicationKey: 'b' }, { DeduplicationKey: 'a' }], { ...INTERNAL, CallerExecutor: caller });
+        expect(driver.Timeline.filter(e => e.startsWith('reserve')).slice(0, 2)).toEqual(['reserve:a', 'reserve:b']);
+        expect(driver.Timeline.filter(e => e.startsWith('confirm'))).toEqual(['confirm:b', 'confirm:a']);
+    });
+
+    it('releases the key of an enlisted message that the driver rejects, and keeps the other message', async () => {
+        const { coordinator, driver, ledger } = Setup();
+        const caller = new RecordingExecutor();
+        driver.NextResults = [Rejected('x', 'MessageIDConflict', 'conflict', false)];
+        const results = await coordinator.Publish(
+            'import.ready', [{ DeduplicationKey: 'b' }, { DeduplicationKey: 'a' }], { ...INTERNAL, CallerExecutor: caller });
+        expect(results.map(r => r.Status)).toEqual(['Rejected', 'Accepted']);
+        expect(ledger.Events.filter(e => e.startsWith('release'))).toEqual(['release:b']);
     });
 
     it('takes no batch locks when it manages its own per-message transactions', async () => {
@@ -305,7 +351,7 @@ describe('WorkQueuePublishCoordinator on the Database transport', () => {
         const caller = new RecordingExecutor();
         driver.NextResults = Object.assign(new Error('Transaction was deadlocked'), { number: 1205 });
         await expect(coordinator.Publish('import.ready', [{}], { ...INTERNAL, CallerExecutor: caller })).rejects.toThrow('deadlocked');
-        expect(caller.Events).toEqual(['begin', 'rollback']);
+        expect(caller.Events).toEqual(['begin', 'begin', 'rollback', 'rollback']);
     });
 
     it('reports a retryable rejection when its own transaction fails', async () => {

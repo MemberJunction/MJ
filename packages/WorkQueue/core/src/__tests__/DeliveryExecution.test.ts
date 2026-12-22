@@ -586,6 +586,47 @@ describe('DeliveryExecution leases', () => {
         expect(vi.getTimerCount()).toBe(0);
     });
 
+    it('refuses a Heartbeat call made after the handler has returned', async () => {
+        const contexts: WorkContext[] = [];
+        const { Execution, Consumer } = setup(
+            async (_message, context) => {
+                contexts.push(context);
+                return Outcome.Complete();
+            },
+            { HeartbeatMode: 'Manual' },
+        );
+        await Execution.Run();
+        expect(await contexts[0].Heartbeat()).toBe(false);
+        expect(Consumer.Count('ExtendLease')).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each<LeaseExtension>(['Cancelled', 'Lost'])('ignores a late %s that arrives after the lease horizon has passed', async (status) => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const gate = CreateDeferred<WorkOutcome>();
+        let heartbeat: Promise<boolean> | null = null;
+        const { Execution, Consumer, Logger } = setup(
+            async (_message, context) => {
+                heartbeat = context.Heartbeat();
+                return gate.Promise;
+            },
+            { HeartbeatMode: 'Manual', LeaseSeconds: 30 },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        const run = Execution.Run();
+        await vi.advanceTimersByTimeAsync(66_000);
+        const warnings = Logger.Entries.length;
+
+        extension.Resolve(status);
+        expect(await heartbeat).toBe(false);
+        expect(Logger.Entries).toHaveLength(warnings);
+        expect(vi.getTimerCount()).toBe(0);
+
+        gate.Resolve(Outcome.Complete());
+        expect(await run).toEqual({ Kind: 'LeaseLost', DeliveryID: 'd1' });
+        expect(Consumer.Count('AcknowledgeCancel')).toBe(0);
+    });
+
     it('computes the renewed lease horizon from when ExtendLease started rather than when it resolved', async () => {
         const extension = CreateDeferred<LeaseExtension>();
         const contexts: WorkContext[] = [];

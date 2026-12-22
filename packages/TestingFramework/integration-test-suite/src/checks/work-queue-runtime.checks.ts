@@ -49,6 +49,8 @@ const CANCEL_DISCARDED_WITHIN_MS = 12000;
 
 /** Long enough for a competing publish to reach its blocking statement, and past PostgreSQL's 1 s deadlock_timeout. */
 const BLOCKED_PUBLISH_MS = 2000;
+/** WR22 and WR23: each round is one race, so several rounds make a wrong lock order show up reliably. */
+const CONTENTION_ROUNDS = 10;
 
 const NAMES = {
     EventsTopic: `${PREFIX}events`,
@@ -200,6 +202,16 @@ async function withPublishOrderLock(
         }
     } finally {
         await caller.ReleaseIndependentInstance();
+    }
+}
+
+/** Publishes one batch through its own provider, which has no open transaction. */
+async function publishThroughProvider(user: UserInfo, topicName: string, requests: PublishRequest[]): Promise<PublishResult[]> {
+    const provider = await fx().Provider.CreateIndependentInstance();
+    try {
+        return await WorkQueueEngine.Instance.PublishAs(topicName, requests, { ContextUser: user, Provider: provider });
+    } finally {
+        await provider.ReleaseIndependentInstance();
     }
 }
 
@@ -955,6 +967,42 @@ export const WorkQueueRuntimeChecks: NamedCheck[] = [
                 AssertEqual(results?.[0].Status, 'Duplicate', `repeated publish: ${results?.[0].Error?.Message ?? ''}`);
                 Assert(UUIDsEqual(results?.[0].MessageID ?? '', ownerID), 'the repeated publish reports the original message');
             });
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR22',
+        Name: 'WR22: publishes through a Provider with no open transaction do not deadlock with independent publishes of the same keys',
+        Fn: async (ctx) => {
+            for (let round = 0; round < CONTENTION_ROUNDS; round++) {
+                const partitionKey = `wr22-${randomUUID()}`;
+                const request: PublishRequest = { PartitionKey: partitionKey, DeduplicationKey: partitionKey };
+                const publishes = Array.from({ length: 3 }, () => [
+                    WorkQueueEngine.Instance.PublishAs(NAMES.OrderedTopic, [request], { ContextUser: ctx.User }),
+                    publishThroughProvider(ctx.User, NAMES.OrderedTopic, [request]),
+                ]).flat();
+                const settled = await Promise.allSettled(publishes);
+                const errors = settled.flatMap(s => s.status === 'rejected' ? [String(s.reason)] : []);
+                AssertEqual(errors.join('; '), '', `round ${round}: publishes that threw`);
+                const statuses = settled.flatMap(s => s.status === 'fulfilled' ? s.value.map(r => r.Status) : []).sort();
+                AssertEqual(statuses.join(','), 'Accepted,Duplicate,Duplicate,Duplicate,Duplicate,Duplicate', `round ${round}: statuses`);
+            }
+        },
+    },
+    {
+        Id: 'work-queue-runtime.WR23',
+        Name: 'WR23: two Provider batches with the same deduplication keys in opposite orders do not deadlock',
+        Fn: async (ctx) => {
+            for (let round = 0; round < CONTENTION_ROUNDS; round++) {
+                const prefix = `wr23-${randomUUID()}`;
+                const requests: PublishRequest[] = Array.from({ length: 8 }, (_unused, i) => ({ DeduplicationKey: `${prefix}-${i}` }));
+                const batches = await Promise.all([
+                    publishThroughProvider(ctx.User, NAMES.RunOnceTopic, requests),
+                    publishThroughProvider(ctx.User, NAMES.RunOnceTopic, [...requests].reverse()),
+                ]);
+                const statuses = batches.flat().map(r => r.Status);
+                AssertEqual(statuses.filter(s => s === 'Accepted').length, requests.length, `round ${round}: each key is accepted once`);
+                AssertEqual(statuses.filter(s => s === 'Duplicate').length, requests.length, `round ${round}: each key is a duplicate once`);
+            }
         },
     },
 ];

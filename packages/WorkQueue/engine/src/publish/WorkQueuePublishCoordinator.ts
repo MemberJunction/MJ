@@ -53,9 +53,11 @@ interface PreparedPublish {
  * Owns publish validation and the deduplication ledger protocol for every transport (03 §2.1, §1.1): topic lookup →
  * topic rejections → per-request validation → envelope → transport. Results stay aligned with requests.
  *
- * Database transport: per message, in one transaction (the caller's when given, else an independent one with
- * transient retry): Reserve → driver.Publish → Confirm → commit only when accepted. Enlisted publishes take every
- * publish-order lock up front in sorted key order and let every database error propagate to the caller.
+ * Database transport, independent: one transaction per message with transient retry. A message with a deduplication key
+ * and a partition key returns Duplicate at once when the key is confirmed, else takes the publish-order lock; then
+ * Reserve → driver.Publish → Confirm → commit only when accepted.
+ * Database transport, enlisted: one transaction on the caller's executor for the whole batch. Every publish-order lock,
+ * then every deduplication key, in sorted order; then each message as above. Every database error propagates to the caller.
  * Cloud transport: Reserve each keyed request → one driver.Publish for the batch → Confirm accepted, Release the rest,
  * with the ledger on an independent executor the coordinator owns (F8).
  */
@@ -139,9 +141,9 @@ export class WorkQueuePublishCoordinator {
             return;
         }
         if (resolved.Transport.DriverClass === DATABASE_DRIVER_CLASS) {
-            if (options.CallerExecutor && IsPublishOrderLocker(driver)) {
-                // One caller transaction for the whole batch: every lock first, in sorted key order (03 §7).
-                await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, options.CallerExecutor);
+            if (options.CallerExecutor) {
+                await this.publishEnlistedBatch(resolved, driver, prepared, options, options.CallerExecutor, results);
+                return;
             }
             for (const item of prepared) {
                 results[item.Index] = await this.publishDatabaseOne(resolved, driver, item, options);
@@ -149,6 +151,55 @@ export class WorkQueuePublishCoordinator {
         } else {
             await this.publishCloud(resolved, driver, prepared, results);
         }
+    }
+
+    /**
+     * Publishes an enlisted batch in one transaction on the caller's executor: a savepoint when the caller has a
+     * transaction open, else a transaction of its own. Takes the publish-order locks, then the deduplication keys, each
+     * in sorted order, then publishes in request order.
+     */
+    private async publishEnlistedBatch(resolved: ResolvedTopic, driver: ITransportDriver, prepared: PreparedPublish[],
+                                       options: CoordinatorPublishOptions, caller: WorkQueueTransactionalExecutor, results: PublishResult[]): Promise<void> {
+        await RunInWorkQueueTransaction<void>(this.deps.Executor, async tx => {
+            if (IsPublishOrderLocker(driver)) {
+                await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, tx);
+            }
+            const ledger = this.deps.CreateLedger(tx);
+            const reserved = await this.reserveInKeyOrder(resolved, ledger, prepared);
+            for (const item of prepared) {
+                const result = await this.publishDatabaseOne(resolved, driver, item, options);
+                results[item.Index] = result;
+                if (result.Status !== 'Accepted' && item.DedupKey && reserved.has(item)) {
+                    await ledger.Release(resolved.Topic.ID, item.DedupKey, item.Message.MessageID);
+                }
+            }
+            return { Commit: true, Value: undefined };
+        }, caller);
+    }
+
+    /**
+     * Reserves each distinct key of a batch in sorted order, for the first message that uses it, so two batches with the
+     * same keys wait for each other instead of deadlocking. Returns the messages that now hold a reservation;
+     * `publishDatabaseOne` re-takes it. A batch with fewer than two keys needs no ordering.
+     */
+    private async reserveInKeyOrder(resolved: ResolvedTopic, ledger: LedgerOperations, prepared: PreparedPublish[]): Promise<Set<PreparedPublish>> {
+        const firstByKey = new Map<string, PreparedPublish>();
+        for (const item of prepared) {
+            if (item.DedupKey && !firstByKey.has(item.DedupKey)) {
+                firstByKey.set(item.DedupKey, item);
+            }
+        }
+        const reserved = new Set<PreparedPublish>();
+        if (firstByKey.size < 2) {
+            return reserved;
+        }
+        for (const key of [...firstByKey.keys()].sort()) {
+            const item = firstByKey.get(key);
+            if (item && (await ledger.Reserve(resolved.Topic.ID, key, item.Message.MessageID)).Kind === 'Reserved') {
+                reserved.add(item);
+            }
+        }
+        return reserved;
     }
 
     private async publishDatabaseOne(resolved: ResolvedTopic, driver: ITransportDriver, item: PreparedPublish,
