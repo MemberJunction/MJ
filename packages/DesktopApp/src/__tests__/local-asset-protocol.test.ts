@@ -120,7 +120,7 @@ describe('LocalAssetProtocolHandler (app:// offline + P7 + Gate G10 SRI)', () =>
         const csp = okRes.Headers['Content-Security-Policy'];
         expect(csp).toBe(DEFAULT_SHELL_CONTENT_SECURITY_POLICY);
         expect(csp).toContain("default-src 'self' app://mj-shell app://mj-libs");
-        expect(csp).toContain("script-src 'self' app://mj-shell app://mj-libs");
+        expect(csp).toContain("script-src 'self' blob: app://mj-shell app://mj-libs");
         expect(csp).toContain("object-src 'none'");
         expect(csp).not.toContain('unsafe-eval');
         expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);

@@ -32,6 +32,8 @@ import {
 import {
     BuildRLSFilterCatalogFromMetadata,
     GenerateEntityRLSEnforcementPlan,
+    RLS_EXPR_MD5_MARKER_PREFIX,
+    RLS_RULE_HASH_MARKER_PREFIX,
 } from '@memberjunction/generic-database-provider';
 import {
     PostgreSQLDataProvider,
@@ -968,6 +970,118 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
                 await client.query(`DROP OWNED BY "${role}"`).catch(() => undefined);
                 await client.query(`DROP ROLE IF EXISTS "${role}"`).catch(() => undefined);
             }
+        }
+    });
+
+    it('matches exact "| PassThrough (" policy segments and literal "_Unfiltered" view suffixes during DO $vw_regen$ and ExecuteWithFallback', async () => {
+        const markerSchema = '_mj_rls_marker_test';
+        const provider = new PostgreSQLCodeGenProvider();
+
+        const readRelopts = async (viewName: string): Promise<string[]> => {
+            const res = await client.query<{ reloptions: string[] | null }>(
+                `SELECT c.reloptions
+                 FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = $1 AND c.relname = $2`,
+                [markerSchema, viewName]
+            );
+            return res.rows[0]?.reloptions ?? [];
+        };
+
+        const makeMarkerEntity = (tableName: string, viewName: string): EntityInfo =>
+            new EntityInfo({
+                ID: '90000030-0000-4000-8000-000000000001',
+                Name: tableName,
+                SchemaName: markerSchema,
+                BaseTable: tableName,
+                BaseTableCodeName: tableName,
+                BaseView: viewName,
+                BaseViewGenerated: true,
+                DeleteType: 'Hard',
+                EntityFields: [
+                    { ID: 'm1', Name: 'ID', Type: 'uniqueidentifier', Length: 16, IsPrimaryKey: true, AllowsNull: false, IsVirtual: false, AllowUpdateAPI: false, AutoIncrement: false, Sequence: 1 },
+                    { ID: 'm2', Name: 'Title', Type: 'nvarchar', Length: 100, IsPrimaryKey: false, AllowsNull: false, IsVirtual: false, AllowUpdateAPI: true, AutoIncrement: false, Sequence: 2 },
+                ],
+            });
+
+        try {
+            await client.query(`DROP SCHEMA IF EXISTS "${markerSchema}" CASCADE`);
+            await client.query(`CREATE SCHEMA "${markerSchema}"`);
+
+            // Table 1: SELECT policy with "PassThrough" inside the Filtered segment
+            await client.query(`
+                CREATE TABLE "${markerSchema}"."FilteredNote" ("ID" UUID PRIMARY KEY, "Title" TEXT NOT NULL);
+                ALTER TABLE "${markerSchema}"."FilteredNote" ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY "pol_rls_filterednote_select" ON "${markerSchema}"."FilteredNote" FOR SELECT USING (false);
+                COMMENT ON POLICY "pol_rls_filterednote_select" ON "${markerSchema}"."FilteredNote"
+                    IS '${RLS_RULE_HASH_MARKER_PREFIX} abc | ${RLS_EXPR_MD5_MARKER_PREFIX} def | Filtered=[e0: UI: PassThrough Access]';
+                -- Target view with extra column to exercise 42P16
+                CREATE VIEW "${markerSchema}"."vwFilteredNotes" AS
+                    SELECT f."ID", f."Title", 'old'::text AS "OldCol" FROM "${markerSchema}"."FilteredNote" AS f;
+                -- Dependent view without leading underscore
+                CREATE VIEW "${markerSchema}"."vwFilteredNotesAlphaunfiltered" AS
+                    SELECT "ID", "Title" FROM "${markerSchema}"."vwFilteredNotes";
+                -- Literal "_Unfiltered" dependent view
+                CREATE VIEW "${markerSchema}"."vwFilteredNotes_Unfiltered" AS
+                    SELECT "ID", "Title" FROM "${markerSchema}"."vwFilteredNotes";
+            `);
+
+            // Table 2: "| PassThrough (Read)" SELECT policy
+            await client.query(`
+                CREATE TABLE "${markerSchema}"."PassThroughNote" ("ID" UUID PRIMARY KEY, "Title" TEXT NOT NULL);
+                ALTER TABLE "${markerSchema}"."PassThroughNote" ENABLE ROW LEVEL SECURITY;
+                CREATE POLICY "pol_rls_passthroughnote_select" ON "${markerSchema}"."PassThroughNote" FOR SELECT USING (true);
+                COMMENT ON POLICY "pol_rls_passthroughnote_select" ON "${markerSchema}"."PassThroughNote"
+                    IS '${RLS_RULE_HASH_MARKER_PREFIX} abc | ${RLS_EXPR_MD5_MARKER_PREFIX} def | PassThrough (Read)';
+                CREATE VIEW "${markerSchema}"."vwPassThroughNotes" AS
+                    SELECT p."ID", p."Title" FROM "${markerSchema}"."PassThroughNote" AS p;
+            `);
+
+            // 1. DO $vw_regen$ 42P16 path on FilteredNote: sets reloptions on target + Alphaunfiltered, skips _Unfiltered
+            const filteredSQL = provider.generateBaseView({
+                entity: makeMarkerEntity('FilteredNote', 'vwFilteredNotes'),
+                relatedFieldsSelect: '', relatedFieldsJoins: '', parentFieldsSelect: '', parentJoins: '', rootFieldsSelect: '', rootJoins: '',
+            });
+            await client.query(filteredSQL);
+            expect(await readRelopts('vwFilteredNotes')).toEqual(
+                expect.arrayContaining(['security_invoker=true', 'security_barrier=true'])
+            );
+            expect(await readRelopts('vwFilteredNotesAlphaunfiltered')).toEqual(
+                expect.arrayContaining(['security_invoker=true', 'security_barrier=true'])
+            );
+            expect(await readRelopts('vwFilteredNotes_Unfiltered')).toEqual([]);
+
+            // 2. ExecuteWithFallback on FilteredNote after stripping reloptions: re-asserts because comment is NOT "| PassThrough ("
+            await client.query(`ALTER VIEW "${markerSchema}"."vwFilteredNotes" RESET (security_invoker, security_barrier)`);
+            await ExecuteWithFallback({
+                Client: client,
+                schema: markerSchema,
+                ViewName: 'vwFilteredNotes',
+                CreateOrReplaceSQL: `CREATE OR REPLACE VIEW "${markerSchema}"."vwFilteredNotes" AS SELECT f."ID", f."Title" FROM "${markerSchema}"."FilteredNote" AS f`,
+                BaseTableQualified: `"${markerSchema}"."FilteredNote"`,
+            });
+            expect(await readRelopts('vwFilteredNotes')).toEqual(
+                expect.arrayContaining(['security_invoker=true', 'security_barrier=true'])
+            );
+
+            // 3. DO $vw_regen$ and ExecuteWithFallback on PassThroughNote: leave reloptions empty because comment IS "| PassThrough ("
+            const passThroughSQL = provider.generateBaseView({
+                entity: makeMarkerEntity('PassThroughNote', 'vwPassThroughNotes'),
+                relatedFieldsSelect: '', relatedFieldsJoins: '', parentFieldsSelect: '', parentJoins: '', rootFieldsSelect: '', rootJoins: '',
+            });
+            await client.query(passThroughSQL);
+            expect(await readRelopts('vwPassThroughNotes')).toEqual([]);
+
+            await ExecuteWithFallback({
+                Client: client,
+                schema: markerSchema,
+                ViewName: 'vwPassThroughNotes',
+                CreateOrReplaceSQL: `CREATE OR REPLACE VIEW "${markerSchema}"."vwPassThroughNotes" AS SELECT p."ID", p."Title" FROM "${markerSchema}"."PassThroughNote" AS p`,
+                BaseTableQualified: `"${markerSchema}"."PassThroughNote"`,
+            });
+            expect(await readRelopts('vwPassThroughNotes')).toEqual([]);
+        } finally {
+            await client.query(`DROP SCHEMA IF EXISTS "${markerSchema}" CASCADE`).catch(() => undefined);
         }
     });
 });

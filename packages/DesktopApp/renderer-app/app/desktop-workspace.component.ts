@@ -13,7 +13,7 @@ import {
 import { Subscription } from 'rxjs';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { EntityInfo } from '@memberjunction/core';
-import type { MJApplicationEntity, MJArtifactEntity, MJConversationEntity, MJDashboardEntity } from '@memberjunction/core-entities';
+import { UserInfoEngine, type MJApplicationEntity, type MJArtifactEntity, type MJConversationEntity, type MJDashboardEntity } from '@memberjunction/core-entities';
 import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import type { LiveKitRoomError, LiveKitRoomState } from '@memberjunction/livekit-room-core';
 import { ArtifactsModule } from '@memberjunction/ng-artifacts';
@@ -25,6 +25,21 @@ import type { RealtimeMiniBarActionType } from '../../src/main/desktop-companion
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopControlBridgeService } from './desktop-control-bridge.service';
 import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-shell-state.service';
+import {
+  ClampPanelWidth,
+  DEFAULT_CONVERSATIONS_WIDTH_PX,
+  DEFAULT_RAIL_WIDTH_PX,
+  DESKTOP_WORKSPACE_LAYOUT_SETTING_KEY,
+  DefaultDesktopWorkspaceLayout,
+  KEYBOARD_RESIZE_STEP_PX,
+  MAX_CONVERSATIONS_WIDTH_PX,
+  MAX_RAIL_WIDTH_PX,
+  MIN_CONVERSATIONS_WIDTH_PX,
+  MIN_RAIL_WIDTH_PX,
+  ParseDesktopWorkspaceLayout,
+  SerializeDesktopWorkspaceLayout,
+  type DesktopWorkspaceLayoutState,
+} from './desktop-workspace-layout';
 
 /**
  * Native L3 Desktop Workspace shell mounting MemberJunction's highest-level L1/L2 Angular widgets:
@@ -47,117 +62,287 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
-    <div class="mj-desk-workspace" data-testid="desktop-workspace">
-      <aside class="mj-desk-rail" aria-label="Primary Workspace Navigation">
-        <div class="mj-desk-rail-group">
-          <div class="mj-desk-rail-label">Workspace</div>
+    <div
+      class="mj-desk-workspace"
+      [class.is-resizing]="IsResizing"
+      data-testid="desktop-workspace"
+    >
+      @if (Layout.RailVisible) {
+        <aside
+          class="mj-desk-rail"
+          [style.width.px]="Layout.RailWidth"
+          aria-label="Primary Workspace Navigation"
+          data-testid="desktop-rail"
+        >
+          <div class="mj-desk-rail-header">
+            <div class="mj-desk-rail-label">Workspace</div>
+            <button
+              type="button"
+              class="mj-desk-panel-toggle-btn"
+              title="Hide Navigation"
+              aria-label="Hide navigation sidebar"
+              aria-expanded="true"
+              data-testid="toggle-rail-btn"
+              (click)="ToggleRail()"
+            >
+              <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="mj-desk-rail-group">
+            <button
+              type="button"
+              class="mj-desk-rail-item"
+              [class.active]="State.ActiveSection === 'chat'"
+              data-testid="nav-chat"
+              (click)="SectionSelected.emit({ Section: 'chat' })"
+            >
+              <i class="fa-solid fa-comments" aria-hidden="true"></i>
+              <span class="mj-desk-rail-text">Conversations</span>
+              <kbd class="mj-desk-kbd">{{ ModKey }}1</kbd>
+            </button>
+            <button
+              type="button"
+              class="mj-desk-rail-item"
+              [class.active]="State.ActiveSection === 'dashboards'"
+              data-testid="nav-dashboards"
+              (click)="SectionSelected.emit({ Section: 'dashboards' })"
+            >
+              <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
+              <span class="mj-desk-rail-text">Dashboards</span>
+              <kbd class="mj-desk-kbd">{{ ModKey }}2</kbd>
+            </button>
+            <button
+              type="button"
+              class="mj-desk-rail-item"
+              [class.active]="State.ActiveSection === 'explorer'"
+              data-testid="nav-explorer"
+              (click)="SectionSelected.emit({ Section: 'explorer' })"
+            >
+              <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
+              <span class="mj-desk-rail-text">Data Explorer</span>
+              <kbd class="mj-desk-kbd">{{ ModKey }}3</kbd>
+            </button>
+            <button
+              type="button"
+              class="mj-desk-rail-item"
+              [class.active]="State.ActiveSection === 'artifacts'"
+              data-testid="nav-artifacts"
+              (click)="SectionSelected.emit({ Section: 'artifacts' })"
+            >
+              <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+              <span class="mj-desk-rail-text">Artifacts</span>
+              <kbd class="mj-desk-kbd">{{ ModKey }}4</kbd>
+            </button>
+            <button
+              type="button"
+              class="mj-desk-rail-item"
+              [class.active]="State.ActiveSection === 'livekit'"
+              data-testid="nav-livekit"
+              (click)="SectionSelected.emit({ Section: 'livekit' })"
+            >
+              <i class="fa-solid fa-video" aria-hidden="true"></i>
+              <span class="mj-desk-rail-text">LiveKit Meet</span>
+              <kbd class="mj-desk-kbd">{{ ModKey }}5</kbd>
+            </button>
+          </div>
+
+          @if (State.Applications.length > 0) {
+            <div class="mj-desk-rail-group">
+              <div class="mj-desk-rail-label">Applications</div>
+              @for (app of State.Applications; track app.ID) {
+                <button
+                  type="button"
+                  class="mj-desk-rail-item"
+                  [class.active]="State.ActiveSection === 'app' && State.ActiveAppSlug === app.Name"
+                  (click)="SectionSelected.emit({ Section: 'app', AppSlug: app.Name })"
+                >
+                  <i [class]="app.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
+                  <span class="mj-desk-rail-text">{{ app.Name }}</span>
+                </button>
+              }
+            </div>
+          }
+        </aside>
+        <div
+          class="mj-desk-resizer"
+          [class.active]="ActiveResizeTarget === 'rail'"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize navigation sidebar"
+          [attr.aria-valuemin]="MinRailWidth"
+          [attr.aria-valuemax]="MaxRailWidth"
+          [attr.aria-valuenow]="Layout.RailWidth"
+          tabindex="0"
+          title="Drag to resize navigation (double-click to reset)"
+          data-testid="rail-resizer"
+          (pointerdown)="StartRailResize($event)"
+          (dblclick)="ResetRailWidth()"
+          (keydown)="OnRailResizerKeydown($event)"
+        ></div>
+      } @else {
+        <aside
+          class="mj-desk-rail-collapsed"
+          aria-label="Collapsed Workspace Navigation"
+          data-testid="desktop-rail-collapsed"
+        >
           <button
             type="button"
-            class="mj-desk-rail-item"
+            class="mj-desk-panel-toggle-btn"
+            title="Show Navigation"
+            aria-label="Show navigation sidebar"
+            aria-expanded="false"
+            data-testid="expand-rail-btn"
+            (click)="ToggleRail()"
+          >
+            <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+          </button>
+          <button
+            type="button"
+            class="mj-desk-collapsed-icon-btn"
             [class.active]="State.ActiveSection === 'chat'"
-            data-testid="nav-chat"
+            title="Conversations ({{ ModKey }}1)"
+            aria-label="Conversations"
             (click)="SectionSelected.emit({ Section: 'chat' })"
           >
             <i class="fa-solid fa-comments" aria-hidden="true"></i>
-            <span class="mj-desk-rail-text">Conversations</span>
-            <kbd class="mj-desk-kbd">{{ ModKey }}1</kbd>
           </button>
           <button
             type="button"
-            class="mj-desk-rail-item"
+            class="mj-desk-collapsed-icon-btn"
             [class.active]="State.ActiveSection === 'dashboards'"
-            data-testid="nav-dashboards"
+            title="Dashboards ({{ ModKey }}2)"
+            aria-label="Dashboards"
             (click)="SectionSelected.emit({ Section: 'dashboards' })"
           >
             <i class="fa-solid fa-gauge-high" aria-hidden="true"></i>
-            <span class="mj-desk-rail-text">Dashboards</span>
-            <kbd class="mj-desk-kbd">{{ ModKey }}2</kbd>
           </button>
           <button
             type="button"
-            class="mj-desk-rail-item"
+            class="mj-desk-collapsed-icon-btn"
             [class.active]="State.ActiveSection === 'explorer'"
-            data-testid="nav-explorer"
+            title="Data Explorer ({{ ModKey }}3)"
+            aria-label="Data Explorer"
             (click)="SectionSelected.emit({ Section: 'explorer' })"
           >
             <i class="fa-solid fa-table-cells-large" aria-hidden="true"></i>
-            <span class="mj-desk-rail-text">Data Explorer</span>
-            <kbd class="mj-desk-kbd">{{ ModKey }}3</kbd>
           </button>
           <button
             type="button"
-            class="mj-desk-rail-item"
+            class="mj-desk-collapsed-icon-btn"
             [class.active]="State.ActiveSection === 'artifacts'"
-            data-testid="nav-artifacts"
+            title="Artifacts ({{ ModKey }}4)"
+            aria-label="Artifacts"
             (click)="SectionSelected.emit({ Section: 'artifacts' })"
           >
             <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
-            <span class="mj-desk-rail-text">Artifacts</span>
-            <kbd class="mj-desk-kbd">{{ ModKey }}4</kbd>
           </button>
           <button
             type="button"
-            class="mj-desk-rail-item"
+            class="mj-desk-collapsed-icon-btn"
             [class.active]="State.ActiveSection === 'livekit'"
-            data-testid="nav-livekit"
+            title="LiveKit Meet ({{ ModKey }}5)"
+            aria-label="LiveKit Meet"
             (click)="SectionSelected.emit({ Section: 'livekit' })"
           >
             <i class="fa-solid fa-video" aria-hidden="true"></i>
-            <span class="mj-desk-rail-text">LiveKit Meet</span>
-            <kbd class="mj-desk-kbd">{{ ModKey }}5</kbd>
           </button>
-        </div>
-
-        @if (State.Applications.length > 0) {
-          <div class="mj-desk-rail-group">
-            <div class="mj-desk-rail-label">Applications</div>
-            @for (app of State.Applications; track app.ID) {
-              <button
-                type="button"
-                class="mj-desk-rail-item"
-                [class.active]="State.ActiveSection === 'app' && State.ActiveAppSlug === app.Name"
-                (click)="SectionSelected.emit({ Section: 'app', AppSlug: app.Name })"
-              >
-                <i [class]="app.Icon || 'fa-solid fa-cubes'" aria-hidden="true"></i>
-                <span class="mj-desk-rail-text">{{ app.Name }}</span>
-              </button>
-            }
-          </div>
-        }
-      </aside>
+        </aside>
+      }
 
       <section class="mj-desk-content">
         @switch (State.ActiveSection) {
           @case ('chat') {
             <div class="mj-desk-split">
-              <div class="mj-desk-sublist">
-                <div class="mj-desk-sublist-header">
-                  <span>Recent Conversations</span>
+              @if (Layout.ConversationsVisible) {
+                <div
+                  class="mj-desk-sublist"
+                  [style.width.px]="Layout.ConversationsWidth"
+                  data-testid="conversations-sublist"
+                >
+                  <div class="mj-desk-sublist-header">
+                    <span class="mj-desk-sublist-title">Recent Conversations</span>
+                    <div class="mj-desk-sublist-actions">
+                      <button
+                        type="button"
+                        class="mj-desk-mini-btn"
+                        title="New Conversation"
+                        aria-label="New Conversation"
+                        (click)="ConversationSelected.emit(null)"
+                      >
+                        <i class="fa-solid fa-plus" aria-hidden="true"></i>
+                      </button>
+                      <button
+                        type="button"
+                        class="mj-desk-panel-toggle-btn"
+                        title="Hide Conversations"
+                        aria-label="Hide conversations list"
+                        aria-expanded="true"
+                        data-testid="toggle-conversations-btn"
+                        (click)="ToggleConversations()"
+                      >
+                        <i class="fa-solid fa-angles-left" aria-hidden="true"></i>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="mj-desk-sublist-body">
+                    @for (conv of State.Conversations; track conv.ID) {
+                      <button
+                        type="button"
+                        class="mj-desk-sublist-item"
+                        [class.active]="IsSameId(State.SelectedConversationId, conv.ID)"
+                        (click)="ConversationSelected.emit(conv.ID)"
+                      >
+                        <i class="fa-regular fa-message" aria-hidden="true"></i>
+                        <span>{{ conv.Name || 'Untitled Conversation' }}</span>
+                      </button>
+                    } @empty {
+                      <div class="mj-desk-empty-hint">Start a new conversation on the right.</div>
+                    }
+                  </div>
+                </div>
+                <div
+                  class="mj-desk-resizer"
+                  [class.active]="ActiveResizeTarget === 'conversations'"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize conversations list"
+                  [attr.aria-valuemin]="MinConversationsWidth"
+                  [attr.aria-valuemax]="MaxConversationsWidth"
+                  [attr.aria-valuenow]="Layout.ConversationsWidth"
+                  tabindex="0"
+                  title="Drag to resize conversations list (double-click to reset)"
+                  data-testid="conversations-resizer"
+                  (pointerdown)="StartConversationsResize($event)"
+                  (dblclick)="ResetConversationsWidth()"
+                  (keydown)="OnConversationsResizerKeydown($event)"
+                ></div>
+              } @else {
+                <div
+                  class="mj-desk-sublist-collapsed"
+                  data-testid="conversations-sublist-collapsed"
+                >
                   <button
                     type="button"
-                    class="mj-desk-mini-btn"
+                    class="mj-desk-panel-toggle-btn"
+                    title="Show Conversations"
+                    aria-label="Show conversations list"
+                    aria-expanded="false"
+                    data-testid="expand-conversations-btn"
+                    (click)="ToggleConversations()"
+                  >
+                    <i class="fa-solid fa-angles-right" aria-hidden="true"></i>
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-desk-collapsed-icon-btn"
                     title="New Conversation"
+                    aria-label="New Conversation"
                     (click)="ConversationSelected.emit(null)"
                   >
                     <i class="fa-solid fa-plus" aria-hidden="true"></i>
                   </button>
                 </div>
-                <div class="mj-desk-sublist-body">
-                  @for (conv of State.Conversations; track conv.ID) {
-                    <button
-                      type="button"
-                      class="mj-desk-sublist-item"
-                      [class.active]="IsSameId(State.SelectedConversationId, conv.ID)"
-                      (click)="ConversationSelected.emit(conv.ID)"
-                    >
-                      <i class="fa-regular fa-message" aria-hidden="true"></i>
-                      <span>{{ conv.Name || 'Untitled Conversation' }}</span>
-                    </button>
-                  } @empty {
-                    <div class="mj-desk-empty-hint">Start a new conversation on the right.</div>
-                  }
-                </div>
-              </div>
+              }
               <div class="mj-desk-pane-main">
                 @if (State.CurrentUser; as user) {
                   <mj-conversation-chat-area
@@ -390,23 +575,110 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
     </div>
   `,
   styles: [`
+    :host {
+      display: flex;
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+    }
+
     .mj-desk-workspace {
       flex: 1;
       display: flex;
+      min-width: 0;
       min-height: 0;
+      overflow: hidden;
       background: var(--mj-bg-page);
     }
 
+    .mj-desk-workspace.is-resizing {
+      user-select: none;
+      cursor: col-resize;
+    }
+
+    .mj-desk-workspace.is-resizing .mj-desk-pane-main {
+      pointer-events: none;
+    }
+
     .mj-desk-rail {
-      width: var(--mj-desk-rail-width, 224px);
       flex-shrink: 0;
+      min-height: 0;
       background: var(--mj-bg-surface);
-      border-right: 1px solid var(--mj-border-subtle);
-      padding: 12px 10px;
+      padding: 10px 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 14px;
       overflow-y: auto;
+      overflow-x: hidden;
+    }
+
+    .mj-desk-rail-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 0 2px 0 8px;
+    }
+
+    .mj-desk-rail-collapsed {
+      width: 44px;
+      flex-shrink: 0;
+      min-height: 0;
+      background: var(--mj-bg-surface);
+      border-right: 1px solid var(--mj-border-subtle);
+      padding: 8px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      overflow-y: auto;
+    }
+
+    .mj-desk-panel-toggle-btn,
+    .mj-desk-collapsed-icon-btn {
+      width: 28px;
+      height: 28px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      font-size: 12px;
+    }
+
+    .mj-desk-panel-toggle-btn:hover,
+    .mj-desk-collapsed-icon-btn:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-desk-collapsed-icon-btn.active {
+      background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+      color: var(--mj-brand-primary);
+    }
+
+    .mj-desk-resizer {
+      width: 5px;
+      flex-shrink: 0;
+      cursor: col-resize;
+      background: transparent;
+      border-left: 1px solid var(--mj-border-subtle);
+      position: relative;
+      touch-action: none;
+      transition: background 0.12s ease;
+    }
+
+    .mj-desk-resizer:hover,
+    .mj-desk-resizer:focus-visible,
+    .mj-desk-resizer.active {
+      background: color-mix(in srgb, var(--mj-brand-primary) 28%, transparent);
+      border-left-color: var(--mj-brand-primary);
+      outline: none;
     }
 
     .mj-desk-rail-group {
@@ -421,7 +693,7 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
       text-transform: uppercase;
       letter-spacing: 0.04em;
       color: var(--mj-text-muted);
-      padding: 0 8px 4px;
+      padding: 0 4px;
     }
 
     .mj-desk-rail-item {
@@ -481,25 +753,53 @@ import type { DesktopShellViewState, DesktopWorkspaceSection } from './desktop-s
     }
 
     .mj-desk-sublist {
-      width: 248px;
       flex-shrink: 0;
-      border-right: 1px solid var(--mj-border-subtle);
       background: var(--mj-bg-surface-card);
       display: flex;
       flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    .mj-desk-sublist-collapsed {
+      width: 40px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--mj-border-subtle);
+      background: var(--mj-bg-surface-card);
+      padding: 8px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
       min-height: 0;
     }
 
     .mj-desk-sublist-header {
       height: 40px;
-      padding: 0 12px;
+      padding: 0 8px 0 12px;
       border-bottom: 1px solid var(--mj-border-subtle);
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 6px;
       font-size: 12px;
       font-weight: 600;
       color: var(--mj-text-secondary);
+      flex-shrink: 0;
+    }
+
+    .mj-desk-sublist-title {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+
+    .mj-desk-sublist-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex-shrink: 0;
     }
 
     .mj-desk-sublist-search {
@@ -700,9 +1000,34 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   @ViewChild('liveKitRoom') public LiveKitRoomRef?: MJLiveKitRoomComponent;
 
   private _state!: DesktopShellViewState;
+  private _provider: GraphQLDataProvider | null = null;
   private lastHandledVoiceNonce = 0;
   private isLiveKitConnected = false;
   private lastScreenShareActive = false;
+  private isInitialized = false;
+  private activeResize: {
+    readonly Target: 'rail' | 'conversations';
+    readonly PointerId: number;
+    readonly Element: HTMLElement;
+    readonly StartX: number;
+    readonly StartWidth: number;
+  } | null = null;
+  private readonly onWindowPointerMove = (event: PointerEvent): void => this.handleResizePointerMove(event);
+  private readonly onWindowPointerUp = (event: PointerEvent): void => this.handleResizePointerUp(event);
+
+  public Layout: DesktopWorkspaceLayoutState = DefaultDesktopWorkspaceLayout();
+  public readonly MinRailWidth = MIN_RAIL_WIDTH_PX;
+  public readonly MaxRailWidth = MAX_RAIL_WIDTH_PX;
+  public readonly MinConversationsWidth = MIN_CONVERSATIONS_WIDTH_PX;
+  public readonly MaxConversationsWidth = MAX_CONVERSATIONS_WIDTH_PX;
+
+  public get IsResizing(): boolean {
+    return this.activeResize !== null;
+  }
+
+  public get ActiveResizeTarget(): 'rail' | 'conversations' | null {
+    return this.activeResize?.Target ?? null;
+  }
 
   @Input({ required: true })
   public set State(value: DesktopShellViewState) {
@@ -727,7 +1052,18 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
     return this._state;
   }
 
-  @Input() Provider: GraphQLDataProvider | null = null;
+  @Input()
+  public set Provider(value: GraphQLDataProvider | null) {
+    if (value !== this._provider) {
+      this._provider = value;
+      if (this.isInitialized) {
+        this.loadPersistedLayout();
+      }
+    }
+  }
+  public get Provider(): GraphQLDataProvider | null {
+    return this._provider;
+  }
 
   @Output() SectionSelected = new EventEmitter<{ Section: DesktopWorkspaceSection; AppSlug?: string }>();
   @Output() ConversationSelected = new EventEmitter<string | null>();
@@ -773,6 +1109,8 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   };
 
   public ngOnInit(): void {
+    this.isInitialized = true;
+    this.loadPersistedLayout();
     this.subscriptions.add(
       this.companion.MiniBarAction$.subscribe((action) => {
         void this.handleMiniBarAction(action);
@@ -781,8 +1119,180 @@ export class DesktopWorkspaceComponent implements OnInit, OnDestroy {
   }
 
   public ngOnDestroy(): void {
+    this.stopActiveResize();
     this.syncScreenShareOverlay(false);
     this.subscriptions.unsubscribe();
+  }
+
+  public ToggleRail(): void {
+    this.updateLayout({ ...this.Layout, RailVisible: !this.Layout.RailVisible });
+  }
+
+  public ToggleConversations(): void {
+    this.updateLayout({ ...this.Layout, ConversationsVisible: !this.Layout.ConversationsVisible });
+  }
+
+  public StartRailResize(event: PointerEvent): void {
+    this.startResize(event, 'rail', this.Layout.RailWidth);
+  }
+
+  public StartConversationsResize(event: PointerEvent): void {
+    this.startResize(event, 'conversations', this.Layout.ConversationsWidth);
+  }
+
+  public ResetRailWidth(): void {
+    this.updateLayout({ ...this.Layout, RailWidth: DEFAULT_RAIL_WIDTH_PX });
+  }
+
+  public ResetConversationsWidth(): void {
+    this.updateLayout({ ...this.Layout, ConversationsWidth: DEFAULT_CONVERSATIONS_WIDTH_PX });
+  }
+
+  public OnRailResizerKeydown(event: KeyboardEvent): void {
+    this.handleResizerKeydown(event, 'rail');
+  }
+
+  public OnConversationsResizerKeydown(event: KeyboardEvent): void {
+    this.handleResizerKeydown(event, 'conversations');
+  }
+
+  private startResize(event: PointerEvent, target: 'rail' | 'conversations', startWidth: number): void {
+    if (event.button !== 0 || !(event.currentTarget instanceof HTMLElement)) {
+      return;
+    }
+    event.preventDefault();
+    this.stopActiveResize();
+    const element = event.currentTarget;
+    if (typeof element.setPointerCapture === 'function') {
+      element.setPointerCapture(event.pointerId);
+    }
+    this.activeResize = {
+      Target: target,
+      PointerId: event.pointerId,
+      Element: element,
+      StartX: event.clientX,
+      StartWidth: startWidth,
+    };
+    window.addEventListener('pointermove', this.onWindowPointerMove);
+    window.addEventListener('pointerup', this.onWindowPointerUp);
+    window.addEventListener('pointercancel', this.onWindowPointerUp);
+    this.cdr.markForCheck();
+  }
+
+  private handleResizePointerMove(event: PointerEvent): void {
+    const active = this.activeResize;
+    if (!active || event.pointerId !== active.PointerId) {
+      return;
+    }
+    const delta = event.clientX - active.StartX;
+    this.applyPanelWidth(active.Target, active.StartWidth + delta);
+  }
+
+  private handleResizePointerUp(event: PointerEvent): void {
+    if (!this.activeResize || event.pointerId !== this.activeResize.PointerId) {
+      return;
+    }
+    this.stopActiveResize();
+  }
+
+  private stopActiveResize(): void {
+    const active = this.activeResize;
+    if (!active) {
+      return;
+    }
+    this.activeResize = null;
+    if (typeof active.Element.releasePointerCapture === 'function') {
+      try {
+        active.Element.releasePointerCapture(active.PointerId);
+      } catch {
+        // Ignore if capture was already released by the browser
+      }
+    }
+    window.removeEventListener('pointermove', this.onWindowPointerMove);
+    window.removeEventListener('pointerup', this.onWindowPointerUp);
+    window.removeEventListener('pointercancel', this.onWindowPointerUp);
+    this.cdr.markForCheck();
+  }
+
+  private handleResizerKeydown(event: KeyboardEvent, target: 'rail' | 'conversations'): void {
+    const currentWidth = target === 'rail' ? this.Layout.RailWidth : this.Layout.ConversationsWidth;
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      this.applyPanelWidth(target, currentWidth - KEYBOARD_RESIZE_STEP_PX);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      this.applyPanelWidth(target, currentWidth + KEYBOARD_RESIZE_STEP_PX);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      this.applyPanelWidth(target, target === 'rail' ? MIN_RAIL_WIDTH_PX : MIN_CONVERSATIONS_WIDTH_PX);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      this.applyPanelWidth(target, target === 'rail' ? MAX_RAIL_WIDTH_PX : MAX_CONVERSATIONS_WIDTH_PX);
+    }
+  }
+
+  private applyPanelWidth(target: 'rail' | 'conversations', nextWidth: number): void {
+    if (target === 'rail') {
+      const clamped = ClampPanelWidth(nextWidth, MIN_RAIL_WIDTH_PX, MAX_RAIL_WIDTH_PX, DEFAULT_RAIL_WIDTH_PX);
+      if (clamped !== this.Layout.RailWidth) {
+        this.updateLayout({ ...this.Layout, RailWidth: clamped });
+      }
+      return;
+    }
+    const clamped = ClampPanelWidth(
+      nextWidth,
+      MIN_CONVERSATIONS_WIDTH_PX,
+      MAX_CONVERSATIONS_WIDTH_PX,
+      DEFAULT_CONVERSATIONS_WIDTH_PX
+    );
+    if (clamped !== this.Layout.ConversationsWidth) {
+      this.updateLayout({ ...this.Layout, ConversationsWidth: clamped });
+    }
+  }
+
+  private updateLayout(next: DesktopWorkspaceLayoutState): void {
+    this.Layout = next;
+    this.persistLayout(next);
+    this.cdr.markForCheck();
+  }
+
+  private resolveUserInfoEngine(): UserInfoEngine | null {
+    try {
+      const engine: UserInfoEngine = this.Provider
+        ? (UserInfoEngine.GetProviderInstance<UserInfoEngine>(this.Provider, UserInfoEngine) as UserInfoEngine)
+        : UserInfoEngine.Instance;
+      return engine && engine.Loaded ? engine : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private loadPersistedLayout(): void {
+    const engine = this.resolveUserInfoEngine();
+    if (!engine) {
+      return;
+    }
+    try {
+      const raw = engine.GetSetting(DESKTOP_WORKSPACE_LAYOUT_SETTING_KEY);
+      if (raw) {
+        this.Layout = ParseDesktopWorkspaceLayout(raw);
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Graceful fallback to default layout when User Settings are unavailable
+    }
+  }
+
+  private persistLayout(layout: DesktopWorkspaceLayoutState): void {
+    const engine = this.resolveUserInfoEngine();
+    if (!engine) {
+      return;
+    }
+    try {
+      engine.SetSettingDebounced(DESKTOP_WORKSPACE_LAYOUT_SETTING_KEY, SerializeDesktopWorkspaceLayout(layout));
+    } catch {
+      // Graceful fallback when User Settings cannot be persisted
+    }
   }
 
   public OnLiveKitStateChanged(roomState: LiveKitRoomState): void {
