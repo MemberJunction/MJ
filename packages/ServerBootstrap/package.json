@@ -173,6 +173,8 @@
     "@memberjunction/templates": "6.3.0-edge.6",
     "@memberjunction/testing-engine": "6.3.0-edge.6",
     "@memberjunction/testing-integration": "6.3.0-edge.6",
+    "@memberjunction/tours-runtime": "6.3.0-edge.6",
+    "@memberjunction/tours-server": "6.3.0-edge.6",
     "@memberjunction/video-studio": "6.3.0-edge.6",
     "@memberjunction/web-search-engine": "6.3.0-edge.6",
     "@memberjunction/work-queue-engine": "6.3.0-edge.6",
