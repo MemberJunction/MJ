@@ -428,6 +428,36 @@ export async function SettleCalibratedMetric(options: SettleCalibratedMetricOpti
     return { ...first, SlownessFactors: factors };
 }
 
+/** A timing judged against a fixed limit, with every sample taken in order. */
+export interface SettledTiming {
+    WithinLimit: boolean;
+    SamplesMs: number[];
+}
+
+/**
+ * Confirms a timing over its fixed limit before a check fails on it. A stall on a shared runner hits one
+ * measurement; a real regression hits all of them. A timing within its limit is never repeated, and a
+ * repeat with no usable timing (missing, zero or non-finite) never clears one that is over it.
+ */
+export async function SettleTiming(
+    firstMs: number,
+    isWithinLimit: (ms: number) => boolean,
+    remeasure: () => Promise<number>
+): Promise<SettledTiming> {
+    const samples = [firstMs];
+    if (isWithinLimit(firstMs) || !Number.isFinite(firstMs)) {
+        return { WithinLimit: isWithinLimit(firstMs), SamplesMs: samples };
+    }
+    for (let i = 0; i < MAX_REMEASUREMENTS; i++) {
+        const ms = await remeasure();
+        samples.push(ms);
+        if (Number.isFinite(ms) && ms > 0 && isWithinLimit(ms)) {
+            return { WithinLimit: true, SamplesMs: samples };
+        }
+    }
+    return { WithinLimit: false, SamplesMs: samples };
+}
+
 /**
  * Classifies an individual primitive microbenchmark timing row (PB1–PB6, PB13, PB15–PB17).
  * Preserves local/dedicated hard `FAIL` above `MaxTimingRegressionMultiplierFail` (2.0x) while
