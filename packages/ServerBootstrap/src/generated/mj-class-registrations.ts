@@ -2409,7 +2409,7 @@ import {
  * enough to trip TS2590; the exported array is their concatenation.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_1: any[] = [
+const CLASS_REGISTRATIONS_0: any[] = [
     AnthropicLLM,
     AzureEmbedding,
     AzureLLM,
@@ -2613,7 +2613,7 @@ const CLASS_REGISTRATIONS_1: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_2: any[] = [
+const CLASS_REGISTRATIONS_1: any[] = [
     MJAIRemoteBrowserProviderEntity,
     MJAIResultCacheEntity,
     MJAISkillActionEntity,
@@ -2817,7 +2817,7 @@ const CLASS_REGISTRATIONS_2: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_3: any[] = [
+const CLASS_REGISTRATIONS_2: any[] = [
     MJEntityIndexFieldEntity,
     MJEntityOrganicKeyEntity,
     MJEntityOrganicKeyRelatedEntityEntity,
@@ -3021,7 +3021,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_4: any[] = [
+const CLASS_REGISTRATIONS_3: any[] = [
     MJScheduledJobRunEntity,
     MJScheduledJobTypeEntity,
     MJSchemaInfoEntity,
@@ -3225,7 +3225,7 @@ const CLASS_REGISTRATIONS_4: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_5: any[] = [
+const CLASS_REGISTRATIONS_4: any[] = [
     GetTypeformResponsesAction,
     GetTypeformStatisticsAction,
     UpdateJotFormAction,
@@ -3429,7 +3429,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
+const CLASS_REGISTRATIONS_5: any[] = [
     MJMeetProvider,
     MJMeetTranscriptSource,
     TeamsTranscriptSource,
@@ -3633,7 +3633,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
+const CLASS_REGISTRATIONS_6: any[] = [
     HtmlExtractor,
     ManagedPromptClassifier,
     ManagedPromptConceptSynthesizer,
@@ -3837,7 +3837,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
+const CLASS_REGISTRATIONS_7: any[] = [
     MJResourcePermissionEntityServer,
     MJRoleEntityServer,
     MJRowLevelSecurityFilterEntityServer,
@@ -4041,7 +4041,7 @@ const CLASS_REGISTRATIONS_8: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
+const CLASS_REGISTRATIONS_8: any[] = [
     GetArchitectureDiagramReferenceAction,
     GetDefaultFormScaffoldForEntityAction,
     GetDocumentOutlineAction,
@@ -4245,7 +4245,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_10: any[] = [
+const CLASS_REGISTRATIONS_9: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
@@ -4276,6 +4276,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const CLASS_REGISTRATIONS: any[] = [
+    ...CLASS_REGISTRATIONS_0,
     ...CLASS_REGISTRATIONS_1,
     ...CLASS_REGISTRATIONS_2,
     ...CLASS_REGISTRATIONS_3,
@@ -4285,7 +4286,6 @@ export const CLASS_REGISTRATIONS: any[] = [
     ...CLASS_REGISTRATIONS_7,
     ...CLASS_REGISTRATIONS_8,
     ...CLASS_REGISTRATIONS_9,
-    ...CLASS_REGISTRATIONS_10,
 ];
 
 /** Marker constant indicating the manifest has been loaded. */
