@@ -590,4 +590,133 @@ describe('RealtimeDesktopControlService', () => {
     goalSpy.mockRestore();
     service.ngOnDestroy();
   });
+
+  it('deduplicates identical rapid run_goal calls within 8s, but immediately preempts when goal text or visualGuidance differs or window expires', async () => {
+    vi.useFakeTimers();
+    try {
+      const bridge = createFakeBridge();
+      bridge.GetState.mockResolvedValue({
+        Platform: 'darwin',
+        AccessibilityGranted: true,
+        ActiveLease: { LeaseId: 'lease-1', Status: 'active' },
+      });
+      (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+
+      const calls: Array<{ options: GoalRunner.RunDesktopControlGoalOptions }> = [];
+      const goalSpy = vi.spyOn(GoalRunner, 'RunDesktopControlGoal').mockImplementation(
+        (options) =>
+          new Promise<GoalRunner.DesktopControlGoalResult>(() => {
+            calls.push({ options });
+          })
+      );
+
+      const session = createFakeSession('Folded note.', true);
+      const service = createService(session);
+      session.Active$.next(true);
+      session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+      await Promise.resolve();
+      await Promise.resolve();
+      session.RequestSpokenOpening.mockClear();
+
+      const call = session.GetHandler();
+      const first = await call({ operation: 'run_goal', goal: 'Move Dock Size slider down' });
+      expect(first['Started']).toBe(true);
+      expect(calls).toHaveLength(1);
+
+      // Same goal (different case & whitespace), 4s later, no guidance -> DEDUP! Must NOT abort goal #1
+      vi.advanceTimersByTime(4_000);
+      const dup = await call({ operation: 'run_goal', goal: '  move   dock size slider down ' });
+      expect(dup['Success']).toBe(true);
+      expect(dup['AlreadyRunning']).toBe(true);
+      expect(dup['GoalId']).toBe(first['GoalId']);
+      expect(calls).toHaveLength(1);
+      expect(calls[0].options.Signal?.aborted).toBe(false);
+
+      // Same goal + NEW visualGuidance -> MUST preempt immediately!
+      const corrected = await call({
+        operation: 'run_goal',
+        goal: 'Move Dock Size slider down',
+        visualGuidance: 'Move down 15 pixels onto the slider track',
+      });
+      expect(corrected['ReplacedPriorGoal']).toBe(true);
+      expect(calls).toHaveLength(2);
+      expect(calls[0].options.Signal?.aborted).toBe(true);
+
+      // Same goal + SAME visualGuidance within 8s -> DEDUP!
+      vi.advanceTimersByTime(2_000);
+      const dupGuidance = await call({
+        operation: 'run_goal',
+        goal: 'move dock size slider down',
+        visualGuidance: 'move down 15 pixels onto the slider track',
+      });
+      expect(dupGuidance['AlreadyRunning']).toBe(true);
+      expect(calls).toHaveLength(2);
+      expect(calls[1].options.Signal?.aborted).toBe(false);
+
+      // After 8s dedup window expires -> preempts cleanly
+      vi.advanceTimersByTime(7_000);
+      const expired = await call({ operation: 'run_goal', goal: 'Move Dock Size slider down' });
+      expect(expired['ReplacedPriorGoal']).toBe(true);
+      expect(calls).toHaveLength(3);
+      expect(calls[1].options.Signal?.aborted).toBe(true);
+
+      goalSpy.mockRestore();
+      service.ngOnDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards set_element_value, rejects empty {}, and forbids memory-driven run_goal in approval/share wakeups', async () => {
+    const stateHolder: { listener: ((snapshot: Record<string, unknown>) => void) | null } = { listener: null };
+    const bridge = {
+      ...createFakeBridge(),
+      OnStateChanged: vi.fn((listener: (snapshot: Record<string, unknown>) => void) => {
+        stateHolder.listener = listener;
+        return () => {
+          stateHolder.listener = null;
+        };
+      }),
+    };
+    (globalThis as { window?: object }).window = { mjDesktopBridge: { Control: bridge } };
+    const session = createFakeSession('Folded note.', true);
+    const service = createService(session);
+    session.Active$.next(true);
+    session.Captures$.next({ Camera: { Status: 'off' }, Screen: { Status: 'on' } });
+    await vi.waitFor(() => expect(session.RequestSpokenOpening).toHaveBeenCalledTimes(1));
+    session.RequestSpokenOpening.mockClear();
+
+    const call = session.GetHandler();
+    // Empty {} rejected crisply
+    const empty = await call({});
+    expect(empty['Success']).toBe(false);
+    expect(empty['ErrorMessage']).toBe('operation is required.');
+
+    // Approval wakeup explicitly forbids memory-driven run_goal
+    await call({ operation: 'request_control', level: 'ActSupervised', reason: 'Ready to help' });
+    stateHolder.listener?.({ ActiveLease: { LeaseId: 'lease-mem-1', Status: 'active' } });
+    expect(session.RequestSpokenOpening).toHaveBeenCalledWith(expect.stringContaining('NEVER start a task from past-session memories'));
+
+    // Direct set_element_value forwards cleanly through bridge
+    bridge.ExecuteAction.mockResolvedValueOnce({ Allowed: true, Executed: true, AuditId: 'audit-slider', ValueUpdated: true, AppliedValue: 0.25 });
+    const sliderRes = await call({
+      operation: 'set_element_value',
+      role: 'AXSlider',
+      name: 'Size',
+      value: 0.25,
+      normalized: true,
+    });
+    expect(sliderRes['Success']).toBe(true);
+    expect(sliderRes['ValueUpdated']).toBe(true);
+    expect(sliderRes['AppliedValue']).toBe(0.25);
+    expect(bridge.ExecuteAction).toHaveBeenCalledWith({
+      Kind: 'setElementValue',
+      Role: 'AXSlider',
+      Name: 'Size',
+      Value: 0.25,
+      Normalized: true,
+    });
+
+    service.ngOnDestroy();
+  });
 });

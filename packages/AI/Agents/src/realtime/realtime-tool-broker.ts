@@ -60,11 +60,12 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
 /** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
 export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
     `If the user asks you to control or change something on their computer outside MemberJunction, ` +
-    `use 'ControlDesktop' when available: always pass params.operation (never empty {}), never set target, ` +
+    `use 'ControlDesktop' when available: always pass params.operation (required, never empty {}), never set target, ` +
     `and rely on pushed live desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) instead of redundant pre-speech { operation: "status" } calls (only call status when state is unknown). ` +
     `Open channel 'ScreenShare' if needed, call { operation: "request_accessibility" } inside ControlDesktop if not granted, ` +
     `and call { operation: "request_control", level: "ActSupervised" } only when ActiveLease.Status is not already "active". ` +
-    `Once control is active, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
+    `NEVER invoke { operation: "run_goal" } based on past-session memories, saved preferences, or assumptions — ONLY invoke run_goal for an explicit action the user requested in the current conversation. After control is approved, if the user has not yet stated a specific action in this conversation, ask what they would like you to do instead of guessing. ` +
+    `Once control is active and the user has requested an action, prefer { operation: "run_goal", goal: "..." } — it starts asynchronously in the background and returns immediately: ` +
     `acknowledge briefly right away ("On it.") with no dead air, do NOT claim completion yet, and wait for the completion notification plus fresh screen frame to visually verify the outcome before confirming or retrying with visualGuidance. `;
 
 /** Builds app-control guidance, appending desktop-control instructions only when explicitly enabled by the host context. */

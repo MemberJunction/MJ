@@ -12,7 +12,7 @@
 import { mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { DesktopPlatform, ElectronScreenHost } from '../contracts/electron-host.js';
+import type { DesktopPlatform, DisplayBounds, ElectronScreenHost } from '../contracts/electron-host.js';
 import {
     DesktopControlPermissionError,
     type DesktopAccessibilityNode,
@@ -20,6 +20,8 @@ import {
     type DesktopControlCommandOptions,
     type DesktopControlCommandRunner,
     type DesktopCursorPoint,
+    type DesktopElementValueRequest,
+    type DesktopElementValueResult,
     type DesktopMouseButton,
     type INativeDesktopInputBackend,
 } from './desktop-control-contracts.js';
@@ -169,6 +171,16 @@ export class LinuxDesktopInputBackend implements INativeDesktopInputBackend {
             return null;
         }
         return ParseAccessibilityNodeJson(res.Stdout);
+    }
+
+    /** Safe cross-platform no-op until native X11/Wayland window relocation is implemented. */
+    public async MoveActiveWindowToDisplay(_bounds: DisplayBounds, _excludeProcessId?: number): Promise<boolean> {
+        return false;
+    }
+
+    /** Safe cross-platform no-op until native AT-SPI Value interface setting is implemented. */
+    public async SetElementValue(_request: DesktopElementValueRequest): Promise<DesktopElementValueResult> {
+        return { Updated: false };
     }
 
     public async CaptureScreenSnapshot(): Promise<string> {

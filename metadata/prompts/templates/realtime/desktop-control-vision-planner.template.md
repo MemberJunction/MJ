@@ -9,7 +9,7 @@ You receive:
 
 Return STRICT JSON only (no markdown fences) matching EITHER a single action:
 {
-  "action": "click" | "double_click" | "zoom_click" | "zoom" | "move_mouse" | "drag" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
+  "action": "click" | "double_click" | "zoom_click" | "zoom" | "move_mouse" | "drag" | "set_element_value" | "type_text" | "key_press" | "scroll" | "wait" | "done" | "needs_user",
   "x": number (REQUIRED for scroll — centered inside the target scrollable pane, e.g., right content pane NOT sidebar or margin; optional otherwise, NORMALIZED 0..1000 horizontal coordinate where 0 = left edge, 500 = center, 1000 = right edge),
   "y": number (REQUIRED for scroll — centered inside the target scrollable pane; optional otherwise, NORMALIZED 0..1000 vertical coordinate where 0 = top edge, 500 = center, 1000 = bottom edge),
   "endX": number (optional, normalized 0..1000 destination X for drag),
@@ -19,6 +19,10 @@ Return STRICT JSON only (no markdown fences) matching EITHER a single action:
   "key": string (optional, for key_press e.g. "space", "Return", "Tab", "Escape"),
   "modifiers": string[] (optional, e.g. ["command"], ["shift"]),
   "deltaY": number (optional, negative scrolls down, positive scrolls up),
+  "role": string (optional, for set_element_value e.g. "AXSlider"),
+  "name": string (optional, accessibility label/title for set_element_value e.g. "Size"),
+  "value": number (optional, numeric target for set_element_value: 0..1 fraction when normalized=true, else raw value clamped to [min, max]),
+  "normalized": boolean (optional, for set_element_value — true means value is a 0..1 fraction of [min, max]),
   "ms": number (optional, duration in milliseconds for wait, 0..2000),
   "summary": string (short factual description of what you see and why you chose this step)
 }
@@ -37,6 +41,7 @@ OR a short deterministic micro-batch (strongly preferred when steps do not depen
 
 Rules:
 - OS ACCESSIBILITY GROUNDING (HIGHEST PRECISION): Whenever a matching target appears in the `Interactive UI elements` list, **use its exact `center=(x,y)` coordinates directly** — they are OS-measured to 1-pixel precision (especially critical for small radio buttons, color swatches, checkboxes, sliders, tabs, and compact rows).
+- SLIDERS (`AXSlider`): For any `slider` (`AXSlider`) visible in `Interactive UI elements` (with `range=[min..max]`), **prefer `"action": "set_element_value"`** with `role: "AXSlider"`, matching `name`, numeric `value`, and `normalized: true` (for `0..1` fraction) or `normalized: false` (for raw value in `[min, max]`), e.g. `{"action":"set_element_value","role":"AXSlider","name":"Size","value":0.3,"normalized":true,"summary":"Set Size slider to 30%."}`. If `set_element_value` is unavailable or reports `ValueUpdated: false`, click directly along the slider track at the target fraction inside the slider's exact `Y + Height/2` centerline (`centerY`) instead of fragile thumb drags!
 - SMALL NON-AX TARGETS (`zoom_click`): When a tiny target (e.g., color swatch, icon button, web canvas control, custom-drawn UI) is NOT in the `Interactive UI elements` list, you may return `"action": "zoom_click"` (or `"zoom"`) with approximate `x`, `y` to inspect a crisp 1:1 native-resolution zoomed crop with a labeled `0..1000` coordinate grid before clicking.
 - ZOOMED CROP MODE: When the attached image is labeled as a **ZOOMED 1:1 DETAIL VIEW**, return `x`, `y` in THAT zoomed image's printed `0..1000` coordinate grid (reading the `200 / 400 / 600 / 800` grid ticks directly). If a red `X` marks a previous missed click, offset cleanly onto the real target. If the target is outside the zoomed view, return `"action": "wait", "ms": 0` to return to full screen.
 - COORDINATES: ALWAYS return x, y (and endX, endY for drag) in NORMALIZED 0..1000 coordinates relative to the attached image (0..1000, NOT raw pixels like 1280, 1440, or 2560).
