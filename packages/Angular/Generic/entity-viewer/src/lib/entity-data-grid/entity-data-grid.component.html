@@ -521,11 +521,11 @@
       <mj-empty-state
         class="mj-grid-state-fill"
         [Size]="EmptyStateSize"
-        Variant="error"
-        Icon="fa-solid fa-triangle-exclamation"
-        Title="Couldn't load this data"
+        [Variant]="ErrorStateVariant"
+        [Icon]="ErrorStateIcon"
+        [Title]="ErrorStateTitle"
         [Message]="FriendlyErrorMessage"
-        ActionText="Retry"
+        [ActionText]="ErrorStateActionText"
         ActionIcon="fa-solid fa-arrows-rotate"
         (Action)="Refresh()" />
     }
