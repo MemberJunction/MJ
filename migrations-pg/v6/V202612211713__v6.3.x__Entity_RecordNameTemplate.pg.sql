@@ -15,6 +15,49 @@ ADD COLUMN "RecordNameTemplate" VARCHAR(1000) NULL /* ==========================
 
 COMMENT ON COLUMN __mj."Entity"."RecordNameTemplate" IS 'Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record''s name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity''s name field. NULL means the entity has no template.';
 
+/* The CodeGen block below is generated from these adopter templates and from the EntityAction */ /* name joins re-enabled here, so this migration sets them itself. Left to metadata alone, a CodeGen */ /* run between `mj migrate` and `mj sync push` sees no template and no join, and drops the RecordName */ /* and EntityAction columns this migration creates. metadata/entities/.record-name-templates.json */ /* holds the same values as the current state in git. */
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{ApplicationID} · {RoleID}'
+WHERE
+  "Name" = 'MJ: Application Roles';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{AgentID} · {SkillID}'
+WHERE
+  "Name" = 'MJ: AI Agent Skills';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{AgentID} · {PersonaID}'
+WHERE
+  "Name" = 'MJ: AI Agent Personas';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{ModelID} · {PersonaID}'
+WHERE
+  "Name" = 'MJ: AI Model Personas';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{SkillID} · {ActionID}'
+WHERE
+  "Name" = 'MJ: AI Skill Actions';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{SuiteID} · {TestID}'
+WHERE
+  "Name" = 'MJ: Test Suite Tests';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{TaskID} → {DependsOnTaskID}'
+WHERE
+  "Name" = 'MJ: Task Dependencies';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{EntityFieldID.Entity}.{EntityFieldID.Name} · {RoleID}'
+WHERE
+  "Name" = 'MJ: Entity Field Permissions';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{EntityID} · {ActionID}'
+WHERE
+  "Name" = 'MJ: Entity Actions';
+UPDATE __mj."Entity" SET "RecordNameTemplate" = '{EntityActionID} · {InvocationTypeID}'
+WHERE
+  "Name" = 'MJ: Entity Action Invocations';
+UPDATE __mj."EntityField" AS "f" SET "IncludeRelatedEntityNameFieldInBaseView" = TRUE
+FROM __mj."Entity" AS "e"
+WHERE
+  "e"."ID" = "f"."EntityID"
+  AND "f"."Name" = 'EntityActionID'
+  AND "e"."Name" IN (
+    'MJ: Entity Action Invocations',
+    'MJ: Action Execution Logs',
+    'MJ: Entity Action Filters',
+    'MJ: Entity Action Params'
+  );
+
 -- ============================================================================
 -- HAND-FINISHED — the two residues the converter reported for this migration.
 --

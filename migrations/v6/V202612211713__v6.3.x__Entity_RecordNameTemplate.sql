@@ -23,6 +23,30 @@ EXEC sp_addextendedproperty
     @level2type = N'COLUMN', @level2name = N'RecordNameTemplate';
 GO
 
+-- The CodeGen block below is generated from these adopter templates and from the EntityAction
+-- name joins re-enabled here, so this migration sets them itself. Left to metadata alone, a CodeGen
+-- run between `mj migrate` and `mj sync push` sees no template and no join, and drops the RecordName
+-- and EntityAction columns this migration creates. metadata/entities/.record-name-templates.json
+-- holds the same values as the current state in git.
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{ApplicationID} · {RoleID}' WHERE Name = N'MJ: Application Roles';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{AgentID} · {SkillID}' WHERE Name = N'MJ: AI Agent Skills';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{AgentID} · {PersonaID}' WHERE Name = N'MJ: AI Agent Personas';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{ModelID} · {PersonaID}' WHERE Name = N'MJ: AI Model Personas';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{SkillID} · {ActionID}' WHERE Name = N'MJ: AI Skill Actions';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{SuiteID} · {TestID}' WHERE Name = N'MJ: Test Suite Tests';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{TaskID} → {DependsOnTaskID}' WHERE Name = N'MJ: Task Dependencies';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{EntityFieldID.Entity}.{EntityFieldID.Name} · {RoleID}' WHERE Name = N'MJ: Entity Field Permissions';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{EntityID} · {ActionID}' WHERE Name = N'MJ: Entity Actions';
+UPDATE ${flyway:defaultSchema}.Entity SET RecordNameTemplate = N'{EntityActionID} · {InvocationTypeID}' WHERE Name = N'MJ: Entity Action Invocations';
+
+UPDATE f
+SET f.IncludeRelatedEntityNameFieldInBaseView = 1
+FROM ${flyway:defaultSchema}.EntityField f
+INNER JOIN ${flyway:defaultSchema}.Entity e ON e.ID = f.EntityID
+WHERE f.Name = N'EntityActionID'
+  AND e.Name IN (N'MJ: Entity Action Invocations', N'MJ: Action Execution Logs', N'MJ: Entity Action Filters', N'MJ: Entity Action Params');
+GO
+
 
 
 
