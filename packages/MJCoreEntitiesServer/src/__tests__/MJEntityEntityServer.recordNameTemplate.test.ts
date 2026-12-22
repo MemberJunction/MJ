@@ -83,6 +83,13 @@ describe('MJEntityEntityServer — RecordNameTemplate validation', () => {
         expect(templateErrors(entity)).toEqual([]);
     });
 
+    it('fails closed when the record\'s provider serves no metadata', () => {
+        const entity = buildEntity('{Number} · {CustomerID}', true);
+        Object.defineProperty(entity, 'ProviderToUse', { value: { Save: vi.fn() }, configurable: true });
+
+        expect(() => entity.Validate()).toThrow(/does not serve metadata/);
+    });
+
     it('refuses a template that does not parse, naming where and how to fix it', () => {
         const entity = buildEntity('{Number', true);
 

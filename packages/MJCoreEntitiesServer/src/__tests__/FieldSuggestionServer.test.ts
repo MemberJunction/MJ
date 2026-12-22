@@ -121,6 +121,9 @@ function makeTargetEntityInfo(opts?: {
         IsFieldReadableByUser: (fieldName: string) => !deniedRead.has(fieldName.trim().toLowerCase()),
         GetDeniedUpdateFields: () => deniedUpdate,
         GetDeniedReadFields: () => deniedRead,
+        // No record-name template here, so the effective read set is the FLS set, as on EntityInfo.
+        EffectiveReadFieldSecurityApplies: deniedUpdate.size > 0 || deniedRead.size > 0,
+        GetEffectiveDeniedReadFields: () => deniedRead,
     } as unknown as EntityInfo;
 }
 

@@ -2012,7 +2012,7 @@ export class CommunicationSendService {
     if (!canReadPublishedVersionPtr) {
       return {
         Projected: null,
-        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+        Cacheable: Boolean(brandKitsEntity?.EffectiveReadFieldSecurityApplies),
       };
     }
 
@@ -2054,7 +2054,7 @@ export class CommunicationSendService {
     if (!('CurrentPublishedVersionID' in projectedKit)) {
       return {
         Projected: null,
-        Cacheable: Boolean(brandKitsEntity?.FieldLevelSecurityApplies),
+        Cacheable: Boolean(brandKitsEntity?.EffectiveReadFieldSecurityApplies),
       };
     }
     const rv = RunView.FromMetadataProvider(provider);
@@ -4623,8 +4623,8 @@ function isEntityFieldReadable(
   fieldName: string,
   contextUser: UserInfo,
 ): boolean {
-  if (entityInfo?.FieldLevelSecurityApplies) {
-    const denied = entityInfo.GetDeniedReadFields(contextUser);
+  if (entityInfo?.EffectiveReadFieldSecurityApplies) {
+    const denied = entityInfo.GetEffectiveDeniedReadFields(contextUser);
     if (denied.has(fieldName.trim().toLowerCase())) {
       return false;
     }
@@ -4705,10 +4705,10 @@ function buildSingleEntityFieldSecurityTag(
     return `${entityName}:deny`;
   }
   const rlsTag = doesRowVisibilityApply(provider, entityName, contextUser) ? 'rls' : 'exempt';
-  if (!entity.FieldLevelSecurityApplies) {
+  if (!entity.EffectiveReadFieldSecurityApplies) {
     return `${entityName}:R:${rlsTag}`;
   }
-  const denied = Array.from(entity.GetDeniedReadFields(contextUser))
+  const denied = Array.from(entity.GetEffectiveDeniedReadFields(contextUser))
     .map((f) => f.trim().toLowerCase())
     .sort()
     .join(',');

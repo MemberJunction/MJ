@@ -1,5 +1,5 @@
 import {
-    BaseEntity, EntityInfo, EntitySaveOptions, IMetadataProvider, LogDebug, LogWarning, RecordNameTemplate, RecordNameTemplateParseError,
+    BaseEntity, EntityInfo, EntitySaveOptions, IEntityDataProvider, IMetadataProvider, LogDebug, LogWarning, RecordNameTemplate, RecordNameTemplateParseError,
     RecordNameTemplateValidationError, RunInEntityTransaction, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult,
 } from '@memberjunction/core';
 import { MJEntityEntityExtended } from '@memberjunction/core-entities';
@@ -26,6 +26,11 @@ const FIELD_SECURITY_OWNER_ONLY = 'Only an Owner may turn field-level security o
  * reconciliation, which adds whatever the schema gained in the meantime and leaves existing
  * rows alone.
  */
+/** True when an entity data provider also serves metadata, which every MJ database and GraphQL provider does. */
+function IsMetadataProvider(provider: IEntityDataProvider): provider is IEntityDataProvider & IMetadataProvider {
+    return 'EntityByID' in provider && typeof provider.EntityByID === 'function' && 'Entities' in provider;
+}
+
 @RegisterClass(BaseEntity, 'MJ: Entities')
 export class MJEntityEntityServer extends MJEntityEntityExtended {
     /**
@@ -99,6 +104,19 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
         return [this.recordNameTemplateError(problem, ValidationErrorType.Failure)];
     }
 
+    /**
+     * This record's own provider, as the metadata provider it also is. It must be the same object as
+     * `ProviderToUse`, so field-permission writes join the save's transaction.
+     * @throws when the record's provider does not serve metadata
+     */
+    private metadataProvider(): IMetadataProvider {
+        const provider = this.ProviderToUse;
+        if (!IsMetadataProvider(provider)) {
+            throw new Error(`The provider of entity "${this.Name}" does not serve metadata (no EntityByID/Entities), so its RecordNameTemplate and field security cannot be checked. Save it through a database or GraphQL provider.`);
+        }
+        return provider;
+    }
+
     /** True when this save sets the template on a new entity or changes it on an existing one. */
     private isChangingRecordNameTemplate(): boolean {
         if (!this.IsSaved) {
@@ -109,7 +127,7 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
 
     /** Why the parsed template does not resolve against this entity's metadata, or null when it does. */
     private recordNameTemplateResolveProblem(parsed: RecordNameTemplate): string | null {
-        const provider = this.ProviderToUse as unknown as IMetadataProvider;
+        const provider = this.metadataProvider();
         const entityInfo = this.IsSaved ? provider.EntityByID(this.ID) : undefined;
         if (!entityInfo) {
             return `RecordNameTemplate cannot be checked because entity "${this.Name}" is not in the loaded metadata yet. Save the entity first, then set its template once its fields exist.`;
@@ -144,7 +162,7 @@ export class MJEntityEntityServer extends MJEntityEntityExtended {
             return super.Save(options);
         }
 
-        const provider = this.ProviderToUse as unknown as IMetadataProvider;
+        const provider = this.metadataProvider();
         return RunInEntityTransaction(this.ProviderToUse, async () => {
             // The flag has to persist BEFORE reconciliation: the rows it writes are only
             // meaningful once the flag says they apply.

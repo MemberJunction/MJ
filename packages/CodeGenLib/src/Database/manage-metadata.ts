@@ -6419,7 +6419,7 @@ export class ManageMetadataBase {
          logError('   Error managing virtual-entity relationships');
          return false;
       }
-      return true;
+      return templates.success;
    }
 
    /**

@@ -1309,9 +1309,11 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                 RunView: vi.fn().mockResolvedValue({ Success: true, Results: [] }),
             } as unknown as RunView);
             const nameResolver = new EntityRecordNameResolver();
+            const conversationsEntity = { Name: 'MJ: Conversations', PrimaryKeys: [{ Name: 'ID' }] };
             const mockNameProvider = {
-                Entities: [{ Name: 'MJ: Conversations' }],
-                GetEntityRecordName: vi.fn().mockResolvedValue('Secret CEO Board Chat'),
+                Entities: [conversationsEntity],
+                EntityByName: (name: string) => (name.trim().toLowerCase() === 'mj: conversations' ? conversationsEntity : undefined),
+                GetEntityRecordNames: vi.fn().mockResolvedValue([{ Success: true, Status: 'OK', RecordName: 'Secret CEO Board Chat' }]),
             } as unknown as DatabaseProviderBase;
             const nameRes = await nameResolver.InnerGetEntityRecordName(
                 mockNameProvider,
@@ -1321,7 +1323,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             );
             expect(nameRes.Success).toBe(false);
             expect(nameRes.RecordName).toBeUndefined();
-            expect(mockNameProvider.GetEntityRecordName).not.toHaveBeenCalled();
+            expect(mockNameProvider.GetEntityRecordNames).not.toHaveBeenCalled();
         });
     });
 

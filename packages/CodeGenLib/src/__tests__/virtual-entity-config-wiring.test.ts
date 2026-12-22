@@ -27,6 +27,12 @@ class TestableVirtualEntityWiring extends ManageMetadataBase {
    public LinkedToApplication: string[] = [];
    public PermissionsGranted: string[] = [];
    public RelationshipPasses = 0;
+   /** When set, the template sync reports this outcome instead of running. */
+   public TemplateSyncOutcome: { success: boolean; writeCount: number } | null = null;
+
+   protected async applyVirtualEntityRecordNameTemplates(pool: CodeGenConnection, excludeSchemas: string[]): Promise<{ success: boolean; writeCount: number }> {
+      return this.TemplateSyncOutcome ?? super.applyVirtualEntityRecordNameTemplates(pool, excludeSchemas);
+   }
 
    protected async addEntityToApplicationForSchema(_pool: CodeGenConnection, _entityId: string, entityName: string): Promise<void> {
       this.LinkedToApplication.push(entityName);
@@ -314,6 +320,26 @@ describe('virtual entity config wiring (manage-metadata)', () => {
 
          expect(refresh).toHaveBeenCalledTimes(1);
          expect(mm.RelationshipPasses).toBe(1);
+      });
+
+      it('fails when the template sync failed, even though a key was written', async () => {
+         useConfig(config);
+         vi.spyOn(Metadata.prototype, 'Refresh').mockResolvedValue(true);
+         const mm = new TestableVirtualEntityWiring();
+         mm.TemplateSyncOutcome = { success: false, writeCount: 0 };
+
+         expect(await mm.CallApplyConfiguredVirtualEntityKeys(stubConnection(handler(false)), new Metadata())).toBe(false);
+
+         expect(mm.RelationshipPasses).toBe(1);
+      });
+
+      it('fails when the template sync failed and no key was written', async () => {
+         useConfig(config);
+         vi.spyOn(Metadata.prototype, 'Refresh').mockResolvedValue(true);
+         const mm = new TestableVirtualEntityWiring();
+         mm.TemplateSyncOutcome = { success: false, writeCount: 0 };
+
+         expect(await mm.CallApplyConfiguredVirtualEntityKeys(stubConnection(handler(true)), new Metadata())).toBe(false);
       });
 
       it('skips the relationship pass when every key is already set', async () => {

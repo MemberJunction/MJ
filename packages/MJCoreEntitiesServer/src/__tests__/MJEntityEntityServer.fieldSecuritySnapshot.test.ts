@@ -56,8 +56,10 @@ type SavedRow = { EntityFieldID: string; RoleID: string; ReadAccess: string };
 function buildEntity(runViewResult: { Success: boolean; Results: Array<Record<string, unknown>>; ErrorMessage?: string }) {
     const saved: SavedRow[] = [];
     const runView = vi.fn().mockResolvedValue(runViewResult);
+    const entities = [staleEntityInfo()];
     const provider = {
-        Entities: [staleEntityInfo()],
+        Entities: entities,
+        EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
         GetEntityObject: vi.fn().mockImplementation(async () => {
             const row = {
                 EntityFieldID: '', RoleID: '', ReadAccess: '', UpdateAccess: '', CreateAccess: '',

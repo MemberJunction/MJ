@@ -799,6 +799,19 @@ describe('CommunicationSender BrandKit inheritance', () => {
     expect(await read()).not.toHaveProperty('WebTokens');
   });
 
+  it('rechecks a field denied only through the effective read set (a record-name template column) on a warm cache', async () => {
+    SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID });
+    db.Seed('MJ: Brand Kits', { ID: CHILD_BRAND_KIT_ID, Name: 'Kit', CurrentPublishedVersionID: null, Configuration: JSON.stringify({ WebTokens: { BorderRadiusPx: 10 } }) });
+    // Field security is off on every entity; the field is withheld only as part of the effective set.
+    const withheld = new Set<string>();
+    Object.assign(CommunicationEngineBase.Instance.ProviderToUse, { EntityByName: (Name: string) => ({ ID: Name, Name, GetUserPermisions: () => ({ CanRead: true }), FieldLevelSecurityApplies: false, EffectiveReadFieldSecurityApplies: true, GetEffectiveDeniedReadFields: () => (Name === 'MJ: Brand Kits' ? withheld : new Set<string>()), GetDeniedReadFields: () => new Set<string>() }) });
+    const read = () => service.ResolveSenderTemplateContext(IDS.Sender, users.CallerUser);
+
+    expect(await read()).toHaveProperty('WebTokens.BorderRadiusPx', 10);
+    withheld.add('configuration');
+    expect(await read()).not.toHaveProperty('WebTokens');
+  });
+
   it('invalidates warm merged-context cache when linked BrandKitVersion row visibility is revoked', async () => {
     SeedSender(db, { ID: IDS.Sender, BrandKitID: CHILD_BRAND_KIT_ID, TemplateContext: JSON.stringify({ Tag: 'sender-ok' }) });
     db.Seed('MJ: Brand Kits', {
