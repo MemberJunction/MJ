@@ -1,10 +1,11 @@
 // ResolverBase transitively pulls in type-graphql decorators, which need the
 // Reflect.metadata polyfill at import time.
 import 'reflect-metadata';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { CompositeKey, DatabaseProviderBase, EntityInfo, EntityPermissionType, Metadata, RowLevelSecurityFilterInfo, UserInfo } from '@memberjunction/core';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { CompositeKey, DatabaseProviderBase, EntityInfo, EntityPermissionType, Metadata, RowLevelSecurityFilterInfo, RunViewResult, UserInfo } from '@memberjunction/core';
 import type { DeleteSQLResult, IMetadataProvider, QueryExecutionSpec, RunQueryResult, SaveSQLResult } from '@memberjunction/core';
 import { EntityRecordNameResolver } from '../resolvers/EntityRecordNameResolver.js';
+import { RecordNameAccess } from '../generic/RecordNameAccess.js';
 import type { AppContext, UserPayload } from '../types.js';
 
 /**
@@ -39,15 +40,29 @@ function clientsEntity(): EntityInfo {
     });
 }
 
+const CONVERSATIONS_ID = 'E0000000-0000-0000-0000-0000000000C2';
+
+/** `MJ: Conversations`: readable by account managers, but its records are checked one by one by server code. */
+function conversationsEntity(): EntityInfo {
+    return new EntityInfo({
+        ID: CONVERSATIONS_ID, Name: 'MJ: Conversations', SchemaName: '__mj', BaseTable: 'Conversation', BaseView: 'vwConversations',
+        Permissions: [{ ID: 'perm-conv', EntityID: CONVERSATIONS_ID, RoleID: ACCOUNT_MANAGER_ROLE_ID, CanRead: true, Type: 'Allow' }],
+        Fields: [
+            { ID: 'cv-id', EntityID: CONVERSATIONS_ID, Sequence: 1, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, NeedsQuotes: true },
+            { ID: 'cv-name', EntityID: CONVERSATIONS_ID, Sequence: 2, Name: 'Name', Type: 'nvarchar', IsNameField: true, NeedsQuotes: true },
+        ],
+    });
+}
+
 interface SentQuery {
     SQL: string;
     Parameters: unknown[] | undefined;
 }
 
-/** A SQL Server-shaped provider over `Clients`, whose database answers every query with one row. */
+/** A SQL Server-shaped provider over `Clients`, whose database answers every requested key with a row. */
 class RecordingProvider extends DatabaseProviderBase {
     public Sent: SentQuery[] = [];
-    private readonly entities = [clientsEntity()];
+    private readonly entities = [clientsEntity(), conversationsEntity()];
 
     public override get Entities(): EntityInfo[] {
         return this.entities;
@@ -59,7 +74,7 @@ class RecordingProvider extends DatabaseProviderBase {
 
     async ExecuteSQL<T>(sql: string, parameters?: unknown[]): Promise<Array<T>> {
         this.Sent.push({ SQL: sql, Parameters: parameters });
-        return [{ Name: 'Acme Manufacturing' }] as T[];
+        return (parameters ?? []).map((id) => ({ ID: id, Name: 'Acme Manufacturing' })) as T[];
     }
 
     public override BuildParameterPlaceholder(index: number): string { return `@p${index}`; }
@@ -108,6 +123,7 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
     afterEach(() => {
         Metadata.Provider = savedProvider;
+        vi.restoreAllMocks();
     });
 
     function managerRowFilter(): string {
@@ -122,7 +138,7 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
 
         expect(result.Success).toBe(true);
         expect(provider.Sent).toEqual([
-            { SQL: `SELECT [Name] FROM [dbo].[vwClients] WHERE [ID]=@p0 AND (${rowFilter})`, Parameters: [CLIENT_ID_VALUE] },
+            { SQL: `SELECT [ID], [Name] FROM [dbo].[vwClients] WHERE ([ID] IN (@p0)) AND (${rowFilter})`, Parameters: [CLIENT_ID_VALUE] },
         ]);
     });
 
@@ -132,7 +148,7 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         const results = await resolver.GetEntityRecordNames([{ EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) }], context);
 
         expect(results.map(r => r.Success)).toEqual([true]);
-        expect(provider.Sent.map(q => q.SQL)).toEqual([`SELECT [Name] FROM [dbo].[vwClients] WHERE [ID]=@p0 AND (${rowFilter})`]);
+        expect(provider.Sent.map(q => q.SQL)).toEqual([`SELECT [ID], [Name] FROM [dbo].[vwClients] WHERE ([ID] IN (@p0)) AND (${rowFilter})`]);
     });
 
     it('refuses a batch holding an entity the user cannot read, as the single lookup refuses it (#6278)', async () => {
@@ -169,6 +185,97 @@ describe('EntityRecordNameResolver lookups under row-level security', () => {
         const result = await resolver.InnerGetEntityRecordName(provider, 'Clients', key('ID', CLIENT_ID_VALUE));
 
         expect(result.Success).toBe(false);
+        expect(provider.Sent).toHaveLength(0);
+    });
+
+    it('looks no name of a batch up when there is no acting user', async () => {
+        const results = await resolver.InnerGetEntityRecordNames(provider, [{ EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) }]);
+
+        expect(results.map((r) => r.Success)).toEqual([false]);
+        expect(provider.Sent).toHaveLength(0);
+    });
+    it('answers N items of a batch with ONE provider call, in input order', async () => {
+        const second = '44444444-4444-4444-4444-444444444444';
+        const spy = vi.spyOn(provider, 'GetEntityRecordNames');
+
+        const results = await resolver.GetEntityRecordNames([
+            { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'clients', CompositeKey: key('ID', second) },
+            { EntityName: 'CLIENTS', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context);
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0][0]).toHaveLength(3);
+        expect(provider.Sent).toHaveLength(1);
+        expect(provider.Sent[0].Parameters).toEqual([CLIENT_ID_VALUE, second]);
+        expect(results.map(r => [r.Status, r.RecordName, r.EntityName])).toEqual([
+            ['OK', 'Acme Manufacturing', 'Clients'],
+            ['OK', 'Acme Manufacturing', 'clients'],
+            ['OK', 'Acme Manufacturing', 'CLIENTS'],
+        ]);
+    });
+
+    it('checks every entity of a batch before any lookup runs', async () => {
+        const spy = vi.spyOn(provider, 'GetEntityRecordNames');
+
+        await expect(resolver.GetEntityRecordNames([
+            { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'Secret Things', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context)).rejects.toThrow('not found in metadata');
+
+        expect(spy).not.toHaveBeenCalled();
+        expect(provider.Sent).toHaveLength(0);
+    });
+
+    it("answers a missing record with the anti-probe status and a failed lookup with 'Error'", async () => {
+        vi.spyOn(provider, 'ExecuteSQL').mockResolvedValueOnce([]);
+        const [missing] = await resolver.GetEntityRecordNames([{ EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) }], context);
+        expect(missing.Success).toBe(false);
+        expect(missing.Status).toContain('itself not found, could be an access issue');
+
+        vi.spyOn(provider, 'ExecuteSQL').mockRejectedValueOnce(new Error('connection reset'));
+        const [failed] = await resolver.GetEntityRecordNames([{ EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) }], context);
+        expect(failed).toMatchObject({ Success: false, Status: 'Error' });
+    });
+    it('answers an entity refused during impersonation with the anti-probe status, and looks the others up', async () => {
+        vi.spyOn(RecordNameAccess, 'IsForbiddenWhileImpersonating').mockImplementation((e) => e.Name === 'MJ: Conversations');
+        const spy = vi.spyOn(provider, 'GetEntityRecordNames');
+
+        const results = await resolver.GetEntityRecordNames([
+            { EntityName: 'MJ: Conversations', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+            { EntityName: 'Clients', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context);
+
+        expect(results[0].Success).toBe(false);
+        expect(results[0].Status).toContain('itself not found, could be an access issue');
+        expect(results[1].Status).toBe('OK');
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0][0].map((i) => i.EntityName)).toEqual(['Clients']);
+    });
+
+    it('probes conversation visibility once for every key and looks up only the visible ones', async () => {
+        const hidden = '55555555-5555-5555-5555-555555555555';
+        const probe = vi.spyOn(provider, 'RunView').mockResolvedValue({ Success: true, Results: [{ ID: CLIENT_ID_VALUE }] } as unknown as RunViewResult);
+        const spy = vi.spyOn(provider, 'GetEntityRecordNames');
+
+        const results = await resolver.GetEntityRecordNames([
+            { EntityName: 'MJ: Conversations', CompositeKey: key('ID', hidden) },
+            { EntityName: 'MJ: Conversations', CompositeKey: key('ID', CLIENT_ID_VALUE) },
+        ], context);
+
+        expect(probe).toHaveBeenCalledTimes(1);
+        expect(results.map((r) => r.Success)).toEqual([false, true]);
+        expect(results[0].Status).toContain('itself not found, could be an access issue');
+        expect(spy.mock.calls[0][0]).toHaveLength(1);
+        expect(provider.Sent[0].Parameters).toEqual([CLIENT_ID_VALUE]);
+    });
+
+    it("answers every conversation item with 'Error' when the visibility probe fails, without a lookup", async () => {
+        vi.spyOn(provider, 'RunView').mockResolvedValue({ Success: false, Results: [] } as unknown as RunViewResult);
+
+        const [result] = await resolver.GetEntityRecordNames([{ EntityName: 'MJ: Conversations', CompositeKey: key('ID', CLIENT_ID_VALUE) }], context);
+
+        expect(result).toMatchObject({ Success: false, Status: 'Error' });
         expect(provider.Sent).toHaveLength(0);
     });
 });

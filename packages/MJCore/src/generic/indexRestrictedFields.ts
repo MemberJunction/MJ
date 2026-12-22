@@ -27,6 +27,11 @@ import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo
  * Primary keys, `__mj_` system columns and fields on the unrestrictable security/identity
  * entities are never restricted, matching runtime enforcement.
  *
+ * Record-name template columns (the entity's own template column, and each foreign-key name
+ * column whose target has a template) are always restricted, field-level security or not: a
+ * template name composes values from several entities and is withheld from any reader who
+ * cannot read one of its parts, so no single build can show it is readable by every reader.
+ *
  * Each restricted field is returned under both its `Name` and its `CodeName`, lowercased so
  * callers match case-insensitively. Rows can be keyed either way: a view row carries the column's
  * `Name`, while an explicit field list selects `[Name] AS [CodeName]` whenever the two differ (a
@@ -34,7 +39,13 @@ import { EntityFieldInfo, EntityInfo, FieldPermissionAccess } from './entityInfo
  */
 export function GetIndexRestrictedFieldNames(entity: EntityInfo | null | undefined): Set<string> {
     const restricted = new Set<string>();
-    if (!entity?.FieldLevelSecurityApplies) {
+    if (!entity) {
+        return restricted;
+    }
+    for (const derived of entity.GetRecordNameDerivedFieldNames()) {
+        restricted.add(derived);
+    }
+    if (!entity.FieldLevelSecurityApplies) {
         return restricted;
     }
     if (entity.EnableFieldLevelSecurity) {

@@ -75,6 +75,7 @@ function buildEntity(runViewResult: { Success: boolean; Results: Array<Record<st
     Object.defineProperty(entity, 'ID', { value: ENTITY_ID, configurable: true });
     Object.defineProperty(entity, 'Name', { value: 'Employees', configurable: true });
     Object.defineProperty(entity, 'EnableFieldLevelSecurity', { value: true, configurable: true });
+    Object.defineProperty(entity, 'RecordNameTemplate', { value: null, configurable: true });
     Object.defineProperty(entity, 'IsSaved', { value: true, configurable: true });
     Object.defineProperty(entity, 'ProviderToUse', { value: provider, configurable: true });
     Object.defineProperty(entity, 'RunViewProviderToUse', { value: { RunView: runView }, configurable: true });

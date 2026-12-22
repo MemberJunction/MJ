@@ -1,7 +1,7 @@
 import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { SQLDialect } from '@memberjunction/sql-dialect';
 import type { EntityFieldInfo, EntityInfo } from './entityInfo';
-import { UserReadsEveryRecord } from './recordReadability';
+import { HasGuardedRecordReads, UserReadsEveryRecord } from './recordReadability';
 import type { UserInfo } from './securityInfo';
 
 /**
@@ -601,6 +601,12 @@ export class RecordNameTemplate {
         lookup: RecordNameEntityLookup,
         templateStack: readonly EntityInfo[]
     ): RecordNameTemplateTerminal {
+        // An entity on the stack closes a cycle even when its metadata has no template yet: a
+        // template being validated before it is saved (ResolveTemplate) puts its entity on the
+        // stack while that entity's stored template is still blank or the old one.
+        if (templateStack.some((e) => UUIDsEqual(e.ID, target.ID))) {
+            RecordNameTemplate.AssertNoCycleOrDepthOverflow(rootEntity, part, target, templateStack);
+        }
         if (target.HasRecordNameTemplate) {
             RecordNameTemplate.AssertNoCycleOrDepthOverflow(rootEntity, part, target, templateStack);
             const targetText = target.RecordNameTemplate as string;
@@ -900,6 +906,144 @@ export class RecordNameTemplate {
 
         const nameFields = part.Terminal.NameFields ?? RecordNameTemplate.RecordNameFieldsOf(part.Terminal.Target);
         return nameFields.some((nf) => RecordNameTemplate.IsFieldDeniedForRead(part.Terminal.Target, nf.Name, user));
+    }
+
+    /**
+     * Whether the record-name API (D-12) must answer `part` as NULL, without a join, for `user`.
+     *
+     * Unlike {@link IsWithheldFor}, a row filter on a hop target does not withhold the part: the
+     * lookup joins each hop target through a derived table that applies the target's read row
+     * filter, so a hidden target row empties only its own part. The part is withheld when, along
+     * its path:
+     * - a foreign-key field or the terminal source field is denied to the user by field-level
+     *   security (any field on an entity with field security applying, when there is no user);
+     * - the user cannot read a hop target, or an IS-A ancestor of one;
+     * - a hop target's reads are decided by server code ({@link HasGuardedRecordReads}) and the
+     *   caller is not the system user;
+     * - the terminal column is a foreign-key name column whose provenance the user may not read
+     *   ({@link IsProvenanceWithheld}): the view column reads its target without that target's
+     *   row filter, so a row filter there withholds it too.
+     *
+     * A template terminal is judged by its own parts: the SQL builder asks again for each of them.
+     *
+     * @param isSystemUser whether `user` is the system user, which reads guarded entities
+     */
+    public static IsPartWithheldForLookup(
+        part: ResolvedRecordNamePart,
+        ownerEntity: EntityInfo,
+        user: UserInfo | null | undefined,
+        isSystemUser: boolean,
+        lookup: RecordNameEntityLookup
+    ): boolean {
+        return RecordNameTemplate.IsPartClosedForLookup(part, ownerEntity, user, isSystemUser, lookup, new UUIDSet());
+    }
+
+    /** {@link IsPartWithheldForLookup}, carrying the templates already walked so a provenance cycle ends. */
+    protected static IsPartClosedForLookup(
+        part: ResolvedRecordNamePart,
+        ownerEntity: EntityInfo,
+        user: UserInfo | null | undefined,
+        isSystemUser: boolean,
+        lookup: RecordNameEntityLookup,
+        visitedTemplateIDs: UUIDSet
+    ): boolean {
+        let current = ownerEntity;
+        for (const hop of part.Hops) {
+            if (RecordNameTemplate.IsFieldClosedForLookup(current, hop.FKField.Name, user)) {
+                return true;
+            }
+            if (RecordNameTemplate.IsTargetClosedForLookup(hop.Target, user, isSystemUser)) {
+                return true;
+            }
+            current = hop.Target;
+        }
+        const terminal = part.Terminal;
+        if (terminal.Kind === 'Column') {
+            if (RecordNameTemplate.IsFieldClosedForLookup(terminal.Target, terminal.Field.Name, user)) {
+                return true;
+            }
+            return RecordNameTemplate.IsProvenanceClosedForLookup(terminal.Target, terminal.Field, user, isSystemUser, lookup, visitedTemplateIDs);
+        }
+        if (terminal.Via === 'Template') {
+            return false;
+        }
+        const nameFields = terminal.NameFields ?? RecordNameTemplate.RecordNameFieldsOf(terminal.Target);
+        return nameFields.some((nf) => RecordNameTemplate.IsFieldClosedForLookup(terminal.Target, nf.Name, user));
+    }
+
+    /** Field-security check for the record-name API: with no user, any field of an entity under field security is closed. */
+    protected static IsFieldClosedForLookup(entity: EntityInfo, fieldName: string, user: UserInfo | null | undefined): boolean {
+        if (!entity.FieldLevelSecurityApplies) {
+            return false;
+        }
+        return !user || RecordNameTemplate.IsFieldDeniedForRead(entity, fieldName, user);
+    }
+
+    /** Whether the record-name API may not join `target` at all for this caller (see {@link IsPartWithheldForLookup}). */
+    protected static IsTargetClosedForLookup(target: EntityInfo, user: UserInfo | null | undefined, isSystemUser: boolean): boolean {
+        if (!isSystemUser && HasGuardedRecordReads(target)) {
+            return true;
+        }
+        if (!user) {
+            return false;
+        }
+        return [target, ...(target.ParentChain ?? [])].some((e) => !e.GetUserPermisions(user).CanRead);
+    }
+
+    /**
+     * The provenance check of {@link IsPartWithheldForLookup}. With a user it is
+     * {@link IsProvenanceWithheld}; with none (trusted server code) the edge is closed only by
+     * field security, guarded reads, or a closed part of the target's own template.
+     */
+    protected static IsProvenanceClosedForLookup(
+        ownerEntity: EntityInfo,
+        field: EntityFieldInfo,
+        user: UserInfo | null | undefined,
+        isSystemUser: boolean,
+        lookup: RecordNameEntityLookup,
+        visitedTemplateIDs: UUIDSet
+    ): boolean {
+        if (user) {
+            return RecordNameTemplate.IsProvenanceWithheld(ownerEntity, field, user, lookup, visitedTemplateIDs);
+        }
+        const fk = RecordNameTemplate.FindProvenanceFK(ownerEntity, field.Name);
+        if (!fk || !fk.RelatedEntityID) {
+            return false;
+        }
+        const target = RecordNameTemplate.LookupEntityByID(lookup, fk.RelatedEntityID);
+        if (!target || ownerEntity.FieldLevelSecurityApplies || RecordNameTemplate.IsTargetClosedForLookup(target, null, isSystemUser)) {
+            return true;
+        }
+        if (!target.HasRecordNameTemplate) {
+            return RecordNameTemplate.RecordNameFieldsOf(target).some((nf) => RecordNameTemplate.IsFieldClosedForLookup(target, nf.Name, null));
+        }
+        if (visitedTemplateIDs.Has(target.ID)) {
+            return false;
+        }
+        visitedTemplateIDs.Add(target.ID);
+        try {
+            const resolved = RecordNameTemplate.Resolve(target, lookup);
+            return resolved.Parts.some((p) => RecordNameTemplate.IsPartClosedWithoutUser(p, resolved.Entity, isSystemUser, lookup, visitedTemplateIDs));
+        } catch {
+            return true;
+        }
+    }
+
+    /** {@link IsPartWithheldForLookup} with no user, recursing into inlined templates (which a view column reads unjoined). */
+    protected static IsPartClosedWithoutUser(
+        part: ResolvedRecordNamePart,
+        ownerEntity: EntityInfo,
+        isSystemUser: boolean,
+        lookup: RecordNameEntityLookup,
+        visitedTemplateIDs: UUIDSet
+    ): boolean {
+        if (RecordNameTemplate.IsPartClosedForLookup(part, ownerEntity, null, isSystemUser, lookup, visitedTemplateIDs)) {
+            return true;
+        }
+        const inlined = part.Terminal.Kind === 'RecordName' ? part.Terminal.InlinedTemplate : undefined;
+        return inlined
+            ? inlined.Parts.some((p) => RecordNameTemplate.IsPartClosedWithoutUser(p, inlined.Entity, isSystemUser, lookup, visitedTemplateIDs))
+            : false;
     }
 
     /**

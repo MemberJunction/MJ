@@ -4392,7 +4392,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * The cache key and the SELECT list are built at different moments of a request. Read
      * independently, a metadata refresh landing between the two would key a slot for one
      * permission class and fill it with another's columns. Sharing one answer per request rules
-     * that out. Empty when field security does not apply.
+     * that out. Empty when neither field security nor a withheld record-name template column applies (see {@link GetEffectiveDeniedReadFields}).
      *
      * @param params - The request; the memo is keyed on this object
      * @param entity - The entity being read
@@ -4406,11 +4406,34 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (memo && memo.User === user && UUIDsEqual(memo.EntityID, entity.ID)) {
             return memo.Denied;
         }
-        const denied = entity.FieldLevelSecurityApplies ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = this.GetEffectiveDeniedReadFields(entity, user);
         this._requestDeniedReadFields.set(params, { User: user, EntityID: entity.ID, Denied: denied });
         return denied;
     }
     private _requestDeniedReadFields = new WeakMap<RunViewParams, { User: UserInfo; EntityID: string; Denied: Set<string> }>();
+
+    /**
+     * Every field `user` may not read on `entity`: the field-security denials
+     * ({@link EntityInfo.GetDeniedReadFields}) together with the record-name template columns
+     * withheld from them ({@link EntityInfo.GetRecordNameWithheldFields}). Empty when neither
+     * applies ({@link EntityInfo.EffectiveReadFieldSecurityApplies}).
+     *
+     * Every server read-enforcement point in a provider reads this set rather than the
+     * field-security half alone, so a template column a user may not see is left out of SELECT
+     * lists, refused in filters and sorts, and excluded from user search exactly as a denied
+     * field is. The union itself lives on {@link EntityInfo.GetEffectiveDeniedReadFields}, so
+     * code below the provider (the SQL gate, the composite-filter compiler, `BaseEntity`) applies
+     * the same rule.
+     *
+     * @param entity - The entity being read
+     * @param user - The acting user
+     */
+    public GetEffectiveDeniedReadFields(entity: EntityInfo, user: UserInfo): Set<string> {
+        if (!entity.EffectiveReadFieldSecurityApplies) {
+            return new Set<string>();
+        }
+        return entity.GetEffectiveDeniedReadFields(user);
+    }
 
     /**
      * The fetch-widening field list for a cache-eligible request: always every entity field.
@@ -4614,10 +4637,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             return rows;
         }
         const entity = this.ResolveRunViewEntitySync(params);
-        if (!entity?.FieldLevelSecurityApplies) {
+        if (!entity?.EffectiveReadFieldSecurityApplies) {
             return rows;
         }
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = this.GetEffectiveDeniedReadFields(entity, contextUser);
         if (denied.size === 0) {
             return rows;
         }

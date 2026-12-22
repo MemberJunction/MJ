@@ -64,19 +64,34 @@ export function RecordKeyText(entity: EntityInfo, key: CompositeKey): string {
  * hardcoded row-restricted entity gates.
  */
 export function UserReadsEveryRecord(entity: EntityInfo, user: UserInfo): boolean {
+    if (HasGuardedRecordReads(entity)) {
+        return false;
+    }
     const chain = [entity, ...(entity.ParentChain ?? [])];
     for (const e of chain) {
         if (
             !e.GetUserPermisions(user).CanRead
             || e.GetEffectiveRowFilterWhereClause(user, EntityPermissionType.Read, '').length > 0
-            || IsPostRunViewProtectedEntity(e.Name)
-            || GetEntitySingleRecordReadChecker(e.Name) !== null
-            || IsHardcodedRowRestrictedEntity(e.Name)
         ) {
             return false;
         }
     }
     return true;
+}
+
+/**
+ * True when reads of `entity`, or of an IS-A ancestor in its parent chain, are decided by server
+ * code rather than by a row filter a query can apply: `PostRunView` hooks, a single-record read
+ * checker, or a hardcoded row-restricted entity gate. SQL that reads such an entity's view directly
+ * cannot reproduce that decision.
+ */
+export function HasGuardedRecordReads(entity: EntityInfo): boolean {
+    const chain = [entity, ...(entity.ParentChain ?? [])];
+    return chain.some((e) =>
+        IsPostRunViewProtectedEntity(e.Name)
+        || GetEntitySingleRecordReadChecker(e.Name) !== null
+        || IsHardcodedRowRestrictedEntity(e.Name)
+    );
 }
 
 /**

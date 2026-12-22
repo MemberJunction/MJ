@@ -7477,7 +7477,7 @@ export abstract class BaseEntity<T = unknown> {
         if (!this.IsSaved) {
             return; // INSERT — handled by ApplyFieldLevelCreateSuppression, which never rejects
         }
-        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedUpdateFields(u));
+        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedUpdateFields(u), this.EntityInfo?.FieldLevelSecurityApplies ?? false);
         if (!denied) {
             return;
         }
@@ -7534,7 +7534,7 @@ export abstract class BaseEntity<T = unknown> {
         if (this.IsSaved) {
             return; // UPDATE — CheckFieldLevelUpdatePermissions owns that path
         }
-        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedCreateFields(u));
+        const denied = this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedCreateFields(u), this.EntityInfo?.FieldLevelSecurityApplies ?? false);
         if (!denied) {
             return;
         }
@@ -7573,14 +7573,14 @@ export abstract class BaseEntity<T = unknown> {
     }
 
     /**
-     * The denied-field set for the acting user, or null when field security does not apply —
-     * it is off on the entity and every IS-A ancestor, no user resolves, or the user is denied nothing.
+     * The denied-field set for the acting user, or null when `gate` is false (field security does
+     * not apply to this verb), no user resolves, or the user is denied nothing.
      *
      * Returning null rather than an empty Set lets callers skip their loop entirely, and keeps
      * the three cheap short-circuits in one place instead of repeated at each gate.
      */
-    private deniedFieldsForActiveUser(select: (user: UserInfo) => Set<string>): Set<string> | null {
-        if (!this.EntityInfo?.FieldLevelSecurityApplies) {
+    private deniedFieldsForActiveUser(select: (user: UserInfo) => Set<string>, gate: boolean): Set<string> | null {
+        if (!gate) {
             return null; // one boolean for the overwhelming majority of entities
         }
         const u: UserInfo = this.resolveActiveUserOrNull();
@@ -7595,9 +7595,15 @@ export abstract class BaseEntity<T = unknown> {
      * The fields this object's user may not READ, lowercased by Name and CodeName, or null when
      * field security does not apply. Every readability question this class asks, at hydration,
      * at the typed accessors and at the save gates, goes through here.
+     *
+     * Reads the effective set ({@link EntityInfo.GetEffectiveDeniedReadFields}), so a record-name
+     * template column withheld from the user never enters the object, exactly as a denied field.
      */
     private deniedReadFieldsForActiveUser(): Set<string> | null {
-        return this.deniedFieldsForActiveUser(u => this.EntityInfo.GetDeniedReadFields(u));
+        return this.deniedFieldsForActiveUser(
+            u => this.EntityInfo.GetEffectiveDeniedReadFields(u),
+            this.EntityInfo?.EffectiveReadFieldSecurityApplies ?? false
+        );
     }
 
     /**

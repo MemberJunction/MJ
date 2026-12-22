@@ -1,12 +1,13 @@
 import express from 'express';
 import {
     BaseEntity, CompositeKey, EntityDeleteOptions, EntityInfo,
-    EntityPermissionType, EntitySaveOptions, LogError, Metadata,
+    EntityPermissionType, EntityRecordNameResult, EntitySaveOptions, IMetadataProvider, LogError, Metadata,
     RunView, RunViewParams, StripServerOnlyRunViewParams, UserInfo
 } from '@memberjunction/core';
 import { EntityCRUDHandler } from './EntityCRUDHandler.js';
 import { ViewOperationsHandler } from './ViewOperationsHandler.js';
 import { AssertAPIKeyScopeForRequest } from '../auth/APIKeyRequestScope.js';
+import { RecordNameAccess } from '../generic/RecordNameAccess.js';
 
 /**
  * Configuration options for RESTEndpointHandler
@@ -522,29 +523,75 @@ export class RESTEndpointHandler {
     }
 
     /**
-     * Get entity record name
+     * Get entity record name: the display name of one record, looked up through the provider as
+     * the request user (`GetEntityRecordNames`), so the read row filter, field-level security and
+     * record-name template security all apply.
+     *
+     * 404 for an unknown entity; 403 when the user may not read the entity; 404 with
+     * `Success: false` and the same status for a record that is missing, hidden from the user,
+     * withheld, or named by a key that does not fit the entity, so the endpoint cannot be used to
+     * probe for records; 500 when the lookup itself failed.
      */
     private async getEntityRecordName(req: express.Request, res: express.Response): Promise<void> {
         try {
             const entityName = this.getStringParam(req.params.entityName);
             const id = this.getStringParam(req.params.id);
-            const user = req['mjUser'];
+            const user: UserInfo = req['mjUser'];
 
-            // Get the entity object
-            const md = new Metadata(); // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
-            const entity = await md.GetEntityObject(entityName, user);
-
-            // Create a composite key
-            const compositeKey = this.createCompositeKey(entity.EntityInfo, id);
-            
-            // Use a direct approach for getting entity record name
-            // Note: This is a simplification. The actual implementation may need to be adjusted
-            const recordName = "Record Name"; // This would be populated with the actual record name
-            
-            res.json({ recordName });
+            const provider = Metadata.Provider; // global-provider-ok: REST endpoint — no per-request provider injection in REST middleware yet
+            const entity = provider.EntityByName(entityName);
+            if (!entity) {
+                res.status(404).json({ error: `Entity '${entityName}' not found` });
+                return;
+            }
+            if (!entity.GetUserPermisions(user).CanRead) {
+                res.status(403).json({ error: 'Permission denied' });
+                return;
+            }
+            const compositeKey = this.tryCreateCompositeKey(entity, id);
+            const recordName = compositeKey ? await this.lookUpRecordName(provider, entity, compositeKey, user) : null;
+            if (recordName === undefined) {
+                res.status(500).json({ error: 'Record name lookup failed' });
+            } else if (recordName === null) {
+                const status = RecordNameAccess.NotFoundStatus(compositeKey ?? id);
+                res.status(404).json({ Success: false, error: status });
+            } else {
+                res.json({ recordName });
+            }
         } catch (error) {
             LogError(error);
             res.status(500).json({ error: (error as Error)?.message || 'Unknown error' });
+        }
+    }
+
+    /**
+     * The record's name for `user`, through the same gates as the GraphQL record-name lookup;
+     * null when there is no name to show, undefined when the lookup failed.
+     */
+    private async lookUpRecordName(provider: IMetadataProvider, entity: EntityInfo, compositeKey: CompositeKey, user: UserInfo): Promise<string | null | undefined> {
+        if (RecordNameAccess.IsForbiddenWhileImpersonating(entity, undefined, user)) {
+            return null;
+        }
+        const visible = await RecordNameAccess.ConversationKeysVisible(provider, entity, [compositeKey], user);
+        if (visible === null) {
+            return undefined;
+        }
+        if (!visible[0]) {
+            return null;
+        }
+        const [answer] = await provider.GetEntityRecordNames([{ EntityName: entity.Name, CompositeKey: compositeKey }], user);
+        if (EntityRecordNameResult.IsLookupFailure(answer)) {
+            return undefined;
+        }
+        return answer?.Success && answer.RecordName ? answer.RecordName : null;
+    }
+
+    /** {@link createCompositeKey}, or null when the `:id` segment does not fit the entity's key. */
+    private tryCreateCompositeKey(entityInfo: EntityInfo, id: string): CompositeKey | null {
+        try {
+            return this.createCompositeKey(entityInfo, id);
+        } catch {
+            return null;
         }
     }
 

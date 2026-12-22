@@ -394,10 +394,13 @@ export class FieldSecuritySQLGate {
         return [...found];
     }
 
-    /** True when `user` is denied at least one field on at least one of `entities`. */
+    /**
+     * True when `user` is denied at least one field on at least one of `entities`, counting a
+     * record-name template column withheld from them ({@link EntityInfo.GetEffectiveDeniedReadFields}).
+     */
     public static UserCarriesDenials(entities: Iterable<EntityInfo | null | undefined>, user: UserInfo): boolean {
         for (const entity of entities) {
-            if (entity?.FieldLevelSecurityApplies && entity.GetDeniedReadFields(user).size > 0) {
+            if (entity?.EffectiveReadFieldSecurityApplies && entity.GetEffectiveDeniedReadFields(user).size > 0) {
                 return true;
             }
         }
@@ -459,8 +462,8 @@ export class FieldSecuritySQLGate {
     private static buildDenialProfileKey(catalog: readonly EntityInfo[], user: UserInfo): string {
         const entries: string[] = [];
         for (const entity of catalog) {
-            if (!entity?.FieldLevelSecurityApplies) continue;
-            const denied = entity.GetDeniedReadFields(user);
+            if (!entity?.EffectiveReadFieldSecurityApplies) continue;
+            const denied = entity.GetEffectiveDeniedReadFields(user);
             if (denied.size > 0) {
                 entries.push(`${NormalizeUUID(entity.ID)}:${[...denied].sort().join(',')}`);
             }
@@ -614,7 +617,7 @@ export class FieldSecuritySQLGate {
         }
         FieldSecuritySQLGate.bindRelations(analysis, FieldSecuritySQLGate.relationIndex(context.Catalog));
         for (const entity of analysis.Restricted) {
-            const denied = entity.GetDeniedReadFields(context.User);
+            const denied = entity.GetEffectiveDeniedReadFields(context.User);
             for (const field of entity.Fields) {
                 if (denied.has(field.Name.trim().toLowerCase())) analysis.Denied.push({ Name: field.Name, Entity: entity });
             }
@@ -624,7 +627,7 @@ export class FieldSecuritySQLGate {
 
     /** Adds `entity` to the restricted set when the user is denied a field on it. */
     private static addIfRestricted(analysis: SQLReadAnalysis, entity: EntityInfo): boolean {
-        if (!entity.FieldLevelSecurityApplies || entity.GetDeniedReadFields(analysis.Context.User).size === 0) {
+        if (!entity.EffectiveReadFieldSecurityApplies || entity.GetEffectiveDeniedReadFields(analysis.Context.User).size === 0) {
             return false;
         }
         analysis.Restricted.add(entity);

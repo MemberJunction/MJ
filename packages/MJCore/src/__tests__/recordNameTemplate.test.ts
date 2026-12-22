@@ -937,3 +937,32 @@ describe('EntityRecordNameResult lookup failure predicate (D-14)', () => {
         expect(EntityRecordNameResult.IsLookupFailure(undefined)).toBe(false);
     });
 });
+
+describe('RecordNameTemplate.ResolveTemplate on a template not yet saved', () => {
+    it('detects a cycle back to an entity whose stored template is still blank', () => {
+        const A_ID = 'd0000000-0000-0000-0000-000000000001';
+        const B_ID = 'd0000000-0000-0000-0000-000000000002';
+        const a = makeEntity({
+            ID: A_ID,
+            Name: 'Alphas',
+            Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }, { Name: 'BID', RelatedEntityID: B_ID }],
+        });
+        const b = makeEntity({
+            ID: B_ID,
+            Name: 'Betas',
+            RecordNameTemplate: '{AID}',
+            Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }, { Name: 'AID', RelatedEntityID: A_ID }],
+        });
+        const lookup = RecordNameTemplate.CreateLookup([a, b]);
+
+        let caught: unknown;
+        try {
+            RecordNameTemplate.Parse('{BID}').ResolveTemplate(a, lookup);
+        } catch (err) {
+            caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(RecordNameTemplateValidationError);
+        expect((caught as RecordNameTemplateValidationError).Reason).toBe('Cycle');
+    });
+});

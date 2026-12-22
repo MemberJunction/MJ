@@ -289,8 +289,8 @@ export class ResolverBase {
     if (!entityInfo) throw new Error(`Entity ${entityName} not found in metadata`);
 
     const denied = deniedReadFields ?? (
-      entityInfo.FieldLevelSecurityApplies && contextUser
-        ? entityInfo.GetDeniedReadFields(contextUser)
+      entityInfo.EffectiveReadFieldSecurityApplies && contextUser
+        ? entityInfo.GetEffectiveDeniedReadFields(contextUser)
         : null
     );
 
@@ -1492,15 +1492,15 @@ export class ResolverBase {
    * What an entity event may carry to a CloudEvents sink or a log line.
    *
    * The whole row for an entity without field security. For one where it applies (its own flag
-   * or an IS-A ancestor's), and for `MJ: Record Changes` (whose payload columns hold other
+   * or an IS-A ancestor's, or a record-name template column some reader can be denied), and for `MJ: Record Changes` (whose payload columns hold other
    * entities' values), only the primary key and the names of the fields that changed: the sink
    * is outside MemberJunction with no reader to project the row for, and these events fire for
    * server-internal saves too, whose objects hold every column.
    */
   protected EntityEventPayload(baseEntity: BaseEntity, changedFieldNames?: string[]): Record<string, unknown> {
     const entityInfo = baseEntity.EntityInfo;
-    if (!entityInfo?.FieldLevelSecurityApplies && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
-      // fls-guard: entity without field security and not the audit trail; whole row is the documented payload
+    if (!entityInfo?.EffectiveReadFieldSecurityApplies && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo)) {
+      // fls-guard: entity without field security or a withholdable record-name column, and not the audit trail; whole row is the documented payload
       return baseEntity.GetAll();
     }
     return {
@@ -2659,12 +2659,13 @@ export class ResolverBase {
   /**
    * The status message relayed for an entity event: the entity, key and event type. The event's
    * payload is included only when it cannot carry record values: never for a delete (its payload
-   * is the whole deleted row), an entity under field-level security, or `MJ: Record Changes`.
+   * is the whole deleted row), an entity under field-level security or with a withholdable
+   * record-name template column, or `MJ: Record Changes`.
    */
   protected EntityStatusMessage(event: BaseEntityEvent): string {
     const entityInfo = event.baseEntity.EntityInfo;
     const mayCarryPayload = event.type !== 'delete'
-      && !entityInfo.FieldLevelSecurityApplies
+      && !entityInfo.EffectiveReadFieldSecurityApplies
       && !RecordChangeFieldSecurityProjector.IsRecordChangesEntity(entityInfo);
     return JSON.stringify({
       status: 'OK',
@@ -3047,10 +3048,10 @@ export class ResolverBase {
     input: { OldValues___?: Array<{ Key: string; Value: unknown }> } & Record<string, unknown>,
     clientNewValues: Record<string, unknown>
   ): boolean {
-    if (!entityInfo.FieldLevelSecurityApplies || !userInfo) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies || !userInfo) {
       return false;
     }
-    if (entityInfo.GetDeniedReadFields(userInfo).size === 0) {
+    if (entityInfo.GetEffectiveDeniedReadFields(userInfo).size === 0) {
       return false;
     }
     AssertClientInputWritableForUser(entityInfo, clientNewValues, userInfo);

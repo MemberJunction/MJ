@@ -3369,6 +3369,8 @@ const _entityRecordNameDependentsCache = new WeakMap<EntityInfo, RecordNameDepen
 const _entityRecordNameWithheldSurfaceCache = new WeakMap<EntityInfo, RecordNameWithheldSurfaceMemoEntry>();
 const _entityRecordNameWithheldCache = new WeakMap<EntityInfo, WeakMap<UserInfo, RecordNameWithheldMemoEntry>>();
 const _entityRecordNameErrorLogged = new WeakMap<EntityInfo, { generation: number; templateText: string | null }>();
+/** Memo for {@link EntityInfo.GetEffectiveDeniedReadFields}: valid while both underlying sets are the same objects. */
+const _entityEffectiveDeniedReadCache = new WeakMap<EntityInfo, WeakMap<UserInfo, { denied: Set<string>; withheld: Set<string>; union: Set<string> }>>();
 
 
 
@@ -4765,7 +4767,10 @@ export class EntityInfo extends BaseInfo {
      * `MjFormFieldComponent`. The server is the real boundary; a UI that blanked out fields
      * because no user had resolved yet would be worse than one that shows them.
      *
-     * PERFORMANCE: this delegates to {@link GetDeniedReadFields}, which walks every field on the
+     * Answers from {@link GetEffectiveDeniedReadFields}, so a withheld record-name template column
+     * reads as unreadable here exactly as `BaseEntity.Get()` refuses it.
+     *
+     * PERFORMANCE: this delegates to {@link GetEffectiveDeniedReadFields}, which walks every field on the
      * entity. Fine for the handful of chrome reads it exists for; do NOT call it per row in a
      * grid loop — compute the denied set once and test against it.
      *
@@ -4773,10 +4778,10 @@ export class EntityInfo extends BaseInfo {
      * @param user the acting user
      */
     public IsFieldReadableByUser(fieldName: string | null | undefined, user: UserInfo | null | undefined): boolean {
-        if (!this.FieldLevelSecurityApplies || !fieldName || !user) {
+        if (!this.EffectiveReadFieldSecurityApplies || !fieldName || !user) {
             return true;
         }
-        return !this.GetDeniedReadFields(user).has(fieldName.trim().toLowerCase());
+        return !this.GetEffectiveDeniedReadFields(user).has(fieldName.trim().toLowerCase());
     }
 
     /**
@@ -7167,6 +7172,57 @@ export class EntityInfo extends BaseInfo {
     }
 
     /**
+     * The gate every server read-enforcement point checks before it narrows what `user` may see:
+     * field-level security applies ({@link FieldLevelSecurityApplies}), or a record-name-template
+     * column on this entity can be withheld from some user ({@link HasRecordNameWithheldFieldsSurface}).
+     * When false, {@link GetEffectiveDeniedReadFields} is empty for every user. Never throws.
+     */
+    public get EffectiveReadFieldSecurityApplies(): boolean {
+        return this.FieldLevelSecurityApplies || this.HasRecordNameWithheldFieldsSurface;
+    }
+
+    /**
+     * Every field `user` may not read on this entity: {@link GetDeniedReadFields} together with
+     * {@link GetRecordNameWithheldFields}. Lowercased (Name and CodeName), as both sets are.
+     *
+     * Enforcement points read this set, never one half alone, so a record-name template column
+     * is left out of SELECT lists, refused in filters, sorts and searches, and kept out of
+     * hydrated objects exactly as a field-security denial is. Returns one of the two underlying
+     * sets by reference when the other is empty, and otherwise a union memoized per user while
+     * both underlying sets are unchanged. Never throws.
+     */
+    public GetEffectiveDeniedReadFields(user: UserInfo): Set<string> {
+        const denied = this.FieldLevelSecurityApplies ? this.GetDeniedReadFields(user) : new Set<string>();
+        if (!this.HasRecordNameWithheldFieldsSurface) {
+            return denied;
+        }
+        const withheld = this.GetRecordNameWithheldFields(user);
+        if (withheld.size === 0) {
+            return denied;
+        }
+        if (denied.size === 0) {
+            return withheld;
+        }
+        return this.unionDeniedAndWithheld(user, denied, withheld);
+    }
+
+    /** The memoized union behind {@link GetEffectiveDeniedReadFields}. */
+    private unionDeniedAndWithheld(user: UserInfo, denied: Set<string>, withheld: Set<string>): Set<string> {
+        let byUser = _entityEffectiveDeniedReadCache.get(this);
+        if (!byUser) {
+            byUser = new WeakMap();
+            _entityEffectiveDeniedReadCache.set(this, byUser);
+        }
+        const cached = byUser.get(user);
+        if (cached && cached.denied === denied && cached.withheld === withheld) {
+            return cached.union;
+        }
+        const union = new Set<string>([...denied, ...withheld]);
+        byUser.set(user, { denied, withheld, union });
+        return union;
+    }
+
+    /**
      * Lowercased field names (including `CodeName` when it differs) of template-derived columns
      * on this entity that must be withheld from `user`:
      * (a) own template column when {@link RecordNameTemplate.IsWithheldFor} is true;
@@ -7218,6 +7274,36 @@ export class EntityInfo extends BaseInfo {
             withheld,
         });
         return withheld;
+    }
+
+    /**
+     * Lowercased names (and `CodeName`s) of every template-derived column on this entity, whoever
+     * reads it: the own template column plus each FK name column whose target has a template.
+     * The user-independent superset of {@link GetRecordNameWithheldFields}, for artifacts built
+     * once and served to many readers (derived indexes). Empty when there is no such column.
+     */
+    public GetRecordNameDerivedFieldNames(): Set<string> {
+        const derived = new Set<string>();
+        if (!this.HasRecordNameWithheldFieldsSurface) {
+            return derived;
+        }
+        const ownCol = this.RecordNameTemplateColumnName;
+        if (ownCol) {
+            derived.add(ownCol.toLowerCase());
+        }
+        const lookup = this.buildRecordNameLookup(MetadataProviderFor(this));
+        for (const fk of this.ForeignKeys) {
+            const aliasName = fk.RelatedEntityNameFieldMap?.trim();
+            if (!aliasName || !this.lookupEntityForRecordName(lookup, fk.RelatedEntityID)?.HasRecordNameTemplate) {
+                continue;
+            }
+            derived.add(aliasName.toLowerCase());
+            const aliasField = this.FieldByName(aliasName);
+            if (aliasField?.CodeName) {
+                derived.add(aliasField.CodeName.trim().toLowerCase());
+            }
+        }
+        return derived;
     }
 
     private computeRecordNameWithheldFields(
