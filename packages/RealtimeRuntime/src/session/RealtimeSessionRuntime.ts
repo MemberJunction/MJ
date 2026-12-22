@@ -129,6 +129,18 @@ import {
 /** 400 ms debounce prevents flooding `[speaker-turn]` context notes during rapid call crosstalk. */
 const SPEAKER_TURN_NOTE_DEBOUNCE_MS = 400;
 
+/** Owner key for L0 session-lifecycle tools built into {@link RealtimeSessionRuntime}. */
+const RUNTIME_SESSION_TOOLS_OWNER = 'realtime.session-runtime';
+const END_VOICE_CALL_TOOL = 'EndVoiceCall';
+const STOP_SCREEN_SHARE_TOOL = 'StopScreenShare';
+const STOP_CAMERA_TOOL = 'StopCamera';
+/** Brief audio tail after speaking transitions back to listening before hanging up. */
+const END_CALL_DRAIN_GRACE_MS = 350;
+/** Bounded fallback timeout so EndVoiceCall never hangs if no speech event arrives. */
+const END_CALL_MAX_WAIT_MS = 4_500;
+/** Poll interval while waiting for local audio playout buffer to finish draining before hang-up. */
+const END_CALL_AUDIO_POLL_MS = 100;
+
 /**
  * How long teardown waits for the server to acknowledge the recording's terminal request, measured
  * from after `CloseAgentSession`. The terminal is `keepalive`, so it completes even if the page goes
@@ -491,6 +503,12 @@ interface MicrophoneLease {
   Opening: boolean;
   Released: boolean;
   UsesExternalTap: boolean;
+}
+
+/** A microphone opening started ahead of the session's mint, with the lease its start holds. */
+interface PreopenedMicrophone {
+  Lease: MicrophoneLease;
+  Promise: Promise<OpenedMicrophone>;
 }
 
 /**
@@ -1192,10 +1210,24 @@ export class RealtimeSessionRuntime {
    * server-resolved at session start. `null` when absent or unsupported by the server.
    */
   private desktopControlNoteTemplate: string | null = null;
+  private desktopControlNoteFoldedAtMint = false;
+  private endCallPending = false;
+  private endCallDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private endCallMaxTimer: ReturnType<typeof setTimeout> | null = null;
+  private endCallStateSub: Subscription | null = null;
 
   /** Server-resolved desktop-control session note for the active call, or `null` when absent. */
   public get DesktopControlNoteTemplate(): string | null {
     return this.desktopControlNoteTemplate;
+  }
+
+  /**
+   * True when the server-minted system prompt already folded the desktop-control session note
+   * (because `ControlDesktop` was registered at mint and the server returned `DesktopControlNoteTemplate`),
+   * so the host does not need to emit a redundant post-connect `SendContextNote`.
+   */
+  public get DesktopControlNoteFoldedAtMint(): boolean {
+    return this.desktopControlNoteFoldedAtMint;
   }
 
   // ── Browser-side call recording ────────────────────────────────────────────
@@ -1315,8 +1347,10 @@ export class RealtimeSessionRuntime {
   private turnAudioStartCaptured = false;
 
   // ── Delegated-run progress streaming ───────────────────────────────────────
-  /** First spoken update fires no earlier than this long after delegated work starts. */
+  /** First spoken update fires no earlier than this long after delegated work starts when the model already spoke pre-tool audio. */
   private static readonly firstNarrationDelayMs = 5000;
+  /** Short delay for the first spoken update when a slow server tool fires with zero preceding assistant speech (eliminates 5s dead air). */
+  private static readonly silentToolFirstNarrationDelayMs = 400;
   /** Minimum gap between SUBSEQUENT spoken updates (the 7–10s band; floods aggregate). */
   private static readonly narrationIntervalMs = 8000;
   /** Retry delay when the fire moment finds the model busy / audio still playing. */
@@ -1367,8 +1401,17 @@ export class RealtimeSessionRuntime {
   private delegationProgressSub: Subscription | null = null;
   /** Timestamp (ms) of the last narration we triggered; 0 = never. */
   private lastDelegationNarrationAt = 0;
-  /** When the current delegation burst began (first in-flight call); anchors the 5s first update. */
+  /** When the current delegation burst began (first in-flight call); anchors the first update delay. */
   private delegationBurstStartedAt = 0;
+  /**
+   * True after a user utterance starts/finalizes until the assistant emits speech (audio or
+   * transcript) in response. When a slow server tool (`invoke-target-agent`) fires while this is
+   * still `true` and no audio is playing, the first narration delay drops from 5,000ms to 400ms so
+   * the user never sits in 5 seconds of dead air waiting for an unacknowledged tool call.
+   */
+  private userTurnPendingAssistantSpeech = false;
+  /** Snapshot of whether the active delegation burst was preceded by assistant speech (or not tied to an unacknowledged user turn). */
+  private delegationBurstHadPreSpeech = true;
   /** Spoken updates so far in this burst (1-based numbering for the instructions). */
   private narrationCount = 0;
   /** What the model actually SAID for prior updates this burst — chained in so it never repeats itself. */
@@ -1431,6 +1474,11 @@ export class RealtimeSessionRuntime {
   private microphoneLease: MicrophoneLease | null = null;
   /** All hardware microphone leases currently opening or active; `ReleaseMicrophone` runs when the last one releases. */
   private readonly activeMicLeases = new Set<MicrophoneLease>();
+  /**
+   * The microphone the current start opened ahead of its mint and has not taken yet ({@link startPreopenedMicrophone}).
+   * Teardown releases it, so a call that ends or fails before then leaves no live microphone behind.
+   */
+  private preopenedMicrophone: PreopenedMicrophone | null = null;
 
   /**
    * Why the latest session start failed, or `null` when it has not. Each start clears it ({@link beginSessionStart}).
@@ -1877,11 +1925,17 @@ export class RealtimeSessionRuntime {
     const consent = this.beginSessionStart({ agentName, recordingConsent, applicationId, appContext });
     this.sessionConversationId = conversationId ?? null;
     // Captured BEFORE the channels are prepared so the mint carries exactly the snapshot the prologue
-    // resolved, whatever a channel plugin may push in the meantime.
-    const effectiveAppContext = this._appContext$.value;
+    // resolved, whatever a channel plugin may push in the meantime. If a desktop host registered
+    // `ControlDesktop` on Active$→true, include it so the server folds the desktop-control note into
+    // the minted system prompt instead of requiring a post-connect SendContextNote.
+    const effectiveAppContext = this.buildMintAppContext(this._appContext$.value);
 
     const mergedHostNarrowing = this.resolveStartHostNarrowing(options);
     const hostNarrowingJson = mergedHostNarrowing ? JSON.stringify(mergedHostNarrowing) : null;
+
+    // Start opening the microphone in parallel with channel scoping + server mint so getUserMedia
+    // latency overlaps the mint network RTT instead of sitting serially behind it.
+    const preopenedMic = options?.ExternalAudioTap ? null : this.startPreopenedMicrophone();
 
     let session: StartRealtimeClientSessionResult;
     try {
@@ -1941,6 +1995,7 @@ export class RealtimeSessionRuntime {
       OutputMode: options?.OutputMode,
       ListenOnly: options?.ListenOnly,
       HostNarrowing: mergedHostNarrowing ?? undefined,
+      PreopenedMic: preopenedMic,
     });
   }
 
@@ -2064,6 +2119,7 @@ export class RealtimeSessionRuntime {
       this._agentName$.next(options.agentName);
     }
     this.resetState();
+    this.registerBuiltinSessionTools();
     this._active$.next(true);
     this.setConnectionState('connecting');
     // A drain the constructor deferred (no provider/transport yet) gets its second chance here, and
@@ -2096,6 +2152,7 @@ export class RealtimeSessionRuntime {
       OutputMode?: RealtimeOutputMode;
       ListenOnly?: RealtimeListenOnlyOptions;
       HostNarrowing?: RealtimeHostNarrowing;
+      PreopenedMic?: PreopenedMicrophone | null;
     }
   ): Promise<void> {
     try {
@@ -2125,6 +2182,9 @@ export class RealtimeSessionRuntime {
       this.firstUserTranscript = null;
       this.narrationTemplate = session.NarrationInstructionsTemplate ?? null;
       this.desktopControlNoteTemplate = session.DesktopControlNoteTemplate ?? null;
+      this.desktopControlNoteFoldedAtMint =
+        this.appToolRegistry.Find('ControlDesktop') !== undefined &&
+        Boolean(session.DesktopControlNoteTemplate?.trim());
       this._modelName$.next(session.ModelName ?? null);
       // Resume continuity: rehydrate channel plugins from the PRIOR session's saved states
       // (e.g. the whiteboard) BEFORE any surface binds — tolerant, never blocks the start.
@@ -2140,7 +2200,8 @@ export class RealtimeSessionRuntime {
       // abandoned start releases what it just acquired instead of leaving a live microphone and a live
       // call behind it, and reports nothing to a host that has ended the call.
       const externalTap = runtimeModeOptions?.ExternalAudioTap ?? null;
-      const lease: MicrophoneLease = {
+      const preopened = runtimeModeOptions?.PreopenedMic ?? null;
+      const lease: MicrophoneLease = preopened?.Lease ?? {
         Opening: false,
         Released: false,
         UsesExternalTap: Boolean(externalTap),
@@ -2165,12 +2226,10 @@ export class RealtimeSessionRuntime {
       } else {
         this.usingExternalAudioTap = false;
         this.externalAudioTap = null;
-        lease.Opening = true;
-        this.microphoneLease = lease;
-        this.activeMicLeases.add(lease);
-        const microphone = await this.openMicrophone().finally(() => {
-          lease.Opening = false;
-        });
+        const microphone = await (preopened?.Promise ?? this.openLeasedMicrophone(lease));
+        if (this.preopenedMicrophone === preopened) {
+          this.preopenedMicrophone = null;
+        }
         owned.LocalMedia = microphone.LocalMedia;
         owned.LocalStream = microphone.Stream;
         if (this.startGeneration !== generation) {
@@ -2337,9 +2396,86 @@ export class RealtimeSessionRuntime {
   }
 
   /**
-   * Opens the user's microphone through the host's controller when available, otherwise through
-   * {@link IRealtimeMediaHost.AcquireMicrophone}. Returns a result object so the caller can check
-   * generation ownership before binding streams or reporting errors.
+   * Starts opening the microphone in parallel with session minting. The start takes it once the session is minted;
+   * until then teardown releases it.
+   */
+  private startPreopenedMicrophone(): PreopenedMicrophone {
+    const lease: MicrophoneLease = { Opening: false, Released: false, UsesExternalTap: false };
+    const preopened: PreopenedMicrophone = { Lease: lease, Promise: this.openLeasedMicrophone(lease) };
+    this.preopenedMicrophone = preopened;
+    return preopened;
+  }
+
+  /** Opens the microphone under `lease`, whose release waits until the opening returns. */
+  private openLeasedMicrophone(lease: MicrophoneLease): Promise<OpenedMicrophone> {
+    lease.Opening = true;
+    this.microphoneLease = lease;
+    this.activeMicLeases.add(lease);
+    return this.openMicrophone().finally(() => {
+      lease.Opening = false;
+    });
+  }
+
+  /**
+   * Stops a pre-opened microphone once its opening returns and hands it back to the host. Touches only what that
+   * opening owns, and releases it at most once.
+   */
+  private async releasePreopenedMicrophone(preopened: PreopenedMicrophone): Promise<void> {
+    if (this.preopenedMicrophone === preopened) {
+      this.preopenedMicrophone = null;
+    }
+    const microphone = await preopened.Promise.catch(() => null);
+    if (microphone?.LocalMedia) {
+      this.closeLocalMediaBinding(microphone.LocalMedia);
+    }
+    microphone?.Stream?.getTracks().forEach((t) => t.stop());
+    if (this.microphoneLease === preopened.Lease) {
+      this.microphoneLease = null;
+    }
+    await this.releaseMicrophoneLease(preopened.Lease);
+  }
+
+  /**
+   * Enriches the mint-time app-context snapshot with `ControlDesktop` when a desktop host has
+   * already registered it in {@link appToolRegistry}, so the server detects desktop-control
+   * capability at mint and folds the static desktop-control note into `systemInstruction`.
+   * Leaves non-desktop sessions untouched.
+   */
+  private buildMintAppContext(baseContext: AppContextSnapshot | null): AppContextSnapshot | null {
+    const desktopTool = this.appToolRegistry.Find('ControlDesktop');
+    if (!desktopTool) {
+      return baseContext;
+    }
+    const existingTools = baseContext?.Capabilities?.Tools ?? [];
+    if (existingTools.some((t) => t.Name === 'ControlDesktop')) {
+      return baseContext;
+    }
+    const desktopMeta: ClientToolMetadata = {
+      Name: desktopTool.Name,
+      Description: desktopTool.Description ?? '',
+      InputSchema: desktopTool.InputSchema ?? {},
+      Category: desktopTool.Category,
+    };
+    const fallbackSnapshot: AppContextSnapshot = baseContext ?? {
+      App: { Name: 'MemberJunction Desktop', Description: 'MemberJunction Desktop application' },
+      ActiveNavItem: { Name: 'Desktop', Description: '' },
+      OtherNavItems: [],
+      User: { Name: '', Roles: [] },
+    };
+    return {
+      ...fallbackSnapshot,
+      Capabilities: {
+        ...(fallbackSnapshot.Capabilities ?? {}),
+        Tools: [...existingTools, desktopMeta],
+      },
+    };
+  }
+
+  /**
+   * Opens the user's microphone: through the host's controller when it offers one, otherwise through
+   * {@link IRealtimeMediaHost.AcquireMicrophone}. A failure is returned rather than thrown, so the caller can
+   * first check whether the start was abandoned meanwhile (a teardown disposes the controller, which fails a
+   * start still in flight) and unwind quietly instead of reporting an error nobody is waiting for.
    */
   private async openMicrophone(): Promise<OpenedMicrophone> {
     const controller = this.mediaHost.CreateLocalMediaController?.() ?? null;
@@ -2477,6 +2613,7 @@ export class RealtimeSessionRuntime {
       Host: this.mediaHost,
       CreateSampler: this.hostFrameSampler(),
       OnFrameAccepted: kind => this.refreshCaptureOffers(kind),
+      OnFrameSkipped: kind => this.refreshCaptureOffers(undefined, kind),
       Admit: (kind) => this.admitCapture(kind),
       CameraCheck: cameraCheck,
     });
@@ -2510,10 +2647,10 @@ export class RealtimeSessionRuntime {
   }
 
   /** Works out which captures the call offers ({@link CaptureOffers$}) and publishes a change. */
-  private refreshCaptureOffers(accepted?: RealtimeCaptureKind): void {
+  private refreshCaptureOffers(accepted?: RealtimeCaptureKind, skipped?: RealtimeCaptureKind): void {
     // A call may end before video observation was installed. Never create an arbiter during teardown.
     const sources = this.client && this.stopWatchingVideoSources ? VideoSourceArbiter.ForSink(this.client).GetSources() : [];
-    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted);
+    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted, skipped);
     const { Camera, Screen } = this.captureCapabilities.State.value;
     const current = this._captureOffers$.value;
     if (Camera.Offered !== current.Camera || Screen.Offered !== current.Screen) {
@@ -2667,6 +2804,28 @@ export class RealtimeSessionRuntime {
   }
 
   /**
+   * Pauses periodic ambient screen-share frame sends without stopping the active display share
+   * (e.g. while an autonomous desktop-control goal executes its own high-res vision loop).
+   * {@link ForceSendScreenFrame} still sends a fresh frame immediately while paused.
+   */
+  public PauseAmbientScreenCapture(): void {
+    this.captures?.SetScreenAmbientPaused(true);
+  }
+
+  /** Resumes periodic ambient screen-share frame sends after {@link PauseAmbientScreenCapture}. */
+  public ResumeAmbientScreenCapture(): void {
+    this.captures?.SetScreenAmbientPaused(false);
+  }
+
+  /**
+   * Immediately captures and sends one fresh screen-share frame without waiting for the next 3s
+   * interval tick (still subject to provider rate pacing). Returns `true` if the frame was accepted.
+   */
+  public ForceSendScreenFrame(): boolean {
+    return this.captures?.ForceSendScreenFrame() ?? false;
+  }
+
+  /**
    * Why the latest session start failed, or `null` when it has not failed or none has run.
    *
    * Read it when {@link ConnectionState$} reports `'error'`, to tell a denied microphone apart from
@@ -2756,6 +2915,7 @@ export class RealtimeSessionRuntime {
     if (!this.SupportsTextInput || client.SendText(trimmed) === false) {
       return;
     }
+    this.userTurnPendingAssistantSpeech = true;
     if (this._connectionState$.value === 'listening') {
       this.setConnectionState('thinking');
     }
@@ -4590,6 +4750,135 @@ export class RealtimeSessionRuntime {
   }
 
   /**
+   * Registers built-in L0 session-lifecycle actions (`EndVoiceCall`, `StopScreenShare`, `StopCamera`)
+   * so every realtime host (Web, Desktop, Mobile, Extension, RealtimeWidget) gets voice hang-up and
+   * capture-stop automatically without duplicating L2 host shims.
+   */
+  private registerBuiltinSessionTools(): void {
+    this.RegisterAppClientTools(
+      [
+        {
+          Name: END_VOICE_CALL_TOOL,
+          Description:
+            'End and hang up the active voice call cleanly after saying a brief goodbye. ' +
+            'Only invoke ContextTool with { action: "EndVoiceCall" } (no target field) when the user explicitly asks to end or hang up the audio call.',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.requestEndVoiceCall(),
+        },
+        {
+          Name: STOP_SCREEN_SHARE_TOOL,
+          Description:
+            'Stop sharing the user’s screen when the user asks or the screen-sharing task is finished. ' +
+            'Invoke ContextTool with { action: "StopScreenShare" } (no target field).',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.handleStopCaptureTool('screen'),
+        },
+        {
+          Name: STOP_CAMERA_TOOL,
+          Description:
+            'Turn off the user’s camera when the user asks or the camera task is finished. ' +
+            'Invoke ContextTool with { action: "StopCamera" } (no target field).',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.handleStopCaptureTool('camera'),
+        },
+      ],
+      RUNTIME_SESSION_TOOLS_OWNER
+    );
+  }
+
+  /** Unregisters the built-in L0 session-lifecycle actions when the session ends. */
+  private unregisterBuiltinSessionTools(): void {
+    this.UnregisterAppClientTools(RUNTIME_SESSION_TOOLS_OWNER);
+  }
+
+  /** Stops the requested capture kind from an L0 voice session tool call. */
+  private handleStopCaptureTool(kind: RealtimeCaptureKind): Record<string, unknown> {
+    if (kind === 'screen') {
+      const wasActive = this._captures$.value.Screen.Status !== 'off';
+      this.StopScreenShare();
+      return {
+        Success: true,
+        ScreenShareActive: false,
+        Message: wasActive ? 'Stopped screen sharing.' : 'Screen sharing was already off.',
+      };
+    }
+    const wasActive = this._captures$.value.Camera.Status !== 'off';
+    this.StopCamera();
+    return {
+      Success: true,
+      CameraActive: false,
+      Message: wasActive ? 'Stopped camera.' : 'Camera was already off.',
+    };
+  }
+
+  /**
+   * Schedules a graceful voice hang-up after the agent finishes speaking its goodbye.
+   * Waits for `speaking → listening` plus {@link END_CALL_DRAIN_GRACE_MS} and confirms
+   * `!this.client?.IsAudioPlaying`, bounded by {@link END_CALL_MAX_WAIT_MS}.
+   */
+  private requestEndVoiceCall(): Record<string, unknown> {
+    if (!this.endCallPending) {
+      this.endCallPending = true;
+      let sawSpeaking = this._connectionState$.value === 'speaking';
+      const finish = (): void => {
+        if (!this.endCallPending) {
+          return;
+        }
+        this.clearPendingEndCall();
+        void this.EndRealtimeSession('explicit');
+      };
+      const waitForAudioDrain = (): void => {
+        if (!this.endCallPending) {
+          return;
+        }
+        if (this.client?.IsAudioPlaying) {
+          this.endCallDrainTimer = setTimeout(waitForAudioDrain, END_CALL_AUDIO_POLL_MS);
+          return;
+        }
+        finish();
+      };
+      this.endCallStateSub = this._connectionState$.subscribe((state) => {
+        if (state === 'speaking') {
+          sawSpeaking = true;
+          if (this.endCallDrainTimer) {
+            clearTimeout(this.endCallDrainTimer);
+            this.endCallDrainTimer = null;
+          }
+        } else if (sawSpeaking && state === 'listening') {
+          if (this.endCallDrainTimer) {
+            clearTimeout(this.endCallDrainTimer);
+          }
+          this.endCallDrainTimer = setTimeout(waitForAudioDrain, END_CALL_DRAIN_GRACE_MS);
+        }
+      });
+      this.endCallMaxTimer = setTimeout(finish, END_CALL_MAX_WAIT_MS);
+    }
+    return {
+      Success: true,
+      EndingCall: true,
+      Message: 'Say a brief goodbye; the call will end as soon as you finish speaking.',
+    };
+  }
+
+  /** Clears any pending graceful hang-up timers and state subscriptions. */
+  private clearPendingEndCall(): void {
+    this.endCallPending = false;
+    if (this.endCallDrainTimer) {
+      clearTimeout(this.endCallDrainTimer);
+      this.endCallDrainTimer = null;
+    }
+    if (this.endCallMaxTimer) {
+      clearTimeout(this.endCallMaxTimer);
+      this.endCallMaxTimer = null;
+    }
+    this.endCallStateSub?.unsubscribe();
+    this.endCallStateSub = null;
+  }
+
+  /**
    * The client tools in effect right now, resolved through the same unified resolver the server uses
    * (`override → session → app → static`, first match wins): the host's registered tools (described
    * by the manifest the host streams when it did not describe them itself) first, then the app and
@@ -5180,6 +5469,9 @@ export class RealtimeSessionRuntime {
   private onClientStateChange(state: RealtimeClientState): void {
     const mapped = this.mapClientState(state);
     if (mapped) {
+      if (mapped === 'speaking') {
+        this.userTurnPendingAssistantSpeech = false;
+      }
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
       this.flushFocusedChannelNote();
@@ -5244,11 +5536,15 @@ export class RealtimeSessionRuntime {
       // silence gap is timed where its audio really is — not inherited from the prior
       // turn's end. Narration interims are ephemeral and excluded (Kind guard inside).
       this.markTurnAudioStart(transcript.Kind);
+      if (transcript.Role === 'Assistant') {
+        this.userTurnPendingAssistantSpeech = false;
+      }
       if (transcript.Role === 'User') {
         if (!this.hasActiveInterimUserCaption) {
           if (transcript.Text.trim().length === 0) {
             return;
           }
+          this.userTurnPendingAssistantSpeech = true;
           this.hasActiveInterimUserCaption = true;
           this.pendingUserCaption = transcript.Text;
           this.appendCaption({ Role: 'User', Text: this.pendingUserCaption });
@@ -5265,6 +5561,7 @@ export class RealtimeSessionRuntime {
       this.releaseUserSpeechStart(transcript.ItemId);
     }
     if (transcript.Role === 'Assistant') {
+      this.userTurnPendingAssistantSpeech = false;
       this.hasActiveInterimUserCaption = false;
       this.pendingUserCaption = '';
       if (transcript.Kind === 'narration') {
@@ -5360,6 +5657,7 @@ export class RealtimeSessionRuntime {
    * fallback (keeping the first onset unless {@link userSpeechStartSuperseded} is set).
    */
   private markUserSpeechStart(itemId?: string): void {
+    this.userTurnPendingAssistantSpeech = true;
     if (itemId !== undefined && itemId.length > 0) {
       if (this.userSpeechStartByItemId.has(itemId)) {
         return;
@@ -5461,6 +5759,7 @@ export class RealtimeSessionRuntime {
     if (transcript.trim().length === 0) {
       return;
     }
+    this.userTurnPendingAssistantSpeech = true;
     if (this.firstUserTranscript === null) {
       // First spoken user utterance — the naming seed for a session-created conversation.
       this.firstUserTranscript = transcript;
@@ -5518,6 +5817,8 @@ export class RealtimeSessionRuntime {
       // faster first-update path, which read as "no debounce") and spokenNarrations
       // (so the story never repeats across closely-spaced calls).
       this.delegationBurstStartedAt = Date.now();
+      this.delegationBurstHadPreSpeech = !this.userTurnPendingAssistantSpeech || (this.client?.IsAudioPlaying ?? false);
+      this.userTurnPendingAssistantSpeech = false;
       this.narrationCount = 0;
       this.pendingNarrationMessages = [];
       this.lastNarratedTail = '';
@@ -6253,14 +6554,18 @@ export class RealtimeSessionRuntime {
 
   /**
    * ms until the next spoken update is allowed. Two constraints, BOTH enforced:
-   * - first update of a burst: no earlier than ~5s after the burst started;
+   * - first update of a burst: ~5s when the model already spoke pre-tool audio, or ~400ms when a
+   *   slow server tool fired silently with zero preceding assistant speech (prevents 5s dead air);
    * - ~8s since the last spoken update, SESSION-global — so sequential tool calls
    *   that reset the burst can never narrate faster than the interval.
    */
   private nextNarrationDelayMs(): number {
     const now = Date.now();
+    const firstDelay = this.delegationBurstHadPreSpeech
+      ? RealtimeSessionRuntime.firstNarrationDelayMs
+      : RealtimeSessionRuntime.silentToolFirstNarrationDelayMs;
     const firstAnchor = this.narrationCount === 0
-      ? this.delegationBurstStartedAt + RealtimeSessionRuntime.firstNarrationDelayMs
+      ? this.delegationBurstStartedAt + firstDelay
       : 0;
     const spacingFloor = this.lastDelegationNarrationAt > 0
       ? this.lastDelegationNarrationAt + RealtimeSessionRuntime.narrationIntervalMs
@@ -6387,6 +6692,7 @@ export class RealtimeSessionRuntime {
   private async releaseCallResources(end: SessionEndReason): Promise<void> {
     // First: stop asserting liveness. A pulse racing the close would re-stamp LastActiveAt on a
     // session we are deliberately ending, leaving an Idle row the janitor then has to age out.
+    this.clearPendingEndCall();
     this.stopLivenessPulse();
     this.teardownDelegationProgress();
     this.stopSessionEvents();
@@ -6423,8 +6729,15 @@ export class RealtimeSessionRuntime {
     // Hand the platform back whatever opening the microphone changed. Stopping the tracks is not
     // the same thing: iOS, for instance, is put into a record-and-play audio category for the call,
     // and leaving it there changes the route and volume behaviour of every sound the app makes
-    // afterwards. A microphone still opening is left to its start, which releases it once the
-    // opening returns ({@link microphoneLease}).
+    // afterwards. A microphone still opening is released once the opening returns: by this teardown
+    // when the start has not taken it yet, otherwise by its start ({@link microphoneLease}).
+    const preopened = this.preopenedMicrophone;
+    if (preopened) {
+      const released = this.releasePreopenedMicrophone(preopened);
+      if (!preopened.Lease.Opening) {
+        await released;
+      }
+    }
     const lease = this.microphoneLease;
     if (lease) {
       this.microphoneLease = null;
@@ -6480,6 +6793,8 @@ export class RealtimeSessionRuntime {
     this.sessionClockStartMs = null;
     this.narrationTemplate = null;
     this.desktopControlNoteTemplate = null;
+    this.desktopControlNoteFoldedAtMint = false;
+    this.unregisterBuiltinSessionTools();
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();
     this._inFlightClientTools$.next([]);
@@ -6557,6 +6872,10 @@ export class RealtimeSessionRuntime {
 
   /** Resets reactive + internal state at the start of a session. */
   private resetState(): void {
+    this.clearPendingEndCall();
+    this.desktopControlNoteFoldedAtMint = false;
+    this.userTurnPendingAssistantSpeech = false;
+    this.delegationBurstHadPreSpeech = true;
     this._captions$.next([]);
     this.pendingUserCaption = '';
     this.hasActiveInterimUserCaption = false;

@@ -74,12 +74,7 @@ export function SerializeDesktopControlState(snapshot: DesktopControlStateSnapsh
         PendingAuditCount: snapshot.PendingAuditCount,
     };
     if (snapshot.SharedDisplayBounds) {
-        obj.SharedDisplayBounds = {
-            X: snapshot.SharedDisplayBounds.X,
-            Y: snapshot.SharedDisplayBounds.Y,
-            Width: snapshot.SharedDisplayBounds.Width,
-            Height: snapshot.SharedDisplayBounds.Height,
-        };
+        obj.SharedDisplayBounds = serializeDisplayBoundsRecord(snapshot.SharedDisplayBounds);
     }
     if (snapshot.LastTransitionReason !== undefined) {
         obj.LastTransitionReason = snapshot.LastTransitionReason;
@@ -244,12 +239,7 @@ export function SerializeDesktopControlActionResult(result: DesktopControlAction
         obj.AccessibilityTree = result.AccessibilityTree ? serializeAccessibilityNode(result.AccessibilityTree) : null;
     }
     if (result.SharedDisplayBounds) {
-        obj.SharedDisplayBounds = {
-            X: result.SharedDisplayBounds.X,
-            Y: result.SharedDisplayBounds.Y,
-            Width: result.SharedDisplayBounds.Width,
-            Height: result.SharedDisplayBounds.Height,
-        };
+        obj.SharedDisplayBounds = serializeDisplayBoundsRecord(result.SharedDisplayBounds);
     }
     return obj;
 }
@@ -292,6 +282,29 @@ function serializeActiveWindowInfo(info: DesktopActiveWindowInfo): JsonObject {
     return obj;
 }
 
+function serializeDisplayBoundsRecord(bounds: {
+    readonly X: number;
+    readonly Y: number;
+    readonly Width: number;
+    readonly Height: number;
+    readonly ScaleFactor?: number;
+    readonly DisplayId?: string;
+}): JsonObject {
+    const out: JsonObject = {
+        X: bounds.X,
+        Y: bounds.Y,
+        Width: bounds.Width,
+        Height: bounds.Height,
+    };
+    if (bounds.ScaleFactor !== undefined) {
+        out.ScaleFactor = bounds.ScaleFactor;
+    }
+    if (bounds.DisplayId !== undefined) {
+        out.DisplayId = bounds.DisplayId;
+    }
+    return out;
+}
+
 function serializeAccessibilityNode(node: DesktopAccessibilityNode): JsonObject {
     const obj: JsonObject = {
         Role: node.Role,
@@ -302,8 +315,20 @@ function serializeAccessibilityNode(node: DesktopAccessibilityNode): JsonObject 
     if (node.Name !== undefined) {
         obj.Name = node.Name;
     }
+    if (node.Description !== undefined) {
+        obj.Description = node.Description;
+    }
     if (node.Value !== undefined) {
         obj.Value = node.Value;
+    }
+    if (node.Enabled !== undefined) {
+        obj.Enabled = node.Enabled;
+    }
+    if (node.Focused !== undefined) {
+        obj.Focused = node.Focused;
+    }
+    if (node.Selected !== undefined) {
+        obj.Selected = node.Selected;
     }
     if (node.IsPasswordField !== undefined) {
         obj.IsPasswordField = node.IsPasswordField;

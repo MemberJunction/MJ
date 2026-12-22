@@ -14,6 +14,7 @@ import {
     RealtimeSessionRuntime,
     type INotetakerAudioTap,
     type IRealtimeMediaHost,
+    type IRealtimeSessionLauncher,
     type NotetakerActiveSpeaker,
     type NotetakerAudioFrameEvent,
     type NotetakerSpeakerActivityEvent,
@@ -442,6 +443,112 @@ describe('RealtimeSessionRuntime lifecycle race safety', () => {
         await runtime.EndRealtimeSession();
         // Session 2 used externalAudioTap so ReleaseMicrophone must not be called for it
         expect(releaseCalls).toBe(1);
+    });
+
+    describe('the microphone opened ahead of the mint', () => {
+        /** A launcher whose mints wait until the test settles them. */
+        class HeldLauncher implements IRealtimeSessionLauncher {
+            public readonly Mints: Deferred<StartRealtimeClientSessionResult>[] = [];
+            public Launch(): Promise<StartRealtimeClientSessionResult> {
+                const mint = new Deferred<StartRealtimeClientSessionResult>();
+                this.Mints.push(mint);
+                return mint.Promise;
+            }
+        }
+
+        /** A host without a media controller that logs each opening and release, and can hold an opening. */
+        class LoggingHost implements IRealtimeMediaHost {
+            public readonly Events: string[] = [];
+            public readonly Streams: FakeStream[] = [];
+            public Gate: Deferred<void> | null = null;
+            public async AcquireMicrophone(): Promise<MediaStream> {
+                await this.Gate?.Promise;
+                const stream = new FakeStream();
+                this.Streams.push(stream);
+                this.Events.push('opened');
+                return stream as unknown as MediaStream;
+            }
+            public async ReleaseMicrophone(): Promise<void> {
+                this.Events.push(this.Streams.every((s) => s.Track?.Stopped) ? 'released' : 'released while live');
+            }
+        }
+
+        function build() {
+            const host = new LoggingHost();
+            const launcher = new HeldLauncher();
+            const runtime = new RealtimeSessionRuntime(host);
+            runtime.Provider = new FakeProvider() as unknown as IMetadataProvider;
+            runtime.Launcher = launcher;
+            return { host, launcher, runtime };
+        }
+
+        const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+        it('is stopped as soon as the call ends, while the mint is still pending', async () => {
+            const { host, launcher, runtime } = build();
+            const starting = runtime.StartRealtimeSession('agent-1');
+            await flush();
+            expect(host.Events).toEqual(['opened']);
+
+            await runtime.EndRealtimeSession();
+            expect(host.Streams[0].Track?.Stopped).toBe(true);
+            expect(host.Events).toEqual(['opened', 'released']);
+
+            launcher.Mints[0].Resolve(minted('s1'));
+            await starting;
+            expect(host.Events).toEqual(['opened', 'released']);
+        });
+
+        it('is stopped when it opens after the call ended, while the mint is still pending', async () => {
+            const { host, launcher, runtime } = build();
+            host.Gate = new Deferred<void>();
+            const starting = runtime.StartRealtimeSession('agent-1');
+            await flush();
+            await runtime.EndRealtimeSession();
+            expect(host.Events).toEqual([]);
+
+            host.Gate.Resolve();
+            await flush();
+            expect(host.Events).toEqual(['opened', 'released']);
+
+            launcher.Mints[0].Resolve(minted('s1'));
+            await starting;
+            expect(host.Events).toEqual(['opened', 'released']);
+        });
+
+        it('is stopped when the start fails before it takes the microphone', async () => {
+            const { host, launcher, runtime } = build();
+            const starting = runtime.StartRealtimeSession('agent-1');
+            await flush();
+            launcher.Mints[0].Resolve({ ...minted('s1'), Provider: 'no-such-provider' });
+            await starting;
+
+            expect(runtime.LastStartError).not.toBeNull();
+            expect(host.Streams[0].Track?.Stopped).toBe(true);
+            expect(host.Events).toEqual(['opened', 'released']);
+        });
+
+        it('leaves later calls their own release when a start failed while the microphone was opening', async () => {
+            const { host, launcher, runtime } = build();
+            const gate = new Deferred<void>();
+            host.Gate = gate;
+            const failing = runtime.StartRealtimeSession('agent-1');
+            await flush();
+            launcher.Mints[0].Resolve({ ...minted('s1'), Provider: 'no-such-provider' });
+            await failing;
+            gate.Resolve();
+            await flush();
+            expect(host.Events).toEqual(['opened', 'released']);
+
+            host.Gate = null;
+            const working = runtime.StartRealtimeSession('agent-1');
+            await flush();
+            launcher.Mints[1].Resolve(minted('s2'));
+            await working;
+            expect(runtime.IsActive).toBe(true);
+            await runtime.EndRealtimeSession();
+            expect(host.Events).toEqual(['opened', 'released', 'opened', 'released']);
+        });
     });
 
     it('ignores late callbacks from a previous BaseRealtimeClient while a newer session is live', async () => {

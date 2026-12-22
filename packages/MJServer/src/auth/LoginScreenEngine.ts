@@ -44,11 +44,17 @@ const MAX_APP_SLUG_LENGTH = 120; // Matches MJ: Brands.Slug nvarchar(120) column
 /** Bounds public display names to prevent oversized pre-auth payloads. */
 const MAX_DISPLAY_NAME_LENGTH = 120; // Bounds public display name length for pre-auth UI chrome
 
+/** Standard safe URL length ceiling matching MAX_POLICY_URL_LENGTH for pre-auth discovery payloads. */
+const MAX_PUBLIC_EXPLORER_URL_LENGTH = 2048; // Standard safe URL length ceiling for pre-auth Explorer URL discovery
+
 /** Strict allowlist for `?appSlug=` values: lowercase alphanumeric with internal hyphens/underscores. */
 const APP_SLUG_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,118}[a-z0-9])?$/;
 
 /** Strips ASCII control characters and HTML angle brackets from public display names. */
 const UNSAFE_DISPLAY_NAME_CHARS = /[\u0000-\u001f\u007f<>]/g;
+
+/** Loopback hostnames permitted to use plain `http://` for local development. */
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 
 /** What the legacy projection returns when there is no default theme, or it cannot be read. */
 export const EMPTY_PUBLIC_LOGIN_SCREEN: Readonly<PublicLoginScreen> = {
@@ -80,6 +86,8 @@ export interface ScopedPublicLoginScreen extends PublicLoginScreen {
   DisplayName: string | null;
   /** Active, client-visible auth providers for the pre-auth login picker. */
   AuthProviders: PublicAuthProviderInfo[];
+  /** Normalized public MJ Explorer base URL from `MJ_EXPLORER_URL`, or `null` when unset/invalid. */
+  ExplorerUrl: string | null;
 }
 
 /** What `GET /auth/login-screen` serves when no theme matches or on error/rate-limit. */
@@ -87,6 +95,7 @@ export const EMPTY_SCOPED_PUBLIC_LOGIN_SCREEN: Readonly<ScopedPublicLoginScreen>
   ...EMPTY_PUBLIC_LOGIN_SCREEN,
   DisplayName: null,
   AuthProviders: [],
+  ExplorerUrl: null,
 };
 
 /**
@@ -170,6 +179,78 @@ export function SanitizePublicDisplayName(raw: unknown): string | null {
   }
   const cleaned = raw.replace(UNSAFE_DISPLAY_NAME_CHARS, '').trim().slice(0, MAX_DISPLAY_NAME_LENGTH);
   return cleaned.length > 0 ? cleaned : null;
+}
+
+/**
+ * Validates and normalizes a public MJ Explorer URL (typically from `MJ_EXPLORER_URL`) for
+ * unauthenticated pre-auth discovery payloads (`GET /auth/login-screen`, `GET /client-version-policy`).
+ *
+ * Accepts only `https://` or loopback `http://` (`localhost`, `127.0.0.1`, `[::1]`). Rejects
+ * empty/whitespace values, wildcards, control characters, backslashes, embedded credentials,
+ * non-http(s) schemes, non-loopback `http://`, and URLs exceeding {@link MAX_PUBLIC_EXPLORER_URL_LENGTH}.
+ * Preserves the normalized origin and optional base path without trailing slashes, dropping query
+ * strings and hash fragments.
+ */
+export function NormalizePublicExplorerUrl(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') {
+    return null;
+  }
+  const trimmed = rawUrl.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_PUBLIC_EXPLORER_URL_LENGTH ||
+    trimmed.includes('*') ||
+    trimmed.includes('\\') ||
+    hasControlChar(trimmed)
+  ) {
+    return null;
+  }
+  if (hasAuthorityUserinfo(trimmed)) {
+    return null;
+  }
+  return parseAndFormatExplorerUrl(trimmed);
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasAuthorityUserinfo(rawUrl: string): boolean {
+  const schemeEnd = rawUrl.indexOf('://');
+  if (schemeEnd === -1) {
+    return true;
+  }
+  const afterScheme = rawUrl.slice(schemeEnd + 3);
+  const authorityEnd = afterScheme.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? afterScheme : afterScheme.slice(0, authorityEnd);
+  return authority.includes('@');
+}
+
+function parseAndFormatExplorerUrl(trimmed: string): string | null {
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username.length > 0 || parsed.password.length > 0 || parsed.origin === 'null') {
+      return null;
+    }
+    const protocol = parsed.protocol.toLowerCase();
+    const isAllowed =
+      protocol === 'https:' ||
+      (protocol === 'http:' && LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase()));
+    if (!isAllowed) {
+      return null;
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const normalized = `${parsed.origin}${cleanPath}`;
+    return normalized.length <= MAX_PUBLIC_EXPLORER_URL_LENGTH ? normalized : null;
+  } catch {
+    return null;
+  }
 }
 
 function readHeaderValue(
@@ -268,11 +349,15 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
    * result through {@link SanitizePublicLoginScreen} so only strictly safe, public branding
    * fields leave the server.
    */
-  public async ResolvePublicLoginScreen(scope?: LoginScreenScope): Promise<ScopedPublicLoginScreen> {
+  public async ResolvePublicLoginScreen(
+    scope?: LoginScreenScope,
+    env: Readonly<Record<string, string | undefined>> = process.env,
+  ): Promise<ScopedPublicLoginScreen> {
     const target = this.resolveScopeTarget(scope);
     const screen = await this.resolveBrandingForTarget(target);
     const authProviders = this.getPublicAuthProviders(target.PreferredAuthProvider);
     const displayName = SanitizePublicDisplayName(target.DisplayName ?? screen.ThemeName);
+    const explorerUrl = NormalizePublicExplorerUrl(env['MJ_EXPLORER_URL']);
     return {
       ThemeName: SanitizePublicDisplayName(screen.ThemeName),
       Design: screen.Design,
@@ -280,6 +365,7 @@ export class LoginScreenEngine extends BaseEngine<LoginScreenEngine> {
       Logos: screen.Logos,
       DisplayName: displayName,
       AuthProviders: authProviders,
+      ExplorerUrl: explorerUrl,
     };
   }
 

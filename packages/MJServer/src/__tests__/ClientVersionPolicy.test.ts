@@ -116,6 +116,7 @@ describe('EvaluateClientVersionPolicy', () => {
       releaseNotesUrl: 'https://releases.acme-assoc.org/notes',
       forceUpdate: true,
       message: 'Upgrade to Acme Member Hub 6.3.0+ for security updates.',
+      explorerUrl: null,
     });
   });
 
@@ -131,6 +132,7 @@ describe('EvaluateClientVersionPolicy', () => {
       releaseNotesUrl: 'https://releases.acme-assoc.org/notes',
       forceUpdate: false,
       message: 'Version 6.3.5 is available.',
+      explorerUrl: null,
     });
   });
 
@@ -233,6 +235,7 @@ describe('GET /client-version-policy HTTP router', () => {
         releaseNotesUrl: 'https://releases.acme-assoc.org/android',
         forceUpdate: true,
         message: 'Please update from Google Play.',
+        explorerUrl: null,
       });
     });
   });

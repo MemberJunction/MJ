@@ -1,5 +1,10 @@
 <div class="shell-container" [class.shell-container--loading]="loading" [class.tabs-visible]="tabBarVisible && ShowTabStrip && !IsMeetImmersiveMode"
-  [class.shell-container--meet-immersive]="IsMeetImmersiveMode">
+  [class.shell-container--meet-immersive]="IsMeetImmersiveMode"
+  [class.shell-container--tearoff]="IsTearOffWindow"
+  [attr.data-desktop-host]="IsDesktopHost ? 'true' : null"
+  [attr.data-desktop-platform]="DesktopPlatform"
+  [style.--mj-desktop-titlebar-inset-left.px]="DesktopTitleBarInsets.LeftPx"
+  [style.--mj-desktop-titlebar-inset-right.px]="DesktopTitleBarInsets.RightPx">
   <!-- Skip link (WCAG 2.4.1) — MUST stay the first focusable element in the shell.
        Consuming apps that added their own skip link should remove it on upgrade. -->
   <a class="mj-skip-link" href="#mj-main-content" (click)="skipToMainContent($event)">Skip to main content</a>
@@ -85,8 +90,21 @@
 
     <!-- Spacer -->
     <div class="spacer"></div>
-    <!-- Actions (recording indicator, search, activity, notifications, user menu) -->
+    <!-- Actions (desktop update pill, recording indicator, search, activity, notifications, user menu) -->
     <div class="header-actions">
+      <!-- Native Desktop Auto-Update Ready Pill (Electron desktop host only) -->
+      @if (IsDesktopHost && DesktopUpdateReadyVersion) {
+        <button
+          type="button"
+          class="desktop-update-pill"
+          [disabled]="DesktopUpdateApplying"
+          [attr.aria-busy]="DesktopUpdateApplying ? 'true' : null"
+          [title]="'Update v' + DesktopUpdateReadyVersion + ' is ready. Click to restart.'"
+          (click)="OnDesktopUpdateRestartClick()">
+          <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+          <span>{{ DesktopUpdateApplying ? 'Restarting...' : 'Update ready · Restart' }}</span>
+        </button>
+      }
       <!-- Persistent active Notetaker recording pill (hidden while viewing Notetaker Studio tab) -->
       <mj-notetaker-recording-pill
         [Hidden]="IsViewingNotetakerStudioTab"
