@@ -399,4 +399,146 @@ describe('PIIScrubber', () => {
         expect(value.safeLabel).toBe('abc+19995550000');
         expect(value.safeEpoch).toBe(1766400000000);
     });
+
+    it('redacts credit card numbers followed by MM/YY expiry across 135/135 PAN x format x expiry combinations (MR-1)', () => {
+        const panGroups: string[][] = [
+            ['4111', '1111', '1111', '1111'], // Visa
+            ['4012', '8888', '8888', '1881'], // Visa
+            ['5555', '5555', '5555', '4444'], // Mastercard
+            ['3782', '822463', '10005'],      // Amex (15-digit)
+            ['6011', '1111', '1111', '1117'], // Discover
+        ];
+        const expiries = ['01/25', '03/26', '06/26', '09/27', '12/27', '04/28', '08/29', '11/30', '12/31'];
+        const formatters: Array<(groups: string[]) => string> = [
+            (groups) => groups.join(' '),
+            (groups) => groups.join('-'),
+            (groups) => groups.join(''),
+        ];
+
+        let checked = 0;
+        for (const groups of panGroups) {
+            const rawDigits = groups.join('');
+            for (const format of formatters) {
+                const formatted = format(groups);
+                for (const expiry of expiries) {
+                    const raw = `${formatted} ${expiry}`;
+                    const scrubber = new PIIScrubber();
+                    expect(scrubber.VerifyClean(raw), `expected VerifyClean=false for ${raw}`).toBe(false);
+
+                    const result = scrubber.ScrubValue(raw);
+                    const output = String(result.Value);
+                    expect(result.VerifiedClean, `expected VerifiedClean=true for ${raw}`).toBe(true);
+                    expect(result.Hits.CreditCards, `expected card hit for ${raw}`).toBeGreaterThanOrEqual(1);
+                    expect(output.replace(/\D/g, ''), `digits leaked for ${raw}`).not.toContain(rawDigits);
+                    expect(output).toContain(expiry);
+                    checked++;
+                }
+            }
+        }
+        expect(checked).toBe(135);
+    });
+
+    it('redacts cards followed by CVV or preceded by digits or dates while keeping surrounding text (MR-1)', () => {
+        const visaGroups = ['4111', '1111', '1111', '1111'];
+        const amexGroups = ['3782', '822463', '10005'];
+        const cases: Array<{ raw: string; digits: string; preserved: string[] }> = [
+            { raw: `${visaGroups.join(' ')} 123`, digits: visaGroups.join(''), preserved: [] },
+            { raw: `${visaGroups.join('-')} 123`, digits: visaGroups.join(''), preserved: [] },
+            { raw: `${visaGroups.join('')} 123`, digits: visaGroups.join(''), preserved: [] },
+            { raw: `1 ${visaGroups.join(' ')}`, digits: visaGroups.join(''), preserved: ['1 '] },
+            { raw: `1 ${visaGroups.join('-')}`, digits: visaGroups.join(''), preserved: ['1 '] },
+            { raw: `1 ${visaGroups.join('')}`, digits: visaGroups.join(''), preserved: ['1 '] },
+            { raw: `123 ${visaGroups.join(' ')} 12/27`, digits: visaGroups.join(''), preserved: ['123 ', ' 12/27'] },
+            { raw: `2026-12-22 ${visaGroups.join('-')}`, digits: visaGroups.join(''), preserved: ['2026-12-22 '] },
+            { raw: `1766400000000 ${visaGroups.join(' ')}`, digits: visaGroups.join(''), preserved: ['1766400000000 '] },
+            { raw: `${amexGroups.join('')} 12/27`, digits: amexGroups.join(''), preserved: [' 12/27'] },
+            { raw: `${amexGroups.join(' ')} 1234`, digits: amexGroups.join(''), preserved: [] },
+        ];
+
+        for (const testCase of cases) {
+            const scrubber = new PIIScrubber();
+            expect(scrubber.VerifyClean(testCase.raw), `expected VerifyClean=false for ${testCase.raw}`).toBe(false);
+            const result = scrubber.ScrubValue(testCase.raw);
+            const output = String(result.Value);
+            expect(result.VerifiedClean, `expected VerifiedClean=true for ${testCase.raw}`).toBe(true);
+            expect(result.Hits.CreditCards).toBe(1);
+            expect(output.replace(/\D/g, '')).not.toContain(testCase.digits);
+            expect(output).toContain('__CARD_1__');
+            for (const kept of testCase.preserved) {
+                expect(output).toContain(kept);
+            }
+        }
+    });
+
+    it('processes 100 KB adversarial inputs in linear time without ReDoS backtracking (MR-2)', () => {
+        const inputs: Array<{ label: string; value: string }> = [
+            { label: '100KB alphanumeric A', value: 'A'.repeat(100_000) },
+            { label: '100KB hex', value: 'abcdef0123456789'.repeat(6_250) },
+            { label: '100KB dotted', value: 'a.'.repeat(50_000) },
+            { label: '100KB zero-padded base64 data URI', value: `data:image/png;base64,${'A'.repeat(100_000)}` },
+            { label: '100KB spaced digits', value: '1 '.repeat(50_000) },
+        ];
+
+        for (const sample of inputs) {
+            const scrubber = new PIIScrubber();
+            const start = performance.now();
+            const result = scrubber.ScrubValue(sample.value);
+            const elapsedMs = performance.now() - start;
+
+            expect(result.VerifiedClean, `${sample.label} should verify clean`).toBe(true);
+            expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+        }
+
+        // Prefixed inline secret names and emails still match without the backtracking prefix
+        const scrubber = new PIIScrubber();
+        const raw = 'db_password: hunter2; bob@x.com';
+        expect(scrubber.VerifyClean(raw)).toBe(false);
+        const result = scrubber.ScrubValue(raw);
+        expect(result.VerifiedClean).toBe(true);
+        expect(result.Value).toBe('db_password: __SECRET_1__; __EMAIL_1__');
+    });
+
+    it('redacts secrets in JSON fragments, escaped JSON fragments, and http/https userinfo URLs inside prose (MR-3)', () => {
+        const bareTokenProse = 'Tool returned: {"token":"abc123secret"} ok';
+        const escapedJsonProse = 'Error: {\\"password\\":\\"hunter2\\",\\"client_secret\\":\\"zzz999\\"}';
+        const escapedTokenProse = 'Error: {\\"token\\":\\"tok987secret\\"}';
+        const httpsUserinfo = 'GET https://bob:hunter2@host/x failed';
+        const httpUserinfo = 'GET http://alice:s3cr3t@example.com:8080/api failed';
+
+        const samples: Array<{ raw: string; leaked: string[] }> = [
+            { raw: bareTokenProse, leaked: ['abc123secret'] },
+            { raw: escapedJsonProse, leaked: ['hunter2', 'zzz999'] },
+            { raw: escapedTokenProse, leaked: ['tok987secret'] },
+            { raw: httpsUserinfo, leaked: ['bob:hunter2', 'hunter2'] },
+            { raw: httpUserinfo, leaked: ['alice:s3cr3t', 's3cr3t'] },
+        ];
+
+        for (const sample of samples) {
+            const scrubber = new PIIScrubber();
+            expect(scrubber.VerifyClean(sample.raw), `expected VerifyClean=false for ${sample.raw}`).toBe(false);
+            const result = scrubber.ScrubValue(sample.raw);
+            const output = String(result.Value);
+            expect(result.VerifiedClean, `expected VerifiedClean=true for ${sample.raw}`).toBe(true);
+            for (const secret of sample.leaked) {
+                expect(output, `expected ${secret} removed from ${output}`).not.toContain(secret);
+            }
+        }
+
+        // Preserve escaped quotes in escaped JSON fragments
+        const escapedResult = new PIIScrubber().ScrubValue(escapedJsonProse);
+        expect(escapedResult.Value).toBe('Error: {\\"password\\":\\"__SECRET_1__\\",\\"client_secret\\":\\"__SECRET_2__\\"}');
+
+        // Ensure benign lookalikes are not over-redacted
+        const benign = [
+            'https://example.com:8080/foo@bar',
+            'Tool returned: {"next_token":"cursor123"} ok',
+            'Tool returned: {"tokenCount":42} ok',
+        ];
+        for (const raw of benign) {
+            const scrubber = new PIIScrubber();
+            const result = scrubber.ScrubValue(raw);
+            expect(result.VerifiedClean).toBe(true);
+            expect(result.Value).toBe(raw);
+        }
+    });
 });

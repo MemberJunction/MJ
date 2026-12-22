@@ -30,6 +30,12 @@ export interface RedactionRule {
      * the prefix is preserved and only the captured value is replaced/verified.
      */
     ValueGroup?: number;
+    /**
+     * Optional embedded-span finder invoked when a full match fails {@link ValidateMatch}.
+     * Returns non-overlapping character ranges within the match that should be redacted/flagged
+     * while preserving surrounding text.
+     */
+    FindSpans?: (match: string) => Array<{ Start: number; End: number; Raw: string }>;
 }
 
 /** Named redaction profile containing regex rules and sensitive object key names. */
@@ -449,9 +455,18 @@ function matchesCardNetworkIIN(digits: string): boolean {
     return false;
 }
 
-function passesCreditCardCheck(raw: string): boolean {
-    const digits = raw.replace(/\D/g, '');
-    if (digits.length < 13 || digits.length > 19) {
+interface DigitGroup {
+    Start: number;
+    End: number;
+    Digits: string;
+}
+
+const CREDIT_CARD_MIN_DIGITS = 13; // Shortest valid PAN length (Visa/Maestro)
+const CREDIT_CARD_MAX_DIGITS = 19; // Longest valid PAN length (ISO/IEC 7812)
+const CARD_IIN_FIRST_DIGITS: ReadonlySet<string> = new Set(['2', '3', '4', '5', '6']);
+
+function passesCreditCardDigits(digits: string): boolean {
+    if (digits.length < CREDIT_CARD_MIN_DIGITS || digits.length > CREDIT_CARD_MAX_DIGITS) {
         return false;
     }
     if (!matchesCardNetworkIIN(digits)) {
@@ -473,8 +488,93 @@ function passesCreditCardCheck(raw: string): boolean {
     return sum % 10 === 0;
 }
 
+function passesCreditCardCheck(raw: string): boolean {
+    return passesCreditCardDigits(raw.replace(/\D/g, ''));
+}
+
+function extractDigitGroups(text: string): DigitGroup[] {
+    const groups: DigitGroup[] = [];
+    const groupRegex = /\d+/g;
+    let groupMatch: RegExpExecArray | null = groupRegex.exec(text);
+    while (groupMatch !== null) {
+        groups.push({
+            Start: groupMatch.index,
+            End: groupMatch.index + groupMatch[0].length,
+            Digits: groupMatch[0],
+        });
+        groupMatch = groupRegex.exec(text);
+    }
+    return groups;
+}
+
+function findLongestCardEndGroup(groups: DigitGroup[], startIdx: number): number {
+    let digitCount = 0;
+    let bestEndIdx = -1;
+    let digits: string | undefined;
+    for (let endIdx = startIdx; endIdx < groups.length; endIdx++) {
+        digitCount += groups[endIdx].Digits.length;
+        if (digitCount > CREDIT_CARD_MAX_DIGITS) {
+            break;
+        }
+        if (digitCount >= CREDIT_CARD_MIN_DIGITS) {
+            if (digits === undefined) {
+                digits = '';
+                for (let k = startIdx; k <= endIdx; k++) {
+                    digits += groups[k].Digits;
+                }
+            } else {
+                digits += groups[endIdx].Digits;
+            }
+            if (passesCreditCardDigits(digits)) {
+                bestEndIdx = endIdx;
+            }
+        }
+    }
+    return bestEndIdx;
+}
+
+function findCreditCardSpans(text: string): Array<{ Start: number; End: number; Raw: string }> {
+    const spans: Array<{ Start: number; End: number; Raw: string }> = [];
+    const groups = extractDigitGroups(text);
+    let groupIdx = 0;
+
+    while (groupIdx < groups.length) {
+        if (!CARD_IIN_FIRST_DIGITS.has(groups[groupIdx].Digits[0])) {
+            groupIdx++;
+            continue;
+        }
+        const matchedEndIdx = findLongestCardEndGroup(groups, groupIdx);
+        if (matchedEndIdx !== -1) {
+            const start = groups[groupIdx].Start;
+            const end = groups[matchedEndIdx].End;
+            spans.push({ Start: start, End: end, Raw: text.slice(start, end) });
+            groupIdx = matchedEndIdx + 1;
+        } else {
+            groupIdx++;
+        }
+    }
+    return spans;
+}
+
+function unwrapQuotedValue(raw: string): { inner: string; quote: string } {
+    if (raw.length >= 4 && raw.startsWith('\\"') && raw.endsWith('\\"')) {
+        return { inner: raw.slice(2, -2), quote: '\\"' };
+    }
+    if (raw.length >= 4 && raw.startsWith("\\'") && raw.endsWith("\\'")) {
+        return { inner: raw.slice(2, -2), quote: "\\'" };
+    }
+    if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+        return { inner: raw.slice(1, -1), quote: '"' };
+    }
+    if (raw.length >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
+        return { inner: raw.slice(1, -1), quote: "'" };
+    }
+    return { inner: raw, quote: '' };
+}
+
 function isSkippableInlineValue(rawValue: string): boolean {
-    const unwrapped = rawValue.trim().replace(/^["']|["']$/g, '').trim();
+    const { inner } = unwrapQuotedValue(rawValue.trim());
+    const unwrapped = inner.trim();
     if (!unwrapped || PLACEHOLDER_REGEX.test(unwrapped) || LITERAL_NON_SECRET_VALUE_REGEX.test(unwrapped)) {
         return true;
     }
@@ -494,7 +594,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'connection-string-credentials',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver):\/\/[^:\s'"\/@]+:[^@\s'"]+@[^\s'"]+/gi,
+            Pattern: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver|https?):\/\/[^:\s'"\/@]{1,128}:[^@\s'"\/?#]{1,256}@[^\s'"\\]{1,2048}/gi,
         },
         {
             Id: 'bearer-header',
@@ -546,7 +646,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'inline-secret-assignment',
             Category: 'secret_field',
             PlaceholderPrefix: 'SECRET',
-            Pattern: /(["']?(?:[A-Za-z0-9]+[_-]?)?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|private[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&]+)/gi,
+            Pattern: /((?:(?:\\?["'])token(?:\\?["'])|(?:\\?["'])?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|private[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)(?:\\?["'])?)\s*[:=]\s*)(\\"(?:[^"\\\r\n]|\\[^"\r\n])+\\"|\\'(?:[^'\\\r\n]|\\[^'\r\n])+\\'|"[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&\\]+)/gi,
             ValueGroup: 2,
             ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
@@ -560,7 +660,7 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'email',
             Category: 'email',
             PlaceholderPrefix: 'EMAIL',
-            Pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+            Pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,63}\b/g,
         },
         {
             Id: 'phone-e164',
@@ -572,8 +672,9 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'credit-card',
             Category: 'credit_card',
             PlaceholderPrefix: 'CARD',
-            Pattern: /\b\d(?:[ -]?\d){12,18}\b/g,
+            Pattern: /\b\d(?:[ -]?\d){12,}\b/g,
             ValidateMatch: (match) => passesCreditCardCheck(match),
+            FindSpans: findCreditCardSpans,
         },
         {
             Id: 'phone-us-intl',
@@ -732,22 +833,18 @@ export class PIIScrubber {
                 return match;
             }
             if (rule.ValidateMatch && !rule.ValidateMatch(match, groups)) {
-                return match;
+                return rule.FindSpans ? this.applySpanMatches(match, rule, path) : match;
             }
             if (rule.ValueGroup !== undefined && rule.ValueGroup >= 1) {
                 const rawTarget = groups[rule.ValueGroup - 1] ?? '';
-                const unwrapped = rawTarget.replace(/^["']|["']$/g, '');
+                const { inner: unwrapped, quote } = unwrapQuotedValue(rawTarget);
                 if (!unwrapped || PLACEHOLDER_REGEX.test(unwrapped)) {
                     return match;
                 }
                 const placeholder = this.getOrCreatePlaceholder(rule.PlaceholderPrefix, unwrapped);
                 incrementHit(this.hits, rule.Category);
                 this.redactedPaths.add(path);
-                const replacement = rawTarget.startsWith('"') && rawTarget.endsWith('"')
-                    ? `"${placeholder}"`
-                    : rawTarget.startsWith("'") && rawTarget.endsWith("'")
-                        ? `'${placeholder}'`
-                        : placeholder;
+                const replacement = quote ? `${quote}${placeholder}${quote}` : placeholder;
                 const valueIdx = match.lastIndexOf(rawTarget);
                 return valueIdx >= 0
                     ? `${match.slice(0, valueIdx)}${replacement}${match.slice(valueIdx + rawTarget.length)}`
@@ -758,6 +855,24 @@ export class PIIScrubber {
             this.redactedPaths.add(path);
             return placeholder;
         });
+    }
+
+    private applySpanMatches(match: string, rule: RedactionRule, path: string): string {
+        const spans = rule.FindSpans ? rule.FindSpans(match) : [];
+        if (spans.length === 0) {
+            return match;
+        }
+        let rebuilt = '';
+        let cursor = 0;
+        for (const span of spans) {
+            rebuilt += match.slice(cursor, span.Start);
+            rebuilt += this.getOrCreatePlaceholder(rule.PlaceholderPrefix, span.Raw);
+            incrementHit(this.hits, rule.Category);
+            this.redactedPaths.add(path);
+            cursor = span.End;
+        }
+        rebuilt += match.slice(cursor);
+        return rebuilt;
     }
 
     private getOrCreatePlaceholder(prefix: string, rawMatch: string): string {
@@ -991,13 +1106,15 @@ export class PIIScrubber {
                 if (!PLACEHOLDER_REGEX.test(candidate)) {
                     if (!rule.ValidateMatch || rule.ValidateMatch(candidate, groups)) {
                         if (rule.ValueGroup !== undefined && rule.ValueGroup >= 1) {
-                            const rawTarget = (groups[rule.ValueGroup - 1] ?? '').replace(/^["']|["']$/g, '');
+                            const { inner: rawTarget } = unwrapQuotedValue(groups[rule.ValueGroup - 1] ?? '');
                             if (rawTarget && !PLACEHOLDER_REGEX.test(rawTarget)) {
                                 return false;
                             }
                         } else {
                             return false;
                         }
+                    } else if (rule.FindSpans && rule.FindSpans(candidate).length > 0) {
+                        return false;
                     }
                 }
                 match = regex.exec(text);
