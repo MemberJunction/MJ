@@ -358,6 +358,8 @@ export interface SettleCalibratedMetricOptions {
     Baseline: CalibratedMetricBaseline;
     WarnMultiplier: number;
     FailMultiplier: number;
+    /** A re-measurement clears the metric only at or under this multiple of the baseline. */
+    ClearMultiplier: number;
     StrictTiming: boolean;
     /** Measures the metric again with its own fresh calibration samples. */
     Remeasure: () => Promise<CalibratedTimingSample>;
@@ -371,6 +373,8 @@ export interface SettledCalibratedMetric {
     BaselineRatio: number;
     /** Slowness factor (current / baseline) of every measurement taken, in order. */
     SlownessFactors: number[];
+    /** True when a re-measurement cleared the metric, so the values above are not the first measurement's. */
+    ClearedByRepeat: boolean;
 }
 
 /** Re-measurements taken before a metric over its limit is reported as a regression. */
@@ -378,12 +382,12 @@ const MAX_REMEASUREMENTS = 2;
 
 /**
  * Confirms an over-limit metric before the gate fails on it. A stall hits one measurement; a real
- * regression hits all of them. The metric is cleared only when a re-measurement lands back inside the
- * *warn* limit: a repeat runs with warm caches, so merely dropping under the fail limit proves little.
+ * regression hits all of them. The metric is cleared only when a re-measurement lands inside the stricter
+ * `ClearMultiplier`: a repeat runs with warm caches, so merely dropping under the fail limit proves little.
  * A metric within its limit is never re-measured, and an invalid measurement is never retried away.
  */
 export async function SettleCalibratedMetric(options: SettleCalibratedMetricOptions): Promise<SettledCalibratedMetric> {
-    const { Baseline, WarnMultiplier, FailMultiplier, StrictTiming } = options;
+    const { Baseline, WarnMultiplier, FailMultiplier, ClearMultiplier, StrictTiming } = options;
     const evaluate = (sample: CalibratedTimingSample): SettledCalibratedMetric => {
         const currentRatio = ComputeCalibratedRatio(sample.SuiteMs, sample.CalibrationSamplesMs);
         const baselineRatio = Number.isFinite(currentRatio)
@@ -394,6 +398,7 @@ export async function SettleCalibratedMetric(options: SettleCalibratedMetricOpti
             CurrentRatio: currentRatio,
             BaselineRatio: baselineRatio,
             SlownessFactors: [Number((currentRatio / baselineRatio).toFixed(2))],
+            ClearedByRepeat: false,
         };
     };
 
@@ -410,8 +415,8 @@ export async function SettleCalibratedMetric(options: SettleCalibratedMetricOpti
         if (!Number.isFinite(repeat.SlownessFactors[0])) {
             return { ...repeat, SlownessFactors: factors };
         }
-        if (repeat.CurrentRatio <= repeat.BaselineRatio * WarnMultiplier) {
-            return { ...repeat, SlownessFactors: factors };
+        if (repeat.CurrentRatio <= repeat.BaselineRatio * ClearMultiplier) {
+            return { ...repeat, SlownessFactors: factors, ClearedByRepeat: true };
         }
     }
     return { ...first, SlownessFactors: factors };

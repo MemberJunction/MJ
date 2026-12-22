@@ -562,6 +562,7 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
             Baseline: baseline,
             WarnMultiplier: 1.25,
             FailMultiplier: failMultiplier,
+            ClearMultiplier: baseline === sage ? 1.1 : 1.25,
             StrictTiming: false,
             Remeasure: async () => {
                 const next = repeats[taken++];
@@ -598,7 +599,7 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
     it('passes PB13 on a fast runner where the same milliseconds used to fail (nightly job 154944303953)', async () => {
         const first = { SuiteMs: 432.07, CalibrationSamplesMs: [37.63, 35.9, 35.23] };
         expect(await settle({ ...pb13, RunnerIndependentShare: 0 }, 1.6, first, [first, first])).toMatchObject({ status: 'FAIL' });
-        expect(await settle(pb13, 1.6, first)).toMatchObject({ status: 'PASS', taken: 0 });
+        expect(await settle(pb13, 1.6, first)).toMatchObject({ status: 'PASS', taken: 0, settled: { ClearedByRepeat: false } });
     });
 
     it.each([
@@ -609,23 +610,26 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
         const result = await settle(pb13, 1.6, slow, [slow, slow]);
         expect(result).toMatchObject({ status: 'FAIL', taken: 2 });
         expect(result.settled.SlownessFactors).toHaveLength(3);
+        expect(result.settled).toMatchObject({ SuiteMs: slow.SuiteMs, ClearedByRepeat: false });
     });
 
-    it('clears one stalled PB7 run (nightly job 156101606451) after a normal repeat', async () => {
+    it('clears one stalled PB7 run (nightly job 156101606451) after a normal, warm repeat', async () => {
         const stalled = { SuiteMs: 967.03, CalibrationSamplesMs: [69.68, 59.19, 91.12, 54.82] };
-        const normal = { SuiteMs: 540, CalibrationSamplesMs: [66, 65, 64] };
+        const normal = { SuiteMs: 540 * 0.7, CalibrationSamplesMs: [66, 65, 64] };
         const result = await settle(sage, 1.75, stalled, [normal]);
-        expect(result).toMatchObject({ status: 'PASS', taken: 1 });
-        expect(result.settled.SuiteMs).toBe(540);
-        expect(await settle(sage, 1.75, stalled, [stalled, normal])).toMatchObject({ status: 'PASS', taken: 2 });
+        // A warm repeat beats the cold baseline, so it reads as improved rather than merely passing.
+        expect(result).toMatchObject({ status: 'IMPROVED', taken: 1 });
+        expect(result.settled).toMatchObject({ SuiteMs: normal.SuiteMs, ClearedByRepeat: true });
+        expect(await settle(sage, 1.75, stalled, [stalled, normal])).toMatchObject({ status: 'IMPROVED', taken: 2 });
     });
 
     it('does not clear a slowdown that merely drops under the fail limit when repeated with warm caches', async () => {
         const cold = { SuiteMs: ci.AgentFrameworkCalibrationMs * sage.Ratio * 1.9, CalibrationSamplesMs: [ci.AgentFrameworkCalibrationMs] };
-        const warm = { ...cold, SuiteMs: cold.SuiteMs * 0.75 };
+        const warm = { ...cold, SuiteMs: cold.SuiteMs * 0.62 };
         const result = await settle(sage, 1.75, cold, [warm, warm]);
         expect(result.status).toBe('FAIL');
-        expect(result.settled.SlownessFactors[1]).toBeLessThan(1.75);
+        // Under the 1.25x warn limit, so only the stricter agent limit keeps this regression.
+        expect(result.settled.SlownessFactors[1]).toBeLessThan(1.25);
     });
 
     it('never retries away an invalid measurement', async () => {

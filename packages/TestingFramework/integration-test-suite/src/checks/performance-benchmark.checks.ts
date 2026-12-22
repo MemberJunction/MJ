@@ -279,6 +279,8 @@ export interface RemeasuredMetric {
     Metric: string;
     /** Slowness vs the runner-adjusted baseline for the original measurement, then each repeat. */
     SlownessFactors: number[];
+    /** True when a repeat cleared the metric: the report's ratios come from it, but its ms stay the original's. */
+    ClearedByRepeat: boolean;
 }
 
 export interface PerformanceBenchmarkReport {
@@ -298,6 +300,13 @@ export interface PerformanceBenchmarkReport {
     BaselineComparisons?: BaselineComparisonRow[];
     Remeasurements?: RemeasuredMetric[];
 }
+
+/**
+ * How close to the baseline a repeated agent run (PB7–PB9) must land to clear the metric. Stricter than the
+ * warn limit the primitives use, because a repeated agent run is warm: it took 61–81% of the first run's time
+ * when measured, so at 1.25x a real slowdown of up to about 2x would be cleared.
+ */
+const AGENT_REPEAT_CLEAR_MULTIPLIER = 1.1;
 
 /** Metrics PB18 gates one by one, and can measure again when one is over its limit. */
 type GatedMetricKey = 'PB4' | 'PB13' | 'PB16' | 'PB7' | 'PB8' | 'PB9';
@@ -2528,6 +2537,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     FailMultiplier: isAgent
                         ? gates.MaxAggregateAgentFrameworkMultiplierFail
                         : gates.MaxAggregatePrimitivesMultiplierFail,
+                    ClearMultiplier: isAgent ? AGENT_REPEAT_CLEAR_MULTIPLIER : gates.MaxAggregatePrimitivesMultiplierWarn,
                     StrictTiming: strictTiming,
                     Remeasure: async () => {
                         const measure = fx.Remeasure[key];
@@ -2539,7 +2549,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     },
                 });
                 if (settled.SlownessFactors.length > 1) {
-                    fx.Remeasurements.push({ Metric: key, SlownessFactors: settled.SlownessFactors });
+                    fx.Remeasurements.push({ Metric: key, SlownessFactors: settled.SlownessFactors, ClearedByRepeat: settled.ClearedByRepeat });
                     console.warn(
                         `::warning title=IT128 Re-measured ${key}::slowness vs baseline: ${settled.SlownessFactors.map((v) => `${v}x`).join(' → ')}`
                     );
