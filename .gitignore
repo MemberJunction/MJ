@@ -224,8 +224,6 @@ benchmark-*/
 !packages/TestingFramework/integration-test-suite/benchmark-logs/
 !packages/TestingFramework/integration-test-suite/benchmark-logs/**
 packages/TestingFramework/integration-test-suite/benchmark-logs/benchmark-*
-# Live-model canon evaluation output (canon-wave1b-extraction-live.checks.ts; CANON_LIVE_EVAL_OUTPUT_DIR overrides)
-.canon-eval-runs/
 Demos/sample-skip-code-fix-prompt.json
 
 # Per-run artifacts from /audit-memory-leaks

@@ -1,7 +1,7 @@
 [
   {
     "_comments": [
-      "Core junction entities with no single-column name field adopt RecordNameTemplate.",
+      "Core junction entities that no single column can name adopt RecordNameTemplate.",
       "CodeGen compiles each template into a virtual RecordName column and pins it as the entity's name field."
     ],
     "fields": {
@@ -10,6 +10,15 @@
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles"
+    }
+  },
+  {
+    "fields": {
+      "Name": "MJ: User Roles",
+      "RecordNameTemplate": "{UserID} · {RoleID}"
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: User Roles"
     }
   },
   {
