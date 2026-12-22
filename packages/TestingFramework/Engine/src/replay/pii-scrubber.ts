@@ -22,8 +22,14 @@ export interface RedactionRule {
     PlaceholderPrefix: string;
     /** Global regex matching sensitive substrings (never matches already-scrubbed tokens). */
     Pattern: RegExp;
-    /** Optional post-match validator (e.g. Luhn check for credit cards). */
-    ValidateMatch?: (match: string) => boolean;
+    /** Optional post-match validator (e.g. Luhn + IIN check for credit cards). */
+    ValidateMatch?: (match: string, groups: string[]) => boolean;
+    /**
+     * Optional 1-based capture group index holding ONLY the secret value when the regex
+     * includes a readable prefix (e.g. `X-API-Key: <val>` or `api_key=<val>`). When set,
+     * the prefix is preserved and only the captured value is replaced/verified.
+     */
+    ValueGroup?: number;
 }
 
 /** Named redaction profile containing regex rules and sensitive object key names. */
@@ -52,15 +58,32 @@ export interface ScrubResult<T extends RunTapeValue = RunTapeValue> {
 export const DEFAULT_SENSITIVE_KEYS: ReadonlySet<string> = new Set([
     'authorization',
     'proxy-authorization',
+    'proxyauthorization',
     'auth',
     'authheader',
     'auth_header',
+    'authorizationheader',
+    'authorization_header',
     'authtoken',
     'auth_token',
+    'auth-token',
+    'x-auth-token',
+    'x-access-token',
+    'x-webhook-secret',
+    'x-goog-api-key',
+    'ocp-apim-subscription-key',
+    'private-token',
     'apikey',
     'api_key',
     'api-key',
     'x-api-key',
+    'x-api-token',
+    'apisecret',
+    'api_secret',
+    'api-secret',
+    'apitoken',
+    'api_token',
+    'api-token',
     'token',
     'accesstoken',
     'access_token',
@@ -70,18 +93,105 @@ export const DEFAULT_SENSITIVE_KEYS: ReadonlySet<string> = new Set([
     'refresh-token',
     'sessiontoken',
     'session_token',
+    'session-token',
     'id_token',
+    'idtoken',
+    'id-token',
+    'bearertoken',
+    'bearer_token',
+    'oauthtoken',
+    'oauth_token',
+    'csrftoken',
+    'csrf_token',
     'clientsecret',
     'client_secret',
     'client-secret',
+    'webhooksecret',
+    'webhook_secret',
+    'webhook-secret',
+    'signingsecret',
+    'signing_secret',
+    'signing-secret',
+    'sharedsecret',
+    'shared_secret',
+    'appsecret',
+    'app_secret',
+    'consumersecret',
+    'consumer_secret',
+    'jwtsecret',
+    'jwt_secret',
+    'totpsecret',
+    'totp_secret',
+    'mfasecret',
+    'mfa_secret',
+    'otpsecret',
+    'otp_secret',
     'password',
+    'passwordhash',
+    'password_hash',
+    'passwordsalt',
+    'password_salt',
     'passwd',
+    'passphrase',
+    'pwd',
+    'dbpassword',
+    'db_password',
+    'smtppassword',
+    'smtp_password',
+    'userpassword',
+    'user_password',
     'secret',
+    'secrets',
+    'secretkey',
+    'secret_key',
+    'secret-key',
+    'secretaccesskey',
+    'secret_access_key',
+    'accesskeyid',
+    'access_key_id',
+    'signingkey',
+    'signing_key',
+    'encryptionkey',
+    'encryption_key',
+    'masterkey',
+    'master_key',
+    'subscriptionkey',
+    'subscription_key',
+    'serviceaccountkey',
+    'service_account_key',
+    'licensekey',
+    'license_key',
+    'sshkey',
+    'ssh_key',
+    'pemkey',
+    'pem_key',
+    'credential',
+    'credentials',
+    'connectionstring',
+    'connection_string',
+    'connstr',
+    'conn_str',
+    'databaseurl',
+    'database_url',
+    'dburl',
+    'db_url',
+    'redisurl',
+    'redis_url',
+    'mongouri',
+    'mongo_uri',
+    'mongodburi',
+    'mongodb_uri',
+    'dsn',
+    'basicauth',
+    'basic_auth',
     'cookie',
+    'cookies',
     'set-cookie',
+    'setcookie',
     'bearer',
     'ssn',
     'socialsecuritynumber',
+    'social_security_number',
     'taxid',
     'tax_id',
     'ein',
@@ -89,13 +199,190 @@ export const DEFAULT_SENSITIVE_KEYS: ReadonlySet<string> = new Set([
     'credit_card',
     'cardnumber',
     'card_number',
+    'ccnumber',
+    'cc_number',
     'cvv',
+    'cvc',
+    'securitycode',
+    'security_code',
+    'iban',
+    'routingnumber',
+    'routing_number',
+    'accountnumber',
+    'account_number',
     'privatekey',
     'private_key',
+    'private-key',
+]);
+
+const SENSITIVE_SUFFIX_TOKENS: ReadonlySet<string> = new Set([
+    'password',
+    'passwd',
+    'passphrase',
+    'secret',
+    'token',
+    'authorization',
+    'credential',
+    'credentials',
+    'cookie',
+    'ssn',
+    'cvv',
+    'cvc',
+    'apikey',
+    'passcode',
+    'pin',
+    'connectionstring',
+]);
+
+const SENSITIVE_TWO_TOKEN_SUFFIXES: ReadonlySet<string> = new Set([
+    'api_key',
+    'api_key_hash',
+    'api_secret',
+    'password_hash',
+    'password_salt',
+    'secret_hash',
+    'token_hash',
+    'private_key',
+    'secret_key',
+    'access_key',
+    'signing_key',
+    'encryption_key',
+    'decryption_key',
+    'master_key',
+    'auth_key',
+    'auth_header',
+    'authorization_header',
+    'subscription_key',
+    'license_key',
+    'consumer_key',
+    'client_key',
+    'ssh_key',
+    'pem_key',
+    'hmac_key',
+    'kms_key',
+    'rsa_key',
+    'symmetric_key',
+    'service_key',
+    'account_key',
+    'session_key',
+    'bearer_key',
+    'connection_string',
+    'database_url',
+    'db_url',
+    'redis_url',
+    'mongo_uri',
+    'mongodb_uri',
+    'amqp_url',
+    'smtp_url',
+    'basic_auth',
+    'card_number',
+    'credit_card',
+    'security_code',
+    'tax_id',
+    'routing_number',
+    'account_number',
+    'set_cookie',
+]);
+
+const NON_SECRET_KEY_PREFIXES: ReadonlySet<string> = new Set([
+    'has',
+    'is',
+    'requires',
+    'require',
+    'allow',
+    'supports',
+    'enable',
+    'use',
+]);
+
+const NON_SECRET_TOKEN_QUALIFIERS: ReadonlySet<string> = new Set([
+    'next',
+    'page',
+    'pagination',
+    'continuation',
+    'cursor',
+    'cancel',
+    'cancellation',
+]);
+
+const PAIR_NAME_KEYS: ReadonlySet<string> = new Set([
+    'name',
+    'key',
+    'paramname',
+    'param_name',
+    'parametername',
+    'parameter_name',
+    'headername',
+    'header_name',
+    'fieldname',
+    'field_name',
+]);
+
+const PAIR_VALUE_KEYS: ReadonlySet<string> = new Set([
+    'value',
+    'paramvalue',
+    'param_value',
+    'parametervalue',
+    'parameter_value',
+    'headervalue',
+    'header_value',
+    'fieldvalue',
+    'field_value',
 ]);
 
 const PLACEHOLDER_REGEX = /^__[A-Z_]+_\d+__$/;
+const LITERAL_NON_SECRET_VALUE_REGEX = /^(?:""|''|null|undefined|true|false)$/i;
 const DEFAULT_MAX_DEPTH = 64; // Maximum JSON recursion depth to guard against pathological payloads
+
+function tokenizeKey(key: string): string[] {
+    return key
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length > 0);
+}
+
+function matchesSensitiveKeyTokens(key: string, value?: unknown): boolean {
+    const tokens = tokenizeKey(key);
+    if (tokens.length === 0) {
+        return false;
+    }
+    const first = tokens[0];
+    const last = tokens[tokens.length - 1];
+    if (typeof value === 'boolean' && NON_SECRET_KEY_PREFIXES.has(first)) {
+        return false;
+    }
+    if (last === 'token' && tokens.length >= 2 && NON_SECRET_TOKEN_QUALIFIERS.has(tokens[tokens.length - 2])) {
+        return false;
+    }
+    if (tokens.length >= 2 && SENSITIVE_TWO_TOKEN_SUFFIXES.has(`${tokens[tokens.length - 2]}_${last}`)) {
+        return true;
+    }
+    if (SENSITIVE_SUFFIX_TOKENS.has(last)) {
+        // Avoid redacting metadata descriptors like tokenType/tokenCount/maxTokens/apiKeyConfigured (handled by last token)
+        return true;
+    }
+    return false;
+}
+
+function findNamedValuePair(obj: Record<string, unknown>): { name: string; valueKey: string } | undefined {
+    const entries = Object.keys(obj);
+    let nameValue: string | undefined;
+    let valueKey: string | undefined;
+    for (const key of entries) {
+        const lower = key.trim().toLowerCase();
+        if (nameValue === undefined && PAIR_NAME_KEYS.has(lower) && typeof obj[key] === 'string') {
+            nameValue = obj[key] as string;
+        } else if (valueKey === undefined && PAIR_VALUE_KEYS.has(lower)) {
+            valueKey = key;
+        }
+    }
+    if (nameValue !== undefined && valueKey !== undefined) {
+        return { name: nameValue, valueKey };
+    }
+    return undefined;
+}
 
 function parseJsonContainer(raw: string): Record<string, unknown> | unknown[] | undefined {
     const trimmed = raw.trim();
@@ -115,9 +402,59 @@ function parseJsonContainer(raw: string): Record<string, unknown> | unknown[] | 
     return undefined;
 }
 
-function passesLuhnCheck(raw: string): boolean {
+function matchesCardNetworkIIN(digits: string): boolean {
+    const len = digits.length;
+    if (digits.startsWith('4')) {
+        return len === 13 || len === 16 || len === 19;
+    }
+    const prefix2 = Number(digits.slice(0, 2));
+    const prefix3 = Number(digits.slice(0, 3));
+    const prefix4 = Number(digits.slice(0, 4));
+    const prefix6 = Number(digits.slice(0, 6));
+    // Mastercard
+    if (len === 16 && ((prefix2 >= 51 && prefix2 <= 55) || (prefix4 >= 2221 && prefix4 <= 2720))) {
+        return true;
+    }
+    // American Express
+    if (len === 15 && (prefix2 === 34 || prefix2 === 37)) {
+        return true;
+    }
+    // Discover
+    if (
+        (len === 16 || len === 19)
+        && (prefix4 === 6011 || prefix2 === 65 || (prefix3 >= 644 && prefix3 <= 649) || (prefix6 >= 622126 && prefix6 <= 622925))
+    ) {
+        return true;
+    }
+    // Diners Club
+    if ((len === 14 || len === 16) && ((prefix3 >= 300 && prefix3 <= 305) || prefix2 === 36 || prefix2 === 38 || prefix2 === 39)) {
+        return true;
+    }
+    // JCB
+    if (len >= 16 && len <= 19 && prefix4 >= 3528 && prefix4 <= 3589) {
+        return true;
+    }
+    // UnionPay
+    if (len >= 16 && len <= 19 && prefix2 === 62) {
+        return true;
+    }
+    // Maestro
+    if (
+        len >= 13 && len <= 19
+        && (prefix4 === 5018 || prefix4 === 5020 || prefix4 === 5038 || prefix4 === 5893
+            || prefix4 === 6304 || prefix4 === 6759 || prefix4 === 6761 || prefix4 === 6762 || prefix4 === 6763)
+    ) {
+        return true;
+    }
+    return false;
+}
+
+function passesCreditCardCheck(raw: string): boolean {
     const digits = raw.replace(/\D/g, '');
     if (digits.length < 13 || digits.length > 19) {
+        return false;
+    }
+    if (!matchesCardNetworkIIN(digits)) {
         return false;
     }
     let sum = 0;
@@ -136,20 +473,46 @@ function passesLuhnCheck(raw: string): boolean {
     return sum % 10 === 0;
 }
 
+function isSkippableInlineValue(rawValue: string): boolean {
+    const unwrapped = rawValue.trim().replace(/^["']|["']$/g, '').trim();
+    if (!unwrapped || PLACEHOLDER_REGEX.test(unwrapped) || LITERAL_NON_SECRET_VALUE_REGEX.test(unwrapped)) {
+        return true;
+    }
+    return false;
+}
+
 /** Strict default redaction rules covering credentials, tokens, emails, SSNs, cards, and phones. */
 export function CreateDefaultRedactionRules(): RedactionRule[] {
     return [
         {
+            Id: 'pem-private-key',
+            Category: 'secret_field',
+            PlaceholderPrefix: 'SECRET',
+            Pattern: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|$)/g,
+        },
+        {
+            Id: 'connection-string-credentials',
+            Category: 'secret_field',
+            PlaceholderPrefix: 'SECRET',
+            Pattern: /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|sqlserver):\/\/[^:\s'"\/@]+:[^@\s'"]+@[^\s'"]+/gi,
+        },
+        {
             Id: 'bearer-header',
             Category: 'token',
             PlaceholderPrefix: 'TOKEN',
-            Pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
+            Pattern: /\bBearer\s+(?!__[A-Z_]+_\d+__)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-])/gi,
+        },
+        {
+            Id: 'basic-auth-header',
+            Category: 'token',
+            PlaceholderPrefix: 'TOKEN',
+            Pattern: /\bBasic\s+(?!__[A-Z_]+_\d+__)[A-Za-z0-9+/=]{8,}(?![A-Za-z0-9+/=])/gi,
         },
         {
             Id: 'jwt',
             Category: 'token',
             PlaceholderPrefix: 'TOKEN',
-            Pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+            Pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
         },
         {
             Id: 'mj-api-key',
@@ -161,7 +524,31 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'provider-api-key',
             Category: 'api_key',
             PlaceholderPrefix: 'APIKEY',
-            Pattern: /\b(?:sk-[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{25,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})\b/g,
+            Pattern: /(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{16,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{12,}|whsec_[A-Za-z0-9_-]{12,}|AIza[A-Za-z0-9_-]{25,}|ya29\.[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{22,}|xox[baprs]-[A-Za-z0-9-]{16,}|xapp-[A-Za-z0-9-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,})(?![A-Za-z0-9_-])/g,
+        },
+        {
+            Id: 'http-auth-header',
+            Category: 'secret_field',
+            PlaceholderPrefix: 'SECRET',
+            Pattern: /\b((?:proxy-)?authorization|x-api-key|x-api-token|x-auth-token|x-access-token|x-webhook-secret|x-secret|x-hub-signature(?:-256)?|x-goog-api-key|ocp-apim-subscription-key|private-token|set-cookie|cookie)\s*:\s*([^\r\n,}"']+)/gi,
+            ValueGroup: 2,
+            ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
+        },
+        {
+            Id: 'query-param-secret',
+            Category: 'secret_field',
+            PlaceholderPrefix: 'SECRET',
+            Pattern: /([?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|client[_-]?secret|webhook[_-]?secret|secret|password|passwd|sig|signature|x-amz-signature|x-amz-security-token)=)([^&\s'"#<>]+)/gi,
+            ValueGroup: 2,
+            ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
+        },
+        {
+            Id: 'inline-secret-assignment',
+            Category: 'secret_field',
+            PlaceholderPrefix: 'SECRET',
+            Pattern: /(["']?(?:[A-Za-z0-9]+[_-]?)?(?:api[_-]?key|apikey|api[_-]?secret|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|bearer[_-]?token|password|passwd|passphrase|private[_-]?key|secret[_-]?key|secret|connection[_-]?string|database[_-]?url)["']?\s*[:=]\s*)("[^"\r\n]+"|'[^'\r\n]+'|[^\s,;}\]"'&]+)/gi,
+            ValueGroup: 2,
+            ValidateMatch: (_match, groups) => !isSkippableInlineValue(groups[1] ?? ''),
         },
         {
             Id: 'ssn',
@@ -179,8 +566,8 @@ export function CreateDefaultRedactionRules(): RedactionRule[] {
             Id: 'credit-card',
             Category: 'credit_card',
             PlaceholderPrefix: 'CARD',
-            Pattern: /\b(?:\d[ -]*?){13,19}\b/g,
-            ValidateMatch: passesLuhnCheck,
+            Pattern: /\b\d(?:[ -]?\d){12,18}\b/g,
+            ValidateMatch: (match) => passesCreditCardCheck(match),
         },
         {
             Id: 'phone-us-intl',
@@ -322,8 +709,8 @@ export class PIIScrubber {
 
     /**
      * Performs a read-only verification scan over a scrubbed value. Returns `true` only when
-     * no sensitive regex rule matches any string inside the value and no sensitive object key
-     * carries a non-placeholder value.
+     * no sensitive regex rule matches any string inside the value, no sensitive object key
+     * carries a non-placeholder value, and no MJ Name/Value parameter pair exposes a secret.
      */
     public VerifyClean(value: RunTapeValue): boolean {
         const seen = new WeakSet<object>();
@@ -332,12 +719,33 @@ export class PIIScrubber {
 
     private applyRule(text: string, rule: RedactionRule, path: string): string {
         const regex = cloneGlobalRegex(rule.Pattern);
-        return text.replace(regex, (match) => {
+        return text.replace(regex, (...args: unknown[]) => {
+            const match = args[0] as string;
+            const groups = args.slice(1, -2).map((g) => (typeof g === 'string' ? g : ''));
             if (PLACEHOLDER_REGEX.test(match)) {
                 return match;
             }
-            if (rule.ValidateMatch && !rule.ValidateMatch(match)) {
+            if (rule.ValidateMatch && !rule.ValidateMatch(match, groups)) {
                 return match;
+            }
+            if (rule.ValueGroup !== undefined && rule.ValueGroup >= 1) {
+                const rawTarget = groups[rule.ValueGroup - 1] ?? '';
+                const unwrapped = rawTarget.replace(/^["']|["']$/g, '');
+                if (!unwrapped || PLACEHOLDER_REGEX.test(unwrapped)) {
+                    return match;
+                }
+                const placeholder = this.getOrCreatePlaceholder(rule.PlaceholderPrefix, unwrapped);
+                incrementHit(this.hits, rule.Category);
+                this.redactedPaths.add(path);
+                const replacement = rawTarget.startsWith('"') && rawTarget.endsWith('"')
+                    ? `"${placeholder}"`
+                    : rawTarget.startsWith("'") && rawTarget.endsWith("'")
+                        ? `'${placeholder}'`
+                        : placeholder;
+                const valueIdx = match.lastIndexOf(rawTarget);
+                return valueIdx >= 0
+                    ? `${match.slice(0, valueIdx)}${replacement}${match.slice(valueIdx + rawTarget.length)}`
+                    : placeholder;
             }
             const placeholder = this.getOrCreatePlaceholder(rule.PlaceholderPrefix, match);
             incrementHit(this.hits, rule.Category);
@@ -399,23 +807,35 @@ export class PIIScrubber {
             if (Array.isArray(value)) {
                 return value.map((item, idx) => this.scrubRecursive(item, `${path}[${idx}]`, seen, depth + 1));
             }
-            const out: { [key: string]: RunTapeValue } = {};
-            const keys = Object.keys(value as Record<string, unknown>).sort();
-            for (const key of keys) {
-                const isSensitive = this.isSensitiveKey(key);
-                const scrubbedKey = this.scrubObjectKey(key, `${path}.$key`, out);
-                const childPath = `${path}.${scrubbedKey}`;
-                const rawChild = (value as Record<string, unknown>)[key];
-                if (isSensitive && rawChild !== null && rawChild !== undefined && rawChild !== '') {
-                    out[scrubbedKey] = this.redactSecretField(key, rawChild, childPath);
-                } else {
-                    out[scrubbedKey] = this.scrubRecursive(rawChild, childPath, seen, depth + 1);
-                }
-            }
-            return out;
+            return this.scrubObject(value as Record<string, unknown>, path, seen, depth);
         } finally {
             seen.delete(value);
         }
+    }
+
+    private scrubObject(
+        record: Record<string, unknown>,
+        path: string,
+        seen: WeakSet<object>,
+        depth: number,
+    ): { [key: string]: RunTapeValue } {
+        const out: { [key: string]: RunTapeValue } = {};
+        const pair = findNamedValuePair(record);
+        const keys = Object.keys(record).sort();
+        for (const key of keys) {
+            const rawChild = record[key];
+            const isSensitive = this.isSensitiveKey(key, rawChild)
+                || (pair !== undefined && key === pair.valueKey && this.isSensitiveKey(pair.name, rawChild));
+            const scrubbedKey = this.scrubObjectKey(key, `${path}.$key`, out);
+            const childPath = `${path}.${scrubbedKey}`;
+            if (isSensitive && rawChild !== null && rawChild !== undefined && rawChild !== '') {
+                const secretLabel = pair !== undefined && key === pair.valueKey ? pair.name : key;
+                out[scrubbedKey] = this.redactSecretField(secretLabel, rawChild, childPath);
+            } else {
+                out[scrubbedKey] = this.scrubRecursive(rawChild, childPath, seen, depth + 1);
+            }
+        }
+        return out;
     }
 
     private redactSecretField(key: string, rawValue: unknown, path: string): string {
@@ -423,9 +843,10 @@ export class PIIScrubber {
         if (PLACEHOLDER_REGEX.test(serialized)) {
             return serialized;
         }
-        const prefix = key.toLowerCase().includes('token') || key.toLowerCase().includes('auth')
+        const lowerKey = key.toLowerCase();
+        const prefix = lowerKey.includes('token') || lowerKey.includes('auth')
             ? 'TOKEN'
-            : key.toLowerCase().includes('ssn') || key.toLowerCase().includes('tax')
+            : lowerKey.includes('ssn') || lowerKey.includes('tax')
                 ? 'SSN'
                 : 'SECRET';
         const placeholder = this.getOrCreatePlaceholder(prefix, `${key}:${serialized}`);
@@ -434,8 +855,12 @@ export class PIIScrubber {
         return placeholder;
     }
 
-    private isSensitiveKey(key: string): boolean {
-        return this.profile.SensitiveKeys.has(key.trim().toLowerCase());
+    private isSensitiveKey(key: string, value?: unknown): boolean {
+        const normalized = key.trim().toLowerCase();
+        if (this.profile.SensitiveKeys.has(normalized)) {
+            return true;
+        }
+        return matchesSensitiveKeyTokens(key, value);
     }
 
     private scrubStringOrJson(
@@ -503,24 +928,35 @@ export class PIIScrubber {
             if (Array.isArray(value)) {
                 return value.every((item) => this.verifyRecursive(item, seen, depth + 1));
             }
-            for (const [key, child] of Object.entries(value)) {
-                if (!this.isStringClean(key)) {
-                    return false;
-                }
-                if (this.isSensitiveKey(key) && child !== null && child !== '') {
-                    if (typeof child !== 'string' || !PLACEHOLDER_REGEX.test(child)) {
-                        return false;
-                    }
-                    continue;
-                }
-                if (!this.verifyRecursive(child, seen, depth + 1)) {
-                    return false;
-                }
-            }
-            return true;
+            return this.verifyObject(value, seen, depth);
         } finally {
             seen.delete(value);
         }
+    }
+
+    private verifyObject(
+        record: { [key: string]: RunTapeValue },
+        seen: WeakSet<object>,
+        depth: number,
+    ): boolean {
+        const pair = findNamedValuePair(record);
+        for (const [key, child] of Object.entries(record)) {
+            if (!this.isStringClean(key)) {
+                return false;
+            }
+            const isSensitive = this.isSensitiveKey(key, child)
+                || (pair !== undefined && key === pair.valueKey && this.isSensitiveKey(pair.name, child));
+            if (isSensitive && child !== null && child !== '') {
+                if (typeof child !== 'string' || !PLACEHOLDER_REGEX.test(child)) {
+                    return false;
+                }
+                continue;
+            }
+            if (!this.verifyRecursive(child, seen, depth + 1)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private isStringClean(text: string): boolean {
@@ -532,9 +968,17 @@ export class PIIScrubber {
             let match: RegExpExecArray | null = regex.exec(text);
             while (match !== null) {
                 const candidate = match[0];
+                const groups = match.slice(1).map((g) => (typeof g === 'string' ? g : ''));
                 if (!PLACEHOLDER_REGEX.test(candidate)) {
-                    if (!rule.ValidateMatch || rule.ValidateMatch(candidate)) {
-                        return false;
+                    if (!rule.ValidateMatch || rule.ValidateMatch(candidate, groups)) {
+                        if (rule.ValueGroup !== undefined && rule.ValueGroup >= 1) {
+                            const rawTarget = (groups[rule.ValueGroup - 1] ?? '').replace(/^["']|["']$/g, '');
+                            if (rawTarget && !PLACEHOLDER_REGEX.test(rawTarget)) {
+                                return false;
+                            }
+                        } else {
+                            return false;
+                        }
                     }
                 }
                 match = regex.exec(text);

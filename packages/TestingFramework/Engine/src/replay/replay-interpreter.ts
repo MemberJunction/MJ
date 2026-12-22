@@ -10,7 +10,12 @@ import type {
     RunTapeStepDiff,
     RunTapeValue,
 } from '@memberjunction/testing-engine-base';
-import { CanonicalizeJSON, ComputeStepDigest, ComputeTapeDigest } from './run-tape-builder';
+import {
+    CanonicalizeJSON,
+    ComputeStepDigest,
+    ComputeTapeDigest,
+    ComputeTapeDigestWithStepDigests,
+} from './run-tape-builder';
 
 /** Options controlling {@link ReplayInterpreter.Replay}. */
 export interface ReplayOptions {
@@ -20,6 +25,37 @@ export interface ReplayOptions {
     StopAtStep?: number;
     /** Whether to reject tapes whose `Redaction.VerifiedClean` flag is `false` (default `true`). */
     RequireVerifiedClean?: boolean;
+    /** Whether to allow replaying a truncated tape without failing for omitted tail steps (default `false`). */
+    AllowTruncated?: boolean;
+}
+
+const SHA256_DIGEST_REGEX = /^sha256:[0-9a-f]{64}$/;
+
+interface TruncationProof {
+    totalStepCount: number;
+    omittedStepDigests: string[];
+}
+
+function readTruncationProof(tape: RunTape): TruncationProof | null {
+    if (tape.Metadata?.truncated !== true) {
+        return null;
+    }
+    const totalStepCount = tape.Metadata?.totalStepCount;
+    const omitted = tape.Metadata?.omittedStepDigests;
+    if (typeof totalStepCount !== 'number' || !Number.isInteger(totalStepCount) || !Array.isArray(omitted)) {
+        return null;
+    }
+    if (omitted.length === 0 || tape.Steps.length + omitted.length !== totalStepCount) {
+        return null;
+    }
+    const digests: string[] = [];
+    for (const item of omitted) {
+        if (typeof item !== 'string' || !SHA256_DIGEST_REGEX.test(item)) {
+            return null;
+        }
+        digests.push(item);
+    }
+    return { totalStepCount, omittedStepDigests: digests };
 }
 
 /** Outcome of replaying a single recorded step. */
@@ -95,6 +131,25 @@ export class ReplayInterpreter {
                 return false;
             }
         }
+        if (tape.Metadata?.truncated === true) {
+            const proof = readTruncationProof(tape);
+            if (!proof) {
+                return false;
+            }
+            const combinedDigests = [
+                ...tape.Steps.map((s) => s.StepDigestSha256),
+                ...proof.omittedStepDigests,
+            ];
+            const computedFull = ComputeTapeDigestWithStepDigests(
+                tape.SourceEntity,
+                tape.SourceRunId,
+                tape.RedactionProfileId,
+                tape.InputSummary,
+                tape.OutputSummary,
+                combinedDigests,
+            );
+            return computedFull === tape.SourceDigestSha256;
+        }
         const computedTape = ComputeTapeDigest(
             tape.SourceEntity,
             tape.SourceRunId,
@@ -130,6 +185,18 @@ export class ReplayInterpreter {
         }
 
         const ordered = [...tape.Steps].sort((a, b) => a.StepNumber - b.StepNumber);
+        const truncation = readTruncationProof(tape);
+        const maxRetainedStep = ordered.length > 0 ? ordered[ordered.length - 1].StepNumber : 0;
+        const stopCoversOnlyRetained = options?.StopAtStep !== undefined && options.StopAtStep <= maxRetainedStep;
+        if (truncation && !stopCoversOnlyRetained && options?.AllowTruncated !== true) {
+            return this.buildFailure(
+                tape,
+                true,
+                redactionClean,
+                `Cannot perform full replay on truncated tape (retained ${ordered.length} of ${truncation.totalStepCount} steps); pass StopAtStep <= ${maxRetainedStep} or AllowTruncated=true`,
+            );
+        }
+
         const replayedSteps: ReplayedStepResult[] = [];
         const divergedSteps: number[] = [];
         let totalDurationMS = 0;
@@ -159,7 +226,8 @@ export class ReplayInterpreter {
             });
         }
 
-        const stoppedEarly = options?.StopAtStep !== undefined && replayedSteps.length < ordered.length;
+        const totalExpectedSteps = truncation ? truncation.totalStepCount : ordered.length;
+        const stoppedEarly = (options?.StopAtStep !== undefined || truncation !== null) && replayedSteps.length < totalExpectedSteps;
         const lastStep = replayedSteps[replayedSteps.length - 1];
         const finalOutput: RunTapeValue = stoppedEarly
             ? (lastStep ? lastStep.Output : null)

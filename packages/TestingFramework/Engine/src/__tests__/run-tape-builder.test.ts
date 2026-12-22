@@ -6,6 +6,7 @@ import {
     BuildPromptRunTape,
     LoadAndBuildRunTape,
 } from '../replay/run-tape-builder';
+import { ReplayInterpreter } from '../replay/replay-interpreter';
 
 const RUN_ID = '11111111-1111-4111-8111-111111111111';
 const STEP_1_ID = '22222222-2222-4222-8222-222222222221';
@@ -232,5 +233,31 @@ describe('run-tape-builder', () => {
         expect(capped?.Tape.SourceDigestSha256).toBe(full?.Tape.SourceDigestSha256);
         expect(capped?.Tape.Metadata.truncated).toBe(true);
         expect(capped?.Tape.Metadata.totalStepCount).toBe(total);
+
+        const interpreter = new ReplayInterpreter();
+        expect(interpreter.VerifyTapeDigest(capped!.Tape)).toBe(true);
+        const partialReplay = interpreter.Replay(capped!.Tape, { StopAtStep: 5 });
+        expect(partialReplay.Success).toBe(true);
+        expect(partialReplay.DigestVerified).toBe(true);
+        expect(partialReplay.ReplayedSteps).toHaveLength(5);
+
+        const fullReplayOnTruncated = interpreter.Replay(capped!.Tape);
+        expect(fullReplayOnTruncated.DigestVerified).toBe(true);
+        expect(fullReplayOnTruncated.Success).toBe(false);
+        expect(fullReplayOnTruncated.ErrorMessage).toMatch(/truncated tape/i);
+    });
+
+    it('preserves Running, Pending, and Cancelled prompt run statuses instead of recording Failed (F3)', () => {
+        for (const status of ['Running', 'Pending', 'Cancelled', 'Completed', 'Failed'] as const) {
+            const tape = BuildPromptRunTape({
+                ID: RUN_ID,
+                Status: status,
+                Success: status === 'Completed',
+                Messages: '[]',
+                Result: '',
+            });
+            expect(tape.Status).toBe(status);
+            expect(tape.Steps[0].Status).toBe(status);
+        }
     });
 });

@@ -79,8 +79,8 @@ export interface RunTapeStep {
     StepType: MJAIAgentRunStepEntity['StepType'];
     /** Human-readable step label. */
     StepName: string;
-    /** Step execution status derived from `MJAIAgentRunStepEntity['Status']`. */
-    Status: MJAIAgentRunStepEntity['Status'];
+    /** Step execution status derived from `MJAIAgentRunStepEntity['Status']` or `MJAIPromptRunEntity['Status']`. */
+    Status: MJAIAgentRunStepEntity['Status'] | MJAIPromptRunEntity['Status'];
     /** Whether the step succeeded, when recorded. */
     Success: boolean | null;
     /** Step duration in milliseconds (non-negative). */
@@ -144,8 +144,8 @@ export interface RunTape {
     AgentId: string | null;
     /** Prompt ID recorded on the source run, when available. */
     PromptId: string | null;
-    /** Source run status (agent status union or derived prompt status). */
-    Status: MJAIAgentRunEntity['Status'] | 'Unknown';
+    /** Source run status (agent or prompt run status union, or `'Unknown'`). */
+    Status: MJAIAgentRunEntity['Status'] | MJAIPromptRunEntity['Status'] | 'Unknown';
     /** Whether the source run succeeded, when known. */
     Success: boolean | null;
     /** Redacted high-level input summary for the source run. */
@@ -246,6 +246,7 @@ export type PromptRunTapeRow = Partial<
         | 'TotalCost'
         | 'Cost'
         | 'Success'
+        | 'Status'
         | 'ErrorMessage'
         | 'RunType'
     >

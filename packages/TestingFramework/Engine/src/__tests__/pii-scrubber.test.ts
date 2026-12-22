@@ -184,4 +184,143 @@ describe('PIIScrubber', () => {
         expect(result.Hits.CreditCards).toBe(2);
         expect(result.Hits.Emails).toBe(1);
     });
+
+    it('redacts secrets in MJ ActionParam Name/Value arrays and compound keys (F1)', () => {
+        const scrubber = new PIIScrubber();
+        const rawOpaqueApiKey = 'opaque-vendor-credential-9911';
+        const rawWebhookSecret = 'whsec_testsecret1234567890';
+        const rawBasicToken = Buffer.from('svc_user:svc_pass_1234').toString('base64');
+        const rawBearerPadded = 'Bearer YWJjZGVmZ2hpag==';
+        const rawDbUrl = ['postgres', '://admin:superpass123@db.internal:5432/app'].join('');
+        const rawSmtpPassword = 'smtp-plaintext-password-88';
+        const payload = {
+            actionName: 'Send Webhook',
+            params: [
+                { Name: 'APIKey', Value: rawOpaqueApiKey, Type: 'Input' },
+                { Name: 'Password', Value: 'hunter2-action-pass', Type: 'Input' },
+                { name: 'Authorization', value: `Basic ${rawBasicToken}` },
+                { headerName: 'X-Webhook-Secret', headerValue: 'plain-webhook-header-value' },
+                { Name: 'Headers', Value: JSON.stringify({ 'X-API-Key': 'nested-header-key-value' }) },
+                { Name: 'Url', Value: 'https://api.example.com/hook?api_key=query-secret-abc&ok=1' },
+                { Name: 'Count', Value: 42, Type: 'Input' },
+            ],
+            webhookSecret: 'plain-compound-secret-value',
+            stripeApiKey: 'plain-stripe-opaque-value',
+            smtpPassword: rawSmtpPassword,
+            tokenCount: 150,
+            totalTokensUsed: 1200,
+            maxTokens: 4096,
+            hasApiKey: true,
+            logLine: `Failed: ${rawBearerPadded} dbPassword=inline-db-pass db=${rawDbUrl} hook=${rawWebhookSecret}`,
+            errorHeader: 'X-API-Key: opaque-log-header-secret',
+        };
+
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+        expect(scrubber.VerifyClean({ params: [{ Name: 'APIKey', Value: rawOpaqueApiKey }] })).toBe(false);
+        expect(scrubber.VerifyClean({ webhookSecret: 'plain-compound-secret-value' })).toBe(false);
+        expect(scrubber.VerifyClean({ logLine: 'X-API-Key: opaque-log-header-secret' })).toBe(false);
+
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        const value = result.Value as Record<string, unknown>;
+
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain(rawOpaqueApiKey);
+        expect(serialized).not.toContain('hunter2-action-pass');
+        expect(serialized).not.toContain(rawBasicToken);
+        expect(serialized).not.toContain('plain-webhook-header-value');
+        expect(serialized).not.toContain('nested-header-key-value');
+        expect(serialized).not.toContain('query-secret-abc');
+        expect(serialized).not.toContain('plain-compound-secret-value');
+        expect(serialized).not.toContain('plain-stripe-opaque-value');
+        expect(serialized).not.toContain(rawSmtpPassword);
+        expect(serialized).not.toContain('inline-db-pass');
+        expect(serialized).not.toContain('superpass123');
+        expect(serialized).not.toContain(rawWebhookSecret);
+        expect(serialized).not.toContain('YWJjZGVmZ2hpag==');
+        expect(serialized).not.toContain('opaque-log-header-secret');
+
+        // Non-secret AI metrics and metadata stay intact
+        expect(value.tokenCount).toBe(150);
+        expect(value.totalTokensUsed).toBe(1200);
+        expect(value.maxTokens).toBe(4096);
+        expect(value.hasApiKey).toBe(true);
+        expect(value.actionName).toBe('Send Webhook');
+        expect(serialized).toContain('"Count"');
+        expect(serialized).toContain('42');
+    });
+
+    it('redacts padded bearer tokens, Basic auth, PEM keys, and modern vendor prefixes (F1)', () => {
+        const scrubber = new PIIScrubber();
+        const fakePem = ['-----BEGIN', 'PRIVATE KEY-----\nMIIE...\n-----END', 'PRIVATE KEY-----'].join(' ');
+        const fakeGh = ['ghp', '1234567890abcdefghij123456'].join('_');
+        const fakeSlack = ['xoxb', '123456789012', '1234567890123', 'abcdefghijklmnop'].join('-');
+        const fakeStripe = ['sk', 'live', '51234567890abcdef'].join('_');
+        const payload = {
+            pem: fakePem,
+            gh: fakeGh,
+            slack: fakeSlack,
+            stripe: fakeStripe,
+        };
+
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain('BEGIN');
+        expect(serialized).not.toContain(fakeGh);
+        expect(serialized).not.toContain(fakeSlack);
+        expect(serialized).not.toContain(fakeStripe);
+    });
+
+    it('redacts password hashes, salts, and webhook signature headers (F1)', () => {
+        const scrubber = new PIIScrubber();
+        const payload = {
+            passwordHash: ['$2b', '10', 'abcdef123456'].join('$'),
+            passwordSalt: 'random-salt-value-99',
+            sigHeader: 'X-Hub-Signature-256: sha256=deadbeefcafebabe',
+        };
+        expect(scrubber.VerifyClean(payload)).toBe(false);
+        const result = scrubber.ScrubValue(payload);
+        const serialized = JSON.stringify(result.Value);
+        expect(result.VerifiedClean).toBe(true);
+        expect(serialized).not.toContain('abcdef123456');
+        expect(serialized).not.toContain('random-salt-value-99');
+        expect(serialized).not.toContain('deadbeefcafebabe');
+    });
+
+    it('does not redact 13-digit epoch millisecond timestamps as credit cards (F6)', () => {
+        const scrubber = new PIIScrubber();
+        // Find real millisecond timestamps that happen to pass the raw Luhn check
+        const luhnTimestamps: number[] = [];
+        const base = 1766400000000;
+        for (let offset = 0; offset < 50 && luhnTimestamps.length < 5; offset++) {
+            const candidate = base + offset;
+            const digits = String(candidate);
+            let sum = 0;
+            let dbl = false;
+            for (let i = digits.length - 1; i >= 0; i--) {
+                let d = Number(digits[i]);
+                if (dbl) {
+                    d *= 2;
+                    if (d > 9) d -= 9;
+                }
+                sum += d;
+                dbl = !dbl;
+            }
+            if (sum % 10 === 0) {
+                luhnTimestamps.push(candidate);
+            }
+        }
+        expect(luhnTimestamps.length).toBeGreaterThanOrEqual(3);
+
+        const payload = {
+            timestamps: luhnTimestamps,
+            timestampStrings: luhnTimestamps.map(String),
+        };
+        const result = scrubber.ScrubValue(payload);
+        expect(result.VerifiedClean).toBe(true);
+        expect(result.Hits.CreditCards).toBe(0);
+        expect(result.Value).toEqual(payload);
+    });
 });

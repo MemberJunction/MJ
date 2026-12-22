@@ -101,6 +101,7 @@ const DEFAULT_PROMPT_RUN_FIELDS: readonly (keyof PromptRunTapeRow)[] = [
     'TotalCost',
     'Cost',
     'Success',
+    'Status',
     'ErrorMessage',
     'RunType',
 ];
@@ -180,6 +181,26 @@ export function ComputeStepDigest(step: Omit<RunTapeStep, 'StepDigestSha256' | '
     });
 }
 
+/** Computes the canonical overall digest for a redacted {@link RunTape} from an explicit ordered list of step digests. */
+export function ComputeTapeDigestWithStepDigests(
+    sourceEntity: RunTape['SourceEntity'],
+    sourceRunId: string,
+    redactionProfileId: string,
+    inputSummary: RunTapeValue,
+    outputSummary: RunTapeValue,
+    stepDigests: readonly string[],
+): string {
+    return ComputeSha256Digest({
+        SchemaVersion: RUN_TAPE_SCHEMA_VERSION,
+        SourceEntity: sourceEntity,
+        SourceRunId: sourceRunId.toLowerCase(),
+        RedactionProfileId: redactionProfileId,
+        InputSummary: inputSummary,
+        OutputSummary: outputSummary,
+        StepDigests: [...stepDigests],
+    });
+}
+
 /** Computes the canonical overall digest for a redacted {@link RunTape}. */
 export function ComputeTapeDigest(
     sourceEntity: RunTape['SourceEntity'],
@@ -189,15 +210,14 @@ export function ComputeTapeDigest(
     outputSummary: RunTapeValue,
     steps: RunTapeStep[],
 ): string {
-    return ComputeSha256Digest({
-        SchemaVersion: RUN_TAPE_SCHEMA_VERSION,
-        SourceEntity: sourceEntity,
-        SourceRunId: sourceRunId.toLowerCase(),
-        RedactionProfileId: redactionProfileId,
-        InputSummary: inputSummary,
-        OutputSummary: outputSummary,
-        StepDigests: steps.map((s) => s.StepDigestSha256),
-    });
+    return ComputeTapeDigestWithStepDigests(
+        sourceEntity,
+        sourceRunId,
+        redactionProfileId,
+        inputSummary,
+        outputSummary,
+        steps.map((s) => s.StepDigestSha256),
+    );
 }
 
 function normalizeForHash(value: unknown): unknown {
@@ -429,14 +449,17 @@ export function BuildPromptRunTape(run: PromptRunTapeRow, options?: RunTapeBuild
         'steps[1].stepName',
     );
     const durationMS = run.ExecutionTimeMS ?? computeDurationMS(run.RunAt, run.CompletedAt);
-    const status = run.Success === true ? 'Completed' : run.Success === false ? 'Failed' : 'Completed';
+    const stepStatus: RunTapeStep['Status'] = run.Status
+        ?? (run.Success === true ? 'Completed' : run.Success === false ? 'Failed' : 'Completed');
+    const tapeStatus: RunTape['Status'] = run.Status
+        ?? (run.Success === true ? 'Completed' : run.Success === false ? 'Failed' : 'Unknown');
 
     const baseStep: Omit<RunTapeStep, 'StepDigestSha256' | 'Diverged'> = {
         StepNumber: 1,
         SourceStepId: run.ID,
         StepType: 'Prompt',
         StepName: stepName,
-        Status: status,
+        Status: stepStatus,
         Success: run.Success ?? null,
         DurationMS: Math.max(0, Math.round(durationMS)),
         TargetId: run.PromptID ?? null,
@@ -489,7 +512,7 @@ export function BuildPromptRunTape(run: PromptRunTapeRow, options?: RunTapeBuild
         VendorId: run.VendorID ?? null,
         AgentId: run.AgentID ?? null,
         PromptId: run.PromptID ?? null,
-        Status: run.Success === true ? 'Completed' : run.Success === false ? 'Failed' : 'Unknown',
+        Status: tapeStatus,
         Success: run.Success ?? null,
         InputSummary: inputSummary,
         OutputSummary: outputSummary,
@@ -649,14 +672,22 @@ async function loadAgentRunTape(
             FlsRedactedFields: flsRedactedFields,
         },
     );
+    const retainedSteps = truncated && params.MaxSteps && params.MaxSteps > 0
+        ? fullTape.Steps.slice(0, params.MaxSteps)
+        : fullTape.Steps;
+    const omittedStepDigests = truncated && params.MaxSteps && params.MaxSteps > 0
+        ? fullTape.Steps.slice(params.MaxSteps).map((s) => s.StepDigestSha256)
+        : [];
     const tape: RunTape = truncated && params.MaxSteps && params.MaxSteps > 0
         ? {
             ...fullTape,
-            Steps: fullTape.Steps.slice(0, params.MaxSteps),
+            Steps: retainedSteps,
             Metadata: {
                 ...fullTape.Metadata,
                 truncated: true,
                 totalStepCount,
+                retainedStepCount: retainedSteps.length,
+                omittedStepDigests,
             },
         }
         : fullTape;

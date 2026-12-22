@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { RecordedReplayDriver } from '../drivers/RecordedReplayDriver';
-import { BuildAgentRunTape } from '../replay/run-tape-builder';
+import { BuildAgentRunTape, BuildPromptRunTape } from '../replay/run-tape-builder';
+import { AgentDecisionOracle, ResponseWellFormedOracle } from '../oracles/AgentDecisionOracle';
 import type { DriverExecutionContext } from '../types';
 import type { IOracle } from '../oracles/IOracle';
 
@@ -217,5 +218,93 @@ describe('RecordedReplayDriver', () => {
                 }),
             ),
         ).rejects.toThrow(/DecisionFork/i);
+    });
+
+    it('adapts replay output for real agent-decision-match and response-well-formed oracles (F2)', async () => {
+        const envelope = {
+            taskComplete: false,
+            nextStep: {
+                type: 'Actions',
+                actions: [{ name: 'Get Account', params: { id: '42' } }],
+            },
+        };
+        const driver = new RecordedReplayDriver();
+        driver.Provider = { EntityByName: () => undefined } as unknown as IMetadataProvider;
+        const registry = new Map<string, IOracle>([
+            ['agent-decision-match', new AgentDecisionOracle()],
+            ['response-well-formed', new ResponseWellFormedOracle()],
+        ]);
+
+        const promptTape = BuildPromptRunTape({
+            ID: RUN_ID,
+            Status: 'Completed',
+            Success: true,
+            Messages: '[]',
+            Result: JSON.stringify(envelope),
+        });
+        const promptResult = await driver.Execute(
+            buildContext(
+                {
+                    tape: promptTape,
+                    oracles: [
+                        { type: 'response-well-formed', config: { requireEnvelope: true } },
+                        { type: 'agent-decision-match', config: { kind: 'action', actions: [{ name: 'Get Account' }] } },
+                    ],
+                },
+                registry,
+            ),
+        );
+        expect(promptResult.status).toBe('Passed');
+        expect(promptResult.oracleResults.find((r) => r.oracleType === 'response-well-formed')?.passed).toBe(true);
+        expect(promptResult.oracleResults.find((r) => r.oracleType === 'agent-decision-match')?.passed).toBe(true);
+
+        const agentTape = BuildAgentRunTape({
+            Run: {
+                ID: RUN_ID,
+                Status: 'Completed',
+                Success: true,
+                StartingPayload: '{}',
+                FinalPayload: JSON.stringify(envelope),
+            },
+            Steps: [],
+        });
+        const agentResult = await driver.Execute(
+            buildContext(
+                {
+                    tape: agentTape,
+                    oracles: [
+                        { type: 'response-well-formed', config: { requireEnvelope: true } },
+                        { type: 'agent-decision-match', config: { kind: 'action', actions: [{ name: 'Get Account' }] } },
+                    ],
+                },
+                registry,
+            ),
+        );
+        expect(agentResult.status).toBe('Passed');
+        expect(agentResult.oracleResults.find((r) => r.oracleType === 'response-well-formed')?.passed).toBe(true);
+        expect(agentResult.oracleResults.find((r) => r.oracleType === 'agent-decision-match')?.passed).toBe(true);
+
+        // Malformed output fails with the real malformed diagnostic instead of 'empty'
+        const malformedTape = BuildPromptRunTape({
+            ID: RUN_ID,
+            Status: 'Completed',
+            Success: true,
+            Messages: '[]',
+            Result: JSON.stringify({ weather: 'unavailable' }),
+        });
+        const malformedResult = await driver.Execute(
+            buildContext(
+                {
+                    tape: malformedTape,
+                    oracles: [{ type: 'response-well-formed' }],
+                },
+                registry,
+            ),
+        );
+        expect(malformedResult.status).toBe('Failed');
+        const wf = malformedResult.oracleResults.find((r) => r.oracleType === 'response-well-formed');
+        expect(wf?.passed).toBe(false);
+        expect(wf?.message).not.toMatch(/no output received/i);
+        expect(wf?.message).toMatch(/not a LoopAgentResponse/i);
     });
 });

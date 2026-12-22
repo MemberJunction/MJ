@@ -167,4 +167,25 @@ describe('ReplayInterpreter', () => {
         expect(diffs[1].Status).toBe('modified');
         expect(diffs[1].ChangedFields).toContain('Output');
     });
+
+    it('rejects tampered truncation metadata where omittedStepDigests or totalStepCount do not match', () => {
+        const tape = sampleTape();
+        const removed = tape.Steps.pop()!;
+        tape.Metadata = {
+            ...tape.Metadata,
+            truncated: true,
+            totalStepCount: 99,
+            omittedStepDigests: [removed.StepDigestSha256],
+        };
+        expect(interpreter.VerifyTapeDigest(tape)).toBe(false);
+
+        tape.Metadata.totalStepCount = 2;
+        expect(interpreter.VerifyTapeDigest(tape)).toBe(true);
+        expect(interpreter.Replay(tape).Success).toBe(false);
+        expect(interpreter.Replay(tape, { StopAtStep: 1 }).Success).toBe(true);
+        expect(interpreter.Replay(tape, { AllowTruncated: true }).Success).toBe(true);
+
+        tape.Metadata.omittedStepDigests = [`sha256:${'a'.repeat(64)}`];
+        expect(interpreter.VerifyTapeDigest(tape)).toBe(false);
+    });
 });

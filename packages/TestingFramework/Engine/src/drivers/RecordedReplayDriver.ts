@@ -18,6 +18,68 @@ import { BaseTestDriver } from './BaseTestDriver';
 import type { DriverExecutionContext, DriverExecutionResult, OracleInput } from '../types';
 import { LoadAndBuildRunTape } from '../replay/run-tape-builder';
 import { ReplayInterpreter, type ReplayInterpreterResult } from '../replay/replay-interpreter';
+import type { PromptEvalActualOutput } from '../oracles/AgentDecisionOracle';
+import type { RawTurn } from '../eval/decision';
+
+const PROMPT_EVAL_SHAPE_ORACLES: ReadonlySet<string> = new Set([
+    'agent-decision-match',
+    'response-well-formed',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isPromptEvalActualOutput(value: unknown): value is PromptEvalActualOutput {
+    return isPlainRecord(value) && isPlainRecord(value.turn);
+}
+
+function isRawTurn(value: unknown): value is RawTurn {
+    return isPlainRecord(value) && ('toolCalls' in value || 'controlToolMap' in value || 'toolNameMap' in value);
+}
+
+function wrapValueAsPromptEvalOutput(value: unknown, executionError: string | null): PromptEvalActualOutput {
+    if (isPromptEvalActualOutput(value)) {
+        return executionError && !value.executionError
+            ? { ...value, executionError }
+            : value;
+    }
+    if (isRawTurn(value)) {
+        return { turn: value, executionError };
+    }
+    if (typeof value === 'string') {
+        return { turn: { text: value }, executionError };
+    }
+    if (value !== null && value !== undefined) {
+        return { turn: { text: JSON.stringify(value) }, executionError };
+    }
+    return { turn: { text: '' }, executionError };
+}
+
+function adaptReplayOutputForOracle(
+    oracleType: string,
+    finalOutput: unknown,
+    tape: RunTape,
+): unknown {
+    if (!PROMPT_EVAL_SHAPE_ORACLES.has(oracleType)) {
+        return finalOutput;
+    }
+    const stepError = tape.SourceEntity === 'MJ: AI Prompt Runs'
+        ? (tape.Steps[0]?.ErrorMessage ?? null)
+        : null;
+    if (tape.SourceEntity === 'MJ: AI Agent Runs' && isPlainRecord(finalOutput) && 'finalPayload' in finalOutput) {
+        const errorMessage = typeof finalOutput.errorMessage === 'string' && finalOutput.errorMessage.trim().length > 0
+            ? finalOutput.errorMessage
+            : null;
+        const payload = finalOutput.finalPayload;
+        if (payload !== null && payload !== undefined) {
+            return wrapValueAsPromptEvalOutput(payload, errorMessage);
+        }
+        const message = typeof finalOutput.message === 'string' ? finalOutput.message : '';
+        return { turn: { text: message }, executionError: errorMessage };
+    }
+    return wrapValueAsPromptEvalOutput(finalOutput, stepError);
+}
 
 /** One oracle configuration entry inside a RecordedReplay test configuration. */
 export interface RecordedReplayOracleConfig {
@@ -354,7 +416,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 test: context.test,
                 testRunId: context.testRun.ID,
                 expectedOutput: expected,
-                actualOutput: replayResult.FinalOutput,
+                actualOutput: adaptReplayOutputForOracle(oracleCfg.type, replayResult.FinalOutput, tape),
                 targetEntity: tape,
                 contextUser: context.contextUser,
                 provider: this.Provider,
