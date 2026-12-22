@@ -3,7 +3,7 @@ import { FormsModule } from '@angular/forms';
 import { AgGridAngular } from 'ag-grid-angular';
 import type { ColDef, GridOptions } from 'ag-grid-community';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJAlertComponent, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import type {
   MJCommunicationSenderEntity,
   MJCommunicationSenderPermissionEntity,
@@ -14,7 +14,7 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 @Component({
   selector: 'mj-comms-senders-permissions-tab',
   standalone: true,
-  imports: [FormsModule, MJButtonDirective, AgGridAngular],
+  imports: [FormsModule, MJAlertComponent, MJButtonDirective, AgGridAngular],
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./communications-admin.css'],
   template: `
@@ -50,10 +50,10 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
               <p class="comms-card-subtitle">Status: {{ SelectedSender.Status }}</p>
             </div>
             <div class="comms-actions-row">
-              <button mjButton variant="outline" size="sm" (click)="OpenSenderForm(SelectedSender)">
+              <button type="button" mjButton variant="outline" size="sm" (click)="OpenSenderForm(SelectedSender)">
                 Edit in Form
               </button>
-              <button mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveSender()">
+              <button type="button" mjButton variant="primary" size="sm" [disabled]="IsSaving" (click)="SaveSender()">
                 {{ IsSaving ? 'Saving…' : 'Save Sender' }}
               </button>
             </div>
@@ -61,7 +61,7 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 
           <div class="comms-field">
             <label for="sender-mode">Enforcement Mode</label>
-            <select id="sender-mode" class="comms-select" [(ngModel)]="EditEnforcementMode">
+            <select id="sender-mode" class="mj-input" [(ngModel)]="EditEnforcementMode">
               <option value="">Inherit Instance Default</option>
               <option value="Enforce">Enforce</option>
               <option value="Shadow">Shadow</option>
@@ -71,19 +71,19 @@ import { CommsGridTheme, OpenCommsEntityRecord, type CommsAdminLoadedMetadata, t
 
           <div class="comms-field">
             <label for="sender-pref-url">Preference Center URL</label>
-            <input id="sender-pref-url" class="comms-input" type="text" [(ngModel)]="EditPreferenceCenterUrl" />
+            <input id="sender-pref-url" class="mj-input" type="text" [(ngModel)]="EditPreferenceCenterUrl" />
           </div>
 
           <div class="comms-field">
             <label for="sender-tc">TemplateContext JSON</label>
-            <textarea id="sender-tc" class="comms-textarea" [(ngModel)]="EditTemplateContext"></textarea>
+            <textarea id="sender-tc" class="mj-textarea comms-textarea-mono" [(ngModel)]="EditTemplateContext"></textarea>
           </div>
 
           @if (StatusMessage) {
-            <p class="comms-status-msg">{{ StatusMessage }}</p>
+            <mj-alert class="comms-alert" Variant="success" Size="sm" [Message]="StatusMessage" />
           }
           @if (ErrorMessage) {
-            <p class="comms-error-msg">{{ ErrorMessage }}</p>
+            <mj-alert class="comms-alert" Variant="error" Size="sm" [Message]="ErrorMessage" />
           }
         </div>
       }
@@ -224,8 +224,27 @@ export class CommsSendersPermissionsTabComponent extends BaseAngularComponent {
     };
     for (const r of roots) visit(r, 0);
     this.FlattenedTree = out;
-    if (!this.SelectedSender && out.length > 0) {
-      this.SelectSender(out[0].Sender);
+    this.rebindSelectedSender(senders);
+  }
+
+  /**
+   * Points the selection at the reloaded sender object, so the detail card and the next save act
+   * on current data. The edit fields and status messages are left alone: a reload must not wipe
+   * what the user is typing. A sender that no longer exists falls back to the first one.
+   */
+  private rebindSelectedSender(senders: MJCommunicationSenderEntity[]): void {
+    const selectedId = this.SelectedSender?.ID;
+    const reloaded = selectedId ? senders.find((s) => UUIDsEqual(s.ID, selectedId)) : undefined;
+    if (reloaded) {
+      this.SelectedSender = reloaded;
+      this.SelectedPermissions = (this._metadata?.SenderPermissions ?? []).filter((p) =>
+        UUIDsEqual(p.CommunicationSenderID, reloaded.ID),
+      );
+    } else if (this.FlattenedTree.length > 0) {
+      this.SelectSender(this.FlattenedTree[0].Sender);
+    } else {
+      this.SelectedSender = null;
+      this.SelectedPermissions = [];
     }
   }
 }
