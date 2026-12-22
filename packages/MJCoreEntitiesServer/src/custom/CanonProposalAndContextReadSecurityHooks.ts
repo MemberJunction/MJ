@@ -49,7 +49,7 @@ import {
     GRAPH_PROPOSAL_CREATE_INITIAL_SOURCES_OPERATION,
     GRAPH_PROPOSAL_DETACH_TARGET_OPERATION,
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
     LoadCoreVisibilityRules,
     MJAIAgentContextItemEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
@@ -848,7 +848,7 @@ class RequestGraphAccessEvaluator {
         }
         this._userResourcesLoaded = true;
         try {
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const resources = await permProvider.GetUserResources(this._user, 'Graphs', this._provider);
             for (const r of resources) {
                 if (r.Actions.includes('Read')) {
@@ -881,7 +881,7 @@ class RequestGraphAccessEvaluator {
             this._directDenyCheckedIds.Add(id);
         }
         try {
-            const permProvider = new GraphPermissionProvider();
+            const permProvider = GetGraphPermissionProvider();
             const denied = await permProvider.GetDirectUserDeniedGraphIds(this._user, unseen, this._provider);
             for (const id of denied) {
                 this._directDeniedIds.Add(id);

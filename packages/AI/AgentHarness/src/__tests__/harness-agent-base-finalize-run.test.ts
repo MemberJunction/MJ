@@ -24,7 +24,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
     LogStatus: vi.fn(),
 }));
 
-type RunOutcome = 'success' | 'failure' | 'cancelled';
+import type { AgentRunLifecycleOutcome as RunOutcome } from '@memberjunction/ai-agents';
 
 /** Minimal fake — only the two methods EndHarnessSession actually calls are exercised. */
 class FakeAdapter extends BaseHarnessAdapter {

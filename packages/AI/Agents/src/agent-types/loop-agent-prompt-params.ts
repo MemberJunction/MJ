@@ -385,6 +385,15 @@ export interface LoopAgentTypePromptParams {
     includeScratchpadDocs?: boolean;
 
     /**
+     * When `true`, appends a compact state-only `## Runtime Meter` readout (turn number,
+     * current conversation context tokens, cumulative tree tokens, cumulative workflow/run
+     * cost, remaining effective cost budget, and elapsed wall-clock seconds) to the trailing
+     * `<mj-runtime-state>` fragment.
+     * @default false
+     */
+    includeRuntimeMeter?: boolean;
+
+    /**
      * Where the child prompt goes: `'auto'` relocates it into the trailing runtime-state message only
      * when its template is volatile; `'systemPrompt'` never; `'trailingMessage'` always.
      * See {@link SpecializationPlacement}.
@@ -725,6 +734,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     includePayloadInPrompt: true,
     includeDateTimeInPrompt: true,
     includeScratchpadDocs: true,
+    includeRuntimeMeter: false,
     specializationPlacement: 'auto',
     trailingStateMode: 'auto',
     scratchpadMaxTasks: CODE_FALLBACK_LIMITS.Tuning.ScratchpadMaxTasks,

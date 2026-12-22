@@ -35645,5 +35645,96 @@
     "primaryKey": {
       "ID": "473CB4C7-560A-4EFA-929A-0F4C4837C15E"
     }
+  },
+  {
+    "fields": {
+      "Name": "SubQ Savant 1.5",
+      "PowerRank": 19,
+      "Description": "Subquadratic's ultra-long-context reasoning model featuring a 4M-token (4,194,304) context window with flat-rate pricing ($0.10/1M input, $0.01/1M cached input, $0.50/1M output). Served via SubQ's OpenAI-compatible API (https://api.subq.ai/v1) with native tool calling, structured JSON outputs, streaming with usage accounting, automatic prefix prompt caching, and reasoning effort control.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 1,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "PrefixPromptCache": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "58CCD758-6E0C-419E-9EDB-7A486215575F"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAICompatibleLLM",
+            "APIName": "subq-savant-1.5",
+            "MaxInputTokens": 4194304,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "OpenAICompatible": {
+                  "FixedTemperature": 1
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "5CC41C39-72AE-4975-84E4-C9F908DE7F70"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.1,
+            "OutputPricePerUnit": 0.5,
+            "CacheReadPricePerUnit": 0.01,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "SubQ Savant 1.5 (subq-savant-1.5) pricing on Subquadratic as of December 2026: $0.10/1M input, $0.01/1M cached input (0.1x input, Family B published absolute), $0.50/1M output (reasoning tokens billed as output). Flat pricing across the 4M-token context window; no cache-write charge."
+          },
+          "primaryKey": {
+            "ID": "F0CD9B65-87A3-4343-A583-17E82A6FE7A6"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FF33693E-DEDB-4DFA-9436-4AB8E8263645"
+    }
   }
 ]
