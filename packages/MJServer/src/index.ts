@@ -457,6 +457,7 @@ import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEva
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
 import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
 import {
@@ -472,6 +473,7 @@ LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
 LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
+LoadToursServer();
 LoadMessagingAppOperations();
 MessagingAppServerContext.Instance.Configure({
   GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),

@@ -75,6 +75,8 @@ describe('MjFormToolbarComponent (DOM)', () => {
       expect(btn(f, 'button[title="Delete this Record"]')).not.toBeNull();
       expect(btn(f, 'button[title="Refresh record from database"]')).not.toBeNull();
       expect(btn(f, 'button[title="Make Favorite"]')).not.toBeNull();
+      expect(btn(f, '[data-form-toolbar-action="favorite"]')).not.toBeNull();
+      expect(btn(f, '[data-form-toolbar-action="history"]')).not.toBeNull();
       expect(btn(f, '.mj-forms-btn--history')).not.toBeNull();
       expect(btn(f, '.mj-forms-menu-item[title="Add to a list"]')).not.toBeNull();
     });

@@ -126,6 +126,9 @@ export class ActionableCommandsComponent {
     if (state.Status === 'completed' && state.CompletedLabel) {
       return state.CompletedLabel;
     }
+    if (command.type === 'start:tour') {
+      return command.Label ?? command.label ?? 'Start Tour';
+    }
     return command.label;
   }
 
