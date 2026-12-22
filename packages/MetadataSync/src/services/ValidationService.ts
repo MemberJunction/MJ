@@ -547,7 +547,7 @@ export class ValidationService {
       }
 
       // A system field or the primary key cannot be set in fields
-      if (fieldInfo.ReadOnly || isSystemField) {
+      if ((fieldInfo.ReadOnly && !allowedOnEntityFieldCreate) || isSystemField) {
         this.addError({
           type: 'field',
           severity: 'error',

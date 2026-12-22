@@ -661,6 +661,8 @@ describe('mj sync push creating MJ: Entity Fields and MJ: Entity Relationships (
     const newResult = await new ValidationService({ verbose: false }).validateDirectory(dir);
     const newReadOnlyWarnings = newResult.warnings.filter((w) => w.message.includes('is read-only: push ignores it'));
     expect(newReadOnlyWarnings).toHaveLength(0);
+    const newReadOnlyErrors = newResult.errors.filter((e) => e.message.includes('is a read-only or system field'));
+    expect(newReadOnlyErrors).toHaveLength(0);
 
     // Updating an existing row still warns on schema-reflected read-only columns.
     await fs.writeJson(path.join(dir, '.records.json'), [
