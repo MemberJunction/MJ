@@ -132,15 +132,31 @@ export class ExecBlockRule implements IConversionRule {
     return blocks.length > 0 ? blocks : [sql];
   }
 
-  /** Removes the trailing blank and comment lines from `lines` and returns them, in order. */
+  /** Removes trailing blank lines, `--` comments, and standalone closed block comments from `lines`. */
   private takeTrailingComments(lines: string[]): string[] {
     const trailing: string[] = [];
     while (lines.length > 0) {
       const last = lines[lines.length - 1].trim();
-      if (last !== '' && !last.startsWith('--')) break;
-      trailing.unshift(lines.pop()!);
+      if (last === '' || last.startsWith('--')) {
+        trailing.unshift(lines.pop()!);
+        continue;
+      }
+      if (!last.endsWith('*/')) break;
+      const startIdx = this.findBlockCommentStart(lines, lines.length - 1);
+      if (startIdx < 0) break;
+      trailing.unshift(...lines.splice(startIdx));
     }
     return trailing;
+  }
+
+  /** Find the line index containing the `/*` that opens a standalone block comment ending on `endIdx`. */
+  private findBlockCommentStart(lines: string[], endIdx: number): number {
+    for (let i = endIdx; i >= 0; i--) {
+      if (i < endIdx && lines[i].includes('*/')) return -1;
+      if (lines[i].trimStart().startsWith('/*')) return i;
+      if (lines[i].includes('/*')) return -1;
+    }
+    return -1;
   }
 
   // ─── Single block conversion ──────────────────────────────────────
@@ -338,15 +354,32 @@ export class ExecBlockRule implements IConversionRule {
     const lines = sql.split('\n');
     const commentLines: string[] = [];
     let i = 0;
+    let inBlockComment = false;
     while (i < lines.length) {
       const trimmed = lines[i].trim();
-      if (trimmed.startsWith('--') || trimmed === '') {
+      if (inBlockComment) {
         commentLines.push(lines[i]);
-        i++;
+        const closePos = lines[i].indexOf('*/');
+        if (closePos >= 0) {
+          if (lines[i].slice(closePos + 2).trim() !== '') {
+            commentLines.pop();
+            return { comments: commentLines.join('\n'), body: [lines[i].slice(closePos + 2), ...lines.slice(i + 1)].join('\n') };
+          }
+          inBlockComment = false;
+        }
+      } else if (trimmed.startsWith('--') || trimmed === '') {
+        commentLines.push(lines[i]);
+      } else if (trimmed.startsWith('/*')) {
+        const closePos = lines[i].indexOf('*/');
+        if (closePos >= 0 && lines[i].slice(closePos + 2).trim() !== '') break;
+        commentLines.push(lines[i]);
+        if (closePos < 0) inBlockComment = true;
       } else {
         break;
       }
+      i++;
     }
+    if (inBlockComment) return { comments: '', body: sql };
     return {
       comments: commentLines.join('\n'),
       body: lines.slice(i).join('\n'),

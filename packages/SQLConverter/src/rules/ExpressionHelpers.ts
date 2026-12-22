@@ -184,6 +184,16 @@ export function StripComments(sql: string): string {
 }
 
 /**
+ * Return only SQL code segments, replacing single-quoted string literals and comments
+ * (`--` and block) with spaces so adjacent tokens never fuse.
+ */
+export function ExtractCodeOnly(sql: string): string {
+  return segmentSQL(sql)
+    .map((seg) => (seg.type === 'code' ? seg.text : ' '))
+    .join('');
+}
+
+/**
  * Quote constraint names that contain uppercase, so they survive PostgreSQL's folding.
  *
  * T-SQL is case-insensitive and CodeGen emits constraint names unquoted, so PostgreSQL folds them
