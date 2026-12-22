@@ -85,7 +85,7 @@ const mocks = vi.hoisted(() => {
     IsSageVoiceGuideEnabled: false,
     Config: vi.fn(async () => undefined),
     GetTours: vi.fn(async (): Promise<TourDefinition[]> => []),
-    GetTourByKey: vi.fn(async (): Promise<TourDefinition | null> => null),
+    GetTourByKey: vi.fn(async (_tourKey: string): Promise<TourDefinition | null> => null),
     GetRuns: vi.fn<() => Promise<TourRunRecord[]>>(async () => []),
     RecordEvents: vi.fn(async () => undefined),
   };
@@ -645,7 +645,103 @@ describe('ExplorerTourHost — Wave 2 Sage & DemonstrateStep', () => {
     expect(mountedSession!.SessionView.GuideMode).toBe('Voice');
     expect(mocks.setMinimized).toHaveBeenCalledWith(true);
 
+    // Calling agent StartTour again for the already-active TourKey deduplicates instead of creating a second run
+    const duplicateRes = await startTool.Handler({ TourKey: 'data.explorer' });
+    expect(duplicateRes['Success']).toBe(true);
+    expect(duplicateRes['RunID']).toBe(result['RunID']);
+    expect(hostStart).toHaveBeenCalledTimes(1);
+
     await host.StopActiveTour('user');
+    host.ngOnDestroy();
+  });
+
+  it('preserves a tour-launched voice call and suppresses dismiss toast when switching tours, and coalesces concurrent StartTour calls', async () => {
+    mocks.mockTourEngine.IsSageVoiceGuideEnabled = true;
+    const tourA: TourDefinition = {
+      ID: 'tour-a',
+      TourKey: 'core.welcome',
+      Name: 'Welcome Tour',
+      Status: 'Active',
+      Steps: [{ StepKey: 's1', Sequence: 1, StepType: 'Modal', Title: 'Welcome' }],
+      Paths: [],
+    };
+    const tourB: TourDefinition = {
+      ID: 'tour-b',
+      TourKey: 'core.views-filters',
+      Name: 'Explore Data & Views',
+      Status: 'Active',
+      Steps: [{ StepKey: 'de-welcome', Sequence: 1, StepType: 'Modal', Title: 'Welcome to Data Explorer' }],
+      Paths: [],
+    };
+    mocks.mockTourEngine.GetTourByKey.mockImplementation(async (key: string) =>
+      key === 'core.welcome' ? tourA : key === 'core.views-filters' ? tourB : null,
+    );
+    mocks.mockTourEngine.GetTours.mockResolvedValue([tourA, tourB]);
+
+    const host = new ExplorerTourHost();
+    let mountedSession: TourSession | null = null;
+    const hostStart = vi.fn(
+      async (
+        tour: string | TourDefinition,
+        opts?: { GuideMode?: 'Visual' | 'Chat' | 'Voice'; LaunchSource?: string },
+      ) => {
+        // Mirror MJTourHostComponent.Start(): dismiss the previous tour before mounting the new one
+        if (mountedSession) {
+          await mountedSession.Dismiss('replaced');
+        }
+        const def = typeof tour === 'string' ? (tour === 'core.welcome' ? tourA : tourB) : tour;
+        mountedSession = new TourSession({
+          Tour: def,
+          Host: host,
+          GuideMode: opts?.GuideMode ?? 'Visual',
+          LaunchSource: (opts?.LaunchSource as 'Agent' | 'Launcher') ?? 'Launcher',
+          ProgressStore: new MemoryProgressStore(),
+        });
+        mountedSession.AttachDirector(opts?.GuideMode ?? 'Visual');
+        return mountedSession.Start();
+      },
+    );
+    const stubHostComponent: Pick<
+      MJTourHostComponent,
+      'Start' | 'Stop' | 'SetGuideMode' | 'ActiveSession' | 'ActiveDirectorToken'
+    > = {
+      Start: hostStart,
+      Stop: vi.fn(async (reason?: string) => {
+        await mountedSession?.Dismiss(reason);
+        mountedSession = null;
+      }),
+      SetGuideMode: vi.fn((mode) => mountedSession?.AttachDirector(mode) ?? null),
+      get ActiveSession() {
+        return mountedSession;
+      },
+      ActiveDirectorToken: 'dir-token-switch',
+    };
+    host.AttachTourHostComponent(stubHostComponent as MJTourHostComponent);
+
+    // Start Tour A and launch Sage Voice Guide from the tour (voiceStartedByTour = true)
+    const sessionA = await host.StartTour('core.welcome', { LaunchSource: 'Launcher' });
+    expect(sessionA).not.toBeNull();
+    expect(await host.RequestVoiceGuide(true)).toBe(true);
+
+    mocks.endRealtimeSession.mockClear();
+    mocks.createSimpleNotification.mockClear();
+
+    // Concurrent StartTour calls for Tour B coalesce to a single start, preserve the live voice call,
+    // and suppress the dismiss hint toast when Tour A is dismissed during replacement
+    const [sessionB1, sessionB2] = await Promise.all([
+      host.StartTour('core.views-filters', { LaunchSource: 'Agent', Mode: 'Voice' }),
+      host.StartTour('core.views-filters', { LaunchSource: 'Agent', Mode: 'Voice' }),
+    ]);
+    expect(sessionB1).not.toBeNull();
+    expect(sessionB2).toBe(sessionB1);
+    expect(hostStart).toHaveBeenCalledTimes(2); // once for Tour A, once for Tour B
+    expect(mocks.endRealtimeSession).not.toHaveBeenCalled();
+    expect(mocks.createSimpleNotification).not.toHaveBeenCalled();
+
+    // Explicitly dismissing Tour B later still closes the tour-launched voice session cleanly
+    await host.StopActiveTour('user');
+    expect(mocks.endRealtimeSession).toHaveBeenCalledWith('explicit');
+
     host.ngOnDestroy();
   });
 

@@ -186,6 +186,8 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     | null
     | undefined = undefined;
   private activeTourIsPreview = false;
+  private replacingActiveTour = false;
+  private inFlightStartTour: { TourKey: string; Promise: Promise<TourSession | null> } | null = null;
   private lastDismissNotifiedRunId: string | null = null;
   private sessionViewSub: Subscription | null = null;
   private locationSub: Subscription | null = null;
@@ -981,8 +983,10 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
         view.Status === 'Abandoned' ||
         view.Status === 'Failed'
       ) {
+        const isReplacement = this.replacingActiveTour;
         if (
           view.Status === 'Dismissed' &&
+          !isReplacement &&
           !this.activeTourIsPreview &&
           this.lastDismissNotifiedRunId !== view.RunID
         ) {
@@ -993,20 +997,22 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
             TOUR_DISMISS_HINT_DURATION_MS,
           );
         }
-        this.activeTourIsPreview = false;
-        this.simulatedRolesOverride = null;
-        this.agentBridge?.ClearSessionTools();
-        // On Completed, transfer ongoing call ownership to the normal call overlay so Sage delivers
-        // its wrap-up and dismissing a *later* tour never hangs up a post-tour conversation.
-        // On Dismissed/Snoozed/Abandoned/Failed, close a tour-launched session (even mid-connect)
-        // so the microphone is never left open after the tour card disappears.
-        if (view.Status === 'Completed') {
-          this.voiceStartedByTour = false;
-        } else if (this.voiceStartedByTour) {
-          const shouldEnd = this.isRealtimeActive || this.voiceGuideConnectingSubject.getValue();
-          this.voiceStartedByTour = false;
-          if (shouldEnd) {
-            void this.realtimeSession?.EndRealtimeSession('explicit');
+        if (!isReplacement) {
+          this.activeTourIsPreview = false;
+          this.simulatedRolesOverride = null;
+          this.agentBridge?.ClearSessionTools();
+          // On Completed, transfer ongoing call ownership to the normal call overlay so Sage delivers
+          // its wrap-up and dismissing a *later* tour never hangs up a post-tour conversation.
+          // On Dismissed/Snoozed/Abandoned/Failed, close a tour-launched session (even mid-connect)
+          // so the microphone is never left open after the tour card disappears.
+          if (view.Status === 'Completed') {
+            this.voiceStartedByTour = false;
+          } else if (this.voiceStartedByTour) {
+            const shouldEnd = this.isRealtimeActive || this.voiceGuideConnectingSubject.getValue();
+            this.voiceStartedByTour = false;
+            if (shouldEnd) {
+              void this.realtimeSession?.EndRealtimeSession('explicit');
+            }
           }
         }
       } else if (this.toolkit) {
@@ -1035,10 +1041,55 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
 
   /**
    * Starts a guided tour by `TourKey` (or an explicit `TourOverride` for Tour Studio preview).
+   * Coalesces concurrent starts for the same `TourKey`, deduplicates agent re-starts of an
+   * already-running tour, and preserves an active Sage voice call when switching tours.
    */
   public async StartTour(
     tourKey: string,
     options: ExplorerStartTourOptions = {},
+  ): Promise<TourSession | null> {
+    const normalizedKey = tourKey.trim().toLowerCase();
+    if (!options.TourOverride && normalizedKey) {
+      if (this.inFlightStartTour?.TourKey === normalizedKey) {
+        return this.inFlightStartTour.Promise;
+      }
+      if (options.LaunchSource === 'Agent' && !options.StartAtStepKey) {
+        const current = this.activeSessionSubject.getValue();
+        if (
+          current &&
+          current.SessionView.Status === 'In Progress' &&
+          current.Tour.TourKey.trim().toLowerCase() === normalizedKey
+        ) {
+          if (options.Mode) {
+            const targetMode: TourSessionGuideMode =
+              !this.IsVoiceGuideAvailable && (options.Mode === 'Voice' || options.Mode === 'Chat')
+                ? 'Visual'
+                : options.Mode;
+            this.syncActiveSessionGuideMode(targetMode);
+            this.syncRealtimeSessionOnTourStart(targetMode);
+          }
+          return current;
+        }
+      }
+    }
+
+    const run = this.executeStartTour(tourKey, options);
+    if (!options.TourOverride && normalizedKey) {
+      this.inFlightStartTour = { TourKey: normalizedKey, Promise: run };
+      try {
+        return await run;
+      } finally {
+        if (this.inFlightStartTour?.Promise === run) {
+          this.inFlightStartTour = null;
+        }
+      }
+    }
+    return run;
+  }
+
+  private async executeStartTour(
+    tourKey: string,
+    options: ExplorerStartTourOptions,
   ): Promise<TourSession | null> {
     const engine = this.tourEngine;
     if (this.providerToUse) {
@@ -1089,22 +1140,43 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     if (this.tourHostComponent) {
       this.simulatedRolesOverride = options.SimulatedRoles ?? null;
       const eligibleTours = await this.GetEligibleTours(false);
-      const started = await this.tourHostComponent.Start(tour, {
-        GuideMode: preferredMode,
-        LaunchSource: options.LaunchSource ?? 'Launcher',
-        StartAtStepKey: options.StartAtStepKey,
-        EntityEvents$: this.entityEventsSubject.asObservable(),
-        EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
-      });
+      this.replacingActiveTour = true;
+      let started = false;
+      try {
+        started = await this.tourHostComponent.Start(tour, {
+          GuideMode: preferredMode,
+          LaunchSource: options.LaunchSource ?? 'Launcher',
+          StartAtStepKey: options.StartAtStepKey,
+          EntityEvents$: this.entityEventsSubject.asObservable(),
+          EligibleTourKeys: new Set(eligibleTours.map((e) => e.Tour.TourKey)),
+        });
+      } finally {
+        this.replacingActiveTour = false;
+      }
       const session = this.tourHostComponent.ActiveSession;
       if (!started || !session) {
+        this.activeTourIsPreview = false;
         this.simulatedRolesOverride = null;
+        if (!this.isTourInProgress()) {
+          this.agentBridge?.ClearSessionTools();
+          this.voiceStartedByTour = false;
+        }
         return null;
       }
       toolkit.SetActiveSession(session, this.tourHostComponent.ActiveDirectorToken ?? undefined);
       this.handleSessionChanged(session);
       this.syncRealtimeSessionOnTourStart(preferredMode);
       return session;
+    }
+
+    const priorSession = this.activeSessionSubject.getValue();
+    if (priorSession && priorSession.SessionView.Status === 'In Progress') {
+      this.replacingActiveTour = true;
+      try {
+        await priorSession.Dismiss('replaced');
+      } finally {
+        this.replacingActiveTour = false;
+      }
     }
 
     const hostForSession: ITourHost = options.SimulatedRoles
@@ -1126,6 +1198,12 @@ export class ExplorerTourHost implements ITourHost, OnDestroy {
     const directorToken = session.AttachDirector(preferredMode);
     const started = await session.Start();
     if (!started) {
+      this.activeTourIsPreview = false;
+      this.simulatedRolesOverride = null;
+      if (!this.isTourInProgress()) {
+        this.agentBridge?.ClearSessionTools();
+        this.voiceStartedByTour = false;
+      }
       return null;
     }
 
