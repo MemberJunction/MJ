@@ -51,7 +51,8 @@ export const REALTIME_APP_CONTROL_GUIDANCE =
     `Use 'ControlSharedSurface' only when the task needs visible interaction or the user explicitly requests it, ` +
     `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
     `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
-    `through another route. If the outcome is uncertain, check the current state before retrying. `;
+    `through another route. If the outcome is uncertain, check the current state before retrying. ` +
+    `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `;
 
 /** Opt-in OS desktop control guidance. Include ONLY when the host explicitly enables desktop control (e.g. desktop app). */
 export const REALTIME_DESKTOP_CONTROL_GUIDANCE =
@@ -87,7 +88,8 @@ export function BuildRealtimeAppControlGuidance(includeDesktopControl = false): 
         `and only while the user has granted control and the action is listed in surfaceSnapshot.SessionActions. ` +
         REALTIME_DESKTOP_CONTROL_GUIDANCE +
         `Never use screen control to bypass a denial or a required confirmation. Never repeat a successful action ` +
-        `through another route. If the outcome is uncertain, check the current state before retrying. `
+        `through another route. If the outcome is uncertain, check the current state before retrying. ` +
+        `When the user explicitly asks to end or hang up the audio call, invoke ContextTool with { action: "EndVoiceCall" } (no target field) and say a brief goodbye — never tell the user you cannot hang up. `
     );
 }
 
