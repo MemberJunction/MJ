@@ -1,5 +1,7 @@
+import { randomBytes } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { BuildMjdiagArchive, type DiagnosticBundleData } from '@memberjunction/diagnostics';
+import { CreateDefaultRedactionProfile } from '../replay/pii-scrubber';
 import {
     EvalArchitectOrchestrator,
     type IEvalProposalSynthesizer,
@@ -661,5 +663,194 @@ describe('EvalArchitectOrchestrator', () => {
         expect(canaryProposal!.SourceAttribution.Origin).toBe('CanaryLoss');
         expect(canaryProposal!.RedactionProof.RedactedCount).toBe(0);
         expect(canaryProposal!.RedactionProof.RedactedPaths).toEqual([]);
+    });
+
+    it('MR-1: Analyze handles an accepted adversarial .mjdiag archive with 40K underscores in linear time', async () => {
+        const padding = randomBytes(20_000).toString('hex');
+        const bundleData: DiagnosticBundleData = {
+            environment: { mjVersion: '6.3.0-edge.6' },
+            repro: { breadcrumbs: [] },
+            clientLogs: [],
+            clientWaterfall: [],
+            clientTelemetry: [],
+            serverTraces: [],
+            serverSql: [],
+            serverLogs: [],
+            findings: [
+                {
+                    id: 'f-redos',
+                    severity: 'warning',
+                    category: 'slow_sql',
+                    title: 'Adversarial underscore run',
+                    summary: '_'.repeat(40_000),
+                    evidence: { pad: padding },
+                    recommendation: 'No stall allowed',
+                },
+            ],
+        };
+        const archive = await BuildMjdiagArchive(bundleData, { bundleId: 'diag-redos-1' });
+        expect(archive.byteLength).toBeGreaterThan(12_000);
+
+        const orchestrator = new EvalArchitectOrchestrator();
+        const start = performance.now();
+        const result = await orchestrator.Analyze({
+            SuiteId: 'suite-redos',
+            CreatedByUserId: 'creator-1',
+            SuiteMembers: SUITE_MEMBERS,
+            MjdiagBundles: [archive],
+        });
+        const elapsedMs = performance.now() - start;
+
+        expect(result.RejectedBundles.length).toBe(0);
+        expect(result.Proposals.length).toBe(1);
+        expect(elapsedMs, `Analyze() took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+    });
+
+    it('MR-2: validates, scrubs, verifies clean, and held-out checks synthesizer TargetTestId and TargetRubricId without crashing on non-stringifiable values', async () => {
+        const activeTestId = '11111111-1111-4111-8111-111111111111';
+        const heldOutTestId = '22222222-2222-4222-8222-222222222222';
+        const drafts: unknown[] = [
+            {
+                Kind: 'RubricAdjustment',
+                Title: 'Scrub rubric target ID',
+                Summary: 'Valid summary',
+                Rationale: 'Valid rationale',
+                Severity: 'Medium',
+                TargetCohort: 'Calibration',
+                TargetTestId: activeTestId,
+                TargetRubricId: 'bob@example.com ssn 123-45-6789',
+            },
+            {
+                Kind: 'NewTestCase',
+                Title: 'Object TargetTestId',
+                Summary: 'Must be blocked without throwing',
+                Rationale: 'Invalid type',
+                Severity: 'Low',
+                TargetCohort: 'Active',
+                TargetTestId: { a: 1 },
+            },
+            {
+                Kind: { toString: 1 },
+                Title: 'Non-stringifiable Kind',
+                Summary: 'Must be blocked without throwing',
+                Rationale: 'Invalid enum object',
+                Severity: { toString: 1 },
+                TargetCohort: { toString: 1 },
+                Weight: { toString: 1 },
+            },
+            {
+                Kind: 'NewTestCase',
+                Title: 'Unknown TargetTestId',
+                Summary: 'Absent from SuiteMembers',
+                Rationale: 'Must be blocked',
+                Severity: 'Medium',
+                TargetCohort: 'Active',
+                TargetTestId: '99999999-9999-4999-8999-999999999999',
+            },
+            {
+                Kind: 'NewTestCase',
+                Title: 'HeldOut TargetTestId',
+                Summary: 'Targets a HeldOut member',
+                Rationale: 'Must be blocked',
+                Severity: 'Medium',
+                TargetCohort: 'Active',
+                TargetTestId: heldOutTestId,
+            },
+            {
+                Kind: 'RubricAdjustment',
+                Title: 'HeldOut sentinel in TargetRubricId',
+                Summary: 'Clean summary',
+                Rationale: 'Clean rationale',
+                Severity: 'Medium',
+                TargetCohort: 'Calibration',
+                TargetRubricId: 'UniqueHeldOutSentinelToken98765',
+            },
+        ];
+
+        const orchestrator = new EvalArchitectOrchestrator({
+            Synthesizer: {
+                async Synthesize() {
+                    return drafts as Awaited<ReturnType<IEvalProposalSynthesizer['Synthesize']>>;
+                },
+            },
+        });
+        const result = await orchestrator.Analyze({
+            SuiteId: 'suite-mr2',
+            CreatedByUserId: 'creator-1',
+            SuiteMembers: SUITE_MEMBERS,
+            FailingRuns: [
+                {
+                    RunId: 'run-survives',
+                    Title: 'Deterministic survivor',
+                    FailureSummary: 'Must not be lost',
+                },
+            ],
+        });
+
+        expect(result.Proposals.length).toBe(2);
+        const rubricProposal = result.Proposals.find((p) => p.Title === 'Scrub rubric target ID');
+        expect(rubricProposal).toBeDefined();
+        expect(rubricProposal!.TargetScope.TestId).toBe(activeTestId);
+        expect(rubricProposal!.TargetScope.RubricId).not.toContain('bob@example.com');
+        expect(rubricProposal!.TargetScope.RubricId).not.toContain('123-45-6789');
+        expect(rubricProposal!.RedactionProof.VerifiedClean).toBe(true);
+        expect(rubricProposal!.RedactionProof.RedactedCount).toBeGreaterThanOrEqual(2);
+        expect(rubricProposal!.RedactionProof.RedactedPaths).toContain('synthesized[0].targetRubricId');
+        expect(result.BlockedProposals.length).toBe(5);
+    });
+
+    it('MR-3: scrubs VisibleSuite test names and tags with the run PIIScrubber before passing context to Synthesize()', async () => {
+        let capturedContextJson = '';
+        const piiMembers: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '11111111-1111-4111-8111-111111111111',
+                TestName: 'Active for alice@example.com',
+                Configuration: { cohort: 'Active', tags: ['owner:bob@example.org', 'acct:ACCT-123456'] },
+            },
+            {
+                TestId: '22222222-2222-4222-8222-222222222222',
+                TestName: 'HeldOut secret@example.com',
+                Configuration: { cohort: 'HeldOut', tags: ['hidden@example.com'] },
+            },
+        ];
+        const defaultProfile = CreateDefaultRedactionProfile();
+        const customProfile = {
+            Id: 'custom-acct-mr3',
+            Rules: [
+                ...defaultProfile.Rules,
+                {
+                    Id: 'acct-id',
+                    Category: 'custom' as const,
+                    PlaceholderPrefix: 'ACCT',
+                    Pattern: /\bACCT-\d{6}\b/g,
+                },
+            ],
+            SensitiveKeys: defaultProfile.SensitiveKeys,
+        };
+
+        const orchestrator = new EvalArchitectOrchestrator({
+            Synthesizer: {
+                async Synthesize(ctx) {
+                    capturedContextJson = JSON.stringify(ctx.VisibleSuite);
+                    return [];
+                },
+            },
+        });
+        const result = await orchestrator.Analyze({
+            SuiteId: 'suite-mr3',
+            CreatedByUserId: 'creator-1',
+            SuiteMembers: piiMembers,
+            RedactionProfile: {
+                ...customProfile,
+                Rules: [...customProfile.Rules],
+            },
+        });
+
+        expect(capturedContextJson).not.toContain('alice@example.com');
+        expect(capturedContextJson).not.toContain('bob@example.org');
+        expect(capturedContextJson).not.toContain('ACCT-123456');
+        expect(capturedContextJson).not.toContain('secret@example.com');
+        expect(capturedContextJson).not.toContain('hidden@example.com');
+        expect(result.VisibleSuite.VisibleMembers[0].Tags).toContain('acct:__ACCT_1__');
     });
 });

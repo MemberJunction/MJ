@@ -82,7 +82,7 @@ export function ValidateSynthesizedDraftFields(draft: unknown): string[] {
     }
     const errors: string[] = [];
     if (!IsValidProposalKind(draft.Kind)) {
-        errors.push(`Invalid proposal Kind "${String(draft.Kind)}".`);
+        errors.push('Invalid proposal Kind; must be an allow-listed EvalProposalKind.');
     }
     if (typeof draft.Title !== 'string') {
         errors.push('Invalid proposal Title; must be a string.');
@@ -94,10 +94,24 @@ export function ValidateSynthesizedDraftFields(draft: unknown): string[] {
         errors.push('Invalid proposal Rationale; must be a string.');
     }
     if (!IsValidProposalSeverity(draft.Severity)) {
-        errors.push(`Invalid proposal Severity "${String(draft.Severity)}".`);
+        errors.push('Invalid proposal Severity; must be an allow-listed EvalProposalSeverity.');
     }
     if (!IsValidCohort(draft.TargetCohort)) {
-        errors.push(`Invalid proposal TargetCohort "${String(draft.TargetCohort)}".`);
+        errors.push('Invalid proposal TargetCohort; must be an allow-listed EvalCohort.');
+    }
+    if (
+        draft.TargetTestId !== undefined &&
+        draft.TargetTestId !== null &&
+        typeof draft.TargetTestId !== 'string'
+    ) {
+        errors.push('Invalid proposal TargetTestId; must be a string, null, or undefined.');
+    }
+    if (
+        draft.TargetRubricId !== undefined &&
+        draft.TargetRubricId !== null &&
+        typeof draft.TargetRubricId !== 'string'
+    ) {
+        errors.push('Invalid proposal TargetRubricId; must be a string, null, or undefined.');
     }
     if (draft.BeforeJson !== undefined && typeof draft.BeforeJson !== 'string') {
         errors.push('Invalid proposal BeforeJson; must be a string when provided.');
@@ -118,7 +132,7 @@ export function ValidateSynthesizedDraftFields(draft: unknown): string[] {
         draft.Weight !== undefined &&
         (typeof draft.Weight !== 'number' || !Number.isFinite(draft.Weight) || draft.Weight < 0)
     ) {
-        errors.push(`Invalid proposal Weight "${String(draft.Weight)}"; must be a finite non-negative number.`);
+        errors.push('Invalid proposal Weight; must be a finite non-negative number.');
     }
     if (draft.IsGate !== undefined && typeof draft.IsGate !== 'boolean') {
         errors.push('Invalid proposal IsGate; must be a boolean.');
@@ -167,6 +181,8 @@ export function BuildProposalCorpus(draft: {
     Title: string;
     Summary: string;
     Rationale: string;
+    TargetTestId?: string | null;
+    TargetRubricId?: string | null;
     BeforeJson: string;
     AfterJson: string;
     ProposedFields: Record<string, RunTapeValue>;
@@ -177,6 +193,8 @@ export function BuildProposalCorpus(draft: {
         draft.Title,
         draft.Summary,
         draft.Rationale,
+        draft.TargetTestId ?? '',
+        draft.TargetRubricId ?? '',
         draft.BeforeJson,
         draft.AfterJson,
         JSON.stringify(draft.ProposedFields),
@@ -231,7 +249,7 @@ export function FilterSignalsAgainstHeldOut(
                 DraftTitle: run.Title,
                 Kind: 'NewTestCase',
                 SourceIds: [run.RunId],
-                Reasons: [`Invalid Severity "${String(run.Severity)}" on failing run signal.`],
+                Reasons: ['Invalid Severity on failing run signal.'],
             });
             continue;
         }
@@ -291,7 +309,7 @@ export function FilterSignalsAgainstHeldOut(
                 DraftTitle: loss.Title,
                 Kind: 'NewTestCase',
                 SourceIds: [loss.RunId],
-                Reasons: [`Invalid Severity "${String(loss.Severity)}" on canary loss signal.`],
+                Reasons: ['Invalid Severity on canary loss signal.'],
             });
             continue;
         }

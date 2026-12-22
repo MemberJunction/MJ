@@ -71,7 +71,7 @@ const MIN_NON_PLACEHOLDER_LENGTH = 6; // Prevents placeholder-only strings from 
 /** Canonical token replacing any `__PREFIX_N__` placeholder so cross-instance numbering matches. */
 const CANONICAL_PII_PLACEHOLDER = '__PII__';
 const CANONICAL_PII_PLACEHOLDER_LOWER = CANONICAL_PII_PLACEHOLDER.toLowerCase();
-const PII_PLACEHOLDER_GLOBAL_REGEX = /__[A-Z_]+_\d+__/g;
+const PII_PLACEHOLDER_GLOBAL_REGEX = /__[A-Z]+(?:_[A-Z]+)*_\d+__/g;
 
 const GENERIC_JSON_MARKERS: ReadonlySet<string> = new Set([
     'expectedoutcomes',
@@ -153,27 +153,39 @@ export function PartitionSuiteTestsByCohort(
 }
 
 /**
- * Strips ALL `'HeldOut'` entries completely before passing suite context to `EvalArchitect`
- * or any pluggable LLM synthesizer. Only aggregate cohort counts are returned for held-out tests.
+ * Strips ALL `'HeldOut'` entries completely and scrubs remaining member names/tags for PII
+ * before passing suite context to `EvalArchitect` or any pluggable LLM synthesizer.
+ * Only aggregate cohort counts are returned for held-out tests.
  */
 export function ProjectVisibleTestsForEvalArchitect(
-    members: readonly SuiteMemberCohortSnapshot[]
+    members: readonly SuiteMemberCohortSnapshot[],
+    scrubber?: PIIScrubber
 ): EvalArchitectVisibleSuiteView {
     const partition = PartitionSuiteTestsByCohort(members);
     const nonHeldOut = [...partition.Active, ...partition.Calibration, ...partition.Unassigned];
+    const activeScrubber = scrubber ?? new PIIScrubber(CreateDefaultRedactionProfile());
 
-    const visibleMembers = nonHeldOut.map((member) => {
+    const visibleMembers = nonHeldOut.map((member, idx) => {
         let tags: string[] = [];
         try {
             tags = Array.isArray(member.Configuration?.tags) ? [...member.Configuration.tags] : [];
         } catch {
             tags = [];
         }
+        const scrubbedName =
+            typeof member.TestName === 'string'
+                ? activeScrubber.ScrubString(member.TestName, `visibleSuite[${idx}].testName`)
+                : member.TestName;
+        const scrubbedTags = tags.map((tag, tIdx) =>
+            typeof tag === 'string'
+                ? activeScrubber.ScrubString(tag, `visibleSuite[${idx}].tags[${tIdx}]`)
+                : tag
+        );
         return {
             TestId: member.TestId,
-            TestName: member.TestName,
+            TestName: scrubbedName,
             Cohort: ResolveMemberCohort(member),
-            Tags: tags,
+            Tags: scrubbedTags,
         };
     });
 

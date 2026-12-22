@@ -246,4 +246,30 @@ describe('EvalProposalReviewComponent (DOM)', () => {
     comp.ConfirmDecision();
     expect(events.length).toBe(0);
   });
+
+  it('MR-2: displays target test and rubric IDs when present and omits them when null', () => {
+    TestBed.configureTestingModule({ imports: [EvalProposalReviewComponent] });
+    const fixture = TestBed.createComponent(EvalProposalReviewComponent);
+    const comp = fixture.componentInstance;
+    comp.NowMs = NOW_MS;
+
+    comp.Proposal = makeProposal();
+    fixture.detectChanges();
+    const emptyText = fixture.nativeElement.textContent as string;
+    expect(emptyText).not.toContain('Test:');
+    expect(emptyText).not.toContain('Rubric:');
+
+    comp.Proposal = makeProposal({
+      TargetScope: {
+        SuiteId: 'suite-1',
+        TestId: '11111111-1111-4111-8111-111111111111',
+        RubricId: 'rubric-cal-42',
+        TargetCohort: 'Calibration',
+      },
+    });
+    fixture.detectChanges();
+    const withIdsText = fixture.nativeElement.textContent as string;
+    expect(withIdsText).toContain('Test: 11111111-1111-4111-8111-111111111111');
+    expect(withIdsText).toContain('Rubric: rubric-cal-42');
+  });
 });

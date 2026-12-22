@@ -16,6 +16,12 @@
           <span [class]="SeverityBadgeClass">{{ Proposal.Severity }}</span>
           <span class="epr-badge epr-badge-muted">{{ Proposal.Kind }}</span>
           <span class="epr-badge epr-badge-info">Cohort: {{ Proposal.TargetScope.TargetCohort }}</span>
+          @if (Proposal.TargetScope.TestId) {
+            <span class="epr-badge epr-badge-muted epr-mono">Test: {{ Proposal.TargetScope.TestId }}</span>
+          }
+          @if (Proposal.TargetScope.RubricId) {
+            <span class="epr-badge epr-badge-muted epr-mono">Rubric: {{ Proposal.TargetScope.RubricId }}</span>
+          }
         </div>
         <p class="epr-summary">{{ Proposal.Summary }}</p>
       </div>

@@ -17,6 +17,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { UUIDSet } from '@memberjunction/global';
 import type {
     DiagnosticBundleData,
     DiagnosticBundleManifest,
@@ -326,11 +327,12 @@ export class EvalArchitectOrchestrator {
             AssertNoHeldOutAccess(input.RequestedTestIds, members);
         }
 
-        const visibleSuite = ProjectVisibleTestsForEvalArchitect(members);
         const nowMs = input.NowMs ?? Date.now();
         const nowIso = new Date(nowMs).toISOString();
         const profile = input.RedactionProfile ?? CreateDefaultRedactionProfile();
         const scrubber = new PIIScrubber(profile);
+        const visibleSuite = ProjectVisibleTestsForEvalArchitect(members, scrubber);
+        const visibleTestIds = new UUIDSet(visibleSuite.VisibleMembers.map((m) => m.TestId));
         const blockedProposals: BlockedEvalProposalSummary[] = [];
 
         // Stage 1: Adapt and strictly PII-scrub all .mjdiag bundles
@@ -761,6 +763,15 @@ export class EvalArchitectOrchestrator {
                         rawDraft !== null && typeof rawDraft === 'object' && !Array.isArray(rawDraft)
                             ? (rawDraft as Record<string, unknown>)
                             : null;
+                    if (
+                        draftRecord &&
+                        typeof draftRecord.TargetTestId === 'string' &&
+                        !visibleTestIds.Has(draftRecord.TargetTestId)
+                    ) {
+                        fieldErrors.push(
+                            'Invalid proposal TargetTestId; must reference a visible member of SuiteMembers.'
+                        );
+                    }
                     const resolvedEvidence: EvalProposalSourceEvidence[] = [];
                     const unknownSourceIds: string[] = [];
 
@@ -813,6 +824,12 @@ export class EvalArchitectOrchestrator {
                         Title: scrubber.ScrubString(draft.Title, `synthesized[${idx}].title`),
                         Summary: scrubber.ScrubString(draft.Summary, `synthesized[${idx}].summary`),
                         Rationale: scrubber.ScrubString(draft.Rationale, `synthesized[${idx}].rationale`),
+                        TargetTestId: draft.TargetTestId != null
+                            ? scrubber.ScrubString(draft.TargetTestId, `synthesized[${idx}].targetTestId`)
+                            : null,
+                        TargetRubricId: draft.TargetRubricId != null
+                            ? scrubber.ScrubString(draft.TargetRubricId, `synthesized[${idx}].targetRubricId`)
+                            : null,
                         BeforeJson: scrubber.ScrubString(draft.BeforeJson ?? '', `synthesized[${idx}].beforeJson`),
                         AfterJson: scrubber.ScrubString(draft.AfterJson ?? '', `synthesized[${idx}].afterJson`),
                         ProposedFields: scrubber.ScrubJsonValue(
@@ -832,8 +849,8 @@ export class EvalArchitectOrchestrator {
                         Rationale: scrubbedDraft.Rationale,
                         Severity: draft.Severity,
                         TargetCohort: draft.TargetCohort,
-                        TargetTestId: draft.TargetTestId ?? null,
-                        TargetRubricId: draft.TargetRubricId ?? null,
+                        TargetTestId: scrubbedDraft.TargetTestId,
+                        TargetRubricId: scrubbedDraft.TargetRubricId,
                         BeforeJson: scrubbedDraft.BeforeJson,
                         AfterJson: scrubbedDraft.AfterJson,
                         ProposedFields: scrubbedDraft.ProposedFields,
@@ -867,6 +884,8 @@ export class EvalArchitectOrchestrator {
                 scrubber.VerifyClean(candidate.Title) &&
                 scrubber.VerifyClean(candidate.Summary) &&
                 scrubber.VerifyClean(candidate.Rationale) &&
+                scrubber.VerifyClean(candidate.TargetTestId) &&
+                scrubber.VerifyClean(candidate.TargetRubricId) &&
                 scrubber.VerifyClean(candidate.BeforeJson) &&
                 scrubber.VerifyClean(candidate.AfterJson) &&
                 scrubber.VerifyClean(candidate.ProposedFields) &&

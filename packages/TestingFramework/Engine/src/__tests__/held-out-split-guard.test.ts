@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { CreateDefaultRedactionProfile } from '../replay/pii-scrubber';
 import {
     AssertNoHeldOutAccess,
     EvaluateHeldOutSafety,
@@ -223,5 +224,84 @@ describe('held-out-split-guard', () => {
                 customProfile
             ).OverfitRiskDetected
         ).toBe(true);
+    });
+
+    it('MR-1: evaluates 100 KB adversarial underscore and placeholder-like inputs in linear time', () => {
+        const adversarialInputs = [
+            { label: '100KB underscores', value: '_'.repeat(100_000) },
+            { label: '100KB repeated __AB', value: '__AB'.repeat(25_000) },
+        ];
+        const withoutHeldOut: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '11111111-1111-4111-8111-111111111111',
+                TestName: 'Active case',
+                Configuration: { cohort: 'Active' },
+            },
+        ];
+
+        for (const members of [withoutHeldOut, SUITE_MEMBERS]) {
+            for (const sample of adversarialInputs) {
+                const start = performance.now();
+                const res = EvaluateHeldOutSafety(sample.value, null, members);
+                const elapsedMs = performance.now() - start;
+                expect(res.OverfitRiskDetected).toBe(false);
+                expect(elapsedMs, `${sample.label} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(100);
+            }
+        }
+
+        // Canonicalization still handles single- and multi-segment placeholder names
+        const customMembers: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: 'bbbbbbbb-1111-4111-8111-111111111111',
+                TestName: 'Multi-segment Custom Placeholder Guard',
+                Configuration: { cohort: 'HeldOut' },
+                InputDefinition: 'Verify token CUST-442190 for john@example.com SSN 123-45-6789',
+            },
+        ];
+        const defaultProfile = CreateDefaultRedactionProfile();
+        const customProfile = {
+            Id: 'custom-key-v1',
+            Rules: [
+                ...defaultProfile.Rules,
+                {
+                    Id: 'cust-key',
+                    Category: 'custom' as const,
+                    PlaceholderPrefix: 'CUSTOM_KEY',
+                    Pattern: /\bCUST-\d{6}\b/g,
+                },
+            ],
+            SensitiveKeys: defaultProfile.SensitiveKeys,
+        };
+        expect(
+            EvaluateHeldOutSafety(
+                'Verify token __CUSTOM_KEY_3__ for __EMAIL_1__ SSN __SSN_22__',
+                null,
+                customMembers,
+                customProfile
+            ).OverfitRiskDetected
+        ).toBe(true);
+    });
+
+    it('MR-3: scrubs PII from VisibleMembers TestName and Tags', () => {
+        const membersWithPii: SuiteMemberCohortSnapshot[] = [
+            {
+                TestId: '11111111-1111-4111-8111-111111111111',
+                TestName: 'Active for alice@example.com',
+                Configuration: { cohort: 'Active', tags: ['owner:bob@example.org', 'billing'] },
+            },
+            {
+                TestId: '22222222-2222-4222-8222-222222222222',
+                TestName: 'Secret for heldout@example.com',
+                Configuration: { cohort: 'HeldOut', tags: ['secret@example.com'] },
+            },
+        ];
+
+        const visible = ProjectVisibleTestsForEvalArchitect(membersWithPii);
+        const serialized = JSON.stringify(visible);
+        expect(serialized).not.toContain('alice@example.com');
+        expect(serialized).not.toContain('bob@example.org');
+        expect(serialized).not.toContain('heldout@example.com');
+        expect(serialized).not.toContain('secret@example.com');
+        expect(visible.VisibleMembers[0].Tags).toContain('billing');
     });
 });
