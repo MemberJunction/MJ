@@ -177,34 +177,49 @@ export class FrameSampler {
         }
     }
 
+    /**
+     * Immediately draws, encodes, and emits one frame through `OnFrame` without waiting for the
+     * next scheduled interval tick. Only runs while the sampler is started.
+     *
+     * @returns `true` if a frame was emitted; `false` if stopped, no frame is ready, or it exceeded `MaxFrameBytes`.
+     */
+    public CaptureNow(): boolean {
+        if (!this.timer) {
+            return false;
+        }
+        return this.sampleFrame();
+    }
+
     /** Draws and encodes the current frame. Skips the tick until the video has a frame to draw. */
-    private sampleFrame(): void {
+    private sampleFrame(): boolean {
         const video = this.video;
         const canvas = this.canvas;
         if (!video || !canvas || video.videoWidth <= 0 || video.videoHeight <= 0) {
-            return;
+            return false;
         }
         const context = canvas.getContext('2d');
         if (!context) {
-            return;
+            return false;
         }
         const initialSize = ScaleToMaxDimension({ Width: video.videoWidth, Height: video.videoHeight }, this.options.MaxDimension);
         const mimeType = this.options.MimeType ?? 'image/jpeg';
         const initialQuality = this.options.Quality ?? DEFAULT_JPEG_QUALITY;
         const data = this.drawAndEncode(video, canvas, context, initialSize, mimeType, initialQuality);
         if (data.length === 0) {
-            return;
+            return false;
         }
         const fitted = this.fitFrameToByteLimit(video, canvas, context, initialSize, data, mimeType, initialQuality);
-        if (fitted) {
-            this.options.OnFrame({
-                Data: fitted.Data,
-                MimeType: mimeType,
-                Width: fitted.Size.Width,
-                Height: fitted.Size.Height,
-                TimestampMs: Date.now(),
-            });
+        if (!fitted) {
+            return false;
         }
+        this.options.OnFrame({
+            Data: fitted.Data,
+            MimeType: mimeType,
+            Width: fitted.Size.Width,
+            Height: fitted.Size.Height,
+            TimestampMs: Date.now(),
+        });
+        return true;
     }
 
     private resolveMaxFrameBytes(): number | undefined {
