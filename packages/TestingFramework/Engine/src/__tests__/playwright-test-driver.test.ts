@@ -716,7 +716,7 @@ describe('PlaywrightTestDriver', () => {
         expect(result.totalChecks).toBe(0);
     });
 
-    it('validates AllowSkipped, AllowedSkippedTitles, RequireAllExecuted, CertificationMode, and MaxFlakyTests', async () => {
+    it('validates AllowSkipped, AllowedSkippedTitles, RequireAllExecuted, CertificationMode, Tier, and MaxFlakyTests', async () => {
         const driver = new PlaywrightTestDriver();
         const makeTest = (config: Record<string, unknown>): MJTestEntity => ({
             ID: 'test-pw-validate',
@@ -733,6 +733,7 @@ describe('PlaywrightTestDriver', () => {
             allowedSkippedTitles: [123],
             requireAllExecuted: 'true',
             certificationMode: 1,
+            tier: 42,
             maxFlakyTests: -1,
         }));
         expect(invalid.valid).toBe(false);
@@ -741,6 +742,7 @@ describe('PlaywrightTestDriver', () => {
             'Configuration.allowedSkippedTitles',
             'Configuration.requireAllExecuted',
             'Configuration.certificationMode',
+            'Configuration.tier',
             'Configuration.maxFlakyTests',
         ]));
 
@@ -754,5 +756,56 @@ describe('PlaywrightTestDriver', () => {
             maxFlakyTests: 0,
         }));
         expect(valid.valid).toBe(true);
+    });
+
+    it('rejects mistyped strict-mode Configuration fields in Execute() before spawning any subprocess', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        const runner = vi.fn(async (): Promise<PlaywrightProcessResult> => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 1, unexpected: 0, skipped: 1, flaky: 1, duration: 100 },
+                suites: [],
+            }),
+            Stderr: '',
+        }));
+        driver.SetSubprocessRunner(runner);
+
+        const invalidConfigs: Array<{ label: string; config: Record<string, unknown>; expectedFieldMessage: string }> = [
+            {
+                label: 'certificationMode string',
+                config: { specPath: 'e2e/smoke.spec.ts', certificationMode: 'true' },
+                expectedFieldMessage: 'Configuration.certificationMode',
+            },
+            {
+                label: 'requireAllExecuted string',
+                config: { specPath: 'e2e/smoke.spec.ts', requireAllExecuted: 'true' },
+                expectedFieldMessage: 'Configuration.requireAllExecuted',
+            },
+            {
+                label: 'allowSkipped string',
+                config: { specPath: 'e2e/smoke.spec.ts', certificationMode: true, allowSkipped: 'false' },
+                expectedFieldMessage: 'Configuration.allowSkipped',
+            },
+            {
+                label: 'maxFlakyTests string',
+                config: { specPath: 'e2e/smoke.spec.ts', maxFlakyTests: 'none' },
+                expectedFieldMessage: 'Configuration.maxFlakyTests',
+            },
+            {
+                label: 'tier non-string',
+                config: { specPath: 'e2e/smoke.spec.ts', tier: 123 },
+                expectedFieldMessage: 'Configuration.tier',
+            },
+        ];
+
+        for (const testCase of invalidConfigs) {
+            const result = await driver.Execute(makeContext(testCase.config));
+            expect(result.status, testCase.label).toBe('Error');
+            expect(result.status, testCase.label).not.toBe('Passed');
+            expect(result.failureClass, testCase.label).toBe('invalid-config');
+            expect(result.errorMessage, testCase.label).toContain(testCase.expectedFieldMessage);
+        }
+        expect(runner).not.toHaveBeenCalled();
     });
 });

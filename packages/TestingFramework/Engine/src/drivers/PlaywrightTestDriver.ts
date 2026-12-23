@@ -704,6 +704,39 @@ export function BuildPlaywrightArgs(
     return args;
 }
 
+function pushConfigError(errors: ValidationError[], field: string, message: string): void {
+    errors.push({ category: 'configuration', message, field });
+}
+
+function validatePlaywrightConfig(config: PlaywrightTestConfiguration): ValidationError[] {
+    const errors: ValidationError[] = [];
+    if (!config.SpecPath) {
+        pushConfigError(errors, 'Configuration.specPath', 'PlaywrightTestDriver requires Configuration.specPath');
+    }
+    if (config.TimeoutMs !== undefined && (typeof config.TimeoutMs !== 'number' || !Number.isFinite(config.TimeoutMs) || config.TimeoutMs <= 0)) {
+        pushConfigError(errors, 'Configuration.timeoutMs', 'Configuration.timeoutMs must be a positive number');
+    }
+    if (config.AllowSkipped !== undefined && typeof config.AllowSkipped !== 'boolean') {
+        pushConfigError(errors, 'Configuration.allowSkipped', 'Configuration.allowSkipped must be a boolean');
+    }
+    if (config.AllowedSkippedTitles !== undefined && (!Array.isArray(config.AllowedSkippedTitles) || !config.AllowedSkippedTitles.every((t) => typeof t === 'string'))) {
+        pushConfigError(errors, 'Configuration.allowedSkippedTitles', 'Configuration.allowedSkippedTitles must be an array of strings');
+    }
+    if (config.RequireAllExecuted !== undefined && typeof config.RequireAllExecuted !== 'boolean') {
+        pushConfigError(errors, 'Configuration.requireAllExecuted', 'Configuration.requireAllExecuted must be a boolean');
+    }
+    if (config.CertificationMode !== undefined && typeof config.CertificationMode !== 'boolean') {
+        pushConfigError(errors, 'Configuration.certificationMode', 'Configuration.certificationMode must be a boolean');
+    }
+    if (config.Tier !== undefined && typeof config.Tier !== 'string') {
+        pushConfigError(errors, 'Configuration.tier', 'Configuration.tier must be a string');
+    }
+    if (config.MaxFlakyTests !== undefined && (typeof config.MaxFlakyTests !== 'number' || !Number.isInteger(config.MaxFlakyTests) || config.MaxFlakyTests < 0)) {
+        pushConfigError(errors, 'Configuration.maxFlakyTests', 'Configuration.maxFlakyTests must be a non-negative integer');
+    }
+    return errors;
+}
+
 /**
  * Driver that executes existing Playwright specs (`*.spec.ts` / `*.spec.mjs`) and
  * maps the structured JSON report back into MemberJunction `DriverExecutionResult`.
@@ -742,56 +775,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         }
         try {
             const config = normalizeConfig(this.parseConfig<RawPlaywrightTestConfig>(test));
-            const errors: ValidationError[] = [...base.errors];
-            if (!config.SpecPath) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'PlaywrightTestDriver requires Configuration.specPath',
-                    field: 'Configuration.specPath',
-                });
-            }
-            if (config.TimeoutMs !== undefined && (typeof config.TimeoutMs !== 'number' || config.TimeoutMs <= 0)) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.timeoutMs must be a positive number',
-                    field: 'Configuration.timeoutMs',
-                });
-            }
-            if (config.AllowSkipped !== undefined && typeof config.AllowSkipped !== 'boolean') {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.allowSkipped must be a boolean',
-                    field: 'Configuration.allowSkipped',
-                });
-            }
-            if (config.AllowedSkippedTitles !== undefined && (!Array.isArray(config.AllowedSkippedTitles) || !config.AllowedSkippedTitles.every((t) => typeof t === 'string'))) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.allowedSkippedTitles must be an array of strings',
-                    field: 'Configuration.allowedSkippedTitles',
-                });
-            }
-            if (config.RequireAllExecuted !== undefined && typeof config.RequireAllExecuted !== 'boolean') {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.requireAllExecuted must be a boolean',
-                    field: 'Configuration.requireAllExecuted',
-                });
-            }
-            if (config.CertificationMode !== undefined && typeof config.CertificationMode !== 'boolean') {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.certificationMode must be a boolean',
-                    field: 'Configuration.certificationMode',
-                });
-            }
-            if (config.MaxFlakyTests !== undefined && (typeof config.MaxFlakyTests !== 'number' || !Number.isInteger(config.MaxFlakyTests) || config.MaxFlakyTests < 0)) {
-                errors.push({
-                    category: 'configuration',
-                    message: 'Configuration.maxFlakyTests must be a non-negative integer',
-                    field: 'Configuration.maxFlakyTests',
-                });
-            }
+            const errors: ValidationError[] = [...base.errors, ...validatePlaywrightConfig(config)];
             return { valid: errors.length === 0, errors, warnings: base.warnings };
         } catch (error) {
             return {
@@ -816,8 +800,15 @@ export class PlaywrightTestDriver extends BaseTestDriver {
             return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', (error as Error).message);
         }
 
-        if (!config.SpecPath) {
-            return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', 'PlaywrightTestDriver requires specPath');
+        const configErrors = validatePlaywrightConfig(config);
+        if (configErrors.length > 0) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Error',
+                'invalid-config',
+                configErrors.map((e) => e.message).join('; '),
+            );
         }
 
         const resolved = await this.resolveVariables(config);
@@ -981,7 +972,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         return (
             config.RequireAllExecuted === true ||
             config.CertificationMode === true ||
-            config.Tier?.toLowerCase() === 'lts' ||
+            (typeof config.Tier === 'string' && config.Tier.toLowerCase() === 'lts') ||
             context.suiteContext?.certificationMode === true ||
             (typeof suiteTier === 'string' && suiteTier.toLowerCase() === 'lts') ||
             process.env.MJ_ESTATE_CERTIFICATION === '1'
