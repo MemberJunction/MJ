@@ -607,8 +607,8 @@ export class RecordNameTemplate {
      * Server cannot convert `image` or `timestamp` to text at all, so the generated view would fail.
      */
     protected static AssertColumnHasText(rootEntity: EntityInfo, part: RecordNameTemplatePart, ownerEntity: EntityInfo, field: EntityFieldInfo): void {
-        const type = field.Type.trim().toLowerCase();
-        if (field.IsBinaryFieldType || type === 'timestamp' || type === 'rowversion') {
+        const type = field.Type?.trim().toLowerCase();
+        if (type && (field.IsBinaryFieldType || type === 'timestamp' || type === 'rowversion')) {
             throw new RecordNameTemplateValidationError(
                 rootEntity.Name,
                 part.Path,

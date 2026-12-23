@@ -1,5 +1,5 @@
 /**
- * record-name-templates.checks.ts — the 'record-name-templates' bundle (IT244, server transport
+ * record-name-templates.checks.ts — the 'record-name-templates' bundle (IT245, server transport
  * with live MJAPI GraphQL leg): verifies RecordNameTemplate end to end against the live database
  * and running MJAPI.
  *
@@ -494,8 +494,8 @@ export async function CheckRnt6GraphQLTransportLookupsAndRestrictedPrincipal(ctx
     const noRolesUser = requireSeededUser(SEEDED_NO_ROLES_EMAIL);
     const noActionsUser = requireSeededUser(SEEDED_NO_ACTIONS_EMAIL);
 
-    const noRolesKey = await mintUserKeyOverWire(ctx, wireSystem!, noRolesUser.ID, 'IT244 RNT no-roles reader (mj-integration-test)');
-    const noActionsKey = await mintUserKeyOverWire(ctx, wireSystem!, noActionsUser.ID, 'IT244 RNT no-actions reader (mj-integration-test)');
+    const noRolesKey = await mintUserKeyOverWire(ctx, wireSystem!, noRolesUser.ID, 'IT245 RNT no-roles reader (mj-integration-test)');
+    const noActionsKey = await mintUserKeyOverWire(ctx, wireSystem!, noActionsUser.ID, 'IT245 RNT no-actions reader (mj-integration-test)');
 
     const wireNoRoles = await BuildUserKeyProviderWithRetry(noRolesKey);
     const wireNoActions = await BuildUserKeyProviderWithRetry(noActionsKey);

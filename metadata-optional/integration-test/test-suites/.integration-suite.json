@@ -3173,7 +3173,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT244 - Record Name Templates",
+            "TestID": "@lookup:MJ: Tests.Name=IT245 - Record Name Templates",
             "Sequence": 49,
             "Status": "Active"
           },

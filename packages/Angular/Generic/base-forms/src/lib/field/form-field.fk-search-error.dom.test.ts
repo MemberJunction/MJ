@@ -7,7 +7,7 @@
  * own lookup, which only runs when nothing is registered.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { Component, Input, Output, EventEmitter, Pipe, PipeTransform } from '@angular/core';
+import { Component, Directive, Input, Output, EventEmitter, Pipe, PipeTransform } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, text, createFakeProvider } from '@memberjunction/ng-test-utils';
@@ -23,7 +23,6 @@ vi.mock('@memberjunction/core-entities', () => ({
 }));
 
 import { MjFormFieldComponent } from './form-field.component';
-import { MjRecordLinkDirective } from '../links/record-link.directive';
 
 // ---- Inert child stubs (template compile only) ----
 
@@ -51,6 +50,18 @@ class StubSafeRichHtmlPipe implements PipeTransform {
 class StubFieldOverrideBadgeComponent {
   @Input() FieldName = '';
   @Input() Record: BaseEntity | null = null;
+}
+
+/** The real directive's import chain needs all of core-entities, which this file mocks. */
+@Directive({ standalone: false, selector: '[mjRecordLink]' })
+class StubRecordLinkDirective {
+  @Input() mjRecordLink: BaseEntity | null = null;
+  @Input() FieldName: string | null = null;
+  @Input() DisplayName: string | null = null;
+  @Input() RecordLinksEnabled = true;
+  @Input() Provider: IMetadataProvider | null = null;
+  @Output() Navigate = new EventEmitter<unknown>();
+  @Output() RecordUpdated = new EventEmitter<unknown>();
 }
 
 // ---- Fixtures (placeholder data) ----
@@ -124,7 +135,7 @@ const neverAnswers: RunViewFn = () => new Promise<RunViewResult>(() => undefined
 
 function renderField(provider: IMetadataProvider, inputs: Record<string, unknown> = {}): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
-    declarations: [MjFormFieldComponent, MjRecordLinkDirective],
+    declarations: [MjFormFieldComponent, StubRecordLinkDirective],
     imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: { Record: makeDeal(), FieldName: 'ContactID', EditMode: true, Provider: provider, ...inputs },
   });

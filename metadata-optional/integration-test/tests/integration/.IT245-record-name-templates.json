@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT244 - Record Name Templates",
+    "Name": "IT245 - Record Name Templates",
     "Description": "Verifies RecordNameTemplate end to end across CodeGen views, RunView, set-based GetEntityRecordNames, effective read-denial security, and GraphQL transport: RNT1 RunView RecordName on MJ: Application Roles; RNT2 inlined EntityAction FK name column on MJ: Entity Action Params; RNT3 nested RecordName on MJ: Entity Action Invocations; RNT4 server GetEntityRecordNames batch with missing key and lowercase UUID; RNT5 restricted principals withholding RecordName / EntityAction on RunView while returning partial names via API; RNT6 GraphQL transport lookups and restricted case.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

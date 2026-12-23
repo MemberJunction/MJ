@@ -350,6 +350,17 @@ describe('RecordNameTemplate.Resolve and FindCycles', () => {
             }
         }
 
+        it('accepts a column whose metadata records no type', () => {
+            const source = makeEntity({
+                ID: APPS_ID,
+                Name: 'Source',
+                RecordNameTemplate: '{Payload}',
+                Fields: [{ Name: 'ID' }, { Name: 'Payload' }],
+            });
+            source.Fields[1].Type = null;
+            expect(RecordNameTemplate.Resolve(source, RecordNameTemplate.CreateLookup([source])).Parts).toHaveLength(1);
+        });
+
         for (const type of ['nvarchar', 'ntext', 'text', 'xml', 'datetime', 'datetimeoffset', 'uniqueidentifier', 'bit', 'money']) {
             it(`accepts a ${type} column`, () => {
                 expect(resolveWithColumnType('{Payload}', type).Parts).toHaveLength(1);
