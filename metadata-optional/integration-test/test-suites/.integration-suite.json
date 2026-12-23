@@ -3173,7 +3173,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0351 - GraphQL Resolver Auth & IDOR Matrix",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0351 - GraphQL Resolver Auth and IDOR Matrix",
             "Sequence": 89,
             "Status": "Active"
           },
@@ -3184,7 +3184,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0352 - Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0352 - Live-Wire HTTP/WS JWT and Subscription Isolation Pen-IT",
             "Sequence": 90,
             "Status": "Active"
           },
@@ -3195,7 +3195,7 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0353 - FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT",
+            "TestID": "@lookup:MJ: Tests.Name=IT-MJ-0353 - FLS Exfiltration, SQLi Escape and Stored-XSS Pen-IT",
             "Sequence": 91,
             "Status": "Active"
           },

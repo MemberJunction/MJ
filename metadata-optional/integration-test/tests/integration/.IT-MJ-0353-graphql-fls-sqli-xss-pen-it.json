@@ -1,7 +1,7 @@
 {
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
-    "Name": "IT-MJ-0353 - FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT",
+    "Name": "IT-MJ-0353 - FLS Exfiltration, SQLi Escape and Stored-XSS Pen-IT",
     "Description": "Adversarial live-wire GraphQL pen-test covering SQLi/query-escape probes (ExtraFilter, OrderBy, UserSearchString, AlternateBaseView, ExecuteAdhocQuery, TestQuerySQL, GetQueryDataByName params), FLS column-exfiltration and SQL-expression Fields projection stripping probes, and stored-XSS strict JSON serialization safety probes using z_neg_* tags.",
     "InputDefinition": {},
     "ExpectedOutcomes": {
