@@ -31,6 +31,8 @@ const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 
 /** Default per-step timeout when neither layer nor DAG config specifies one (60 minutes). */
 export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
+/** Default kill/teardown grace period for compose-backed steps (`down -v`) before SIGKILL (30 seconds). */
+export const DEFAULT_COMPOSE_KILL_GRACE_MS = 30_000; // 30s compose teardown grace for docker compose down -v before SIGKILL
 
 /**
  * Built-in baseline DAG containing ONLY suites shipped in core MJ metadata.
@@ -217,8 +219,11 @@ function buildLayerSteps(
   tier: EstateTier,
   dialectEnvOverrides?: EstateDagConfig['DialectEnv'],
   defaultStepTimeoutMs?: number,
+  defaultKillGraceMs?: number,
 ): EstatePlannedStep[] {
   const timeoutMs = layer.StepTimeoutMs ?? defaultStepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+  const configuredKillGraceMs = layer.KillGraceMs ?? defaultKillGraceMs;
+  const killGraceField = configuredKillGraceMs !== undefined ? { KillGraceMs: configuredKillGraceMs } : {};
   const manifestEnv: Record<string, string> = layer.WorldManifestPath
     ? {
         WORLD_MANIFEST_PATH: layer.WorldManifestPath,
@@ -257,6 +262,7 @@ function buildLayerSteps(
         Command: process.execPath,
         Args: seedArgs,
         TimeoutMs: timeoutMs,
+        ...killGraceField,
         CommandPreview: formatCommandPreview('node', seedArgs),
         Env: dialectEnv,
       });
@@ -275,6 +281,7 @@ function buildLayerSteps(
         Command: 'mj',
         Args: suiteArgs,
         TimeoutMs: timeoutMs,
+        ...killGraceField,
         CommandPreview: formatCommandPreview('mj', suiteArgs),
         Env: { ...dialectEnv, MJ_INTEGRATION_TEST: '1' },
       });
@@ -291,6 +298,7 @@ function buildLayerSteps(
         Args: benchArgs,
         Repetitions: benchConfig.RunsPerTier,
         TimeoutMs: timeoutMs,
+        ...killGraceField,
         CommandPreview: formatCommandPreview('mj', benchArgs),
         Env: {
           ...dialectEnv,
@@ -324,6 +332,7 @@ function buildLayerSteps(
       Command: 'mj',
       Args: regressionArgs,
       TimeoutMs: timeoutMs,
+      KillGraceMs: configuredKillGraceMs ?? DEFAULT_COMPOSE_KILL_GRACE_MS,
       CommandPreview: formatCommandPreview('mj', regressionArgs),
       Env: regressionEnv,
     });
@@ -394,6 +403,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
         input.Tier,
         input.Dag.DialectEnv,
         input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
+        input.Dag.DefaultKillGraceMs,
       ),
     };
   });

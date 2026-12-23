@@ -1,10 +1,8 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Writable } from 'node:stream';
 import { Config } from '@oclif/core';
 import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
@@ -14,7 +12,9 @@ import {
   BuildEstateCertReceipt,
   ComputeReceiptHash,
   CreateDefaultEstateStepRunner,
+  DEFAULT_COMPOSE_KILL_GRACE_MS,
   DEFAULT_ESTATE_DAG,
+  DEFAULT_KILL_GRACE_MS,
   DEFAULT_STEP_TIMEOUT_MS,
   DialectToDbPlatform,
   ExecuteEstateCertPlan,
@@ -22,6 +22,7 @@ import {
   RedactPlanSecrets,
   SortEstateLayers,
   type EstateDagConfig,
+  type EstateSignalHooks,
   type EstateStepRunner,
 } from '../lib/estate-certify/index.js';
 import {
@@ -270,6 +271,8 @@ describe('mj test estate-certify planner and runner', () => {
     expect(defaultIt.Env.MJ_INTEGRATION_TEST).toBe('1');
     expect(defaultIt.TimeoutMs).toBe(DEFAULT_STEP_TIMEOUT_MS);
     const defaultUi = defaultPlan.Layers[0].Steps.find((s) => s.Kind === 'ui-regression')!;
+    expect(defaultUi.KillGraceMs).toBeGreaterThanOrEqual(30_000);
+    expect(defaultUi.KillGraceMs).toBe(DEFAULT_COMPOSE_KILL_GRACE_MS);
     expect(defaultUi.Args).toEqual([
       'test',
       'regression',
@@ -653,7 +656,7 @@ describe('mj test estate-certify planner and runner', () => {
     expect(alive).toBe(false);
   });
 
-  it('CreateDefaultEstateStepRunner forwards SIGTERM to child process group and removes signal listeners on completion', async () => {
+  it('CreateDefaultEstateStepRunner drains child pipes and waits for graceful SIGTERM teardown before re-raising', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigfwd-'));
     tempDirs.push(dir);
     const noopScript = join(dir, 'noop.mjs');
@@ -661,8 +664,8 @@ describe('mj test estate-certify planner and runner', () => {
 
     const sigintBefore = process.listenerCount('SIGINT');
     const sigtermBefore = process.listenerCount('SIGTERM');
-    const runner = CreateDefaultEstateStepRunner({ Cwd: dir });
-    const passRes = await runner({
+    const noopRunner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const passRes = await noopRunner({
       StepId: 'core-mj:mssql:listener-cleanup',
       Kind: 'world-seed',
       AppSlug: 'core-mj',
@@ -678,72 +681,189 @@ describe('mj test estate-certify planner and runner', () => {
     expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
     expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
 
-    // Verify SIGTERM forwarding in an isolated subprocess so Vitest itself is not signaled
+    // Run against TS source using injected SignalHooks so Vitest itself is never signaled
     const readyFile = join(dir, 'child-ready');
-    const markerFile = join(dir, 'child-got-sigterm');
-    const childScript = join(dir, 'wait-sigterm.mjs');
+    const markerFile = join(dir, 'child-teardown-done');
+    const childScript = join(dir, 'wait-sigterm-drain.mjs');
     await writeFile(
       childScript,
       [
         "import { writeFileSync } from 'node:fs';",
-        `process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(markerFile)}, 'sigterm'); process.exit(0); });`,
+        'process.on(\'SIGTERM\', () => {',
+        '  setTimeout(() => {',
+        "    process.stderr.write('graceful-teardown-complete\\n');",
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'sigterm-drained');`,
+        '    process.exit(0);',
+        '  }, 1000);',
+        '});',
         `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
         'setInterval(() => {}, 1000);',
       ].join('\n'),
       'utf8',
     );
-    const runnerModuleUrl = pathToFileURL(
-      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/lib/estate-certify/runner.js'),
-    ).href;
-    const wrapperScript = join(dir, 'wrapper.mjs');
+
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const events: string[] = [];
+    let capturedStderr = '';
+    const stderrSink = new Writable({
+      write(chunk, _enc, cb) {
+        capturedStderr += chunk.toString();
+        cb();
+      },
+    });
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn((sig) => {
+        events.push(`reraise:${sig}:marker=${existsSync(markerFile)}:stderr=${capturedStderr.includes('graceful-teardown-complete')}`);
+      }),
+    };
+
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      Stderr: stderrSink,
+      TeardownGraceMs: 5_000,
+      SignalHooks: signalHooks,
+    });
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [childScript],
+      CommandPreview: 'node wait-sigterm-drain.mjs',
+      Env: {},
+    });
+
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(existsSync(readyFile)).toBe(true);
+
+    const sigtermHandler = listeners.get('SIGTERM');
+    expect(sigtermHandler).toBeDefined();
+    sigtermHandler!();
+
+    // Signal handlers must remain registered and Reraise must wait until child closes
+    expect(listeners.has('SIGTERM')).toBe(true);
+    expect(signalHooks.Reraise).not.toHaveBeenCalled();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(outcome.ExitCode).toBe(143);
+    expect(existsSync(markerFile)).toBe(true);
+    expect(capturedStderr).toContain('graceful-teardown-complete');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+    expect(events).toEqual(['reraise:SIGTERM:marker=true:stderr=true']);
+    expect(listeners.size).toBe(0);
+  }, 15_000);
+
+  it('CreateDefaultEstateStepRunner escalates to SIGKILL and re-raises after TeardownGraceMs expires', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigkill-'));
+    tempDirs.push(dir);
+    const readyFile = join(dir, 'stubborn-ready');
+    const stubbornScript = join(dir, 'ignore-sigterm.mjs');
     await writeFile(
-      wrapperScript,
+      stubbornScript,
       [
-        `import { CreateDefaultEstateStepRunner } from ${JSON.stringify(runnerModuleUrl)};`,
-        `const runner = CreateDefaultEstateStepRunner({ Cwd: ${JSON.stringify(dir)} });`,
-        'await runner({',
-        "  StepId: 'sigfwd',",
-        "  Kind: 'world-seed',",
-        "  AppSlug: 'core-mj',",
-        '  NoTeardown: true,',
-        '  Command: process.execPath,',
-        `  Args: [${JSON.stringify(childScript)}],`,
-        "  CommandPreview: 'node wait-sigterm.mjs',",
-        '  Env: {},',
-        '});',
+        "import { writeFileSync } from 'node:fs';",
+        "process.on('SIGTERM', () => {});",
+        `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+        'setInterval(() => {}, 1000);',
       ].join('\n'),
       'utf8',
     );
 
-    const wrapper = spawn(process.execPath, [wrapperScript], { stdio: ['ignore', 'ignore', 'pipe'] });
-    let wrapperStderr = '';
-    wrapper.stderr?.on('data', (chunk: Buffer | string) => {
-      wrapperStderr += chunk.toString();
+    const listeners = new Map<NodeJS.Signals, () => void>();
+    const signalHooks: EstateSignalHooks = {
+      On: vi.fn((sig, handler) => {
+        listeners.set(sig, handler);
+      }),
+      Off: vi.fn((sig) => {
+        listeners.delete(sig);
+      }),
+      Reraise: vi.fn(),
+    };
+    const runner = CreateDefaultEstateStepRunner({
+      Cwd: dir,
+      TeardownGraceMs: 250,
+      SignalHooks: signalHooks,
     });
-    try {
-      const deadline = Date.now() + 5_000;
-      while (!existsSync(readyFile) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      expect(existsSync(readyFile), `child did not become ready; wrapper stderr: ${wrapperStderr}`).toBe(true);
-      wrapper.kill('SIGTERM');
+    const runPromise = runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [stubbornScript],
+      CommandPreview: 'node ignore-sigterm.mjs',
+      Env: {},
+    });
 
-      const closeSignal = await new Promise<NodeJS.Signals | null>((resolveClose) => {
-        wrapper.on('close', (_code, signal) => resolveClose(signal));
-      });
-      expect(closeSignal).toBe('SIGTERM');
-
-      const markerDeadline = Date.now() + 2_000;
-      while (!existsSync(markerFile) && Date.now() < markerDeadline) {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      expect(existsSync(markerFile)).toBe(true);
-    } finally {
-      if (wrapper.exitCode === null && wrapper.signalCode === null) {
-        wrapper.kill('SIGKILL');
-      }
+    const deadline = Date.now() + 5_000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 25));
     }
-  });
+    expect(existsSync(readyFile)).toBe(true);
+    listeners.get('SIGTERM')!();
+
+    const outcome = await runPromise;
+    expect(outcome.Status).toBe('failed');
+    expect(signalHooks.Reraise).toHaveBeenCalledTimes(1);
+    expect(signalHooks.Reraise).toHaveBeenCalledWith('SIGTERM');
+    expect(listeners.size).toBe(0);
+  }, 10_000);
+
+  it('ui-regression steps use compose-sized kill grace exceeding the short default grace on timeout', async () => {
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBeGreaterThanOrEqual(30_000);
+    expect(DEFAULT_COMPOSE_KILL_GRACE_MS).toBeGreaterThan(DEFAULT_KILL_GRACE_MS);
+
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-compose-grace-'));
+    tempDirs.push(dir);
+    const markerFile = join(dir, 'compose-teardown-done');
+    const slowTeardownScript = join(dir, 'slow-compose-teardown.mjs');
+    const teardownWaitMs = DEFAULT_KILL_GRACE_MS + 400;
+    await writeFile(
+      slowTeardownScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        'process.on(\'SIGTERM\', () => {',
+        `  setTimeout(() => {`,
+        `    writeFileSync(${JSON.stringify(markerFile)}, 'compose-cleaned');`,
+        '    process.exit(0);',
+        `  }, ${teardownWaitMs});`,
+        '});',
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    // No KillGraceMs override passed: ui-regression must automatically get DEFAULT_COMPOSE_KILL_GRACE_MS (>= 30s)
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const res = await runner({
+      StepId: 'core-mj:ui-regression',
+      Kind: 'ui-regression',
+      AppSlug: 'core-mj',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [slowTeardownScript],
+      TimeoutMs: 250,
+      CommandPreview: 'node slow-compose-teardown.mjs',
+      Env: {},
+    });
+
+    expect(res.Status).toBe('failed');
+    expect(res.ExitCode).toBe(124);
+    expect(res.ErrorMessage).toContain('timed out after 250ms');
+    expect(existsSync(markerFile)).toBe(true);
+  }, 15_000);
 
   it('RunComposeWaitFor follows down -v -> up -d -> ps -> logs -f -> wait -> down -v, dumps logs on failure, and propagates exit codes', async () => {
     const calls: string[] = [];

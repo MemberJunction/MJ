@@ -5,7 +5,7 @@
  * @module @memberjunction/testing-engine
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import { RegisterClass } from '@memberjunction/global';
@@ -162,41 +162,189 @@ interface PlaywrightJsonReport {
     suites?: PlaywrightJsonSuite[];
 }
 
+const PLAYWRIGHT_MAX_BUFFER_BYTES = 20 * 1024 * 1024; // 20 MiB buffer for large Playwright JSON reports
+const PLAYWRIGHT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
+
+function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+    if (pid === undefined) {
+        return;
+    }
+    if (process.platform !== 'win32') {
+        try {
+            process.kill(-pid, signal);
+            return;
+        } catch {
+            // Fallback to direct pid if process group is unavailable.
+        }
+    }
+    try {
+        process.kill(pid, signal);
+    } catch {
+        // Process already exited.
+    }
+}
+
+/** Spawns a Playwright subprocess detached and kills its process group on timeout or stdio overflow. */
+export function RunPlaywrightSubprocess(
+    command: string,
+    args: readonly string[],
+    options: {
+        Env: NodeJS.ProcessEnv;
+        TimeoutMs: number;
+        Cwd?: string;
+        MaxBufferBytes?: number;
+        KillGraceMs?: number;
+    },
+): Promise<PlaywrightProcessResult> {
+    const maxBufferBytes = options.MaxBufferBytes ?? PLAYWRIGHT_MAX_BUFFER_BYTES;
+    const killGraceMs = options.KillGraceMs ?? PLAYWRIGHT_KILL_GRACE_MS;
+
+    return new Promise((resolve) => {
+        const child = spawn(command, [...args], {
+            env: options.Env,
+            cwd: options.Cwd,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            detached: process.platform !== 'win32',
+        });
+
+        const stdoutChunks: Buffer[] = [];
+        const stderrChunks: Buffer[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let timedOut = false;
+        let maxBufferStream: 'stdout' | 'stderr' | undefined;
+        let settled = false;
+        let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+        let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const clearTimers = (): void => {
+            if (timeoutTimer) {
+                clearTimeout(timeoutTimer);
+                timeoutTimer = undefined;
+            }
+            if (killGraceTimer) {
+                clearTimeout(killGraceTimer);
+                killGraceTimer = undefined;
+            }
+        };
+
+        const terminateGroup = (): void => {
+            killProcessGroup(child.pid, 'SIGTERM');
+            if (!killGraceTimer) {
+                killGraceTimer = setTimeout(() => {
+                    killProcessGroup(child.pid, 'SIGKILL');
+                }, killGraceMs);
+                killGraceTimer.unref?.();
+            }
+        };
+
+        const finish = (result: PlaywrightProcessResult): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimers();
+            resolve(result);
+        };
+
+        const appendChunk = (
+            chunk: Buffer | string,
+            target: Buffer[],
+            stream: 'stdout' | 'stderr',
+        ): void => {
+            const buf = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
+            const current = stream === 'stdout' ? stdoutBytes : stderrBytes;
+            if (current + buf.length > maxBufferBytes) {
+                if (!maxBufferStream && !timedOut) {
+                    maxBufferStream = stream;
+                }
+                const remaining = Math.max(0, maxBufferBytes - current);
+                if (remaining > 0) {
+                    target.push(buf.subarray(0, remaining));
+                    if (stream === 'stdout') {
+                        stdoutBytes += remaining;
+                    } else {
+                        stderrBytes += remaining;
+                    }
+                }
+                terminateGroup();
+                return;
+            }
+            target.push(buf);
+            if (stream === 'stdout') {
+                stdoutBytes += buf.length;
+            } else {
+                stderrBytes += buf.length;
+            }
+        };
+
+        child.stdout?.on('data', (chunk: Buffer | string) => {
+            appendChunk(chunk, stdoutChunks, 'stdout');
+        });
+        child.stderr?.on('data', (chunk: Buffer | string) => {
+            appendChunk(chunk, stderrChunks, 'stderr');
+        });
+
+        if (options.TimeoutMs > 0) {
+            timeoutTimer = setTimeout(() => {
+                if (!maxBufferStream) {
+                    timedOut = true;
+                }
+                terminateGroup();
+            }, options.TimeoutMs);
+        }
+
+        child.on('error', (error) => {
+            const errObj = error as NodeJS.ErrnoException;
+            const exitCode = typeof errObj.code === 'number' ? errObj.code : null;
+            const errorCode = typeof errObj.code === 'string' ? errObj.code : undefined;
+            finish({
+                ExitCode: exitCode,
+                Stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+                Stderr: Buffer.concat(stderrChunks).toString('utf8'),
+                TimedOut: false,
+                ErrorCode: errorCode,
+                ErrorMessage: errObj.message,
+            });
+        });
+
+        child.on('close', (code) => {
+            const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+            const stderr = Buffer.concat(stderrChunks).toString('utf8');
+            if (maxBufferStream) {
+                killProcessGroup(child.pid, 'SIGKILL');
+                finish({
+                    ExitCode: code,
+                    Stdout: stdout,
+                    Stderr: stderr,
+                    TimedOut: false,
+                    ErrorCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+                    ErrorMessage: `${maxBufferStream} maxBuffer length exceeded (${maxBufferBytes} bytes)`,
+                });
+                return;
+            }
+            if (timedOut) {
+                killProcessGroup(child.pid, 'SIGKILL');
+                finish({
+                    ExitCode: code,
+                    Stdout: stdout,
+                    Stderr: stderr,
+                    TimedOut: true,
+                    ErrorMessage: `Playwright subprocess timed out after ${options.TimeoutMs}ms`,
+                });
+                return;
+            }
+            finish({ ExitCode: code, Stdout: stdout, Stderr: stderr });
+        });
+    });
+}
+
 function defaultSubprocessRunner(
     command: string,
     args: readonly string[],
     options: { Env: NodeJS.ProcessEnv; TimeoutMs: number; Cwd?: string },
 ): Promise<PlaywrightProcessResult> {
-    return new Promise((resolve) => {
-        execFile(
-            command,
-            [...args],
-            {
-                env: options.Env,
-                cwd: options.Cwd,
-                timeout: options.TimeoutMs,
-                maxBuffer: 20 * 1024 * 1024, // 20 MiB buffer for large Playwright JSON reports
-            },
-            (error, stdout, stderr) => {
-                if (!error) {
-                    resolve({ ExitCode: 0, Stdout: stdout, Stderr: stderr });
-                    return;
-                }
-                const errObj = error as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
-                const timedOut = errObj.killed === true && options.TimeoutMs > 0;
-                const exitCode = typeof errObj.code === 'number' ? errObj.code : null;
-                const errorCode = typeof errObj.code === 'string' ? errObj.code : undefined;
-                resolve({
-                    ExitCode: exitCode,
-                    Stdout: stdout,
-                    Stderr: stderr,
-                    TimedOut: timedOut,
-                    ErrorCode: errorCode,
-                    ErrorMessage: errObj.message,
-                });
-            },
-        );
-    });
+    return RunPlaywrightSubprocess(command, args, options);
 }
 
 function normalizeConfig(raw: RawPlaywrightTestConfig): PlaywrightTestConfiguration {
@@ -561,6 +709,16 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         proc: PlaywrightProcessResult,
     ): DriverExecutionResult {
         const elapsedMs = Math.max(0, Date.now() - startedAt);
+        // Classify stdio maxBuffer overflow before timeout because Node also kills the child on overflow.
+        if (proc.ErrorCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Error',
+                'infra-error',
+                `Playwright output exceeded maxBuffer for '${config.SpecPath}': ${proc.ErrorMessage ?? 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'}`
+            );
+        }
         if (proc.TimedOut) {
             return this.buildFailureResult(
                 context,

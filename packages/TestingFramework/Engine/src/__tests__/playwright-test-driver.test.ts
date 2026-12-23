@@ -1,4 +1,8 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { MJGlobal } from '@memberjunction/global';
 import type { MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import type { UserInfo } from '@memberjunction/core';
@@ -7,6 +11,7 @@ import {
     BuildPlaywrightArgs,
     ParsePlaywrightJsonReport,
     PlaywrightTestDriver,
+    RunPlaywrightSubprocess,
     type PlaywrightProcessResult,
 } from '../drivers/PlaywrightTestDriver';
 import type { DriverExecutionContext, IOracle } from '../types';
@@ -61,6 +66,14 @@ function makeContext(config: Record<string, unknown>): DriverExecutionContext {
 }
 
 describe('PlaywrightTestDriver', () => {
+    const tempDirs: string[] = [];
+
+    afterEach(async () => {
+        while (tempDirs.length > 0) {
+            await rm(tempDirs.pop()!, { recursive: true, force: true });
+        }
+    });
+
     it('registers cleanly with BaseTestDriver class factory', () => {
         const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseTestDriver>(BaseTestDriver, 'PlaywrightTestDriver');
         expect(instance).toBeInstanceOf(PlaywrightTestDriver);
@@ -268,5 +281,75 @@ describe('PlaywrightTestDriver', () => {
         expect(unparsable.status).toBe('Error');
         expect(unparsable.failureClass).toBe('infra-error');
         expect(unparsable.errorMessage).toContain('Unable to parse Playwright JSON output');
+    });
+
+    it('classifies ERR_CHILD_PROCESS_STDIO_MAXBUFFER before timeout and kills detached process group on timeout', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: null,
+            Stdout: '',
+            Stderr: '',
+            TimedOut: true,
+            ErrorCode: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+            ErrorMessage: 'stdout maxBuffer length exceeded',
+        }));
+        const overflow = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts', timeoutMs: 1000 }));
+        expect(overflow.status).toBe('Error');
+        expect(overflow.failureClass).toBe('infra-error');
+        expect(overflow.errorMessage).toContain('maxBuffer');
+
+        const dir = await mkdtemp(join(tmpdir(), 'mj-pw-driver-'));
+        tempDirs.push(dir);
+
+        // Real subprocess exceeding MaxBufferBytes reports ERR_CHILD_PROCESS_STDIO_MAXBUFFER, not TimedOut
+        const floodScript = join(dir, 'flood.mjs');
+        await writeFile(floodScript, "process.stdout.write('x'.repeat(64 * 1024));\n", 'utf8');
+        const floodRes = await RunPlaywrightSubprocess(process.execPath, [floodScript], {
+            Env: { ...process.env },
+            TimeoutMs: 5_000,
+            MaxBufferBytes: 1024,
+            KillGraceMs: 200,
+        });
+        expect(floodRes.ErrorCode).toBe('ERR_CHILD_PROCESS_STDIO_MAXBUFFER');
+        expect(floodRes.TimedOut).toBe(false);
+
+        // Real subprocess spawning a grandchild gets entire process group killed on timeout
+        const childPidFile = join(dir, 'grandchild.pid');
+        const spawnScript = join(dir, 'spawn-grandchild.mjs');
+        await writeFile(
+            spawnScript,
+            [
+                "import { spawn } from 'node:child_process';",
+                "import { writeFileSync } from 'node:fs';",
+                "const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
+                `writeFileSync(${JSON.stringify(childPidFile)}, String(child.pid));`,
+                'setInterval(() => {}, 1000);',
+            ].join('\n'),
+            'utf8',
+        );
+        const timeoutRes = await RunPlaywrightSubprocess(process.execPath, [spawnScript], {
+            Env: { ...process.env },
+            TimeoutMs: 400,
+            KillGraceMs: 200,
+        });
+        expect(timeoutRes.TimedOut).toBe(true);
+        expect(existsSync(childPidFile)).toBe(true);
+        const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
+        await new Promise((r) => setTimeout(r, 150));
+        let alive = true;
+        try {
+            process.kill(grandchildPid, 0);
+        } catch {
+            alive = false;
+        }
+        if (alive) {
+            try {
+                process.kill(grandchildPid, 'SIGKILL');
+            } catch {
+                // ignore
+            }
+        }
+        expect(alive).toBe(false);
     });
 });

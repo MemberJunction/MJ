@@ -43,6 +43,8 @@ export interface EstateLayerConfig {
   RegressionSuiteName?: string;
   /** Optional per-step execution timeout override in milliseconds. */
   StepTimeoutMs?: number;
+  /** Optional per-step kill/teardown grace override in milliseconds between SIGTERM and SIGKILL. */
+  KillGraceMs?: number;
 }
 
 /** On-disk DAG config JSON consumed via `--dag-config`. */
@@ -53,6 +55,8 @@ export interface EstateDagConfig {
   DialectEnv?: Partial<Record<EstateDialect, Record<string, string>>>;
   /** Optional default per-step execution timeout in milliseconds. */
   DefaultStepTimeoutMs?: number;
+  /** Optional default kill/teardown grace period in milliseconds between SIGTERM and SIGKILL. */
+  DefaultKillGraceMs?: number;
 }
 
 /** Benchmark execution configuration derived from `--bench` and `--tier`. */
@@ -80,6 +84,8 @@ export interface EstatePlannedStep {
   Repetitions?: number;
   /** Optional execution timeout in milliseconds passed to `execFile`. */
   TimeoutMs?: number;
+  /** Optional grace period in milliseconds between SIGTERM and SIGKILL on timeout or parent signal. */
+  KillGraceMs?: number;
   CommandPreview: string;
   Env: Record<string, string>;
 }

@@ -20,7 +20,11 @@ import {
   LoadWorldManifestFile,
   WriteWorldManifestFile,
 } from '@memberjunction/testing-engine/world-manifest/io';
-import { BuildEstateCertReceipt, ESTATE_CERT_SCHEMA_VERSION } from './planner.js';
+import {
+  BuildEstateCertReceipt,
+  DEFAULT_COMPOSE_KILL_GRACE_MS,
+  ESTATE_CERT_SCHEMA_VERSION,
+} from './planner.js';
 import type {
   EstateCertPlan,
   EstateCertReceipt,
@@ -39,6 +43,13 @@ export type EstateStepRunner = (step: EstatePlannedStep) => Promise<{
   ErrorMessage?: string;
 }>;
 
+/** Signal listener and re-raise hooks used by {@link CreateDefaultEstateStepRunner} (injectable in unit tests). */
+export interface EstateSignalHooks {
+  On: (signal: NodeJS.Signals, listener: () => void) => void;
+  Off: (signal: NodeJS.Signals, listener: () => void) => void;
+  Reraise: (signal: NodeJS.Signals) => void;
+}
+
 /** Options for {@link CreateDefaultEstateStepRunner}. */
 export interface DefaultEstateStepRunnerOptions {
   /** Path to the `mj` CLI entrypoint script (`packages/MJCLI/bin/run.js`). */
@@ -53,6 +64,10 @@ export interface DefaultEstateStepRunnerOptions {
   Stderr?: Writable;
   /** Optional grace period before escalating timeout kill from SIGTERM to SIGKILL. */
   KillGraceMs?: number;
+  /** Optional grace period for draining child stdio after forwarding SIGINT/SIGTERM before SIGKILL and re-raising. */
+  TeardownGraceMs?: number;
+  /** Optional signal registration and re-raise hooks (defaults to `process.on`/`off`/`kill`). */
+  SignalHooks?: EstateSignalHooks;
 }
 
 /** Options controlling {@link ExecuteEstateCertPlan}. */
@@ -71,7 +86,49 @@ const DEFAULT_CLI_BIN_PATH = resolve(
 );
 
 const STDERR_TAIL_MAX_BYTES = 16 * 1024; // 16 KiB stderr tail retained for receipt diagnostics
-const DEFAULT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
+export const DEFAULT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
+const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
+  SIGINT: 130, // POSIX 128 + SIGINT(2)
+  SIGTERM: 143, // POSIX 128 + SIGTERM(15)
+};
+
+function createDefaultSignalHooks(): EstateSignalHooks {
+  return {
+    On: (signal, listener) => {
+      process.on(signal, listener);
+    },
+    Off: (signal, listener) => {
+      process.off(signal, listener);
+    },
+    Reraise: (signal) => {
+      try {
+        process.kill(process.pid, signal);
+      } catch {
+        // Process is already exiting.
+      }
+    },
+  };
+}
+
+function resolveStepKillGraceMs(step: EstatePlannedStep, overrideMs?: number): number {
+  if (overrideMs !== undefined) {
+    return overrideMs;
+  }
+  if (step.KillGraceMs !== undefined) {
+    return step.KillGraceMs;
+  }
+  return step.Kind === 'ui-regression' ? DEFAULT_COMPOSE_KILL_GRACE_MS : DEFAULT_KILL_GRACE_MS;
+}
+
+function resolveStepTeardownGraceMs(
+  step: EstatePlannedStep,
+  options: DefaultEstateStepRunnerOptions,
+): number {
+  if (options.TeardownGraceMs !== undefined) {
+    return options.TeardownGraceMs;
+  }
+  return resolveStepKillGraceMs(step, options.KillGraceMs);
+}
 
 function appendBoundedTail(current: string, chunk: string): string {
   const combined = current + chunk;
@@ -110,6 +167,8 @@ function runSpawnedStep(
   stdoutTarget: Writable,
   stderrTarget: Writable,
   killGraceMs: number,
+  teardownGraceMs: number,
+  signalHooks: EstateSignalHooks,
 ): Promise<{ ExitCode: number; ErrorMessage?: string }> {
   return new Promise((res) => {
     const child = spawn(command, [...args], {
@@ -121,16 +180,43 @@ function runSpawnedStep(
     let stderrTail = '';
     let timedOut = false;
     let settled = false;
+    let pendingSignal: NodeJS.Signals | undefined;
+    let reRaised = false;
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
+    let teardownGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
     const forwardedSignals: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
     const signalHandlers = new Map<NodeJS.Signals, () => void>();
     const cleanupSignalHandlers = (): void => {
       for (const [sig, handler] of signalHandlers) {
-        process.off(sig, handler);
+        signalHooks.Off(sig, handler);
       }
       signalHandlers.clear();
+    };
+    const clearTimers = (): void => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = undefined;
+      }
+      if (teardownGraceTimer) {
+        clearTimeout(teardownGraceTimer);
+        teardownGraceTimer = undefined;
+      }
+    };
+    const finalizeSignalTeardown = (): void => {
+      if (reRaised || !pendingSignal) {
+        return;
+      }
+      reRaised = true;
+      const sig = pendingSignal;
+      clearTimers();
+      cleanupSignalHandlers();
+      signalHooks.Reraise(sig);
     };
 
     const finish = (outcome: { ExitCode: number; ErrorMessage?: string }): void => {
@@ -138,31 +224,42 @@ function runSpawnedStep(
         return;
       }
       settled = true;
+      clearTimers();
+      if (pendingSignal) {
+        res(outcome);
+        finalizeSignalTeardown();
+        return;
+      }
       cleanupSignalHandlers();
-      if (timeoutTimer) {
-        clearTimeout(timeoutTimer);
-      }
-      if (killGraceTimer) {
-        clearTimeout(killGraceTimer);
-      }
       res(outcome);
     };
 
     const onParentSignal = (sig: NodeJS.Signals): void => {
-      cleanupSignalHandlers();
-      killProcessGroup(child.pid, sig);
-      try {
-        process.kill(process.pid, sig);
-      } catch {
-        // Process is already exiting.
+      if (pendingSignal) {
+        return;
       }
+      pendingSignal = sig;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+        killGraceTimer = undefined;
+      }
+      killProcessGroup(child.pid, sig);
+      // Keep the parent alive draining child stdout/stderr until 'close' or teardown grace expires.
+      teardownGraceTimer = setTimeout(() => {
+        killProcessGroup(child.pid, 'SIGKILL');
+        finalizeSignalTeardown();
+      }, teardownGraceMs);
     };
     for (const sig of forwardedSignals) {
       const handler = (): void => {
         onParentSignal(sig);
       };
       signalHandlers.set(sig, handler);
-      process.on(sig, handler);
+      signalHooks.On(sig, handler);
     }
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
@@ -192,6 +289,18 @@ function runSpawnedStep(
     });
 
     child.on('close', (code, signal) => {
+      if (pendingSignal) {
+        const tail = stderrTail.trim();
+        const fallbackCode = SIGNAL_EXIT_CODES[pendingSignal] ?? 143;
+        const exitCode = code && code !== 0 ? code : fallbackCode;
+        finish({
+          ExitCode: exitCode,
+          ErrorMessage: tail
+            ? `Step interrupted by ${pendingSignal}: ${tail}`
+            : `Step interrupted by ${pendingSignal}`,
+        });
+        return;
+      }
       if (timedOut) {
         killProcessGroup(child.pid, 'SIGKILL');
         const tail = stderrTail.trim();
@@ -226,7 +335,7 @@ export function CreateDefaultEstateStepRunner(
   const baseEnv = options.BaseEnv ?? process.env;
   const stdoutTarget = options.Stdout ?? process.stdout;
   const stderrTarget = options.Stderr ?? process.stderr;
-  const killGraceMs = options.KillGraceMs ?? DEFAULT_KILL_GRACE_MS;
+  const signalHooks = options.SignalHooks ?? createDefaultSignalHooks();
 
   return async (step: EstatePlannedStep) => {
     const startedAt = Date.now();
@@ -234,6 +343,8 @@ export function CreateDefaultEstateStepRunner(
     const args = step.Command === 'mj' ? [cliBinPath, ...step.Args] : step.Args;
     const env: NodeJS.ProcessEnv = { ...baseEnv, ...step.Env };
     const repetitions = Math.max(1, step.Repetitions ?? 1);
+    const killGraceMs = resolveStepKillGraceMs(step, options.KillGraceMs);
+    const teardownGraceMs = resolveStepTeardownGraceMs(step, options);
 
     for (let attempt = 1; attempt <= repetitions; attempt += 1) {
       const outcome = await runSpawnedStep(
@@ -245,6 +356,8 @@ export function CreateDefaultEstateStepRunner(
         stdoutTarget,
         stderrTarget,
         killGraceMs,
+        teardownGraceMs,
+        signalHooks,
       );
       if (outcome.ExitCode !== 0) {
         return {
