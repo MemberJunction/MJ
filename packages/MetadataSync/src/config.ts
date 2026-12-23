@@ -13,6 +13,7 @@
 import path from 'path';
 import fs from 'fs-extra';
 import { configManager } from './lib/config-manager';
+import type { RLSEnforcementRolloutConfig } from '@memberjunction/core';
 import type { SqlSchemaPlaceholder } from '@memberjunction/generic-database-provider';
 
 /**
@@ -58,6 +59,11 @@ export interface MJConfig {
   startup?: {  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
     mode?: string;
   };
+  /**
+   * Row-level security rollout for the provider. When set, the provider sends the user identity that
+   * the database policies check. A login without policy bypass needs it to write protected tables.
+   */
+  RLSEnforcementRolloutConfig?: RLSEnforcementRolloutConfig;
   /** Schema name for MemberJunction core tables (defaults to __mj) */
   mjCoreSchema?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   /** Allow additional properties for extensibility */
