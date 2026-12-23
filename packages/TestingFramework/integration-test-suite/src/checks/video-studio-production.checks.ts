@@ -1290,13 +1290,11 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         productionFixture.AllowedDriverClasses = allowedDriverClasses;
         productionFixture.RestoreApiKeys = RegisterFakeAPIKeys(allowedDriverClasses);
     },
-    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+    ResourceTeardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         const f = productionFixture;
-        productionFixture = undefined;
         if (!f) {
             return;
         }
-
         f.Llm.Reset();
         f.Llm.SetDefaultOutcome({
             kind: 'fail',
@@ -1307,6 +1305,16 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         f.VideoGen?.restore();
         f.Tts?.restore();
         f.RestoreApiKeys?.();
+        if (ctx.PreserveData) {
+            productionFixture = undefined;
+        }
+    },
+    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+        const f = productionFixture;
+        productionFixture = undefined;
+        if (!f) {
+            return;
+        }
 
         const rv = RunView.FromMetadataProvider(ctx.Provider);
 

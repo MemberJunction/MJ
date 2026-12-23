@@ -34,12 +34,22 @@ describe('IntegrationTestDriver noTeardown mode', () => {
     const savedCert = process.env.MJ_ESTATE_CERTIFICATION;
     const setupSpy = vi.fn(async () => { /* no-op */ });
     const teardownSpy = vi.fn(async () => { /* no-op */ });
+    const splitSetupSpy = vi.fn(async () => { /* no-op */ });
+    const splitDataTeardownSpy = vi.fn(async () => { /* no-op */ });
+    const observedPreserveData: Array<boolean | undefined> = [];
+    const splitResourceTeardownSpy = vi.fn(async (ctx: { PreserveData?: boolean }) => {
+        observedPreserveData.push(ctx.PreserveData);
+    });
 
     beforeEach(() => {
         delete process.env.MJ_IT_NO_TEARDOWN;
         delete process.env.MJ_ESTATE_CERTIFICATION;
         setupSpy.mockClear();
         teardownSpy.mockClear();
+        splitSetupSpy.mockClear();
+        splitDataTeardownSpy.mockClear();
+        splitResourceTeardownSpy.mockClear();
+        observedPreserveData.length = 0;
 
         const reg = IntegrationCheckRegistry.Instance;
         if (!reg.Get('unitnotd.A')) {
@@ -47,6 +57,18 @@ describe('IntegrationTestDriver noTeardown mode', () => {
             reg.RegisterLifecycle('unitnotd', {
                 Setup: setupSpy,
                 Teardown: teardownSpy,
+            });
+        }
+        if (!reg.Get('unitnotdsplit.A')) {
+            reg.Register({
+                Id: 'unitnotdsplit.A',
+                Name: 'noTeardown split check A',
+                Fn: async (ctx) => { observedPreserveData.push(ctx.PreserveData); },
+            });
+            reg.RegisterLifecycle('unitnotdsplit', {
+                Setup: splitSetupSpy,
+                ResourceTeardown: splitResourceTeardownSpy,
+                Teardown: splitDataTeardownSpy,
             });
         }
     });
@@ -127,5 +149,34 @@ describe('IntegrationTestDriver noTeardown mode', () => {
         expect(result.status).toBe('Passed');
         expect(teardownSpy).not.toHaveBeenCalled();
         expect((result.actualOutput as Record<string, unknown>)?.teardownSkippedReason).toBe('MJ_IT_NO_TEARDOWN=1');
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.resourceTeardownRan).toBeUndefined();
+    });
+
+    it('always runs ResourceTeardown while skipping data Teardown in noTeardown mode', async () => {
+        process.env.MJ_ESTATE_CERTIFICATION = '1';
+        const result = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotdsplit' }],
+        }));
+        expect(result.status).toBe('Passed');
+        expect(splitSetupSpy).toHaveBeenCalledTimes(1);
+        expect(splitResourceTeardownSpy).toHaveBeenCalledTimes(1);
+        expect(splitDataTeardownSpy).not.toHaveBeenCalled();
+        expect(observedPreserveData).toEqual([true, true]);
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBe(true);
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.resourceTeardownRan).toBe(true);
+
+        // Default run executes both ResourceTeardown and Teardown with PreserveData=false
+        delete process.env.MJ_ESTATE_CERTIFICATION;
+        splitResourceTeardownSpy.mockClear();
+        splitDataTeardownSpy.mockClear();
+        observedPreserveData.length = 0;
+
+        const normal = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotdsplit' }],
+        }));
+        expect(normal.status).toBe('Passed');
+        expect(splitResourceTeardownSpy).toHaveBeenCalledTimes(1);
+        expect(splitDataTeardownSpy).toHaveBeenCalledTimes(1);
+        expect(observedPreserveData).toEqual([false, false]);
     });
 });

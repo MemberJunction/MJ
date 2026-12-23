@@ -325,10 +325,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
             return;
         }
 
-        // Expose the selector's opaque config bag to the bundle's checks (e.g. dataset-cache
-        // reads `datasetName`, aggregates-cache reads `entityName`). Set per-bundle since the
-        // check context is shared and reused across bundles within one Execute.
+        // Expose the selector's opaque config bag and active data-preservation policy to the bundle.
         checkCtx.Config = selConfig as Record<string, unknown> | undefined;
+        checkCtx.PreserveData = noTeardown.NoTeardown;
 
         // The rls-isolation bundles need the discovered two-user fixture (suite-scoped via
         // SetupSuite, or lazily discovered for the no-suite `mj test run` path).
@@ -429,15 +428,31 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.logToTestRun(context, 'error', message);
         } finally {
             if (lifecycle) {
+                // Non-data resource and state restoration (timers, LLM/API stubs, env vars,
+                // StartupManager mode, role/FLS resets, harnesses) MUST ALWAYS run — even in
+                // noTeardown mode when DB row deletion is skipped.
+                if (lifecycle.ResourceTeardown) {
+                    try {
+                        await lifecycle.ResourceTeardown(checkCtx);
+                    } catch (rtErr) {
+                        this.logToTestRun(context, 'warn', `${bundleType} resource teardown warning: ${(rtErr as Error).message}`);
+                    }
+                }
                 if (noTeardown.NoTeardown) {
                     skippedTeardownBundles.push(bundleType);
-                    this.logToTestRun(context, 'info', `${bundleType}: teardown skipped (${noTeardown.Reason})`);
+                    const hasResourceTeardown = Boolean(lifecycle.ResourceTeardown);
+                    this.logToTestRun(
+                        context,
+                        'info',
+                        `${bundleType}: data teardown skipped (${noTeardown.Reason})${hasResourceTeardown ? '; resource teardown ran' : ''}`,
+                    );
                     for (let i = firstOracle; i < oracleResults.length; i++) {
                         const prevDetails = (oracleResults[i].details as Record<string, unknown> | undefined) ?? {};
                         oracleResults[i].details = {
                             ...prevDetails,
                             teardownSkipped: true,
                             teardownSkippedReason: noTeardown.Reason,
+                            ...(hasResourceTeardown ? { resourceTeardownRan: true } : {}),
                         };
                     }
                 } else {

@@ -29,6 +29,40 @@ SCRIPTS=/app/docker/regression/scripts
 
 export NODE_OPTIONS="--import /app/bootstrap.mjs"
 
+# Optional world-manifest.json validation & env substitution (fails closed on invalid manifest
+# or unknown {{world.*}} keys; completely inert when WORLD_MANIFEST_PATH is unset).
+WORLD_VARS_HELPER="$SCRIPTS/lib/world-vars.mjs"
+WORLD_SUB_TMP=""
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    echo "Validating world manifest: ${WORLD_MANIFEST_PATH}"
+    node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --validate
+    if [ -n "${MJ_TEST_VAR_baseUrl:-}" ]; then
+        MJ_TEST_VAR_baseUrl="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${MJ_TEST_VAR_baseUrl}")"
+        export MJ_TEST_VAR_baseUrl
+    fi
+    if [ -n "${TEST_SUITE_NAME:-}" ]; then
+        TEST_SUITE_NAME="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${TEST_SUITE_NAME}")"
+        export TEST_SUITE_NAME
+    fi
+    if [ -n "${TEST_NAMES:-}" ]; then
+        TEST_NAMES="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${TEST_NAMES}")"
+        export TEST_NAMES
+    fi
+    WORLD_SUB_TMP="$(mktemp -d)"
+fi
+
+prepare_metadata_dir() {
+    local src_dir="$1"
+    if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+        local out_dir
+        out_dir="$(mktemp -d -p "$WORLD_SUB_TMP")"
+        node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --dir "$src_dir" --out-dir "$out_dir" >/dev/null
+        echo "$out_dir"
+    else
+        echo "$src_dir"
+    fi
+}
+
 echo ""
 echo "  MJ Regression Test Runner — REMOTE TARGET MODE"
 echo "  ─────────────────────────────────────────────────"
@@ -73,8 +107,9 @@ echo ""
 # metadata-optional sibling root, so `--include=test-suites` above no longer
 # reaches them. Push that root too, otherwise `mj test suite --name` cannot
 # resolve the default suite in remote mode.
-echo "Syncing regression tests + suite to results DB..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata-optional/regression-test 2>&1 || {
+REGRESSION_META_DIR="$(prepare_metadata_dir "metadata-optional/regression-test")"
+echo "Syncing regression tests + suite to results DB from ${REGRESSION_META_DIR}..."
+node /app/packages/MJCLI/bin/run.js sync push --dir="$REGRESSION_META_DIR" 2>&1 || {
     echo "  WARNING: Regression metadata sync failed"
 }
 echo ""
@@ -84,9 +119,10 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
     for EXTRA_DIR in "${EXTRA_DIRS[@]}"; do
         EXTRA_DIR_TRIMMED="$(echo "$EXTRA_DIR" | xargs)"
         if [ -d "$EXTRA_DIR_TRIMMED" ]; then
-            echo "Syncing extra metadata from $EXTRA_DIR_TRIMMED..."
-            node /app/packages/MJCLI/bin/run.js sync push --dir="$EXTRA_DIR_TRIMMED" 2>&1 || {
-                echo "  WARNING: Extra metadata sync from $EXTRA_DIR_TRIMMED failed"
+            PUSH_EXTRA_DIR="$(prepare_metadata_dir "$EXTRA_DIR_TRIMMED")"
+            echo "Syncing extra metadata from $PUSH_EXTRA_DIR..."
+            node /app/packages/MJCLI/bin/run.js sync push --dir="$PUSH_EXTRA_DIR" 2>&1 || {
+                echo "  WARNING: Extra metadata sync from $PUSH_EXTRA_DIR failed"
             }
             echo ""
         else

@@ -7,6 +7,7 @@
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { isAbsolute, resolve as resolvePath } from 'node:path';
 import { RegisterClass } from '@memberjunction/global';
 import type { MJTestEntity } from '@memberjunction/core-entities';
 import { BaseTestDriver, DEFAULT_TEST_TIMEOUT_MS } from './BaseTestDriver';
@@ -32,6 +33,10 @@ export const PLAYWRIGHT_TARGET_TYPE = 'Playwright';
 export interface PlaywrightTestConfiguration {
     /** Relative or absolute path to the Playwright spec file or directory. */
     SpecPath: string;
+    /** Optional Playwright config file path (`--config`; supports `{{world.*}}`). */
+    ConfigPath?: string;
+    /** Optional working directory for Playwright execution (supports `{{world.*}}`). */
+    Cwd?: string;
     /** Optional Playwright project name (`--project`). */
     Project?: string;
     /** Optional base URL (supports `{{world.*}}` placeholders when a manifest is supplied). */
@@ -52,6 +57,10 @@ export interface PlaywrightTestConfiguration {
 interface RawPlaywrightTestConfig {
     specPath?: string;
     SpecPath?: string;
+    configPath?: string;
+    ConfigPath?: string;
+    cwd?: string;
+    Cwd?: string;
     project?: string;
     Project?: string;
     baseUrl?: string;
@@ -86,6 +95,7 @@ export type PlaywrightSubprocessRunner = (
     options: {
         Env: NodeJS.ProcessEnv;
         TimeoutMs: number;
+        Cwd?: string;
     },
 ) => Promise<PlaywrightProcessResult>;
 
@@ -155,7 +165,7 @@ interface PlaywrightJsonReport {
 function defaultSubprocessRunner(
     command: string,
     args: readonly string[],
-    options: { Env: NodeJS.ProcessEnv; TimeoutMs: number },
+    options: { Env: NodeJS.ProcessEnv; TimeoutMs: number; Cwd?: string },
 ): Promise<PlaywrightProcessResult> {
     return new Promise((resolve) => {
         execFile(
@@ -163,6 +173,7 @@ function defaultSubprocessRunner(
             [...args],
             {
                 env: options.Env,
+                cwd: options.Cwd,
                 timeout: options.TimeoutMs,
                 maxBuffer: 20 * 1024 * 1024, // 20 MiB buffer for large Playwright JSON reports
             },
@@ -191,6 +202,8 @@ function defaultSubprocessRunner(
 function normalizeConfig(raw: RawPlaywrightTestConfig): PlaywrightTestConfiguration {
     return {
         SpecPath: (raw.SpecPath ?? raw.specPath ?? '').trim(),
+        ConfigPath: (raw.ConfigPath ?? raw.configPath)?.trim() || undefined,
+        Cwd: (raw.Cwd ?? raw.cwd)?.trim() || undefined,
         Project: raw.Project ?? raw.project,
         BaseUrl: raw.BaseUrl ?? raw.baseUrl,
         WorldManifestPath: raw.WorldManifestPath ?? raw.worldManifestPath,
@@ -356,8 +369,16 @@ export function ParsePlaywrightJsonReport(stdout: string): ParsedPlaywrightRepor
 /**
  * Builds the Playwright CLI argument vector without any shell string interpolation.
  */
-export function BuildPlaywrightArgs(config: PlaywrightTestConfiguration, grep?: string): string[] {
+export function BuildPlaywrightArgs(
+    config: PlaywrightTestConfiguration,
+    grep?: string,
+    configPath?: string,
+): string[] {
     const args = ['playwright', 'test', config.SpecPath, `--reporter=${config.Reporter ?? DEFAULT_PLAYWRIGHT_REPORTER}`];
+    const resolvedConfigPath = configPath ?? config.ConfigPath;
+    if (resolvedConfigPath) {
+        args.push('--config', resolvedConfigPath);
+    }
     if (config.Project) {
         args.push('--project', config.Project);
     }
@@ -447,28 +468,33 @@ export class PlaywrightTestDriver extends BaseTestDriver {
         if (!config.SpecPath) {
             return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', 'PlaywrightTestDriver requires specPath');
         }
-        if (!this.pathExists(config.SpecPath)) {
-            return this.buildFailureResult(
-                context,
-                startedAt,
-                'Failed',
-                'missing-spec',
-                `Playwright spec not found: '${config.SpecPath}'`
-            );
-        }
 
         const resolved = await this.resolveVariables(config);
         if (!resolved.Ok) {
             return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', resolved.ErrorMessage);
         }
 
+        const specCheckPath = resolved.Cwd && !isAbsolute(config.SpecPath)
+            ? resolvePath(resolved.Cwd, config.SpecPath)
+            : config.SpecPath;
+        if (!this.pathExists(specCheckPath)) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Failed',
+                'missing-spec',
+                `Playwright spec not found: '${specCheckPath}'`
+            );
+        }
+
         const timeoutMs = config.TimeoutMs ?? this.getEffectiveTimeout(context.test, { maxExecutionTime: DEFAULT_TEST_TIMEOUT_MS });
-        const args = BuildPlaywrightArgs(config, resolved.Grep);
+        const args = BuildPlaywrightArgs(config, resolved.Grep, resolved.ConfigPath);
         this.logToTestRun(context, 'info', `Executing npx ${args.join(' ')}`);
 
         const proc = await this.subprocessRunner('npx', args, {
             Env: resolved.Env,
             TimeoutMs: timeoutMs,
+            Cwd: resolved.Cwd,
         });
         return this.mapProcessResult(context, startedAt, timeoutMs, config, proc);
     }
@@ -476,7 +502,7 @@ export class PlaywrightTestDriver extends BaseTestDriver {
     private async resolveVariables(
         config: PlaywrightTestConfiguration,
     ): Promise<
-        | { Ok: true; Env: NodeJS.ProcessEnv; Grep?: string }
+        | { Ok: true; Env: NodeJS.ProcessEnv; Grep?: string; ConfigPath?: string; Cwd?: string }
         | { Ok: false; ErrorMessage: string }
     > {
         let manifest: WorldManifest | undefined;
@@ -501,7 +527,9 @@ export class PlaywrightTestDriver extends BaseTestDriver {
                 env[key] = subst(val);
             }
             const grep = config.Grep ? subst(config.Grep) : undefined;
-            return { Ok: true, Env: env, Grep: grep };
+            const configPath = config.ConfigPath ? subst(config.ConfigPath) : undefined;
+            const cwd = config.Cwd ? subst(config.Cwd) : undefined;
+            return { Ok: true, Env: env, Grep: grep, ConfigPath: configPath, Cwd: cwd };
         } catch (error) {
             return {
                 Ok: false,

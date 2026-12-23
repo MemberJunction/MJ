@@ -1,16 +1,21 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Config } from '@oclif/core';
+import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
 import {
   BuildBenchConfig,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
   ComputeReceiptHash,
+  CreateDefaultEstateStepRunner,
+  DialectToDbPlatform,
   ExecuteEstateCertPlan,
   ParseDialects,
   SortEstateLayers,
   type EstateDagConfig,
+  type EstateStepRunner,
 } from '../lib/estate-certify/index.js';
 import TestEstateCertify from '../commands/test/estate-certify.js';
 
@@ -23,6 +28,36 @@ const MULTI_LAYER_DAG: EstateDagConfig = {
     { AppSlug: 'bizapps-billing', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: false },
   ],
 };
+
+function makeLayerManifest(appSlug: string, dependsOn: string[], recordKey: string, recordId: string): WorldManifest {
+  return {
+    SchemaVersion: WORLD_MANIFEST_SCHEMA_VERSION,
+    Layer: {
+      AppSlug: appSlug,
+      Version: '6.3.0-edge.7',
+      GitSha: 'abc1234',
+      HasNewCommitsSincePriorEdge: true,
+      DependsOn: dependsOn,
+    },
+    Identities: {
+      admin: {
+        UserId: '11111111-1111-4111-8111-111111111111',
+        Email: 'admin@world.test',
+        AppSlug: 'core-mj',
+      },
+    },
+    Records: {
+      [recordKey]: {
+        Entity: 'MJ: Queries',
+        Id: recordId,
+        AppSlug: appSlug,
+      },
+    },
+    SecurityExpectations: [],
+    UiCoverageMap: [],
+    GeneratedAt: '2026-12-22T12:00:00.000Z',
+  };
+}
 
 describe('mj test estate-certify planner and runner', () => {
   const tempDirs: string[] = [];
@@ -70,31 +105,67 @@ describe('mj test estate-certify planner and runner', () => {
     ).toThrow(/unknown app 'missing'/);
   });
 
-  it('enforces the unchanged-app canary rule (skip-release, run-full-tests) and preserves upstream deps', () => {
+  it('enforces the unchanged-app canary rule, uses DB_PLATFORM, and emits real CLI commands', () => {
+    expect(DialectToDbPlatform('mssql')).toBe('sqlserver');
+    expect(DialectToDbPlatform('postgres')).toBe('postgresql');
+
+    const dagWithSeed: EstateDagConfig = {
+      SchemaVersion: 1,
+      DialectEnv: {
+        postgres: { PG_HOST: 'pg.test', DB_PORT: '5432' },
+      },
+      Layers: MULTI_LAYER_DAG.Layers.map((l) =>
+        l.AppSlug === 'core-mj' ? { ...l, WorldSeedScript: './seed-core.mjs' } : l,
+      ),
+    };
+
     const plan = BuildEstateCertPlan({
       Ref: 'v6.3.0-edge.7',
       GitSha: 'deadbeef',
       Tier: 'lts',
       Dialects: ParseDialects('mssql,postgres'),
       BenchEnabled: true,
-      Dag: MULTI_LAYER_DAG,
+      Dag: dagWithSeed,
       SelectedApps: ['bizapps-orders'],
       GeneratedAt: '2026-12-22T12:00:00.000Z',
     });
 
     expect(plan.Layers.map((l) => l.AppSlug)).toEqual(['core-mj', 'bizapps-common', 'bizapps-orders']);
-    const common = plan.Layers.find((l) => l.AppSlug === 'bizapps-common');
-    expect(common?.ReleaseAction).toBe('skip-release');
-    expect(common?.TestAction).toBe('run-full-tests');
-    expect(common?.NoTeardown).toBe(true);
-    expect(common?.BenchConfig).toEqual({ Enabled: true, RunsPerTier: 3 });
+    const common = plan.Layers.find((l) => l.AppSlug === 'bizapps-common')!;
+    expect(common.ReleaseAction).toBe('skip-release');
+    expect(common.TestAction).toBe('run-full-tests');
+    expect(common.NoTeardown).toBe(true);
+    expect(common.BenchConfig).toEqual({ Enabled: true, RunsPerTier: 3 });
 
-    const orders = plan.Layers.find((l) => l.AppSlug === 'bizapps-orders');
-    expect(orders?.ReleaseAction).toBe('release');
-    expect(orders?.TestAction).toBe('run-full-tests');
-    expect(orders?.Steps.some((s) => s.Dialect === 'mssql' && s.Kind === 'benchmark')).toBe(true);
-    expect(orders?.Steps.some((s) => s.Dialect === 'postgres' && s.Kind === 'integration-tests')).toBe(true);
-    expect(orders?.Steps.some((s) => s.Kind === 'ui-regression')).toBe(true);
+    const pgIt = common.Steps.find((s) => s.Dialect === 'postgres' && s.Kind === 'integration-tests')!;
+    expect(pgIt.Env.DB_PLATFORM).toBe('postgresql');
+    expect(pgIt.Env.DB_DIALECT).toBeUndefined();
+    expect(pgIt.Env.PG_HOST).toBe('pg.test');
+    expect(pgIt.Env.MJ_ESTATE_CERTIFICATION).toBe('1');
+    expect(pgIt.Env.MJ_IT_NO_TEARDOWN).toBe('1');
+    expect(pgIt.Command).toBe('mj');
+    expect(pgIt.Args).toEqual(['test', 'suite', '--name', 'bizapps-common Integration Tests', '--format', 'json']);
+
+    const mssqlBench = common.Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'benchmark')!;
+    expect(mssqlBench.Env.DB_PLATFORM).toBe('sqlserver');
+    expect(mssqlBench.Repetitions).toBe(3);
+    expect(mssqlBench.Args).toEqual([
+      'test',
+      'benchmark',
+      '--suite',
+      'bizapps-common Performance Benchmarks',
+      '--db-engine',
+      'sqlserver',
+      '--format',
+      'json',
+    ]);
+
+    const coreSeed = plan.Layers[0].Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'world-seed')!;
+    expect(coreSeed.Command).toBe(process.execPath);
+    expect(coreSeed.Args).toEqual(['./seed-core.mjs']);
+
+    const ordersUi = plan.Layers[2].Steps.find((s) => s.Kind === 'ui-regression')!;
+    expect(ordersUi.Args).toEqual(['test', 'regression', 'up', '--suite', 'bizapps-orders Regression Suite']);
   });
 
   it('maps edge vs lts tier bench config (k=2 vs k=3) and validates dialects', () => {
@@ -105,11 +176,24 @@ describe('mj test estate-certify planner and runner', () => {
     expect(() => ParseDialects('oracle')).toThrow(/Unsupported dialect/);
   });
 
-  it('produces deterministic SHA-256 receipt hashes and writes manifest + receipt in dry-run mode', async () => {
+  it('produces deterministic SHA-256 receipt hashes and composes validated world-manifest.json in dry-run mode', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-'));
     tempDirs.push(dir);
+    const coreManifestPath = join(dir, 'core-manifest.json');
+    const commonManifestPath = join(dir, 'common-manifest.json');
     const manifestPath = join(dir, 'world-manifest.json');
     const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    await writeFile(
+      coreManifestPath,
+      JSON.stringify(makeLayerManifest('core-mj', [], 'world.mj.queries.core', '22222222-2222-4222-8222-222222222222')),
+      'utf8',
+    );
+    await writeFile(
+      commonManifestPath,
+      JSON.stringify(makeLayerManifest('bizapps-common', ['core-mj'], 'world.common.people.alice', '33333333-3333-4333-8333-333333333333')),
+      'utf8',
+    );
 
     const plan = BuildEstateCertPlan({
       Ref: 'HEAD',
@@ -118,10 +202,20 @@ describe('mj test estate-certify planner and runner', () => {
       Dialects: ['mssql'],
       BenchEnabled: false,
       Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['bizapps-common'],
       GeneratedAt: '2026-12-22T12:00:00.000Z',
     });
 
-    const r1 = await ExecuteEstateCertPlan(plan, { DryRun: true, ManifestOutPath: manifestPath, ReceiptOutPath: receiptPath });
+    const layerManifestPaths = {
+      'core-mj': coreManifestPath,
+      'bizapps-common': commonManifestPath,
+    };
+    const r1 = await ExecuteEstateCertPlan(plan, {
+      DryRun: true,
+      ManifestOutPath: manifestPath,
+      ReceiptOutPath: receiptPath,
+      LayerManifestPaths: layerManifestPaths,
+    });
     const r2 = await ExecuteEstateCertPlan(plan, { DryRun: true });
     expect(r1.OverallStatus).toBe('planned');
     expect(r1.ReceiptHash).toBe(r2.ReceiptHash);
@@ -131,9 +225,84 @@ describe('mj test estate-certify planner and runner', () => {
     expect(ComputeReceiptHash(withoutHash)).toBe(r1.ReceiptHash);
 
     const diskManifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const validation = ValidateWorldManifest(diskManifest);
+    expect(validation.Valid).toBe(true);
+    expect(diskManifest.Layers).toHaveLength(2);
+    expect(diskManifest.Identities.admin.UserId).toBe('11111111-1111-4111-8111-111111111111');
+    expect(Object.keys(diskManifest.Records).sort()).toEqual([
+      'world.common.people.alice',
+      'world.mj.queries.core',
+    ]);
+
     const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
-    expect(diskManifest.Layers).toHaveLength(4);
     expect(diskReceipt.ReceiptHash).toBe(r1.ReceiptHash);
+  });
+
+  it('never certifies non-dry-run as passed without a StepRunner (runner and CLI level)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-norunner-'));
+    tempDirs.push(dir);
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['core-mj'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ReceiptOutPath: receiptPath,
+    });
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.Layers[0].StepResults.every((s) => s.Status === 'skipped')).toBe(true);
+    const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(diskReceipt.OverallStatus).toBe('failed');
+
+    // Exercise the CLI command class directly with no StepRunner
+    class NoRunnerEstateCertify extends TestEstateCertify {
+      protected override createStepRunner(): EstateStepRunner | undefined {
+        return undefined;
+      }
+    }
+    const cliReceiptPath = join(dir, 'cli-receipt.json');
+    const config = await Config.load();
+    const cmd = new NoRunnerEstateCertify(['--ref=HEAD', '--tier=edge', '--dialects=mssql', `--receipt-out=${cliReceiptPath}`], config);
+    vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+    const exitError = new Error('OCLIF_EXIT_1');
+    const exitSpy = vi.spyOn(cmd, 'exit').mockImplementation(((code?: number) => {
+      expect(code).toBe(1);
+      throw exitError;
+    }) as never);
+
+    await expect(cmd.run()).rejects.toThrow('OCLIF_EXIT_1');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    const cliDiskReceipt = JSON.parse(await readFile(cliReceiptPath, 'utf8'));
+    expect(cliDiskReceipt.OverallStatus).toBe('failed');
+  });
+
+  it('never rolls up skipped step results to passed', async () => {
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: MULTI_LAYER_DAG,
+      SelectedApps: ['core-mj'],
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'skipped', DurationMs: 1, ErrorMessage: 'env missing' }),
+    });
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.Layers[0].Status).toBe('skipped');
   });
 
   it('writes a failed receipt even when a step fails mid-run and skips downstream steps', async () => {
@@ -166,11 +335,50 @@ describe('mj test estate-certify planner and runner', () => {
     });
 
     expect(receipt.OverallStatus).toBe('failed');
-    expect(executed).toEqual(['core-mj:mssql:world-seed', 'core-mj:mssql:integration-tests']);
+    expect(executed).toEqual(['core-mj:mssql:integration-tests']);
     expect(receipt.Layers[1].StepResults.every((s) => s.Status === 'skipped')).toBe(true);
 
     const diskReceipt = JSON.parse(await readFile(receiptPath, 'utf8'));
     expect(diskReceipt.OverallStatus).toBe('failed');
     expect(diskReceipt.ReceiptHash).toBe(BuildEstateCertReceipt(plan, receipt.Layers, receipt.UiRegressionStatus, 'failed').ReceiptHash);
+  });
+
+  it('CreateDefaultEstateStepRunner executes commands via execFile with merged DB_PLATFORM env', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-exec-'));
+    tempDirs.push(dir);
+    const scriptPath = join(dir, 'check-env.mjs');
+    await writeFile(
+      scriptPath,
+      "if (process.env.DB_PLATFORM !== 'postgresql' || process.env.MJ_ESTATE_CERTIFICATION !== '1') { console.error('bad env'); process.exit(2); }\n",
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const passRes = await runner({
+      StepId: 'core-mj:postgres:world-seed',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'postgres',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [scriptPath],
+      CommandPreview: `node ${scriptPath}`,
+      Env: { DB_PLATFORM: 'postgresql', MJ_ESTATE_CERTIFICATION: '1', MJ_IT_NO_TEARDOWN: '1' },
+    });
+    expect(passRes.Status).toBe('passed');
+
+    const failRes = await runner({
+      StepId: 'core-mj:mssql:world-seed',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [scriptPath],
+      CommandPreview: `node ${scriptPath}`,
+      Env: { DB_PLATFORM: 'sqlserver', MJ_ESTATE_CERTIFICATION: '1', MJ_IT_NO_TEARDOWN: '1' },
+    });
+    expect(failRes.Status).toBe('failed');
+    expect(failRes.ErrorMessage).toContain('bad env');
   });
 });

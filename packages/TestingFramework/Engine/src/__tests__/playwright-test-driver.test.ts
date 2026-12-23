@@ -67,11 +67,12 @@ describe('PlaywrightTestDriver', () => {
         expect(instance.supportsCancellation()).toBe(true);
     });
 
-    it('builds safe argv arrays without shell interpolation', () => {
+    it('builds safe argv arrays without shell interpolation including --config', () => {
         expect(
             BuildPlaywrightArgs({
                 SpecPath: 'e2e/specs/omnibar.spec.ts',
-                Project: 'chromium',
+                ConfigPath: 'e2e/playwright.config.ts',
+                Project: 'chromium-authenticated',
                 Reporter: 'json',
             }, 'smoke; rm -rf /')
         ).toEqual([
@@ -79,8 +80,10 @@ describe('PlaywrightTestDriver', () => {
             'test',
             'e2e/specs/omnibar.spec.ts',
             '--reporter=json',
+            '--config',
+            'e2e/playwright.config.ts',
             '--project',
-            'chromium',
+            'chromium-authenticated',
             '--grep',
             'smoke; rm -rf /',
         ]);
@@ -138,12 +141,16 @@ describe('PlaywrightTestDriver', () => {
         expect(report?.OracleResults.find(o => o.oracleType.includes('saves view'))?.message).toBe('Expected button to be visible');
     });
 
-    it('substitutes {{world.*}} variables into baseUrl, env, and grep before spawning', async () => {
+    it('substitutes {{world.*}} variables into baseUrl, env, grep, configPath, and cwd and resolves specPath against cwd', async () => {
         const driver = new PlaywrightTestDriver();
-        driver.SetPathChecker(() => true);
+        const checkedPaths: string[] = [];
+        driver.SetPathChecker((p) => {
+            checkedPaths.push(p);
+            return true;
+        });
         driver.SetManifestLoader(async () => SAMPLE_MANIFEST);
 
-        const runner = vi.fn(async (_cmd: string, _args: readonly string[], _opts: { Env: NodeJS.ProcessEnv; TimeoutMs: number }): Promise<PlaywrightProcessResult> => ({
+        const runner = vi.fn(async (_cmd: string, _args: readonly string[], _opts: { Env: NodeJS.ProcessEnv; TimeoutMs: number; Cwd?: string }): Promise<PlaywrightProcessResult> => ({
             ExitCode: 0,
             Stdout: JSON.stringify({
                 stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 0, duration: 500 },
@@ -161,7 +168,10 @@ describe('PlaywrightTestDriver', () => {
         driver.SetSubprocessRunner(runner);
 
         const result = await driver.Execute(makeContext({
-            specPath: 'e2e/specs/smoke.spec.ts',
+            specPath: 'specs/user-routines.spec.ts',
+            configPath: 'e2e/playwright.{{world.layer.appSlug}}.config.ts',
+            cwd: '/repo/{{world.layer.appSlug}}',
+            project: 'chromium-authenticated',
             worldManifestPath: '/tmp/world-manifest.json',
             baseUrl: 'http://localhost:4200/?user={{world.identities.admin}}',
             env: { QUERY_ID: '{{world.records.world.mj.queries.smoke}}' },
@@ -170,9 +180,14 @@ describe('PlaywrightTestDriver', () => {
         }));
 
         expect(result.status).toBe('Passed');
+        expect(checkedPaths).toEqual(['/repo/core-mj/specs/user-routines.spec.ts']);
         expect(runner).toHaveBeenCalledTimes(1);
         const [, calledArgs, calledOpts] = runner.mock.calls[0];
+        expect(calledArgs).toContain('--config');
+        expect(calledArgs).toContain('e2e/playwright.core-mj.config.ts');
+        expect(calledArgs).toContain('chromium-authenticated');
         expect(calledArgs).toContain('admin@world.test');
+        expect(calledOpts.Cwd).toBe('/repo/core-mj');
         expect(calledOpts.Env.PW_BASE_URL).toBe('http://localhost:4200/?user=11111111-1111-4111-8111-111111111111');
         expect(calledOpts.Env.QUERY_ID).toBe('22222222-2222-4222-8222-222222222222');
         expect(calledOpts.TimeoutMs).toBe(15000);

@@ -813,6 +813,15 @@ export interface IntegrationCheckContext {
      */
     Config?: Record<string, unknown>;
     /**
+     * True when `noTeardown` mode is active (`Configuration.noTeardown: true`,
+     * `MJ_IT_NO_TEARDOWN=1`, or `MJ_ESTATE_CERTIFICATION=1`).
+     *
+     * Lifecycle hooks inspecting this flag MUST preserve created/mutated DB rows while still
+     * executing every non-data resource and state restoration (timers, stubs, env vars,
+     * StartupManager mode, role/FLS resets, and disposable harnesses/providers).
+     */
+    PreserveData?: boolean;
+    /**
      * Optional performance metrics recorded by a benchmark check during execution.
      * `IntegrationTestDriver` attaches any entries pushed during a check onto that check's
      * `OracleResult.details.PerfMetrics` so they persist in `MJ: Test Runs.ResultDetails`
@@ -842,10 +851,22 @@ export interface NamedCheck {
  * Bundle-scoped setup/teardown for a mutating bundle. Setup creates the shared fixture and assigns
  * it onto the context (e.g. `ctx.AiSkillsFixture = ...`); Teardown removes everything the bundle
  * created in FK-safe order. The driver and the standalone dispatcher scripts both wrap a bundle's
- * checks in `Setup` → run → `Teardown` (guaranteed finally), so the two front-ends share one
- * definition. Teardown must be best-effort (never throw) so a check failure still cleans up.
+ * checks in `Setup` → run → `ResourceTeardown?` → `Teardown` (guaranteed finally), so the two
+ * front-ends share one definition. Teardown hooks must be best-effort (never throw) so a check
+ * failure still cleans up.
  */
 export interface BundleLifecycle {
     Setup(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Data cleanup hook (deleting created/mutated DB rows in FK-safe order).
+     * Skipped when `noTeardown` mode is active (`ctx.PreserveData === true`).
+     */
     Teardown(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Optional non-data resource and state restoration hook (stopping timers, restoring LLM/API
+     * stubs, restoring environment variables, resetting StartupManager mode, restoring role/FLS
+     * state, disposing harnesses/providers).
+     * ALWAYS executed inside `finally`, even when `noTeardown` mode skips `Teardown`.
+     */
+    ResourceTeardown?(ctx: IntegrationCheckContext): Promise<void>;
 }

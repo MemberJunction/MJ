@@ -2,11 +2,13 @@ import { Command, Flags } from '@oclif/core';
 import { execFileSync } from 'node:child_process';
 import {
   BuildEstateCertPlan,
+  CreateDefaultEstateStepRunner,
   DEFAULT_ESTATE_DAG,
   ExecuteEstateCertPlan,
   LoadEstateDagConfig,
   ParseDialects,
   type EstateLayerConfig,
+  type EstateStepRunner,
   type EstateTier,
 } from '../../lib/estate-certify/index.js';
 
@@ -83,6 +85,11 @@ export default class TestEstateCertify extends Command {
     }),
   };
 
+  /** Overridable hook returning the live {@link EstateStepRunner} (defaults to real `execFile` runner). */
+  protected createStepRunner(): EstateStepRunner | undefined {
+    return CreateDefaultEstateStepRunner();
+  }
+
   async run(): Promise<void> {
     const { flags } = await this.parse(TestEstateCertify);
     const tier = flags.tier as EstateTier;
@@ -102,14 +109,17 @@ export default class TestEstateCertify extends Command {
       HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref),
     });
 
+    const dryRun = flags['dry-run'];
+    const stepRunner = dryRun ? undefined : this.createStepRunner();
     const receipt = await ExecuteEstateCertPlan(plan, {
-      DryRun: flags['dry-run'],
+      DryRun: dryRun,
       ManifestOutPath: flags['manifest-out'],
       ReceiptOutPath: flags['receipt-out'],
+      StepRunner: stepRunner,
     });
 
     this.log(JSON.stringify({ Plan: plan, Receipt: receipt }, null, 2));
-    if (receipt.OverallStatus === 'failed') {
+    if (!dryRun && receipt.OverallStatus !== 'passed') {
       this.exit(1);
     }
   }

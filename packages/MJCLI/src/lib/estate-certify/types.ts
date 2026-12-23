@@ -33,6 +33,14 @@ export interface EstateLayerConfig {
   HasNewCommitsSincePriorEdge?: boolean;
   /** Integration test suites executed for this layer. */
   SuiteNames?: string[];
+  /** Optional world-seeding script executed via Node (`process.execPath`). */
+  WorldSeedScript?: string;
+  /** Optional per-layer `world-manifest.json` path composed into the output manifest. */
+  WorldManifestPath?: string;
+  /** Optional benchmark suite name executed via `mj test benchmark --suite`. */
+  BenchmarkSuiteName?: string;
+  /** Optional UI regression suite name executed via `mj test regression up --suite`. */
+  RegressionSuiteName?: string;
   /** UI regression tags exercised for this layer. */
   RegressionTags?: string[];
 }
@@ -41,6 +49,8 @@ export interface EstateLayerConfig {
 export interface EstateDagConfig {
   SchemaVersion: 1;
   Layers: EstateLayerConfig[];
+  /** Optional per-dialect database connection environment overrides. */
+  DialectEnv?: Partial<Record<EstateDialect, Record<string, string>>>;
 }
 
 /** Benchmark execution configuration derived from `--bench` and `--tier`. */
@@ -60,6 +70,12 @@ export interface EstatePlannedStep {
   AppSlug: string;
   Dialect?: EstateDialect;
   NoTeardown: boolean;
+  /** Executable binary or token (`'mj'` resolves to the workspace CLI via `node`). */
+  Command: string;
+  /** Argument vector passed directly to `execFile` (zero shell interpolation). */
+  Args: string[];
+  /** Optional repetition count (e.g., `k=2`/`k=3` for tiered benchmarks). */
+  Repetitions?: number;
   CommandPreview: string;
   Env: Record<string, string>;
 }
@@ -77,6 +93,8 @@ export interface EstatePlannedLayer {
   NoTeardown: true;
   BenchConfig: EstateBenchConfig;
   UiRegressionEnabled: boolean;
+  /** Optional per-layer `world-manifest.json` path to compose into the emitted manifest. */
+  WorldManifestPath?: string;
   Steps: EstatePlannedStep[];
 }
 

@@ -420,22 +420,29 @@ Key contracts:
   (`SecurityExpectations`), and UI coverage mappings (`UiCoverageMap`). Compose layers with
   `ComposeWorldManifests(...)` (rejects duplicate layer conflicts and identity UUID mismatches across
   layers). Substitute `{{world.*}}` placeholders via `ResolveWorldVariables(...)` in tests or
-  `docker/regression/world-vars.mjs` in Docker regression runs (fails closed on unknown tokens when a
-  manifest is provided).
+  `docker/regression/scripts/lib/world-vars.mjs` in Docker regression runs (fails closed on unknown
+  tokens when a manifest is provided; substitutes `MJ_TEST_VAR_baseUrl`, `TEST_SUITE_NAME`,
+  `TEST_NAMES`, and temp copies of synced regression/extra metadata directories without mutating the
+  host bind mount).
 - **`noTeardown` throwaway DBs**: Setting `MJ_ESTATE_CERTIFICATION=1` (or `MJ_IT_NO_TEARDOWN=1`, or
-  `Configuration.noTeardown: true`) causes `IntegrationTestDriver` to skip `BundleLifecycle.Teardown`
-  so seeded and mutated records persist for downstream BizApp integration suites and UI regression,
-  while recording `teardownSkipped: true` + reason in result metadata and still restoring timers,
-  sockets, and RLS census scopes.
+  `Configuration.noTeardown: true`) causes `IntegrationTestDriver` to set `ctx.PreserveData = true`
+  and skip `BundleLifecycle.Teardown` (data row deletion) so seeded and mutated records persist for
+  downstream BizApp integration suites and UI regression, while recording `teardownSkipped: true` +
+  reason in result metadata. Non-data resource and state restoration placed in
+  `BundleLifecycle.ResourceTeardown` (timers, LLM/API stubs, env vars, `StartupManager` mode,
+  role/FLS resets, disposable harnesses) **always** runs even when `noTeardown` is active; bundles
+  that have not yet separated resource restoration into `ResourceTeardown` have their combined
+  `Teardown` skipped.
 - **Unchanged-app canary rule**: When comparing each layer against its prior edge tag, apps with no
   new commits receive `ReleaseAction: 'skip-release'` while **always** retaining
   `TestAction: 'run-full-tests'`. An unchanged app is never skipped during certification testing.
 - **Tiered benchmarks**: `--bench` schedules `k=2` repetitions for `--tier=edge` and `k=3` for
-  `--tier=lts`.
+  `--tier=lts`, invoking `mj test benchmark --suite <name> --db-engine <sqlserver|postgresql>`.
 - **`release-cert-receipt.json`**: SHA-256 hash-bound receipt (`ReceiptHash` computed over canonical
   JSON excluding `ReceiptHash`) recording `Ref`, `GitSha`, `Tier`, `Dialects`, `OverallStatus`,
-  per-layer actions/results, benchmark config, and UI regression status. Written even on partial
-  failure with `OverallStatus: 'failed'`.
+  per-layer actions/results, benchmark config, and UI regression status. Never reports `'passed'`
+  unless every planned layer and step actually ran and passed; a missing runner or any `'skipped'`
+  step produces `OverallStatus: 'failed'` and a non-zero exit. Written even on partial failure.
 
 CI gating is opt-in and inert by default: `.github/workflows/release-test.yml` exposes a
 `run_estate_cert` dispatch input (default `false`) and commented `ESTATE_CERT_ENABLED` job template,

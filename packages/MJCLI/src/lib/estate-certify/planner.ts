@@ -37,6 +37,8 @@ export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
       DependsOn: [],
       Repo: 'MemberJunction/MJ',
       SuiteNames: ['Integration Tests — Deterministic'],
+      BenchmarkSuiteName: 'Performance Benchmarks',
+      RegressionSuiteName: 'MJ Explorer Regression Suite',
       RegressionTags: ['regression'],
     },
     {
@@ -45,10 +47,17 @@ export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
       DependsOn: ['core-mj'],
       Repo: 'MemberJunction/MJ-BizApps-Common',
       SuiteNames: ['BizApps Common Integration Tests'],
+      BenchmarkSuiteName: 'BizApps Common Performance Benchmarks',
+      RegressionSuiteName: 'BizApps Common Regression Suite',
       RegressionTags: ['app:Common'],
     },
   ],
 };
+
+/** Maps an {@link EstateDialect} CLI value onto MJ's canonical `DB_PLATFORM` env value. */
+export function DialectToDbPlatform(dialect: EstateDialect): 'sqlserver' | 'postgresql' {
+  return dialect === 'postgres' ? 'postgresql' : 'sqlserver';
+}
 
 /** Input parameters for {@link BuildEstateCertPlan}. */
 export interface BuildEstateCertPlanInput {
@@ -198,11 +207,17 @@ function selectWithUpstreamDependencies(
   return ordered.filter((l) => included.has(l.AppSlug));
 }
 
+function formatCommandPreview(command: string, args: readonly string[]): string {
+  const quote = (token: string): string => (/\s/.test(token) ? JSON.stringify(token) : token);
+  return [command, ...args].map(quote).join(' ');
+}
+
 function buildLayerSteps(
   layer: EstateLayerConfig,
   dialects: readonly EstateDialect[],
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
+  dialectEnvOverrides?: EstateDagConfig['DialectEnv'],
 ): EstatePlannedStep[] {
   const baseEnv: Record<string, string> = {
     MJ_ESTATE_CERTIFICATION: '1',
@@ -211,44 +226,75 @@ function buildLayerSteps(
     MJ_ESTATE_TIER: tier,
   };
   const steps: EstatePlannedStep[] = [];
+  const suiteNames = layer.SuiteNames && layer.SuiteNames.length > 0
+    ? layer.SuiteNames
+    : [`${layer.AppSlug} Integration Tests`];
+  const benchSuite = layer.BenchmarkSuiteName ?? `${layer.AppSlug} Performance Benchmarks`;
+  const regressionSuite = layer.RegressionSuiteName ?? `${layer.AppSlug} Regression Suite`;
+
   for (const dialect of dialects) {
-    const dialectEnv = { ...baseEnv, DB_DIALECT: dialect };
-    steps.push({
-      StepId: `${layer.AppSlug}:${dialect}:world-seed`,
-      Kind: 'world-seed',
-      AppSlug: layer.AppSlug,
-      Dialect: dialect,
-      NoTeardown: true,
-      CommandPreview: `mj test seed-world --app=${layer.AppSlug} --dialect=${dialect} --no-teardown`,
-      Env: dialectEnv,
-    });
-    steps.push({
-      StepId: `${layer.AppSlug}:${dialect}:integration-tests`,
-      Kind: 'integration-tests',
-      AppSlug: layer.AppSlug,
-      Dialect: dialect,
-      NoTeardown: true,
-      CommandPreview: `mj test suite --app=${layer.AppSlug} --dialect=${dialect} --no-teardown`,
-      Env: dialectEnv,
-    });
+    const dbPlatform = DialectToDbPlatform(dialect);
+    const dialectEnv: Record<string, string> = {
+      ...baseEnv,
+      DB_PLATFORM: dbPlatform,
+      ...(dialectEnvOverrides?.[dialect] ?? {}),
+    };
+    if (layer.WorldSeedScript) {
+      const seedArgs = [layer.WorldSeedScript];
+      steps.push({
+        StepId: `${layer.AppSlug}:${dialect}:world-seed`,
+        Kind: 'world-seed',
+        AppSlug: layer.AppSlug,
+        Dialect: dialect,
+        NoTeardown: true,
+        Command: process.execPath,
+        Args: seedArgs,
+        CommandPreview: formatCommandPreview('node', seedArgs),
+        Env: dialectEnv,
+      });
+    }
+    for (let i = 0; i < suiteNames.length; i += 1) {
+      const suiteName = suiteNames[i];
+      const suiteArgs = ['test', 'suite', '--name', suiteName, '--format', 'json'];
+      steps.push({
+        StepId: i === 0
+          ? `${layer.AppSlug}:${dialect}:integration-tests`
+          : `${layer.AppSlug}:${dialect}:integration-tests-${i + 1}`,
+        Kind: 'integration-tests',
+        AppSlug: layer.AppSlug,
+        Dialect: dialect,
+        NoTeardown: true,
+        Command: 'mj',
+        Args: suiteArgs,
+        CommandPreview: formatCommandPreview('mj', suiteArgs),
+        Env: dialectEnv,
+      });
+    }
     if (benchConfig.Enabled) {
+      const benchArgs = ['test', 'benchmark', '--suite', benchSuite, '--db-engine', dbPlatform, '--format', 'json'];
       steps.push({
         StepId: `${layer.AppSlug}:${dialect}:benchmark`,
         Kind: 'benchmark',
         AppSlug: layer.AppSlug,
         Dialect: dialect,
         NoTeardown: true,
-        CommandPreview: `mj test benchmark --app=${layer.AppSlug} --dialect=${dialect} --runs=${benchConfig.RunsPerTier}`,
+        Command: 'mj',
+        Args: benchArgs,
+        Repetitions: benchConfig.RunsPerTier,
+        CommandPreview: formatCommandPreview('mj', benchArgs),
         Env: { ...dialectEnv, MJ_BENCH_RUNS: String(benchConfig.RunsPerTier) },
       });
     }
   }
+  const regressionArgs = ['test', 'regression', 'up', '--suite', regressionSuite];
   steps.push({
     StepId: `${layer.AppSlug}:ui-regression`,
     Kind: 'ui-regression',
     AppSlug: layer.AppSlug,
     NoTeardown: true,
-    CommandPreview: `mj test regression run --app=${layer.AppSlug}`,
+    Command: 'mj',
+    Args: regressionArgs,
+    CommandPreview: formatCommandPreview('mj', regressionArgs),
     Env: baseEnv,
   });
   return steps;
@@ -283,7 +329,8 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       NoTeardown: true,
       BenchConfig: { ...benchConfig },
       UiRegressionEnabled: true,
-      Steps: buildLayerSteps(layer, input.Dialects, benchConfig, input.Tier),
+      WorldManifestPath: layer.WorldManifestPath,
+      Steps: buildLayerSteps(layer, input.Dialects, benchConfig, input.Tier, input.Dag.DialectEnv),
     };
   });
 

@@ -1,13 +1,17 @@
-import assert from 'node:assert/strict';
-import { describe, it, afterEach } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { describe, it, expect, afterEach } from 'vitest';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { loadWorldManifest, substituteWorldVars, substituteWorldVarsFromEnv } from '../../../world-vars.mjs';
+import {
+    loadWorldManifest,
+    substituteWorldVars,
+    substituteWorldVarsFromEnv,
+    substituteWorldVarsInDir,
+} from '../world-vars.mjs';
 
-const HELPER_PATH = fileURLToPath(new URL('../../../world-vars.mjs', import.meta.url));
+const HELPER_PATH = fileURLToPath(new URL('../world-vars.mjs', import.meta.url));
 
 const SAMPLE_MANIFEST = {
     SchemaVersion: 1,
@@ -23,7 +27,7 @@ const SAMPLE_MANIFEST = {
     GeneratedAt: '2026-12-22T12:00:00.000Z',
 };
 
-describe('docker/regression/world-vars.mjs', () => {
+describe('docker/regression/scripts/lib/world-vars.mjs', () => {
     const tempDirs = [];
 
     afterEach(() => {
@@ -34,8 +38,8 @@ describe('docker/regression/world-vars.mjs', () => {
 
     it('passes input through untouched when no manifest is set', () => {
         const raw = 'http://localhost:4200/?id={{world.records.unknown}}';
-        assert.equal(substituteWorldVars(raw, null), raw);
-        assert.equal(substituteWorldVarsFromEnv(raw, {}), raw);
+        expect(substituteWorldVars(raw, null)).toBe(raw);
+        expect(substituteWorldVarsFromEnv(raw, {})).toBe(raw);
     });
 
     it('substitutes {{world.*}} tokens in strings, arrays, and objects', () => {
@@ -47,7 +51,7 @@ describe('docker/regression/world-vars.mjs', () => {
             },
             SAMPLE_MANIFEST,
         );
-        assert.deepEqual(result, {
+        expect(result).toEqual({
             startUrl: 'http://localhost:4200/?q=22222222-2222-4222-8222-222222222222',
             goal: 'Log in as admin@world.test (11111111-1111-4111-8111-111111111111)',
             tags: ['core-mj'],
@@ -55,8 +59,49 @@ describe('docker/regression/world-vars.mjs', () => {
     });
 
     it('fails closed on unknown {{world.*}} tokens when manifest is provided', () => {
-        assert.throws(
-            () => substituteWorldVars('{{world.records.missing.key}}', SAMPLE_MANIFEST),
+        expect(() => substituteWorldVars('{{world.records.missing.key}}', SAMPLE_MANIFEST)).toThrow(
+            /Unresolved world manifest variable/,
+        );
+    });
+
+    it('substitutes JSON test metadata directories without mutating the source directory', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'mj-world-vars-dir-'));
+        tempDirs.push(dir);
+        const srcDir = join(dir, 'src');
+        const outDir = join(dir, 'out');
+        mkdirSync(join(srcDir, 'tests'), { recursive: true });
+        const testJson = {
+            fields: {
+                Name: 'T999 - World Query',
+                Configuration: {
+                    startUrl: 'http://localhost:4200/?q={{world.records.world.mj.queries.revenue}}',
+                    goal: 'Verify admin {{world.identities.admin.email}} sees the query',
+                },
+            },
+        };
+        const srcFile = join(srcDir, 'tests', '.T999.json');
+        writeFileSync(srcFile, JSON.stringify(testJson, null, 2), 'utf8');
+
+        const summary = substituteWorldVarsInDir(srcDir, outDir, SAMPLE_MANIFEST);
+        expect(summary).toEqual({ filesProcessed: 1, filesSubstituted: 1 });
+
+        const outParsed = JSON.parse(readFileSync(join(outDir, 'tests', '.T999.json'), 'utf8'));
+        expect(outParsed.fields.Configuration.startUrl).toBe(
+            'http://localhost:4200/?q=22222222-2222-4222-8222-222222222222',
+        );
+        expect(outParsed.fields.Configuration.goal).toBe('Verify admin admin@world.test sees the query');
+
+        // Source file remains completely untouched
+        const srcParsed = JSON.parse(readFileSync(srcFile, 'utf8'));
+        expect(srcParsed.fields.Configuration.startUrl).toContain('{{world.records.world.mj.queries.revenue}}');
+
+        // Unknown token inside test metadata fails closed
+        writeFileSync(
+            join(srcDir, 'tests', '.T998.json'),
+            JSON.stringify({ fields: { Configuration: { goal: '{{world.records.does.not.exist}}' } } }),
+            'utf8',
+        );
+        expect(() => substituteWorldVarsInDir(srcDir, join(dir, 'out-fail'), SAMPLE_MANIFEST)).toThrow(
             /Unresolved world manifest variable/,
         );
     });
@@ -67,20 +112,20 @@ describe('docker/regression/world-vars.mjs', () => {
         const manifestPath = join(dir, 'world-manifest.json');
         writeFileSync(manifestPath, JSON.stringify(SAMPLE_MANIFEST), 'utf8');
 
-        assert.equal(loadWorldManifest(manifestPath).SchemaVersion, 1);
+        expect(loadWorldManifest(manifestPath).SchemaVersion).toBe(1);
         const out = execFileSync(
             process.execPath,
             [HELPER_PATH, '--world-manifest', manifestPath, '--input', 'q={{world.records.world.mj.queries.revenue}}'],
             { encoding: 'utf8' },
         );
-        assert.equal(out, 'q=22222222-2222-4222-8222-222222222222');
+        expect(out).toBe('q=22222222-2222-4222-8222-222222222222');
 
-        assert.throws(
-            () => execFileSync(
+        expect(() =>
+            execFileSync(
                 process.execPath,
                 [HELPER_PATH, '--world-manifest', manifestPath, '--input', '{{world.identities.ghost}}'],
                 { encoding: 'utf8', stdio: 'pipe' },
             ),
-        );
+        ).toThrow();
     });
 });

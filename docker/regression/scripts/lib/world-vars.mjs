@@ -1,8 +1,12 @@
 #!/usr/bin/env node
 /**
  * Zero-dependency helper for substituting `{{world.<dotted.path>}}` tokens in
- * Docker regression goals, startUrls, suite names, and script strings from a
- * `world-manifest.json` file.
+ * Docker regression goals, startUrls, suite names, test metadata directories,
+ * and script strings from a `world-manifest.json` file.
+ *
+ * Lives under `docker/regression/scripts/lib/` so it is both bind-mounted into
+ * the test-runner container via `./scripts:/app/docker/regression/scripts:ro`
+ * and copied into standalone images by `Dockerfile.test-runner`.
  *
  * Contract:
  *   - When no manifest is provided (null/undefined and WORLD_MANIFEST_PATH unset),
@@ -10,15 +14,17 @@
  *   - When a manifest IS provided, unknown `{{world.*}}` keys fail closed (throw / exit 1).
  *
  * CLI usage:
- *   node docker/regression/world-vars.mjs --world-manifest <path> --validate
- *   node docker/regression/world-vars.mjs --world-manifest <path> --input "http://localhost:4200?id={{world.records.mj.queries.smoke}}"
- *   node docker/regression/world-vars.mjs --world-manifest <path> --file ./goal.json
+ *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --validate
+ *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --input "http://localhost:4200?id={{world.records.mj.queries.smoke}}"
+ *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --file ./goal.json
+ *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --dir ./metadata-optional/regression-test --out-dir /tmp/reg-substituted
  */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PLACEHOLDER_RE = /\{\{\s*world\.([A-Za-z0-9_.-]+)\s*\}\}/g;
+const TEXT_EXTENSIONS = new Set(['.json', '.mjs', '.cjs', '.js', '.ts', '.md', '.txt']);
 
 function isPlainObject(value) {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -156,6 +162,55 @@ export function substituteWorldVars(input, manifest) {
 }
 
 /**
+ * Recursively copies `srcDir` into `outDir` and substitutes `{{world.*}}` tokens
+ * in text and JSON files without mutating `srcDir`. JSON files are parsed and
+ * re-serialized so substituted characters are always properly JSON-escaped.
+ */
+export function substituteWorldVarsInDir(srcDir, outDir, manifest) {
+    mkdirSync(outDir, { recursive: true });
+    if (!manifest) {
+        cpSync(srcDir, outDir, { recursive: true });
+        return { filesProcessed: 0, filesSubstituted: 0 };
+    }
+    let filesProcessed = 0;
+    let filesSubstituted = 0;
+    for (const entry of readdirSync(srcDir)) {
+        const srcPath = join(srcDir, entry);
+        const destPath = join(outDir, entry);
+        const st = statSync(srcPath);
+        if (st.isDirectory()) {
+            const child = substituteWorldVarsInDir(srcPath, destPath, manifest);
+            filesProcessed += child.filesProcessed;
+            filesSubstituted += child.filesSubstituted;
+            continue;
+        }
+        filesProcessed += 1;
+        const ext = extname(entry).toLowerCase();
+        if (!TEXT_EXTENSIONS.has(ext)) {
+            cpSync(srcPath, destPath);
+            continue;
+        }
+        const raw = readFileSync(srcPath, 'utf8');
+        if (!PLACEHOLDER_RE.test(raw)) {
+            PLACEHOLDER_RE.lastIndex = 0;
+            writeFileSync(destPath, raw, 'utf8');
+            continue;
+        }
+        PLACEHOLDER_RE.lastIndex = 0;
+        if (ext === '.json') {
+            const parsed = JSON.parse(raw);
+            const replaced = substituteWorldVars(parsed, manifest);
+            writeFileSync(destPath, `${JSON.stringify(replaced, null, 2)}\n`, 'utf8');
+        } else {
+            const replaced = substituteWorldVars(raw, manifest);
+            writeFileSync(destPath, replaced, 'utf8');
+        }
+        filesSubstituted += 1;
+    }
+    return { filesProcessed, filesSubstituted };
+}
+
+/**
  * Resolves `WORLD_MANIFEST_PATH` (or explicit `manifestPath`) from `env` and
  * substitutes `{{world.*}}` placeholders when set.
  */
@@ -178,6 +233,10 @@ function parseArgs(argv) {
             opts.input = argv[++i];
         } else if (arg === '--file') {
             opts.file = argv[++i];
+        } else if (arg === '--dir') {
+            opts.dir = argv[++i];
+        } else if (arg === '--out-dir') {
+            opts.outDir = argv[++i];
         } else if (arg === '--validate') {
             opts.validate = true;
         } else {
@@ -198,6 +257,14 @@ function runCli() {
         process.exit(0);
     }
     const manifest = manifestPath ? loadWorldManifest(manifestPath) : null;
+    if (opts.dir) {
+        if (!opts.outDir) {
+            throw new Error('--dir requires --out-dir <path>');
+        }
+        const summary = substituteWorldVarsInDir(opts.dir, opts.outDir, manifest);
+        process.stdout.write(`${JSON.stringify(summary)}\n`);
+        return;
+    }
     if (opts.file) {
         const content = readFileSync(opts.file, 'utf8');
         process.stdout.write(substituteWorldVars(content, manifest));
@@ -207,7 +274,7 @@ function runCli() {
         process.stdout.write(substituteWorldVars(opts.input, manifest));
         return;
     }
-    throw new Error('Specify --validate, --input <string>, or --file <path>');
+    throw new Error('Specify --validate, --input <string>, --file <path>, or --dir <src> --out-dir <dest>');
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
