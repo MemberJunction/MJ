@@ -234,6 +234,7 @@ export abstract class TransactionGroupBase {
      * Adds a new variable to the transaction group.
      */
     public AddVariable(newVariable: TransactionVariable) {
+        this.assertAcceptingEnrollment('AddVariable');
         this._variables.push(newVariable);
     }
 
@@ -256,14 +257,49 @@ export abstract class TransactionGroupBase {
     }
 
     private _preprocessingItems: TransactionPreprocessingItem[] = [];
+    private _waitingForPreprocessing: boolean = false;
+    private _afterSaveHooksStarted: boolean = false;
     private _inTransactionAfterSaveHooks = new Map<BaseEntity, Array<(result: unknown) => Promise<void>>>();
+
+    /**
+     * Verifies the transaction group can accept new items, variables, or hooks. Rejects enrollment
+     * while a submission is in progress (except when a pre-registered entity finishes preprocessing
+     * before submission phases start) or after completion.
+     */
+    private assertAcceptingEnrollment(operation: string, allowRegisteredPreprocessingEntity?: BaseEntity): void {
+        if (this._status === 'Complete') {
+            throw new Error(`Cannot call ${operation} on a TransactionGroup that is already Complete`);
+        }
+        if (this._status === 'In Progress') {
+            if (
+                allowRegisteredPreprocessingEntity &&
+                this._waitingForPreprocessing &&
+                this._preprocessingItems.some(item => item.entity === allowRegisteredPreprocessingEntity)
+            ) {
+                return;
+            }
+            throw new Error(`Cannot call ${operation} on a TransactionGroup while Submit is In Progress`);
+        }
+    }
+
+    /** True while the running submission holds an item for `entity` and has not started its after-save hooks. */
+    private isAwaitingAfterSaveHooks(entity: BaseEntity): boolean {
+        return this._status === 'In Progress'
+            && !this._afterSaveHooksStarted
+            && this._pendingTransactions.some(item => item.BaseEntity === entity);
+    }
 
     /**
      * Enlists an async hook (such as a `SubtypeSelector.Driver` `AfterSave` callback) to be awaited
      * inside the open group transaction after item SQL execution and PK hydration, before
      * `CommitGroupTransaction()` commits. If the hook throws, the group transaction rolls back.
+     * While `Submit()` is running, only an entity whose item is part of that submission can enlist a
+     * hook, and only until the hooks start running.
      */
     public RegisterInTransactionAfterSave(entity: BaseEntity, hook: (result: unknown) => Promise<void>): void {
+        if (!this.isAwaitingAfterSaveHooks(entity)) {
+            this.assertAcceptingEnrollment('RegisterInTransactionAfterSave', entity);
+        }
         let list = this._inTransactionAfterSaveHooks.get(entity);
         if (!list) {
             list = [];
@@ -278,6 +314,7 @@ export abstract class TransactionGroupBase {
      * @param entity 
      */
     public RegisterPreprocessing(entity: BaseEntity): void {
+        this.assertAcceptingEnrollment('RegisterPreprocessing');
         const existingEntry = this._preprocessingItems.find((i) => i.entity === entity);
         if (!existingEntry) {
             const preprocessingPromise = new Promise<void>((resolve) => {
@@ -328,6 +365,7 @@ export abstract class TransactionGroupBase {
      * @param transaction 
      */
     public AddTransaction(transaction: TransactionItem): void {
+        this.assertAcceptingEnrollment('AddTransaction', transaction.BaseEntity);
         this._pendingTransactions.push(transaction);
     }
 
@@ -372,6 +410,7 @@ export abstract class TransactionGroupBase {
         }
 
         this._status = 'In Progress';
+        this._afterSaveHooksStarted = false;
         let committed = false;
         let rolledBack = false;
         const rollbackGroupOnce = async (): Promise<void> => {
@@ -387,11 +426,18 @@ export abstract class TransactionGroupBase {
             this.revertPendingTransactions();
         };
 
+        let submittedItems: TransactionItem[] = [];
         try {
             // Wait for all preprocessing to be complete
-            await this.waitForPreprocessing();
+            this._waitingForPreprocessing = true;
+            try {
+                await this.waitForPreprocessing();
+            } finally {
+                this._waitingForPreprocessing = false;
+            }
 
-            if (this._pendingTransactions.length > 0) {
+            submittedItems = [...this._pendingTransactions];
+            if (submittedItems.length > 0) {
                 await this.preEvaluateCrossEntityPolicies();
                 await this.BeginGroupTransaction();
                 await this.preparePendingTransactions();
@@ -466,9 +512,10 @@ export abstract class TransactionGroupBase {
             await rollbackGroupOnce();
             console.error(err);
             // it failed, so we have to call the callback functions with the error
-            for (let i = 0; i < this._pendingTransactions.length; i++) {
+            const failureItems = submittedItems.length > 0 ? submittedItems : this._pendingTransactions;
+            for (let i = 0; i < failureItems.length; i++) {
                 try {
-                    await this._pendingTransactions[i].CallBack(err, false);
+                    await failureItems[i].CallBack(err, false);
                 } catch (cbErr) {
                     LogError(cbErr);
                 }
@@ -529,6 +576,7 @@ export abstract class TransactionGroupBase {
             await result.Transaction.CallBack(result.Result, effectiveSuccess);
         }
         if (groupSucceeded) {
+            this._afterSaveHooksStarted = true;
             for (const result of results) {
                 if (!result.Success || result.Transaction.OperationType === 'Delete') {
                     continue;
