@@ -1,0 +1,516 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+import type { SuiteFixtureContext, WorldClaimRecord } from '@memberjunction/testing-engine-base';
+import {
+    BuildClaimSql,
+    BuildClaimTableDdl,
+    CreateWorldClaimClient,
+    DEFAULT_WORLD_CLAIM_TABLE_NAME,
+    FileLeaseFixtureClaimStore,
+    InMemoryFixtureClaimStore,
+    SqlFixtureClaimStore,
+    WorldClaimTokenError,
+    WorldPoolExhaustedError,
+    WorldReadOnlyFixtureError,
+    type SqlClaimParameterValue,
+    type SqlClaimQueryExecutor,
+    type SqlClaimRow,
+} from '../world-manifest';
+
+const execFileAsync = promisify(execFile);
+const CURRENT_DIR = dirname(fileURLToPath(import.meta.url));
+const FIXTURE_CLAIM_DIST_URL = pathToFileURL(resolve(CURRENT_DIR, '../../dist/world-manifest/fixture-claim.js')).href;
+
+function makeRecord(
+    entityName: string,
+    primaryKeyId: string,
+    fields: WorldClaimRecord['Fields'],
+    overrides?: Partial<WorldClaimRecord>
+): WorldClaimRecord {
+    return {
+        EntityName: entityName,
+        PrimaryKeyID: primaryKeyId,
+        Fields: fields,
+        Status: 'available',
+        CanonicalReadOnly: false,
+        ...overrides,
+    };
+}
+
+interface RecordedQueryCall {
+    Sql: string;
+    Parameters: ReadonlyArray<SqlClaimParameterValue>;
+}
+
+function createFakeSqlExecutor(
+    handler: (sql: string, params: ReadonlyArray<SqlClaimParameterValue>) => ReadonlyArray<SqlClaimRow | { PoolSize: number }>,
+    withTransactionSupport: boolean = false
+): { Executor: SqlClaimQueryExecutor; Calls: RecordedQueryCall[]; Transactions: number } {
+    const calls: RecordedQueryCall[] = [];
+    let transactions = 0;
+
+    const baseExecutor: SqlClaimQueryExecutor = {
+        async Query<TRow = SqlClaimRow>(
+            sql: string,
+            parameters: ReadonlyArray<SqlClaimParameterValue>
+        ): Promise<ReadonlyArray<TRow>> {
+            calls.push({ Sql: sql, Parameters: parameters });
+            return handler(sql, parameters) as ReadonlyArray<TRow>;
+        },
+    };
+
+    if (withTransactionSupport) {
+        baseExecutor.WithTransaction = async <T>(
+            operation: (transactionExecutor: SqlClaimQueryExecutor) => Promise<T>
+        ): Promise<T> => {
+            transactions++;
+            return operation(baseExecutor);
+        };
+    }
+
+    return {
+        Executor: baseExecutor,
+        Calls: calls,
+        get Transactions(): number {
+            return transactions;
+        },
+    };
+}
+
+describe('World fixture claiming', () => {
+    const tempDirs: string[] = [];
+
+    afterEach(async () => {
+        while (tempDirs.length > 0) {
+            const dir = tempDirs.pop();
+            if (dir) {
+                await rm(dir, { recursive: true, force: true });
+            }
+        }
+    });
+
+    describe('InMemoryFixtureClaimStore', () => {
+        it('hands out 10 unique PKs across 20 concurrent Promise.all callers and throws WorldPoolExhaustedError for the rest', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            for (let i = 1; i <= 10; i++) {
+                await store.RegisterPoolRecord(
+                    makeRecord('CRM: Accounts', `acct-${i}`, { Status: 'Active', HasOpenOrders: false })
+                );
+            }
+
+            const settled = await Promise.allSettled(
+                Array.from({ length: 20 }, (_, idx) =>
+                    store.Claim('CRM: Accounts', { Status: 'Active', HasOpenOrders: false }, { OwnerId: `worker-${idx}` })
+                )
+            );
+
+            const fulfilled = settled.filter((r): r is PromiseFulfilledResult<Awaited<ReturnType<typeof store.Claim>>> => r.status === 'fulfilled');
+            const rejected = settled.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+
+            expect(fulfilled).toHaveLength(10);
+            expect(rejected).toHaveLength(10);
+
+            const claimedIds = fulfilled.map((r) => r.value.Record.PrimaryKeyID);
+            expect(new Set(claimedIds).size).toBe(10);
+
+            for (const failure of rejected) {
+                expect(failure.reason).toBeInstanceOf(WorldPoolExhaustedError);
+                const err = failure.reason as WorldPoolExhaustedError;
+                expect(err.EntityName).toBe('CRM: Accounts');
+                expect(err.PoolSize).toBe(10);
+                expect(err.Predicates).toEqual({ Status: 'Active', HasOpenOrders: false });
+            }
+        });
+
+        it('never hands out CanonicalReadOnly records and rejects misused canonical registrations', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(
+                makeRecord('MJ: Queries', '11111111-1111-4111-8111-111111111111', { Status: 'Active' }, { CanonicalReadOnly: true })
+            );
+
+            await expect(
+                store.Claim('MJ: Queries', { Status: 'Active' })
+            ).rejects.toThrow(WorldPoolExhaustedError);
+
+            await expect(
+                store.RegisterPoolRecord(
+                    makeRecord(
+                        'MJ: Queries',
+                        '22222222-2222-4222-8222-222222222222',
+                        { Status: 'Active' },
+                        { CanonicalReadOnly: true, Status: 'claimed', ClaimedBy: 'worker-1', ClaimToken: 'tok-1' }
+                    )
+                )
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+
+            await expect(
+                store.MarkMutated('MJ: Queries', '11111111-1111-4111-8111-111111111111', 'tok-any')
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+
+            await expect(
+                store.Release('MJ: Queries', '11111111-1111-4111-8111-111111111111', 'tok-any')
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+        });
+
+        it('excludes records from matching predicates after MarkMutated and Release field updates', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(
+                makeRecord('CRM: Accounts', 'acct-1', { Status: 'Active', HasOpenOrders: false })
+            );
+            await store.RegisterPoolRecord(
+                makeRecord('CRM: Accounts', 'acct-2', { Status: 'Active', HasOpenOrders: false })
+            );
+
+            const first = await store.Claim('CRM: Accounts', { Status: 'Active', HasOpenOrders: false });
+            const second = await store.Claim('CRM: Accounts', { Status: 'Active', HasOpenOrders: false });
+
+            await first.MarkMutated({ Status: 'Inactive' });
+            await second.Release({ HasOpenOrders: true });
+
+            await expect(
+                store.Claim('CRM: Accounts', { Status: 'Active', HasOpenOrders: false })
+            ).rejects.toThrow(WorldPoolExhaustedError);
+
+            const updatedSecond = await store.Claim('CRM: Accounts', { Status: 'Active', HasOpenOrders: true });
+            expect(updatedSecond.Record.PrimaryKeyID).toBe(second.Record.PrimaryKeyID);
+
+            const mutatedRecord = await store.GetRecord('CRM: Accounts', first.Record.PrimaryKeyID);
+            expect(mutatedRecord?.Status).toBe('mutated');
+            expect(mutatedRecord?.Fields.Status).toBe('Inactive');
+        });
+
+        it('invokes optional Mint callback on exhaustion and rejects canonical read-only minted records', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            let mintCalls = 0;
+
+            const handle = await store.Claim(
+                'CRM: Accounts',
+                { Status: 'Active' },
+                {
+                    OwnerId: 'test-owner',
+                    Mint: async () => {
+                        mintCalls++;
+                        return makeRecord('CRM: Accounts', 'minted-1', { Status: 'Active' });
+                    },
+                }
+            );
+
+            expect(mintCalls).toBe(1);
+            expect(handle.Record.PrimaryKeyID).toBe('minted-1');
+            expect(handle.Record.Status).toBe('claimed');
+            expect(handle.Record.ClaimedBy).toBe('test-owner');
+
+            await expect(
+                store.Claim(
+                    'CRM: Accounts',
+                    { Status: 'NonExistent' },
+                    {
+                        Mint: async () => makeRecord('CRM: Accounts', 'minted-ro', { Status: 'NonExistent' }, { CanonicalReadOnly: true }),
+                    }
+                )
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+        });
+
+        it('supports atomic ClaimGraph with FK matching (including case-insensitive UUIDs) and rolls back on child exhaustion', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            const acctId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+            const orderId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', acctId, { Region: 'West' }));
+            await store.RegisterPoolRecord(
+                makeRecord('CRM: Orders', orderId, { AccountID: acctId.toUpperCase(), Status: 'Open' })
+            );
+
+            // Fail first when child predicate has no match — parent must remain unclaimed
+            await expect(
+                store.ClaimGraph([
+                    { Alias: 'account', EntityName: 'CRM: Accounts', Predicates: { Region: 'West' } },
+                    {
+                        Alias: 'order',
+                        EntityName: 'CRM: Orders',
+                        Predicates: { Status: 'Shipped' },
+                        ParentAlias: 'account',
+                        ForeignKeyField: 'AccountID',
+                    },
+                ])
+            ).rejects.toThrow(WorldPoolExhaustedError);
+
+            const parentAfterFailure = await store.GetRecord('CRM: Accounts', acctId);
+            expect(parentAfterFailure?.Status).toBe('available');
+            expect(parentAfterFailure?.ClaimToken).toBeUndefined();
+
+            // Succeed when parent + child predicates match (even with child listed before parent)
+            const graph = await store.ClaimGraph(
+                [
+                    {
+                        Alias: 'order',
+                        EntityName: 'CRM: Orders',
+                        Predicates: { Status: 'Open' },
+                        ParentAlias: 'account',
+                        ForeignKeyField: 'AccountID',
+                    },
+                    { Alias: 'account', EntityName: 'CRM: Accounts', Predicates: { Region: 'West' } },
+                ],
+                { OwnerId: 'graph-worker' }
+            );
+
+            expect(graph.account.Record.PrimaryKeyID).toBe(acctId);
+            expect(graph.order.Record.PrimaryKeyID).toBe(orderId);
+            expect(graph.account.Record.ClaimedBy).toBe('graph-worker');
+            expect(graph.order.Record.ClaimedBy).toBe('graph-worker');
+        });
+
+        it('reclaims expired claimed leases but never reclaims mutated records', async () => {
+            let currentTime = Date.parse('2026-12-23T12:00:00.000Z');
+            const store = new InMemoryFixtureClaimStore({ Now: () => currentTime });
+
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-exp', { Status: 'Active' }));
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-mut', { Status: 'Active' }));
+
+            const abandoned = await store.Claim('CRM: Accounts', { Status: 'Active' }, { OwnerId: 'w1', LeaseMs: 1_000 });
+            const mutated = await store.Claim('CRM: Accounts', { Status: 'Active' }, { OwnerId: 'w2', LeaseMs: 1_000 });
+            await mutated.MarkMutated();
+
+            // Still inside lease window
+            currentTime += 500;
+            await expect(store.Claim('CRM: Accounts', { Status: 'Active' })).rejects.toThrow(WorldPoolExhaustedError);
+
+            // Past lease window — only abandoned record is reclaimed
+            currentTime += 600;
+            const reclaimed = await store.Claim('CRM: Accounts', { Status: 'Active' }, { OwnerId: 'w3', LeaseMs: 5_000 });
+            expect(reclaimed.Record.PrimaryKeyID).toBe(abandoned.Record.PrimaryKeyID);
+            expect(reclaimed.Record.ClaimedBy).toBe('w3');
+
+            // Old fencing token must be rejected
+            await expect(abandoned.Release()).rejects.toThrow(WorldClaimTokenError);
+
+            // Mutated record stays permanently unavailable
+            await expect(store.Claim('CRM: Accounts', { Status: 'Active' })).rejects.toThrow(WorldPoolExhaustedError);
+        });
+
+        it('wires cleanly into SuiteFixtureContext.World via CreateWorldClaimClient', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-suite', { Status: 'Active' }));
+
+            const fixtures: SuiteFixtureContext = {
+                SuiteRunID: 'suite-run-1',
+                Data: {},
+                CreatedRecords: [],
+                World: CreateWorldClaimClient(store, 'suite-owner-1'),
+            };
+
+            const claimed = await fixtures.World!.Claim('CRM: Accounts', { Status: 'Active' });
+            expect(claimed.Record.PrimaryKeyID).toBe('acct-suite');
+            expect(claimed.Record.ClaimedBy).toBe('suite-owner-1');
+        });
+    });
+
+    describe('FileLeaseFixtureClaimStore', () => {
+        it('prevents duplicate claims across separate child Node worker processes', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-'));
+            tempDirs.push(dir);
+            const stateFile = join(dir, 'world-claim-state.json');
+
+            const store = new FileLeaseFixtureClaimStore(stateFile);
+            for (let i = 1; i <= 6; i++) {
+                await store.RegisterPoolRecord(
+                    makeRecord('CRM: Accounts', `cp-acct-${i}`, { Status: 'Active' })
+                );
+            }
+
+            const workerScript = `
+                import { FileLeaseFixtureClaimStore, WorldPoolExhaustedError } from ${JSON.stringify(FIXTURE_CLAIM_DIST_URL)};
+                const store = new FileLeaseFixtureClaimStore(process.argv[1]);
+                const owner = process.argv[2];
+                try {
+                    const handle = await store.Claim('CRM: Accounts', { Status: 'Active' }, { OwnerId: owner });
+                    process.stdout.write(JSON.stringify({ ok: true, id: handle.Record.PrimaryKeyID }));
+                } catch (err) {
+                    if (err instanceof WorldPoolExhaustedError) {
+                        process.stdout.write(JSON.stringify({ ok: false, exhausted: true }));
+                    } else {
+                        process.stderr.write(String(err));
+                        process.exit(1);
+                    }
+                }
+            `;
+
+            const workerRuns = await Promise.all(
+                Array.from({ length: 12 }, (_, idx) =>
+                    execFileAsync(process.execPath, ['--input-type=module', '-e', workerScript, stateFile, `proc-${idx}`])
+                )
+            );
+
+            const parsed = workerRuns.map((res) => JSON.parse(res.stdout) as { ok: boolean; id?: string; exhausted?: boolean });
+            const claimed = parsed.filter((p) => p.ok);
+            const exhausted = parsed.filter((p) => !p.ok && p.exhausted);
+
+            expect(claimed).toHaveLength(6);
+            expect(exhausted).toHaveLength(6);
+            expect(new Set(claimed.map((c) => c.id)).size).toBe(6);
+        });
+
+        it('recovers stale orphaned lockfiles and supports atomic ClaimGraph rollback', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-stale-'));
+            tempDirs.push(dir);
+            const stateFile = join(dir, 'state.json');
+            const lockFile = `${stateFile}.lock`;
+
+            const store = new FileLeaseFixtureClaimStore(stateFile, {
+                StaleLockMs: 50,
+                LockTimeoutMs: 2_000,
+                RetryBaseDelayMs: 5,
+            });
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-s1', { Status: 'Active' }));
+
+            // Plant an orphaned stale lockfile aged well past StaleLockMs
+            const stalePayload = JSON.stringify({ Token: 'dead-token', Pid: 999999, AcquiredAtMs: Date.now() - 5_000 });
+            await writeFile(lockFile, stalePayload, 'utf8');
+            const oldDate = new Date(Date.now() - 5_000);
+            await utimes(lockFile, oldDate, oldDate);
+
+            await expect(
+                store.ClaimGraph([
+                    { Alias: 'account', EntityName: 'CRM: Accounts', Predicates: { Status: 'Active' } },
+                    {
+                        Alias: 'order',
+                        EntityName: 'CRM: Orders',
+                        Predicates: { Status: 'Open' },
+                        ParentAlias: 'account',
+                        ForeignKeyField: 'AccountID',
+                    },
+                ])
+            ).rejects.toThrow(WorldPoolExhaustedError);
+
+            const acct = await store.GetRecord('CRM: Accounts', 'acct-s1');
+            expect(acct?.Status).toBe('available');
+        });
+    });
+
+    describe('SqlFixtureClaimStore and SQL builders', () => {
+        it('generates parameterized SQL Server claim queries with UPDLOCK, ROWLOCK, READPAST and zero value interpolation', () => {
+            const maliciousValue = "Active'; DROP TABLE Users; --";
+            const built = BuildClaimSql({
+                Dialect: 'sqlserver',
+                EntityName: 'CRM: Accounts',
+                Predicates: { Status: maliciousValue, Tier: 2, IsDeleted: null },
+                OwnerId: 'sql-owner',
+                ClaimToken: 'tok-sql',
+                ClaimedAtIso: '2026-12-23T12:00:00.000Z',
+                LeaseExpiresAtIso: '2026-12-23T12:05:00.000Z',
+            });
+
+            expect(built.Sql).toContain('WITH (UPDLOCK, ROWLOCK, READPAST)');
+            expect(built.Sql).toContain(`FROM [${DEFAULT_WORLD_CLAIM_TABLE_NAME}]`);
+            expect(built.Sql).toContain('@p1');
+            expect(built.Sql).toContain('JSON_VALUE(FieldsJson, @p3) = @p4');
+            expect(built.Sql).toContain('IS NULL');
+            expect(built.Sql).not.toContain('DROP TABLE');
+            expect(built.Sql).not.toContain('Tier');
+            expect(built.Parameters).toContain('CRM: Accounts');
+            expect(built.Parameters).toContain('$.Status');
+            expect(built.Parameters).toContain(maliciousValue);
+            expect(built.Parameters).toContain('$.Tier');
+            expect(built.Parameters).toContain('2');
+            expect(built.Parameters).toContain('$.IsDeleted');
+        });
+
+        it('generates parameterized PostgreSQL claim queries with FOR UPDATE SKIP LOCKED and zero value interpolation', () => {
+            const built = BuildClaimSql({
+                Dialect: 'postgresql',
+                EntityName: 'CRM: Accounts',
+                Predicates: { Status: "Open' OR 1=1 --", Active: true },
+                OwnerId: 'pg-owner',
+                ClaimToken: 'tok-pg',
+                ClaimedAtIso: '2026-12-23T12:00:00.000Z',
+                LeaseExpiresAtIso: '2026-12-23T12:05:00.000Z',
+                ExcludedPrimaryKeys: ['pk-already-claimed'],
+            });
+
+            expect(built.Sql).toContain('FOR UPDATE SKIP LOCKED');
+            expect(built.Sql).toContain(`FROM "${DEFAULT_WORLD_CLAIM_TABLE_NAME}"`);
+            expect(built.Sql).toContain('$1');
+            expect(built.Sql).toContain('("FieldsJson"::jsonb ->> $3) = $4');
+            expect(built.Sql).toContain('"PrimaryKeyID" NOT IN ($7)');
+            expect(built.Sql).not.toContain('OR 1=1');
+            expect(built.Parameters).toContain('CRM: Accounts');
+            expect(built.Parameters).toContain('Status');
+            expect(built.Parameters).toContain("Open' OR 1=1 --");
+            expect(built.Parameters).toContain('true');
+            expect(built.Parameters).toContain('pk-already-claimed');
+        });
+
+        it('generates idempotent DDL for both SQL Server and PostgreSQL', () => {
+            const mssqlDdl = BuildClaimTableDdl('sqlserver');
+            expect(mssqlDdl).toContain(`IF OBJECT_ID(N'${DEFAULT_WORLD_CLAIM_TABLE_NAME}', N'U') IS NULL`);
+            expect(mssqlDdl).toContain(`CREATE TABLE [${DEFAULT_WORLD_CLAIM_TABLE_NAME}]`);
+            expect(mssqlDdl).toContain('CanonicalReadOnly BIT NOT NULL');
+
+            const pgDdl = BuildClaimTableDdl('postgresql');
+            expect(pgDdl).toContain(`CREATE TABLE IF NOT EXISTS "${DEFAULT_WORLD_CLAIM_TABLE_NAME}"`);
+            expect(pgDdl).toContain('"FieldsJson" JSONB NOT NULL');
+            expect(pgDdl).toContain('"CanonicalReadOnly" BOOLEAN NOT NULL DEFAULT FALSE');
+
+            expect(() => BuildClaimTableDdl('postgresql', 'bad; DROP TABLE x')).toThrow(/Invalid SQL claim table identifier/);
+        });
+
+        it('executes ClaimGraph with rollback on child exhaustion across SqlFixtureClaimStore', async () => {
+            const acctRow: SqlClaimRow = {
+                EntityName: 'CRM: Accounts',
+                PrimaryKeyID: 'acct-sql-1',
+                FieldsJson: JSON.stringify({ Status: 'Active' }),
+                Status: 'claimed',
+                CanonicalReadOnly: false,
+                ClaimedBy: 'sql-owner',
+                ClaimToken: 'tok-parent',
+                ClaimedAt: '2026-12-23T12:00:00.000Z',
+                LeaseExpiresAt: '2026-12-23T12:05:00.000Z',
+            };
+
+            const fake = createFakeSqlExecutor((sql, params) => {
+                if (sql.includes('FOR UPDATE SKIP LOCKED') && params[0] === 'CRM: Accounts') {
+                    return [acctRow];
+                }
+                if (sql.includes('FOR UPDATE SKIP LOCKED') && params[0] === 'CRM: Orders') {
+                    return [];
+                }
+                if (sql.includes('COUNT(1)')) {
+                    return [{ PoolSize: 3 }];
+                }
+                if (sql.startsWith('SELECT "EntityName"')) {
+                    return [acctRow];
+                }
+                return [];
+            }, true);
+
+            const store = new SqlFixtureClaimStore({ Dialect: 'postgresql', Executor: fake.Executor });
+
+            await expect(
+                store.ClaimGraph(
+                    [
+                        { Alias: 'account', EntityName: 'CRM: Accounts', Predicates: { Status: 'Active' } },
+                        {
+                            Alias: 'order',
+                            EntityName: 'CRM: Orders',
+                            Predicates: { Status: 'Open' },
+                            ParentAlias: 'account',
+                            ForeignKeyField: 'AccountID',
+                        },
+                    ],
+                    { OwnerId: 'sql-owner' }
+                )
+            ).rejects.toThrow(WorldPoolExhaustedError);
+
+            expect(fake.Transactions).toBe(1);
+            const releaseCall = fake.Calls.find((c) => c.Sql.startsWith('UPDATE "__mj_test_world_claim"') && c.Parameters[0] === 'released');
+            expect(releaseCall).toBeDefined();
+            expect(releaseCall?.Parameters).toContain('acct-sql-1');
+            expect(releaseCall?.Parameters).toContain('tok-parent');
+        });
+    });
+});
