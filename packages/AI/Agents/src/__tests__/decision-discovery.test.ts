@@ -102,6 +102,7 @@ describe('the named constants', () => {
         expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: -500 })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
         expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: Number.NaN })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
         expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: '5000' })).toBe(DECISION_DISCOVERY_TIMEOUT_MS);
+        expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 0.5 })).toBe(1);
         expect(ResolveDecisionDiscoveryTimeoutMS({ decisionDiscoveryTimeoutMS: 12500.8 })).toBe(12500);
     });
 });

@@ -146,15 +146,25 @@ function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confide
  * to `LLM Decision`) routinely takes several seconds and was being cancelled mid-flight.
  * Override per agent via `decisionDiscoveryTimeoutMS` in agent-type prompt params.
  */
-export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Re-exported single source of truth from loop-agent-prompt-params.ts
+export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Alias for DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS in loop-agent-prompt-params.ts
+
+/**
+ * Clamps a candidate decision discovery timeout to a positive integer millisecond value
+ * (at least 1ms so fractional overrides like `0.5` never floor to `0`), falling back to
+ * {@link DECISION_DISCOVERY_TIMEOUT_MS} when invalid or non-positive.
+ */
+export function ClampDecisionDiscoveryTimeoutMS(raw: unknown): number {
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+        ? Math.max(1, Math.floor(raw))
+        : DECISION_DISCOVERY_TIMEOUT_MS;
+}
 
 /**
  * Resolves the effective decision discovery timeout from agent-type prompt params, falling back
  * to {@link DECISION_DISCOVERY_TIMEOUT_MS} when unset or not a positive finite number.
  */
 export function ResolveDecisionDiscoveryTimeoutMS(promptParams?: Record<string, unknown>): number {
-    const raw = promptParams?.decisionDiscoveryTimeoutMS;
-    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DECISION_DISCOVERY_TIMEOUT_MS;
+    return ClampDecisionDiscoveryTimeoutMS(promptParams?.decisionDiscoveryTimeoutMS);
 }
 
 /**

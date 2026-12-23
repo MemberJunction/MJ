@@ -674,6 +674,8 @@ export interface LoopAgentTypePromptParams {
     /**
      * Optional timeout in milliseconds for pre-execution decision discovery. Falls back to
      * `DECISION_DISCOVERY_TIMEOUT_MS` (10000ms) when unset or not a positive finite number.
+     * Note: offline Decision Evals (`DecisionEvalDriver` and scorecard) evaluate against the
+     * global `DECISION_DISCOVERY_TIMEOUT_MS` constant rather than per-agent overrides.
      */
     decisionDiscoveryTimeoutMS?: number;
 
@@ -735,7 +737,13 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
     return IsFinishIfMode(value) ? value : 'off';
 }
 
-export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback so live Calibrated Decision / LLM Decision calls complete without mid-flight cancellation
+/**
+ * Default timeout in milliseconds for pre-execution decision discovery.
+ * Raised from 1500ms to 10000ms so live `Calibrated Decision` / `LLM Decision` calls complete
+ * without mid-flight cancellation (trade-off: agents with `decisionDiscovery: true` may wait
+ * up to 10s before their first prompt when a decision call is slow or hangs).
+ */
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback when decisionDiscoveryTimeoutMS is unset
 
 /**
  * Default values for LoopAgentTypePromptParams.

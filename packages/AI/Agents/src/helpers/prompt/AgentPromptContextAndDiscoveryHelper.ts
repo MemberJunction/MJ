@@ -41,6 +41,7 @@ import {
     DECISION_DISCOVERY_MAX_RECORDED_IDS,
     DECISION_DISCOVERY_MIN_CONFIDENCE,
     DECISION_DISCOVERY_MIN_OPTIONS,
+    ClampDecisionDiscoveryTimeoutMS,
     DECISION_DISCOVERY_TIMEOUT_MS,
     ResolveDecisionDiscoveryTimeoutMS,
     DecisionDiscoveryAgentSearch,
@@ -494,7 +495,7 @@ export class AgentPromptContextAndDiscoveryHelper {
         } else {
             runToken?.addEventListener('abort', relayRunAbort, { once: true });
         }
-        const effectiveTimeoutMS = Number.isFinite(timeoutMS) && timeoutMS > 0 ? Math.floor(timeoutMS) : DECISION_DISCOVERY_TIMEOUT_MS;
+        const effectiveTimeoutMS = ClampDecisionDiscoveryTimeoutMS(timeoutMS);
         const timer = setTimeout(() => controller.abort(`the decision timed out after ${effectiveTimeoutMS}ms`), effectiveTimeoutMS);
         try {
             const discovering = discover(controller.signal);
@@ -653,7 +654,7 @@ export class AgentPromptContextAndDiscoveryHelper {
                     request: ctx.OpeningRequest,
                     promptName,
                     minConfidence: DECISION_DISCOVERY_MIN_CONFIDENCE,
-                    timeoutMS: Number.isFinite(timeoutMS) && timeoutMS > 0 ? Math.floor(timeoutMS) : DECISION_DISCOVERY_TIMEOUT_MS,
+                    timeoutMS: ClampDecisionDiscoveryTimeoutMS(timeoutMS),
                 },
             });
         } catch (error) {

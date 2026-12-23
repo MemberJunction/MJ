@@ -53,10 +53,11 @@ describe('eval-dogfood-1 agent framework regressions', () => {
                 'parseJSONResponse'
             );
 
+            const markdownWithBrackets = '# Executive Brief [1]\n\n- [ ] Approve budget ([docs](https://example.com))\n- [x] Notify Legal\n\n**Decision needed:** Approve timeline?';
             const promptResult = {
                 success: true,
-                result: '# Executive Brief\n\n1. **Ship Launch** — Highest impact this week.\n\n**Decision needed:** Approve timeline?',
-                rawResult: '# Executive Brief\n\n1. **Ship Launch** — Highest impact this week.\n\n**Decision needed:** Approve timeline?',
+                result: markdownWithBrackets,
+                rawResult: markdownWithBrackets,
                 chatResult: {
                     success: true,
                 },

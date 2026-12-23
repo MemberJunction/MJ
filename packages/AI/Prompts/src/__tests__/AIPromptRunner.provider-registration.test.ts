@@ -67,7 +67,7 @@ describe('CreateRegisteredLLMInstance & AIPromptRunner prose JSON detection', ()
         const runner = new AIPromptRunner();
         const parsesAsJSON = (runner as unknown as { parsesAsJSON: (text: string) => boolean }).parsesAsJSON.bind(runner);
 
-        const markdown = '# Executive Briefing\n\n- **Priority 1:** Ship Q4 launch.\n- **Decision needed:** Approve budget.';
+        const markdown = '# Executive Briefing [1]\n\n- [ ] Ship Q4 launch ([plan](https://example.com)).\n- [x] Review Legal gate.';
         expect(parsesAsJSON(markdown)).toBe(false);
         expect(warnSpy).not.toHaveBeenCalled();
 

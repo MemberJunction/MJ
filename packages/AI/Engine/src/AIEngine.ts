@@ -9,7 +9,7 @@ import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, C
          EmbeddingInputType,
          ApplyEmbeddingInputPrefix} from "@memberjunction/ai";
 import { SummarizeResult } from "@memberjunction/ai";
-import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from "@memberjunction/ai";
+import { AIModelConfiguration, DecisionCalibrationEntry, OpenAICompatibleProviderSettings, PlattCalibration } from "@memberjunction/ai";
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
@@ -90,7 +90,7 @@ export class EntityAIActionParams extends AIActionParams {
 export function CreateRegisteredLLMInstance(
     driverClass: string,
     apiKey: string | undefined,
-    openAICompatibleConfig?: unknown
+    openAICompatibleConfig?: OpenAICompatibleProviderSettings | null
 ): BaseLLM {
     const instance = openAICompatibleConfig
         ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)

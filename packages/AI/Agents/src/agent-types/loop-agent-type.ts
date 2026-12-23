@@ -10,7 +10,7 @@
  * @since 2.49.0
  */
 
-import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL } from '@memberjunction/ai';
+import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload } from '@memberjunction/ai';
 import { RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
 import { BaseAgentType } from './base-agent-type';
 import { IsEmptyLoopPromptResult } from './loop-response-helpers';
@@ -414,16 +414,17 @@ export class LoopAgentType extends BaseAgentType {
                 });
             }
 
-            // Implicit control flow: pure Markdown/text with no tool call and no JSON delimiters or code
-            // fences IS the valid terminal form. Check it before parseJSONResponse so normal prose completions
-            // never emit noisy "Failed to parse JSON response in LoopAgentType" errors, while prose-wrapped
-            // JSON fences (e.g. ```json {...} ```) still flow through parseJSONResponse so payloads are never dropped.
+            // Implicit control flow: pure Markdown/text with no JSON payload (including links `[text](url)`,
+            // checkboxes `- [ ]`, and citations `[1]`) IS the valid terminal form. Check it before
+            // parseJSONResponse so normal prose completions never emit noisy "Failed to parse JSON response
+            // in LoopAgentType" errors, while code fences or inline JSON objects still flow through
+            // parseJSONResponse so payloads are never dropped.
             const isImplicitMode = TurnToolCallingMode(promptResult) === 'NativeImplicit';
             const implicitText = isImplicitMode
                 ? (typeof promptResult.result === 'string' ? promptResult.result.trim()
                     : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '')
                 : '';
-            const hasPotentialJSON = implicitText.includes('{') || implicitText.includes('[') || implicitText.includes('```');
+            const hasPotentialJSON = MayContainJSONPayload(implicitText);
             if (isImplicitMode && implicitText.length > 0 && !hasPotentialJSON) {
                 LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
                 return this.createSuccessStep({ message: implicitText });

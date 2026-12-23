@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -4339,9 +4339,10 @@ export class AIPromptRunner extends BaseModelRunner {
         // Fall through to CleanJSON extraction
       }
     }
-    // Plain prose with no JSON delimiters or code fences cannot parse as JSON; avoid invoking
-    // CleanJSON here so normal Markdown replies do not emit noisy "No JSON found in the input." warnings.
-    if (!trimmed.includes('{') && !trimmed.includes('[') && !trimmed.includes('```')) {
+    // Plain prose (including Markdown links `[text](url)`, checkboxes `- [ ]`, and citations `[1]`)
+    // cannot parse as JSON; avoid invoking CleanJSON here so normal replies do not emit noisy
+    // "No JSON found in the input." warnings.
+    if (!MayContainJSONPayload(trimmed)) {
       return false;
     }
     try {

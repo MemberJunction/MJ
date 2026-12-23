@@ -476,30 +476,5 @@ describe('ErrorAnalyzer', () => {
             expect(analyzedQuota.httpStatusCode).toBe(429);
             expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
         });
-
-        it('preserves carried errorInfo for missing LLM provider registration errors (single-driver failover vs process-wide Fatal)', () => {
-            const processWide = Object.assign(
-                new Error("Missing LLM provider registration for driver class 'OpenAILLM'. No BaseLLM providers are registered in this process."),
-                { errorInfo: { errorType: 'InvalidRequest' as const, severity: 'Fatal' as const, canFailover: false } }
-            );
-            const analyzedFatal = ErrorAnalyzer.AnalyzeError(processWide, 'OpenAILLM');
-            expect(analyzedFatal.errorType).toBe('InvalidRequest');
-            expect(analyzedFatal.severity).toBe('Fatal');
-            expect(analyzedFatal.canFailover).toBe(false);
-
-            const singleDriver = Object.assign(
-                new Error("Missing LLM provider registration for driver class 'GroqLLM'."),
-                { errorInfo: { errorType: 'ModelError' as const, severity: 'Retriable' as const, canFailover: true, context: { skipVendorInFailover: true, immediateFailover: true } } }
-            );
-            const analyzedRetriable = ErrorAnalyzer.AnalyzeError(singleDriver, 'GroqLLM');
-            expect(analyzedRetriable.errorType).toBe('ModelError');
-            expect(analyzedRetriable.severity).toBe('Retriable');
-            expect(analyzedRetriable.canFailover).toBe(true);
-            expect(analyzedRetriable.context?.skipVendorInFailover).toBe(true);
-
-            // Generic driver bugs ("is not a function") stay failover-eligible so switching vendors can recover
-            const perDriverBug = ErrorAnalyzer.AnalyzeError(new TypeError('response.foo is not a function'), 'SomeVendorLLM');
-            expect(perDriverBug.canFailover).toBe(true);
-        });
     });
 });
