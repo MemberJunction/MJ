@@ -1,11 +1,81 @@
+import { Component, Directive, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
-import { NO_ERRORS_SCHEMA } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type { GetBenchmarkLeaderboardOutput, Leaderboard } from '@memberjunction/testing-engine-base';
 import { TestingBenchmarksComponent } from './testing-benchmarks.component';
+
+
+@Directive({ standalone: true, selector: '[mjButton]' })
+class StubMjButton {
+  @Input() size = '';
+  @Input() variant = '';
+}
+@Component({ standalone: true, selector: 'mj-page-layout', template: '<ng-content></ng-content>' })
+class StubPageLayout {}
+@Component({ standalone: true, selector: 'mj-page-header', template: '<ng-content></ng-content><ng-content select="[actions]"></ng-content>' })
+class StubPageHeader {
+  @Input() Title = '';
+  @Input() Icon = '';
+  @Input() Subtitle = '';
+}
+@Component({ standalone: true, selector: 'mj-page-body', template: '<ng-content></ng-content>' })
+class StubPageBody {}
+@Component({ standalone: true, selector: 'mj-refresh-button', template: '' })
+class StubRefreshButton {
+  @Input() Loading = false;
+  @Output() Clicked = new EventEmitter<void>();
+}
+@Component({ standalone: true, selector: 'mj-alert', template: '' })
+class StubAlert {
+  @Input() Variant = '';
+  @Input() Size = '';
+  @Input() Message = '';
+}
+@Component({ standalone: true, selector: 'mj-loading', template: '' })
+class StubLoading {
+  @Input() text = '';
+}
+@Component({ standalone: true, selector: 'mj-empty-state', template: '' })
+class StubEmptyState {
+  @Input() Icon = '';
+  @Input() Title = '';
+  @Input() Message = '';
+}
+@Component({ standalone: true, selector: 'mj-pareto-frontier-widget', template: '' })
+class StubParetoWidget {
+  @Input() Candidates: unknown[] = [];
+  @Input() TrialsCount = 0;
+  @Input() SelectedPassK = 1;
+  @Output() PassKChange = new EventEmitter<number>();
+}
+@Component({ standalone: true, selector: 'mj-test-results-matrix', template: '' })
+class StubMatrixWidget {
+  @Input() Data: unknown = null;
+  @Input() Loading = false;
+  @Input() ShowTags = false;
+  @Input() ShowPassRate = false;
+  @Input() ShowTrialMetrics = false;
+  @Input() SelectedPassK = 1;
+  @Output() CellClick = new EventEmitter<unknown>();
+  @Output() RowClick = new EventEmitter<unknown>();
+  @Output() ColumnClick = new EventEmitter<unknown>();
+}
+
+const BENCHMARK_STUBS = [
+  StubMjButton,
+  StubPageLayout,
+  StubPageHeader,
+  StubPageBody,
+  StubRefreshButton,
+  StubAlert,
+  StubLoading,
+  StubEmptyState,
+  StubParetoWidget,
+  StubMatrixWidget,
+];
 
 const SAMPLE_LEADERBOARD: Leaderboard = {
   version: '1.0.0',
@@ -188,9 +258,8 @@ function mockProvider(output: GetBenchmarkLeaderboardOutput): IMetadataProvider 
 describe('TestingBenchmarksComponent (DOM)', () => {
   it('auto-loads benchmark definitions and renders leaderboard, Kind/Vendor pills, ModelsUsed, and Inconclusive badge', async () => {
     TestBed.configureTestingModule({
-      imports: [CommonModule, FormsModule],
+      imports: [CommonModule, FormsModule, ...BENCHMARK_STUBS],
       declarations: [TestingBenchmarksComponent],
-      schemas: [NO_ERRORS_SCHEMA],
     });
     const fixture = TestBed.createComponent(TestingBenchmarksComponent);
     const comp = fixture.componentInstance;
@@ -239,9 +308,8 @@ describe('TestingBenchmarksComponent (DOM)', () => {
 
   it('filters Leaderboard rows and Heatmap columns by Kind and Vendor pills and supports Reset Filters', async () => {
     TestBed.configureTestingModule({
-      imports: [CommonModule, FormsModule],
+      imports: [CommonModule, FormsModule, ...BENCHMARK_STUBS],
       declarations: [TestingBenchmarksComponent],
-      schemas: [NO_ERRORS_SCHEMA],
     });
     const fixture = TestBed.createComponent(TestingBenchmarksComponent);
     const comp = fixture.componentInstance;
@@ -275,9 +343,8 @@ describe('TestingBenchmarksComponent (DOM)', () => {
 
   it('surfaces server warnings and rejects malformed JSON imports without crashing', async () => {
     TestBed.configureTestingModule({
-      imports: [CommonModule, FormsModule],
+      imports: [CommonModule, FormsModule, ...BENCHMARK_STUBS],
       declarations: [TestingBenchmarksComponent],
-      schemas: [NO_ERRORS_SCHEMA],
     });
     const fixture = TestBed.createComponent(TestingBenchmarksComponent);
     const comp = fixture.componentInstance;

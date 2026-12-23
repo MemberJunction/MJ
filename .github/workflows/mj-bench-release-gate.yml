@@ -66,10 +66,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
-      TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      # Turbo remote cache — push/dispatch only (this workflow never triggers on pull_request,
+      # and the guard keeps credentials off PR runs defensively if one is ever added).
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
       TURBO_TEAM: ${{ vars.TURBO_TEAM }}
       TURBO_API: ${{ vars.TURBO_API }}
-      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
 
     steps:
       - name: Checkout repository

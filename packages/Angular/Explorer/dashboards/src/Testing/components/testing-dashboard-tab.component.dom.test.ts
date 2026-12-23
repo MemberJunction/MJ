@@ -95,6 +95,13 @@ function makeRunningReport(): CanaryReportDTO {
   };
 }
 
+
+function createStub<T extends object>(proto: T, props: Record<string, unknown>): T {
+  const instance = Object.create(proto) as T;
+  Object.assign(instance, props);
+  return instance;
+}
+
 describe('TestingDashboardTabComponent Overview DOM (PR-1, PR-2)', () => {
   const notifySpy = vi.fn();
 
@@ -224,7 +231,7 @@ describe('TestingDashboardTabComponent Overview DOM (PR-1, PR-2)', () => {
     // Pipe emitted event into the workbench host handler and verify Testing.ControlCanary is routed after confirmation
     const routeSpy = vi.fn().mockResolvedValue({ Success: true, Output: {} });
     const confirmSpy = vi.fn().mockResolvedValue(true);
-    const host = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const host = createStub<TestingDashboardComponent>(TestingDashboardComponent.prototype, {
       cdr: { markForCheck: vi.fn(), detectChanges: vi.fn() },
       confirmService: { Confirm: confirmSpy },
       loadCanaryReport: vi.fn().mockResolvedValue(undefined),

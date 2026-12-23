@@ -258,11 +258,11 @@ jobs:
             .github/workflows/pg-migrations.yml
             .github/workflows/claude-pack.yml
             .github/workflows/build.yml
+            .github/workflows/mj-bench-release-gate.yml
             .github/workflows/release-test.yml
             .github/workflows/publish.yml
             .github/workflows/desktop-release.yml
             .github/workflows/mobile-ci.yml
-            .github/workflows/mj-bench-release-gate.yml
             # Repo-root data that package tests read, declared as `$TURBO_ROOT$` test inputs in the
             # packages' turbo.json. root-input-packages.mjs picks the packages to test, and its suite
             # fails when a declared input is missing here.

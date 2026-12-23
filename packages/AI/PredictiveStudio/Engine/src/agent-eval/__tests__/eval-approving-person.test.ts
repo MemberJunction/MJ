@@ -105,6 +105,7 @@ class AgentDatabaseFake {
     const entities = ['MJ: AI Agent Runs', 'MJ: AI Agent Notes', 'MJ: AI Agent Requests', 'MJ: AI Agent Run Steps', 'MJ: Test Runs', 'MJ: ML Models'].map(MakeEntity);
     const provider = {
       Entities: entities,
+      EntityByName: (name: string) => entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
       RunView: async <T>(params: RunViewParams) => ({ Success: true, Results: this.rows(params) as T[] }),
       RunViews: async <T>(params: RunViewParams[]) => params.map((p) => ({ Success: true, Results: this.rows(p) as T[] })),
       GetEntityObject: async <T>(entityName: string, contextUser?: UserInfo) => {
