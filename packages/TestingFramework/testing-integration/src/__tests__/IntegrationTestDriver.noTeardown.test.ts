@@ -225,4 +225,42 @@ describe('IntegrationTestDriver noTeardown mode', () => {
         expect(splitDataTeardownSpy).toHaveBeenCalledTimes(1);
         expect(observedPreserveData).toEqual([false, false]);
     });
+
+    it('forces full cleanup (PreserveData=false and runs Teardown) when Setup throws partway in noTeardown mode', async () => {
+        const reg = IntegrationCheckRegistry.Instance;
+        const observedInResourceTeardown: Array<boolean | undefined> = [];
+        const observedInDataTeardown: Array<boolean | undefined> = [];
+        const failingSplitTeardown = vi.fn(async (ctx: { PreserveData?: boolean }) => {
+            observedInDataTeardown.push(ctx.PreserveData);
+        });
+        const failingSplitResourceTeardown = vi.fn(async (ctx: { PreserveData?: boolean }) => {
+            observedInResourceTeardown.push(ctx.PreserveData);
+        });
+
+        if (!reg.Get('unitnotdfailsetup.A')) {
+            reg.Register({
+                Id: 'unitnotdfailsetup.A',
+                Name: 'never reached when Setup throws',
+                Fn: async () => { /* no-op */ },
+            });
+            reg.RegisterLifecycle('unitnotdfailsetup', {
+                Setup: async () => { throw new Error('boom mid-setup'); },
+                ResourceTeardown: failingSplitResourceTeardown,
+                Teardown: failingSplitTeardown,
+            });
+        }
+
+        process.env.MJ_ESTATE_CERTIFICATION = '1';
+        const result = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotdfailsetup' }],
+        }));
+
+        expect(result.status).toBe('Failed');
+        expect(result.oracleResults.some((o) => o.oracleType === 'unitnotdfailsetup.fixtures' && !o.passed)).toBe(true);
+        expect(failingSplitResourceTeardown).toHaveBeenCalledTimes(1);
+        expect(failingSplitTeardown).toHaveBeenCalledTimes(1);
+        expect(observedInResourceTeardown).toEqual([false]);
+        expect(observedInDataTeardown).toEqual([false]);
+        expect(result.actualOutput).toBeUndefined();
+    });
 });

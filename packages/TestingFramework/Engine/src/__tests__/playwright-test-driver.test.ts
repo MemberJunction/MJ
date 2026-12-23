@@ -182,7 +182,9 @@ describe('PlaywrightTestDriver', () => {
         expect(result.status).toBe('Passed');
         expect(checkedPaths).toEqual(['/repo/core-mj/specs/user-routines.spec.ts']);
         expect(runner).toHaveBeenCalledTimes(1);
-        const [, calledArgs, calledOpts] = runner.mock.calls[0];
+        const [calledCmd, calledArgs, calledOpts] = runner.mock.calls[0];
+        expect(calledCmd).toBe('npx');
+        expect(calledArgs[0]).toBe('--no-install');
         expect(calledArgs).toContain('--config');
         expect(calledArgs).toContain('e2e/playwright.core-mj.config.ts');
         expect(calledArgs).toContain('chromium-authenticated');
@@ -211,6 +213,15 @@ describe('PlaywrightTestDriver', () => {
         const missingBin = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
         expect(missingBin.status).toBe('Failed');
         expect(missingBin.failureClass).toBe('missing-binary');
+
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 1,
+            Stdout: '',
+            Stderr: 'npm error npx canceled due to missing packages and no YES option: ["playwright"]',
+        }));
+        const npxCanceled = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(npxCanceled.status).toBe('Failed');
+        expect(npxCanceled.failureClass).toBe('missing-binary');
 
         driver.SetSubprocessRunner(async () => ({
             ExitCode: null,

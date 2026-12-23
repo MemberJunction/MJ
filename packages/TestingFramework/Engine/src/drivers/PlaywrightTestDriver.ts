@@ -219,7 +219,7 @@ function isMissingBinaryResult(proc: PlaywrightProcessResult): boolean {
         return true;
     }
     const combined = `${proc.Stderr}\n${proc.ErrorMessage ?? ''}`;
-    return /Executable doesn't exist|command not found|not found: playwright|ENOENT/i.test(combined);
+    return /Executable doesn't exist|command not found|not found: playwright|npx canceled due to missing packages|could not determine executable to run|cannot find package ['"]playwright['"]|ENOENT/i.test(combined);
 }
 
 function extractResultErrorMessage(result: PlaywrightJsonResult | undefined): string | undefined {
@@ -503,9 +503,10 @@ export class PlaywrightTestDriver extends BaseTestDriver {
 
         const timeoutMs = config.TimeoutMs ?? this.getEffectiveTimeout(context.test, { maxExecutionTime: DEFAULT_TEST_TIMEOUT_MS });
         const args = BuildPlaywrightArgs(config, resolved.Grep, resolved.ConfigPath);
-        this.logToTestRun(context, 'info', `Executing npx ${args.join(' ')}`);
+        const npxArgs = ['--no-install', ...args];
+        this.logToTestRun(context, 'info', `Executing npx ${npxArgs.join(' ')}`);
 
-        const proc = await this.subprocessRunner('npx', args, {
+        const proc = await this.subprocessRunner('npx', npxArgs, {
             Env: resolved.Env,
             TimeoutMs: timeoutMs,
             Cwd: resolved.Cwd,

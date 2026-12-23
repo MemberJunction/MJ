@@ -5,6 +5,7 @@ import { RunView } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { MJGlobal } from '@memberjunction/global';
 import { FileStorageBase, FileStorageEngine } from '@memberjunction/storage';
+import { IntegrationCheckRegistry, ResolveNoTeardown } from '@memberjunction/testing-integration';
 import {
     RegisterFakeAPIKeys,
     RegisterFakeImageGenerator,
@@ -393,5 +394,89 @@ describe('video-studio-fakes', () => {
             Message:
                 'Cannot advance to "Video Studio - Art Director": Mandatory Gate G1 (Brief Gate) FAILED',
         });
+    });
+
+    it('video-studio-production uses a combined Teardown so no active fixture storage account leaks under noTeardown', async () => {
+        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle('video-studio-production');
+        expect(lifecycle).toBeDefined();
+        expect(lifecycle?.ResourceTeardown).toBeUndefined();
+        expect(lifecycle?.SupportsPreserveData).not.toBe(true);
+
+        // Under MJ_ESTATE_CERTIFICATION=1, ResolveNoTeardown is true, so combined Teardown MUST run.
+        expect(ResolveNoTeardown(undefined, { MJ_ESTATE_CERTIFICATION: '1' }).NoTeardown).toBe(true);
+        const activeAccounts = new Set<string>();
+        const providerEntity = {
+            ID: '00000000-0000-0000-0000-000000000601',
+            Name: '',
+            Description: '',
+            ServerDriverKey: '',
+            ClientDriverKey: '',
+            Priority: 0,
+            IsActive: false,
+            SupportsSearch: false,
+            RequiresOAuth: false,
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+            Delete: vi.fn(async () => true),
+        };
+        const accountEntity = {
+            ID: '00000000-0000-0000-0000-000000000602',
+            Name: '',
+            ProviderID: '',
+            CredentialID: '',
+            IncludeInGlobalSearch: false,
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+                activeAccounts.add(accountEntity.ID);
+                return true;
+            }),
+            Delete: vi.fn(async () => {
+                activeAccounts.delete(accountEntity.ID);
+                return true;
+            }),
+        };
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
+            if (params.EntityName === 'MJ: Credentials') {
+                return { Success: true, Results: [{ ID: '00000000-0000-0000-0000-000000000603' }] } as never;
+            }
+            return { Success: true, Results: [] } as never;
+        });
+        vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
+            { ID: '00000000-0000-0000-0000-000000000604', Name: 'Video Studio' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccountID').mockReturnValue(accountEntity.ID);
+        vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccount').mockReturnValue({
+            AccountID: accountEntity.ID,
+            Source: 'Fallback',
+            Ambiguous: false,
+        });
+        const ctx = {
+            User: { ID: '00000000-0000-0000-0000-000000000999' },
+            Provider: {
+                GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: File Storage Providers') {
+                        return providerEntity;
+                    }
+                    if (entityName === 'MJ: File Storage Accounts') {
+                        return accountEntity;
+                    }
+                    throw new Error(`Unexpected entity '${entityName}'`);
+                }),
+            },
+        } as never;
+
+        try {
+            const handle = await UseMemoryStorage(ctx);
+            if (typeof handle === 'string') {
+                throw new Error(`Expected MemoryStorageHandle, got skip: ${handle}`);
+            }
+            expect(activeAccounts.has(accountEntity.ID)).toBe(true);
+            await handle.restore();
+            expect(activeAccounts.size).toBe(0);
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });

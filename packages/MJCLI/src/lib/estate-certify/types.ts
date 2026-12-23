@@ -153,6 +153,8 @@ export interface EstateCertReceipt {
   UiRegressionStatus: 'passed' | 'failed' | 'skipped' | 'planned';
   /** Present when loading, composing, or writing `world-manifest.json` failed. */
   ManifestError?: string;
+  /** Present when `--ref` or working-tree verification failed before execution. */
+  VerificationError?: string;
   GeneratedAt: string;
   ReceiptHash: string;
 }

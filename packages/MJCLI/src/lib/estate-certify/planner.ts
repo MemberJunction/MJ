@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import type {
   EstateBenchConfig,
   EstateCertPlan,
@@ -26,6 +27,7 @@ export const EDGE_BENCH_RUNS = 2; // Locked Edge tier bench sample count
 export const LTS_BENCH_RUNS = 3; // Locked LTS tier bench sample count
 
 const VALID_DIALECTS: ReadonlySet<string> = new Set<EstateDialect>(['mssql', 'postgres']);
+const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 
 /** Default per-step timeout when neither layer nor DAG config specifies one (60 minutes). */
 export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
@@ -306,10 +308,15 @@ function buildLayerSteps(
       'up',
       '--suite',
       regressionSuite,
-      '--abort-on-container-exit',
-      '--exit-code-from',
+      '--wait-for',
       'test-runner',
     ];
+    const regressionEnv: Record<string, string> = { ...baseEnv };
+    if (layer.WorldManifestPath) {
+      const resolvedManifest = path.resolve(layer.WorldManifestPath);
+      regressionEnv.WORLD_MANIFEST_DIR = path.dirname(resolvedManifest);
+      regressionEnv.WORLD_MANIFEST_PATH = path.posix.join('/app/world-manifest', path.basename(resolvedManifest));
+    }
     steps.push({
       StepId: `${layer.AppSlug}:ui-regression`,
       Kind: 'ui-regression',
@@ -319,10 +326,31 @@ function buildLayerSteps(
       Args: regressionArgs,
       TimeoutMs: timeoutMs,
       CommandPreview: formatCommandPreview('mj', regressionArgs),
-      Env: baseEnv,
+      Env: regressionEnv,
     });
   }
   return steps;
+}
+
+/** Returns a deep-cloned plan with secret-looking `Env` values replaced by `'[REDACTED]'`. */
+export function RedactPlanSecrets(plan: EstateCertPlan): EstateCertPlan {
+  const redactEnv = (env: Record<string, string>): Record<string, string> => {
+    const redacted: Record<string, string> = {};
+    for (const [key, value] of Object.entries(env)) {
+      redacted[key] = SECRET_ENV_KEY_PATTERN.test(key) ? '[REDACTED]' : value;
+    }
+    return redacted;
+  };
+  return {
+    ...plan,
+    Layers: plan.Layers.map((layer) => ({
+      ...layer,
+      Steps: layer.Steps.map((step) => ({
+        ...step,
+        Env: redactEnv(step.Env),
+      })),
+    })),
+  };
 }
 
 /**
@@ -335,6 +363,11 @@ function buildLayerSteps(
 export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCertPlan {
   const ordered = SortEstateLayers(input.Dag.Layers);
   const selected = selectWithUpstreamDependencies(ordered, input.SelectedApps);
+  if (input.BenchEnabled && !selected.some((layer) => Boolean(layer.BenchmarkSuiteName?.trim()))) {
+    throw new Error(
+      '--bench was requested, but none of the selected estate DAG layers define a BenchmarkSuiteName',
+    );
+  }
   const benchConfig = BuildBenchConfig(input.Tier, input.BenchEnabled);
   const generatedAt = input.GeneratedAt ?? new Date().toISOString();
 
@@ -406,6 +439,7 @@ export function BuildEstateCertReceipt(
   uiRegressionStatus: EstateCertReceipt['UiRegressionStatus'],
   overallStatus: EstateCertReceipt['OverallStatus'],
   manifestError?: string,
+  verificationError?: string,
 ): EstateCertReceipt {
   const withoutHash: Omit<EstateCertReceipt, 'ReceiptHash'> = {
     SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
@@ -419,6 +453,7 @@ export function BuildEstateCertReceipt(
     BenchRunsPerTier: plan.BenchRunsPerTier,
     UiRegressionStatus: uiRegressionStatus,
     ...(manifestError ? { ManifestError: manifestError } : {}),
+    ...(verificationError ? { VerificationError: verificationError } : {}),
     GeneratedAt: plan.GeneratedAt,
   };
   return {

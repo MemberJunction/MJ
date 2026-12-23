@@ -434,6 +434,10 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.logToTestRun(context, 'error', message);
         } finally {
             if (lifecycle) {
+                // When Setup throws partway, force full cleanup so half-built fixtures are never leaked.
+                if (setupFailed) {
+                    checkCtx.PreserveData = false;
+                }
                 // Non-data resource and state restoration (timers, LLM/API stubs, env vars,
                 // StartupManager mode, role/FLS resets, harnesses) MUST ALWAYS run — even in
                 // noTeardown mode when DB row deletion is skipped.
@@ -445,7 +449,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         this.logToTestRun(context, 'warn', `${bundleType} resource teardown warning: ${(rtErr as Error).message}`);
                     }
                 }
-                if (noTeardown.NoTeardown && supportsPreserveData) {
+                if (noTeardown.NoTeardown && supportsPreserveData && !setupFailed) {
                     skippedTeardownBundles.push(bundleType);
                     this.logToTestRun(
                         context,
@@ -462,7 +466,13 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         };
                     }
                 } else {
-                    if (noTeardown.NoTeardown && !supportsPreserveData) {
+                    if (noTeardown.NoTeardown && supportsPreserveData && setupFailed) {
+                        this.logToTestRun(
+                            context,
+                            'info',
+                            `${bundleType}: running full Teardown despite noTeardown (${noTeardown.Reason}) because Setup failed`,
+                        );
+                    } else if (noTeardown.NoTeardown && !supportsPreserveData) {
                         this.logToTestRun(
                             context,
                             'info',

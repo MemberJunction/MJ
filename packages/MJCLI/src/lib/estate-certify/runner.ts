@@ -1,14 +1,16 @@
 /**
  * @fileoverview Execution engine for `mj test estate-certify`.
- * Runs planned DAG layers sequentially via `execFile` (zero shell interpolation) or an
- * injected callback, never certifies a run as `'passed'` unless every planned step actually
- * executed and passed, and composes emitted world manifests through `@memberjunction/testing-engine`.
+ * Runs planned DAG layers sequentially via `spawn` (zero shell interpolation, streamed stdio,
+ * process-group kill on timeout) or an injected callback, never certifies a run as `'passed'`
+ * unless every planned step actually executed and passed, and composes emitted world manifests
+ * through `@memberjunction/testing-engine`.
  */
 
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Writable } from 'node:stream';
 import {
   ComposeWorldManifests,
   WORLD_MANIFEST_SCHEMA_VERSION,
@@ -44,6 +46,12 @@ export interface DefaultEstateStepRunnerOptions {
   Cwd?: string;
   /** Base environment merged underneath each step's `Env`. */
   BaseEnv?: NodeJS.ProcessEnv;
+  /** Optional stdout stream override (defaults to `process.stdout`). */
+  Stdout?: Writable;
+  /** Optional stderr stream override (defaults to `process.stderr`). */
+  Stderr?: Writable;
+  /** Optional grace period before escalating timeout kill from SIGTERM to SIGKILL. */
+  KillGraceMs?: number;
 }
 
 /** Options controlling {@link ExecuteEstateCertPlan}. */
@@ -61,45 +69,135 @@ const DEFAULT_CLI_BIN_PATH = resolve(
   '../../../bin/run.js',
 );
 
-const EXEC_MAX_BUFFER_BYTES = 20 * 1024 * 1024; // 20 MiB buffer for JSON test reports
+const STDERR_TAIL_MAX_BYTES = 16 * 1024; // 16 KiB stderr tail retained for receipt diagnostics
+const DEFAULT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
 
-function runExecFile(
+function appendBoundedTail(current: string, chunk: string): string {
+  const combined = current + chunk;
+  if (Buffer.byteLength(combined, 'utf8') <= STDERR_TAIL_MAX_BYTES) {
+    return combined;
+  }
+  const buf = Buffer.from(combined, 'utf8');
+  return buf.subarray(buf.length - STDERR_TAIL_MAX_BYTES).toString('utf8');
+}
+
+function killProcessGroup(pid: number | undefined, signal: NodeJS.Signals): void {
+  if (pid === undefined) {
+    return;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      process.kill(-pid, signal);
+      return;
+    } catch {
+      // Fallback to killing the direct child pid if process group is unavailable.
+    }
+  }
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // Process already exited.
+  }
+}
+
+function runSpawnedStep(
   command: string,
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   cwd: string | undefined,
   timeoutMs: number | undefined,
+  stdoutTarget: Writable,
+  stderrTarget: Writable,
+  killGraceMs: number,
 ): Promise<{ ExitCode: number; ErrorMessage?: string }> {
   return new Promise((res) => {
-    execFile(
-      command,
-      [...args],
-      { env, cwd, timeout: timeoutMs, maxBuffer: EXEC_MAX_BUFFER_BYTES },
-      (error, _stdout, stderr) => {
-        if (!error) {
-          res({ ExitCode: 0 });
-          return;
-        }
-        const errObj = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean };
-        const code = typeof errObj.code === 'number' ? errObj.code : 1;
-        const detail = errObj.killed && timeoutMs
-          ? `Step timed out after ${timeoutMs}ms`
-          : (stderr.trim() || errObj.message);
-        res({ ExitCode: code, ErrorMessage: detail });
-      },
-    );
+    const child = spawn(command, [...args], {
+      env,
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+    });
+    let stderrTail = '';
+    let timedOut = false;
+    let settled = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const finish = (outcome: { ExitCode: number; ErrorMessage?: string }): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
+      if (killGraceTimer) {
+        clearTimeout(killGraceTimer);
+      }
+      res(outcome);
+    };
+
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      stdoutTarget.write(chunk);
+    });
+    child.stderr?.on('data', (chunk: Buffer | string) => {
+      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+      stderrTail = appendBoundedTail(stderrTail, text);
+      stderrTarget.write(chunk);
+    });
+
+    if (timeoutMs !== undefined && timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        killProcessGroup(child.pid, 'SIGTERM');
+        killGraceTimer = setTimeout(() => {
+          killProcessGroup(child.pid, 'SIGKILL');
+        }, killGraceMs);
+        killGraceTimer.unref?.();
+      }, timeoutMs);
+    }
+
+    child.on('error', (error) => {
+      const errObj = error as NodeJS.ErrnoException;
+      const code = typeof errObj.code === 'number' ? errObj.code : 1;
+      finish({ ExitCode: code, ErrorMessage: stderrTail.trim() || errObj.message });
+    });
+
+    child.on('close', (code, signal) => {
+      if (timedOut) {
+        const tail = stderrTail.trim();
+        finish({
+          ExitCode: code ?? 1,
+          ErrorMessage: tail
+            ? `Step timed out after ${timeoutMs}ms: ${tail}`
+            : `Step timed out after ${timeoutMs}ms`,
+        });
+        return;
+      }
+      if (code === 0) {
+        finish({ ExitCode: 0 });
+        return;
+      }
+      const exitCode = code ?? 1;
+      const fallbackMsg = signal ? `terminated by signal ${signal}` : `exit code ${exitCode}`;
+      finish({ ExitCode: exitCode, ErrorMessage: stderrTail.trim() || fallbackMsg });
+    });
   });
 }
 
 /**
  * Creates the live {@link EstateStepRunner} that executes planned `mj` and Node commands
- * via `execFile` with zero shell interpolation and real `DB_PLATFORM` / `MJ_ESTATE_*` env vars.
+ * via `spawn` with streamed stdio, zero shell interpolation, process-group timeout kills,
+ * and real `DB_PLATFORM` / `MJ_ESTATE_*` env vars.
  */
 export function CreateDefaultEstateStepRunner(
   options: DefaultEstateStepRunnerOptions = {},
 ): EstateStepRunner {
   const cliBinPath = options.CliBinPath ?? DEFAULT_CLI_BIN_PATH;
   const baseEnv = options.BaseEnv ?? process.env;
+  const stdoutTarget = options.Stdout ?? process.stdout;
+  const stderrTarget = options.Stderr ?? process.stderr;
+  const killGraceMs = options.KillGraceMs ?? DEFAULT_KILL_GRACE_MS;
 
   return async (step: EstatePlannedStep) => {
     const startedAt = Date.now();
@@ -109,7 +207,16 @@ export function CreateDefaultEstateStepRunner(
     const repetitions = Math.max(1, step.Repetitions ?? 1);
 
     for (let attempt = 1; attempt <= repetitions; attempt += 1) {
-      const outcome = await runExecFile(command, args, env, options.Cwd, step.TimeoutMs);
+      const outcome = await runSpawnedStep(
+        command,
+        args,
+        env,
+        options.Cwd,
+        step.TimeoutMs,
+        stdoutTarget,
+        stderrTarget,
+        killGraceMs,
+      );
       if (outcome.ExitCode !== 0) {
         return {
           Status: 'failed',
