@@ -1,8 +1,8 @@
 {
   "$schema": "../schema/leaderboard.schema.json",
   "version": "1.0.0",
-  "generatedAt": "2026-12-23T02:12:13.460Z",
-  "latestMjVersion": null,
+  "generatedAt": "2026-12-23T02:12:31.318Z",
+  "latestMjVersion": "1.0.10",
   "entries": [
     {
       "rank": 1,
