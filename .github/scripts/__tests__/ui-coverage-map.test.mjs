@@ -50,13 +50,14 @@ const REQUIRED_DASHBOARD_RESOURCES = [
     'VisitorsResource',
     'PagesResource',
     'AdminAuthorizationsResource',
-    'AdminDeveloperTools',
+    'AdminSystemDev',
     'UserRoutines',
 ];
 
-/** Dashboards with no nav entry in shipped metadata/applications/*.json (explicitly left uncovered). */
+/** Dashboards with no nav entry in shipped metadata/applications/*.json or Admin container sections (explicitly left uncovered). */
 const UNREACHABLE_UNCOVERED_DASHBOARDS = [
     'TelephonyOperationsDashboard',
+    'AdminDeveloperTools',
 ];
 
 function loadTestsByIdPrefix() {
@@ -139,6 +140,17 @@ describe('ui-coverage-map.json audit', () => {
                 }
             }
         }
+    });
+
+    it('keeps disabled Field Notes (Sample) check strict without an invented DashboardOrResource', () => {
+        const fieldNotesEntry = coverageMap.find((e) => e.AppName === 'Field Notes (Sample)');
+        expect(fieldNotesEntry).toBeDefined();
+        expect(fieldNotesEntry.DashboardOrResource).toBeUndefined();
+        const test = testsById.get('REG-MJ-0205');
+        expect(test).toBeDefined();
+        const expected = JSON.parse(test.record.fields.ExpectedOutcomes);
+        expect(expected.judgeValidationCriteria.join(' ')).not.toMatch(/explicitly enabled/i);
+        expect(expected.judgeValidationCriteria.join(' ')).toMatch(/absent/i);
     });
 
     it('keeps recorded replay scripts intact and leaves unrecorded tests on the LLM tier', () => {

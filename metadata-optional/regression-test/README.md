@@ -250,6 +250,29 @@ files and their `ReplayScript`/`PendingReplayScript` references changed, and ope
 promote a pending script by itself: the PR body lists each pending script with its drift report,
 for a person to promote or discard.
 
+### Pending Live Replay Recordings (`F-7` Waiver)
+
+No fabricated replay traces are committed for unrecorded tests. The following tests remain on the
+LLM tier pending live recording on the booted `:4095`/`:4295` regression stack:
+
+- **7 missing replay scripts** (no `Configuration.ReplayScript` yet):
+  - `T171` — MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts
+  - `T175` — MJ Meet Instant Meet Now, External Guest `/meet/:code`, Waiting Room and Moderation
+  - `T177` — MJ Meet Meeting Controls, Hand Raise, and Agent State Flow
+  - `T178` — MJ Meet Green Room, Paginated Gallery, Host Spotlight, and Floating PiP
+  - `T179` — MJ Meet Screen Share Audio Policy Zoom Fit and Annotations
+  - `T180` — MJ Meet Chat, Raise Hand, Reactions, Live Captions and Whiteboard
+  - `T190` — Tab Reuse Return Same Query Params
+- **8 `not-scriptable.json` entries** (coordinate-click gaps awaiting live re-recording):
+  - `T013` — Entity Form Delete Record
+  - `T027` — Employee Edit Workflow
+  - `T037` — AI Prompt Record Loads
+  - `T047` — Query Create/Edit Drawer
+  - `T078` — Admin ERD Viewer
+  - `T081` — Admin Developer Tools
+  - `T181` — MJ Pages Draft Page And Domain Records
+  - `T182` — Split Tests Experiment And Variants
+
 ## What makes a test hard to script
 
 A run records a script only when each step can be done again with no model. Write the goal so

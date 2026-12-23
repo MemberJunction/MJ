@@ -175,9 +175,6 @@
         @for (node of layout.nodes; track trackByNode($index, node)) {
           <g
             class="erd-node"
-            role="button"
-            tabindex="0"
-            [attr.aria-label]="'Entity ' + node.name"
             [attr.data-testid]="'erd-node-' + node.id"
             [attr.transform]="'translate(' + node.x + ' ' + node.y + ')'"
             [class.erd-node-focus]="isFocus(node.id)"
@@ -242,9 +239,6 @@
                 [attr.y]="36 + node.visibleFields.length * 22 + 6"
                 [attr.width]="node.width - 8"
                 height="14"
-                role="button"
-                tabindex="0"
-                [attr.aria-label]="'Show all fields for ' + node.name"
                 [attr.data-testid]="'erd-node-expand-' + node.id"
                 (click)="onToggleExpand(node.id, $event)">
                 <div xmlns="http://www.w3.org/1999/xhtml" class="erd-field-more">

@@ -70,7 +70,7 @@
                     </thead>
                     <tbody>
                         @for (row of FilteredRows; track TrackByKey($index, row)) {
-                            <tr role="button" tabindex="0" [attr.aria-label]="row.key" data-testid="settings-explorer-row" [class.se-row--selected]="Selected?.key === row.key"
+                            <tr data-testid="settings-explorer-row" [class.se-row--selected]="Selected?.key === row.key"
                                 (click)="OnRowClick(row)">
                                 <td class="se-td-key">
                                     <code>{{ row.key }}</code>

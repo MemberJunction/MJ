@@ -78,7 +78,6 @@
   },
   {
     "AppName": "Field Notes (Sample)",
-    "DashboardOrResource": "FieldNotesSample",
     "RequiredTestIds": [
       "REG-MJ-0205"
     ]
@@ -204,7 +203,7 @@
   },
   {
     "AppName": "Admin",
-    "DashboardOrResource": "AdminDeveloperTools",
+    "DashboardOrResource": "AdminSystemDev",
     "RequiredTestIds": [
       "REG-MJ-0224"
     ]

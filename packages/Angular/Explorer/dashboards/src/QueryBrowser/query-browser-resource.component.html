@@ -232,7 +232,7 @@
     <div class="category-item"
       [class.expanded]="node.expanded"
       [style.padding-left.px]="node.level * 16 + 8">
-      <div class="category-header" role="button" tabindex="0" [attr.aria-expanded]="node.expanded" [attr.aria-label]="node.category.Name + ' category'" [attr.data-testid]="'query-category-' + node.category.Name" (click)="toggleExpand(node)">
+      <div class="category-header" [attr.data-testid]="'query-category-' + node.category.Name" (click)="toggleExpand(node)">
         <i class="fa-solid expand-icon"
           [class.fa-chevron-down]="node.expanded"
         [class.fa-chevron-right]="!node.expanded"></i>
@@ -264,9 +264,6 @@
         <div class="category-queries">
           @for (query of node.queries; track trackByQuery($index, query)) {
             <div class="query-item"
-              role="button"
-              tabindex="0"
-              [attr.aria-label]="query.Name"
               [attr.data-testid]="'query-item-' + query.Name"
               [class.selected]="IsQuerySelected(query)"
               [class.hidden]="!isQueryVisible(query)"

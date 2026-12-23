@@ -233,7 +233,6 @@
               class="mj-forms-field-input"
               [class.mj-forms-field-input--linked]="FKHasLinkedValue"
               [value]="FKSearchText"
-              [attr.aria-label]="DisplayName"
               [attr.data-testid]="'form-field-fk-' + FieldName"
               (input)="OnFKInput($event)"
               (focus)="OnFKFocus($event)"
@@ -592,9 +591,6 @@
             }
             @case ('select') {
               <div class="mj-custom-select-trigger"
-                role="combobox"
-                [attr.aria-label]="DisplayName"
-                [attr.aria-expanded]="ShowSelectDropdown"
                 [attr.data-testid]="'form-field-select-' + FieldName"
                 tabindex="0"
                 (click)="OnSelectTriggerClick($event)"
