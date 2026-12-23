@@ -21,14 +21,31 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  BuildDrilldownSqlFilterPredicates,
+  BuildDrilldownTabId,
+  ClampDrilldownSplitSize,
+  CloseDrilldownTab,
+  DEFAULT_DRILLDOWN_SPLIT_SIZE,
+  EnrichDrilldownPredicate,
+  HydrateDrilldownTabs,
+  NormalizePersistedDrilldownTabs,
+  OpenOrFocusDrilldownTab,
+  ResolveActiveDrilldownTabId,
   type BuiltInViewTypeName,
   type CompositeFilterDescriptor,
   type DisplayRecord,
+  type DrilldownTabPredicate,
+  type HydratedDrilldownTab,
   type IDatasetSchema,
   type IDisplayConfiguration,
+  type PersistedDrilldownTab,
   type SortState,
   type TimelineViewConfigSpec,
 } from '@memberjunction/display-core';
+import {
+  MJDrilldownTabsPaneController,
+  type MapGeoResolver,
+} from '@memberjunction/display-core/dom';
 import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import type { IViewingDataSource } from '@memberjunction/viewing-core/datasources';
 import type {
@@ -67,7 +84,7 @@ import {
   UpdateUniversalSettings,
   UpsertViewTypeConfigEntry,
 } from '../helpers/display-config.helper';
-import { ProjectRowsForFLS } from '../helpers/fls-fk.helper';
+import { ProjectRowsForFLS, CollectDeniedFieldNames, ResolvePrimaryKeyField } from '../helpers/fls-fk.helper';
 import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 
 /**
@@ -98,6 +115,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @ViewChild('rendererHost', { read: ViewContainerRef, static: true })
   private rendererHost?: ViewContainerRef;
 
+  @ViewChild('splitPanel', { static: false })
+  private splitPanelRef?: ElementRef<HTMLDivElement>;
+
+  @ViewChild('drilldownHost', { static: false })
+  private drilldownHostRef?: ElementRef<HTMLDivElement>;
+
   @ViewChildren('switcherTab')
   private switcherTabs?: QueryList<ElementRef<HTMLButtonElement>>;
 
@@ -111,6 +134,14 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private activeViewType: BuiltInViewTypeName | string = 'Grid';
   private requestedViewType: BuiltInViewTypeName | string = 'Grid';
   private selectedKeys: string[] = [];
+  private geoResolver: MapGeoResolver | null = null;
+  private drilldownTabs: PersistedDrilldownTab[] = [];
+  private activeDrilldownTabId: string | null = null;
+  private drilldownPreMatchedById = new Map<string, DisplayRecord[]>();
+  private drilldownPaneController: MJDrilldownTabsPaneController | null = null;
+  private splitDragCleanup: (() => void) | null = null;
+  public DrilldownSplitSize = DEFAULT_DRILLDOWN_SPLIT_SIZE;
+  public IsDraggingDrilldownSplit = false;
   private readOnly = false;
   private loading = false;
   private totalRowCount = 0;
@@ -214,6 +245,19 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get ActiveViewType(): BuiltInViewTypeName | string {
     return this.activeViewType;
+  }
+
+  @Input()
+  public set GeoResolver(value: MapGeoResolver | null | undefined) {
+    this.geoResolver = value ?? null;
+    this.syncRendererInputs();
+  }
+  public get GeoResolver(): MapGeoResolver | null {
+    return this.geoResolver;
+  }
+
+  public get HasDrilldownTabs(): boolean {
+    return this.drilldownTabs.length > 0 && this.supportsInlineDrilldownPane();
   }
 
   @Input()
@@ -353,6 +397,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   public ngOnDestroy(): void {
     this.destroyed = true;
     this.cancelPendingSearchReload();
+    this.destroyDrilldownPane();
     this.destroyActiveRenderer();
   }
 
@@ -717,6 +762,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       return;
     }
 
+    this.destroyDrilldownPane();
+    this.drilldownPreMatchedById.clear();
+    this.hydrateDrilldownStateFromActiveConfig();
     this.destroyActiveRenderer();
     this.rendererHost.clear();
     const ref = this.rendererHost.createComponent(descriptor.RendererComponent);
@@ -740,6 +788,10 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     ref.setInput('Loading', this.loading);
     ref.setInput('TotalRowCount', this.totalRowCount || this.RefinedData.length);
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
+    if ('GeoResolver' in ref.instance) {
+      ref.setInput('GeoResolver', this.geoResolver);
+    }
+    this.syncDrilldownPane();
   }
 
   private wireRendererOutputs(inst: IDataRenderer<unknown>): void {
@@ -792,7 +844,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       this.selectedKeys = [...keys];
       this.SelectionChange.emit([...keys]);
     });
-    track(inst.DrilldownRequested, (req) => this.DrilldownRequested.emit(req));
+    track(inst.DrilldownRequested, (req) => this.handleRendererDrilldown(req));
     track(inst.DataRequest, (req) => {
       if (req.Sort) {
         this.SetSort(req.Sort);
@@ -813,6 +865,197 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
       this.activeRendererRef = null;
     }
     this.activeRendererKey = '';
+  }
+
+  private supportsInlineDrilldownPane(): boolean {
+    const t = String(this.activeViewType ?? '').toLowerCase();
+    return t === 'chart' || t === 'pivot' || t === 'map' || t === 'tagcloud' || t === 'cluster';
+  }
+
+  private hydrateDrilldownStateFromActiveConfig(): void {
+    const cfg = this.GetActiveViewConfig();
+    this.drilldownTabs = NormalizePersistedDrilldownTabs(cfg['drilldownTabs']);
+    this.activeDrilldownTabId = ResolveActiveDrilldownTabId(
+      this.drilldownTabs,
+      typeof cfg['activeDrilldownTabId'] === 'string' ? cfg['activeDrilldownTabId'] : null,
+    );
+    this.DrilldownSplitSize = ClampDrilldownSplitSize(
+      typeof cfg['drilldownSplitSize'] === 'number' ? cfg['drilldownSplitSize'] : DEFAULT_DRILLDOWN_SPLIT_SIZE,
+    );
+  }
+
+  private handleRendererDrilldown(req: DataViewerDrilldownRequest): void {
+    if (!this.supportsInlineDrilldownPane()) {
+      this.DrilldownRequested.emit(req);
+      return;
+    }
+
+    const enrichedPredicates: DrilldownTabPredicate[] = (req.Filters ?? []).map((f) =>
+      EnrichDrilldownPredicate(
+        {
+          Field: f.Field,
+          FieldLabel: f.FieldLabel,
+          Value: f.Value,
+          IsBlank: f.IsBlank,
+          ExcludeValues: f.ExcludeValues,
+          StartDate: f.StartDate,
+          EndExclusiveDate: f.EndExclusiveDate,
+        },
+        this.schema,
+      ),
+    );
+    const id =
+      enrichedPredicates.length > 0
+        ? BuildDrilldownTabId(enrichedPredicates)
+        : `region:${req.Label.trim().toLowerCase()}`;
+    const candidate: PersistedDrilldownTab = {
+      id,
+      label: req.Label,
+      filterPredicates: enrichedPredicates,
+      accentColor: req.AccentColor ?? 'var(--mj-viz-1)',
+    };
+    if (Array.isArray(req.Records)) {
+      this.drilldownPreMatchedById.set(id, req.Records);
+    }
+
+    const res = OpenOrFocusDrilldownTab(this.drilldownTabs, candidate);
+    this.drilldownTabs = res.Tabs;
+    this.activeDrilldownTabId = res.ActiveTabId;
+    this.cdr.detectChanges();
+    this.syncDrilldownPane();
+  }
+
+  private syncDrilldownPane(): void {
+    if (!this.HasDrilldownTabs) {
+      this.destroyDrilldownPane();
+      return;
+    }
+    const hostEl = this.drilldownHostRef?.nativeElement;
+    if (!hostEl) {
+      // Trigger change detection so @if (HasDrilldownTabs) creates #drilldownHost, then mount on next microtask
+      this.cdr.markForCheck();
+      queueMicrotask(() => {
+        if (!this.destroyed && this.HasDrilldownTabs) {
+          this.syncDrilldownPane();
+        }
+      });
+      return;
+    }
+
+    const deniedSet = CollectDeniedFieldNames(this.schema);
+    const hydrated: HydratedDrilldownTab[] = HydrateDrilldownTabs(
+      this.drilldownTabs,
+      this.RefinedData,
+      this.schema,
+      deniedSet,
+    ).map((entry) => {
+      const preMatched = this.drilldownPreMatchedById.get(entry.Tab.id);
+      return preMatched ? { Tab: entry.Tab, Records: preMatched } : entry;
+    });
+    const keyField = ResolvePrimaryKeyField(this.schema);
+    const deniedArr = Array.from(deniedSet);
+    const prefix = String(this.activeViewType || 'drilldown').toLowerCase();
+
+    if (!this.drilldownPaneController) {
+      this.drilldownPaneController = new MJDrilldownTabsPaneController({
+        Container: hostEl,
+        Tabs: hydrated,
+        ActiveTabId: this.activeDrilldownTabId,
+        Schema: this.schema,
+        KeyField: keyField,
+        DeniedFields: deniedArr,
+        TestIdPrefix: prefix,
+        OnTabSelect: (tabId) => {
+          this.activeDrilldownTabId = tabId;
+          this.syncDrilldownPane();
+        },
+        OnTabClose: (tabId) => {
+          const closed = CloseDrilldownTab(this.drilldownTabs, this.activeDrilldownTabId, tabId);
+          this.drilldownTabs = closed.Tabs;
+          this.activeDrilldownTabId = closed.ActiveTabId;
+          this.drilldownPreMatchedById.delete(tabId);
+          if (this.drilldownTabs.length === 0) {
+            this.destroyDrilldownPane();
+          }
+          this.cdr.detectChanges();
+          this.syncDrilldownPane();
+        },
+        OnCloseAll: () => {
+          this.drilldownTabs = [];
+          this.activeDrilldownTabId = null;
+          this.drilldownPreMatchedById.clear();
+          this.destroyDrilldownPane();
+          this.cdr.detectChanges();
+        },
+        OnOpenAsGridFilter: (tab) => {
+          const sql = BuildDrilldownSqlFilterPredicates(tab.filterPredicates, this.schema);
+          this.DrilldownRequested.emit({
+            Label: tab.label,
+            AccentColor: tab.accentColor,
+            Filters: sql.Filters.map((f) => ({
+              Field: f.Field,
+              Value: f.Value === null || f.Value === undefined ? null : String(f.Value),
+              IsBlank: f.IsBlank,
+              ExcludeValues: f.ExcludeValues,
+              StartDate: f.StartDate,
+              EndExclusiveDate: f.EndExclusiveDate,
+            })),
+            ...(sql.DateRanges.length > 0 ? { DateRanges: sql.DateRanges } : {}),
+          });
+        },
+        OnRowSelect: (rec, rowKey) => {
+          this.AfterRowSelect.emit(new DataViewerRowEventArgs(this, rec, rowKey, -1, false, [rowKey]));
+        },
+        OnRowOpen: (rec, rowKey) => {
+          this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, rec, rowKey));
+        },
+      });
+      return;
+    }
+
+    this.drilldownPaneController.Update({
+      Tabs: hydrated,
+      ActiveTabId: this.activeDrilldownTabId,
+      Schema: this.schema,
+      KeyField: keyField,
+      DeniedFields: deniedArr,
+      TestIdPrefix: prefix,
+    });
+  }
+
+  public OnDrilldownSplitMouseDown(event: MouseEvent): void {
+    event.preventDefault();
+    const panel = this.splitPanelRef?.nativeElement;
+    if (!panel) return;
+    this.IsDraggingDrilldownSplit = true;
+    const panelRect = panel.getBoundingClientRect();
+    const doc = panel.ownerDocument;
+    const onMove = (ev: MouseEvent) => {
+      if (panelRect.height <= 0) return;
+      const bottomPx = panelRect.bottom - ev.clientY;
+      const pct = (bottomPx / panelRect.height) * 100;
+      this.DrilldownSplitSize = ClampDrilldownSplitSize(pct);
+      this.cdr.markForCheck();
+    };
+    const onUp = () => {
+      this.IsDraggingDrilldownSplit = false;
+      doc.removeEventListener('mousemove', onMove);
+      doc.removeEventListener('mouseup', onUp);
+      this.splitDragCleanup = null;
+      this.cdr.markForCheck();
+    };
+    doc.addEventListener('mousemove', onMove);
+    doc.addEventListener('mouseup', onUp);
+    this.splitDragCleanup = onUp;
+  }
+
+  private destroyDrilldownPane(): void {
+    this.splitDragCleanup?.();
+    this.splitDragCleanup = null;
+    if (this.drilldownPaneController) {
+      this.drilldownPaneController.Destroy();
+      this.drilldownPaneController = null;
+    }
   }
 
   private announce(message: string): void {

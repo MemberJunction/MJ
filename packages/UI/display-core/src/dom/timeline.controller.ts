@@ -40,6 +40,7 @@ import {
 } from './dom-controller-base.js';
 import {
   AfterItemActivateEventArgs,
+  AfterStateApplyEventArgs,
   AfterTimelineRescheduleEventArgs,
   BeforeItemActivateEventArgs,
   BeforeTimelineRescheduleEventArgs,
@@ -134,7 +135,7 @@ const DEFAULT_TIMELINE_CONFIG: TimelineControllerConfig = {
   sortOrder: 'asc',
   zoomLevel: 'month',
   orientation: 'vertical',
-  layout: 'single',
+  layout: 'alternating',
   showTodayMarker: true,
   allowDragReschedule: true,
   showToolbar: true,
@@ -333,7 +334,7 @@ export class MJTimelineController extends BaseDisplayController<
     this.lastProjection = projection;
 
     const orientation = this.config.orientation ?? 'vertical';
-    const layout = this.config.layout ?? 'single';
+    const layout = this.config.layout ?? 'alternating';
     const grouping = this.config.segmentGrouping ?? 'month';
     const dateMeta = this.schema?.Fields.find((f) => f.Name.toLowerCase() === dateField.toLowerCase());
     const schemaDateOnly = Boolean(dateMeta?.IsDateOnly || dateMeta?.DataType === 'date');
@@ -655,6 +656,7 @@ export class MJTimelineController extends BaseDisplayController<
     this.Listen(sortBtn, 'click', () => {
       this.config = { ...this.config, sortOrder: sortAsc ? 'desc' : 'asc' };
       this.Refresh();
+      this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs(this, this.GetState()));
     });
     controls.appendChild(sortBtn);
 
@@ -683,6 +685,7 @@ export class MJTimelineController extends BaseDisplayController<
         this.collapsedSegments.clear();
         this.config = { ...this.config, segmentGrouping: nextVal };
         this.Refresh();
+        this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs(this, this.GetState()));
       });
       controls.appendChild(groupSelect);
     }
@@ -694,19 +697,19 @@ export class MJTimelineController extends BaseDisplayController<
         Key: 'single',
         Label: 'Feed',
         Active: orientation === 'vertical' && layout === 'single',
-        Apply: () => { this.config = { ...this.config, orientation: 'vertical', layout: 'single' }; this.Refresh(); },
+        Apply: () => { this.config = { ...this.config, orientation: 'vertical', layout: 'single' }; this.Refresh(); this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs(this, this.GetState())); },
       },
       {
         Key: 'alternating',
         Label: 'Split',
         Active: orientation === 'vertical' && layout === 'alternating',
-        Apply: () => { this.config = { ...this.config, orientation: 'vertical', layout: 'alternating' }; this.Refresh(); },
+        Apply: () => { this.config = { ...this.config, orientation: 'vertical', layout: 'alternating' }; this.Refresh(); this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs(this, this.GetState())); },
       },
       {
         Key: 'horizontal',
         Label: 'Horizontal',
         Active: orientation === 'horizontal',
-        Apply: () => { this.config = { ...this.config, orientation: 'horizontal' }; this.Refresh(); },
+        Apply: () => { this.config = { ...this.config, orientation: 'horizontal' }; this.Refresh(); this.EmitAfter('AfterStateApply', new AfterStateApplyEventArgs(this, this.GetState())); },
       },
     ];
     for (const m of modes) {

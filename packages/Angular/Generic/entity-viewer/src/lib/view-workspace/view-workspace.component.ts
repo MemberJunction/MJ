@@ -2159,6 +2159,10 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.ViewModified) {
       this.schedulePersonalAutoSave('immediate');
     }
+    const hasRemainingFilters = Boolean(updated && Array.isArray(updated.filters) && updated.filters.length > 0);
+    if (!hasRemainingFilters) {
+      this.restorePreDrilldownViewTypeIfNeeded();
+    }
     this.cdr.detectChanges();
   }
 
@@ -2174,7 +2178,15 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     if (this.ViewModified) {
       this.schedulePersonalAutoSave('immediate');
     }
+    this.restorePreDrilldownViewTypeIfNeeded();
     this.cdr.detectChanges();
+  }
+
+  private restorePreDrilldownViewTypeIfNeeded(): void {
+    const restoreKey = this.preDrilldownViewTypeKey;
+    if (!restoreKey) return;
+    this.preDrilldownViewTypeKey = null;
+    this.entityViewerRef?.SelectViewTypeByName(restoreKey);
   }
 
   public OnClearCustomOrSmartFilter(): void {
@@ -2205,10 +2217,17 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
     this.cdr.detectChanges();
   }
 
+  /** Remembers the analytical view type (e.g. Chart, Pivot, Map) active before opening a Grid drilldown filter. */
+  private preDrilldownViewTypeKey: string | null = null;
+
   public OnDrilldownToGridRequested(request: ViewDrilldownFilterRequest): void {
     const composite = this.buildDrilldownCompositeFilter(request);
     if (!composite) {
       return;
+    }
+    const prevKey = this.entityViewerRef?.ActiveViewTypeKey ?? null;
+    if (prevKey && prevKey.trim().toLowerCase() !== 'grid') {
+      this.preDrilldownViewTypeKey = prevKey;
     }
     this.OnFilterPillChanged(composite);
     this.entityViewerRef?.SelectViewTypeByName('Grid');

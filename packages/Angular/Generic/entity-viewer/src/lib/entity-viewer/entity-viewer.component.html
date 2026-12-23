@@ -111,6 +111,7 @@
       <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
         <mj-data-viewer
           [Provider]="Provider"
+          [GeoResolver]="MapGeoResolver"
           [Schema]="EntitySchema"
           [Data]="DisplayRows"
           [DisplayConfiguration]="CanonicalDisplayConfig"

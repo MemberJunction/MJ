@@ -19,12 +19,24 @@ export interface DataViewerDataRequest {
 /** Drill-down request payload emitted by analytical renderers (Chart, Pivot, Map, Cluster, TagCloud, Graph). */
 export interface DataViewerDrilldownRequest {
   Label: string;
+  AccentColor?: string;
   Filters: Array<{
     Field: string;
+    FieldLabel?: string;
     Value: string | null;
     IsBlank?: boolean;
     ExcludeValues?: string[];
+    StartDate?: string;
+    EndExclusiveDate?: string;
   }>;
+  DateRanges?: Array<{
+    Field: string;
+    StartDate: string;
+    EndExclusiveDate: string;
+    Negate?: boolean;
+  }>;
+  /** Optional pre-matched records (e.g. Map choropleth region click) for instant inline tab hydration. */
+  Records?: DisplayRecord[];
 }
 
 /** Cancelable event fired synchronously before switching the active ViewType. */

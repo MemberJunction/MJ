@@ -1,5 +1,10 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
-import type { ChartViewConfigSpec, DisplayRecord } from '@memberjunction/display-core';
+import {
+  EnrichDrilldownPredicate,
+  NormalizeDrilldownScalarValue,
+  type ChartViewConfigSpec,
+  type DisplayRecord,
+} from '@memberjunction/display-core';
 import {
   MJAreaChartComponent,
   MJBarChartComponent,
@@ -15,10 +20,15 @@ import { BuildChartRenderModel, type ChartRenderModel } from '../helpers/chart-p
 import { DataViewerRowEventArgs } from '../contracts/data-viewer.events';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
 
+const VIZ_PALETTE_SIZE = 8; // Cycles semantic --mj-viz-1..8 tokens for drilldown tab swatches
+
+interface ChartConfigWithHeight extends ChartViewConfigSpec {
+  height?: number | 'auto'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /**
  * L2A Chart renderer (`ChartViewType`) supporting all 9 chart variants via pure L1A
- * `@memberjunction/ng-charts` (`bar`, `horizontal bar`, `stacked bar`, `line`, `area`,
- * `pie`, `donut`, `combo`, `scatter` with optional OLS trendline).
+ * `@memberjunction/ng-charts` with responsive full-container height and SQL-safe date-bucket drilldown.
  */
 @Component({
   standalone: true,
@@ -41,6 +51,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('bar') {
           <mj-bar-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [Orientation]="Config.orientation ?? 'vertical'"
@@ -53,6 +64,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('line') {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             StackMode="none"
@@ -66,6 +78,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('area') {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [StackMode]="Config.stacked ? 'stacked' : 'none'"
@@ -78,6 +91,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('pie') {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="0"
             [ShowPercentLabels]="Config.showDataLabels ?? true"
@@ -88,6 +102,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('donut') {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="Model.InnerRadiusRatio"
             [CenterLabel]="Model.CenterLabel"
@@ -100,6 +115,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('combo') {
           <mj-combo-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Categories]="Model.Categories"
             [BarSeries]="Model.BarSeries"
             [LineSeries]="Model.LineSeries"
@@ -112,6 +128,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('scatter') {
           <mj-scatter-chart
             [AriaLabel]="AriaLabel"
+            [Height]="ResolvedChartHeight"
             [Points]="Model.ScatterPoints"
             [Trendline]="Model.Trendline"
             [ShowTrendline]="Config.showTrendline ?? false"
@@ -126,44 +143,34 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
     }
   `,
   styles: [`
-    :host { display: block; width: 100%; height: 100%; min-height: 280px; }
+    :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
     .mj-dv-restricted { padding: 24px; color: var(--mj-status-warning-text); background: var(--mj-status-warning-bg); border: 1px solid var(--mj-status-warning-border); border-radius: var(--mj-radius-md, 8px); }
   `],
 })
-export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartViewConfigSpec> {
+export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartConfigWithHeight> {
   public readonly ViewTypeName = 'Chart' as const;
 
   public Model: ChartRenderModel = BuildChartRenderModel([], {}, null, new Set());
+
+  public get ResolvedChartHeight(): number | 'fill' {
+    const h = this.Config?.height;
+    return typeof h === 'number' && Number.isFinite(h) ? h : 'fill';
+  }
 
   protected override OnRendererInputsChanged(): void {
     this.Model = BuildChartRenderModel(this.SafeRows, this.Config, this.EffectiveSchema, this.DeniedFieldNames);
   }
 
   public OnCategoryPointClick(event: ChartPointEvent): void {
-    const field = this.Config.categoryField;
-    if (!field) return;
-    this.DrilldownRequested.emit({
-      Label: `${event.Category}`,
-      Filters: [{ Field: field, Value: event.Category }],
-    });
+    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
   }
 
   public OnComboPointClick(event: ComboChartPointEvent): void {
-    const field = this.Config.categoryField;
-    if (!field) return;
-    this.DrilldownRequested.emit({
-      Label: `${event.Category}`,
-      Filters: [{ Field: field, Value: event.Category }],
-    });
+    this.emitCategoryDrilldown(event.Category, Math.max(0, this.Model.Categories.indexOf(String(event.Category))));
   }
 
   public OnSliceClick(event: ChartSliceEvent): void {
-    const field = this.Config.categoryField;
-    if (!field) return;
-    this.DrilldownRequested.emit({
-      Label: event.Label,
-      Filters: [{ Field: field, Value: event.Label }],
-    });
+    this.emitCategoryDrilldown(event.Label, event.SliceIndex ?? 0);
   }
 
   public OnScatterPointClick(event: ScatterChartPointEvent): void {
@@ -184,5 +191,27 @@ export class ChartDataRendererComponent extends BaseDataRendererComponent<ChartV
     if (!fwd.Cancel) {
       this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, rec, key, event.PointIndex));
     }
+  }
+
+  private emitCategoryDrilldown(rawCategory: unknown, index: number): void {
+    const field = this.Config.categoryField;
+    if (!field) return;
+    const scalar = NormalizeDrilldownScalarValue(rawCategory);
+    const isBlank = scalar === null || scalar === '(Blank)';
+    const enriched = EnrichDrilldownPredicate(
+      { Field: field, Value: isBlank ? null : scalar, IsBlank: isBlank },
+      this.EffectiveSchema,
+    );
+    const accentColor = `var(--mj-viz-${(Math.abs(index) % VIZ_PALETTE_SIZE) + 1})`;
+    const dateRanges =
+      enriched.StartDate && enriched.EndExclusiveDate
+        ? [{ Field: field, StartDate: enriched.StartDate, EndExclusiveDate: enriched.EndExclusiveDate }]
+        : undefined;
+    this.DrilldownRequested.emit({
+      Label: isBlank ? '(Blank)' : (scalar ?? '(Blank)'),
+      AccentColor: accentColor,
+      Filters: [enriched],
+      ...(dateRanges ? { DateRanges: dateRanges } : {}),
+    });
   }
 }

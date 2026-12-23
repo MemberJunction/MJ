@@ -25,3 +25,4 @@ export * from './word-cloud.controller.js';
 export * from './graph.controller.js';
 export * from './hierarchy.controller.js';
 export * from './tree.controller.js';
+export * from './drilldown-tabs-pane.controller.js';

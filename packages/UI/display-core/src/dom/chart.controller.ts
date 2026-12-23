@@ -16,6 +16,11 @@ import * as d3 from 'd3';
 import { ChartSeriesEngine, type ChartDataSeries, type ChartProjection } from '../engines/chart-series.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { ChartViewConfigSpec } from '../types/display-config.js';
+
+/** Extended chart controller config supporting responsive `auto` or explicit pixel `height`. */
+export interface ChartControllerConfig extends ChartViewConfigSpec {
+  height?: number | 'auto'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
 import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
@@ -49,7 +54,7 @@ export type ChartVariant =
   | 'scatter';
 
 /** Persisted chart controller state. */
-export interface ChartControllerState extends BaseDisplayControllerState<ChartViewConfigSpec> {
+export interface ChartControllerState extends BaseDisplayControllerState<ChartControllerConfig> {
   chartVariant: ChartVariant; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
@@ -62,7 +67,7 @@ export interface ChartEventMap extends BaseDisplayEventMap<ChartControllerState>
 }
 
 /** Constructor options for {@link MJChartController}. */
-export interface MJChartControllerOptions extends BaseDisplayControllerOptions<ChartViewConfigSpec> {
+export interface MJChartControllerOptions extends BaseDisplayControllerOptions<ChartControllerConfig> {
   ChartVariant?: ChartVariant;
 }
 
@@ -119,7 +124,7 @@ const DEFAULT_SERIES_TOKENS: readonly string[] = [
   'var(--mj-color-accent-teal, var(--mj-status-info))',
 ];
 
-const DEFAULT_CHART_CONFIG: ChartViewConfigSpec = {
+const DEFAULT_CHART_CONFIG: ChartControllerConfig = {
   chartType: 'bar',
   categoryField: 'Category',
   op: 'count',
@@ -129,7 +134,7 @@ const DEFAULT_CHART_CONFIG: ChartViewConfigSpec = {
 
 /** Pure L1 vanilla DOM Chart controller powered by D3 supporting all 9 chart variants. */
 export class MJChartController extends BaseDisplayController<
-  ChartViewConfigSpec,
+  ChartControllerConfig,
   ChartControllerState,
   ChartEventMap
 > {
@@ -272,6 +277,11 @@ export class MJChartController extends BaseDisplayController<
     }
 
     const plotHost = CreateHtmlElement(doc, 'div', { class: 'mj-chart-plot' });
+    const explicitHeight = this.resolveConfiguredHeight();
+    if (explicitHeight !== null) {
+      plotHost.style.height = `${explicitHeight}px`;
+      plotHost.style.flex = '0 0 auto';
+    }
     this.plotHostElement = plotHost;
 
     const svg = CreateSvgElement(doc, 'svg', {
@@ -1185,14 +1195,26 @@ export class MJChartController extends BaseDisplayController<
     return BuildAccessibleDataTable(doc, `${this.ariaLabel} data table`, headers, rows);
   }
 
+  private resolveConfiguredHeight(): number | null {
+    const h = this.config.height;
+    return typeof h === 'number' && Number.isFinite(h) && h >= MIN_CHART_HEIGHT ? Math.round(h) : null;
+  }
+
+  private resolveLegendReservePx(): number {
+    const legendPos = this.config.legendPosition ?? 'bottom';
+    return legendPos === 'bottom' ? 56 : 24;
+  }
+
   private ensureResizeObserver(target: HTMLElement): void {
     if (this.resizeObserver || typeof ResizeObserver === 'undefined') return;
     this.resizeObserver = new ResizeObserver((entries) => {
       if (this.destroyed) return;
       const entry = entries[0];
       if (!entry) return;
+      const explicitH = this.resolveConfiguredHeight();
       const nextW = Math.max(MIN_CHART_WIDTH, Math.round(entry.contentRect.width - 32));
-      const nextH = Math.max(MIN_CHART_HEIGHT, Math.round(entry.contentRect.height - 64));
+      const availableH = Math.round(entry.contentRect.height - this.resolveLegendReservePx());
+      const nextH = explicitH ?? Math.max(MIN_CHART_HEIGHT, availableH > MIN_CHART_HEIGHT ? availableH : DEFAULT_HEIGHT);
       if (
         Math.abs(nextW - this.measuredWidth) >= RESIZE_EPSILON_PX ||
         Math.abs(nextH - this.measuredHeight) >= RESIZE_EPSILON_PX
@@ -1207,12 +1229,15 @@ export class MJChartController extends BaseDisplayController<
 
   private measureDimensions(content: HTMLElement): { width: number; height: number } {
     const rect = content.getBoundingClientRect?.();
+    const explicitH = this.resolveConfiguredHeight();
     const rawW = rect && rect.width > MIN_CHART_WIDTH ? Math.round(rect.width - 32) : this.measuredWidth;
-    const rawH = rect && rect.height > MIN_CHART_HEIGHT ? Math.round(rect.height - 64) : this.measuredHeight;
-    return {
-      width: Math.max(MIN_CHART_WIDTH, rawW || DEFAULT_WIDTH),
-      height: Math.max(MIN_CHART_HEIGHT, rawH || DEFAULT_HEIGHT),
-    };
+    const measuredAvailH =
+      rect && rect.height > MIN_CHART_HEIGHT
+        ? Math.round(rect.height - this.resolveLegendReservePx())
+        : this.measuredHeight;
+    const width = Math.max(MIN_CHART_WIDTH, rawW || DEFAULT_WIDTH);
+    const height = explicitH ?? Math.max(MIN_CHART_HEIGHT, measuredAvailH || DEFAULT_HEIGHT);
+    return { width, height };
   }
 
   private shouldRotateCategoryLabels(categories: readonly string[], plotWidth: number): boolean {

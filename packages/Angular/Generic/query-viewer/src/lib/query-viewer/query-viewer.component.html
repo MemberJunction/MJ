@@ -202,6 +202,7 @@
     @if (QueryInfo) {
       <mj-data-viewer
         [Provider]="Provider"
+        [GeoResolver]="MapGeoResolver"
         [Schema]="QuerySchema"
         [Data]="DisplayRows"
         [DisplayConfiguration]="ActiveDisplayConfig"

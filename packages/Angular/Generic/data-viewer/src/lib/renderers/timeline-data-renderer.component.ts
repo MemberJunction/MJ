@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import type { DisplayRecord, TimelineViewConfigSpec } from '@memberjunction/display-core';
+import type { TimelineControllerConfig } from '@memberjunction/display-core/dom';
 import {
   TimelineModule,
   TimelineGroup,
@@ -24,17 +25,36 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
     <mj-timeline
       [Groups]="Groups"
       [Orientation]="Config.orientation ?? 'vertical'"
+      [Layout]="ResolvedLayout"
+      [Config]="TimelineControllerOverride"
       [SortOrder]="Config.sortOrder ?? 'desc'"
       [SegmentGrouping]="Config.segmentGrouping ?? 'month'"
       [attr.aria-label]="AriaLabel"
+      (ConfigChange)="OnTimelineConfigChange($event)"
       (BeforeEventClick)="OnBeforeEventClick($event)"
       (AfterEventClick)="OnAfterEventClick($event)">
     </mj-timeline>
   `,
   styles: [`:host { display: block; width: 100%; height: 100%; min-height: 260px; }`],
 })
-export class TimelineDataRendererComponent extends BaseDataRendererComponent<TimelineViewConfigSpec> {
+export class TimelineDataRendererComponent extends BaseDataRendererComponent<TimelineControllerConfig> {
   public readonly ViewTypeName = 'Timeline' as const;
+
+  public readonly TimelineControllerOverride: Partial<TimelineControllerConfig> = { showToolbar: true };
+
+  public get ResolvedLayout(): 'single' | 'alternating' {
+    return this.Config?.layout ?? 'alternating';
+  }
+
+  public OnTimelineConfigChange(patch: Partial<TimelineControllerConfig>): void {
+    this.ConfigChange.emit({
+      ...this.Config,
+      ...(patch.orientation ? { orientation: patch.orientation } : {}),
+      ...(patch.layout ? { layout: patch.layout } : {}),
+      ...(patch.sortOrder ? { sortOrder: patch.sortOrder } : {}),
+      ...(patch.segmentGrouping ? { segmentGrouping: patch.segmentGrouping } : {}),
+    });
+  }
 
   public Groups: TimelineGroup<DisplayRecord>[] = [];
 

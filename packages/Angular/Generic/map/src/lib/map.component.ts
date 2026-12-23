@@ -28,9 +28,13 @@ import type {
 import {
   MJMapController,
   type AfterMapBoundsChangeEventArgs,
+  type AfterMapModeChangeEventArgs,
   type AfterMapPinSelectEventArgs,
+  type AfterMapRegionSelectEventArgs,
   type BeforeMapBoundsChangeEventArgs,
+  type BeforeMapModeChangeEventArgs,
   type BeforeMapPinSelectEventArgs,
+  type BeforeMapRegionSelectEventArgs,
   type DisplaySlotHooks,
 } from '@memberjunction/display-core/dom';
 import {
@@ -178,7 +182,17 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     this._maxPopupRecords = value ?? MAX_POPUP_RECORDS_DEFAULT;
   }
 
-  @Input() GeoResolver?: MapCore.GeoResolver;
+  private _geoResolver?: MapCore.GeoResolver;
+  @Input()
+  public get GeoResolver(): MapCore.GeoResolver | undefined {
+    return this._geoResolver;
+  }
+  public set GeoResolver(value: MapCore.GeoResolver | undefined) {
+    if (this._geoResolver !== value) {
+      this._geoResolver = value;
+      this.syncController();
+    }
+  }
 
   private _getRecordId?: (record: Record<string, unknown>) => string;
   @Input()
@@ -640,6 +654,13 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       KeyField: INTERNAL_KEY_FIELD,
       AriaLabel: this._ariaLabel,
       KeyboardNavigation: this._keyboardNavigation,
+      GeoResolver: this._geoResolver ?? null,
+      BoundaryField: this._boundaryField,
+      HasBoundaryField: this._hasBoundaryField,
+      ClusterMarkers: this._clusterMarkers,
+      MaxPopupRecords: this._maxPopupRecords,
+      GetRecordId: this._getRecordId,
+      GetRecordName: this._getRecordName,
       Slots: this.buildSlotHooks(),
     });
     this.controller = ctrl;
@@ -667,6 +688,55 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
         new AfterMarkerSelectEventArgs(this, l1Args.PinKey, l1Args.Latitude, l1Args.Longitude, row?.Record ?? {}),
       );
       this.LiveAnnouncement = `Selected location ${l1Args.PinKey}.`;
+      this.cdr.markForCheck();
+    });
+
+    ctrl.On('BeforeMapRegionSelect', (l1Args: BeforeMapRegionSelectEventArgs) => {
+      const before = new BeforeRegionSelectEventArgs(
+        this,
+        l1Args.RegionName,
+        (l1Args.GroupBy as StandaloneChoroplethGroupBy) || 'country',
+        l1Args.RecordCount,
+        [...l1Args.Records],
+      );
+      this.BeforeRegionSelect.emit(before);
+      if (before.Cancel) {
+        l1Args.Cancel = true;
+        l1Args.CancelReason = before.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterMapRegionSelect', (l1Args: AfterMapRegionSelectEventArgs) => {
+      this.AfterRegionSelect.emit(
+        new AfterRegionSelectEventArgs(
+          this,
+          l1Args.RegionName,
+          (l1Args.GroupBy as StandaloneChoroplethGroupBy) || 'country',
+          l1Args.RecordCount,
+          [...l1Args.Records],
+        ),
+      );
+      this.cdr.markForCheck();
+    });
+
+    ctrl.On('BeforeMapModeChange', (l1Args: BeforeMapModeChangeEventArgs) => {
+      const before = new BeforeRenderModeChangeEventArgs(
+        this,
+        l1Args.PreviousMode as StandaloneMapRenderMode,
+        l1Args.NextMode as StandaloneMapRenderMode,
+      );
+      this.BeforeRenderModeChange.emit(before);
+      if (before.Cancel) {
+        l1Args.Cancel = true;
+        l1Args.CancelReason = before.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterMapModeChange', (l1Args: AfterMapModeChangeEventArgs) => {
+      const prevMode = this._renderMode;
+      const nextMode = l1Args.Mode as StandaloneMapRenderMode;
+      this._renderMode = nextMode;
+      this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prevMode, nextMode));
       this.cdr.markForCheck();
     });
 
@@ -702,6 +772,13 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       KeyField: INTERNAL_KEY_FIELD,
       AriaLabel: this._ariaLabel,
       KeyboardNavigation: this._keyboardNavigation,
+      GeoResolver: this._geoResolver ?? null,
+      BoundaryField: this._boundaryField,
+      HasBoundaryField: this._hasBoundaryField,
+      ClusterMarkers: this._clusterMarkers,
+      MaxPopupRecords: this._maxPopupRecords,
+      GetRecordId: this._getRecordId,
+      GetRecordName: this._getRecordName,
       Slots: this.buildSlotHooks(),
     });
   }
@@ -848,7 +925,8 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     return 'point';
   }
 
-  private fromL1RenderMode(mode: MapViewRenderMode): StandaloneMapRenderMode {
+  private fromL1RenderMode(mode: MapViewRenderMode | 'boundary'): StandaloneMapRenderMode {
+    if (mode === 'boundary') return 'boundary';
     if (mode === 'choropleth' || mode === 'heatmap') return mode;
     return 'point';
   }

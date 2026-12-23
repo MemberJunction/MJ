@@ -4,7 +4,7 @@
 
 import { forwardRef, useMemo, useRef } from 'react';
 import type { MapBoundingBoxFilter, MapViewConfigSpec } from '@memberjunction/display-core';
-import { MJMapController } from '@memberjunction/display-core/dom';
+import { MJMapController, type MapGeoResolver } from '@memberjunction/display-core/dom';
 import {
   AfterMapPointSelectEventArgs,
   BeforeBoundsChangeEventArgs,
@@ -22,6 +22,10 @@ import {
 /** Strict-PascalCase props for {@link MapDisplay}. */
 export interface MapDisplayProps extends CommonDisplayWidgetProps {
   Config?: MapViewConfigSpec;
+  GeoResolver?: MapGeoResolver | null;
+  ClusterMarkers?: boolean;
+  BoundaryField?: string;
+  HasBoundaryField?: boolean;
   OnBeforeMapPointSelect?: (args: BeforeMapPointSelectEventArgs) => void;
   OnAfterMapPointSelect?: (args: AfterMapPointSelectEventArgs) => void;
   OnBeforeBoundsChange?: (args: BeforeBoundsChangeEventArgs) => void;
@@ -66,6 +70,10 @@ export const MapDisplay = forwardRef<DisplayWidgetHandle, MapDisplayProps>(funct
         AriaLabel: propsRef.current.AriaLabel ?? 'Map display',
         KeyboardNavigation: propsRef.current.KeyboardNavigation,
         EmptyMessage: propsRef.current.EmptyLabel,
+        GeoResolver: propsRef.current.GeoResolver ?? null,
+        ClusterMarkers: propsRef.current.ClusterMarkers,
+        BoundaryField: propsRef.current.BoundaryField,
+        HasBoundaryField: propsRef.current.HasBoundaryField,
         Slots: BuildBaseSlots(propsRef, portals),
       }),
     BindEvents: (ctrl) => {

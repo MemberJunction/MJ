@@ -35,3 +35,4 @@ export * from './components/WordCloud.js';
 export * from './components/GraphDisplay.js';
 export * from './components/TreeView.js';
 export * from './components/HierarchyTree.js';
+export * from './components/DrilldownTabsPane.js';

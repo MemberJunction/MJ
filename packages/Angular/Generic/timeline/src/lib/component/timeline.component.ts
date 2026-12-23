@@ -104,7 +104,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   private _groups: TimelineGroup<T>[] = [];
   private _allowLoad = true;
   private _orientation: TimelineOrientation = 'vertical';
-  private _layout: TimelineLayout = 'single';
+  private _layout: TimelineLayout = 'alternating';
   private _sortOrder: TimelineSortOrder = 'desc';
   private _segmentGrouping: TimeSegmentGrouping = 'month';
   private _selectedEventId: string | null = null;
@@ -335,6 +335,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
 
   // --------------- Outputs (PascalCase + camelCase aliases) ---------------
 
+  @Output() public ConfigChange = new EventEmitter<Partial<TimelineControllerConfig>>();
   @Output() BeforeEventClick = new EventEmitter<BeforeEventClickArgs<T>>();
   @Output() beforeEventClick = this.BeforeEventClick; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeEventExpand = new EventEmitter<BeforeEventExpandArgs<T>>();

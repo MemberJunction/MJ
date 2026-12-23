@@ -1,16 +1,21 @@
 /**
  * Pure L1 Vanilla DOM Map Controller (`MJMapController`).
- * Wraps L0 `SpatialFilterEngine` with real Leaflet (`^1.9.4`) interactive mapping:
- * - CartoDB Positron (light) & CartoDB Dark Matter (dark, respecting `[data-theme="dark"]`) tiles
- * - Interactive styled `L.divIcon` pins & `L.circleMarker` overlays across `point`, `choropleth`,
- *   and `heatmap` modes
- * - Rich HTML popups displaying FLS-safe record title & formatted fields
- * - Auto-fit bounds (`fitBounds` with padding) on data load & `FitToView()`
- * - Toolbar mode switcher, bounds filter, geocoding health badge, legend, and sr-only `<table>`
- * - Graceful jsdom / headless SVG fallback so unit tests pass 100% with zero listener leaks.
+ * Delegates point markers, zoom-aware marker clustering, GeoJSON/TopoJSON polygon choropleth
+ * shading (US states & world countries via `GeoResolver`), and per-record GeoJSON boundary
+ * polygons directly to `@memberjunction/geo-maps` (`MapCore.createEngine`), paired with a
+ * smooth continuous Canvas 2D Gaussian radial-gradient density heatmap overlay for `heatmap` mode
+ * and a graceful jsdom/headless SVG fallback for Node unit tests.
  */
 
 import * as L from 'leaflet';
+import MapCoreImport, {
+  type GeoResolver,
+  type MapEngine,
+  type MarkerClickEvent,
+  type MoveEndEvent,
+  type RegionClickEvent,
+  type RenderCompleteEvent,
+} from '@memberjunction/geo-maps';
 import { SpatialFilterEngine } from '../engines/spatial-filter.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
 import type { MapBoundingBoxFilter, MapViewConfigSpec, MapViewRenderMode } from '../types/display-config.js';
@@ -27,11 +32,21 @@ import {
 } from './dom-controller-base.js';
 import {
   AfterMapBoundsChangeEventArgs,
+  AfterMapModeChangeEventArgs,
   AfterMapPinSelectEventArgs,
+  AfterMapRegionSelectEventArgs,
   BeforeMapBoundsChangeEventArgs,
+  BeforeMapModeChangeEventArgs,
   BeforeMapPinSelectEventArgs,
+  BeforeMapRegionSelectEventArgs,
   type BaseDisplayEventMap,
 } from './dom-events.js';
+
+/** Framework-agnostic geographic boundary resolver (e.g. `GeoDataEngine.Instance`). */
+export type MapGeoResolver = GeoResolver;
+
+/** Extended map render mode including per-record GeoJSON boundaries. */
+export type ExtendedMapRenderMode = MapViewRenderMode | 'boundary';
 
 /** Persisted Map controller state. */
 export interface MapControllerState extends BaseDisplayControllerState<MapViewConfigSpec> {
@@ -44,6 +59,25 @@ export interface MapEventMap extends BaseDisplayEventMap<MapControllerState> {
   AfterMapBoundsChange: AfterMapBoundsChangeEventArgs;
   BeforeMapPinSelect: BeforeMapPinSelectEventArgs;
   AfterMapPinSelect: AfterMapPinSelectEventArgs;
+  BeforeMapRegionSelect: BeforeMapRegionSelectEventArgs;
+  AfterMapRegionSelect: AfterMapRegionSelectEventArgs;
+  BeforeMapModeChange: BeforeMapModeChangeEventArgs;
+  AfterMapModeChange: AfterMapModeChangeEventArgs;
+}
+
+/** Constructor and update options for {@link MJMapController}. */
+export interface MJMapControllerOptions extends BaseDisplayControllerOptions<MapViewConfigSpec> {
+  SpatialBoundsFilter?: MapBoundingBoxFilter | null;
+  GeoResolver?: MapGeoResolver | null;
+  BoundaryField?: string;
+  HasBoundaryField?: boolean;
+  ClusterMarkers?: boolean;
+  MaxPopupRecords?: number;
+  InitialCenter?: { lat: number; lng: number };
+  InitialZoom?: number;
+  GetRecordId?: (record: Record<string, unknown>) => string;
+  GetRecordName?: (record: Record<string, unknown>) => string;
+  OnMoveEnd?: (state: MoveEndEvent) => void;
 }
 
 interface MappedPin {
@@ -54,23 +88,27 @@ interface MappedPin {
   Record: DisplayRecord;
 }
 
-interface DynamicListenerEntry {
-  Target: EventTarget;
-  Type: string;
-  Listener: EventListenerOrEventListenerObject;
+interface MapCoreRuntime {
+  createEngine: typeof MapCoreImport.createEngine;
+  spatialCluster: typeof MapCoreImport.spatialCluster;
 }
 
 const FALLBACK_SVG_W = 720; // Equirectangular 2:1 fallback projection width
 const FALLBACK_SVG_H = 360; // Equirectangular 2:1 fallback projection height
-const DEFAULT_CENTER_LAT = 37.0902; // Geographic center of continental US fallback
-const DEFAULT_CENTER_LNG = -95.7129; // Geographic center of continental US fallback
-const DEFAULT_ZOOM_LEVEL = 4; // Initial overview zoom when no pins exist
+const DEFAULT_CENTER_LAT = 20; // Default world overview latitude center
+const DEFAULT_CENTER_LNG = 0; // Default world overview longitude center
+const DEFAULT_ZOOM_LEVEL = 2; // Default world overview zoom level
 const FIT_BOUNDS_PADDING_PX = 36; // Padding inside Leaflet fitBounds viewport
 const FIT_BOUNDS_MAX_ZOOM = 14; // Cap auto-fit zoom so single-pin views remain contextual
-const POPUP_MAX_FIELDS = 5; // Maximum metadata rows rendered inside a pin popup card
-const LIGHT_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const DARK_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const TILE_ATTRIBUTION = '&copy; OpenStreetMap contributors';
+const DEFAULT_MAX_POPUP_RECORDS = 5; // Default record cap inside cluster/region popups
+const HEAT_RADIUS_PX = 34; // Gaussian radial blur radius for continuous density heatmap canvas
+const HEAT_CLUSTER_DEGREES = 2.0; // Spatial cluster radius in degrees for interactive heatmap hotspots
+const HEAT_LUT_SIZE = 256; // Standard 8-bit alpha-to-RGBA thermal color lookup table length
+const RGBA_STRIDE = 4; // Bytes per pixel in Canvas ImageData (R, G, B, A)
+const ALPHA_CHANNEL_OFFSET = 3; // Alpha byte offset within a 4-byte RGBA pixel
+const MIN_HEAT_ALPHA = 6; // Alpha floor suppressing faint background haze on heatmap canvas
+const INVALIDATE_DELAY_MS = 100; // Short defer so flex layout settles before Leaflet invalidates tiles
+const DOUBLE_INVALIDATE_DELAY_MS = 450; // Secondary tile invalidation after initial tiles load
 
 const DEFAULT_MAP_CONFIG: MapViewConfigSpec = {
   renderMode: 'point',
@@ -80,7 +118,47 @@ const DEFAULT_MAP_CONFIG: MapViewConfigSpec = {
   showUnmappedIndicator: true,
 };
 
-/** Pure L1 vanilla DOM Map controller powered by Leaflet with headless SVG fallback. */
+function resolveMapCore(): MapCoreRuntime {
+  const candidate = MapCoreImport as unknown as { default?: MapCoreRuntime } & MapCoreRuntime;
+  return candidate.default ?? candidate;
+}
+
+/** Builds a 256-entry thermal RGBA lookup table (cool blue → cyan → emerald → amber → crimson). */
+function buildHeatmapColorLut(): Uint8ClampedArray {
+  const stops: ReadonlyArray<{ Pos: number; R: number; G: number; B: number; A: number }> = [
+    { Pos: 0.0, R: 37, G: 99, B: 235, A: 0 },
+    { Pos: 0.2, R: 56, G: 189, B: 248, A: 135 },
+    { Pos: 0.45, R: 52, G: 211, B: 153, A: 180 },
+    { Pos: 0.68, R: 250, G: 204, B: 21, A: 215 },
+    { Pos: 0.85, R: 249, G: 115, B: 22, A: 235 },
+    { Pos: 1.0, R: 220, G: 38, B: 38, A: 250 },
+  ];
+  const lut = new Uint8ClampedArray(HEAT_LUT_SIZE * RGBA_STRIDE);
+  for (let i = 0; i < HEAT_LUT_SIZE; i++) {
+    const t = i / (HEAT_LUT_SIZE - 1);
+    let lo = stops[0]!;
+    let hi = stops[stops.length - 1]!;
+    for (let s = 0; s < stops.length - 1; s++) {
+      if (t >= stops[s]!.Pos && t <= stops[s + 1]!.Pos) {
+        lo = stops[s]!;
+        hi = stops[s + 1]!;
+        break;
+      }
+    }
+    const span = Math.max(0.0001, hi.Pos - lo.Pos);
+    const localT = Math.max(0, Math.min(1, (t - lo.Pos) / span));
+    const idx = i * RGBA_STRIDE;
+    lut[idx] = Math.round(lo.R + (hi.R - lo.R) * localT);
+    lut[idx + 1] = Math.round(lo.G + (hi.G - lo.G) * localT);
+    lut[idx + 2] = Math.round(lo.B + (hi.B - lo.B) * localT);
+    lut[idx + 3] = Math.round(lo.A + (hi.A - lo.A) * localT);
+  }
+  return lut;
+}
+
+const HEATMAP_LUT = buildHeatmapColorLut();
+
+/** Pure L1 vanilla DOM Map controller delegating to `@memberjunction/geo-maps` with Canvas 2D heatmap & jsdom fallback. */
 export class MJMapController extends BaseDisplayController<
   MapViewConfigSpec,
   MapControllerState,
@@ -88,58 +166,124 @@ export class MJMapController extends BaseDisplayController<
 > {
   public readonly Modality = 'Map';
   private boundsFilter: MapBoundingBoxFilter | null;
-  private renderMode: MapViewRenderMode;
+  private renderMode: ExtendedMapRenderMode;
+  private geoResolver: MapGeoResolver | null;
+  private boundaryField: string;
+  private hasBoundaryField: boolean;
+  private clusterMarkers: boolean;
+  private maxPopupRecords: number;
+  private initialCenter: { lat: number; lng: number };
+  private initialZoom: number;
+  private customGetRecordId?: (record: Record<string, unknown>) => string;
+  private customGetRecordName?: (record: Record<string, unknown>) => string;
+  private onMoveEndCallback?: (state: MoveEndEvent) => void;
+
   private shellEl: HTMLElement | null = null;
   private mapHostEl: HTMLElement | null = null;
   private healthEl: HTMLElement | null = null;
   private clearBoundsBtn: HTMLButtonElement | null = null;
+  private legendEl: HTMLElement | null = null;
   private legendTextEl: HTMLElement | null = null;
+  private legendScaleEl: HTMLElement | null = null;
   private srTableHostEl: HTMLElement | null = null;
-  private modeButtons: Map<MapViewRenderMode, HTMLButtonElement> = new Map();
-  private leafletMap: L.Map | null = null;
-  private tileLayer: L.TileLayer | null = null;
-  private markerLayer: L.LayerGroup | null = null;
-  private isDarkTile: boolean = false;
-  private themeObserver: MutationObserver | null = null;
-  private resizeObserver: ResizeObserver | null = null;
-  private lastVisiblePins: MappedPin[] = [];
-  private dynamicListeners: DynamicListenerEntry[] = [];
+  private modeButtons: Map<ExtendedMapRenderMode, HTMLButtonElement> = new Map();
 
-  constructor(options: BaseDisplayControllerOptions<MapViewConfigSpec> = {}) {
+  private geoEngine: MapEngine | null = null;
+  private geoEngineConfigSig = '';
+  private leafletMap: L.Map | null = null;
+  private heatCanvas: HTMLCanvasElement | null = null;
+  private heatHotspotLayer: L.LayerGroup | null = null;
+  private heatRedrawBound: (() => void) | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private invalidateTimerA: ReturnType<typeof setTimeout> | null = null;
+  private invalidateTimerB: ReturnType<typeof setTimeout> | null = null;
+  private lastVisiblePins: MappedPin[] = [];
+  private lastRenderStatsCount = 0;
+
+  constructor(options: MJMapControllerOptions = {}) {
     super(DEFAULT_MAP_CONFIG, options);
-    this.boundsFilter = this.config.spatialBoundsFilter ?? null;
+    this.boundsFilter = options.SpatialBoundsFilter ?? null;
     this.renderMode = this.config.renderMode ?? 'point';
+    this.geoResolver = options.GeoResolver ?? null;
+    this.boundaryField = options.BoundaryField ?? 'BoundaryGeoJSON';
+    this.hasBoundaryField = Boolean(options.HasBoundaryField);
+    this.clusterMarkers = options.ClusterMarkers ?? Boolean(this.config.clusterEnabled || this.renderMode === 'cluster');
+    this.maxPopupRecords = options.MaxPopupRecords ?? DEFAULT_MAX_POPUP_RECORDS;
+    this.initialCenter = options.InitialCenter ?? { lat: DEFAULT_CENTER_LAT, lng: DEFAULT_CENTER_LNG };
+    this.initialZoom = options.InitialZoom ?? DEFAULT_ZOOM_LEVEL;
+    this.customGetRecordId = options.GetRecordId;
+    this.customGetRecordName = options.GetRecordName;
+    this.onMoveEndCallback = options.OnMoveEnd;
     this.MountIfProvided(options.Container);
   }
 
-  public get BoundsFilter(): MapBoundingBoxFilter | null {
+  public get SpatialBoundsFilter(): MapBoundingBoxFilter | null {
     return this.boundsFilter;
   }
 
-  public get RenderMode(): MapViewRenderMode {
+  public get RenderMode(): ExtendedMapRenderMode {
     return this.renderMode;
   }
 
-  /** Switches active visualization mode (`point` | `cluster` | `choropleth` | `heatmap`). */
-  public SetRenderMode(mode: MapViewRenderMode): void {
-    if (this.destroyed || this.renderMode === mode) return;
-    this.renderMode = mode;
-    this.config = { ...this.config, renderMode: mode };
-    if (this.IsMounted) this.Refresh();
-    this.Announce(`Map render mode switched to ${mode}.`);
+  public get GeoResolver(): MapGeoResolver | null {
+    return this.geoResolver;
   }
 
-  /** Applies or clears a spatial bounding-box filter; cancelable via `BeforeMapBoundsChange`. */
+  /** Updates map options including `GeoResolver`, `BoundaryField`, and `ClusterMarkers`. */
+  public override Update(options: Partial<Omit<MJMapControllerOptions, 'Container'>>): void {
+    if (options.GeoResolver !== undefined) this.geoResolver = options.GeoResolver ?? null;
+    if (options.BoundaryField !== undefined) this.boundaryField = options.BoundaryField;
+    if (options.HasBoundaryField !== undefined) this.hasBoundaryField = Boolean(options.HasBoundaryField);
+    if (options.ClusterMarkers !== undefined) this.clusterMarkers = Boolean(options.ClusterMarkers);
+    if (options.MaxPopupRecords !== undefined) this.maxPopupRecords = options.MaxPopupRecords;
+    if (options.InitialCenter !== undefined) this.initialCenter = options.InitialCenter;
+    if (options.InitialZoom !== undefined) this.initialZoom = options.InitialZoom;
+    if (options.GetRecordId !== undefined) this.customGetRecordId = options.GetRecordId;
+    if (options.GetRecordName !== undefined) this.customGetRecordName = options.GetRecordName;
+    if (options.OnMoveEnd !== undefined) this.onMoveEndCallback = options.OnMoveEnd;
+    if (options.SpatialBoundsFilter !== undefined) this.boundsFilter = options.SpatialBoundsFilter ?? null;
+    super.Update(options);
+  }
+
+  /** Switches map render mode (`point`, `cluster`, `choropleth`, `heatmap`, `boundary`). */
+  public SetRenderMode(mode: ExtendedMapRenderMode): boolean {
+    if (this.destroyed) return false;
+    const prev = this.renderMode;
+    if (prev !== mode) {
+      const before = new BeforeMapModeChangeEventArgs(this, prev, mode);
+      if (!this.EmitBefore('BeforeMapModeChange', before)) return false;
+    }
+    this.renderMode = mode;
+    if (mode === 'point' || mode === 'cluster' || mode === 'choropleth' || mode === 'heatmap') {
+      this.config = { ...this.config, renderMode: mode };
+    }
+    if (mode === 'cluster') {
+      this.clusterMarkers = true;
+    }
+    if (this.IsMounted) this.Refresh();
+    if (prev !== mode) {
+      this.EmitAfter('AfterMapModeChange', new AfterMapModeChangeEventArgs(this, mode));
+    }
+    this.Announce(`Map render mode set to ${mode}.`);
+    return true;
+  }
+
+  /** Fits the Leaflet viewport to all currently visible pins. */
+  public FitToView(): void {
+    if (this.destroyed || !this.leafletMap || this.lastVisiblePins.length === 0) return;
+    this.fitLeafletToPins(this.lastVisiblePins);
+  }
+
+  /** Applies or clears a bounding-box spatial filter; cancelable via `BeforeMapBoundsChange`. */
   public SetBoundsFilter(bounds: MapBoundingBoxFilter | null): boolean {
     if (this.destroyed) return false;
     const before = new BeforeMapBoundsChangeEventArgs(this, this.boundsFilter, bounds);
     if (!this.EmitBefore('BeforeMapBoundsChange', before)) return false;
     this.boundsFilter = bounds;
-    this.config = { ...this.config, spatialBoundsFilter: bounds };
-    const visibleCount = this.extractPins(this.GetFilteredRecords()).length;
     if (this.IsMounted) this.Refresh();
-    this.EmitAfter('AfterMapBoundsChange', new AfterMapBoundsChangeEventArgs(this, bounds, visibleCount));
-    this.Announce(bounds ? `Map filtered to ${visibleCount} pin(s) inside bounds.` : 'Map spatial filter cleared.');
+    const visible = this.extractPins(this.GetFilteredRecords()).length;
+    this.EmitAfter('AfterMapBoundsChange', new AfterMapBoundsChangeEventArgs(this, bounds, visible));
+    this.Announce(bounds ? `Spatial bounds filter applied (${visible} visible).` : 'Spatial bounds filter cleared.');
     return true;
   }
 
@@ -149,33 +293,11 @@ export class MJMapController extends BaseDisplayController<
     const before = new BeforeMapPinSelectEventArgs(this, pinKey, latitude, longitude);
     if (!this.EmitBefore('BeforeMapPinSelect', before)) return false;
     if (this.SelectItems([pinKey])) {
-      this.syncSelectedPinClasses();
       this.EmitAfter('AfterMapPinSelect', new AfterMapPinSelectEventArgs(this, pinKey, latitude, longitude));
+      this.Announce(`Selected map pin ${pinKey}.`);
+      return true;
     }
-    return true;
-  }
-
-  public override FitToView(): void {
-    super.FitToView();
-    this.fitLeafletToPins(this.lastVisiblePins);
-  }
-
-  public override ZoomIn(): void {
-    super.ZoomIn();
-    this.leafletMap?.zoomIn();
-  }
-
-  public override ZoomOut(): void {
-    super.ZoomOut();
-    this.leafletMap?.zoomOut();
-  }
-
-  public override ResetViewport(): void {
-    super.ResetViewport();
-    if (this.boundsFilter) {
-      this.SetBoundsFilter(null);
-    }
-    this.fitLeafletToPins(this.lastVisiblePins);
+    return false;
   }
 
   public override GetState(): MapControllerState {
@@ -190,8 +312,12 @@ export class MJMapController extends BaseDisplayController<
   }
 
   protected override OnConfigChange(): void {
-    this.boundsFilter = this.config.spatialBoundsFilter ?? null;
-    this.renderMode = this.config.renderMode ?? 'point';
+    if (this.config.renderMode) {
+      this.renderMode = this.config.renderMode;
+    }
+    if (this.config.clusterEnabled !== undefined) {
+      this.clusterMarkers = Boolean(this.config.clusterEnabled || this.renderMode === 'cluster');
+    }
   }
 
   protected override OnStateApply(state: Partial<MapControllerState>): void {
@@ -200,26 +326,20 @@ export class MJMapController extends BaseDisplayController<
   }
 
   protected override OnDestroyInstance(): void {
-    this.clearDynamicListeners();
-    if (this.themeObserver) {
-      this.themeObserver.disconnect();
-      this.themeObserver = null;
-    }
+    this.clearTimers();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
-    if (this.leafletMap) {
-      this.leafletMap.remove();
-      this.leafletMap = null;
-    }
-    this.tileLayer = null;
-    this.markerLayer = null;
+    this.teardownHeatmapOverlay();
+    this.destroyGeoEngine();
     this.shellEl = null;
     this.mapHostEl = null;
     this.healthEl = null;
     this.clearBoundsBtn = null;
+    this.legendEl = null;
     this.legendTextEl = null;
+    this.legendScaleEl = null;
     this.srTableHostEl = null;
     this.modeButtons.clear();
   }
@@ -241,14 +361,17 @@ export class MJMapController extends BaseDisplayController<
       this.shellEl.setAttribute('data-render-mode', this.renderMode);
     }
 
-    // Update toolbar button active states
+    // Update toolbar mode active states
+    const effectiveButtonMode: ExtendedMapRenderMode = this.renderMode === 'cluster' ? 'point' : this.renderMode;
     for (const [mode, btn] of this.modeButtons.entries()) {
-      const active = mode === this.renderMode;
+      const active = mode === effectiveButtonMode;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
+      if (mode === 'boundary') {
+        btn.style.display = this.hasBoundaryField ? '' : 'none';
+      }
     }
 
-    // Update spatial health status
     if (this.healthEl) {
       this.healthEl.style.display = this.config.showUnmappedIndicator === false ? 'none' : '';
       this.healthEl.textContent = `Mapped ${health.MappedCount} of ${health.TotalRecords} (${health.MappedPercent}%)`;
@@ -258,25 +381,17 @@ export class MJMapController extends BaseDisplayController<
       this.clearBoundsBtn.style.display = this.boundsFilter ? '' : 'none';
     }
 
-    if (this.legendTextEl) {
-      const modeLabel =
-        this.renderMode === 'heatmap'
-          ? 'Density heat'
-          : this.renderMode === 'choropleth'
-            ? 'Regional clusters'
-            : 'Locations';
-      this.legendTextEl.textContent = `${modeLabel}: ${visiblePins.length}`;
-    }
+    this.updateLegend(visiblePins.length);
 
-    // Render either real Leaflet map (browser) or accessible interactive SVG fallback (jsdom/headless)
+    // Render either real @memberjunction/geo-maps Leaflet engine (browser) or accessible SVG fallback (jsdom)
     if (this.mapHostEl) {
-      const usedLeaflet = this.tryRenderLeaflet(doc, this.mapHostEl, visiblePins);
-      if (!usedLeaflet) {
+      const filteredRecords = visiblePins.map((p) => p.Record);
+      const usedGeoMaps = this.tryRenderGeoMaps(doc, this.mapHostEl, filteredRecords, visiblePins);
+      if (!usedGeoMaps) {
         this.renderFallbackSvg(doc, this.mapHostEl, visiblePins);
       }
     }
 
-    // Update accessible sr-only data table
     if (this.srTableHostEl) {
       this.srTableHostEl.textContent = '';
       this.srTableHostEl.appendChild(
@@ -304,13 +419,20 @@ export class MJMapController extends BaseDisplayController<
       'aria-label': 'Map display controls',
     });
 
-    const modeGroup = CreateHtmlElement(doc, 'div', { class: 'mj-map-mode-buttons', role: 'group', 'aria-label': 'Map render modes' });
+    const modeGroup = CreateHtmlElement(doc, 'div', {
+      class: 'mj-map-mode-buttons',
+      role: 'group',
+      'aria-label': 'Map render modes',
+    });
     this.modeButtons.clear();
-    const modes: ReadonlyArray<{ Mode: MapViewRenderMode; Label: string; Icon: string }> = [
+    const modes: Array<{ Mode: ExtendedMapRenderMode; Label: string; Icon: string }> = [
       { Mode: 'point', Label: 'Points', Icon: 'fa-solid fa-location-dot' },
       { Mode: 'choropleth', Label: 'Regions', Icon: 'fa-solid fa-map' },
       { Mode: 'heatmap', Label: 'Heat Map', Icon: 'fa-solid fa-fire' },
     ];
+    if (this.hasBoundaryField) {
+      modes.push({ Mode: 'boundary', Label: 'Boundaries', Icon: 'fa-solid fa-draw-polygon' });
+    }
     for (const m of modes) {
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
@@ -318,6 +440,9 @@ export class MJMapController extends BaseDisplayController<
         'aria-pressed': String(this.renderMode === m.Mode),
         'data-map-mode': m.Mode,
       });
+      if (m.Mode === 'boundary' && !this.hasBoundaryField) {
+        btn.style.display = 'none';
+      }
       btn.appendChild(CreateHtmlElement(doc, 'i', { class: m.Icon, 'aria-hidden': 'true' }));
       btn.appendChild(doc.createTextNode(` ${m.Label}`));
       this.Listen(btn, 'click', () => this.SetRenderMode(m.Mode));
@@ -335,51 +460,63 @@ export class MJMapController extends BaseDisplayController<
     this.healthEl = health;
     rightGroup.appendChild(health);
 
-    const filterBoundsBtn = CreateHtmlElement(
-      doc,
-      'button',
-      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Filter pins to current map bounds' },
-      'Filter View',
-    );
+    const fitBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-map-mode-btn',
+      title: 'Fit all mapped locations in view',
+      'data-map-action': 'fit',
+    });
+    fitBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-expand', 'aria-hidden': 'true' }));
+    fitBtn.appendChild(doc.createTextNode(' Fit'));
+    this.Listen(fitBtn, 'click', () => this.FitToView());
+    rightGroup.appendChild(fitBtn);
+
+    const filterBoundsBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-map-mode-btn',
+      title: 'Filter records to the current visible map area',
+      'data-map-action': 'filter-bounds',
+    });
+    filterBoundsBtn.appendChild(CreateHtmlElement(doc, 'i', { class: 'fa-solid fa-crop-simple', 'aria-hidden': 'true' }));
+    filterBoundsBtn.appendChild(doc.createTextNode(' Filter View'));
     this.Listen(filterBoundsBtn, 'click', () => this.applyCurrentMapBoundsFilter());
     rightGroup.appendChild(filterBoundsBtn);
 
-    const clearBoundsBtn = CreateHtmlElement(
-      doc,
-      'button',
-      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Clear spatial bounds filter' },
-      'Clear Filter',
-    );
+    const clearBoundsBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-map-mode-btn',
+      title: 'Clear spatial bounds filter',
+      'data-map-action': 'clear-bounds',
+    }, 'Clear Bounds');
     clearBoundsBtn.style.display = this.boundsFilter ? '' : 'none';
     this.Listen(clearBoundsBtn, 'click', () => this.SetBoundsFilter(null));
     this.clearBoundsBtn = clearBoundsBtn;
     rightGroup.appendChild(clearBoundsBtn);
 
-    const fitBtn = CreateHtmlElement(
-      doc,
-      'button',
-      { type: 'button', class: 'mj-map-mode-btn', 'aria-label': 'Fit all pins to view' },
-      'Fit',
-    );
-    this.Listen(fitBtn, 'click', () => this.FitToView());
-    rightGroup.appendChild(fitBtn);
-
     toolbar.appendChild(rightGroup);
     wrap.appendChild(toolbar);
 
-    const stage = CreateHtmlElement(doc, 'div', { class: 'mj-map-stage' });
-    const mapHost = CreateHtmlElement(doc, 'div', { class: 'mj-map-container' });
+    const mapHost = CreateHtmlElement(doc, 'div', {
+      class: 'mj-map-container mj-map-leaflet-canvas',
+      role: 'region',
+      'aria-label': this.ariaLabel,
+      'data-mj-map-canvas': 'true',
+    });
     this.mapHostEl = mapHost;
-    stage.appendChild(mapHost);
+    wrap.appendChild(mapHost);
 
-    const legend = CreateHtmlElement(doc, 'div', { class: 'mj-map-legend', 'data-mj-map-legend': 'true' });
-    legend.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-map-legend-swatch', 'aria-hidden': 'true' }));
-    const legendText = CreateHtmlElement(doc, 'span');
-    this.legendTextEl = legendText;
+    const legend = CreateHtmlElement(doc, 'div', {
+      class: 'mj-map-legend',
+      'data-mj-map-legend': 'true',
+    });
+    const legendText = CreateHtmlElement(doc, 'span', { class: 'mj-map-legend-text' });
+    const legendScale = CreateHtmlElement(doc, 'span', { class: 'mj-map-legend-scale' });
     legend.appendChild(legendText);
-    stage.appendChild(legend);
-
-    wrap.appendChild(stage);
+    legend.appendChild(legendScale);
+    this.legendEl = legend;
+    this.legendTextEl = legendText;
+    this.legendScaleEl = legendScale;
+    wrap.appendChild(legend);
 
     const srHost = CreateHtmlElement(doc, 'div', { 'data-mj-map-sr-host': 'true' });
     this.srTableHostEl = srHost;
@@ -388,189 +525,380 @@ export class MJMapController extends BaseDisplayController<
     content.appendChild(wrap);
   }
 
-  private tryRenderLeaflet(doc: Document, host: HTMLElement, pins: readonly MappedPin[]): boolean {
+  private updateLegend(visibleCount: number, loadingBoundaries: boolean = false): void {
+    if (!this.legendTextEl || !this.legendScaleEl) return;
+    const doc = this.legendScaleEl.ownerDocument;
+    this.legendScaleEl.textContent = '';
+
+    if (this.renderMode === 'choropleth') {
+      if (loadingBoundaries) {
+        this.legendTextEl.textContent = `Loading region boundaries for ${visibleCount} mapped records…`;
+      } else if (!this.geoResolver) {
+        this.legendTextEl.textContent = `Regions mode requires geographic boundary data (${visibleCount} locations)`;
+      } else {
+        this.legendTextEl.textContent = `Shaded regions · ${visibleCount} mapped records`;
+      }
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', undefined, 'Low'));
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-map-legend-bar mj-map-legend-bar--choropleth', 'aria-hidden': 'true' }));
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', undefined, 'High'));
+      return;
+    }
+
+    if (this.renderMode === 'heatmap') {
+      this.legendTextEl.textContent = `Density heat map · ${visibleCount} records`;
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', undefined, 'Sparse'));
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-map-legend-bar', 'aria-hidden': 'true' }));
+      this.legendScaleEl.appendChild(CreateHtmlElement(doc, 'span', undefined, 'Dense'));
+      return;
+    }
+
+    if (this.renderMode === 'boundary') {
+      this.legendTextEl.textContent = `Boundary polygons · ${visibleCount} records`;
+      return;
+    }
+
+    this.legendTextEl.textContent = `Locations: ${visibleCount}`;
+  }
+
+  private tryRenderGeoMaps(
+    doc: Document,
+    host: HTMLElement,
+    filteredRecords: Record<string, unknown>[],
+    visiblePins: readonly MappedPin[],
+  ): boolean {
     if (this.isHeadlessJsdom(doc)) return false;
 
     try {
-      if (!this.leafletMap) {
+      // Ensure global `L` exists for @memberjunction/geo-maps without overwriting an existing global Leaflet+MarkerCluster
+      const globalWithL = globalThis as { L?: typeof L };
+      if (!globalWithL.L) {
+        globalWithL.L = L;
+      }
+
+      const latField = this.config.latitudeField ?? '__mj_Latitude';
+      const lngField = this.config.longitudeField ?? '__mj_Longitude';
+      const engineSig = `${latField}::${lngField}::${this.boundaryField}::${this.geoResolver ? 'geo' : 'nogeo'}`;
+
+      if (!this.geoEngine || this.geoEngineConfigSig !== engineSig) {
+        this.teardownHeatmapOverlay();
+        this.destroyGeoEngine();
         host.textContent = '';
-        const map = L.map(host, {
-          center: [DEFAULT_CENTER_LAT, DEFAULT_CENTER_LNG],
-          zoom: DEFAULT_ZOOM_LEVEL,
-          zoomControl: true,
-          attributionControl: true,
+
+        const mapCore = resolveMapCore();
+        const engine = mapCore.createEngine({
+          container: host as HTMLDivElement,
+          center: this.initialCenter,
+          zoom: this.initialZoom,
+          latitudeField: latField,
+          longitudeField: lngField,
+          boundaryField: this.boundaryField,
+          clusterMarkers: this.clusterMarkers,
+          geoResolver: this.geoResolver ?? undefined,
+          maxPopupRecords: this.maxPopupRecords,
+          getRecordId: (record: Record<string, unknown>) => this.resolveMapRecordId(record),
+          getRecordName: (record: Record<string, unknown>) => this.resolveMapRecordName(record),
+          onMarkerClick: (ev: MarkerClickEvent) => {
+            this.SelectPin(ev.recordId, ev.lat, ev.lng);
+          },
+          onRegionClick: (ev: RegionClickEvent) => {
+            this.handleRegionClick(ev);
+          },
+          onPopupRecordClick: (recordId: string) => {
+            const match = this.lastVisiblePins.find((p) => p.Key === recordId);
+            this.SelectPin(recordId, match?.Lat ?? 0, match?.Lng ?? 0);
+          },
+          onMoveEnd: (state: MoveEndEvent) => {
+            this.onMoveEndCallback?.(state);
+          },
+          onRenderComplete: (stats: RenderCompleteEvent) => {
+            this.lastRenderStatsCount = stats.markerCount;
+            if (!this.destroyed) {
+              this.updateLegend(this.lastVisiblePins.length, false);
+            }
+          },
         });
-        this.leafletMap = map;
-        this.syncTileLayer(doc);
-        this.markerLayer = L.layerGroup().addTo(map);
-        this.observeThemeChanges(doc);
+
+        this.geoEngine = engine;
+        this.geoEngineConfigSig = engineSig;
+        this.leafletMap = (engine.getMap() as L.Map | null) ?? null;
         this.observeContainerResize(host);
+        this.scheduleInvalidateSize();
+      } else {
+        this.geoEngine.setClusterMarkers(this.clusterMarkers || this.renderMode === 'cluster');
       }
 
-      this.syncTileLayer(doc);
-      if (this.markerLayer) {
-        this.markerLayer.clearLayers();
-      }
-      this.clearDynamicListeners();
+      this.teardownHeatmapOverlay();
 
-      if (this.markerLayer) {
-        for (const pin of pins) {
-          this.addLeafletPin(doc, this.markerLayer, pin);
-        }
+      if (this.renderMode === 'heatmap') {
+        // Render empty point layer via geoEngine to clear prior choropleth/markers, then draw smooth Canvas 2D Gaussian heatmap + interactive hotspots
+        this.geoEngine.render([], 'point');
+        this.renderContinuousCanvasHeatmap(visiblePins);
+        this.fitLeafletToPins(visiblePins);
+        return true;
       }
 
-      this.fitLeafletToPins(pins);
-      this.leafletMap.invalidateSize(false);
+      const engineMode = this.renderMode === 'cluster' ? 'point' : this.renderMode;
+      const asyncBoundaryLoad =
+        engineMode === 'choropleth' && Boolean(this.geoResolver) && this.geoResolver?.Loaded !== true;
+      if (asyncBoundaryLoad) {
+        this.updateLegend(visiblePins.length, true);
+      }
+
+      this.geoEngine.render(filteredRecords, engineMode);
+      if (this.leafletMap) {
+        this.leafletMap.invalidateSize(false);
+      }
       return true;
     } catch {
-      if (this.leafletMap) {
-        try {
-          this.leafletMap.remove();
-        } catch {
-          // Ignore teardown error during fallback
-        }
-        this.leafletMap = null;
-        this.tileLayer = null;
-        this.markerLayer = null;
-      }
+      this.teardownHeatmapOverlay();
+      this.destroyGeoEngine();
       return false;
     }
   }
 
-  private addLeafletPin(doc: Document, layer: L.LayerGroup, pin: MappedPin): void {
-    const isHeat = this.renderMode === 'heatmap';
-    const isChoropleth = this.renderMode === 'choropleth';
-    const isSelected = this.IsKeySelected(pin.Key);
+  /**
+   * Renders a continuous Gaussian radial-gradient Canvas 2D density heatmap directly inside
+   * Leaflet's `overlayPane` (re-projecting smoothly on zoom/pan), plus transparent interactive
+   * cluster hotspots for click-to-inspect popups & `AfterMapRegionSelect`.
+   */
+  private renderContinuousCanvasHeatmap(pins: readonly MappedPin[]): void {
+    const map = this.leafletMap;
+    if (!map) return;
 
-    if (isHeat) {
-      L.circleMarker([pin.Lat, pin.Lng], {
-        radius: 22,
+    const overlayPane = map.getPanes().overlayPane;
+    const doc = overlayPane.ownerDocument;
+    const canvas = doc.createElement('canvas');
+    canvas.className = 'mj-map-heat-canvas leaflet-zoom-hide';
+    canvas.setAttribute('data-mj-heatmap-canvas', 'true');
+    overlayPane.appendChild(canvas);
+    this.heatCanvas = canvas;
+
+    const redraw = (): void => {
+      if (this.destroyed || !this.leafletMap || !this.heatCanvas) return;
+      const size = this.leafletMap.getSize();
+      if (size.x <= 0 || size.y <= 0) return;
+
+      const topLeft = this.leafletMap.containerPointToLayerPoint([0, 0]);
+      L.DomUtil.setPosition(this.heatCanvas, topLeft);
+      this.heatCanvas.width = size.x;
+      this.heatCanvas.height = size.y;
+      this.heatCanvas.style.width = `${size.x}px`;
+      this.heatCanvas.style.height = `${size.y}px`;
+
+      const ctx = this.heatCanvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+      ctx.clearRect(0, 0, size.x, size.y);
+      if (pins.length === 0) return;
+
+      const radius = HEAT_RADIUS_PX;
+      // Scale individual point alpha gently so dense clusters saturate while sparse areas stay cool
+      const pointAlpha = Math.max(0.18, Math.min(0.65, 3.2 / Math.sqrt(Math.max(1, pins.length))));
+
+      for (const pin of pins) {
+        const pt = this.leafletMap.latLngToContainerPoint([pin.Lat, pin.Lng]);
+        if (pt.x < -radius || pt.y < -radius || pt.x > size.x + radius || pt.y > size.y + radius) {
+          continue;
+        }
+        const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, radius);
+        grad.addColorStop(0, `rgba(0, 0, 0, ${pointAlpha})`);
+        grad.addColorStop(0.5, `rgba(0, 0, 0, ${pointAlpha * 0.45})`);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      const img = ctx.getImageData(0, 0, size.x, size.y);
+      const data = img.data;
+      for (let i = 0; i < data.length; i += RGBA_STRIDE) {
+        const a = data[i + ALPHA_CHANNEL_OFFSET]!;
+        if (a < MIN_HEAT_ALPHA) {
+          data[i + ALPHA_CHANNEL_OFFSET] = 0;
+          continue;
+        }
+        const lutOffset = a * RGBA_STRIDE;
+        data[i] = HEATMAP_LUT[lutOffset]!;
+        data[i + 1] = HEATMAP_LUT[lutOffset + 1]!;
+        data[i + 2] = HEATMAP_LUT[lutOffset + 2]!;
+        data[i + 3] = HEATMAP_LUT[lutOffset + 3]!;
+      }
+      ctx.putImageData(img, 0, 0);
+    };
+
+    this.heatRedrawBound = redraw;
+    map.on('moveend zoomend resize', redraw);
+
+    // Transparent interactive spatial-cluster hotspots so clicking any heat peak opens cluster popup / drilldown
+    const mapCore = resolveMapCore();
+    const clusters = mapCore.spatialCluster(
+      pins.map((p) => ({ lat: p.Lat, lng: p.Lng, record: p.Record })),
+      HEAT_CLUSTER_DEGREES,
+    );
+    const hotspotLayer = L.layerGroup().addTo(map);
+    this.heatHotspotLayer = hotspotLayer;
+    for (const cl of clusters) {
+      const hitRadius = Math.min(18 + cl.records.length * 3, 44);
+      const hitCircle = L.circleMarker([cl.centerLat, cl.centerLng], {
+        radius: hitRadius,
         stroke: false,
-        fillColor: 'var(--mj-status-error)',
-        fillOpacity: 0.32,
-      }).addTo(layer);
+        fillOpacity: 0.01,
+        interactive: true,
+      });
+      const sampleNames = cl.records
+        .slice(0, this.maxPopupRecords)
+        .map((r) => this.resolveMapRecordName(r))
+        .join(', ');
+      hitCircle.bindTooltip(
+        `${cl.records.length} record${cl.records.length === 1 ? '' : 's'}${sampleNames ? ` — ${sampleNames}` : ''}`,
+        { direction: 'top', sticky: true },
+      );
+      hitCircle.on('click', () => {
+        this.handleRegionClick({
+          regionName: `Density cluster (${cl.records.length} records)`,
+          groupBy: 'cluster',
+          recordCount: cl.records.length,
+          records: cl.records,
+        });
+      });
+      hotspotLayer.addLayer(hitCircle);
     }
 
-    const pinClass = [
-      'mj-map-pin-btn',
-      isSelected ? 'selected' : '',
-      isHeat ? 'mj-map-pin-heat' : '',
-      isChoropleth ? 'mj-map-pin-choropleth' : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-    const iconSize: [number, number] = isHeat ? [34, 34] : isChoropleth ? [30, 30] : [24, 24];
-    const escapedKey = this.escapeHtmlAttr(pin.Key);
-    const escapedAria = this.escapeHtmlAttr(`${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`);
-    const innerGlyph = isChoropleth ? '●' : isHeat ? '' : '•';
-
-    const icon = L.divIcon({
-      className: 'mj-map-pin-icon',
-      html: `<button type="button" class="${pinClass}" data-pin-key="${escapedKey}" aria-label="${escapedAria}">${innerGlyph}</button>`,
-      iconSize,
-      iconAnchor: [iconSize[0] / 2, iconSize[1] / 2],
-    });
-
-    const marker = L.marker([pin.Lat, pin.Lng], { icon });
-    marker.bindPopup(this.buildPopupElement(doc, pin), { maxWidth: 260 });
-    marker.on('click', () => {
-      this.SelectPin(pin.Key, pin.Lat, pin.Lng);
-    });
-    marker.addTo(layer);
+    redraw();
   }
 
-  private buildPopupElement(doc: Document, pin: MappedPin): HTMLElement {
-    const root = CreateHtmlElement(doc, 'div', { class: 'mj-map-popup' });
-    root.appendChild(CreateHtmlElement(doc, 'h4', { class: 'mj-map-popup-title' }, pin.Label));
-    root.appendChild(
-      CreateHtmlElement(doc, 'div', { class: 'mj-map-popup-coords' }, `${pin.Lat.toFixed(4)}, ${pin.Lng.toFixed(4)}`),
+  private teardownHeatmapOverlay(): void {
+    if (this.leafletMap && this.heatRedrawBound) {
+      this.leafletMap.off('moveend zoomend resize', this.heatRedrawBound);
+      this.heatRedrawBound = null;
+    }
+    if (this.heatCanvas) {
+      this.heatCanvas.remove();
+      this.heatCanvas = null;
+    }
+    if (this.heatHotspotLayer) {
+      this.heatHotspotLayer.clearLayers();
+      this.heatHotspotLayer.remove();
+      this.heatHotspotLayer = null;
+    }
+  }
+
+  private handleRegionClick(ev: RegionClickEvent): void {
+    if (this.destroyed) return;
+    const before = new BeforeMapRegionSelectEventArgs(
+      this,
+      ev.regionName,
+      ev.groupBy,
+      ev.recordCount,
+      ev.records,
     );
+    if (!this.EmitBefore('BeforeMapRegionSelect', before)) return;
+    this.EmitAfter(
+      'AfterMapRegionSelect',
+      new AfterMapRegionSelectEventArgs(this, ev.regionName, ev.groupBy, ev.recordCount, ev.records),
+    );
+    this.Announce(`Selected region ${ev.regionName} (${ev.recordCount} records).`);
+  }
 
-    const latField = (this.config.latitudeField ?? 'Latitude').toLowerCase();
-    const lngField = (this.config.longitudeField ?? 'Longitude').toLowerCase();
-    const labelField = (this.config.labelField ?? 'Name').toLowerCase();
-
-    const fieldRows: Array<{ Label: string; Value: string }> = [];
-    for (const field of this.GetVisibleFields()) {
-      const lower = field.Name.toLowerCase();
-      if (lower === latField || lower === lngField || lower === labelField || lower === this.keyField.toLowerCase()) {
-        continue;
+  private destroyGeoEngine(): void {
+    if (this.geoEngine) {
+      try {
+        this.geoEngine.destroy();
+      } catch {
+        // Ignore teardown errors during container removal
       }
-      const val = this.GetAllowedFieldText(pin.Record, field.Name);
-      if (!val) continue;
-      fieldRows.push({ Label: field.DisplayName ?? field.Name, Value: val });
-      if (fieldRows.length >= POPUP_MAX_FIELDS) break;
+      this.geoEngine = null;
     }
+    this.leafletMap = null;
+    this.geoEngineConfigSig = '';
+  }
 
-    if (fieldRows.length > 0) {
-      const fieldsWrap = CreateHtmlElement(doc, 'div', { class: 'mj-map-popup-fields' });
-      for (const f of fieldRows) {
-        const row = CreateHtmlElement(doc, 'div', { class: 'mj-map-popup-row' });
-        row.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-map-popup-key' }, f.Label));
-        row.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-map-popup-val' }, f.Value));
-        fieldsWrap.appendChild(row);
+  private scheduleInvalidateSize(): void {
+    this.clearTimers();
+    this.invalidateTimerA = setTimeout(() => {
+      if (!this.destroyed && this.geoEngine) {
+        this.geoEngine.invalidateSize();
       }
-      root.appendChild(fieldsWrap);
-    }
+    }, INVALIDATE_DELAY_MS);
+    this.invalidateTimerB = setTimeout(() => {
+      if (!this.destroyed && this.geoEngine) {
+        this.geoEngine.invalidateSize();
+      }
+    }, DOUBLE_INVALIDATE_DELAY_MS);
+  }
 
-    return root;
+  private clearTimers(): void {
+    if (this.invalidateTimerA !== null) {
+      clearTimeout(this.invalidateTimerA);
+      this.invalidateTimerA = null;
+    }
+    if (this.invalidateTimerB !== null) {
+      clearTimeout(this.invalidateTimerB);
+      this.invalidateTimerB = null;
+    }
   }
 
   private renderFallbackSvg(doc: Document, host: HTMLElement, pins: readonly MappedPin[]): void {
-    this.clearDynamicListeners();
     host.textContent = '';
-
-    const fallback = CreateHtmlElement(doc, 'div', { class: 'mj-map-fallback', 'data-mj-map-fallback': 'true' });
     const svg = CreateSvgElement(doc, 'svg', {
-      class: 'mj-map-fallback-svg',
+      class: 'mj-map-svg',
       viewBox: `0 0 ${FALLBACK_SVG_W} ${FALLBACK_SVG_H}`,
       role: 'img',
-      'aria-label': `${this.ariaLabel} (${pins.length} pins)`,
+      'aria-label': `${this.ariaLabel} (${this.renderMode} mode, ${pins.length} locations)`,
     });
+
     svg.appendChild(
       CreateSvgElement(doc, 'rect', {
         x: '0',
         y: '0',
         width: String(FALLBACK_SVG_W),
         height: String(FALLBACK_SVG_H),
-        fill: 'var(--mj-display-bg-subtle)',
+        class: 'mj-map-bg',
       }),
     );
+
+    for (let i = 1; i < 6; i++) {
+      svg.appendChild(
+        CreateSvgElement(doc, 'line', {
+          x1: String((FALLBACK_SVG_W / 6) * i),
+          y1: '0',
+          x2: String((FALLBACK_SVG_W / 6) * i),
+          y2: String(FALLBACK_SVG_H),
+          class: 'mj-map-graticule',
+        }),
+      );
+    }
 
     for (const pin of pins) {
       const x = ((pin.Lng + 180) / 360) * FALLBACK_SVG_W;
       const y = ((90 - pin.Lat) / 180) * FALLBACK_SVG_H;
+      const r = this.renderMode === 'heatmap' ? 14 : this.renderMode === 'choropleth' ? 11 : 6;
       const circle = CreateSvgElement(doc, 'circle', {
-        cx: String(Number(x.toFixed(2))),
-        cy: String(Number(y.toFixed(2))),
-        r: this.renderMode === 'heatmap' ? '14' : '6',
-        fill: 'var(--mj-display-map-pin-bg)',
-        ...(this.renderMode === 'heatmap' ? { 'fill-opacity': '0.35' } : {}),
-        'data-pin-key': pin.Key,
+        cx: x.toFixed(1),
+        cy: y.toFixed(1),
+        r: String(r),
+        class: `mj-map-pin${this.IsKeySelected(pin.Key) ? ' selected' : ''}`,
         tabindex: '0',
         role: 'button',
         'aria-label': `${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`,
+        'data-pin-key': pin.Key,
       });
-      this.listenDynamic(circle, 'click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
-      this.listenDynamic(circle, 'keydown', (ev) => {
-        const key = (ev as KeyboardEvent).key;
-        if (key === 'Enter' || key === ' ') {
-          ev.preventDefault();
-          this.SelectPin(pin.Key, pin.Lat, pin.Lng);
-        }
-      });
+      circle.addEventListener('click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
       svg.appendChild(circle);
     }
 
-    fallback.appendChild(svg);
-    host.appendChild(fallback);
+    host.appendChild(svg);
   }
 
   private fitLeafletToPins(pins: readonly MappedPin[]): void {
     if (!this.leafletMap || pins.length === 0) return;
-    const latLngs: L.LatLngExpression[] = pins.map((p) => [p.Lat, p.Lng]);
-    const bounds = L.latLngBounds(latLngs);
+    if (pins.length === 1) {
+      this.leafletMap.setView([pins[0]!.Lat, pins[0]!.Lng], Math.min(10, FIT_BOUNDS_MAX_ZOOM), {
+        animate: !this.reducedMotion,
+      });
+      return;
+    }
+    const bounds = L.latLngBounds(pins.map((p) => [p.Lat, p.Lng] as [number, number]));
     if (bounds.isValid()) {
       this.leafletMap.fitBounds(bounds, {
         padding: [FIT_BOUNDS_PADDING_PX, FIT_BOUNDS_PADDING_PX],
@@ -597,43 +925,15 @@ export class MJMapController extends BaseDisplayController<
     this.SetBoundsFilter(computed);
   }
 
-  private syncTileLayer(doc: Document): void {
-    if (!this.leafletMap) return;
-    const dark = this.isDarkThemeActive(doc);
-    if (this.tileLayer && this.isDarkTile === dark) return;
-    if (this.tileLayer) {
-      this.leafletMap.removeLayer(this.tileLayer);
-    }
-    this.isDarkTile = dark;
-    this.tileLayer = L.tileLayer(dark ? DARK_TILE_URL : LIGHT_TILE_URL, {
-      attribution: TILE_ATTRIBUTION,
-      maxZoom: 19,
-    }).addTo(this.leafletMap);
-  }
-
-  private observeThemeChanges(doc: Document): void {
-    if (this.themeObserver || typeof MutationObserver === 'undefined' || !doc.documentElement) return;
-    this.themeObserver = new MutationObserver(() => {
-      if (!this.destroyed) {
-        this.syncTileLayer(doc);
-      }
-    });
-    this.themeObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-  }
-
   private observeContainerResize(host: HTMLElement): void {
     if (this.resizeObserver || typeof ResizeObserver === 'undefined') return;
     this.resizeObserver = new ResizeObserver(() => {
-      if (!this.destroyed && this.leafletMap) {
-        this.leafletMap.invalidateSize(false);
+      if (!this.destroyed && this.geoEngine) {
+        this.geoEngine.invalidateSize();
+        this.heatRedrawBound?.();
       }
     });
     this.resizeObserver.observe(host);
-  }
-
-  private isDarkThemeActive(doc: Document): boolean {
-    if (this.rootElement?.closest('[data-theme="dark"]')) return true;
-    return doc.documentElement?.getAttribute('data-theme') === 'dark';
   }
 
   private isHeadlessJsdom(doc: Document): boolean {
@@ -641,32 +941,19 @@ export class MJMapController extends BaseDisplayController<
     return /jsdom/i.test(ua);
   }
 
-  private syncSelectedPinClasses(): void {
-    if (!this.mapHostEl) return;
-    this.mapHostEl.querySelectorAll<HTMLElement>('[data-pin-key]').forEach((el) => {
-      const key = el.getAttribute('data-pin-key') ?? '';
-      el.classList.toggle('selected', this.IsKeySelected(key));
-    });
-  }
-
-  private listenDynamic(target: EventTarget, type: string, listener: EventListenerOrEventListenerObject): void {
-    target.addEventListener(type, listener);
-    this.dynamicListeners.push({ Target: target, Type: type, Listener: listener });
-  }
-
-  private clearDynamicListeners(): void {
-    while (this.dynamicListeners.length > 0) {
-      const entry = this.dynamicListeners.pop()!;
-      entry.Target.removeEventListener(entry.Type, entry.Listener);
+  private resolveMapRecordId(record: Record<string, unknown>): string {
+    if (this.customGetRecordId) {
+      return this.customGetRecordId(record);
     }
+    return ResolveRecordKey(record as DisplayRecord, this.keyField, 0);
   }
 
-  private escapeHtmlAttr(value: string): string {
-    return value
-      .replace(/&/g, '&amp;')
-      .replace(/"/g, '&quot;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+  private resolveMapRecordName(record: Record<string, unknown>): string {
+    if (this.customGetRecordName) {
+      return this.customGetRecordName(record);
+    }
+    const labelField = this.config.labelField ?? 'Name';
+    return this.GetAllowedFieldText(record as DisplayRecord, labelField, this.resolveMapRecordId(record));
   }
 
   private extractPins(records: readonly DisplayRecord[], ignoreBounds: boolean = false): MappedPin[] {
@@ -678,14 +965,20 @@ export class MJMapController extends BaseDisplayController<
     }
     const pins: MappedPin[] = [];
     records.forEach((rec, i) => {
-      const lat = Number(rec[latField]);
-      const lng = Number(rec[lngField]);
+      const rawLat = rec[latField];
+      const rawLng = rec[lngField];
+      if (rawLat === null || rawLat === undefined || rawLng === null || rawLng === undefined) return;
+      const lat = Number(rawLat);
+      const lng = Number(rawLng);
       if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
       if (!ignoreBounds && this.boundsFilter && !SpatialFilterEngine.PointInBoundingBox({ Lat: lat, Lng: lng }, this.boundsFilter)) {
         return;
       }
-      const key = ResolveRecordKey(rec, this.keyField, i);
-      pins.push({ Key: key, Label: this.GetAllowedFieldText(rec, labelField, key), Lat: lat, Lng: lng, Record: rec });
+      const key = this.customGetRecordId ? this.customGetRecordId(rec) : ResolveRecordKey(rec, this.keyField, i);
+      const label = this.customGetRecordName
+        ? this.customGetRecordName(rec)
+        : this.GetAllowedFieldText(rec, labelField, key);
+      pins.push({ Key: key, Label: label, Lat: lat, Lng: lng, Record: rec });
     });
     return pins;
   }

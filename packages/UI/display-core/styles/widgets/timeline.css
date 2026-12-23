@@ -560,6 +560,24 @@
   border-top: 1px solid var(--mj-tl-card-border);
 }
 
+.mj-tl--vertical.mj-tl--alternating .mj-tl-event::after {
+  content: '';
+  position: absolute;
+  top: 22px;
+  width: 20px;
+  height: 2px;
+  background: var(--mj-border-default);
+  pointer-events: none;
+}
+
+.mj-tl--vertical.mj-tl--alternating .mj-tl-event--even::after {
+  right: calc(50% + 8px);
+}
+
+.mj-tl--vertical.mj-tl--alternating .mj-tl-event--odd::after {
+  left: calc(50% + 8px);
+}
+
 .mj-tl--vertical.mj-tl--alternating .mj-tl-card {
   max-width: 440px;
 }

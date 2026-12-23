@@ -213,6 +213,9 @@ export function ToViewDrilldownFilterRequest(
   return {
     Label: req.Label,
     Filters: req.Filters.map((f) => ({ ...f })),
+    ...(req.DateRanges && req.DateRanges.length > 0
+      ? { DateRanges: req.DateRanges.map((r) => ({ ...r })) }
+      : {}),
   };
 }
 

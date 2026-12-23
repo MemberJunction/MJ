@@ -1,3 +1,4 @@
+import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import {
     Component,
     Input,
@@ -17,7 +18,7 @@ import { Subject } from 'rxjs';
 import { IMetadataProvider, IRunQueryProvider, IsDateOnlySQLType, LogError, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
-import { MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
+import { GeoDataEngine, MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import {
     NormalizeBuiltInViewTypeName,
     type DisplayRecord,
@@ -340,6 +341,17 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public ActiveDisplayConfig: IDisplayConfiguration | null = null;
     public ActiveViewType: string = 'Grid';
     public QueryData: Record<string, unknown>[] = [];
+    /** Multi-provider geographic boundary resolver wired to `GeoDataEngine.Instance` for Map choropleth polygons. */
+    public readonly MapGeoResolver: MapGeoResolver = {
+        get Loaded(): boolean {
+            return GeoDataEngine.Instance.Loaded;
+        },
+        EnsureLoaded: (): Promise<void> =>
+            GeoDataEngine.Instance.Config(false, undefined, this.Provider ?? undefined),
+        ResolvePointToLocation: (lat: number, lng: number) =>
+            GeoDataEngine.Instance.ResolvePointToLocation(lat, lng),
+    };
+
     public get DisplayRows(): DisplayRecord[] {
         return this.QueryData as DisplayRecord[];
     }

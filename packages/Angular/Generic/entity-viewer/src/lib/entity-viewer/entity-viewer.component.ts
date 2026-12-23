@@ -7,8 +7,9 @@ import { debounceTime, distinctUntilChanged, takeUntil } from 'rxjs/operators';
 import { EntityInfo, EntityFieldInfo, RunView, RunViewParams, type RunViewResult, LogError, ViewPropertyValues, ViewPropertyValuesKey, UserViewRequiresRuntimeFilterCompilation, type CompositeFilterDescriptor } from '@memberjunction/core';
 import { ExportColumn } from '@memberjunction/export-engine';
 import { IndexByUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
-import { MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
+import { GeoDataEngine, MJUserViewEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
+import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import { BuildCompositeKey, BuildPkString, NormalizeViewTypeConfigs, ViewerQueryPlanner, type ExtendedCompositeFilterDescriptor, type IMJDatasetSchema, type ViewingRecord } from '@memberjunction/viewing-core';
 import type { EntityViewDataSource } from '@memberjunction/viewing-core/datasources';
 import {
@@ -933,6 +934,17 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   public DataViewerActiveViewType: string = 'Grid';
   /** Selected primary-key strings forwarded to `<mj-data-viewer>`. */
   public DataViewerSelectedKeys: string[] = [];
+
+  /** Multi-provider geographic boundary resolver wired to `GeoDataEngine.Instance` for Map choropleth polygons. */
+  public readonly MapGeoResolver: MapGeoResolver = {
+    get Loaded(): boolean {
+      return GeoDataEngine.Instance.Loaded;
+    },
+    EnsureLoaded: (): Promise<void> =>
+      GeoDataEngine.Instance.Config(false, undefined, this.ProviderToUse),
+    ResolvePointToLocation: (lat: number, lng: number) =>
+      GeoDataEngine.Instance.ResolvePointToLocation(lat, lng),
+  };
 
   /** Reference to the hosted L2A `<mj-data-viewer>` instance when active. */
   @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;

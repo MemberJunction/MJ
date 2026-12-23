@@ -436,3 +436,58 @@
 [data-theme="dark"] .mj-map-leaflet-canvas .leaflet-tile-pane {
   filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9);
 }
+
+/* Built-in zoom-aware cluster badges from @memberjunction/geo-maps */
+.mj-map-container .mj-map-cluster-icon {
+  background: transparent;
+  border: none;
+}
+
+.mj-map-container .mj-map-cluster-badge {
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mj-map-container .mj-map-cluster-badge:hover {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 7px color-mix(in srgb, var(--mj-brand-primary) 32%, transparent),
+    0 4px 14px color-mix(in srgb, var(--mj-text-primary) 24%, transparent);
+}
+
+/* Continuous density canvas heatmap overlay */
+.mj-map-container .mj-map-heat-canvas {
+  pointer-events: none;
+  z-index: 410;
+}
+
+/* Choropleth & heatmap legend scale bar */
+.mj-map-legend-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--mj-text-secondary);
+}
+
+.mj-map-legend-bar {
+  width: 72px;
+  height: 8px;
+  border-radius: 999px;
+  border: 1px solid var(--mj-border-subtle);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mj-brand-primary) 25%, var(--mj-bg-surface)),
+    var(--mj-brand-primary),
+    var(--mj-status-warning),
+    var(--mj-status-error)
+  );
+}
+
+.mj-map-legend-bar--choropleth {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-bg-surface)),
+    color-mix(in srgb, var(--mj-brand-primary) 65%, var(--mj-bg-surface)),
+    var(--mj-brand-primary)
+  );
+}

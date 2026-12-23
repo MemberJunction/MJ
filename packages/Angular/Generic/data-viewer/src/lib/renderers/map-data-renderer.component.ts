@@ -1,8 +1,11 @@
-import { ChangeDetectionStrategy, Component } from '@angular/core';
-import type { DisplayRecord, MapViewConfigSpec } from '@memberjunction/display-core';
+import { ChangeDetectionStrategy, Component, Input } from '@angular/core';
+import type { DisplayRecord, MapViewConfigSpec, MapViewRenderMode } from '@memberjunction/display-core';
+import type { MapGeoResolver } from '@memberjunction/display-core/dom';
 import {
   MapComponent,
   type AfterMarkerSelectEventArgs,
+  type AfterRegionSelectEventArgs,
+  type AfterRenderModeChangeEventArgs,
   type BeforeMarkerSelectEventArgs,
   type StandaloneMapRenderMode,
 } from '@memberjunction/ng-map';
@@ -10,7 +13,7 @@ import { DataViewerRowEventArgs } from '../contracts/data-viewer.events';
 import { BuildRowKey, FilterVisibleSchemaFields } from '../helpers';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
 
-/** L2A Map renderer (`MapViewType`) powered by pure L1A `<mj-map>`. */
+/** L2A Map renderer (`MapViewType`) powered by pure L1A `<mj-map>` and `@memberjunction/geo-maps`. */
 @Component({
   standalone: true,
   selector: 'mj-map-data-renderer',
@@ -23,13 +26,16 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [LongitudeField]="ResolvedLngField"
       [RenderMode]="ResolvedRenderMode"
       [ClusterMarkers]="ResolvedClusterEnabled"
+      [GeoResolver]="GeoResolver ?? undefined"
       [TotalRecordCount]="TotalRowCount || SafeRows.length"
       [SelectedRecordID]="SelectedKeys.length > 0 ? SelectedKeys[0] : null"
       [GetRecordId]="RecordIdFn"
       [GetRecordName]="RecordNameFn"
       [AriaLabel]="AriaLabel"
       (BeforeMarkerSelect)="OnBeforeMarkerSelect($event)"
-      (AfterMarkerSelect)="OnAfterMarkerSelect($event)">
+      (AfterMarkerSelect)="OnAfterMarkerSelect($event)"
+      (AfterRegionSelect)="OnAfterRegionSelect($event)"
+      (AfterRenderModeChange)="OnAfterRenderModeChange($event)">
     </mj-map>
   `,
   styles: [`:host { display: block; width: 100%; height: 100%; min-height: 360px; }`],
@@ -37,8 +43,10 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
 export class MapDataRendererComponent extends BaseDataRendererComponent<MapViewConfigSpec> {
   public readonly ViewTypeName = 'Map' as const;
 
-  public ResolvedLatField = 'latitude';
-  public ResolvedLngField = 'longitude';
+  @Input() public GeoResolver?: MapGeoResolver | null;
+
+  public ResolvedLatField = '__mj_Latitude';
+  public ResolvedLngField = '__mj_Longitude';
 
   public get ResolvedRenderMode(): StandaloneMapRenderMode {
     const mode = this.Config.renderMode;
@@ -66,12 +74,12 @@ export class MapDataRendererComponent extends BaseDataRendererComponent<MapViewC
       this.Config.latitudeField ??
       fields.find((f) => f.SemanticRole === 'latitude')?.Name ??
       fields.find((f) => /lat(itude)?$/i.test(f.Name))?.Name ??
-      'latitude';
+      '__mj_Latitude';
     this.ResolvedLngField =
       this.Config.longitudeField ??
       fields.find((f) => f.SemanticRole === 'longitude')?.Name ??
       fields.find((f) => /(lng|lon|longitude)$/i.test(f.Name))?.Name ??
-      'longitude';
+      '__mj_Longitude';
   }
 
   public OnBeforeMarkerSelect(args: BeforeMarkerSelectEventArgs<MapComponent>): void {
@@ -89,5 +97,26 @@ export class MapDataRendererComponent extends BaseDataRendererComponent<MapViewC
     const rec = (args.Record ?? {}) as DisplayRecord;
     const key = args.RecordID || this.GetRowKey(rec);
     this.AfterRowSelect.emit(new DataViewerRowEventArgs(this, rec, key, -1, false, [key]));
+  }
+
+  public OnAfterRegionSelect(args: AfterRegionSelectEventArgs<MapComponent>): void {
+    const matched = (args.Records ?? []) as DisplayRecord[];
+    this.DrilldownRequested.emit({
+      Label: args.RegionName,
+      AccentColor: 'var(--mj-viz-1)',
+      Filters: [],
+      Records: matched,
+    });
+  }
+
+  public OnAfterRenderModeChange(args: AfterRenderModeChangeEventArgs<MapComponent>): void {
+    const mode = args.NextMode;
+    if (mode === 'point' || mode === 'choropleth' || mode === 'heatmap') {
+      const next: MapViewConfigSpec = {
+        ...this.Config,
+        renderMode: mode as MapViewRenderMode,
+      };
+      this.ConfigChange.emit(next);
+    }
   }
 }

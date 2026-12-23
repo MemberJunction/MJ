@@ -102,14 +102,15 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
     }
 
     @Input()
-    public set Height(value: number | 'fill' | null | undefined) {
-        if (value === 'fill') {
+    public set Height(value: number | 'fill' | 'auto' | null | undefined) {
+        if (value === 'fill' || value === 'auto' || value === null || value === undefined) {
             this._height = 'fill';
         } else if (typeof value === 'number' && Number.isFinite(value)) {
             this._height = Math.max(MIN_HEIGHT_PX, value);
         } else {
-            this._height = DEFAULT_HEIGHT_PX;
+            this._height = 'fill';
         }
+        this.SyncController();
     }
     public get Height(): number | 'fill' {
         return this._height;
@@ -305,6 +306,7 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
             Config: {
                 ...(this._config ?? {}),
                 ...this.BuildL1Config(),
+                height: typeof this._height === 'number' ? this._height : 'auto',
                 hiddenSeries: [...this.hiddenSeries],
                 showDataLabels: this.showDataLabels,
             },

@@ -36,3 +36,4 @@ export * from './engines/cluster-geometry.engine.js';
 export * from './engines/tag-cloud.engine.js';
 export * from './engines/graph-layout.engine.js';
 export * from './engines/hierarchy-layout.engine.js';
+export * from './engines/drilldown-tabs.engine.js';

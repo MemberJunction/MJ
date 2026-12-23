@@ -831,6 +831,64 @@ export class AfterMapPinSelectEventArgs extends MJEventArgs {
   }
 }
 
+export class BeforeMapRegionSelectEventArgs extends MJCancellableEventArgs {
+  public readonly RegionName: string;
+  public readonly GroupBy: string;
+  public readonly RecordCount: number;
+  public readonly Records: readonly Record<string, unknown>[];
+  constructor(
+    source: unknown,
+    regionName: string,
+    groupBy: string,
+    recordCount: number,
+    records: readonly Record<string, unknown>[],
+  ) {
+    super(source);
+    this.RegionName = regionName;
+    this.GroupBy = groupBy;
+    this.RecordCount = recordCount;
+    this.Records = records;
+  }
+}
+
+export class AfterMapRegionSelectEventArgs extends MJEventArgs {
+  public readonly RegionName: string;
+  public readonly GroupBy: string;
+  public readonly RecordCount: number;
+  public readonly Records: readonly Record<string, unknown>[];
+  constructor(
+    source: unknown,
+    regionName: string,
+    groupBy: string,
+    recordCount: number,
+    records: readonly Record<string, unknown>[],
+  ) {
+    super(source);
+    this.RegionName = regionName;
+    this.GroupBy = groupBy;
+    this.RecordCount = recordCount;
+    this.Records = records;
+  }
+}
+
+export class BeforeMapModeChangeEventArgs extends MJCancellableEventArgs {
+  public readonly PreviousMode: string;
+  public readonly NextMode: string;
+  constructor(source: unknown, previousMode: string, nextMode: string) {
+    super(source);
+    this.PreviousMode = previousMode;
+    this.NextMode = nextMode;
+  }
+}
+
+export class AfterMapModeChangeEventArgs extends MJEventArgs {
+  public readonly Mode: string;
+  constructor(source: unknown, mode: string) {
+    super(source);
+    this.Mode = mode;
+  }
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Cluster events
 // ─────────────────────────────────────────────────────────────────────────────

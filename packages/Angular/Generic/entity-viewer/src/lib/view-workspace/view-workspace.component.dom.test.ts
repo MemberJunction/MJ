@@ -2181,4 +2181,40 @@ describe('ViewWorkspaceComponent (DOM)', () => {
     expect(savedConfigs[0].config['chartType']).toBe('donut');
     expect(savedConfigs[0].config['categoryField']).toBe('Status');
   });
+
+  it("restores pre-drilldown view type (Chart) when Clear all dismisses a drilldown filter", () => {
+    const entity = makeEntity();
+    const provider = createFakeProvider();
+    const f = renderComponentFixture(ViewWorkspaceComponent, {
+      imports: [EntityViewerModule],
+      inputs: {
+        Entity: entity,
+        Provider: provider,
+      },
+    });
+    const comp = f.componentInstance as ViewWorkspaceComponent;
+    f.detectChanges(false);
+
+    const selectedViews: string[] = [];
+    const mockViewer = {
+      ActiveViewTypeKey: "chart",
+      GetExportColumns: () => [],
+      SelectViewTypeByName: vi.fn((name: string) => {
+        selectedViews.push(name);
+        mockViewer.ActiveViewTypeKey = name.toLowerCase();
+        return true;
+      }),
+    };
+    (comp as unknown as { entityViewerRef: unknown }).entityViewerRef = mockViewer;
+
+    comp.OnDrilldownToGridRequested({
+      Filters: [],
+      DateRanges: [{ Field: "OrderDate", StartDate: "2025-12-01", EndExclusiveDate: "2026-01-01" }],
+      Label: "2025-12",
+    });
+    expect(selectedViews).toEqual(["Grid"]);
+
+    comp.OnClearAllFilterPills();
+    expect(selectedViews).toEqual(["Grid", "chart"]);
+  });
 });

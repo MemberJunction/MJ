@@ -59,6 +59,7 @@ class QueryRowDetailStub {
 @Component({ standalone: true, selector: 'mj-data-viewer', template: '' })
 class DataViewerStub {
   @Input() Provider: IMetadataProvider | null = null;
+  @Input() GeoResolver: unknown;
   @Input() Schema: unknown = null;
   @Input() Data: unknown = [];
   @Input() DisplayConfiguration: IDisplayConfiguration | null = null;

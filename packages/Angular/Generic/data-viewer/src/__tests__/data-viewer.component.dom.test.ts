@@ -625,4 +625,55 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
 
     expect(dataReqSpy).toHaveBeenCalledTimes(0);
   });
+
+  it("opens color-matched multi-tab drilldown pane below Chart for date buckets and emits SQL DateRanges on Open as Grid Filter", () => {
+    const fixture = TestBed.createComponent(MJDataViewerComponent);
+    const component = fixture.componentInstance;
+    const drillSpy = vi.fn();
+    component.DrilldownRequested.subscribe(drillSpy);
+
+    const orderSchema: IMJDatasetSchema = {
+      Name: "Order Headers",
+      DisplayName: "Order Headers",
+      KeyFields: ["ID"],
+      TitleField: "OrderNumber",
+      Fields: [
+        { Name: "ID", DisplayName: "ID", DataType: "uuid", IsKey: true },
+        { Name: "OrderNumber", DisplayName: "Order Number", DataType: "string", SemanticRole: "title" },
+        { Name: "OrderDate", DisplayName: "Order Date", DataType: "datetime" },
+        { Name: "Total", DisplayName: "Total", DataType: "number" },
+      ],
+    };
+    component.Schema = orderSchema;
+    component.Data = [
+      { ID: "1", OrderNumber: "ORD-1", OrderDate: "2025-12-05T10:00:00Z", Total: 120 },
+      { ID: "2", OrderNumber: "ORD-2", OrderDate: "2025-12-18T12:00:00Z", Total: 240 },
+      { ID: "3", OrderNumber: "ORD-3", OrderDate: "2025-11-10T09:00:00Z", Total: 90 },
+    ];
+    component.ActiveViewType = "Chart";
+    component.DisplayConfiguration = {
+      viewTypeConfigs: [{ viewTypeId: "Chart", config: { chartType: "bar", categoryField: "OrderDate", valueField: "Total", op: "sum", dateBucket: "month" } }],
+    };
+    fixture.detectChanges();
+
+    // Simulate clicking 2025-12 bar then 2025-11 bar -> opens 2 tabs inline below Chart (0 jumps to Grid!)
+    const handler = (component as unknown as { handleRendererDrilldown: (r: unknown) => void }).handleRendererDrilldown.bind(component);
+    handler({ Label: "2025-12", AccentColor: "var(--mj-viz-1)", Filters: [{ Field: "OrderDate", Value: "2025-12" }] });
+    handler({ Label: "2025-11", AccentColor: "var(--mj-viz-2)", Filters: [{ Field: "OrderDate", Value: "2025-11" }] });
+    fixture.detectChanges();
+
+    expect(drillSpy).toHaveBeenCalledTimes(0);
+    expect(component.HasDrilldownTabs).toBe(true);
+    const tabs = fixture.nativeElement.querySelectorAll("[data-testid=drilldown-tab]");
+    expect(tabs.length).toBe(2);
+
+    // Click Open as Grid Filter on active tab (2025-11) -> emits SQL-safe half-open DateRanges!
+    const openGridBtn = fixture.nativeElement.querySelector("[data-testid=chart-drilldown-open-grid-btn]") as HTMLButtonElement;
+    expect(openGridBtn).toBeTruthy();
+    openGridBtn.click();
+    expect(drillSpy).toHaveBeenCalledTimes(1);
+    expect(drillSpy.mock.calls[0][0].DateRanges).toEqual([
+      { Field: "OrderDate", StartDate: "2025-11-01", EndExclusiveDate: "2025-12-01" },
+    ]);
+  });
 });

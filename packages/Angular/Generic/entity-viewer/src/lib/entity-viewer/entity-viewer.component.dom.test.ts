@@ -24,12 +24,14 @@ import { BaseViewTypeDescriptor, type IViewTypeDescriptor, type ViewRelatedRecor
 
 @Component({ standalone: true, selector: 'mj-view-type-switcher', template: '<div class="switcher-stub"></div>' })
 class SwitcherStub { @Input() ActiveViewTypeID: string | null = null; @Input() Entity: EntityInfo | null = null; @Input() Provider: unknown;
+  @Input() GeoResolver: unknown;
   @Output() ViewTypeSelected = new EventEmitter<unknown>(); }
 @Component({ standalone: true, selector: 'mj-recycle-bin-chip', template: '<div class="recycle-stub"></div>' })
 class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string | null = null; }
 @Component({ standalone: true, selector: 'mj-data-viewer', template: '<div class="data-viewer-stub"></div>' })
 class DataViewerStub {
   @Input() Provider: unknown;
+  @Input() GeoResolver: unknown;
   @Input() Schema: unknown;
   @Input() Data: unknown;
   @Input() DisplayConfiguration: unknown;
