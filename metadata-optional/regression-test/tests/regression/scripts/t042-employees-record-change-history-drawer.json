@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "be5b0d61",
-  "RecordedAt": "2026-12-02T00:40:46.713Z",
+  "RecordedAt": "2026-12-21T09:05:42.361Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,7 +14,7 @@
   ],
   "Steps": [
     {
-      "Instruction": "Click Data Explorer to navigate to the Data Explorer app and open the Employees entity.",
+      "Instruction": "We are on the Home page. I will click 'Open Data Explorer' (index 16) to go to Data Explorer.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -22,13 +22,13 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Data Explorer",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-home-dashboard[1]/div[1]/div[1]/div[1]/section[1]/div[1]/div[2]",
+          "Name": "Browse Queries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/div[1]/div[1]/div[1]/section[1]/div[1]/mj-card[3]/button[1]",
           "BoundingBox": {
-            "XMin": 364,
-            "YMin": 581,
-            "XMax": 634,
-            "YMax": 668
+            "XMin": 967,
+            "YMin": 436,
+            "XMax": 1099,
+            "YMax": 469
           }
         }
       },
@@ -42,21 +42,21 @@
       }
     },
     {
-      "Instruction": "We are in Data Explorer. I will type 'Employees' into the 'Search your data...' box [13] to find the Employees entity.",
+      "Instruction": "Data Explorer is loaded. I will type 'Employees' into the left sidebar filter box (index 13) to find the Employees entity.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "type",
         "Text": "Employees",
-        "PressEnter": true,
+        "PressEnter": false,
         "Target": {
           "Role": "textbox",
-          "Name": "Search your data...",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/mj-surface[1]/div[1]/input[1]",
+          "Name": "Filter 816 entities or views...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[1]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 504,
-            "YMin": 222,
-            "XMax": 777,
-            "YMax": 273
+            "XMin": 10,
+            "YMin": 104,
+            "XMax": 269,
+            "YMax": 134
           }
         }
       },
@@ -67,21 +67,21 @@
       }
     },
     {
-      "Instruction": "The Employees card [28] is visible under Admin (Deprecated). I will click it to open the Employees entity grid.",
+      "Instruction": "The sidebar filter shows 'Employees' (index 23). I will click it to open the Employees entity grid.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "mj-card",
+          "Role": "button",
           "Name": "A list of employees across all units of your organization",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[1]/div[3]/div[1]/div[1]/div[1]/mj-card[1]/div[2]/div[1]/mj-card[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-explorer-navigation-panel[1]/div[1]/div[1]/div[3]/div[2]/div[1]/div[2]/div[1]",
           "BoundingBox": {
-            "XMin": 141,
-            "YMin": 434,
-            "XMax": 393,
-            "YMax": 491
+            "XMin": 36,
+            "YMin": 368,
+            "XMax": 269,
+            "YMax": 396
           }
         }
       },
@@ -95,7 +95,7 @@
       }
     },
     {
-      "Instruction": "We are on the Employees grid. I will type 'Castillo' into the 'Filter records...' box [14] to find Avery Castillo.",
+      "Instruction": "The Employees grid has finished loading (121 records). I will type 'Castillo' into the quick filter box (index 26) to find Avery Castillo.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -103,13 +103,13 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 491,
-            "YMin": 121,
-            "XMax": 1091,
-            "YMax": 159
+            "XMin": 712,
+            "YMin": 68,
+            "XMax": 1132,
+            "YMax": 99
           }
         }
       },
@@ -120,21 +120,21 @@
       }
     },
     {
-      "Instruction": "Avery Castillo is visible in row [40]. I will click row [40] to open the record preview.",
+      "Instruction": "The quick filter 'Castillo' has narrowed the grid to 2 rows, with Avery Castillo at index 50. I will click that row to open its preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "row",
-          "Name": "AB791C20-21AD-4D77-862D-D629FB641C8B\nAvery\nCastillo\nDirector of Data\navery.castillo@aurora-analytics.example\n555-0101\nAv",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[5]",
+          "Role": "link",
+          "Name": "brooke.nakamura@aurora-analytics.example",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[1]/div[6]/span[1]/a[1]",
           "BoundingBox": {
-            "XMin": 50,
-            "YMin": 566,
-            "XMax": 1450,
-            "YMax": 606
+            "XMin": 951,
+            "YMin": 330,
+            "XMax": 1215,
+            "YMax": 348
           }
         }
       },
@@ -145,26 +145,15 @@
       }
     },
     {
-      "Instruction": "The Avery Castillo preview panel is open on the right. I will click 'Open Full Record' [88] to load the full record form.",
+      "Instruction": "The preview drawer for Avery Castillo is open on the right. I will click 'Open full record' (index 63) to open the full record form.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
@@ -173,7 +162,7 @@
       }
     },
     {
-      "Instruction": "The full record form for Avery Castillo is loaded. I will click the history (clock) button [17] ('1 version(s) tracked') in the form toolbar to open the Record Changes timeline drawer.",
+      "Instruction": "The Avery Castillo record is now loaded. I will click the history (clock) button (index 18, '1 version(s) tracked') in the form toolbar to open the Record Changes drawer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -198,7 +187,7 @@
       }
     },
     {
-      "Instruction": "The Record Changes History drawer is open, showing the timeline and filter pills ('All' and 'Creates 1'). I have reached the 'history-filter-pills' checkpoint. I will click the 'Creates 1' pill [38] t",
+      "Instruction": "The Record Changes History drawer is open with filter pills 'All' (index 36) and 'Creates 1' (index 37). I have reached the 'history-filter-pills' checkpoint. I will click 'Creates 1' to filter the ti",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -223,7 +212,7 @@
       }
     },
     {
-      "Instruction": "The '+ Creates 1' filter pill is now active. I will click 'All' [37] to restore the full timeline, and then click the 'CREATED Record created' entry [42] to expand it and check for a Restore action.",
+      "Instruction": "The Record Changes History drawer is open with filter pills 'All' (index 36) and 'Creates 1' (index 37). I have reached the 'history-filter-pills' checkpoint. I will click 'Creates 1' to filter the ti",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -243,12 +232,39 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The '+ Creates 1' filter pill is now active. I will click 'All' [37] to restore the full timeline, and then click the 'CREATED Record created' entry [42] to expand it and check for a Restore action.",
+      "Instruction": "The Creates pill was clicked and All restored; the timeline shows the full list again. Now I need to find a Restore action on the 'Record created' entry. I'll expand its chevron to reveal available ac",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Minimize",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]/div[4]/div[2]/button[3]",
+          "BoundingBox": {
+            "XMin": 1205,
+            "YMin": 129,
+            "XMax": 1231,
+            "YMax": 155
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      },
+      "CheckpointsSeen": [
+        "history-filter-pills"
+      ]
+    },
+    {
+      "Instruction": "The AI Assistant popup opened over the Record Changes History drawer. I will minimize it (index 41) so I can interact with the Record Changes History drawer.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -256,7 +272,31 @@
         "ClickCount": 1,
         "Target": {
           "Role": "div",
-          "Name": "CREATED\nRecord created\nSY\nSystem\n12:06 AM\nInternal\nCOMPLETE",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/mj-chat-agents-overlay[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 1218,
+            "YMin": 658,
+            "XMax": 1238,
+            "YMax": 678
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The AI Assistant is minimized. I will click on the 'CREATED Record created' entry (index 40) to expand it and see if a Restore action is available.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "CREATED\nRecord created\nSY\nSystem\n7:48 AM\nInternal\nCOMPLETE",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-record-changes[1]/mj-slide-panel[1]/div[2]/div[3]/div[1]/div[3]/div[1]/div[2]/div[1]",
           "BoundingBox": {
             "XMin": 581,
@@ -268,11 +308,28 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The 'All' filter pill is active and the 'CREATED Record created' entry is expanded, showing no Restore action (since it is only the initial creation). This satisfies the 'restore-preview' checkpoint. ",
+      "Instruction": "Scroll down inside the Record Changes History drawer to check for a Restore button on the expanded entry.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288,
+        "PointX": 896,
+        "PointY": 504
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "I scrolled to the bottom of the expanded 'Record created' entry and confirmed there is no Restore button (only the initial creation exists). Thus 'restore-preview' is satisfied by this empty-state/no-",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -306,7 +363,6 @@
   ],
   "EndCheckpoints": [
     "version-label-wizard",
-    "history-filter-pills",
     "restore-preview"
   ]
 }

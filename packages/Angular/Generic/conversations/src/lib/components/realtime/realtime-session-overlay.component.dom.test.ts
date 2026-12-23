@@ -812,6 +812,48 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(calls).toEqual(['StartScreenShare:any']);
     });
 
+    it('expands a compact floating call while a ScreenShare prompt is asked and restores compact when declined', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeScreenShareChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+
+      channel.Model.Ask('Need to inspect the error message.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Share your screen');
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Need to inspect the error message.');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
+    });
+
+    it('expands a compact floating call while a Camera prompt is asked and restores compact when dismissed', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeCameraChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+
+      channel.Model.Ask('Show me the device label.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="Camera"]')?.textContent).toContain('Turn on camera');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
+    });
+
     it('consolidates floating call identity, permission, preview and stop without minimizing the shared session', async () => {
       const { f, host, control, calls, sources$ } = await renderWithCapture(new RealtimeScreenShareChannel(), {
         ...REALTIME_CAPTURES_OFF, Screen: { Status: 'on', Stream: emptyStream('tab'), Surface: 'tab' },
@@ -2899,6 +2941,75 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
           value: originalMatchMedia,
         });
       }
+    });
+  });
+
+  describe('Chrome="bar" (compact horizontal bar)', () => {
+    it('renders .call-overlay--bar with mini orb, agent name, audio meter, caption/status, mute, expand, and end controls', async () => {
+      const session = fakeSession();
+      session.active$.next(true);
+      session.state$.next('listening');
+
+      const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: session.service },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        inputs: { Chrome: 'bar', AgentName: 'Sage', ShowExpandButton: true },
+        autoDetect: true,
+      });
+      await settle();
+
+      expect(query(f, '.call-overlay--bar')).not.toBeNull();
+      expect(query(f, '.call-main')).toBeNull();
+      expect(query(f, '.call-bar__orb')).not.toBeNull();
+      expect(query(f, '.call-bar__agent')?.textContent?.trim()).toBe('Sage');
+      expect(query(f, 'mj-audio-meter.call-bar__meter')).not.toBeNull();
+      expect(query(f, '.call-bar__caption')?.textContent?.trim()).toBe('Listening');
+
+      session.captions$.next([{ Role: 'Assistant', Text: 'Click the applications switcher in the top left.' }]);
+      await settle();
+      expect(query(f, '.call-bar__caption')?.textContent?.trim()).toBe('Click the applications switcher in the top left.');
+
+      const expanded = vi.fn();
+      const ended = vi.fn();
+      f.componentInstance.ExpandRequested.subscribe(expanded);
+      f.componentInstance.Ended.subscribe(ended);
+
+      click(f, 'button[title="Open full Sage view"]');
+      expect(expanded).toHaveBeenCalledTimes(1);
+
+      click(f, 'button[title="Stop voice guide"]');
+      await settle();
+      expect(ended).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides the expand button unless ShowExpandButton is true and projects [mjRealtimeBarActions]', async () => {
+      const session = fakeSession();
+      session.active$.next(true);
+
+      @Component({
+        standalone: true,
+        imports: [RealtimeSessionOverlayComponent],
+        template: `
+          <mj-realtime-session-overlay Chrome="bar" AgentName="Sage">
+            <button mjRealtimeBarActions type="button" class="projected-show-me">Show me</button>
+          </mj-realtime-session-overlay>
+        `,
+      })
+      class BarHostComponent {}
+
+      const f = renderComponentFixture(BarHostComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: session.service },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        autoDetect: true,
+      });
+      await settle();
+
+      expect(query(f, 'button[title="Open full Sage view"]')).toBeNull();
+      expect(query(f, '.projected-show-me')?.textContent?.trim()).toBe('Show me');
     });
   });
 });

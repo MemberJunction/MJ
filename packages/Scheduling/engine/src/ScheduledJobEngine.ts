@@ -8,10 +8,10 @@ import { v4 as uuidv4 } from 'uuid';
 import { Subscription } from 'rxjs';
 import {
     UserInfo,
-    Metadata,
     IMetadataProvider,
     LogError,
     LogStatusEx,
+    LogWarning,
     IsVerboseLoggingEnabled,
     LocalCacheManager,
     RLSSessionContext,
@@ -19,13 +19,17 @@ import {
     type DatabaseProviderBase
 } from '@memberjunction/core';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
-import { BaseSingleton, MJGlobal, ToEpochMs, UUIDsEqual, UUIDSet } from '@memberjunction/global';
-import { ScheduledJobResult, NotificationChannel } from '@memberjunction/scheduling-base-types';
+import { BaseSingleton, MJGlobal, ToEpochMs, UUIDMap, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { ScheduledJobResult, NotificationChannel, NotificationContent } from '@memberjunction/scheduling-base-types';
 import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 import { BaseScheduledJob, ScheduledJobExecutionContext } from './BaseScheduledJob';
 import { DecideMissedRun } from './MissedRunPolicy';
 import { CronExpressionHelper } from './CronExpressionHelper';
 import { NotificationManager } from './NotificationManager';
+import {
+    SCHEDULED_JOBS_CHANGED_CHANNEL,
+    ParseScheduledJobChangeMessage,
+} from './ScheduledJobChangeChannel';
 
 /**
  * Bookkeeping for one execution started by {@link SchedulingEngine.DispatchScheduledJobs}, shared
@@ -36,6 +40,9 @@ interface DispatchedExecution {
     /** Set by whichever of the two records the outcome first; the other leaves the statistics alone. */
     OutcomeRecorded: boolean;
 }
+
+/** The columns that decide when a job runs next. */
+type JobSchedule = Pick<MJScheduledJobEntity, 'CronExpression' | 'Timezone' | 'NextRunAt' | 'MissedRunPolicy'>;
 
 /**
  * Engine for managing scheduled job execution
@@ -76,6 +83,11 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
     private pollingTimer?: NodeJS.Timeout;
     private isPolling: boolean = false;
+    private isStartingPolling: boolean = false;
+    private startPollingPromise: Promise<void> | null = null;
+    private startPollingGeneration: number = 0;
+    private pollInFlight: boolean = false;
+    private pollPending: boolean = false;
 
     /** The running poll callback, kept so a due-time change can re-arm the timer for it (#6217). */
     private pollTick?: () => Promise<void>;
@@ -83,7 +95,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     /**
      * One driver instance per DriverClass, used only to ask work-gated drivers when their work is
      * due ({@link BaseScheduledJob.NextWorkDueAt}). Runs still get a fresh instance each.
-     * `null` records a DriverClass that does not resolve.
+     * `null` records a registered driver that could not be constructed. A DriverClass with no
+     * registration is never recorded: its driver can still be registered later.
      */
     private readonly gateDrivers = new Map<string, BaseScheduledJob | null>();
 
@@ -117,6 +130,24 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      */
     public JobReconcileIntervalMs: number = 5 * 60_000;
 
+    /**
+     * How long a due job whose driver this process does not have is left alone before that is recorded
+     * as a failed run (#7922). An upgrade or an Open App install writes job rows before the code with
+     * their drivers is live, so a missing driver is first assumed to be on its way. Default 6 hours: the
+     * deployment that reported this took 4, with one failed code deploy in between. The check runs on
+     * polling ticks, so the record can come up to {@link WorkGateRefreshMs} later than this.
+     */
+    public MissingDriverGraceMs: number = 6 * 60 * 60_000;
+
+    /** IDs of the jobs already logged as having no driver here, so each is logged once, not per tick. */
+    private readonly missingDriverLogged = new UUIDSet();
+
+    /**
+     * For each job, the occurrence (its NextRunAt, in ms) whose missing driver is already settled, so
+     * later ticks do not ask the database again. Only an optimization: the run row is the real record.
+     */
+    private readonly missingDriverSettled = new UUIDMap<number>();
+
     /** When the last reconcile check ran, and what it saw. */
     private _lastReconcileAt = 0;
     private _jobTableSnapshot?: { Count: number; MaxUpdatedAt: string | null };
@@ -129,6 +160,24 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * only on full service shutdown; the internal "all jobs removed" stop keeps it alive.
      */
     private _jobsChangedSubscription?: Subscription;
+
+    /** Cross-process pub/sub subscription state for {@link SCHEDULED_JOBS_CHANGED_CHANNEL}. */
+    private _crossProcessSubscribed: boolean = false;
+    private _crossProcessSubGeneration: number = 0;
+    private _unsubscribeCrossProcessChanges?: () => void;
+    private _crossProcessReloadInFlight: boolean = false;
+    private _crossProcessReloadPending: boolean = false;
+    private _crossProcessRetryTimer?: ReturnType<typeof setTimeout>;
+    private _crossProcessRetryCount: number = 0;
+
+    /** First wait before a failed subscribe or peer reload is tried again; doubles on each failure. */
+    private static readonly CROSS_PROCESS_RETRY_BASE_MS = 5_000;
+
+    /** Longest wait between those retries. */
+    private static readonly CROSS_PROCESS_RETRY_MAX_MS = 5 * 60_000;
+
+    /** Job IDs whose NextRunAt seed sproc is currently in flight, preventing concurrent duplicate seeds. */
+    private readonly seedingJobIds = new UUIDSet();
 
     /**
      * The user context polling was started with. Retained so the {@link JobsChanged$} handler
@@ -245,10 +294,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
     /**
      * When false, DispatchScheduledJobs becomes a no-op. Set false in StopPolling
-     * BEFORE snapshotting inflightJobPromises for shutdown drain, so no new
-     * entries sneak in during the shutdown window.
+     * BEFORE draining active dispatches and snapshotting inflightJobPromises for shutdown drain.
      */
     private acceptingDispatches: boolean = true;
+
+    /** In-progress DispatchScheduledJobs passes, awaited by shutdown drain before snapshotting in-flight jobs. */
+    private activeDispatchPromises: Set<Promise<unknown>> = new Set();
 
     // ========================================================================
     // DELEGATED METADATA PROPERTIES AND METHODS
@@ -391,11 +442,44 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      *
      * @param contextUser - User context for execution
      */
-    public async StartPolling(contextUser: UserInfo): Promise<void> {
-        return RLSSessionContext.Instance.RunWithUser(contextUser, () => this.startPollingInScope(contextUser));
+    public StartPolling(contextUser: UserInfo): Promise<void> {
+        if (this.isPolling) {
+            this.log('Polling already started');
+            return Promise.resolve();
+        }
+        if (this.startPollingPromise) {
+            this.log('Polling startup already in progress');
+            return this.startPollingPromise;
+        }
+        if (this.isStartingPolling) {
+            return Promise.resolve();
+        }
+
+        const generation = ++this.startPollingGeneration;
+        this.isStartingPolling = true;
+        const startPromise = (async () => {
+            try {
+                await RLSSessionContext.Instance.RunWithUser(contextUser, () =>
+                    this.startPollingInScope(contextUser, generation)
+                );
+            } finally {
+                // A startup that StopPolling cancelled must not clear the state of a newer one.
+                if (generation === this.startPollingGeneration) {
+                    this.clearStartingState();
+                }
+            }
+        })();
+        this.startPollingPromise = startPromise;
+        return startPromise;
     }
 
-    private async startPollingInScope(contextUser: UserInfo): Promise<void> {
+    /** Marks no startup as running, so the next StartPolling begins a new one. */
+    private clearStartingState(): void {
+        this.isStartingPolling = false;
+        this.startPollingPromise = null;
+    }
+
+    private async startPollingInScope(contextUser: UserInfo, generation: number): Promise<void> {
         if (this.isPolling) {
             this.log('Polling already started');
             return;
@@ -405,12 +489,19 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // Order: Config first (so this.ScheduledJobs is populated), then
         // initializeNextRunTimes / cleanupStaleLocks / permission probe.
         await this.Config(false, contextUser);
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while loading: do not subscribe or write anything after shutdown.
+        }
 
         // Retain the context user and subscribe to job-change notifications BEFORE the
         // zero-jobs early-return below, so that if polling is suspended at boot (no active
         // jobs), a later activation still fires JobsChanged$ and wakes the timer.
         this._pollingContextUser = contextUser;
         this.ensureJobChangeSubscription();
+        await this.ensureCrossProcessJobChangeSubscription();
+        if (generation !== this.startPollingGeneration) {
+            return; // Stopped while subscribing: write nothing after shutdown.
+        }
 
         await this.initializeNextRunTimes(contextUser);
         await this.cleanupStaleLocks(contextUser);
@@ -423,11 +514,22 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
 
         this.warnAboutHighFrequencyJobs();
         await this.prepareWorkGates(contextUser);
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
+        // Jobs activated after initializeNextRunTimes ran have no due time yet.
+        await this.seedNextRunAtForActivatedJobs();
         this.UpdatePollingInterval();
+
+        if (generation !== this.startPollingGeneration) {
+            return;
+        }
 
         this.isPolling = true;
         this.acceptingDispatches = true;
         this.hasInitialized = true;
+        this.pollInFlight = false;
+        this.pollPending = false;
 
         const poll = async () => {
             // Re-arm IMMEDIATELY — load-bearing invariant. The next poll fires
@@ -441,52 +543,75 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     this.StopPolling().catch(err => this.logError('Error during StopPolling', err));
                     return;
                 }
+                if (this.pollingTimer) {
+                    clearTimeout(this.pollingTimer);
+                }
                 this.pollingTimer = setTimeout(poll, interval);
             }
 
-            // Bind the scheduler's explicit system user into RLSSessionContext for the full
-            // tick (reconcile, work gates, lease SQL, and job driver execution) so every
-            // database statement inside scheduled jobs carries an explicit RLS stamp.
-            await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
-                // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
-                // paused, removed or moved without a cache event must be reloaded before the due check reads it.
-                try {
-                    await this.ReconcileJobsIfDue(contextUser);
-                } catch (error) {
-                    this.logError('Error during scheduled job reconcile', error);
-                }
+            // Coalesce overlapping timer callbacks so two poll bodies never interleave
+            // ReconcileJobsIfDue or DispatchScheduledJobs.
+            if (this.pollInFlight) {
+                this.pollPending = true;
+                return;
+            }
 
-                // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
-                await this.prepareWorkGates(contextUser);
+            this.pollInFlight = true;
+            try {
+                do {
+                    this.pollPending = false;
+                    // Bind the scheduler's explicit system user into RLSSessionContext for the full
+                    // tick (reconcile, work gates, lease SQL, and job driver execution) so every
+                    // database statement inside scheduled jobs carries an explicit RLS stamp.
+                    await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
+                        // Reconcile before dispatching (#4822): the timer wakes exactly at a job's due time, so a job
+                        // paused, removed or moved without a cache event must be reloaded before the due check reads it.
+                        try {
+                            await this.ReconcileJobsIfDue(contextUser);
+                        } catch (error) {
+                            this.logError('Error during scheduled job reconcile', error);
+                        }
 
-                try {
-                    const result = await this.DispatchScheduledJobs(contextUser);
-                    if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
-                        // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
-                        // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
-                        LogStatusEx({
-                            message:
-                                `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
-                                `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
-                                `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
-                            verboseOnly: true,
-                        });
-                    }
-                } catch (error) {
-                    this.logError('Error during DispatchScheduledJobs', error);
-                    // No fallback timer needed — re-arm at top of function already
-                    // scheduled the next poll before any await could fire.
-                }
+                        // Re-read gate state that has gone stale (cheap when it has not), before due checks use it.
+                        await this.prepareWorkGates(contextUser);
 
-                // The timer armed at the top used the interval from before this tick's dispatch. Now that
-                // the tick has moved NextRunAt values on, arm it for the next due time instead (#6217).
-                this.rearmPollingTimer();
-            });
+                        try {
+                            const result = await this.DispatchScheduledJobs(contextUser);
+                            if (result.swept > 0 || result.dispatched > 0 || result.lockedOut > 0 || result.skippedAtCapacity > 0) {
+                                // Per-tick dispatch bookkeeping — verbose-only. The actual job runs are shown by the
+                                // always-on ▶️ Starting / ✅ Completed lines; this batch summary is just internal detail.
+                                LogStatusEx({
+                                    message:
+                                        `📅 Scheduled Jobs: swept=${result.swept}, dispatched=${result.dispatched}, ` +
+                                        `lockedOut=${result.lockedOut}, skippedAtCapacity=${result.skippedAtCapacity}, ` +
+                                        `inflight=${this.inflightJobPromises.size}/${this.MaxConcurrentJobs}`,
+                                    verboseOnly: true,
+                                });
+                            }
+                        } catch (error) {
+                            this.logError('Error during DispatchScheduledJobs', error);
+                            // No fallback timer needed — re-arm at top of function already
+                            // scheduled the next poll before any await could fire.
+                        }
+
+                        // The timer armed at the top used the interval from before this tick's dispatch. Now that
+                        // the tick has moved NextRunAt values on (or a cross-process reload updated jobs mid-tick),
+                        // recompute and arm it for the next due time instead (#6217).
+                        this.UpdatePollingInterval();
+                        this.rearmPollingTimer();
+                    });
+                } while (this.pollPending && this.isPolling);
+            } finally {
+                this.pollInFlight = false;
+            }
         };
         this.pollTick = poll;
 
         // First poll fires on the timer (not immediate) so observers can stop
         // us between StartPolling returning and the first poll firing.
+        if (this.pollingTimer) {
+            clearTimeout(this.pollingTimer);
+        }
         this.pollingTimer = setTimeout(poll, this.ActivePollingInterval ?? 60_000);
         this.log('Started scheduled job polling');
 
@@ -512,6 +637,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             return false;
         }
         this._lastReconcileAt = now;
+        if (!this._crossProcessSubscribed && this._jobTableSnapshot) {
+            void this.ensureCrossProcessJobChangeSubscription();
+        }
 
         const rv = new RunView(this.Base.RunViewProviderToUse);
         const result = await rv.RunView<{ ID: string; __mj_UpdatedAt: Date | string | null }>({
@@ -560,38 +688,83 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param opts.maxWaitMs - Bound the wait (only meaningful with waitForInflight)
      */
     public async StopPolling(opts?: { waitForInflight?: boolean; maxWaitMs?: number }): Promise<void> {
+        // Cancel a startup in progress; a later StartPolling begins a fresh one.
+        this.startPollingGeneration++;
+        this.clearStartingState();
+
         // Full service shutdown (ScheduledJobsService.Stop passes waitForInflight) releases the
         // job-change listener. The internal "all jobs removed" stop passes NO opts and
         // deliberately keeps the subscription alive so a later activation re-wakes polling.
-        // This runs before the isPolling guard so an already-suspended engine still tears down.
         if (opts?.waitForInflight) {
             this.releaseJobChangeSubscription();
         }
 
-        if (!this.isPolling) return;
+        const wasPolling = this.isPolling;
+        if (wasPolling || opts?.waitForInflight) {
+            // Order matters: block new dispatches BEFORE draining active dispatches and inflight jobs.
+            this.acceptingDispatches = false;
+            this.isPolling = false;
+            this.pollPending = false;
 
-        // Order matters: block new dispatches BEFORE snapshotting inflight.
-        this.acceptingDispatches = false;
-        this.isPolling = false;
-
-        if (this.pollingTimer) {
-            clearTimeout(this.pollingTimer);
-            this.pollingTimer = undefined;
+            if (this.pollingTimer) {
+                clearTimeout(this.pollingTimer);
+                this.pollingTimer = undefined;
+            }
+            if (wasPolling) {
+                this.log('Stopped scheduled job polling');
+            }
         }
-        this.log('Stopped scheduled job polling');
 
-        if (opts?.waitForInflight && this.inflightJobPromises.size > 0) {
+        if (!opts?.waitForInflight) {
+            return;
+        }
+
+        const deadlineMs = opts.maxWaitMs ? Date.now() + opts.maxWaitMs : undefined;
+
+        // Wait for any in-progress dispatch pass to observe acceptingDispatches=false and finish
+        // releasing locks before snapshotting inflightJobPromises.
+        if (this.activeDispatchPromises.size > 0) {
+            const dispatches = [...this.activeDispatchPromises.values()];
+            this.log(`Waiting for ${dispatches.length} active dispatch pass(es) to finish...`);
+            await this.awaitAllSettledWithDeadline(dispatches, deadlineMs);
+        }
+
+        if (this.inflightJobPromises.size > 0) {
             const promises = [...this.inflightJobPromises.values()];
             this.log(`Waiting for ${promises.length} in-flight job(s) to settle...`);
-            if (opts.maxWaitMs) {
-                await Promise.race([
-                    Promise.allSettled(promises),
-                    new Promise<void>(resolve => setTimeout(resolve, opts.maxWaitMs))
-                ]);
-            } else {
-                await Promise.allSettled(promises);
-            }
+            await this.awaitAllSettledWithDeadline(promises, deadlineMs);
             this.log(`Shutdown wait complete`);
+        }
+    }
+
+    /**
+     * Await all promises to settle, optionally bounded by a wall-clock deadline.
+     * @private
+     */
+    private async awaitAllSettledWithDeadline(promises: Promise<unknown>[], deadlineMs?: number): Promise<void> {
+        if (promises.length === 0) {
+            return;
+        }
+        if (deadlineMs === undefined) {
+            await Promise.allSettled(promises);
+            return;
+        }
+        const remaining = deadlineMs - Date.now();
+        if (remaining <= 0) {
+            return;
+        }
+        let timer: NodeJS.Timeout | undefined;
+        try {
+            await Promise.race([
+                Promise.allSettled(promises),
+                new Promise<void>(resolve => {
+                    timer = setTimeout(resolve, remaining);
+                }),
+            ]);
+        } finally {
+            if (timer) {
+                clearTimeout(timer);
+            }
         }
     }
 
@@ -642,10 +815,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
         this.warnAboutHighFrequencyJobs();
 
-        // If polling is stopped and we now have jobs, restart it
-        if (!this.isPolling && this.ScheduledJobs.length > 0) {
+        // If polling is stopped and not starting, and we now have jobs, restart it; otherwise seed newly
+        // activated jobs and re-arm the sleep timer so earlier schedules wake promptly.
+        if (!this.isPolling && !this.isStartingPolling && this.ScheduledJobs.length > 0) {
             console.log(`📅 Scheduled Jobs: Jobs detected, starting polling`);
-            this.StartPolling(contextUser);
+            await this.StartPolling(contextUser);
+        } else if (this.isPolling) {
+            await this.seedNextRunAtForActivatedJobs();
+            this.UpdatePollingInterval();
+            this.rearmPollingTimer();
         }
     }
 
@@ -665,12 +843,144 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
+     * Subscribes once (engine lifetime) to {@link SCHEDULED_JOBS_CHANGED_CHANNEL} on the shared
+     * storage provider so saves and deletes from other processes trigger an immediate reload and
+     * timer re-arm regardless of whether any cached RunView slot exists in Redis.
+     */
+    private async ensureCrossProcessJobChangeSubscription(): Promise<void> {
+        if (this._crossProcessSubscribed) {
+            return;
+        }
+        const storage = this.Base.ProviderToUse?.LocalStorageProvider;
+        if (
+            !storage?.SharedAcrossProcesses ||
+            storage.IsPubSubEnabled !== true ||
+            typeof storage.SubscribeToChannel !== 'function'
+        ) {
+            return;
+        }
+
+        this._crossProcessSubscribed = true;
+        const generation = this._crossProcessSubGeneration;
+        try {
+            const unsubscribe = await storage.SubscribeToChannel(
+                SCHEDULED_JOBS_CHANGED_CHANNEL,
+                (message: string) => this.onCrossProcessJobChangeMessage(message)
+            );
+            if (generation !== this._crossProcessSubGeneration) {
+                unsubscribe();
+                return;
+            }
+            this._unsubscribeCrossProcessChanges = unsubscribe;
+            this._crossProcessRetryCount = 0;
+            this.log('Subscribed to cross-process scheduled job change channel');
+        } catch (error) {
+            LogWarning(
+                `[ScheduledJobEngine] Could not subscribe to cross-process job change channel ` +
+                `(${error instanceof Error ? error.message : String(error)}); will retry`,
+                'Cache'
+            );
+            if (generation === this._crossProcessSubGeneration) {
+                this._crossProcessSubscribed = false;
+                this.scheduleCrossProcessRetry();
+            }
+        }
+    }
+
+    /**
+     * Tries again, after a growing delay, to subscribe (when not subscribed) and to reload the
+     * jobs, which picks up changes announced in the meantime. Has its own timer because polling
+     * ticks stop when there are no active jobs. At most one retry waits at a time.
+     */
+    private scheduleCrossProcessRetry(): void {
+        clearTimeout(this._crossProcessRetryTimer);
+        const delay = Math.min(
+            SchedulingEngine.CROSS_PROCESS_RETRY_BASE_MS * 2 ** this._crossProcessRetryCount,
+            SchedulingEngine.CROSS_PROCESS_RETRY_MAX_MS
+        );
+        this._crossProcessRetryCount++;
+        this._crossProcessRetryTimer = setTimeout(() => void this.retryCrossProcessSync(), delay);
+    }
+
+    private async retryCrossProcessSync(): Promise<void> {
+        await this.ensureCrossProcessJobChangeSubscription();
+        if (this._crossProcessSubscribed) {
+            await this.handleCrossProcessJobChange();
+        }
+    }
+
+    /**
+     * Handles an inbound message from {@link SCHEDULED_JOBS_CHANGED_CHANNEL}. Ignores self-echo
+     * from this process and coalesces peer changes into a serialized database reload + timer re-arm.
+     */
+    private async onCrossProcessJobChangeMessage(raw: string): Promise<void> {
+        const parsed = ParseScheduledJobChangeMessage(raw, MJGlobal.Instance.ProcessUUID);
+        if (parsed === 'own') {
+            return;
+        }
+        this.log(`Received cross-process scheduled job ${parsed.Action}${parsed.JobID ? ` (${parsed.JobID})` : ''}; reloading`);
+        await this.handleCrossProcessJobChange();
+    }
+
+    /**
+     * Coalesces concurrent cross-process job change notifications into serialized full reloads so
+     * every committed peer change is observed without overlapping Config(true) passes.
+     */
+    private async handleCrossProcessJobChange(): Promise<void> {
+        if (this._crossProcessReloadInFlight) {
+            this._crossProcessReloadPending = true;
+            return;
+        }
+        this._crossProcessReloadInFlight = true;
+        try {
+            do {
+                this._crossProcessReloadPending = false;
+                const contextUser = this._pollingContextUser;
+                if (!contextUser) {
+                    return;
+                }
+                const generation = this._crossProcessSubGeneration;
+                let reloaded = false;
+                try {
+                    await RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
+                        await this.Config(true, contextUser);
+                        reloaded = this.Base.LastJobLoadSucceeded;
+                        await this.onBaseJobsChanged();
+                    });
+                } catch (error) {
+                    this.logError('Error reloading scheduled jobs after cross-process change notification', error);
+                }
+                if (generation !== this._crossProcessSubGeneration) {
+                    return;
+                }
+                if (reloaded) {
+                    this._crossProcessRetryCount = 0;
+                } else {
+                    this.scheduleCrossProcessRetry();
+                }
+            } while (this._crossProcessReloadPending && this._pollingContextUser);
+        } finally {
+            this._crossProcessReloadInFlight = false;
+        }
+    }
+
+    /**
      * Tear down the job-change subscription. Called only on full service shutdown.
      */
     private releaseJobChangeSubscription(): void {
         if (this._jobsChangedSubscription) {
             this._jobsChangedSubscription.unsubscribe();
             this._jobsChangedSubscription = undefined;
+        }
+        this._crossProcessSubGeneration++;
+        this._crossProcessSubscribed = false;
+        this._crossProcessReloadPending = false;
+        clearTimeout(this._crossProcessRetryTimer);
+        this._crossProcessRetryTimer = undefined;
+        this._crossProcessRetryCount = 0;
+        if (this._unsubscribeCrossProcessChanges) {
+            this._unsubscribeCrossProcessChanges();
+            this._unsubscribeCrossProcessChanges = undefined;
         }
         for (const subscription of this.gateSubscriptions.values()) {
             subscription.unsubscribe();
@@ -701,7 +1011,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 await this.seedNextRunAtForActivatedJobs();
             }
 
-            if (!this.isPolling && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
+            // Without the subscription the engine has been shut down, and must stay stopped.
+            const canRestart = !this.isPolling && !this.isStartingPolling && !!this._jobsChangedSubscription;
+            if (canRestart && this.ScheduledJobs.length > 0 && this._pollingContextUser) {
                 console.log(`📅 Scheduled Jobs: Job activated, starting polling`);
                 await this.StartPolling(this._pollingContextUser);
             } else {
@@ -734,33 +1046,79 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         this.pollingTimer = setTimeout(this.pollTick, interval);
     }
 
+    /** The DriverClass of a job's type, or an empty string when the type is not loaded or names none. */
+    private driverClassOf(job: Pick<MJScheduledJobEntity, 'JobTypeID'>): string {
+        return this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID))?.DriverClass?.trim() ?? '';
+    }
+
     /**
-     * The driver instance for a job's type, used only for work-gate questions; null when the type
-     * or its DriverClass does not resolve.
+     * Why this process cannot run a job, or `null` when it can: the job's type is loaded here and a
+     * class is registered for its DriverClass.
+     *
+     * Every path that could start a job asks this before it takes the job's lock (#7922). A job it
+     * names a reason for belongs to another server, or to this one after its next deploy, so nothing
+     * about it may change here: no lock, no run row, no move of NextRunAt.
+     */
+    public MissingDriverReason(job: Pick<MJScheduledJobEntity, 'JobTypeID'>): string | null {
+        const driverClass = this.driverClassOf(job);
+        if (!driverClass) {
+            // Answered here and not by the factory, which reads an absent key as "any driver will do".
+            return `Job type ${job.JobTypeID} is not loaded on this server, or has no DriverClass.`;
+        }
+        return MJGlobal.Instance.ClassFactory.GetRegistration(BaseScheduledJob, driverClass)
+            ? null
+            : `Driver '${driverClass}' is not registered on this server.`;
+    }
+
+    /**
+     * A new driver instance for a job.
+     * @throws when the driver is missing ({@link MissingDriverReason}) or its constructor throws.
+     */
+    private createDriver(job: MJScheduledJobEntity): BaseScheduledJob {
+        const missing = this.MissingDriverReason(job);
+        if (missing) {
+            throw new Error(missing);
+        }
+        const result = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseScheduledJob>(BaseScheduledJob, this.driverClassOf(job));
+        if (!result.Resolved || !result.Instance) {
+            throw new Error(result.Reason);
+        }
+        return result.Instance;
+    }
+
+    /**
+     * The driver instance for a job's type, used only for questions about the driver, never to run the
+     * job; null when the driver is missing or could not be constructed.
      */
     private getGateDriver(job: MJScheduledJobEntity): BaseScheduledJob | null {
-        const jobType = this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID));
-        const driverClass = jobType?.DriverClass;
-        if (!driverClass) {
+        if (this.MissingDriverReason(job)) {
             return null;
         }
-        if (!this.gateDrivers.has(driverClass)) {
-            let driver: BaseScheduledJob | null = null;
+        const driverClass = this.driverClassOf(job);
+        let driver = this.gateDrivers.get(driverClass);
+        if (driver === undefined) {
             try {
-                driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseScheduledJob>(BaseScheduledJob, driverClass) ?? null;
-            } catch {
+                driver = this.createDriver(job);
+            } catch (error) {
+                // The job stays on its cron, so its run fails with this same error in the run history.
+                this.logError(`Driver '${driverClass}' could not be constructed`, error);
                 driver = null;
             }
             this.gateDrivers.set(driverClass, driver);
         }
-        return this.gateDrivers.get(driverClass) ?? null;
+        return driver;
     }
 
     /**
-     * When a job's driver says its work is due (#6217): `undefined` = not gated, `null` = nothing
-     * pending. Fails open: a driver that throws is treated as not gated, so the job keeps its cron.
+     * When this process has work due for a job (#6217): `undefined` = the job is not gated and runs on
+     * its cron, `null` = nothing for this process to do, a date = work is due then. A job whose driver is
+     * missing here is `null`: it is never due in this process, and the poll timer does not wait for it
+     * (#7922). Fails open: a driver that throws is treated as not gated, so the job keeps its cron.
      */
     private workDueAt(job: MJScheduledJobEntity, now: Date): Date | null | undefined {
+        if (this.MissingDriverReason(job)) {
+            return null;
+        }
         const driver = this.getGateDriver(job);
         if (!driver) {
             return undefined;
@@ -779,6 +1137,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * failure is logged and the driver keeps answering from what it has (or `undefined`).
      */
     private async prepareWorkGates(contextUser: UserInfo): Promise<void> {
+        this.logMissingDrivers();
         const seen = new Set<BaseScheduledJob>();
         for (const job of this.ScheduledJobs) {
             const driver = this.getGateDriver(job);
@@ -802,26 +1161,22 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
-     * True when a job's driver declares itself a by-design high-frequency poller
-     * (`BaseScheduledJob.IsHighFrequencyByDesign`) — e.g. the User Routine Dispatcher's
-     * 1-minute sweep. Such jobs are exempt from the high-frequency warning. Resolution
-     * failures (unknown type / unregistered driver) fall through to `false` so the
-     * warning still fires for misconfigured jobs.
-     * @private
+     * Log each active job whose driver this process does not have, once, and again only if the driver
+     * was there in between. The one sign of it until {@link MissingDriverGraceMs} has passed.
      */
-    private isHighFrequencyByDesign(job: MJScheduledJobEntity): boolean {
-        try {
-            const jobType = this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID));
-            if (!jobType?.DriverClass) {
-                return false;
+    private logMissingDrivers(): void {
+        for (const job of this.ScheduledJobs) {
+            const reason = this.MissingDriverReason(job);
+            if (!reason) {
+                this.missingDriverLogged.Delete(job.ID);
+            } else if (!this.missingDriverLogged.Has(job.ID)) {
+                this.missingDriverLogged.Add(job.ID);
+                this.logError(
+                    `Job "${job.Name}" does not run on this server: ${reason} It is left for a server that ` +
+                    `has the driver, or for this one after its next deploy. ` +
+                    MJGlobal.Instance.ClassFactory.DescribeMissingRegistration(BaseScheduledJob, this.driverClassOf(job))
+                );
             }
-            const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseScheduledJob>(
-                BaseScheduledJob,
-                jobType.DriverClass
-            );
-            return driver?.IsHighFrequencyByDesign === true;
-        } catch {
-            return false;
         }
     }
 
@@ -841,7 +1196,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             if (this.highFrequencyWarnedJobIds.has(job.ID) || !job.CronExpression) {
                 continue;
             }
-            if (this.isHighFrequencyByDesign(job)) {
+            // A job with no driver here does not run here, and its driver may yet say the pace is by design.
+            if (this.MissingDriverReason(job) || this.getGateDriver(job)?.IsHighFrequencyByDesign) {
                 continue;
             }
             const intervalMs = CronExpressionHelper.GetMinIntervalMs(
@@ -959,7 +1315,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 }
                 console.log(`    ✓ Job is due, attempting to acquire lock...`);
                 try {
-                    const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+                    const dueBefore = new Date(evalTime.getTime() + SchedulingEngine.DUE_TOLERANCE_MS);
+                    const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, dueBefore);
                     if (!lockResult.acquired) {
                         if (job.ConcurrencyMode === 'Queue') {
                             this.log(`Job ${job.Name} is locked, queueing (ConcurrencyMode=Queue)`);
@@ -970,20 +1327,20 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                         } else {
                             // Concurrent mode: proceed without lock
                             console.log(`    ↪ Concurrent mode, proceeding without lock`);
-                            const run = await this.executeJobWithLock(job, null, contextUser);
+                            const run = await this.executeJobWithLock(job, null, contextUser, true);
                             if (run) runs.push(run);
                         }
                     } else if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                         console.log(`    ⊘ Last run died with its process; counted as failed, not re-run`);
                     } else {
-                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+                        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, true);
                         if (run) runs.push(run);
                     }
                 } catch (error) {
                     this.logError(`Failed to execute job ${job.Name}`, error);
                 }
             } else {
-                console.log(`    ⊗ Job is not due yet`);
+                console.log(`    ⊗ ${this.MissingDriverReason(job) ?? 'Job is not due yet'}`);
             }
         }
 
@@ -1020,8 +1377,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (!job) {
             throw new Error(`Scheduled job ${jobId} not found or not active`);
         }
+        const missingDriver = this.MissingDriverReason(job);
+        if (missingDriver) {
+            throw new Error(`Cannot run scheduled job "${job.Name}" here: ${missingDriver}`);
+        }
 
-        const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+        const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, null);
         if (!lockResult.acquired) {
             throw new Error(`Could not acquire lock for job ${jobId} — held by another holder`);
         }
@@ -1031,7 +1392,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         if (job.ConcurrencyMode !== 'Concurrent') {
             await this.closeRunsOfDeadHolder(job, contextUser);
         }
-        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser);
+        const run = await this.executeJobWithLock(job, lockResult.token!, contextUser, false);
         if (!run) {
             throw new Error(`Job execution returned null for ${jobId}`);
         }
@@ -1080,8 +1441,24 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             return { swept: 0, dispatched: 0, lockedOut: 0, skippedAtCapacity: 0 };
         }
 
+        const dispatchPromise = this.dispatchScheduledJobsCore(contextUser, evalTime);
+        this.activeDispatchPromises.add(dispatchPromise);
+        try {
+            return await dispatchPromise;
+        } finally {
+            this.activeDispatchPromises.delete(dispatchPromise);
+        }
+    }
+
+    private async dispatchScheduledJobsCore(
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<{ swept: number; dispatched: number; lockedOut: number; skippedAtCapacity: number }> {
         // PHASE 1: stale-inflight sweep. Decoupled from isJobDue and cap.
         const swept = await this.sweepStaleInflightJobs(contextUser);
+        if (!this.acceptingDispatches) {
+            return { swept, dispatched: 0, lockedOut: 0, skippedAtCapacity: 0 };
+        }
 
         // PHASE 2: cap-bounded dispatch.
         let dispatched = 0;
@@ -1089,6 +1466,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         let skippedAtCapacity = 0;
 
         for (const job of this.ScheduledJobs) {
+            if (!this.acceptingDispatches) break;
             if (!this.isJobDue(job, evalTime)) continue;
 
             // A job this process is still running is not dispatched again by it, whatever its entry
@@ -1097,9 +1475,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             // OnJobChanged → Config(true)) brings the pre-run NextRunAt back from the database. Left to
             // the lock sproc, every tick would contend for the job's own lock (a lockedOut count), write
             // a Queue-mode job a Cancelled "queued" run behind itself, and, once a Skip-policy run
-            // outlasts its next occurrence, full-Save the running job's row in advancePastMissedRuns,
-            // which triggers yet another reload. A hung run is still reclaimed: the sweep above
-            // untracks it first.
+            // outlasts its next occurrence, advance its row as missed. A hung run is still reclaimed:
+            // the sweep above untracks it first.
             if (this.inflightJobPromises.has(job.ID)) continue;
 
             // A RunAll job the sweep just reclaimed can still be due (its backlog), but its swept run
@@ -1119,7 +1496,12 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 continue;
             }
 
-            const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+            const dueBefore = new Date(evalTime.getTime() + SchedulingEngine.DUE_TOLERANCE_MS);
+            const lockResult = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes, dueBefore);
+            if (!this.acceptingDispatches) {
+                await this.releaseUndispatchedLock(job, lockResult.token);
+                break;
+            }
             if (!lockResult.acquired) {
                 if (job.ConcurrencyMode === 'Queue') {
                     await this.createQueuedJobRun(job, contextUser);
@@ -1130,13 +1512,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             if (await this.recoverRunOfDeadHolder(job, lockResult.token!, contextUser)) {
                 continue;
             }
+            if (!this.acceptingDispatches) {
+                await this.releaseUndispatchedLock(job, lockResult.token);
+                break;
+            }
 
-            // TDZ-safe identity tracking: set Map entry SYNCHRONOUSLY before
-            // attaching catch/finally. A synchronous throw in executeJobWithLock
-            // (e.g. ClassFactory.CreateInstance failing on a missing DriverClass)
-            // would otherwise fire .finally before .set runs and orphan the entry.
+            // Set the Map entry synchronously, before attaching catch/finally, so the
+            // cleanup below always finds the entry it has to delete.
             const execution: DispatchedExecution = { OutcomeRecorded: false };
-            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, execution);
+            const promise = this.executeJobWithLock(job, lockResult.token!, contextUser, true, execution);
             this.inflightJobPromises.set(job.ID, promise);
             this.dispatchedExecutions.set(promise, execution);
 
@@ -1162,14 +1546,31 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
 
         this.UpdatePollingInterval();
+        // Before retirement: a job whose window closed without its driver ever arriving must leave a
+        // failed run behind, not just turn Expired.
+        await this.recordMissingDrivers(contextUser, evalTime);
         // PHASE 3: retire jobs whose window has closed. Deliberately AFTER dispatch rather than
         // before it: `isJobDue` already refuses a job past its EndAt, so retirement changes nothing
         // about what runs this tick — it is bookkeeping. Putting it in front of the loop added an
         // await that let the sweep's fire-and-forget orphan cleanup interleave differently, which is
         // a real hazard for anything that shares ordering with dispatch, not just for tests.
-        await this.expireFinishedJobs(contextUser, evalTime);
+        if (this.acceptingDispatches) {
+            await this.expireFinishedJobs(contextUser, evalTime);
+        }
 
         return { swept, dispatched, lockedOut, skippedAtCapacity };
+    }
+
+    /** Release a lock taken for a job that shutdown kept from starting. No token means no lock. Never throws. */
+    private async releaseUndispatchedLock(job: MJScheduledJobEntity, token: string | undefined): Promise<void> {
+        if (!token) {
+            return;
+        }
+        try {
+            await this.releaseLockIfTokenMatches(job.ID, token);
+        } catch (error) {
+            this.logError(`Could not release lock for "${job.Name}" after shutdown stopped dispatch`, error);
+        }
     }
 
     /**
@@ -1250,6 +1651,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param lockToken - The token returned by tryAcquireLock, or null for
      *                    Concurrent mode where no lock was acquired.
      * @param contextUser - User context for execution.
+     * @param isScheduledRun - True for scheduled dispatches (`DispatchScheduledJobs`,
+     *                         `ExecuteScheduledJobs`); false for manual on-demand runs
+     *                         (`ExecuteScheduledJob`).
      * @param execution - Present when DispatchScheduledJobs started this run; shared
      *                    with the lease sweep so the run's outcome is recorded once.
      * @returns The created run record (Completed or Failed), or null if a
@@ -1260,6 +1664,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         lockToken: string | null,
         contextUser: UserInfo,
+        isScheduledRun: boolean,
         execution?: DispatchedExecution
     ): Promise<MJScheduledJobRunEntity | null> {
         let run: MJScheduledJobRunEntity | null = null;
@@ -1267,21 +1672,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         try {
             run = await this.createJobRun(job, contextUser);
 
-            // Get job type
-            const jobType = this.ScheduledJobTypes.find(t => UUIDsEqual(t.ID, job.JobTypeID));
-            if (!jobType) {
-                throw new Error(`Job type ${job.JobTypeID} not found`);
-            }
-
-            // Instantiate plugin using ClassFactory
-            const plugin = MJGlobal.Instance.ClassFactory.CreateInstance<BaseScheduledJob>(
-                BaseScheduledJob,
-                jobType.DriverClass
-            );
-
-            if (!plugin) {
-                throw new Error(`Failed to create plugin instance: ${jobType.DriverClass}`);
-            }
+            // Callers have checked that the driver is registered, so this throws only when its
+            // constructor does. Inside the try, after the run row, so that fault is recorded.
+            const plugin = this.createDriver(job);
 
             // Console log job start
             console.log(`  ▶️  Starting: ${job.Name}`);
@@ -1322,11 +1715,13 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                 // the run record save failed (best-effort persistence).
             }
 
-            // Update job statistics
-            await this.recordRunOutcome(job, result.Success, run.ID, execution);
+            // Update job statistics and re-arm the poll timer for the advanced NextRunAt
+            await this.recordRunOutcome(job, result.Success, run.ID, execution, isScheduledRun);
+            this.UpdatePollingInterval();
+            this.rearmPollingTimer();
 
             // Send notifications if configured
-            await this.sendNotificationsIfNeeded(job, context, result, plugin);
+            await this.sendNotificationsIfNeeded(job, context.Run, contextUser, result, () => plugin.FormatNotification(context, result));
 
             // Console log job completion
             const duration = run.CompletedAt.getTime() - run.StartedAt.getTime();
@@ -1350,7 +1745,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
                     );
                     // Continue — stats update + release still need to happen.
                 }
-                await this.recordRunOutcome(job, false, run.ID, execution);
+                await this.recordRunOutcome(job, false, run.ID, execution, isScheduledRun);
+                this.UpdatePollingInterval();
+                this.rearmPollingTimer();
             }
             this.logError(`Job failed: ${job.Name}`, error);
             return run;
@@ -1374,7 +1771,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<MJScheduledJobRunEntity> {
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
+        const md = provider ?? this.Base.ProviderToUse;
         const run = await md.GetEntityObject<MJScheduledJobRunEntity>(
             'MJ: Scheduled Job Runs',
             contextUser
@@ -1404,7 +1801,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         job: MJScheduledJobEntity,
         success: boolean,
         runId: string,
-        execution?: DispatchedExecution
+        execution?: DispatchedExecution,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         if (execution) {
             if (execution.OutcomeRecorded) {
@@ -1413,7 +1811,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
             }
             execution.OutcomeRecorded = true;
         }
-        await this.updateJobStatistics(job, success, runId);
+        await this.updateJobStatistics(job, success, runId, isScheduledRun);
     }
 
     /**
@@ -1424,15 +1822,11 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     private async updateJobStatistics(
         job: MJScheduledJobEntity,
         success: boolean,
-        _runId: string
+        _runId: string,
+        isScheduledRun: boolean = true
     ): Promise<void> {
         const now = new Date();
-        // Where the NEXT occurrence is measured from depends on the job's missed-run policy.
-        // 'RunAll' measures from the occurrence just consumed, so a backlog is walked one step per
-        // tick; everything else measures from now, which collapses a backlog into the single
-        // catch-up run the engine has always performed.
-        const advanceFrom = job.MissedRunPolicy === 'RunAll' && job.NextRunAt ? job.NextRunAt : undefined;
-        const nextRun = CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, advanceFrom);
+        const nextRun = await this.computeNextRunAfterRun(job, now, isScheduledRun);
 
         // Persist first, then mirror in memory: if the sproc throws, memory must still match the
         // row. An entry advanced in memory only would hide a still-due job from this process —
@@ -1462,17 +1856,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // immediately after see the new values without a Load round-trip.
         this.applyRunStatistics(job, success, now, nextRun);
 
-        // ...and the LIVE entry, when it is no longer `job`. `job` is the object captured at
-        // dispatch, but any ScheduledJob save during the run (advancePastMissedRuns for another
-        // job, a schedule toggle, expireFinishedJobs) fires OnJobChanged → Config(true), which
-        // replaces ScheduledJobs with entities read before this run finished, still carrying its
-        // pre-run NextRunAt. The sproc above raises no entity event, so nothing else corrects that
-        // entry, and the next poll would dispatch the job it just ran. The entry gets the same
-        // increments rather than a copy of `job`'s totals: it mirrors the row it was read from, and
-        // the sproc increments that row.
-        const liveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
-        if (liveEntry && liveEntry !== job) {
-            this.applyRunStatistics(liveEntry, success, now, nextRun);
+        // Look up the live entry again after the DB write: a concurrent reload may have replaced
+        // ScheduledJobs while the sproc was in flight, leaving the pre-write reference orphaned.
+        const postWriteLiveEntry = this.findLiveJob(job.ID);
+        if (postWriteLiveEntry && postWriteLiveEntry !== job) {
+            this.applyRunStatistics(postWriteLiveEntry, success, now, nextRun);
+        }
+        if (this._crossProcessReloadInFlight) {
+            // That reload may have read the row before the write above, so read it once more.
+            this._crossProcessReloadPending = true;
         }
 
         // Direct SQL bypasses BaseEntity.Save(), so it skips the save event that
@@ -1493,6 +1885,73 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // Best-effort (see invalidateScheduledJobsCache): the stats UPDATE has already
         // persisted, so the worst case is one cached dashboard view stays stale until its TTL.
         await this.invalidateScheduledJobsCache('stats update');
+    }
+
+    private findLiveJob(jobId: string): MJScheduledJobEntity | undefined {
+        return this.ScheduledJobs.find(j => UUIDsEqual(j.ID, jobId));
+    }
+
+    /**
+     * The NextRunAt to store when a run of `job` ends.
+     *
+     * When the cron or time zone was edited during the run, a future NextRunAt saved with that edit
+     * is kept; otherwise the next occurrence of the new schedule is used. An edited schedule that
+     * is not valid falls back to the one the run started with.
+     * @private
+     */
+    private async computeNextRunAfterRun(job: MJScheduledJobEntity, now: Date, isScheduledRun: boolean): Promise<Date> {
+        const current = await this.loadCurrentSchedule(job);
+        if (current && (current.CronExpression !== job.CronExpression || current.Timezone !== job.Timezone)) {
+            const savedNextRunMs = current.NextRunAt ? ToEpochMs(current.NextRunAt) : 0;
+            const savedWithEdit = !job.NextRunAt || savedNextRunMs !== ToEpochMs(job.NextRunAt);
+            if (savedWithEdit && savedNextRunMs > now.getTime()) {
+                return new Date(savedNextRunMs);
+            }
+            try {
+                return CronExpressionHelper.GetNextRunTime(current.CronExpression, current.Timezone, now);
+            } catch (error) {
+                this.logError(`Job "${job.Name}" was given an invalid schedule during its run; using its earlier one`, error);
+            }
+        }
+
+        // Where the NEXT occurrence is measured from depends on the job's missed-run policy.
+        // 'RunAll' measures from the occurrence just consumed, so a backlog is walked one step per
+        // tick; scheduled runs for other policies advance from max(now, job.NextRunAt) so early
+        // dispatch within DUE_TOLERANCE_MS advances past the slot just consumed; manual runs
+        // (ExecuteScheduledJob) measure from now.
+        const missedRunPolicy = current?.MissedRunPolicy ?? job.MissedRunPolicy;
+        const advanceFrom = missedRunPolicy === 'RunAll' && job.NextRunAt
+            ? job.NextRunAt
+            : isScheduledRun && job.NextRunAt
+                ? new Date(Math.max(now.getTime(), ToEpochMs(job.NextRunAt)))
+                : undefined;
+        return CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, advanceFrom);
+    }
+
+    /**
+     * The job's schedule as it is now: from the live entry, or from the database when the job is no
+     * longer in the Active-only list (paused or disabled during its run). Undefined when the job was
+     * deleted or could not be read.
+     * @private
+     */
+    private async loadCurrentSchedule(job: MJScheduledJobEntity): Promise<JobSchedule | undefined> {
+        const liveEntry = this.findLiveJob(job.ID);
+        if (liveEntry) {
+            return liveEntry;
+        }
+        const rv = new RunView(this.Base.RunViewProviderToUse);
+        const result = await rv.RunView<JobSchedule>({
+            EntityName: 'MJ: Scheduled Jobs',
+            ExtraFilter: `ID='${job.ID}'`,
+            Fields: ['CronExpression', 'Timezone', 'NextRunAt', 'MissedRunPolicy'],
+            ResultType: 'simple',
+            BypassCache: true,
+        }, this.Base.ContextUser);
+        if (!result.Success) {
+            this.logError(`Could not read the current schedule of job "${job.Name}"`, result.ErrorMessage);
+            return undefined;
+        }
+        return result.Results[0];
     }
 
     /**
@@ -1556,40 +2015,53 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * as missed on every subsequent poll. Never throws.
      */
     private async skipMissedRuns(job: MJScheduledJobEntity, evalTime: Date, contextUser: UserInfo): Promise<void> {
-        // A Skip job whose process died mid-run is first seen here: its lease outlasted the next
-        // occurrence, so the job reads as missed. Recover the dead run now, under the lock, or it
-        // stays Running and the next healthy occurrence is the one that gets counted as failed and
-        // skipped. A held lock means a live holder, and the job is skipped as before.
-        if (job.ConcurrencyMode !== 'Concurrent') {
-            try {
-                const lock = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
-                if (lock.acquired) {
-                    if (await this.recoverRunOfDeadHolder(job, lock.token!, contextUser)) {
-                        return; // NextRunAt moved past the missed occurrences with the failure count.
-                    }
-                    // Released before the advance: its full Save writes the entity's lock columns.
+        if (job.ConcurrencyMode === 'Concurrent') {
+            await this.advancePastMissedRuns(job, evalTime);
+            return;
+        }
+
+        let lock: { acquired: boolean; token?: string };
+        try {
+            lock = await this.tryAcquireLock(job.ID, job.MaxRuntimeMinutes);
+        } catch (error) {
+            this.logError(`Could not acquire lock for "${job.Name}" before skipping its missed runs`, error);
+            return;
+        }
+
+        if (!lock.acquired) {
+            // A live holder owns this job and will advance NextRunAt when it finishes.
+            return;
+        }
+
+        let lockReleased = false;
+        try {
+            if (await this.recoverRunOfDeadHolder(job, lock.token!, contextUser)) {
+                lockReleased = true;
+                return; // NextRunAt moved past the missed occurrences with the failure count.
+            }
+            await this.advancePastMissedRuns(job, evalTime);
+        } catch (error) {
+            this.logError(`Could not skip missed runs for "${job.Name}"`, error);
+        } finally {
+            if (!lockReleased) {
+                try {
                     await this.releaseLockIfTokenMatches(job.ID, lock.token!);
+                } catch (error) {
+                    this.logError(`Could not release lock for "${job.Name}" after skipping missed runs`, error);
                 }
-            } catch (error) {
-                this.logError(`Could not check "${job.Name}" for a dead run before skipping its missed runs`, error);
             }
         }
-        await this.advancePastMissedRuns(job, evalTime);
     }
 
     /**
-     * Move a skipped job's NextRunAt past the occurrences it missed. Best-effort: a failed advance
-     * is logged and retried next tick, never propagated.
+     * Move a skipped job's NextRunAt past the occurrences it missed via spSetScheduledJobNextRunAt
+     * so lock columns are never overwritten. Best-effort: failures are logged and never propagated.
      */
     private async advancePastMissedRuns(job: MJScheduledJobEntity, evalTime: Date): Promise<void> {
         try {
             const resumeAt = CronExpressionHelper.GetNextRunTime(job.CronExpression, job.Timezone, evalTime);
-            job.NextRunAt = resumeAt;
-            if (await job.Save()) {
-                this.log(`Job "${job.Name}" skipped its missed run(s) per MissedRunPolicy=Skip; next run ${resumeAt.toISOString()}.`);
-            } else {
-                this.logError(`Could not advance "${job.Name}" past its missed runs: ${job.LatestResult?.CompleteMessage ?? 'unknown error'}`);
-            }
+            await this.setScheduledJobNextRunAt(job, resumeAt, 'missed run skip');
+            this.log(`Job "${job.Name}" skipped its missed run(s) per MissedRunPolicy=Skip; next run ${resumeAt.toISOString()}.`);
         } catch (error) {
             this.logError(`Advancing "${job.Name}" past its missed runs threw (non-fatal)`, error);
         }
@@ -1646,16 +2118,17 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      *
      * Runs at the tail of job completion, after the run record is written — so a delivery problem
      * is contained here rather than faulting the bookkeeping of a job that actually succeeded.
-     * `NotificationManager` already swallows its own errors; the guard covers the formatting call
-     * into plugin code, which does not carry that contract.
+     * `NotificationManager` already swallows its own errors; the guard covers `formatContent`, which
+     * calls into plugin code that does not carry that contract.
      *
      * @private
      */
     private async sendNotificationsIfNeeded(
         job: MJScheduledJobEntity,
-        context: ScheduledJobExecutionContext,
+        run: MJScheduledJobRunEntity,
+        contextUser: UserInfo,
         result: ScheduledJobResult,
-        plugin: BaseScheduledJob
+        formatContent: () => NotificationContent
     ): Promise<void> {
         const shouldNotify = (result.Success && job.NotifyOnSuccess) ||
             (!result.Success && job.NotifyOnFailure);
@@ -1674,15 +2147,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         }
 
         try {
-            const content = plugin.FormatNotification(context, result);
+            const content = formatContent();
 
             await NotificationManager.SendScheduledJobNotification({
                 RecipientUserID: shouldNotify ? recipientUserId : undefined,
                 Content: content,
                 Channels: channels,
-                ContextUser: context.ContextUser,
+                ContextUser: contextUser,
                 ScheduledJobID: job.ID,
-                ScheduledJobRunID: context.Run?.ID,
+                ScheduledJobRunID: run.ID,
                 RunStatus: result.Success ? 'Completed' : 'Failed',
                 // The provider this job ran under, not the process default — a server hosting more
                 // than one connection must notify through the same one it read the job from.
@@ -1725,13 +2198,9 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
-     * Try to acquire a lock for job execution
-     * @private
-     */
-    /**
      * Atomically acquire a lock on a job via spAcquireScheduledJobLock.
-     * The sproc's WHERE clause handles both the free-lock and stale-lease cases
-     * in a single statement — no TOCTOU window between check and write.
+     * The sproc's WHERE clause handles free/stale lock checks and the optional
+     * due-time compare-and-swap guard in a single atomic statement.
      *
      * Operates only on lock columns; never mutates the shared entity in
      * this.ScheduledJobs. Caller passes jobId (string), not the entity object.
@@ -1739,12 +2208,15 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      * @param maxRuntimeMinutes - Optional per-job lease override (GH #2749). When
      *        set and positive, the initial lease is max(default, override) — so
      *        it only ever EXTENDS the acquire-time lease, never shrinks it.
+     * @param dueBefore - Optional upper bound on DB NextRunAt; scheduled dispatches pass
+     *        evalTime + DUE_TOLERANCE_MS, while manual runs and lock cleanup pass null.
      * @returns { acquired: true, token } on success; { acquired: false } otherwise.
      * @private
      */
     private async tryAcquireLock(
         jobId: string,
-        maxRuntimeMinutes?: number | null
+        maxRuntimeMinutes?: number | null,
+        dueBefore: Date | null = null
     ): Promise<{ acquired: boolean; token?: string }> {
         // uuidv4 (cryptographic) — Math.random()-based GUIDs would risk collision
         // between concurrent engine instances and break the lost-mutex protection
@@ -1769,8 +2241,8 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         // the canonical SQL Server example.
         const rows = await provider.ExecuteSQL<{ Acquired: number }>(
             this.buildLockSprocCall(provider, 'spAcquireScheduledJobLock',
-                ['JobID', 'Token', 'Instance', 'ExpectedCompletionAt']),
-            [jobId, token, instance, expectedCompletion],
+                ['JobID', 'Token', 'Instance', 'ExpectedCompletionAt', 'DueBefore']),
+            [jobId, token, instance, expectedCompletion, dueBefore],
             { isMutation: true, description: 'spAcquireScheduledJobLock' },
             this.Base.ContextUser
         );
@@ -2312,6 +2784,167 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     /**
+     * Turn a missing driver into one failed run per missed occurrence, and one notification, once it can
+     * no longer be explained by a deploy in progress ({@link MissingDriverGraceMs}), or at once when the
+     * job's window has closed, because then nothing can run it any more.
+     *
+     * The job itself is left as it was: not paused, not counted as run, NextRunAt not moved. It is still
+     * due, so it runs when a server with the driver takes it, and its MissedRunPolicy decides about the
+     * time in between. Never throws.
+     * @private
+     */
+    private async recordMissingDrivers(contextUser: UserInfo, evalTime: Date): Promise<void> {
+        // A copy: awaiting below lets a reload replace the list.
+        for (const job of [...this.ScheduledJobs]) {
+            if (!this.acceptingDispatches) {
+                return; // Shutting down: the next process records it.
+            }
+            const reason = this.MissingDriverReason(job);
+            if (!reason || !this.isMissedBeyondGrace(job, evalTime)) {
+                continue;
+            }
+            try {
+                await this.recordMissingDriver(job, reason, contextUser, evalTime);
+            } catch (error) {
+                this.logError(`Could not record that the driver of "${job.Name}" is missing; the next tick tries again`, error);
+            }
+        }
+    }
+
+    /** Whether an occurrence came due inside the job's window, and has waited past the grace period or past that window. */
+    private isMissedBeyondGrace(job: MJScheduledJobEntity, evalTime: Date): boolean {
+        if (job.Status !== 'Active' || !job.NextRunAt) {
+            return false;
+        }
+        const evalMs = evalTime.getTime();
+        const dueMs = ToEpochMs(job.NextRunAt);
+        const opensMs = job.StartAt ? ToEpochMs(job.StartAt) : dueMs;
+        const closesMs = job.EndAt ? ToEpochMs(job.EndAt) : Number.POSITIVE_INFINITY;
+        if (dueMs > closesMs) {
+            return false;
+        }
+        // A NextRunAt before StartAt is not runnable until the window opens, so it waits from there.
+        const waitingSinceMs = Math.max(dueMs, opensMs);
+        return evalMs >= waitingSinceMs + this.MissingDriverGraceMs || evalMs > closesMs;
+    }
+
+    /**
+     * Record one job's missing driver, unless some server already handled the occurrence. Done under the
+     * job's lock, so of several servers without the driver only one writes, and none does while a server
+     * that has it is running the job. The notification goes out after the lock is released: the saved run
+     * already stops a second record, and a slow mail server must not keep the job from a server that can
+     * run it.
+     * @private
+     */
+    private async recordMissingDriver(
+        job: MJScheduledJobEntity,
+        reason: string,
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<void> {
+        const occurrence = ToEpochMs(job.NextRunAt);
+        if (this.missingDriverSettled.Get(job.ID) === occurrence) {
+            return;
+        }
+        // Refused when the database's NextRunAt has moved past the occurrence this process has in memory,
+        // so a stale server does not lock a job that another one runs.
+        const dueBefore = new Date(occurrence + SchedulingEngine.DUE_TOLERANCE_MS);
+        const lock = await this.tryAcquireLock(job.ID, null, dueBefore);
+        if (!lock.acquired) {
+            return;
+        }
+        let run: MJScheduledJobRunEntity | null = null;
+        try {
+            if (await this.isOccurrenceUnhandled(job, contextUser)) {
+                run = await this.createMissingDriverRun(job, reason, contextUser, evalTime);
+            }
+            this.missingDriverSettled.Set(job.ID, occurrence);
+        } finally {
+            await this.releaseLockIfTokenMatches(job.ID, lock.token!);
+        }
+        if (run) {
+            await this.notifyMissingDriver(job, run, contextUser);
+        }
+    }
+
+    /**
+     * Whether a job's row still waits for the occurrence this process has in memory, and no run of any
+     * kind was started since it came due. Both come from the database: another server's run moves
+     * NextRunAt there without an event, and the record an earlier process wrote exists only there.
+     * @throws when a read fails, so that a failed read is never taken for "unhandled".
+     * @private
+     */
+    private async isOccurrenceUnhandled(job: MJScheduledJobEntity, contextUser: UserInfo): Promise<boolean> {
+        const dueMs = ToEpochMs(job.NextRunAt);
+        const rv = new RunView(this.Base.RunViewProviderToUse);
+        // IDs are engine-supplied GUIDs, never user input.
+        const jobs = await rv.RunView<{ NextRunAt: Date | string | null }>({
+            EntityName: 'MJ: Scheduled Jobs',
+            ExtraFilter: `ID='${job.ID}' AND Status='Active'`,
+            Fields: ['ID', 'NextRunAt'],
+            ResultType: 'simple',
+            BypassCache: true,
+            Telemetry: { Exempt: true, Reason: 'Live schedule state; another server moves NextRunAt without an event' },
+        }, contextUser);
+        if (!jobs.Success) {
+            throw new Error(`Reading job ${job.ID} failed: ${jobs.ErrorMessage}`);
+        }
+        if (jobs.Results.length === 0 || ToEpochMs(jobs.Results[0].NextRunAt) !== dueMs) {
+            return false;
+        }
+        const since = new Date(dueMs - SchedulingEngine.DUE_TOLERANCE_MS).toISOString();
+        const runs = await rv.RunView<{ ID: string }>({
+            EntityName: 'MJ: Scheduled Job Runs',
+            ExtraFilter: `ScheduledJobID='${job.ID}' AND StartedAt >= '${since}'`,
+            Fields: ['ID'],
+            MaxRows: 1,
+            ResultType: 'simple',
+            BypassCache: true,
+            Telemetry: { Exempt: true, Reason: 'Live run state written by other servers' },
+        }, contextUser);
+        if (!runs.Success) {
+            throw new Error(`Reading the runs of job ${job.ID} failed: ${runs.ErrorMessage}`);
+        }
+        return runs.Results.length === 0;
+    }
+
+    /**
+     * Write the failed run that shows a missing driver in the job's history. Not counted in the job's
+     * statistics, like a queue record: nothing was executed.
+     * @private
+     */
+    private async createMissingDriverRun(
+        job: MJScheduledJobEntity,
+        reason: string,
+        contextUser: UserInfo,
+        evalTime: Date
+    ): Promise<MJScheduledJobRunEntity> {
+        const windowClosed = job.EndAt !== null && evalTime.getTime() > ToEpochMs(job.EndAt);
+        const outlook = windowClosed
+            ? `The job's EndAt has passed, so it will not run.`
+            : `The job stays due and runs once a server that has the driver is up.`;
+        const message = `Not run: no server has run this job since it came due at ` +
+            `${new Date(ToEpochMs(job.NextRunAt)).toISOString()}. ${reason} ${outlook}`;
+        const run = await this.newTerminalRun(job, contextUser, 'Failed', message);
+        if (!await run.Save()) {
+            throw new Error(`Saving the failed run failed: ${run.LatestResult?.CompleteMessage ?? 'unknown'}`);
+        }
+        this.logError(`Job "${job.Name}": ${message}`);
+        return run;
+    }
+
+    /** Send the job's failure notification for a run that {@link createMissingDriverRun} wrote. */
+    private async notifyMissingDriver(job: MJScheduledJobEntity, run: MJScheduledJobRunEntity, contextUser: UserInfo): Promise<void> {
+        const message = run.ErrorMessage ?? '';
+        await this.sendNotificationsIfNeeded(job, run, contextUser, { Success: false, ErrorMessage: message }, () => ({
+            Subject: `Scheduled Job Not Run: ${job.Name}`,
+            Body: `The scheduled job "${job.Name}" could not run.\n\nError: ${message}`,
+            Priority: 'High',
+            Metadata: { ScheduleID: job.ID },
+        }));
+    }
+
+    /**
      * Record a queue event for a job whose lock is held (`ConcurrencyMode='Queue'`).
      *
      * IMPORTANT — terminal-on-creation semantics (bug-register B8 fix):
@@ -2336,27 +2969,14 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         contextUser: UserInfo,
         provider?: IMetadataProvider
     ): Promise<MJScheduledJobRunEntity> {
-        const md = (provider ?? new Metadata()) as unknown as IMetadataProvider;
-        const run = await md.GetEntityObject<MJScheduledJobRunEntity>(
-            'MJ: Scheduled Job Runs',
-            contextUser
-        );
-
-        const now = new Date();
-        run.ScheduledJobID = job.ID;
-        run.ExecutedByUserID = contextUser.ID;
-        run.QueuedAt = now;
-        run.StartedAt = now;
         // Terminal on creation — see the method doc above (B8). A 'Running' status here
         // would orphan the row forever because no drainer exists to complete it.
-        run.Status = 'Cancelled';
-        run.Success = false;
-        run.CompletedAt = now;
-        run.ErrorMessage =
+        const run = await this.newTerminalRun(job, contextUser, 'Cancelled',
             `Job was due while its lock was held by another execution (ConcurrencyMode=Queue). ` +
             `Deferred execution is not yet implemented, so this queue event is recorded as a ` +
             `terminal Cancelled run instead of being left orphaned in 'Running'. The job will ` +
-            `run again at its next scheduled time.`;
+            `run again at its next scheduled time.`, provider);
+        run.QueuedAt = run.StartedAt;
 
         const saved = await run.Save();
         if (!saved) {
@@ -2368,6 +2988,30 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
         } else {
             this.log(`Recorded queue event for job ${job.Name} (Run ID: ${run.ID}, terminal Cancelled — no drainer yet)`);
         }
+        return run;
+    }
+
+    /** An unsaved run record for something that did not execute: started and completed now, unsuccessful. */
+    private async newTerminalRun(
+        job: MJScheduledJobEntity,
+        contextUser: UserInfo,
+        status: MJScheduledJobRunEntity['Status'],
+        message: string,
+        provider?: IMetadataProvider
+    ): Promise<MJScheduledJobRunEntity> {
+        const md = provider ?? this.Base.ProviderToUse;
+        const run = await md.GetEntityObject<MJScheduledJobRunEntity>(
+            'MJ: Scheduled Job Runs',
+            contextUser
+        );
+        const now = new Date();
+        run.ScheduledJobID = job.ID;
+        run.ExecutedByUserID = contextUser.ID;
+        run.StartedAt = now;
+        run.CompletedAt = now;
+        run.Status = status;
+        run.Success = false;
+        run.ErrorMessage = message;
         return run;
     }
 
@@ -2434,25 +3078,46 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
      */
     private async seedNextRunAtForActivatedJobs(): Promise<void> {
         for (const job of this.ScheduledJobs) {
-            if (job.NextRunAt || job.Status !== 'Active') {
+            if (job.NextRunAt || job.Status !== 'Active' || this.seedingJobIds.Has(job.ID)) {
                 continue;
             }
             const nextRun = this.computeInitialNextRunAt(job);
+            this.seedingJobIds.Add(job.ID);
             try {
-                const provider = this.Base.ProviderToUse as DatabaseProviderBase;
-                await provider.ExecuteSQL(
-                    this.buildLockSprocCall(provider, 'spSetScheduledJobNextRunAt', ['JobID', 'NextRunAt']),
-                    [job.ID, nextRun],
-                    { isMutation: true, description: 'spSetScheduledJobNextRunAt' },
-                    this.Base.ContextUser
-                );
-                job.NextRunAt = nextRun;
+                await this.setScheduledJobNextRunAt(job, nextRun, 'NextRunAt seed');
                 console.log(`  ⚙️  Seeded NextRunAt for activated job ${job.Name} -> ${nextRun.toISOString()}`);
-                await this.invalidateScheduledJobsCache('NextRunAt seed');
             } catch (error) {
                 this.logError(`Failed to seed NextRunAt for activated job ${job.Name}`, error);
+            } finally {
+                this.seedingJobIds.Delete(job.ID);
             }
         }
+    }
+
+    /**
+     * Persist NextRunAt via spSetScheduledJobNextRunAt without touching lock columns,
+     * update the in-memory job entry (and the live ScheduledJobs entry if reloaded),
+     * and invalidate cached job views.
+     * @private
+     */
+    private async setScheduledJobNextRunAt(
+        job: MJScheduledJobEntity,
+        nextRun: Date,
+        cacheReason: string
+    ): Promise<void> {
+        const provider = this.Base.ProviderToUse as DatabaseProviderBase;
+        await provider.ExecuteSQL(
+            this.buildLockSprocCall(provider, 'spSetScheduledJobNextRunAt', ['JobID', 'NextRunAt']),
+            [job.ID, nextRun],
+            { isMutation: true, description: 'spSetScheduledJobNextRunAt' },
+            this.Base.ContextUser
+        );
+        job.NextRunAt = nextRun;
+        const liveEntry = this.ScheduledJobs.find(j => UUIDsEqual(j.ID, job.ID));
+        if (liveEntry && liveEntry !== job) {
+            liveEntry.NextRunAt = nextRun;
+        }
+        await this.invalidateScheduledJobsCache(cacheReason);
     }
 
     /**
@@ -2552,6 +3217,7 @@ export class SchedulingEngine extends BaseSingleton<SchedulingEngine> {
     }
 
     private logError(message: string, error?: unknown): void {
-        LogError(`[ScheduledJobEngine] ${message}`, undefined, error);
+        // Passed only when there is one: LogError prints every extra argument, so an absent error read "undefined".
+        LogError(`[ScheduledJobEngine] ${message}`, undefined, ...(error === undefined ? [] : [error]));
     }
 }

@@ -520,4 +520,115 @@ describe('AzureLLM', () => {
             expect(result.statusText).toBe('success');
         });
     });
+
+    describe('thinkingTokens extraction', () => {
+        const internals = () => instance as unknown as {
+            processStreamingChunk(chunk: unknown): { content: string; usage: { promptTokens: number; completionTokens: number; thinkingTokens?: number } | null };
+            finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): ChatResult;
+            buildUsageFromAzure(usage: unknown): { promptTokens: number; completionTokens: number; cacheReadTokens?: number; thinkingTokens?: number; totalTokens: number };
+        };
+
+        it('extracts completion_tokens_details.reasoning_tokens in buildUsageFromAzure and preserves undefined/0', () => {
+            const withReasoning = internals().buildUsageFromAzure({
+                prompt_tokens: 100,
+                completion_tokens: 220,
+                prompt_tokens_details: { cached_tokens: 30 },
+                completion_tokens_details: { reasoning_tokens: 150 },
+            });
+            expect(withReasoning.promptTokens).toBe(70);
+            expect(withReasoning.completionTokens).toBe(220);
+            expect(withReasoning.cacheReadTokens).toBe(30);
+            expect(withReasoning.thinkingTokens).toBe(150);
+            expect(withReasoning.totalTokens).toBe(290);
+
+            const withZero = internals().buildUsageFromAzure({
+                prompt_tokens: 100,
+                completion_tokens: 20,
+                completion_tokens_details: { reasoning_tokens: 0 },
+            });
+            expect(withZero.thinkingTokens).toBe(0);
+
+            const absent = internals().buildUsageFromAzure({ prompt_tokens: 100, completion_tokens: 20 });
+            expect(absent.thinkingTokens).toBeUndefined();
+        });
+
+        it('captures reasoning_tokens from a trailing usage-only streaming chunk (choices: [])', () => {
+            const processed = internals().processStreamingChunk({
+                choices: [],
+                usage: {
+                    prompt_tokens: 60,
+                    completion_tokens: 90,
+                    completion_tokens_details: { reasoning_tokens: 45 },
+                },
+            });
+            expect(processed.usage?.completionTokens).toBe(90);
+            expect(processed.usage?.thinkingTokens).toBe(45);
+            const result = internals().finalizeStreamingResponse('done', { choices: [] }, processed.usage);
+            expect(result.data.usage.thinkingTokens).toBe(45);
+        });
+    });
+
+    describe('effortLevel / reasoning_effort (#5530)', () => {
+        it('sends reasoning_effort with extra-parameters: pass-through header on both non-streaming and streaming GPT-5 requests', async () => {
+            const mockPost = vi.fn().mockResolvedValue({
+                body: {
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+                },
+            });
+            mockModelClientFn.mockReturnValue({
+                path: vi.fn().mockReturnValue({ post: mockPost }),
+            });
+
+            instance = new AzureLLM(testApiKey);
+            instance.SetAdditionalSettings({ endpoint: 'https://my-endpoint.azure.com' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'gpt-5-mini',
+                messages: [{ role: 'user' as const, content: 'Think' }],
+                effortLevel: '90',
+            });
+            expect(mockPost.mock.calls[0][0].body.reasoning_effort).toBe('high');
+            expect(mockPost.mock.calls[0][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+
+            mockPost.mockResolvedValueOnce({ body: {} });
+            await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({
+                model: 'gpt-5',
+                messages: [{ role: 'user' as const, content: 'Think' }],
+                effortLevel: 'max',
+            });
+            expect(mockPost.mock.calls[1][0].body.reasoning_effort).toBe('xhigh');
+            expect(mockPost.mock.calls[1][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+        });
+
+        it('maps mercury-2 effortLevel using the 4-tier Inception scale and omits reasoning_effort when unset', async () => {
+            const mockPost = vi.fn().mockResolvedValue({
+                body: {
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+                },
+            });
+            mockModelClientFn.mockReturnValue({
+                path: vi.fn().mockReturnValue({ post: mockPost }),
+            });
+
+            instance = new AzureLLM(testApiKey);
+            instance.SetAdditionalSettings({ endpoint: 'https://my-endpoint.azure.com' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'mercury-2',
+                messages: [{ role: 'user' as const, content: 'Fast' }],
+                effortLevel: '20',
+            });
+            expect(mockPost.mock.calls[0][0].body.reasoning_effort).toBe('instant');
+            expect(mockPost.mock.calls[0][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'gpt-5',
+                messages: [{ role: 'user' as const, content: 'Plain' }],
+            });
+            expect(mockPost.mock.calls[1][0].body.reasoning_effort).toBeUndefined();
+            expect(mockPost.mock.calls[1][0].headers).toBeUndefined();
+        });
+    });
 });

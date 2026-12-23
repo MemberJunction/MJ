@@ -1,0 +1,82 @@
+{
+  "primaryKey": {
+    "ID": "C5488ED2-1DD2-48EB-A141-F6C3C9FC9DD5"
+  },
+  "fields": {
+    "Name": "Browser Extension - Side Panel Active Instructions",
+    "Description": "Base agent instructions injected by the Browser Extension Side Panel when active tab perception is enabled. Paired with the parity-tested fallback in @memberjunction/browser-extension-host.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "E61D6714-C21C-4A9B-8412-4BC4503D7218"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/browser-extension-sidepanel-active-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:58.207Z",
+          "checksum": "48a4c482449227674db2ed5f1c8bc6eb094a07f5ec1c123df3bec957a806704d"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "E68924A6-5433-43F2-8721-29BD3170DA16"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "assistantDisplayName",
+          "Type": "Scalar",
+          "Description": "Branded display name of the assistant operating inside the side panel."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:58.219Z",
+          "checksum": "5dd43a97cffe3d96d1353f78b0d0a44e91d1c83728775a70da2829f337d3cc85"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "63CEC26B-BD39-4B4B-8DA8-723F0FDDFDEB"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "brandName",
+          "Type": "Scalar",
+          "Description": "Branded product name of the browser extension host."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:58.231Z",
+          "checksum": "9d8a9280c840766cccf57850e573d9e923ded9d514940c9894cc8f9ce73e3e89"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "9FD11C6C-A96C-410E-9964-6873C3D3611E"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "matchedRecordContextKey",
+          "Type": "Scalar",
+          "Description": "Context property key holding the matched platform record (e.g. MatchedWorkspaceRecord)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:58.243Z",
+          "checksum": "0a9bc613357eae7717260730813c9556db64494545f858216bc9b4f414ac00fd"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:57.162Z",
+    "checksum": "47c7876d75f188b05701826d9728d266ffebd4a554c4c779cb6edbcedf0652dc"
+  }
+}

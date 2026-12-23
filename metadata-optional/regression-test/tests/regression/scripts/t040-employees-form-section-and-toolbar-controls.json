@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "dca9a8ce",
-  "RecordedAt": "2026-12-02T07:33:33.588Z",
+  "RecordedAt": "2026-12-21T09:10:57.266Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,8 +14,8 @@
   ],
   "Steps": [
     {
-      "Instruction": "Navigating directly to the Employees entity in Data Explorer as instructed.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Navigate directly to the MJ: Employees entity grid in Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "navigate",
         "Url": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
@@ -23,14 +23,14 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
       }
     },
     {
-      "Instruction": "The Employees grid is loaded. I will type 'Castillo' into the grid's filter box [14] to find Avery Castillo.",
+      "Instruction": "The Employees grid is loaded. I will type 'Castillo' into the quick filter box (index 43) to find Avery Castillo.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "type",
@@ -38,13 +38,13 @@
         "PressEnter": true,
         "Target": {
           "Role": "textbox",
-          "Name": "Filter records... (press / to focus)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[2]/div[2]/div[1]/input[1]",
+          "Name": "Quick filter rows... (press / to focus)",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[2]/div[1]/input[1]",
           "BoundingBox": {
-            "XMin": 491,
-            "YMin": 121,
-            "XMax": 1091,
-            "YMax": 159
+            "XMin": 712,
+            "YMin": 68,
+            "XMax": 1132,
+            "YMax": 99
           }
         }
       },
@@ -55,32 +55,7 @@
       }
     },
     {
-      "Instruction": "The grid is filtered by 'Castillo' and Avery Castillo is visible in row [31]. I will click row [31] to open its preview.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "row",
-          "Name": "AB791C20-21AD-4D77-862D-D629FB641C8B\nAvery\nCastillo\nDirector of Data\navery.castillo@aurora-analytics.example\n555-0101\nAv",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[2]/div[4]/mj-view-workspace[1]/div[1]/div[2]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/mj-entity-data-grid[1]/div[1]/div[2]/ag-grid-angular[1]/div[3]/div[1]/div[2]/div[3]/div[1]/div[2]/div[1]/div[2]",
-          "BoundingBox": {
-            "XMin": 50,
-            "YMin": 446,
-            "XMax": 1450,
-            "YMax": 486
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
-      }
-    },
-    {
-      "Instruction": "The Avery Castillo preview panel is open on the right. I will click 'Open Full Record' [60] to load the full form.",
+      "Instruction": "Avery Castillo is visible in the filtered grid at row index 67. I will click that row to open the record preview.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees",
       "Action": {
         "Method": "click",
@@ -88,13 +63,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Open Full Record",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/div[3]/mj-entity-record-detail-panel[1]/div[1]/div[3]/button[1]",
+          "Name": "Add selected records to a list",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[2]/mj-view-workspace[1]/div[1]/div[2]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[1]/div[1]/mj-entity-viewer[1]/div[1]/div[1]/div[3]/mj-grid-view-renderer[1]/div[1]/div[1]/mj-entity-data-grid[1]/div[1]/div[1]/div[1]/div[3]/button[4]",
+          "Scope": "toolbar:Grid actions",
           "BoundingBox": {
-            "XMin": 901,
-            "YMin": 664,
-            "XMax": 1260,
-            "YMax": 704
+            "XMin": 785,
+            "YMin": 222,
+            "XMax": 816,
+            "YMax": 252
           }
         }
       },
@@ -102,13 +78,27 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees"
+      }
+    },
+    {
+      "Instruction": "The Avery Castillo preview panel is open on the right. I will click 'Open full record' (index 85) to load the full form.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data?entity=MJ: Employees&record=ID|{uuid}"
       },
       "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "The Avery Castillo full record form is loaded. I will click the 'View' button ('Sections and layout' [19]) at the top-right of the toolbar to open the View panel for (1) section-search.",
+      "Instruction": "The Avery Castillo full record form is loaded. I will click the 'View' button (index 20, 'Sections and layout') at the top-right of the toolbar to open the View panel for the first checkpoint (section",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -133,7 +123,7 @@
       }
     },
     {
-      "Instruction": "The View panel is open and the 'Search sections' textbox [20] is visible. I will type 'Skills' into it to confirm the left rail narrows to matching sections.",
+      "Instruction": "The View panel is open. I will type 'Skills' into the 'Search sections...' input (index 21) to test section-search narrowing the left rail.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "type",
@@ -159,7 +149,33 @@
       }
     },
     {
-      "Instruction": "The 'Search sections' textbox [20] currently contains 'Skills'. I will type 'zzzqqq' into [20] to trigger the 'No sections found' empty state with 'Clear search'.",
+      "Instruction": "The left rail narrowed to 'Employee Skills' when 'Skills' was typed. Now I will clear the search (index 22) and type 'zzzqqq' into the Search sections box (index 21) to confirm the 'No sections found'",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Clear section search",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[3]/div[1]/div[1]/button[1]",
+          "Scope": "group:Sections and layout",
+          "BoundingBox": {
+            "XMin": 1238,
+            "YMin": 202,
+            "XMax": 1255,
+            "YMax": 222
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The left rail narrowed to 'Employee Skills' when 'Skills' was typed. Now I will clear the search (index 22) and type 'zzzqqq' into the Search sections box (index 21) to confirm the 'No sections found'",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "type",
@@ -180,91 +196,25 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The left rail narrowed to Employee Skills when 'Skills' was typed. Now I will type 'zzzqqq' into the 'Search sections' input [20] to confirm the 'No sections found' empty state with 'Clear search'.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
-      "Action": {
-        "Method": "type",
-        "Text": "zzzqqq",
-        "PressEnter": false,
-        "Target": {
-          "Role": "textbox",
-          "Name": "Search sections",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[3]/div[1]/div[1]/input[1]",
-          "Scope": "group:Sections and layout",
-          "BoundingBox": {
-            "XMin": 1013,
-            "YMin": 202,
-            "XMax": 1255,
-            "YMax": 232
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
-      }
-    },
-    {
-      "Instruction": "The 'No sections found' empty state with 'Clear search' is visible. I will click 'Clear search' [25] to restore all sections and mark the 'section-search' checkpoint.",
+      "Instruction": "The 'No sections found' empty state and 'Clear search' button are now visible, completing checkpoint (1) section-search. I will click 'Clear search' (index 34) to restore all sections in the left rail",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Clear search",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-empty-state[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 562,
-            "YMin": 624,
-            "XMax": 703,
-            "YMax": 668
-          }
-        }
+        "ClickCount": 1
       },
       "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
-      },
-      "CheckpointsSeen": [
-        "section-search"
-      ]
-    },
-    {
-      "Instruction": "The 'No sections found' empty state is currently visible. I will click 'Clear search' [22] to restore all sections and signal the 'section-search' checkpoint.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Clear search",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/div[1]/mj-empty-state[1]/div[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 562,
-            "YMin": 624,
-            "XMax": 703,
-            "YMax": 668
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
+        "WaitForTarget": false,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
       }
     },
     {
-      "Instruction": "All sections have returned after clearing the search, completing (1) section-search. Next is (2) section-nav: I will click 'Employee Skills' [27] in the left rail to switch the form body to that secti",
+      "Instruction": "The section search is cleared and all sections are restored in the left rail. Next is checkpoint (2) section-nav: I will click 'Employee Skills' (index 27) in the left rail to switch the form body to ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -273,13 +223,43 @@
         "Target": {
           "Role": "button",
           "Name": "Employee Skills\n3",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[5]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[3]",
           "Scope": "navigation:Form sections",
           "BoundingBox": {
             "XMin": 85,
-            "YMin": 440,
+            "YMin": 356,
             "XMax": 275,
-            "YMax": 478
+            "YMax": 394
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      },
+      "CheckpointsSeen": [
+        "section-search",
+        "section-nav"
+      ]
+    },
+    {
+      "Instruction": "The form body switched to Employee Skills and the left rail highlights it, completing checkpoint (2) section-nav. Now I will click 'Details' (index 26) to return, and open the 'View' panel (index 20) ",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "separator",
+          "Name": "Drag to resize sections",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[1]",
+          "Scope": "navigation:Form sections",
+          "BoundingBox": {
+            "XMin": 275,
+            "YMin": 230,
+            "XMax": 283,
+            "YMax": 695
           }
         }
       },
@@ -290,36 +270,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'Employee Skills' switched the form body to the Employee Skills grid and highlighted it in the left rail, confirming section-nav. Now I will click 'Details' [24] to return, and then click 'Vi",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Details",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[3]/div[2]",
-          "Scope": "navigation:Form sections",
-          "BoundingBox": {
-            "XMin": 85,
-            "YMin": 314,
-            "XMax": 275,
-            "YMax": 352
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
-      },
-      "CheckpointsSeen": [
-        "section-nav"
-      ]
-    },
-    {
-      "Instruction": "Clicking 'Employee Skills' switched the form body to the Employee Skills grid and highlighted it in the left rail, confirming section-nav. Now I will click 'Details' [24] to return, and then click 'Vi",
+      "Instruction": "The form body switched to Employee Skills and the left rail highlights it, completing checkpoint (2) section-nav. Now I will click 'Details' (index 26) to return, and open the 'View' panel (index 20) ",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -343,7 +294,7 @@
       }
     },
     {
-      "Instruction": "The View panel is open and 'Use full width' [22] is visible. I will click it to toggle the form content layout width.",
+      "Instruction": "We are back on Details and the View panel is open. I will click 'Use full width' (index 24) to test checkpoint (3) width-toggle.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -351,14 +302,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Use full width",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[3]/div[1]/button[2]",
+          "Name": "Center content",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[3]/div[1]/button[3]",
           "Scope": "group:Sections and layout",
           "BoundingBox": {
             "XMin": 1009,
-            "YMin": 316,
+            "YMin": 344,
             "XMax": 1259,
-            "YMax": 344
+            "YMax": 372
           }
         }
       },
@@ -369,7 +320,7 @@
       }
     },
     {
-      "Instruction": "Clicking 'Use full width' expanded the form content to full width and changed the toggle to 'Center content', confirming width-toggle. Now I will click 'Reorder sections' [21] in the View panel to ope",
+      "Instruction": "The form content expanded to full width and the toggle now reads 'Center content', completing checkpoint (3) width-toggle. Next, I will click 'Reorder sections' (index 23) in the View panel to open th",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
@@ -377,14 +328,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Reorder sections",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-form-toolbar[1]/div[1]/div[3]/div[1]/button[1]",
-          "Scope": "group:Sections and layout",
+          "Name": "Unpin sections",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[2]/button[2]",
+          "Scope": "navigation:Form sections",
           "BoundingBox": {
-            "XMin": 1009,
-            "YMin": 262,
-            "XMax": 1259,
-            "YMax": 290
+            "XMin": 157,
+            "YMin": 236,
+            "XMax": 183,
+            "YMax": 262
           }
         }
       },
@@ -398,50 +349,21 @@
       ]
     },
     {
-      "Instruction": "The 'Manage Sections' drawer is open, listing sections with up/down reorder arrows and a 'Reset to defaults' button, confirming the 'section-manager' checkpoint. Now I will close it with its Close but",
+      "Instruction": "The Manage Sections drawer is open with up/down reorder arrows and a Reset to defaults button, completing checkpoint (4) section-manager. I will close the drawer with its × button (index 32) to procee",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Close",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/mj-section-manager[1]/div[1]/div[1]/div[1]/button[1]",
+          "Role": "div",
+          "Name": "Avery Castillo",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[1]/section[1]/div[1]",
           "BoundingBox": {
-            "XMin": 1236,
-            "YMin": 16,
-            "XMax": 1260,
-            "YMax": 45
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
-      },
-      "CheckpointsSeen": [
-        "section-manager"
-      ]
-    },
-    {
-      "Instruction": "The Manage Sections drawer is closed. Now for (5) section-rail-toggle, I will click 'Hide form sections' [22] (the double chevron « at the top of the left rail) to collapse the rail.",
-      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Hide form sections",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[2]/button[2]",
-          "Scope": "navigation:Form sections",
-          "BoundingBox": {
-            "XMin": 185,
-            "YMin": 236,
-            "XMax": 211,
-            "YMax": 262
+            "XMin": 0,
+            "YMin": 63,
+            "XMax": 169,
+            "YMax": 99
           }
         }
       },
@@ -452,22 +374,47 @@
       }
     },
     {
-      "Instruction": "The left rail collapsed to a narrow vertical tab labeled 'Details', confirming the hide action. Now I will click 'Show form sections — Details' [20] to restore the full rail, completing (5) section-ra",
+      "Instruction": "The Manage Sections drawer is closed. Now for checkpoint (5) section-rail-toggle, I will click the 'Hide form sections' button (index 24, double chevron «) at the top of the left rail to collapse it.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Show form sections — Details",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/button[1]",
+          "Role": "div",
+          "Name": "Avery Castillo",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[1]/section[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 63,
+            "XMax": 169,
+            "YMax": 99
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}"
+      }
+    },
+    {
+      "Instruction": "The left section rail has collapsed to the narrow vertical 'Details' tab. I will click 'Show form sections — Details' (index 21) to restore the full rail, completing checkpoint (5) section-rail-toggle",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/record/MJ:%20Employees/ID%7C{uuid}",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "separator",
+          "Name": "Drag to resize sections",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[2]/div[1]/div[1]/div[1]/div[1]/section[2]/div[1]/div[1]/div[1]/mj-record-resource[1]/mj-single-record[1]/mj-entity-form-host[1]/gen-mjemployee-form[1]/mj-record-form-container[1]/div[1]/div[1]/div[1]/nav[1]/div[1]",
           "Scope": "navigation:Form sections",
           "BoundingBox": {
-            "XMin": 21,
-            "YMin": 238,
-            "XMax": 55,
-            "YMax": 687
+            "XMin": 215,
+            "YMin": 230,
+            "XMax": 223,
+            "YMax": 695
           }
         }
       },
@@ -486,6 +433,7 @@
     }
   ],
   "EndCheckpoints": [
-    "section-rail-toggle"
+    "section-rail-toggle",
+    "section-manager"
   ]
 }

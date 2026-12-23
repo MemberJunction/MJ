@@ -79,6 +79,8 @@ export type TaskActionRunParams = {
 
 /** The outcome of one action node. */
 export type TaskActionRunResult = {
+    RetryAfterMs?: number;
+    TransientFailure?: boolean;
     Success: boolean;
     Output?: unknown;
     ErrorMessage?: string;
@@ -490,6 +492,8 @@ export type TaskAgentRunParams = {
 
 /** Outcome of running one task node. */
 export type TaskAgentRunResult = {
+    RetryAfterMs?: number;
+    TransientFailure?: boolean;
     Success: boolean;
     /** Structured output to persist to `Task.OutputPayload`. */
     Output?: unknown;
@@ -579,6 +583,8 @@ export type TaskGraphDispatcherConfig = {
      * and `Action.IsIdempotent`).
      */
     RetryBackoffBaseMs: number;
+    /** Maximum UTF-8 bytes persisted for a dispatched task result. */
+    MaxTaskPayloadBytes?: number;
 
     /**
      * Identifies this dispatcher instance in `Task.ClaimedBy`. Must be stable for the process
@@ -676,6 +682,7 @@ export type TaskGraphGovernanceConfig = {
 /** Defaults chosen so a heartbeat has several chances to land before a claim lapses. */
 export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'InstanceID'> = {
     RetryBackoffBaseMs: 1000,
+    MaxTaskPayloadBytes: 256 * 1024, // Large results belong in artifacts. Keep inline output below 256 KiB.
     ClaimTTLSeconds: 300,
     HeartbeatIntervalSeconds: 60,
     MaxConcurrentTasks: 5,
@@ -686,10 +693,10 @@ export const DEFAULT_DISPATCHER_CONFIG: Omit<TaskGraphDispatcherConfig, 'Instanc
     ReconciliationIntervalSeconds: 120,
 };
 
-/** Why a reconciliation sweep touched a task — logged loudly, never silently corrected. */
+/** What a reconciliation sweep did about a task: released its claim, or only reported it. Logged, never silent. */
 export type ReconciliationAction =
     | 'ExpiredClaimReleased'
-    | 'OrphanedInProgressReleased'
+    | 'OrphanedInProgressReported'
     | 'StaleClaimCleared';
 
 /** One normalization the sweep performed. */

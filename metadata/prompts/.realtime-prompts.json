@@ -151,5 +151,251 @@
       "lastModified": "2026-12-10T03:04:32.472Z",
       "checksum": "19ad68154a38501b3b7ae95454777ac9e9434eca45ac74c477be924115da64af"
     }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Identity Framing",
+      "Description": "Identity framing, work-delegation guidance (conditional on direct tools), colleague disclosure instructions, tour pacing play, and interactive-surface hook rendered into every realtime co-agent system prompt via Nunjucks.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-identity-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "927869ED-1EE1-4BEE-8214-95A9915164DC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:47.202Z",
+      "checksum": "cc85a8b1bdb9ed436d1e3eaa8683e552d1004039263db0f6ea2a3342982d1830"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Interactive Surface Framing",
+      "Description": "Interactive-surface tool guidance (browser/whiteboard exceptions, ContextTool usage, app-control guidance, and opt-in desktop-control instructions gated on supportsDesktopControl) rendered via Nunjucks.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-interactive-surface-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "07C7732C-25C7-468C-B2A1-FB8B932E0E27"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:48.394Z",
+      "checksum": "f24275f937c72f7aa1d59d73370ecc4b2e067faeb2a1214e3bcaf7a25f647a45"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Desktop Control Note",
+      "Description": "Context note sent by the MemberJunction Desktop app once a realtime voice session is live, instructing the co-agent how to check ControlDesktop status, obtain screen-share and accessibility consent, and run desktop goals via run_goal.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/desktop-control-session-note.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "473500FC-6185-4553-9CCA-DD699E83697C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:48.432Z",
+      "checksum": "7aa4911db8be9f9580d540627656a6f7a0e92d0bd6e441bcfd578bf496775cdc"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Desktop Control - Vision Planner",
+      "Description": "Vision-based computer-use planner for opt-in Electron OS desktop control. Given a user goal, active window metadata, recent step history, and a single shared-monitor screenshot, returns one structured JSON action in normalized 0..1000 coordinates.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/desktop-control-vision-planner.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Specific",
+      "PowerPreference": "Lowest",
+      "ParallelizationMode": "None",
+      "MaxRetries": 1,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "EffortLevel": 1
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": [
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 10,
+            "EffortLevel": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "20CBF4C8-2BA5-494C-A6A9-E224D7A31474"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.041Z",
+            "checksum": "c07a9240de451e5eea40d250d522757275d24140edaaae504a7bff4aab3d45d5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 3.5 Flash-Lite",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 9,
+            "EffortLevel": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "23724CFC-A6A1-4C74-BB65-F51BB9547BD3"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.052Z",
+            "checksum": "307be4639372ba8fd2d6abdb182bf3e953b62dccfeff4ecf22b7bb71ddfa6ca5"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 7,
+            "EffortLevel": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "9B5B4E2D-4BE9-42C4-AAFC-A06B245EA3C2"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.071Z",
+            "checksum": "45cc63a7dc283bb8b3c0dcc6ed4886cb427a6901abb2c78c22ecdc9f333e668f"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini Helium",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 6,
+            "EffortLevel": 1,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "09A66E65-0C7C-476C-9CC9-9743B05D0B01"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.084Z",
+            "checksum": "722cf2eee2e5e0fc655fcac0412c5dc438a2affed0cd9cc1775b637c5b452c1a"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 4,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "E5FB1C4E-C687-4B9D-94B4-DC503329E071"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.093Z",
+            "checksum": "018dfce4b4b6f5a0fe5356083b60f3b61bb01702086e1414e802b06272bd3ddd"
+          }
+        },
+        {
+          "fields": {
+            "PromptID": "@parent:ID",
+            "ModelID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 3,
+            "EffortLevel": 20,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "615D0BFD-0835-4F4B-BE35-36D4740A7F29"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:50.102Z",
+            "checksum": "a7fb85a6ea14310a8aaeb88fc54db774defcc6868a5664a6b0543a349d0be754"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "0979949B-3043-4E77-B918-61F5586E4588"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:48.477Z",
+      "checksum": "8d6a2cc98d8a2d412936f8119017bc55af0b8bd42b106702f1ef05f5069dd4c6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Meeting Mode Framing",
+      "Description": "Multi-agent meeting-mode turn-taking discipline clause injected into realtime co-agent system prompts when joining a shared room.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-meeting-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "A88A6571-488B-486A-8FDF-1D17F2400308"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:49.180Z",
+      "checksum": "71f2b29db6dd438701b8fd619cb0e4521be2ade30c1fd5e211baacb293238011"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Realtime Co-Agent - Conversation Artifacts Framing",
+      "Description": "Conversation-artifact framing instructing realtime co-agents how to open, navigate, change mode on, and revise existing artifacts by ID.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "TemplateText": "@file:templates/realtime/co-agent-conversation-artifacts-framing.template.md",
+      "Status": "Active",
+      "ResponseFormat": "Text",
+      "PromptRole": "System",
+      "PromptPosition": "First"
+    },
+    "relatedEntities": {
+      "MJ: AI Prompt Models": []
+    },
+    "primaryKey": {
+      "ID": "1803A72E-EE96-4C9F-A072-AA1BF265CBEA"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:50.020Z",
+      "checksum": "541c21c9dec4170a14bc31387e6dd8e0a2025bb75807ef1e3f30af6452054741"
+    }
   }
 ]

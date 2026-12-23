@@ -58,7 +58,7 @@ vi.mock('@memberjunction/api-keys', () => ({
     GetAPIKeyEngine: mockGetAPIKeyEngine,
 }));
 
-import { UserInfo } from '@memberjunction/core';
+import { AuthorizationInfo, AuthorizationRoleInfo, Metadata, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { GetUserPayload } from '../context.js';
 import { parse, getOperationAST } from 'graphql';
@@ -97,8 +97,33 @@ function makeUser(opts: {
 }
 
 describe('GetUserPayload — User API Key Impersonation Single-Lookup & Fail-Closed Stamping', () => {
+    const SUPPORT_ROLE_ID = '77777777-7777-4777-8777-777777777777';
+    const AUTH_ID = '66666666-6666-4666-8666-666666666666';
     const originalEnv = { ...process.env };
     const mockDataSources: DataSourceInfo[] = [];
+
+    function stubActorImpersonationAuth(actor: UserInfo): void {
+        const auth = new AuthorizationInfo({
+            ID: AUTH_ID,
+            Name: 'User Impersonation',
+            IsActive: true,
+            AuthorizationRoles: [],
+        });
+        const authRole = new AuthorizationRoleInfo({
+            ID: 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1',
+            AuthorizationID: AUTH_ID,
+            RoleID: SUPPORT_ROLE_ID,
+            Role: 'Support Impersonator',
+            Type: 'Allow',
+        });
+        vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue({
+            Authorizations: [auth],
+            AuthorizationRoles: [authRole],
+        } as unknown as typeof Metadata.Provider);
+        vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id: string) =>
+            id.toLowerCase() === ACTOR_USER_ID.toLowerCase() ? actor : undefined
+        );
+    }
 
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -123,6 +148,13 @@ describe('GetUserPayload — User API Key Impersonation Single-Lookup & Fail-Clo
     });
 
     it('stamps impersonation session and ImpersonationContext in a single lookup when ValidateAPIKey returns APIKey', async () => {
+        const actor = makeUser({
+            id: ACTOR_USER_ID,
+            name: 'Support Operator',
+            email: 'support@example.com',
+            roles: [{ RoleID: SUPPORT_ROLE_ID, Role: 'Support Impersonator' }],
+        });
+        stubActorImpersonationAuth(actor);
         const target = makeUser({
             id: TARGET_USER_ID,
             name: 'Bob Analyst',
@@ -274,6 +306,14 @@ describe('GetUserPayload — User API Key Impersonation Single-Lookup & Fail-Clo
 
     it('stamps impersonationSession even when kill switch MJ_ENABLE_USER_IMPERSONATION=false so GraphQL guard blocks all queries with FEATURE_DISABLED while allowing standalone MJEndUserImpersonation', async () => {
         process.env.MJ_ENABLE_USER_IMPERSONATION = 'false';
+        stubActorImpersonationAuth(
+            makeUser({
+                id: ACTOR_USER_ID,
+                name: 'Support Operator',
+                email: 'support@example.com',
+                roles: [{ RoleID: SUPPORT_ROLE_ID, Role: 'Support Impersonator' }],
+            })
+        );
         const target = makeUser({
             id: TARGET_USER_ID,
             name: 'Bob Analyst',

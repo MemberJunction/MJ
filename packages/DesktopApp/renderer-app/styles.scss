@@ -1,10 +1,9 @@
 /**
- * MemberJunction Native Desktop Renderer Global Stylesheet
+ * MemberJunction Native Desktop Local Shell Stylesheet (`app://mj-shell`)
  *
- * Loads MJ semantic design tokens (`--mj-*`) and `@memberjunction/ng-ui-components` styles
- * so mounted L1/L2 Angular widgets (`ng-conversations`, `ng-dashboard-viewer`, `ng-entity-viewer`,
- * `ng-artifacts`, `ng-mj-livekit-room`) share 100% consistent light/dark theming with zero
- * hardcoded colors.
+ * Loads MJ semantic design tokens (`--mj-*`) and lean UI primitive styles for the
+ * local Workspace Picker / Connect Screen, Companion Overlays, and Security Dialogs
+ * with zero hardcoded colors.
  */
 
 @import '@memberjunction/ng-shared-generic/dist/lib/tokens';
@@ -15,23 +14,13 @@
 
 @import '@memberjunction/ng-ui-components/dist/lib/button/button';
 @import '@memberjunction/ng-ui-components/dist/lib/dialog/dialog';
-@import '@memberjunction/ng-ui-components/dist/lib/dropdown/dropdown';
-@import '@memberjunction/ng-ui-components/dist/lib/combobox/combobox';
 @import '@memberjunction/ng-ui-components/dist/lib/input/input';
-@import '@memberjunction/ng-ui-components/dist/lib/input/input-switch-progress';
-@import '@memberjunction/ng-ui-components/dist/lib/datepicker/datepicker';
-@import '@memberjunction/ng-ui-components/dist/lib/splitter/splitter';
-@import '@memberjunction/ng-ui-components/dist/lib/accordion/accordion';
-@import '@memberjunction/ng-ui-components/dist/lib/window/window';
-@import '@memberjunction/ng-ui-components/dist/lib/input/chip';
-@import '@memberjunction/ng-ui-components/dist/lib/tabs/tabs';
 
 :root {
   --mj-desk-font-stack: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Inter, Roboto, system-ui, sans-serif;
   --mj-font-family: var(--mj-desk-font-stack);
   --mj-font-family-base: var(--mj-desk-font-stack);
   --mj-desk-titlebar-height: 42px;
-  --mj-desk-rail-width: 224px;
 }
 
 *,

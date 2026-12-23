@@ -3,7 +3,7 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@
 import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import type { SupportPermissionLevel } from '@memberjunction/ai-control-security-core';
-import { DashboardViewerModule } from '@memberjunction/ng-dashboard-viewer';
+import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
 import { DesktopControlBorderOverlayComponent } from './desktop-control-border-overlay.component';
@@ -18,11 +18,8 @@ import { DesktopScreenPickerModalComponent } from './desktop-screen-picker-modal
 import {
   DesktopShellStateService,
   type DesktopShellViewState,
-  type DesktopWorkspaceSection,
 } from './desktop-shell-state.service';
-import { DesktopTitlebarComponent } from './desktop-titlebar.component';
 import { DesktopTrayPopoverComponent } from './desktop-tray-popover.component';
-import { DesktopWorkspaceComponent } from './desktop-workspace.component';
 
 /** Surface mode mounted by the bundled `app://mj-shell` Angular application. */
 export type DesktopWindowSurfaceMode =
@@ -32,26 +29,29 @@ export type DesktopWindowSurfaceMode =
   | 'mini-bar'
   | 'widget'
   | 'control-border'
-  | 'control-hud';
+  | 'control-hud'
+  | 'control-consent';
 
 /**
- * Root Angular 21 component for MemberJunction Native Desktop (`app://mj-shell/index.html`).
+ * Root Angular 21 component for the lean MemberJunction Desktop local shell (`app://mj-shell/index.html`).
  *
  * Orchestrates:
- * - Native frameless OS titlebar (macOS `hiddenInset` / Windows-Linux window controls)
- * - Dedicated single-dashboard tear-off window mode (`#/tearoff/dashboard/:id`)
- * - Pre-auth Server Connection & Login Picker (`/auth/login-screen` + `safeStorage`)
- * - Authenticated native Desktop Workspace mounting real MJ L1/L2 Angular widgets
+ * - Minimal frameless drag strip / brand header for the local Workspace Picker / Connect Screen
+ * - Pre-auth Workspace Picker & Server Connection (`GET /auth/login-screen` + `safeStorage`)
+ * - Companion overlays (`quick-summon`, `tray`, `mini-bar`, `widget`)
+ * - Tamper-proof security surfaces (`control-border`, `control-hud`, `control-consent`,
+ *   screen picker modal, hard-update gate modal)
+ *
+ * Authenticated Explorer workspaces and tear-off windows run directly on the validated
+ * MJ Explorer origin via Electron's Connected Explorer host.
  */
 @Component({
   selector: 'mj-desktop-shell-app',
   standalone: true,
   imports: [
     AsyncPipe,
-    DashboardViewerModule,
-    DesktopTitlebarComponent,
+    DesktopBrandLogoComponent,
     DesktopConnectScreenComponent,
-    DesktopWorkspaceComponent,
     DesktopQuickSummonComponent,
     DesktopTrayPopoverComponent,
     DesktopRealtimeMiniBarComponent,
@@ -87,6 +87,21 @@ export type DesktopWindowSurfaceMode =
           <mj-desktop-control-hud></mj-desktop-control-hud>
         }
       }
+      @case ('control-consent') {
+        @if (PendingControlConsent$ | async; as pendingLease) {
+          <div class="mj-desk-standalone-consent" [attr.data-theme]="StandaloneTheme">
+            <mj-desktop-control-consent-modal
+              [Lease]="pendingLease"
+              [Standalone]="true"
+              [MdmPermissionCeiling]="ControlBridge.CurrentState.MdmPermissionCeiling"
+              [MdmMaxLeaseDurationMs]="ControlBridge.CurrentState.MdmMaxLeaseDurationMs"
+              [Platform]="ControlBridge.CurrentState.Platform"
+              (Approved)="OnControlConsentApproved($event)"
+              (Denied)="OnControlConsentDenied($event)"
+            ></mj-desktop-control-consent-modal>
+          </div>
+        }
+      }
       @default {
         @if (State$ | async; as state) {
           <div
@@ -96,19 +111,120 @@ export type DesktopWindowSurfaceMode =
             [attr.data-electron]="state.IsElectron ? 'true' : 'false'"
             [attr.data-connection-status]="state.ConnectionStatus"
             [attr.data-tearoff]="state.IsTearOffWindow ? 'true' : 'false'"
+            [attr.data-workspace-picker]="state.IsWorkspacePickerMode ? 'true' : 'false'"
             data-testid="desktop-shell-root"
           >
-            <mj-desktop-titlebar
-              [State]="state"
-              (ThemeToggled)="OnToggleTheme()"
-              (SignOutClicked)="OnSignOut()"
-              (ApplyUpdateClicked)="OnApplyUpdate()"
-              (StartVoiceClicked)="OnStartVoiceCall()"
-              (QuickSummonClicked)="OnToggleQuickSummon()"
-              (MinimizeClicked)="OnMinimize()"
-              (MaximizeClicked)="OnToggleMaximize()"
-              (CloseClicked)="OnClose()"
-            ></mj-desktop-titlebar>
+            <header
+              class="mj-desk-header mj-desk-drag-region"
+              [class.platform-darwin]="state.Platform === 'darwin'"
+              data-testid="desktop-titlebar"
+            >
+              <div class="mj-desk-header-left mj-desk-no-drag">
+                <mj-desktop-brand-logo
+                  [Logos]="state.EffectiveLogos"
+                  [Theme]="state.Theme"
+                  [DisplayName]="GetBrandTitle(state)"
+                  Size="sm"
+                ></mj-desktop-brand-logo>
+                <span class="mj-desk-header-title" data-testid="desktop-app-title">
+                  {{ GetBrandTitle(state) }}
+                </span>
+                <span
+                  class="mj-desk-status-pill"
+                  [class.status-connected]="state.ConnectionStatus === 'connected'"
+                  [class.status-offline]="state.ConnectionStatus === 'offline' || state.IsOffline"
+                  data-testid="desktop-connection-badge"
+                >
+                  <span class="mj-desk-status-dot" aria-hidden="true"></span>
+                  @switch (state.ConnectionStatus) {
+                    @case ('connected') {
+                      <span>Connected</span>
+                    }
+                    @case ('connecting') {
+                      <span>Connecting...</span>
+                    }
+                    @case ('discovering') {
+                      <span>Checking Server...</span>
+                    }
+                    @case ('offline') {
+                      <span>Offline</span>
+                    }
+                    @default {
+                      <span>Not Connected</span>
+                    }
+                  }
+                </span>
+              </div>
+
+              <div class="mj-desk-header-right mj-desk-no-drag">
+                @if (state.UpdateSnapshot && state.UpdateSnapshot.status === 'ready-to-apply') {
+                  <button
+                    type="button"
+                    class="mj-desk-pill-btn mj-desk-update-pill"
+                    data-testid="desktop-update-pill"
+                    (click)="OnApplyUpdate()"
+                  >
+                    <i class="fa-solid fa-arrow-up-from-bracket" aria-hidden="true"></i>
+                    <span>Update ready — Restart</span>
+                  </button>
+                }
+
+                <button
+                  type="button"
+                  class="mj-desk-icon-btn"
+                  [title]="state.Theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+                  [attr.aria-label]="state.Theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'"
+                  data-testid="desktop-theme-toggle"
+                  (click)="OnToggleTheme()"
+                >
+                  @if (state.Theme === 'dark') {
+                    <i class="fa-solid fa-sun" aria-hidden="true"></i>
+                  } @else {
+                    <i class="fa-solid fa-moon" aria-hidden="true"></i>
+                  }
+                </button>
+
+                @if (state.Platform !== 'darwin') {
+                  <div class="mj-desk-win-controls" role="group" aria-label="Window controls">
+                    <button
+                      type="button"
+                      class="mj-desk-win-btn"
+                      title="Minimize"
+                      aria-label="Minimize window"
+                      data-testid="window-btn-minimize"
+                      (click)="OnMinimize()"
+                    >
+                      <i class="fa-solid fa-minus" aria-hidden="true"></i>
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-desk-win-btn"
+                      [title]="state.IsMaximized ? 'Restore' : 'Maximize'"
+                      [attr.aria-label]="state.IsMaximized ? 'Restore window' : 'Maximize window'"
+                      data-testid="window-btn-maximize"
+                      (click)="OnToggleMaximize()"
+                    >
+                      <i
+                        class="fa-regular"
+                        [class.fa-square]="!state.IsMaximized"
+                        [class.fa-clone]="state.IsMaximized"
+                        aria-hidden="true"
+                      ></i>
+                    </button>
+                    <button
+                      type="button"
+                      class="mj-desk-win-btn mj-desk-win-close"
+                      title="Close"
+                      aria-label="Close window"
+                      data-testid="window-btn-close"
+                      (click)="OnClose()"
+                    >
+                      <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                    </button>
+                  </div>
+                }
+              </div>
+            </header>
 
             @if (state.UpdateSnapshot && state.UpdateSnapshot.status === 'ready-to-apply' && !UpdateBannerDismissed) {
               <div class="mj-desk-update-banner" role="status" aria-live="polite" data-testid="desktop-update-banner">
@@ -174,58 +290,78 @@ export type DesktopWindowSurfaceMode =
               </div>
             }
 
-            @if (state.IsTearOffWindow && state.TearOffDashboardId) {
-              <main
-                class="mj-desk-tearoff-main"
-                data-testid="desktop-tearoff-view"
-                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
-                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
-              >
-                @if (state.ConnectionStatus === 'connected') {
-                  <mj-dashboard-viewer
-                    [Provider]="StateService.Provider"
-                    [DashboardId]="state.TearOffDashboardId"
-                    [CanEdit]="state.SelectedDashboardCanEdit"
-                  ></mj-dashboard-viewer>
-                } @else {
-                  <mj-desktop-connect-screen
-                    [State]="state"
-                    (DiscoverRequested)="OnDiscoverServer($event)"
-                    (ProviderLoginRequested)="OnProviderLogin($event)"
-                    (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
-                    (BearerSignInRequested)="OnBearerSignIn($event)"
-                    (OpenOfflineRequested)="OnOpenOfflineFallback()"
-                  ></mj-desktop-connect-screen>
-                }
-              </main>
-            } @else if (state.ConnectionStatus === 'connected') {
-              <mj-desktop-workspace
-                [State]="state"
-                [Provider]="StateService.Provider"
-                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
-                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
-                (SectionSelected)="OnSectionSelected($event)"
-                (ConversationSelected)="OnConversationSelected($event)"
-                (DashboardSelected)="OnDashboardSelected($event)"
-                (TearOffRequested)="OnTearOffDashboard($event)"
-                (EntitySelected)="OnEntitySelected($event)"
-                (ArtifactSelected)="OnArtifactSelected($event)"
-                (ComposerDraftConsumed)="OnComposerDraftConsumed()"
-                (ComposerAgentMentionConsumed)="OnComposerAgentMentionConsumed()"
-                (VoiceSessionEnded)="OnVoiceSessionEnded()"
-              ></mj-desktop-workspace>
-            } @else {
-              <mj-desktop-connect-screen
-                [State]="state"
-                [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
-                [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
-                (DiscoverRequested)="OnDiscoverServer($event)"
-                (ProviderLoginRequested)="OnProviderLogin($event)"
-                (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
-                (BearerSignInRequested)="OnBearerSignIn($event)"
-                (OpenOfflineRequested)="OnOpenOfflineFallback()"
-              ></mj-desktop-connect-screen>
-            }
+            <main
+              class="mj-desk-connect-shell"
+              data-testid="desktop-connect-shell"
+              [attr.inert]="IsHardUpdateGateActive(state) ? '' : null"
+              [attr.aria-hidden]="IsHardUpdateGateActive(state) ? 'true' : null"
+            >
+              @if (state.ConnectionStatus === 'connected' && !state.IsWorkspacePickerMode) {
+                <section class="mj-desk-connected-stage" data-testid="desktop-connected-card">
+                  <div class="mj-desk-connected-card">
+                    <div class="mj-desk-connected-brand">
+                      <mj-desktop-brand-logo
+                        [Logos]="state.EffectiveLogos"
+                        [Theme]="state.Theme"
+                        [DisplayName]="GetBrandTitle(state)"
+                        Size="lg"
+                      ></mj-desktop-brand-logo>
+                      <div class="mj-desk-connected-copy">
+                        <h1 class="mj-desk-connected-title">Connected to {{ GetBrandTitle(state) }}</h1>
+                        <p class="mj-desk-connected-subtitle">
+                          Opening workspace on {{ GetServerHostLabel(state) }}
+                          @if (state.CurrentUser?.Name) {
+                            <span> · Signed in as {{ state.CurrentUser?.Name }}</span>
+                          }
+                        </p>
+                      </div>
+                    </div>
+
+                    <div class="mj-desk-connected-actions">
+                      <button
+                        type="button"
+                        class="mj-desk-action-btn mj-desk-action-btn-primary"
+                        data-testid="desktop-open-workspace-btn"
+                        (click)="OnOpenWorkspace(state)"
+                      >
+                        <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                        <span>Open Workspace</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="mj-desk-action-btn"
+                        data-testid="desktop-switch-workspace-btn"
+                        (click)="OnSwitchWorkspace()"
+                      >
+                        <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+                        <span>Switch Workspace</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="mj-desk-action-btn"
+                        data-testid="desktop-signout-btn"
+                        (click)="OnSignOut()"
+                      >
+                        <i class="fa-solid fa-right-from-bracket" aria-hidden="true"></i>
+                        <span>Sign Out</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+              } @else {
+                <mj-desktop-connect-screen
+                  [State]="state"
+                  (ConnectWorkspaceRequested)="OnConnectWorkspace($event)"
+                  (DiscoverRequested)="OnDiscoverServer($event)"
+                  (ProviderLoginRequested)="OnProviderLogin($event)"
+                  (LocalDevSignInRequested)="OnLocalDevSignIn($event)"
+                  (BearerSignInRequested)="OnBearerSignIn($event)"
+                  (OpenOfflineRequested)="OnOpenOfflineFallback()"
+                  (WorkspaceSelected)="OnSwitchWorkspace($event)"
+                  (WorkspaceRemoved)="OnRemoveWorkspace($event)"
+                ></mj-desktop-connect-screen>
+              }
+            </main>
 
             @if (!state.IsTearOffWindow) {
               @if (DisplayPickerRequest$ | async; as pickerReq) {
@@ -277,6 +413,140 @@ export type DesktopWindowSurfaceMode =
       background: var(--mj-bg-page);
       color: var(--mj-text-primary);
       overflow: hidden;
+    }
+
+    .mj-desk-header {
+      height: var(--mj-desk-titlebar-height, 42px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 12px;
+      background: var(--mj-bg-surface);
+      border-bottom: 1px solid var(--mj-border-subtle);
+      color: var(--mj-text-primary);
+      flex-shrink: 0;
+    }
+
+    .mj-desk-header.platform-darwin {
+      padding-left: 78px;
+    }
+
+    .mj-desk-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .mj-desk-header-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mj-desk-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--mj-bg-surface-sunken);
+      border: 1px solid var(--mj-border-default);
+      color: var(--mj-text-secondary);
+      white-space: nowrap;
+    }
+
+    .mj-desk-status-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--mj-text-muted);
+    }
+
+    .mj-desk-status-pill.status-connected .mj-desk-status-dot {
+      background: var(--mj-status-success);
+    }
+
+    .mj-desk-status-pill.status-offline .mj-desk-status-dot {
+      background: var(--mj-status-warning);
+    }
+
+    .mj-desk-header-right {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .mj-desk-icon-btn,
+    .mj-desk-pill-btn {
+      height: 28px;
+      border-radius: 6px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-primary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 0 9px;
+      transition: background 0.15s ease;
+    }
+
+    .mj-desk-icon-btn {
+      width: 28px;
+      padding: 0;
+    }
+
+    .mj-desk-icon-btn:hover,
+    .mj-desk-pill-btn:hover {
+      background: var(--mj-bg-surface-hover);
+    }
+
+    .mj-desk-update-pill {
+      background: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+    }
+
+    .mj-desk-win-controls {
+      display: inline-flex;
+      align-items: center;
+      margin-left: 4px;
+      gap: 2px;
+    }
+
+    .mj-desk-win-btn {
+      width: 32px;
+      height: 28px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 12px;
+    }
+
+    .mj-desk-win-btn:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+
+    .mj-desk-win-close:hover {
+      background: var(--mj-status-error);
+      color: var(--mj-status-on-error);
     }
 
     .mj-desk-update-banner {
@@ -363,11 +633,96 @@ export type DesktopWindowSurfaceMode =
       cursor: pointer;
     }
 
-    .mj-desk-tearoff-main {
+    .mj-desk-connect-shell {
       flex: 1;
       display: flex;
       flex-direction: column;
       min-height: 0;
+      overflow: hidden;
+    }
+
+    .mj-desk-connected-stage {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px 24px;
+      background: var(--mj-bg-page);
+      overflow-y: auto;
+    }
+
+    .mj-desk-connected-card {
+      width: 100%;
+      max-width: 520px;
+      padding: 28px;
+      border-radius: 14px;
+      background: var(--mj-bg-surface);
+      border: 1px solid var(--mj-border-default);
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .mj-desk-connected-brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .mj-desk-connected-copy {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .mj-desk-connected-title {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--mj-text-primary);
+    }
+
+    .mj-desk-connected-subtitle {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--mj-text-secondary);
+    }
+
+    .mj-desk-connected-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .mj-desk-action-btn {
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 8px;
+      border: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      color: var(--mj-text-primary);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      white-space: nowrap;
+    }
+
+    .mj-desk-action-btn:hover {
+      background: var(--mj-bg-surface-hover);
+    }
+
+    .mj-desk-action-btn-primary {
+      background: var(--mj-brand-primary);
+      border-color: var(--mj-brand-primary);
+      color: var(--mj-brand-on-primary);
+    }
+
+    .mj-desk-action-btn-primary:hover {
+      background: var(--mj-brand-primary-hover);
+      border-color: var(--mj-brand-primary-hover);
     }
   `],
 })
@@ -387,8 +742,24 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
   public UpdateBannerDismissed = false;
   public LastControlAuditId: string | null = null;
 
+  /** Theme applied to the standalone desktop-control consent window so it matches the app shell theme. */
+  public get StandaloneTheme(): 'light' | 'dark' {
+    const queryTheme = new URLSearchParams(globalThis.location?.search ?? '').get('theme');
+    if (queryTheme === 'light' || queryTheme === 'dark') {
+      return queryTheme;
+    }
+    return 'light';
+  }
+
   public ngOnInit(): void {
     applySurfaceAttribute(this.SurfaceMode);
+    if (this.SurfaceMode === 'control-consent') {
+      if (typeof document !== 'undefined') {
+        document.documentElement.setAttribute('data-theme', this.StandaloneTheme);
+      }
+      void this.ControlBridge.RefreshState();
+      return;
+    }
     if (this.SurfaceMode === 'main') {
       void this.StateService.Initialize();
       this.subscriptions.add(
@@ -431,12 +802,54 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     this.subscriptions.unsubscribe();
   }
 
+  public GetBrandTitle(state: DesktopShellViewState): string {
+    return (
+      state.EffectiveDisplayName?.trim() ||
+      state.BrandConfig?.productName?.trim() ||
+      state.BrandConfig?.displayName?.trim() ||
+      'MemberJunction Desktop'
+    );
+  }
+
+  public GetServerHostLabel(state: DesktopShellViewState): string {
+    try {
+      return new URL(state.ServerUrl).host;
+    } catch {
+      return state.ServerUrl;
+    }
+  }
+
   public OnToggleTheme(): void {
     this.StateService.ToggleTheme();
   }
 
   public OnSignOut(): void {
     void this.StateService.SignOut();
+  }
+
+  public OnOpenWorkspace(state: DesktopShellViewState): void {
+    const activeWorkspace = state.SavedWorkspaces.find((ws) => ws.IsActive) ?? state.SavedWorkspaces[0];
+    if (!activeWorkspace) {
+      this.StateService.OpenWorkspacePicker();
+      return;
+    }
+    void this.StateService.SwitchWorkspace(activeWorkspace.Id);
+  }
+
+  public OnSwitchWorkspace(workspaceId?: string): void {
+    if (!workspaceId) {
+      this.StateService.OpenWorkspacePicker();
+      return;
+    }
+    void this.StateService.SwitchWorkspace(workspaceId);
+  }
+
+  public OnConnectWorkspace(url: string): void {
+    void this.StateService.ConnectWorkspace(url);
+  }
+
+  public OnRemoveWorkspace(workspaceId: string): void {
+    void this.StateService.RemoveWorkspace(workspaceId);
   }
 
   public IsHardUpdateGateActive(state: DesktopShellViewState): boolean {
@@ -462,24 +875,6 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
 
   public OnOpenUpdateReleaseNotes(url: string): void {
     void this.StateService.OpenExternalUrl(url);
-  }
-
-  public OnStartVoiceCall(): void {
-    const snap = this.StateService.Snapshot;
-    const agentId = snap.SelectedAgentId ?? snap.AvailableAgents[0]?.Id ?? undefined;
-    const agentName = snap.SelectedAgentName ?? snap.AvailableAgents[0]?.Name ?? 'MemberJunction Agent';
-    if (snap.ConnectionStatus !== 'connected') {
-      this.StateService.NotifySignInRequiredForVoice(agentName);
-      return;
-    }
-    void this.CompanionBridge.StartVoiceCall({
-      ...(agentId ? { AgentId: agentId } : {}),
-      AgentName: agentName,
-    });
-  }
-
-  public OnToggleQuickSummon(): void {
-    void this.CompanionBridge.ToggleQuickSummon(false);
   }
 
   public OnScreenPickerSelected(event: {
@@ -549,42 +944,6 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     this.StateService.OpenOfflineFallback();
   }
 
-  public OnSectionSelected(payload: { Section: DesktopWorkspaceSection; AppSlug?: string }): void {
-    this.StateService.SelectSection(payload.Section, payload.AppSlug ?? null);
-  }
-
-  public OnConversationSelected(conversationId: string | null): void {
-    this.StateService.SelectConversation(conversationId);
-  }
-
-  public OnDashboardSelected(dashboardId: string | null): void {
-    this.StateService.SelectDashboard(dashboardId);
-  }
-
-  public OnTearOffDashboard(dashboardId: string): void {
-    void this.StateService.TearOffDashboard(dashboardId);
-  }
-
-  public OnEntitySelected(entityName: string): void {
-    this.StateService.SelectEntity(entityName);
-  }
-
-  public OnArtifactSelected(artifactId: string): void {
-    this.StateService.SelectArtifact(artifactId);
-  }
-
-  public OnComposerDraftConsumed(): void {
-    this.StateService.ClearPendingComposerDraft();
-  }
-
-  public OnComposerAgentMentionConsumed(): void {
-    this.StateService.ClearPendingComposerAgentMention();
-  }
-
-  public OnVoiceSessionEnded(): void {
-    this.StateService.ClearVoiceSessionRequest();
-  }
-
   private async syncCompanionSummary(state: DesktopShellViewState): Promise<void> {
     if (!this.CompanionBridge.IsAvailable || state.IsTearOffWindow) {
       return;
@@ -643,7 +1002,8 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
       content === 'mini-bar' ||
       content === 'widget' ||
       content === 'control-border' ||
-      content === 'control-hud'
+      content === 'control-hud' ||
+      content === 'control-consent'
     ) {
       return content;
     }
@@ -668,6 +1028,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     if (path.endsWith('/control-hud.html')) {
       return 'control-hud';
     }
+    if (path.endsWith('/control-consent.html')) {
+      return 'control-consent';
+    }
     const hash = (window.location.hash || '').replace(/^#\/?/, '').toLowerCase();
     if (hash.startsWith('quick-summon')) {
       return 'quick-summon';
@@ -686,6 +1049,9 @@ function detectDesktopWindowSurfaceMode(): DesktopWindowSurfaceMode {
     }
     if (hash.startsWith('control-hud')) {
       return 'control-hud';
+    }
+    if (hash.startsWith('control-consent')) {
+      return 'control-consent';
     }
   }
   return 'main';

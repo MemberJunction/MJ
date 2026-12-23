@@ -1174,3 +1174,19 @@
   color: var(--mj-text-primary);
   font-weight: 600;
 }
+
+/* Responsive layout for narrow viewports */
+@media (max-width: 960px) {
+  .ve-header {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .ve-workspace {
+    flex-direction: column;
+  }
+  .ve-transform-panel {
+    width: 100%;
+    border-left: none;
+    border-top: 1px solid var(--mj-border-default);
+  }
+}

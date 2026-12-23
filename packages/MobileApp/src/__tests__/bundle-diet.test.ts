@@ -20,6 +20,9 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     RUNAWAY_GOVERNANCE_STUB: string;
     ACORN_STUB: string;
     REALTIME_DRIVERS_NOOP_STUB: string;
+    VIEWING_CORE_UNUSED_STUB: string;
+    CanonicalizeRxjsSpecifier: (moduleName: string) => string | null;
+    ResolveRxjsEsm5IndexPath: () => string | null;
     ResolveMobileBundleDietStub: (moduleName: string, resolvedFilePath: string | null) => string | null;
 };
 const lodashShim = require('../config/metro-stubs/lodash-shim.cjs') as {
@@ -190,6 +193,62 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/viewing-core', null)).toBeNull();
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/dashboards-core', null)).toBeNull();
         expect(entityTransformer.KEPT_MOBILE_ENTITY_CLASSES.has('MJUserPushDeviceEntity')).toBe(true);
+
+        // Mobile Data Explorer executes only the planner/formatter closure. The barrel's
+        // other `export *` targets are unused on Hermes and collapse to an empty ESM module.
+        const viewingRoot = '/repo/packages/UI/viewing-core/dist';
+        for (const kept of [
+            'index.js',
+            'filters/filter-pill.adapter.js',
+            'query/viewer-query-planner.js',
+            'utils/field-formatter.core.js',
+            'utils/record.util.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${kept}`, `${viewingRoot}/${kept}`),
+                kept,
+            ).toBeNull();
+        }
+        for (const unused of [
+            'types/view-config-schemas.js',
+            'projections/chart-series.engine.js',
+            'projections/pivot-aggregator.engine.js',
+            'projections/timeline-gantt.engine.js',
+            'projections/calendar-placement.js',
+            'projections/kanban-grouping.engine.js',
+            'editing/grid-edit-session.util.js',
+            'workspace/workspace-draft-state.js',
+            'utils/smart-view-defaults.js',
+        ]) {
+            expect(
+                bundleDiet.ResolveMobileBundleDietStub(`./${unused}`, `${viewingRoot}/${unused}`),
+                unused,
+            ).toBe(bundleDiet.VIEWING_CORE_UNUSED_STUB);
+        }
+        expect(readFileSync(bundleDiet.VIEWING_CORE_UNUSED_STUB, 'utf8')).toContain('export {}');
+    });
+
+    it('canonicalizes rxjs onto one esm5 entry so operators do not pull a second cjs graph', () => {
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('rxjs')).toBe('rxjs/dist/esm5/index.js');
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('rxjs/operators')).toBe('rxjs/dist/esm5/index.js');
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('rxjs/dist/cjs/index.js')).toBeNull();
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('rxjs/dist/esm5/index.js')).toBeNull();
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('rxjs/dist/cjs/operators/index.js')).toBeNull();
+        expect(bundleDiet.CanonicalizeRxjsSpecifier('lodash')).toBeNull();
+
+        const coreDir = resolvePackageDirFrom(resolve(__dirname, '../..'), '@memberjunction/core');
+        expect(coreDir).not.toBeNull();
+        const rxjsDir = coreDir ? resolvePackageDirFrom(coreDir, 'rxjs') : null;
+        expect(rxjsDir).not.toBeNull();
+        const esm5Index = readFileSync(join(rxjsDir ?? '', 'dist/esm5/index.js'), 'utf8');
+        for (const symbol of ['buffer', 'debounceTime', 'filter', 'map', 'BehaviorSubject', 'Observable']) {
+            expect(esm5Index, symbol).toMatch(new RegExp(`export \\{ ${symbol} \\}`));
+        }
+
+        const resolved = bundleDiet.ResolveRxjsEsm5IndexPath();
+        expect(resolved).toBeTruthy();
+        expect(existsSync(resolved ?? '')).toBe(true);
+        expect(readFileSync(resolved ?? '', 'utf8')).toContain('export { buffer }');
     });
 
     it('lodash-shim implements every utility @memberjunction/global relies on', () => {
@@ -413,6 +472,15 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/MJCoreEntities/dist/custom/approvals.js',
             ),
         ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './engines/tours.js',
+                '/repo/packages/MJCoreEntities/dist/engines/tours.js',
+            ),
+        ).toBe(bundleDiet.CORE_ENTITIES_NOOP_STUB);
+        expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/tours-runtime', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
                 './AgentUserPolicyChannelResolver.js',

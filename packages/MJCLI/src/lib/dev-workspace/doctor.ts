@@ -19,19 +19,19 @@
  *
  * @module lib/dev-workspace/doctor
  */
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import chalk from 'chalk';
 import type { Dirent } from 'node:fs';
 import { CollectOpenAppClientPackages, IndexWorkspacePackages, SENTINEL_MARKER } from './build.js';
 import { CollectBuildOutputCensus } from './build-output.js';
 import { LOCKFILE_NAME, NODE_MODULES_NAME } from './clean.js';
-import { DetectCandidates } from './detect.js';
+import { DetectCandidates, GlobToRegExp, LoadRepo, ParseWorkspacePackagesGlobs } from './detect.js';
 import { DescribeDirSource } from './dir-flag.js';
 import { DescribePrebundleRecords, FindPrebundleDrift, PrebundleRecordsOf } from './prebundle.js';
 import { CollectWorkspaceStatus } from './status.js';
 import { SENTINEL_FILE_NAME } from './write.js';
-import type { BuildOutputEntry, ClientPackageCensus, DirSource, WorkspaceStatus } from './types.js';
+import type { BuildOutputEntry, CandidateRepo, ClientPackageCensus, DirSource, MemberPackageInfo, WorkspaceStatus } from './types.js';
 
 /**
  * Packages that MUST resolve to exactly one copy across a joined workspace.
@@ -51,6 +51,8 @@ export const SINGLETON_PACKAGES: readonly string[] = [
 
 /** Hard cap on virtual-store entries the census will read; exceeding it throws rather than truncating. */
 const MAX_STORE_ENTRIES = 100_000;
+/** Most missing member packages/globs named per repo before summarizing the rest as a count. */
+const MAX_LISTED_MISSING_GLOBS = 5;
 
 /** The pnpm virtual store, relative to the workspace parent. */
 const STORE_REL_PATH = path.join(NODE_MODULES_NAME, '.pnpm');
@@ -321,6 +323,272 @@ function checkPnpmVersion(status: WorkspaceStatus): DoctorCheck {
     Name: 'pnpm version',
     Severity: 'warn',
     Detail: `pinned ${pinned}, active ${status.ActivePnpmVersion} — MISMATCH; run \`corepack enable\` so the pin is honored`,
+  };
+}
+
+/** Member input needed to check effective workspace selection against the parent `pnpm-workspace.yaml`. */
+export interface MemberGlobTarget {
+  Name: string;
+  WorkspaceGlobs: readonly string[];
+  /** Concrete packages enumerated by the member's own workspace globs (optional for glob-only callers). */
+  Packages?: ReadonlyArray<Pick<MemberPackageInfo, 'RelPath'>>;
+}
+
+/** One member whose expected workspace packages, globs, or negations diverge from the parent `pnpm-workspace.yaml`. */
+export interface WorkspaceGlobDrift {
+  Member: string;
+  /** Expected member packages or positive globs not effectively selected by the parent. */
+  Missing: string[];
+  /** Member negations not covered by any parent negation. */
+  MissingNegations: string[];
+  /** Stale parent negations that exclude one or more of this member's expected packages or positive globs. */
+  BlockingNegations: string[];
+}
+
+interface CompiledGlob {
+  Raw: string;
+  Pattern: string;
+  Regex: RegExp;
+}
+
+/** Strips leading `!`, leading `./`, and trailing `/` from a workspace glob entry. */
+function normalizeGlobPattern(raw: string): { Negated: boolean; Pattern: string } {
+  const negated = raw.startsWith('!');
+  const body = (negated ? raw.slice(1) : raw).replace(/^\.\//, '').replace(/\/+$/, '');
+  return { Negated: negated, Pattern: body };
+}
+
+/** Splits workspace globs into compiled positive and negation matchers. */
+function partitionGlobs(globs: readonly string[]): { Positives: CompiledGlob[]; Negations: CompiledGlob[] } {
+  const positives: CompiledGlob[] = [];
+  const negations: CompiledGlob[] = [];
+  for (const raw of globs) {
+    const { Negated, Pattern } = normalizeGlobPattern(raw);
+    if (Pattern.length === 0) continue;
+    const compiled: CompiledGlob = { Raw: raw, Pattern, Regex: GlobToRegExp(Pattern) };
+    if (Negated) negations.push(compiled);
+    else positives.push(compiled);
+  }
+  return { Positives: positives, Negations: negations };
+}
+
+/** Builds zero-segment and multi-segment probe paths for checking glob subsumption. */
+function globProbes(pattern: string): string[] {
+  const multi = pattern
+    .replace(/\/\*\*/g, '/__a__/__b__/__c__')
+    .replace(/\*\*\//g, '__a__/__b__/__c__/')
+    .replace(/\*\*/g, '__a__/__b__/__c__')
+    .replace(/\*/g, '__seg__');
+  const zero = pattern
+    .replace(/\/\*\*/g, '')
+    .replace(/\*\*\//g, '')
+    .replace(/\*\*/g, '')
+    .replace(/\*/g, '__seg__');
+  return zero === multi ? [multi] : [zero, multi];
+}
+
+/** True when `candidate` matches every path shape represented by `expectedPattern`. */
+function isGlobCoveredBy(expectedPattern: string, candidate: CompiledGlob): boolean {
+  if (expectedPattern === candidate.Pattern) return true;
+  return globProbes(expectedPattern).every((probe) => candidate.Regex.test(probe));
+}
+
+/** Prefixes a member's relative workspace globs with its directory name (negations keep `!` outside). */
+function expectedMemberGlobs(member: Pick<MemberGlobTarget, 'Name' | 'WorkspaceGlobs'>): string[] {
+  return member.WorkspaceGlobs.map((glob) => {
+    const { Negated, Pattern } = normalizeGlobPattern(glob);
+    return Negated ? `!${member.Name}/${Pattern}` : `${member.Name}/${Pattern}`;
+  });
+}
+
+interface PartitionedGlobs {
+  Positives: readonly CompiledGlob[];
+  Negations: readonly CompiledGlob[];
+}
+
+/** Checks concrete member packages against parent effective selection, returning covered member positive globs. */
+function collectPackageSelectionDrift(
+  parent: PartitionedGlobs,
+  member: MemberGlobTarget,
+  memberPositives: readonly CompiledGlob[],
+  missing: string[],
+  blockingNegations: Set<string>
+): Set<string> {
+  const coveredPositiveGlobs = new Set<string>();
+  for (const pkg of member.Packages ?? []) {
+    const rel = `${member.Name}/${pkg.RelPath.replace(/^\.\//, '').replace(/\/+$/, '')}`;
+    for (const positive of memberPositives) {
+      if (positive.Regex.test(rel)) coveredPositiveGlobs.add(positive.Pattern);
+    }
+    if (!parent.Positives.some((p) => p.Regex.test(rel))) {
+      missing.push(rel);
+      continue;
+    }
+    const blocker = parent.Negations.find((n) => n.Regex.test(rel));
+    if (blocker !== undefined) {
+      missing.push(rel);
+      blockingNegations.add(blocker.Raw);
+    }
+  }
+  return coveredPositiveGlobs;
+}
+
+/** Checks member positive globs that had no concrete packages on disk against parent positive and negation globs. */
+function collectEmptyGlobDrift(
+  parent: PartitionedGlobs,
+  memberPartition: PartitionedGlobs,
+  coveredPositiveGlobs: ReadonlySet<string>,
+  missing: string[],
+  blockingNegations: Set<string>
+): void {
+  for (const positive of memberPartition.Positives) {
+    if (coveredPositiveGlobs.has(positive.Pattern)) continue;
+    if (memberPartition.Negations.some((n) => isGlobCoveredBy(positive.Pattern, n))) continue;
+    if (!parent.Positives.some((p) => isGlobCoveredBy(positive.Pattern, p))) {
+      missing.push(positive.Pattern);
+      continue;
+    }
+    const blocker = parent.Negations.find((n) => isGlobCoveredBy(positive.Pattern, n));
+    if (blocker !== undefined) {
+      missing.push(positive.Pattern);
+      blockingNegations.add(blocker.Raw);
+    }
+  }
+}
+
+/** Evaluates effective package selection, uncovered positive globs, and missing negations for one member. */
+function evaluateMemberDrift(parent: PartitionedGlobs, member: MemberGlobTarget): WorkspaceGlobDrift | null {
+  const memberPartition = partitionGlobs(expectedMemberGlobs(member));
+  const missing: string[] = [];
+  const blockingNegations = new Set<string>();
+  const coveredPositiveGlobs = collectPackageSelectionDrift(
+    parent,
+    member,
+    memberPartition.Positives,
+    missing,
+    blockingNegations
+  );
+  collectEmptyGlobDrift(parent, memberPartition, coveredPositiveGlobs, missing, blockingNegations);
+
+  const missingNegations = memberPartition.Negations
+    .filter((neg) => !parent.Negations.some((parentNeg) => isGlobCoveredBy(neg.Pattern, parentNeg)))
+    .map((neg) => `!${neg.Pattern}`);
+
+  if (missing.length === 0 && missingNegations.length === 0) return null;
+  return {
+    Member: member.Name,
+    Missing: missing,
+    MissingNegations: missingNegations,
+    BlockingNegations: [...blockingNegations],
+  };
+}
+
+/**
+ * Compares the parent `pnpm-workspace.yaml` effective package selection against each included
+ * member's expected packages, positive globs, and negations. Detects stale parents missing nested
+ * globs (pre-#3795 or newly added subsystems), stale parent exclusions that drop required member
+ * packages, and missing member negations — while allowing equivalent positive globs (e.g.
+ * `MJ/packages/**`, `./` prefixes, trailing `/`). Pure.
+ */
+export function FindWorkspaceGlobDrift(
+  parentGlobs: readonly string[],
+  members: ReadonlyArray<MemberGlobTarget>
+): WorkspaceGlobDrift[] {
+  const parent = partitionGlobs(parentGlobs);
+  const drift: WorkspaceGlobDrift[] = [];
+  for (const member of members) {
+    const entry = evaluateMemberDrift(parent, member);
+    if (entry !== null) drift.push(entry);
+  }
+  return drift;
+}
+
+/** Formats a list of drifted entries, capping the listed sample at {@link MAX_LISTED_MISSING_GLOBS}. */
+function formatDriftSample(items: readonly string[]): string {
+  const sample = items.slice(0, MAX_LISTED_MISSING_GLOBS).join(', ');
+  const extra = items.length - MAX_LISTED_MISSING_GLOBS;
+  return extra > 0 ? `${sample}, and ${extra} more` : sample;
+}
+
+/** Formats one member's glob/selection drift for doctor output. */
+function formatGlobDrift(entry: WorkspaceGlobDrift): string {
+  const parts: string[] = [];
+  if (entry.Missing.length > 0) {
+    const label = entry.BlockingNegations.length > 0 ? 'unselected' : 'missing';
+    const sample = formatDriftSample(entry.Missing);
+    const blockerNote = entry.BlockingNegations.length > 0 ? `; excluded by ${entry.BlockingNegations.join(', ')}` : '';
+    parts.push(`${label} ${entry.Missing.length}: ${sample}${blockerNote}`);
+  }
+  if (entry.MissingNegations.length > 0) {
+    parts.push(`missing negation ${entry.MissingNegations.length}: ${formatDriftSample(entry.MissingNegations)}`);
+  }
+  return `${entry.Member} (${parts.join('; ')})`;
+}
+
+/** Reads the parent `pnpm-workspace.yaml` in a single syscall; returns null when absent (avoids TOCTOU race). */
+function readParentWorkspaceYaml(yamlPath: string): string | null {
+  try {
+    return readFileSync(yamlPath, 'utf8');
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Builds an accurate consequence summary based on whether selection, negations, or both drifted. */
+function describeGlobDriftImpact(drift: readonly WorkspaceGlobDrift[]): string {
+  const hasMissingSelection = drift.some((d) => d.Missing.length > 0);
+  const hasMissingNegations = drift.some((d) => d.MissingNegations.length > 0);
+  if (hasMissingSelection && hasMissingNegations) {
+    return (
+      'unselected packages fall back to registry installs instead of linking local source, and missing negations ' +
+      'can admit excluded directories (such as build outputs) into the workspace.'
+    );
+  }
+  if (hasMissingNegations) {
+    return 'missing negations can admit excluded directories (such as build outputs) into the workspace.';
+  }
+  return 'unselected packages fall back to registry installs instead of linking local source.';
+}
+
+/**
+ * Every included member's expected packages, workspace globs, and negations must be honored by
+ * the parent `pnpm-workspace.yaml`. Missing nested globs or stale parent exclusions cause packages
+ * to silently fall back to registry copies instead of workspace-linking local source; missing
+ * member negations can accidentally admit excluded directories.
+ */
+function checkWorkspaceGlobs(parentDir: string, status: WorkspaceStatus): DoctorCheck {
+  const name = 'workspace globs';
+  if (status.Members.length === 0) {
+    return { Name: name, Severity: 'skip', Detail: 'no pnpm-workspace.yaml — no member globs to check' };
+  }
+  // CollectWorkspaceStatus already enforced the size limit when reading this file.
+  const yamlText = readParentWorkspaceYaml(path.join(parentDir, 'pnpm-workspace.yaml'));
+  if (yamlText === null) {
+    return { Name: name, Severity: 'skip', Detail: 'no pnpm-workspace.yaml — no member globs to check' };
+  }
+  const parentGlobs = ParseWorkspacePackagesGlobs(yamlText);
+  const loadedMembers: CandidateRepo[] = [];
+  for (const memberName of status.Members) {
+    if (!existsSync(path.join(parentDir, memberName))) continue;
+    const loaded = LoadRepo(parentDir, memberName);
+    if (loaded !== null) loadedMembers.push(loaded);
+  }
+  if (loadedMembers.length === 0) {
+    return { Name: name, Severity: 'skip', Detail: 'no loadable member directories on disk to compare globs against' };
+  }
+  const drift = FindWorkspaceGlobDrift(parentGlobs, loadedMembers);
+  if (drift.length === 0) {
+    return { Name: name, Severity: 'pass', Detail: `all ${loadedMembers.length} member(s) workspace globs and packages selected by parent pnpm-workspace.yaml` };
+  }
+  return {
+    Name: name,
+    Severity: 'fail',
+    Detail:
+      `parent pnpm-workspace.yaml drifts from ${drift.map(formatGlobDrift).join('; ')} — ` +
+      `${describeGlobDriftImpact(drift)} Fix: re-run \`mj dev workspace --force\`, then \`pnpm install\` at the parent.`,
   };
 }
 
@@ -613,6 +881,7 @@ export function CollectDoctorReport(
       checkPrebundleExcludes(parentDir, status),
       checkPnpmVersion(status),
       checkMemberDirs(status),
+      checkWorkspaceGlobs(parentDir, status),
       checkCandidates(status),
       checkStandaloneInstalls(status),
       checkOneCopyCensus(census),

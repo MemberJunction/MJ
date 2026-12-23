@@ -15,9 +15,15 @@
  * - TPG5: Artifact & File views (`vwArtifactVersions` & `vwFiles` `COUNT(*)` + `TOP 20`, zero `Msg 8623`)
  * - TPG6: Cold-compile budget (`CompileTime < 300 ms`, `CompileMemory < 50 MB` on SQL Server;
  *         fresh-connection `Planning Time < 150 ms` on PostgreSQL)
+ *
+ * A timing over its limit is measured up to two more times and fails only if every measurement is over,
+ * because one stall on a shared runner can exceed a limit. The I/O and compile-memory limits do not
+ * depend on machine speed, so they are never repeated. TPG6's SQL Server compile limit also rises with a
+ * fixed reference compile, up to a cap, because a whole runner can be slow for longer than the repeats take.
  */
 import { randomBytes } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
+import { setTimeout as pause } from 'node:timers/promises';
 import sql from 'mssql';
 import {
     BuildRLSSessionStamp,
@@ -40,6 +46,7 @@ import {
     type IntegrationCheckContext,
     type NamedCheck,
 } from '@memberjunction/testing-integration';
+import { ScaleLimitForRunnerSpeed, SettleTiming } from './benchmark-timing.js';
 import {
     RunTeardownStepsOrThrow,
     SetupProductionSensitiveRLSForTest,
@@ -60,8 +67,27 @@ const MAX_WARM_PG_OP_MS = 150;
 const MAX_SINGLE_OP_IO_BLOCKS = 500;
 /** Shared buffer block ceiling for PostgreSQL multi-join `vwConversations` `SELECT *` (warm PG databases with live+dead tuples touch ~600 buffers across joined tables; real regressions hit 44k–69k). */
 const MAX_PG_MULTI_JOIN_VIEW_IO_BLOCKS = 1000;
-/** SQL Server cold-compile time ceiling in ms (normal ~5–60 ms; regression was 2,000–6,900 ms). */
+/** SQL Server cold-compile time ceiling in ms on a runner of typical speed (CI: 25–230 ms; regression was 2,000–6,900 ms). */
 const MAX_SS_COLD_COMPILE_MS = 300;
+/** Highest the cold-compile ceiling may rise on a slow runner; half the smallest regression this check was written for. */
+const MAX_SS_COLD_COMPILE_SLOW_RUNNER_MS = 1000;
+/** Cold-compile time of {@link SS_REFERENCE_COMPILE_SQL} on a CI runner of typical speed. */
+const TYPICAL_SS_REFERENCE_COMPILE_MS = 60;
+/**
+ * Fixed reference compile. It reads only system catalog views, so no MemberJunction change can alter how
+ * long it takes, and a slow result means the machine is slow. It returns no rows.
+ */
+const SS_REFERENCE_COMPILE_SQL = `SELECT TOP (1) t.name AS TableName, c.name AS ColumnName, ty.name AS TypeName, i.name AS IndexName, fk.name AS ForeignKeyName, ep.name AS PropertyName
+FROM sys.tables t
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN sys.columns c ON c.object_id = t.object_id
+INNER JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+LEFT JOIN sys.index_columns ic ON ic.object_id = t.object_id AND ic.column_id = c.column_id
+LEFT JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+LEFT JOIN sys.foreign_key_columns fkc ON fkc.parent_object_id = t.object_id AND fkc.parent_column_id = c.column_id
+LEFT JOIN sys.foreign_keys fk ON fk.object_id = fkc.constraint_object_id
+LEFT JOIN sys.extended_properties ep ON ep.major_id = t.object_id AND ep.minor_id = c.column_id
+WHERE t.object_id = -1`;
 /** SQL Server cold-compile memory ceiling in KB (50 MB; regression was 245–1,284 MB). */
 const MAX_SS_COLD_COMPILE_MEMORY_KB = 51_200;
 /** PostgreSQL fresh-connection cold planning time ceiling in ms. */
@@ -70,6 +96,8 @@ const MAX_PG_COLD_PLANNING_MS = 150;
 const MAX_OPENJSON_PLAN_COUNT = 2;
 /** Number of warm iterations taken per operation to compute stable median latency. */
 const WARM_MEASURED_ITERATIONS = 3;
+/** Pause before a repeat measurement, so it does not land in the same slow moment. */
+const REPEAT_PAUSE_MS = 1000;
 /** Seeded conversations per fixture run so plans exercise real index seeks rather than 0-row tables. */
 const SEED_CONVERSATION_COUNT = 20;
 /** Seeded details per target conversation (used for 1-ID and 5-ID IN fan-out tests). */
@@ -106,6 +134,11 @@ interface OperationMetric {
     readonly CompileMemKB: number | null;
     readonly RowCount: number;
     readonly Detail: string;
+}
+
+/** A measured operation that can be measured again when a timing is over its limit. */
+interface RepeatableMetric extends OperationMetric {
+    readonly Remeasure: () => Promise<OperationMetric>;
 }
 
 interface ShowPlanCompileStats {
@@ -574,6 +607,29 @@ async function measureOp(
     bindSS: ((r: sql.Request) => void) | null,
     isWrite: boolean,
     skipWarmup = false
+): Promise<RepeatableMetric> {
+    const measure = (sqlPrefix: string): Promise<OperationMetric> =>
+        measureOpOnce(f, operation, surface, `${sqlPrefix}${pgSQL}`, pgParams, `${sqlPrefix}${ssSQL}`, bindSS, isWrite, skipWarmup);
+    return {
+        ...(await measure('')),
+        Remeasure: async () => {
+            await pause(REPEAT_PAUSE_MS);
+            // A cold probe needs new query text, or the repeat would reuse the cached plan and compile nothing.
+            return measure(skipWarmup ? `/* IT233_REPEAT_${randomBytes(4).toString('hex')} */ ` : '');
+        },
+    };
+}
+
+async function measureOpOnce(
+    f: TxPerfFixture,
+    operation: string,
+    surface: string,
+    pgSQL: string,
+    pgParams: unknown[],
+    ssSQL: string,
+    bindSS: ((r: sql.Request) => void) | null,
+    isWrite: boolean,
+    skipWarmup: boolean
 ): Promise<OperationMetric> {
     const stamp = buildUIStamp(f.AdminProvider, f.TargetUserID);
 
@@ -710,21 +766,42 @@ async function measureOp(
     };
 }
 
-function assertMetricsWithinBudgets(
+/** Settles one timing against its limit, and logs every sample when it had to be repeated. */
+async function settleTiming(
+    label: string,
+    firstMs: number,
+    isWithinLimit: (ms: number) => boolean,
+    remeasure: () => Promise<number>
+): Promise<{ readonly WithinLimit: boolean; readonly Samples: string }> {
+    const settled = await SettleTiming(firstMs, isWithinLimit, remeasure);
+    const samples = settled.SamplesMs.map(ms => `${ms.toFixed(1)}ms`).join(' → ');
+    if (settled.SamplesMs.length > 1) {
+        console.warn(`::warning title=IT233 Re-measured ${label}::${samples} (${settled.WithinLimit ? 'within limit on repeat' : 'over limit every time'})`);
+    }
+    return { WithinLimit: settled.WithinLimit, Samples: samples };
+}
+
+async function assertMetricsWithinBudgets(
     checkId: string,
     isPG: boolean,
     metrics: readonly OperationMetric[],
-    checks: ReadonlyArray<{ readonly Metric: OperationMetric; readonly IsWrite: boolean; readonly EnforceIO?: boolean; readonly MaxIOBlocks?: number }>
-): void {
+    checks: ReadonlyArray<{ readonly Metric: RepeatableMetric; readonly IsWrite: boolean; readonly EnforceIO?: boolean; readonly MaxIOBlocks?: number }>
+): Promise<void> {
     const table = formatDiagnosticTable(checkId, isPG ? 'PostgreSQL' : 'SQL Server', metrics);
     console.log(table);
 
     for (const item of checks) {
         const maxMs = isPG ? MAX_WARM_PG_OP_MS : item.IsWrite ? MAX_WARM_SP_WRITE_MS : MAX_WARM_SS_VIEW_SELECT_MS;
+        const warm = await settleTiming(
+            `${checkId} ${item.Metric.Operation}`,
+            item.Metric.WarmMs,
+            ms => ms <= maxMs,
+            async () => (await item.Metric.Remeasure()).WarmMs
+        );
         Assert(
-            item.Metric.WarmMs <= maxMs,
+            warm.WithinLimit,
             `${checkId}: ${item.Metric.Operation} (${item.Metric.Surface}) warm latency regression ` +
-            `${item.Metric.WarmMs.toFixed(1)}ms > ${maxMs}ms\n${table}`
+            `${warm.Samples} > ${maxMs}ms\n${table}`
         );
         if (item.EnforceIO !== false) {
             const maxIO = item.MaxIOBlocks ?? MAX_SINGLE_OP_IO_BLOCKS;
@@ -791,7 +868,7 @@ export async function CheckTPG1ConversationLifecycle(ctx: IntegrationCheckContex
         Assert(selectById.RowCount === 1, `TPG1: expected 1 row from vwConversations by ID, got ${selectById.RowCount}`);
         Assert(selectByUser.RowCount > 0, `TPG1: expected > 0 rows from vwConversations by UserID`);
 
-        assertMetricsWithinBudgets('TPG1', f.IsPG, [createConv, updateConv, selectById, selectByUser], [
+        await assertMetricsWithinBudgets('TPG1', f.IsPG, [createConv, updateConv, selectById, selectByUser], [
             { Metric: createConv, IsWrite: true },
             { Metric: updateConv, IsWrite: true },
             { Metric: selectById, IsWrite: false, MaxIOBlocks: f.IsPG ? MAX_PG_MULTI_JOIN_VIEW_IO_BLOCKS : undefined },
@@ -857,7 +934,7 @@ export async function CheckTPG2ConversationDetailLifecycle(ctx: IntegrationCheck
 
         Assert(selectTop30.RowCount === SEED_DETAIL_COUNT, `TPG2: expected ${SEED_DETAIL_COUNT} details, got ${selectTop30.RowCount}`);
 
-        assertMetricsWithinBudgets('TPG2', f.IsPG, [firstInsert, warmInsert, selectTop30, countDetails], [
+        await assertMetricsWithinBudgets('TPG2', f.IsPG, [firstInsert, warmInsert, selectTop30, countDetails], [
             { Metric: warmInsert, IsWrite: true },
             { Metric: selectTop30, IsWrite: false },
             { Metric: countDetails, IsWrite: false },
@@ -902,7 +979,7 @@ export async function CheckTPG3DetailChildViewsAndPlanReuse(ctx: IntegrationChec
             ssRatingsSQL, r => r.input('mj_p0', sql.NVarChar(sql.MAX), fiveIdsJson), false
         );
 
-        assertMetricsWithinBudgets('TPG3', f.IsPG, [art1, art5, rat1, rat5], [
+        await assertMetricsWithinBudgets('TPG3', f.IsPG, [art1, art5, rat1, rat5], [
             { Metric: art1, IsWrite: false },
             { Metric: art5, IsWrite: false },
             { Metric: rat1, IsWrite: false },
@@ -998,7 +1075,7 @@ export async function CheckTPG4AgentExecutionPipeline(ctx: IntegrationCheckConte
         Assert(joinedRunsView.RowCount >= 1, `TPG4: expected >= 1 row from vwAIAgentRuns JOIN vwConversationDetails`);
         Assert(promptRunsView.RowCount === 1, `TPG4: expected 1 row from vwAIPromptRuns for linked step prompt run`);
 
-        assertMetricsWithinBudgets('TPG4', f.IsPG, [createAgentRun, createPromptRun, createRunStep, joinedRunsView, promptRunsView], [
+        await assertMetricsWithinBudgets('TPG4', f.IsPG, [createAgentRun, createPromptRun, createRunStep, joinedRunsView, promptRunsView], [
             { Metric: createAgentRun, IsWrite: true },
             { Metric: createPromptRun, IsWrite: true },
             { Metric: createRunStep, IsWrite: true },
@@ -1034,13 +1111,63 @@ export async function CheckTPG5ArtifactAndFileViews(ctx: IntegrationCheckContext
         );
 
         // Enforce latency strictly; skip tight 500-block I/O cap on unscoped full-view COUNT(*) if pre-existing DB has large artifact catalogs
-        assertMetricsWithinBudgets('TPG5', f.IsPG, [avCount, avTop, fileCount, fileTop], [
+        await assertMetricsWithinBudgets('TPG5', f.IsPG, [avCount, avTop, fileCount, fileTop], [
             { Metric: avCount, IsWrite: false, EnforceIO: false },
             { Metric: avTop, IsWrite: false, EnforceIO: false },
             { Metric: fileCount, IsWrite: false, EnforceIO: false },
             { Metric: fileTop, IsWrite: false, EnforceIO: false },
         ]);
     });
+}
+
+/** Compiles the fixed reference query once, using new query text so that SQL Server cannot reuse a plan. */
+function measureReferenceCompile(f: TxPerfFixture): Promise<OperationMetric> {
+    return measureOpOnce(
+        f, 'Reference: system catalog', 'sys.* (machine speed)', '', [],
+        `/* IT233_REFERENCE_${randomBytes(4).toString('hex')} */ ${SS_REFERENCE_COMPILE_SQL}`, null, false, true
+    );
+}
+
+/** The SQL Server cold-compile limit for the runner's speed right now. The faster of two reference compiles counts, so one stall cannot raise it. */
+async function currentCompileLimitMs(f: TxPerfFixture): Promise<number> {
+    const first = (await measureReferenceCompile(f)).CompileMs ?? 0;
+    const second = (await measureReferenceCompile(f)).CompileMs ?? 0;
+    return ScaleLimitForRunnerSpeed({
+        LimitMs: MAX_SS_COLD_COMPILE_MS,
+        ReferenceMs: Math.min(first, second),
+        TypicalReferenceMs: TYPICAL_SS_REFERENCE_COMPILE_MS,
+        MaxLimitMs: MAX_SS_COLD_COMPILE_SLOW_RUNNER_MS,
+    });
+}
+
+/**
+ * Settles a SQL Server cold probe's compile time. A sample over the typical-speed limit is judged against
+ * the limit for the runner's speed at that moment, and is repeated if it is over that one too.
+ */
+async function settleSSCompileMs(f: TxPerfFixture, probe: RepeatableMetric): ReturnType<typeof settleTiming> {
+    const samples: string[] = [];
+    /** Each sample has its own limit, so samples are compared as a share of it. */
+    const shareOfLimit = async (ms: number): Promise<number> => {
+        // A missing reading (NaN) is not over the limit, so it needs no reference compile; SettleTiming rejects it.
+        const limitMs = ms >= MAX_SS_COLD_COMPILE_MS ? await currentCompileLimitMs(f) : MAX_SS_COLD_COMPILE_MS;
+        samples.push(`${ms.toFixed(1)}ms (limit ${limitMs.toFixed(0)}ms)`);
+        return ms / limitMs;
+    };
+    const settled = await SettleTiming(
+        await shareOfLimit(probe.CompileMs ?? 0),
+        share => share < 1,
+        async () => shareOfLimit((await probe.Remeasure()).CompileMs ?? Number.NaN)
+    );
+    const text = samples.join(' → ');
+    if ((probe.CompileMs ?? 0) >= MAX_SS_COLD_COMPILE_MS) {
+        console.warn(`::warning title=IT233 Slow compile TPG6 ${probe.Operation}::${text} (${settled.WithinLimit ? 'within limit' : 'over limit every time'})`);
+    }
+    return { WithinLimit: settled.WithinLimit, Samples: text };
+}
+
+/** Settles a cold probe's planning time; each repeat plans new query text. */
+function settleCompileMs(probe: RepeatableMetric, firstMs: number, limitMs: number): ReturnType<typeof settleTiming> {
+    return settleTiming(`TPG6 ${probe.Operation}`, firstMs, ms => ms < limitMs, async () => (await probe.Remeasure()).CompileMs ?? Number.NaN);
 }
 
 /** TPG6: Cold-compile budget (`CompileTime < 300 ms`, `CompileMemory < 50 MB` on SQL Server; cold planning `< 150 ms` on PG). */
@@ -1051,7 +1178,7 @@ export async function CheckTPG6ColdCompileBudgets(ctx: IntegrationCheckContext):
         const fiveIdsJson = JSON.stringify([...f.TargetDetailIDs]);
         const fiveIdsPgArr = `{${f.TargetDetailIDs.join(',')}}`;
 
-        const coldProbes: OperationMetric[] = [];
+        const coldProbes: RepeatableMetric[] = [];
         coldProbes.push(
             await measureOp(
                 f, 'Cold: vwConversations', 'vwConversations',
@@ -1103,23 +1230,26 @@ export async function CheckTPG6ColdCompileBudgets(ctx: IntegrationCheckContext):
             )
         );
 
-        const table = formatDiagnosticTable('TPG6', f.IsPG ? 'PostgreSQL' : 'SQL Server', coldProbes);
+        // The reference row shows how fast this runner is, so a slow compile can be read against it.
+        const rows = f.IsPG ? coldProbes : [...coldProbes, await measureReferenceCompile(f)];
+        const table = formatDiagnosticTable('TPG6', f.IsPG ? 'PostgreSQL' : 'SQL Server', rows);
         console.log(table);
 
         for (const probe of coldProbes) {
             if (f.IsPG) {
                 if (probe.CompileMs !== null) {
+                    const planning = await settleCompileMs(probe, probe.CompileMs, MAX_PG_COLD_PLANNING_MS);
                     Assert(
-                        probe.CompileMs < MAX_PG_COLD_PLANNING_MS,
-                        `TPG6 (PG): ${probe.Operation} planning time regression ${probe.CompileMs.toFixed(1)}ms >= ${MAX_PG_COLD_PLANNING_MS}ms\n${table}`
+                        planning.WithinLimit,
+                        `TPG6 (PG): ${probe.Operation} planning time regression ${planning.Samples} >= ${MAX_PG_COLD_PLANNING_MS}ms\n${table}`
                     );
                 }
             } else {
-                const compileMs = probe.CompileMs ?? 0;
+                const compile = await settleSSCompileMs(f, probe);
                 const compileMemKB = probe.CompileMemKB ?? 0;
                 Assert(
-                    compileMs < MAX_SS_COLD_COMPILE_MS,
-                    `TPG6 (SS): ${probe.Operation} cold CompileTime regression ${compileMs}ms >= ${MAX_SS_COLD_COMPILE_MS}ms\n${table}`
+                    compile.WithinLimit,
+                    `TPG6 (SS): ${probe.Operation} cold CompileTime regression ${compile.Samples}\n${table}`
                 );
                 Assert(
                     compileMemKB < MAX_SS_COLD_COMPILE_MEMORY_KB,

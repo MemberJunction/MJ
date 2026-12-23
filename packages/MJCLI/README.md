@@ -168,6 +168,8 @@ Uses [cosmiconfig](https://github.com/davidtheclark/cosmiconfig) to find configu
 
 These can also be set in `mj.config.cjs` as `dbHost`, `dbPort`, `dbDatabase`, `codeGenLogin`, `codeGenPassword`, `dbEncrypt`, and `dbTrustServerCertificate`.
 
+`mj queue` commands use the runtime login, `DB_USERNAME` (or `DB_USER`) and `DB_PASSWORD`. When neither is set, they use the CodeGen login above. If only one of the two is set, the command stops and names the missing one.
+
 ### Open App packages and `--no-app-packages`
 
 Every heavy command (anything that is not `version`, `help`, `migrate`, `clean`, `bump`, `install`,

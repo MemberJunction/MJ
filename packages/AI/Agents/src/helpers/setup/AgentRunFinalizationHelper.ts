@@ -70,6 +70,7 @@ export class AgentRunFinalizationHelper {
             TotalCompletionTokensUsed: run.TotalCompletionTokensUsed,
             TotalCacheReadTokensUsed: run.TotalCacheReadTokensUsed,
             TotalCacheWriteTokensUsed: run.TotalCacheWriteTokensUsed,
+            TotalThinkingTokensUsed: run.TotalThinkingTokensUsed,
             TotalCost: run.TotalCost,
         };
         const isServerCancellation = opts?.isServerCancellation === true;
@@ -90,6 +91,7 @@ export class AgentRunFinalizationHelper {
             target.TotalCompletionTokensUsed = snapshot.TotalCompletionTokensUsed;
             target.TotalCacheReadTokensUsed = snapshot.TotalCacheReadTokensUsed;
             target.TotalCacheWriteTokensUsed = snapshot.TotalCacheWriteTokensUsed;
+            target.TotalThinkingTokensUsed = snapshot.TotalThinkingTokensUsed;
             target.TotalCost = snapshot.TotalCost;
             if (isServerCancellation && typeof target.MarkServerCancellation === 'function') {
                 target.MarkServerCancellation();
@@ -121,17 +123,41 @@ export class AgentRunFinalizationHelper {
                 CompletionTokens: run.TotalCompletionTokensUsed ?? 0,
                 CacheReadTokens: run.TotalCacheReadTokensUsed ?? 0,
                 CacheWriteTokens: run.TotalCacheWriteTokensUsed ?? 0,
+                ThinkingTokens: run.TotalThinkingTokensUsed ?? null,
                 TotalCost: run.TotalCost ?? 0,
             });
         }
 
         const applySnapshot = this.captureTerminalRunSnapshot(run, opts);
 
-        // Child run inside an active parent tree: enqueue and return immediately so the parent
-        // does not stall on child DB round-trips; the root run flushes the whole tree in parallel.
+        // Child run inside an active parent tree: enqueue and return immediately for ordinary
+        // completions, EXCEPT for AwaitingFeedback pauses where durable pause/checkpoint persistence
+        // must settle and be verified BEFORE publishing `success: true`.
         if (ctx.TreePersistence && !ctx.OwnsTreePersistence) {
             ctx.TreePersistence.RegisterStepFlusher(() => ctx.StepSaveQueue.Flush());
             ctx.TreePersistence.RegisterPromptFlusher(() => ctx.Hooks.FlushPromptRunnerSaves());
+            if (run.Status === 'AwaitingFeedback') {
+                if (typeof ctx.TreePersistence.SaveRunUpdateConfirmed === 'function') {
+                    const confirmPromise = ctx.TreePersistence.SaveRunUpdateConfirmed(run, applySnapshot);
+                    if (scope) {
+                        scope.LoopExited = true;
+                        scope.ActiveFinalSavePromise = confirmPromise.then(() => undefined);
+                    }
+                    const saved = await confirmPromise;
+                    return { Saved: saved, StepFailures: 0 };
+                }
+                const updatePromise = ctx.TreePersistence.QueueRunUpdate(run, applySnapshot);
+                if (scope) {
+                    scope.LoopExited = true;
+                    scope.ActiveFinalSavePromise = updatePromise;
+                }
+                try {
+                    await updatePromise;
+                    return { Saved: run.LatestResult?.Success !== false, StepFailures: 0 };
+                } catch {
+                    return { Saved: false, StepFailures: 0 };
+                }
+            }
             const updatePromise = ctx.TreePersistence.QueueRunUpdate(run, applySnapshot);
             if (scope) {
                 scope.LoopExited = true;
@@ -348,6 +374,24 @@ export class AgentRunFinalizationHelper {
             this.ReleaseFinishedRun(ctx, ok);
             if (!ok) {
                 LogError(`Failed to finalize agent run ${ctx.AgentRun.ID}`);
+                if (ctx.AgentRun.Status === 'AwaitingFeedback') {
+                    ctx.AgentRun.Status = 'Failed';
+                    ctx.AgentRun.Success = false;
+                    ctx.AgentRun.ErrorMessage =
+                        (ctx.AgentRun.ErrorMessage ? ctx.AgentRun.ErrorMessage + '\n\n' : '') +
+                        'Failed to persist AwaitingFeedback run state and checkpoint metadata.';
+                    // Attempt to durably record the Failed transition so the run is not left stale in DB.
+                    try {
+                        const failedSaved = await ctx.AgentRun.Save({ SaveReturnMode: 'datestamps_only' });
+                        if (!failedSaved) {
+                            LogError(`Failed to persist fallback Failed status for agent run ${ctx.AgentRun.ID}`);
+                        }
+                    } catch (saveFailErr) {
+                        LogError(
+                            `Exception persisting fallback Failed status for agent run ${ctx.AgentRun.ID}: ${saveFailErr instanceof Error ? saveFailErr.message : String(saveFailErr)}`,
+                        );
+                    }
+                }
             } else {
                 ctx.Hooks.CachePriorTurnToolResults();
             }
@@ -448,8 +492,13 @@ export class AgentRunFinalizationHelper {
                 ? StampResponseFormAgentRequestId(sanitizedResponseForm, ctx.FeedbackRequestId)
                 : sanitizedResponseForm;
 
+        const finalSuccess =
+            (finalStep.step === 'Success' || finalStep.step === 'Chat') &&
+            ctx.AgentRun?.Status !== 'Failed' &&
+            ctx.AgentRun?.Success !== false;
+
         return {
-            success: finalStep.step === 'Success' || finalStep.step === 'Chat',
+            success: finalSuccess,
             payload: resolvedPayload,
             agentRun: ctx.AgentRun!,
             payloadArtifactTypeID: resolvedPayloadArtifactTypeID,

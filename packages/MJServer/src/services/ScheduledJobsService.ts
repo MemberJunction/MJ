@@ -68,7 +68,7 @@ export class ScheduledJobsService {
 
         try {
             // Wire engine tunables from MJServer's scheduledJobs config block.
-            // Both fields have schema defaults (maxConcurrentJobs=5, defaultLockTimeout=600000ms),
+            // The fields have schema defaults (maxConcurrentJobs=5, defaultLockTimeout=600000ms, ...),
             // but apply explicitly so the values are visible in startup logs and
             // a future config change is picked up without an engine code change.
             if (this.config.maxConcurrentJobs != null) {
@@ -79,6 +79,12 @@ export class ScheduledJobsService {
             }
             if (this.config.routineIndexRefreshMinutes != null) {
                 this.engine.WorkGateRefreshMs = this.config.routineIndexRefreshMinutes * 60_000;
+            }
+            if (this.config.missingDriverGraceMinutes != null) {
+                this.engine.MissingDriverGraceMs = this.config.missingDriverGraceMinutes * 60_000;
+            }
+            if (this.config.jobReconcileIntervalMs != null) {
+                this.engine.JobReconcileIntervalMs = this.config.jobReconcileIntervalMs;
             }
 
             await this.engine.StartPolling(this.systemUser);

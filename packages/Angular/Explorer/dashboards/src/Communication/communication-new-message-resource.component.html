@@ -1,0 +1,602 @@
+<ng-template #headerActions>
+    <button
+      type="button"
+      mjButton
+      [variant]="IsDryRun ? 'primary' : 'outline'"
+      size="sm"
+      (click)="ToggleDryRun()"
+      title="Simulate the compliance pipeline without sending to downstream providers">
+      <i class="fa-solid" [class.fa-flask]="IsDryRun" [class.fa-shield-halved]="!IsDryRun"></i>
+      <span>{{ IsDryRun ? 'Dry-Run: ON' : 'Dry-Run: OFF' }}</span>
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="outline"
+      size="sm"
+      (click)="OnPreviewAudience()"
+      [disabled]="!CanPreview || IsResolvingAudience || IsSending">
+      @if (IsResolvingAudience) {
+        <i class="fa-solid fa-spinner fa-spin"></i> {{ RecipientMode === 'single' ? 'Rendering…' : 'Running Pre-Flight…' }}
+      } @else {
+        <i class="fa-solid" [class.fa-eye]="RecipientMode === 'single'" [class.fa-clipboard-check]="RecipientMode === 'audience'"></i>
+        {{ RecipientMode === 'single' ? 'Preview Rendered' : 'Run Compliance Pre-Flight' }}
+      }
+    </button>
+    <button
+      type="button"
+      mjButton
+      variant="primary"
+      size="sm"
+      (click)="OnSend()"
+      [disabled]="!CanSend || IsResolvingAudience || IsSending"
+      [title]="SendBlockedReason ?? ''">
+      @if (IsSending) {
+        <i class="fa-solid fa-spinner fa-spin"></i> {{ IsDryRun ? 'Simulating…' : 'Dispatching…' }}
+      } @else {
+        <i class="fa-solid" [class.fa-flask]="IsDryRun" [class.fa-paper-plane]="!IsDryRun"></i>
+        {{ RecipientMode === 'single'
+          ? (IsDryRun ? 'Run Test Dry-Run' : 'Send Test Email')
+          : (IsDryRun ? 'Run Dry-Run' : 'Send Envelope') }}
+      }
+    </button>
+</ng-template>
+
+<ng-template #composerBody>
+  @if (LastSendResult) {
+    <mj-alert
+      [Variant]="!LastSendResult.Success ? 'warning' : (LastSendResult.IsDryRun ? 'info' : 'success')"
+      [Icon]="LastSendResult.Success && LastSendResult.IsDryRun ? 'fa-solid fa-flask' : null"
+      [Title]="LastSendResult.Message"
+      Dismissible
+      (Dismissed)="DismissSendResult()">
+      <div class="result-banner-metrics">
+        @if (LastSendResult.IsDryRun) {
+          <span class="result-pill">Dry-Run: <strong>{{ LastSendResult.DryRunCount }}</strong></span>
+        } @else {
+          <span class="result-pill">Queued/Sent: <strong>{{ LastSendResult.QueuedCount }}</strong></span>
+        }
+        <span class="result-pill">Blocked: <strong>{{ LastSendResult.BlockedCount }}</strong></span>
+        <span class="result-pill">Deferred: <strong>{{ LastSendResult.DeferredCount }}</strong></span>
+        <span class="result-pill">Excluded: <strong>{{ LastSendResult.ExcludedCount }}</strong></span>
+        <span class="result-pill">Skipped: <strong>{{ LastSendResult.SkippedCount }}</strong></span>
+        @if (LastSendResult.FailedCount > 0) {
+          <span class="result-pill result-pill--error">Failed: <strong>{{ LastSendResult.FailedCount }}</strong></span>
+        }
+        @if (LastSendResult.CommunicationRunID) {
+          <span class="result-pill result-pill--mono">
+            Run ID: <code>{{ LastSendResult.CommunicationRunID }}</code>
+          </span>
+        }
+      </div>
+    </mj-alert>
+  }
+
+  @if (LoadingProviders) {
+    <div class="loading-wrap">
+      <mj-loading text="Loading senders, channels, preferences, and templates..." size="small"></mj-loading>
+    </div>
+  } @else {
+    <div class="composer-grid">
+      <!-- Left column: Sender & Compliance Envelope + Message Content -->
+      <div class="composer-main">
+        <!-- Section 1: Sender & Compliance Envelope -->
+        <div class="panel">
+          <div class="panel-header">
+            <i class="fa-solid fa-shield-halved"></i>
+            <h3>1. Sender &amp; Compliance Envelope</h3>
+            <span class="pipeline-badge" [class.pipeline-badge--envelope]="IsEnvelopePipelineActive">
+              {{ IsEnvelopePipelineActive ? 'Compliance Pipeline' : 'Direct Provider' }}
+            </span>
+          </div>
+          <div class="panel-body">
+            <div class="field-row field-row--two">
+              <div class="field-group">
+                <label class="field-label">Sender</label>
+                <select
+                  class="mj-input mj-select"
+                  [(ngModel)]="SelectedSenderID"
+                  (ngModelChange)="OnSenderChange()">
+                  <option [ngValue]="null">
+                    {{ DefaultSender ? 'Default sender (' + DefaultSender.Name + ')' : 'Select a sender…' }}
+                  </option>
+                  @for (s of Senders; track s.ID) {
+                    <option [ngValue]="s.ID">
+                      {{ s.Name }} ({{ s.EnforcementMode || 'Default' }}){{ s.IsDefault ? ' ★' : '' }}
+                    </option>
+                  }
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Message Class</label>
+                <mj-view-toggle
+                  aria-label="Message Class"
+                  [Options]="MessageClassOptions"
+                  [ActiveKey]="MessageClass"
+                  (KeyChange)="OnMessageClassChange($event)">
+                </mj-view-toggle>
+              </div>
+            </div>
+
+            @if (SendBlockedReason) {
+              <mj-alert
+                class="sender-required-alert"
+                Variant="warning"
+                Size="sm"
+                Title="Sender required"
+                [Message]="SendBlockedReason" />
+            }
+
+            <div class="field-row field-row--two">
+              <div class="field-group">
+                <label class="field-label">Preference</label>
+                <select
+                  class="mj-input mj-select"
+                  [(ngModel)]="SelectedPreferenceID"
+                  (ngModelChange)="OnPreferenceChange()"
+                  [disabled]="MessageClass === 'Transactional'">
+                  <option [ngValue]="null">
+                    {{ MessageClass === 'Transactional' ? 'Not applicable (Transactional)' : 'None / Sender default…' }}
+                  </option>
+                  @for (pref of FilteredPreferences; track pref.ID) {
+                    <option [ngValue]="pref.ID">
+                      {{ pref.Name }}{{ pref.Category ? ' · ' + pref.Category : '' }} ({{ pref.DefaultState }})
+                    </option>
+                  }
+                </select>
+                @if (MessageClass === 'Transactional') {
+                  <p class="field-hint">
+                    Transactional messages bypass preference opt-in/out checks.
+                  </p>
+                }
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">From Address</label>
+                <input
+                  class="mj-input"
+                  type="text"
+                  [(ngModel)]="FromAddress"
+                  placeholder="sender@example.com" />
+              </div>
+            </div>
+
+            <div class="field-row field-row--two">
+              <div class="field-group">
+                <label class="field-label">Channel / Provider</label>
+                <select
+                  class="mj-input mj-select"
+                  [(ngModel)]="SelectedProviderID"
+                  (ngModelChange)="OnProviderChange()">
+                  <option [ngValue]="null">Select a provider…</option>
+                  @for (p of Providers; track p.ID) {
+                    <option [ngValue]="p.ID">{{ p.Name }}</option>
+                  }
+                </select>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Provider Message Type</label>
+                <select
+                  class="mj-input mj-select"
+                  [(ngModel)]="SelectedMessageTypeID"
+                  (ngModelChange)="OnMessageTypeChange()"
+                  [disabled]="FilteredMessageTypes.length === 0">
+                  <option [ngValue]="null">
+                    {{ FilteredMessageTypes.length === 0 ? 'Select a provider first…' : 'Select a message type…' }}
+                  </option>
+                  @for (mt of FilteredMessageTypes; track mt.ID) {
+                    <option [ngValue]="mt.ID">{{ mt.Name }}</option>
+                  }
+                </select>
+              </div>
+            </div>
+
+            <div class="field-row field-row--three">
+              <div class="field-group">
+                <label class="field-label">Schedule Send (Optional)</label>
+                <input
+                  class="mj-input"
+                  type="datetime-local"
+                  [(ngModel)]="ScheduledAt" />
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Delivery Guarantee</label>
+                <select
+                  class="mj-input mj-select"
+                  [(ngModel)]="DeliveryGuarantee">
+                  <option value="">Inherit from Sender / Provider</option>
+                  <option value="At Most Once">At Most Once</option>
+                  <option value="At Least Once">At Least Once</option>
+                </select>
+              </div>
+
+              <div class="field-group field-group--checkbox">
+                <label class="checkbox-label">
+                  <input
+                    class="mj-checkbox"
+                    type="checkbox"
+                    [(ngModel)]="IsDryRun" />
+                  <span>Dry-Run Simulation</span>
+                </label>
+                <p class="field-hint">
+                  Evaluates all compliance gates and logs outcomes without calling the provider.
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Message Content -->
+        <div class="panel">
+          <div class="panel-header">
+            <i class="fa-solid fa-envelope-open-text"></i>
+            <h3>2. Message Content</h3>
+            <mj-view-toggle
+              aria-label="Content Mode"
+              [Options]="ContentModeOptions"
+              [ActiveKey]="ContentMode"
+              (KeyChange)="OnContentModeChange($event)">
+            </mj-view-toggle>
+          </div>
+          <div class="panel-body">
+            @if (ContentMode === 'template') {
+              <div class="field-row field-row--two">
+                <div class="field-group">
+                  <label class="field-label">MJ Template</label>
+                  <select
+                    class="mj-input mj-select"
+                    [(ngModel)]="SelectedTemplateID"
+                    (ngModelChange)="OnTemplateChange()">
+                    <option [ngValue]="null">Select an active template…</option>
+                    @for (tpl of Templates; track tpl.ID) {
+                      <option [ngValue]="tpl.ID">
+                        {{ tpl.Name }}{{ tpl.Category ? ' · ' + tpl.Category : '' }}
+                      </option>
+                    }
+                  </select>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label">Subject Override (Optional)</label>
+                  <input
+                    class="mj-input"
+                    type="text"
+                    [(ngModel)]="Subject"
+                    placeholder="Leave blank or enter email subject…" />
+                </div>
+              </div>
+
+              @if (SelectedTemplate) {
+                <div class="compliance-token-row">
+                  @if (TemplateMissingRequiredUnsubscribe) {
+                    <span class="token-badge token-badge--warning">
+                      <i class="fa-solid fa-triangle-exclamation"></i>
+                      Missing {{ '{{UnsubscribeUrl}}' }} — required for Marketing sends
+                    </span>
+                  } @else {
+                    <span class="token-badge token-badge--success">
+                      <i class="fa-solid fa-circle-check"></i>
+                      {{ TemplateHasUnsubscribeToken
+                        ? 'Contains ' + FormatMergeToken('UnsubscribeUrl')
+                        : 'No unsubscribe token (only required for Marketing)' }}
+                    </span>
+                  }
+                  @if (TemplateHasPreferenceCenterToken) {
+                    <span class="token-badge token-badge--info">
+                      <i class="fa-solid fa-sliders"></i>
+                      {{ '{{PreferenceCenterUrl}}' }}
+                    </span>
+                  }
+                </div>
+
+                @if (SelectedTemplateVariables.length > 0) {
+                  <div class="variables-row">
+                    <span class="variables-label">Merge Tokens:</span>
+                    @for (v of SelectedTemplateVariables; track v) {
+                      <span class="variable-pill">{{ FormatMergeToken(v) }}</span>
+                    }
+                  </div>
+                }
+
+                <div class="template-preview-card">
+                  <div class="template-preview-header">
+                    <span><i class="fa-solid fa-eye"></i> Approximate Text Preview (sample values, not the server render)</span>
+                    <span class="template-preview-name">{{ SelectedTemplate.Name }}</span>
+                  </div>
+                  <pre class="template-preview-body">{{ RenderedTemplatePreview }}</pre>
+                </div>
+              } @else {
+                <div class="empty-template-hint">
+                  <i class="fa-solid fa-file-lines"></i>
+                  <span>Choose an active MJ Template above to see its merge tokens and an approximate preview. The server renders the template for each recipient at send time.</span>
+                </div>
+              }
+            } @else {
+              <div class="field-group">
+                <label class="field-label">Subject</label>
+                <input
+                  class="mj-input"
+                  type="text"
+                  [(ngModel)]="Subject"
+                  placeholder="Message subject" />
+              </div>
+
+              <div class="field-group field-group--spaced">
+                <label class="field-label">Body (Plain Text) — Body or HTML Body required</label>
+                <textarea
+                  class="mj-input mj-textarea"
+                  [(ngModel)]="Body"
+                  rows="8"
+                  placeholder="Hi {{ '{{FirstName}}' }},..."></textarea>
+              </div>
+
+              <div class="field-group field-group--spaced">
+                <label class="field-label">HTML Body (Optional)</label>
+                <textarea
+                  class="mj-input mj-textarea"
+                  [(ngModel)]="HTMLBody"
+                  rows="6"
+                  placeholder="<p>Hi {{ '{{FirstName}}' }}, ...</p>"></textarea>
+              </div>
+            }
+          </div>
+        </div>
+      </div>
+
+      <!-- Right column: Section 3 — Audience or Single / Test Email -->
+      <div class="composer-side">
+        <div class="panel">
+          <div class="panel-header">
+            <i class="fa-solid" [class.fa-bullseye]="RecipientMode === 'audience'" [class.fa-envelope]="RecipientMode === 'single'"></i>
+            <h3>{{ RecipientMode === 'single' ? '3. Single / Test Recipient' : '3. Audience, Exclusions & Pre-Flight' }}</h3>
+            <mj-view-toggle
+              aria-label="Recipient Mode"
+              [Options]="RecipientModeOptions"
+              [ActiveKey]="RecipientMode"
+              (KeyChange)="OnRecipientModeChange($event)">
+            </mj-view-toggle>
+          </div>
+          <div class="panel-body">
+            @if (RecipientMode === 'single') {
+              <div class="field-group">
+                <label class="field-label field-label--first">To Email Address *</label>
+                <input
+                  class="mj-input"
+                  type="email"
+                  [(ngModel)]="SingleToAddress"
+                  placeholder="you@example.com" />
+                <p class="field-hint">
+                  Send a single test email directly (or preview the server-rendered template) without needing a saved List or View.
+                </p>
+              </div>
+
+              @if (ContentMode === 'template') {
+                <div class="field-group field-group--spaced">
+                  <label class="field-label">Sample Merge Data (JSON)</label>
+                  <textarea
+                    class="mj-input mj-textarea"
+                    rows="4"
+                    [(ngModel)]="SingleTemplateDataJSON"
+                    placeholder='{"FirstName": "Alex"}'></textarea>
+                </div>
+              }
+
+              <div class="field-group field-group--spaced">
+                <label class="checkbox-label">
+                  <input
+                    class="mj-checkbox"
+                    type="checkbox"
+                    [(ngModel)]="SingleCheckComplianceGate" />
+                  <span>Enforce compliance gate on test send</span>
+                </label>
+                <p class="field-hint">
+                  On by default for Marketing. Uncheck to test provider delivery even if the address is unsubscribed; check to test suppression blocking.
+                </p>
+              </div>
+
+              @if (LastTestResult) {
+                <div class="single-test-result-wrap">
+                  <mj-comms-test-result-preview
+                    [Result]="LastTestResult"
+                    [FallbackToAddress]="SingleToAddress"
+                    (OpenLogRequested)="OpenCommunicationLog($event)">
+                  </mj-comms-test-result-preview>
+                </div>
+              }
+            } @else {
+            <label class="field-label field-label--first">Primary Audience Source</label>
+            <mj-audience-source-picker
+              [Provider]="ProviderToUse"
+              [Source]="AudienceSource"
+              (SourceChange)="OnAudienceSourceChange($event)">
+            </mj-audience-source-picker>
+
+            <!-- Exclusion Holdout Sources -->
+            <div class="exclusions-section">
+              <div class="exclusions-header">
+                <label class="field-label field-label--first">
+                  Exclusion Holdouts ({{ ExcludeSources.length }})
+                </label>
+                <button
+                  type="button"
+                  mjButton
+                  variant="outline"
+                  size="sm"
+                  (click)="ToggleAddExclusionPicker()">
+                  <i class="fa-solid" [class.fa-minus]="ShowAddExclusionPicker" [class.fa-plus]="!ShowAddExclusionPicker"></i>
+                  {{ ShowAddExclusionPicker ? 'Hide Picker' : 'Add Exclusion Holdout' }}
+                </button>
+              </div>
+
+              @if (ExcludeSources.length > 0) {
+                <div class="exclusion-chips">
+                  @for (ex of ExcludeSources; track $index) {
+                    <span class="exclusion-chip">
+                      <i class="fa-solid fa-ban"></i>
+                      <span>{{ DescribeExcludeSource(ex, $index) }}</span>
+                      <button
+                        type="button"
+                        class="exclusion-chip-remove"
+                        (click)="RemoveExcludeSource($index)"
+                        aria-label="Remove exclusion holdout">
+                        <i class="fa-solid fa-xmark"></i>
+                      </button>
+                    </span>
+                  }
+                </div>
+              }
+
+              @if (ShowAddExclusionPicker) {
+                <div class="exclusion-picker-box">
+                  <mj-audience-source-picker
+                    [Provider]="ProviderToUse"
+                    [Source]="PendingExcludeSource"
+                    (SourceChange)="OnPendingExcludeSourceChange($event)">
+                  </mj-audience-source-picker>
+                  <div class="exclusion-picker-actions">
+                    <button
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      size="sm"
+                      [disabled]="!PendingExcludeSource"
+                      (click)="ConfirmAddExcludeSource()">
+                      <i class="fa-solid fa-check"></i> Attach Exclusion
+                    </button>
+                    <button
+                      type="button"
+                      mjButton
+                      variant="flat"
+                      size="sm"
+                      (click)="CancelAddExcludeSource()">
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              }
+            </div>
+
+            <!-- Field Mapping -->
+            @if (AudienceSource) {
+              <div class="field-row field-row--two field-row--spaced">
+                <div class="field-group">
+                  <label class="field-label">Recipient Field</label>
+                  <input
+                    class="mj-input"
+                    type="text"
+                    [(ngModel)]="RecipientField"
+                    placeholder="e.g. Email" />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">Full Name Field</label>
+                  <input
+                    class="mj-input"
+                    type="text"
+                    [(ngModel)]="FullNameField"
+                    placeholder="e.g. FullName" />
+                </div>
+              </div>
+              <p class="field-hint">
+                Recipient field carries the destination address; records without a value are skipped.
+              </p>
+            }
+
+            <!-- Pre-Flight Resolution & Gate Estimate -->
+            @if (AudienceSummary) {
+              <div class="preflight-panel">
+                <div class="preflight-header">
+                  <i class="fa-solid fa-chart-simple"></i>
+                  <span>Pre-Flight Estimate · {{ AudienceSummary.EntityName }}</span>
+                </div>
+
+                <div class="preflight-metrics">
+                  <div class="metric-card">
+                    <span class="metric-label">Source</span>
+                    <span class="metric-value">{{ AudienceSummary.TotalAudienceSize }}</span>
+                  </div>
+                  <div class="metric-card metric-card--muted">
+                    <span class="metric-label">Excluded</span>
+                    <span class="metric-value">{{ AudienceSummary.ExcludedCount }}</span>
+                  </div>
+                  <div class="metric-card" [class.metric-card--warning]="AudienceSummary.SkippedCount > 0">
+                    <span class="metric-label">Skipped</span>
+                    <span class="metric-value">{{ AudienceSummary.SkippedCount }}</span>
+                  </div>
+                  <div class="metric-card metric-card--success">
+                    <span class="metric-label">Will Receive</span>
+                    <span class="metric-value">{{ AudienceSummary.WillReceiveCount }}</span>
+                  </div>
+                </div>
+
+                @if (AudienceSummary.SkippedByReason.length > 0) {
+                  <div class="skip-breakdown">
+                    <div class="sub-heading">Skipped Breakdown</div>
+                    @for (item of AudienceSummary.SkippedByReason; track item.Reason) {
+                      <div class="skip-row">
+                        <span class="skip-reason">{{ item.Label }}</span>
+                        <span class="skip-count">{{ item.Count }}</span>
+                      </div>
+                    }
+                  </div>
+                }
+
+                @if (AudienceSummary.PreviewRecipients.length > 0) {
+                  <div class="preview-recipients">
+                    <div class="sub-heading">
+                      Sample Recipients (Masked · {{ AudienceSummary.PreviewRecipients.length }})
+                    </div>
+                    <div class="recipient-list">
+                      @for (rec of AudienceSummary.PreviewRecipients; track rec.RecordID) {
+                        <div class="recipient-row">
+                          <span class="recipient-to">{{ rec.To }}</span>
+                          @if (rec.FullName) {
+                            <span class="recipient-name">{{ rec.FullName }}</span>
+                          }
+                        </div>
+                      }
+                    </div>
+                  </div>
+                }
+              </div>
+            }
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+  }
+</ng-template>
+
+@if (Embedded) {
+  <div class="embedded-shell">
+    <mj-page-header-interior
+      Title="New Message"
+      Subtitle="Compose and dispatch via the compliance pipeline"
+      [Role]="null">
+      <div actions class="header-actions-group">
+        <ng-container *ngTemplateOutlet="headerActions"></ng-container>
+      </div>
+    </mj-page-header-interior>
+    <mj-page-body-interior>
+      <ng-container *ngTemplateOutlet="composerBody"></ng-container>
+    </mj-page-body-interior>
+  </div>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="New Message"
+      Icon="fa-solid fa-paper-plane"
+      Subtitle="Compose and dispatch via the compliance pipeline">
+      <div actions class="header-actions-group">
+        <ng-container *ngTemplateOutlet="headerActions"></ng-container>
+      </div>
+    </mj-page-header>
+
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="composerBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}

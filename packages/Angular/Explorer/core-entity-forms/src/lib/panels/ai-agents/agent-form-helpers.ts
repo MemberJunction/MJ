@@ -369,14 +369,49 @@ export function FlowStepTypeIcon(stepType: string | null | undefined, isStart = 
     }
 }
 
+const PAYLOAD_PATH_KEYS = ['downstreamPaths', 'upstreamPaths', 'selfReadPaths', 'selfWritePaths'] as const;
+
+function tryParseJsonStringArray(raw: string): string[] | null {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+            return parsed.filter((v): v is string => typeof v === 'string');
+        }
+    } catch {
+        // Not a JSON-encoded string array
+    }
+    return null;
+}
+
+function normalizePayloadPathLists(cfg: IAgentConfiguration): IAgentConfiguration {
+    const payload = cfg.payload;
+    if (!payload) return cfg;
+
+    for (const key of PAYLOAD_PATH_KEYS) {
+        const raw: unknown = payload[key];
+        if (typeof raw === 'string') {
+            const parsed = tryParseJsonStringArray(raw);
+            if (parsed !== null) {
+                payload[key] = parsed;
+            }
+        }
+    }
+    return cfg;
+}
+
 /**
  * Reads the parsed `IAgentConfiguration` JSON bag from an agent record, returning `{}`
  * when `Configuration` is null, empty, or not yet configured.
+ * Normalizes any JSON-encoded string arrays stored under `payload.*Paths` into `string[]`.
  */
 export function ReadAgentConfig(
     record: Pick<MJAIAgentEntity, 'Configuration'> | null | undefined,
 ): IAgentConfiguration {
-    return ParseAgentConfiguration(record?.Configuration) ?? {};
+    const parsed = ParseAgentConfiguration(record?.Configuration);
+    if (!parsed) return {};
+    return normalizePayloadPathLists(parsed);
 }
 
 /**
@@ -404,10 +439,23 @@ export function PatchAgentConfig(
     return draft;
 }
 
-/** Formats a string array (`Configuration.payload.*Paths`) into a comma-separated editable string. */
-export function FormatStringList(items: readonly string[] | null | undefined): string {
-    if (!items || items.length === 0) return '';
-    return items.join(', ');
+/**
+ * Formats a string list (`Configuration.payload.*Paths`) into a comma-separated editable string.
+ * Safely handles arrays, JSON-encoded string arrays, raw/malformed strings, and unexpected runtime values.
+ */
+export function FormatStringList(items: readonly string[] | string | null | undefined): string {
+    if (items == null) return '';
+    if (Array.isArray(items)) {
+        return items.filter((v): v is string => typeof v === 'string').join(', ');
+    }
+    if (typeof items === 'string') {
+        const trimmed = items.trim();
+        if (trimmed.length === 0 || trimmed === 'null') return '';
+        const parsed = tryParseJsonStringArray(trimmed);
+        if (parsed !== null) return parsed.join(', ');
+        return items;
+    }
+    return '';
 }
 
 /** Parses a comma- or newline-delimited string into a trimmed `string[]` (or `null` when empty). */

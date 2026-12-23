@@ -1,0 +1,127 @@
+{
+  "primaryKey": {
+    "ID": "06AAD200-2221-4435-B096-A020FF778922"
+  },
+  "fields": {
+    "Name": "MCP OAuth - Consent Page",
+    "Description": "OAuth authorization consent HTML page rendered by MCPServer. Resolved by RenderConsentPageAsync in @memberjunction/ai-mcp-server with autoescape enabled for userEmail, displayClientName, and requestId.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "C3015C11-4503-404D-A28C-BA2790841291"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=HTML",
+          "TemplateText": "@file:templates/mcp-oauth-consent.html",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.024Z",
+          "checksum": "f4d8ec186bbc71857ebf863d58261b6eb0c9500e39b903c67defb4b5dfc8ab56"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "A68B06E5-0A6F-4D5B-AD52-9986C7F3AA05"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "styles",
+          "Type": "Scalar",
+          "Description": "Trusted static OAuth CSS styles from GetOAuthStyles()."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.038Z",
+          "checksum": "0abde2f3ca40dd826dc6d8d72592762771f53d05673c963f1b190b7c17c50686"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "6BE47666-4299-4E12-8300-4F1E7BC9D475"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "logoSvg",
+          "Type": "Scalar",
+          "Description": "Trusted static inline SVG logo markup."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.048Z",
+          "checksum": "39352d5cad4060b8cbd461e6a68f2fc7a6595a137816d618abc8c04282139e1c"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "B68BC4B0-92E7-4D26-80DE-5138D16538DC"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "userEmail",
+          "Type": "Scalar",
+          "Description": "Signed-in user email address (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.058Z",
+          "checksum": "c92a02d6aef28a1564e408e5396de09659a704e1dd328e8477a59511dbc3b076"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "843875F4-C04E-4C94-BFB3-8452C056E45D"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "displayClientName",
+          "Type": "Scalar",
+          "Description": "Human-readable requesting OAuth client name (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.067Z",
+          "checksum": "81150e9f91ab3897621d7c553f8e5d28b70b6a9e0a14837b7357e04d884d6c9b"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "86B17B9E-FBE1-4901-B4EA-0A3AEBABA9EA"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "requestId",
+          "Type": "Scalar",
+          "Description": "OAuth consent session request identifier (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.077Z",
+          "checksum": "8caca8831125e251a30efb10507b59a1a44d6150c691920a7d8a8d29f064df0a"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "E823C328-5A86-417D-90BD-509236FDD9EC"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "scopeCheckboxes",
+          "Type": "Scalar",
+          "Description": "Pre-escaped server-rendered HTML markup for the scope selection tree and script."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.085Z",
+          "checksum": "4585350b04bf07f0d468052a6470a1d58cabef80c7a25e2de45829f6f264ecbb"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:05.687Z",
+    "checksum": "25001faf308838ae0dd1e9f0311f00b42394b9c456495dfd35d5ba40b3e5d86f"
+  }
+}

@@ -17,7 +17,7 @@
  * times (and in the wrong order).
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // ── Stub every external collaborator the install path touches ──────────────
@@ -50,6 +50,7 @@ vi.mock('../install/schema-manager.js', async (importOriginal) => ({
     CreateAppSchema: vi.fn(),
     // Default: the installer may migrate the app schema. Tests of the #4756 gate override it.
     CheckCanMigrateAppSchema: vi.fn(async () => ({ Success: true })),
+    EnsurePostgreSQLAppSchemaPrivileges: vi.fn(async () => ({ Success: true })),
     DropAppSchema: vi.fn(),
     SchemaExists: vi.fn(),
     EscapeSqlString: (s: string) => s,
@@ -92,7 +93,7 @@ import { InstallApp, UpgradeApp } from '../install/install-orchestrator.js';
 import type { OrchestratorContext } from '../install/install-orchestrator.js';
 import type { InstalledAppInfo } from '../types/open-app-types.js';
 import { FetchManifestFromGitHub, DownloadMigrations, GetLatestVersion, ListGitHubReleases, ListGitHubTags, ValidateGitHubTag } from '../github/github-client.js';
-import { CheckCanMigrateAppSchema, CreateAppSchema, SchemaExists, DropAppSchema } from '../install/schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists } from '../install/schema-manager.js';
 import { RunAppMigrations } from '../install/migration-runner.js';
 import { AddAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages } from '../install/package-manager.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, PruneDynamicPackagesNotInManifest, AddExcludeSchema, AddPublicPages, CheckPublicPageSlugConflicts } from '../install/config-manager.js';
@@ -162,6 +163,7 @@ describe('InstallApp dependency orchestration', () => {
         // Default happy-path stubs for every install step.
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -343,6 +345,7 @@ describe('HandleMigrations — platform-aware dialect directory', () => {
         vi.clearAllMocks();
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true, MigrationsApplied: 1, AppliedFiles: ['V1__x.sql'] });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] } as never);
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true } as never);
@@ -378,6 +381,41 @@ describe('HandleMigrations — platform-aware dialect directory', () => {
             // package-tagged monorepo app's PG migrations would be skipped SILENTLY on this line.
             'https://github.com/MemberJunction/Integrations', '1.0.0', 'migrations-pg', expect.any(String), expect.anything(), 'CRM/HubSpot', 'connector-hubspot',
         );
+    });
+
+    it('falls back to migrations/ on PostgreSQL only when migrations-pg/ is NotFound and clears stale files first', async () => {
+        vi.mocked(DownloadMigrations)
+            .mockImplementationOnce(async (_repo, _ver, _dir, localDir: string) => {
+                // Simulate a stale file left in localDir before fallback.
+                writeFileSync(join(localDir, 'V0__stale_pg.sql'), '-- stale');
+                return { Success: false, NotFound: true, ErrorMessage: 'No .sql files found under migrations-pg' };
+            })
+            .mockImplementationOnce(async (_repo, _ver, _dir, localDir: string) => {
+                expect(readdirSync(localDir)).toEqual([]);
+                writeFileSync(join(localDir, 'V1__fallback.sql'), '-- fallback');
+                return { Success: true, LocalPath: localDir, Files: ['V1__fallback.sql'] };
+            });
+
+        const r = await InstallApp({ Source: source }, ctxFor('postgresql'));
+        expect(r.Success).toBe(true);
+        expect(vi.mocked(DownloadMigrations)).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(DownloadMigrations).mock.calls[0][2]).toBe('migrations-pg');
+        expect(vi.mocked(DownloadMigrations).mock.calls[1][2]).toBe('migrations');
+    });
+
+    it('does not fall back to migrations/ on PostgreSQL when migrations-pg/ fails with a hard error', async () => {
+        vi.mocked(DownloadMigrations).mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Failed to download migrations: Extracted migration files exceed maximum total size of 536870912 bytes',
+        });
+
+        const r = await InstallApp({ Source: source }, ctxFor('postgresql'));
+        expect(r.Success).toBe(false);
+        expect(r.ErrorMessage).toMatch(/maximum total size/i);
+        expect(RunAppMigrations).not.toHaveBeenCalled();
+        const requestedDirs = vi.mocked(DownloadMigrations).mock.calls.map((c) => c[2]);
+        expect(requestedDirs.length).toBeGreaterThan(0);
+        expect(requestedDirs.every((d) => d === 'migrations-pg')).toBe(true);
     });
 
     /** The temp dir the engine created for this install (4th arg of the download call). */
@@ -613,6 +651,7 @@ describe('InstallApp — compensation teardown runs the downloaded scripts (#350
         teardownOutcomes = [];
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(DropAppSchema).mockImplementation(async () => {
             events.push('drop');
             return { Success: true };
@@ -745,6 +784,7 @@ describe('InstallApp — post-install summary (#4238: no CodeGen step for a sche
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -793,6 +833,7 @@ describe('InstallApp — reinstall over a prior install (B17: Error apps are rei
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
@@ -853,6 +894,7 @@ describe('InstallApp — npm-install failure disables the app AND its dynamicPac
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         // npm install fails AFTER package.json was updated → app finalizes Disabled.
@@ -1049,6 +1091,19 @@ describe('UpgradeApp — migration failure is honest + recoverable (B21)', () =>
         expect(msg).toContain('ddl boom on v2');
         // App is flipped to Error (retryable: B17 makes Error reinstallable; upgrade resumes).
         expect(vi.mocked(SetAppStatus)).toHaveBeenCalledWith(expect.anything(), 'app-x-id', 'Error');
+    });
+
+    it('grants the runtime roles on the app schema before running the new migrations, and only warns when that fails', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValueOnce({ Success: false, ErrorMessage: 'grant denied' });
+        const onWarn = vi.fn();
+        const upgradeContext = { ...migContext, Callbacks: { ...migContext.Callbacks, OnWarn: onWarn } } as OrchestratorContext;
+
+        await UpgradeApp({ AppName: 'app-x' }, upgradeContext);
+
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges)).toHaveBeenCalledWith('test_app_x', upgradeContext.DatabaseProvider);
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mock.invocationCallOrder[0])
+            .toBeLessThan(vi.mocked(RunAppMigrations).mock.invocationCallOrder[0]);
+        expect(onWarn).toHaveBeenCalledWith('Schema', 'grant denied');
     });
 
     it('fails before any mutation when the login cannot migrate the app schema (#4756)', async () => {
@@ -1672,6 +1727,107 @@ describe('creating the app schema — core schema owner (#4756)', () => {
     });
 });
 
+describe('reusing an existing app schema on PostgreSQL — runtime role grants', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        installSequence.length = 0;
+        vi.mocked(SchemaExists).mockResolvedValue(true);
+        vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({ Success: true });
+        vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
+        vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
+        vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });
+        vi.mocked(BumpPrefixedDependencies).mockReturnValue(0);
+        vi.mocked(AddServerDynamicPackages).mockReturnValue({ Success: true });
+        vi.mocked(AddClientDynamicPackages).mockReturnValue({ Success: true });
+        vi.mocked(AddEntityPackageMapping).mockReturnValue({ Success: true });
+        vi.mocked(SetAppStatus).mockResolvedValue(undefined);
+        vi.mocked(RecordInstallHistoryEntry).mockResolvedValue(undefined);
+        vi.mocked(RecordAppDependencies).mockResolvedValue(undefined);
+        vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
+        vi.mocked(ListInstalledApps).mockResolvedValue([]);
+        vi.mocked(ListGitHubTags).mockResolvedValue(['1.0.0']);
+        vi.mocked(ListGitHubReleases).mockResolvedValue([]);
+        vi.mocked(CheckSchemaSharedByOtherApps).mockResolvedValue({ Shared: false, CheckFailed: false });
+        vi.mocked(DownloadMigrations).mockResolvedValue({ Success: true, LocalPath: '/tmp/reused-pg-m', Files: ['V1__init.sql'] });
+        vi.mocked(RecordAppInstallation).mockImplementation(async (_user, manifest) => {
+            installSequence.push(manifest.name);
+            return `id-${manifest.name}`;
+        });
+        const reusedManifest = JSON.stringify({
+            ...JSON.parse(manifestJSON('reused-pg', {})),
+            migrations: { directory: 'migrations', engine: 'skyway' },
+        });
+        serveManifests({ 'https://github.com/test/reused-pg': reusedManifest });
+    });
+
+    it('calls EnsurePostgreSQLAppSchemaPrivileges with the canonical schema name before running migrations', async () => {
+        const callOrder: string[] = [];
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockImplementation(async () => {
+            callOrder.push('grants');
+            return { Success: true };
+        });
+        vi.mocked(RunAppMigrations).mockImplementation(async () => {
+            callOrder.push('migrations');
+            return { Success: true };
+        });
+
+        const pgContext = {
+            ...context,
+            DatabaseProvider: {
+                Dialect: {
+                    PlatformKey: 'postgresql',
+                    CanonicalSchemaName: (s: string) => s.toLowerCase(),
+                },
+            },
+        } as unknown as OrchestratorContext;
+
+        const result = await InstallApp({ Source: 'https://github.com/test/reused-pg' }, pgContext);
+
+        expect(result.Success, result.ErrorMessage).toBe(true);
+        expect(vi.mocked(CreateAppSchema)).not.toHaveBeenCalled();
+        expect(vi.mocked(EnsurePostgreSQLAppSchemaPrivileges)).toHaveBeenCalledWith(
+            'test_reused_pg',
+            pgContext.DatabaseProvider
+        );
+        expect(callOrder.indexOf('grants')).toBeGreaterThanOrEqual(0);
+        expect(callOrder.indexOf('grants')).toBeLessThan(callOrder.indexOf('migrations'));
+    });
+
+    it('surfaces a grant warning on a reused schema', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({ Success: true, Warning: 'cdp_UI has no USAGE' });
+        const onWarn = vi.fn();
+        const warnContext = { ...context, Callbacks: { ...context.Callbacks, OnWarn: onWarn } } as OrchestratorContext;
+
+        await InstallApp({ Source: 'https://github.com/test/reused-pg' }, warnContext);
+
+        expect(onWarn).toHaveBeenCalledWith('Schema', 'cdp_UI has no USAGE');
+    });
+
+    it('fails install before migrations if EnsurePostgreSQLAppSchemaPrivileges fails on a reused schema', async () => {
+        vi.mocked(EnsurePostgreSQLAppSchemaPrivileges).mockResolvedValue({
+            Success: false,
+            ErrorMessage: 'Failed to grant schema privileges',
+        });
+
+        const pgContext = {
+            ...context,
+            DatabaseProvider: {
+                Dialect: {
+                    PlatformKey: 'postgresql',
+                    CanonicalSchemaName: (s: string) => s.toLowerCase(),
+                },
+            },
+        } as unknown as OrchestratorContext;
+
+        const result = await InstallApp({ Source: 'https://github.com/test/reused-pg' }, pgContext);
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('Failed to grant schema privileges');
+        expect(vi.mocked(RunAppMigrations)).not.toHaveBeenCalled();
+    });
+});
+
 describe('npm registry preflight runs before any database or file change (#3796, #5517)', () => {
     const authFailure = { Success: false, Checks: [], Warnings: [], ErrorMessage: "npm authentication failed for @acme/server@^2.0.0. Run 'npm login'" };
 
@@ -1680,6 +1836,7 @@ describe('npm registry preflight runs before any database or file change (#3796,
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true, MigrationsApplied: 0, AppliedFiles: [] });
         vi.mocked(SetAppStatus).mockResolvedValue(undefined);
         vi.mocked(FindInstalledApp).mockResolvedValue(undefined);
@@ -1800,6 +1957,7 @@ describe('Requirements of an already-installed dependency (#6877)', () => {
         installSequence.length = 0;
         vi.mocked(SchemaExists).mockResolvedValue(false);
         vi.mocked(CreateAppSchema).mockResolvedValue({ Success: true });
+        vi.mocked(DropAppSchema).mockResolvedValue({ Success: true });
         vi.mocked(RunAppMigrations).mockResolvedValue({ Success: true });
         vi.mocked(AddAppPackages).mockReturnValue({ Success: true, Added: [], Removed: [] });
         vi.mocked(RunPackageInstallAsync).mockResolvedValue({ Success: true });

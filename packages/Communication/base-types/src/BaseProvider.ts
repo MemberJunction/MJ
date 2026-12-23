@@ -230,6 +230,14 @@ export class MessageResult {
      */
     public ProviderMessageID?: string;
     /**
+     * ID of the `MJ: Communication Logs` row created for this send, when logging was performed.
+     */
+    public CommunicationLogID?: string;
+    /**
+     * True when the send was blocked by the Communications compliance gate prior to provider dispatch.
+     */
+    public ComplianceBlocked?: boolean;
+    /**
      * True when this result was produced by a dry-run send (`Message.DryRun` was true): the
      * provider ran its full preflight + payload construction and reported success WITHOUT
      * contacting its external service. Absent/false for real sends.
@@ -239,6 +247,11 @@ export class MessageResult {
      * Optional standardized structured error details for permission, auth, policy, or provider failures.
      */
     public StructuredError?: CommunicationStructuredError;
+    /**
+     * Error details when writing or updating the `MJ: Communication Logs` audit row failed.
+     * Populated without turning an accepted provider send into a failure or thrown error.
+     */
+    public AuditError?: string;
 };
 
 export type BaseMessageResult = {

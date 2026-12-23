@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { Metadata, RunView, IRunViewProvider, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { DateCellDayKey } from '../../shared/date-cell';
 import {
   MJCompanyIntegrationEntityMapEntity,
@@ -34,8 +34,28 @@ import {
   DefaultConfigResult,
   ApplyAllResult,
   SourceObjectListItem,
-  SourceObjectSelectionInput
+  SourceObjectSelectionInput,
+  DeactivateConnectionResult,
+  IntegrationSyncConfigInput,
+  IntegrationSyncConfigResult,
+  ConnectorSettingsSchemaResult,
+  CustomColumnCandidatesResult,
+  PromoteCustomColumnsResult,
+  ListSchedulesResult,
+  ActiveOperationsResult,
+  IntegrationGenerateActionResultOutput,
+  StartSchemaRefreshResult,
+  SchemaEvolutionResult,
+  SyncHistoryPageResult,
+  IntegrationListRunsResult,
+  IntegrationTailRunEventsResult,
+  ConnectorCapabilitiesResult
 } from '@memberjunction/graphql-dataprovider';
+import {
+  DetectIntegrationErrorCode,
+  ExtractErrorMessage,
+  IntegrationOperationResult
+} from './integration-feedback.service';
 
 /**
  * Simple row types for read-only data loaded via ResultType: 'simple'
@@ -63,6 +83,7 @@ export interface IntegrationRunRow {
   Integration: string;
   Company: string;
   RunByUser: string;
+  ProgressJSON?: string | null;
 }
 
 export interface SourceTypeRow {
@@ -184,6 +205,18 @@ export interface DailyRecordCount {
   Date: string;
   Label: string;
   Records: number;
+  FailedRecords?: number;
+}
+
+/** HTTP API log row from MJ: Company Integration Run API Logs */
+export interface RunAPILogRow {
+  ID: string;
+  CompanyIntegrationRunID: string;
+  ExecutedAt: Date | string | null;
+  IsSuccess: boolean;
+  RequestMethod: string;
+  URL: string;
+  Parameters: string | null;
 }
 
 /** Schedule row for the Schedules component (includes new scheduling fields) */
@@ -265,6 +298,8 @@ export function IsImageIcon(icon: string | null | undefined): boolean {
 })
 export class IntegrationDataService {
   private _provider: IMetadataProvider | null = null;
+  /** Most recent CRUD or query error message for callers inspecting boolean/null returns. */
+  public LastErrorMessage: string | null = null;
 
   /** Set the metadata provider this service should use. Components should call this after injection. */
   public set Provider(value: IMetadataProvider | null) {
@@ -275,25 +310,36 @@ export class IntegrationDataService {
       return this._provider ?? Metadata.Provider;
   }
 
-  async LoadIntegrationSummaries(provider?: IRunViewProvider | null): Promise<IntegrationSummary[]> {
+  async LoadIntegrationSummaries(provider?: IRunViewProvider | null, maxRuns = 500): Promise<IntegrationSummary[]> {
     const engine = IntegrationEngineBase.Instance;
     const rv = this.createRunView(provider);
 
-    // Engine provides cached metadata; only runs are dynamic and need a RunView call
     const [, runsResult] = await Promise.all([
       engine.Config(false),
       rv.RunView<IntegrationRunRow>({
         EntityName: 'MJ: Company Integration Runs',
         ExtraFilter: '',
         OrderBy: 'StartedAt DESC',
+        MaxRows: maxRuns,
         Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
                  'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
         ResultType: 'simple'
       })
     ]);
 
+    if (!runsResult.Success) {
+      const msg = runsResult.ErrorMessage || 'Failed to load integration sync runs.';
+      this.LastErrorMessage = msg;
+      throw new Error(msg);
+    }
+
     const integrations = engine.CompanyIntegrations;
-    const runs = runsResult.Results;
+    const runs = await this.EnrichInProgressRuns(runsResult.Results, provider);
+    for (const run of runs) {
+      if (run.Status === 'In Progress') {
+        run.TotalRecords = this.ResolveEffectiveTotalRecords(run);
+      }
+    }
     const sourceTypes = engine.SourceTypes;
 
     const integrationDefs = engine.Integrations;
@@ -310,24 +356,29 @@ export class IntegrationDataService {
   }
 
   async LoadRunHistory(companyIntegrationID: string, limit: number = 10, provider?: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
+    if (!IsValidUUID(companyIntegrationID)) return [];
     const rv = this.createRunView(provider);
     const result = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: limit,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results;
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(r => r.Status === 'In Progress'
+      ? { ...r, TotalRecords: this.ResolveEffectiveTotalRecords(r) }
+      : r);
   }
 
   async LoadRunDetails(runID: string, provider?: IRunViewProvider | null): Promise<RunDetailRow[]> {
+    if (!IsValidUUID(runID)) return [];
     const rv = this.createRunView(provider);
     const result = await rv.RunView<RawRunDetailRecord>({
       EntityName: 'MJ: Company Integration Run Details',
-      ExtraFilter: `CompanyIntegrationRunID='${runID}'`,
+      ExtraFilter: `CompanyIntegrationRunID='${runID.trim()}'`,
       OrderBy: 'Entity',
       Fields: ['ID', 'CompanyIntegrationRunID', 'EntityID', 'RecordID',
                'Action', 'IsSuccess', 'Entity'],
@@ -399,7 +450,8 @@ export class IntegrationDataService {
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
-    return result.Results.map(run => this.buildActivityFeedItem(run));
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return runs.map(run => this.buildActivityFeedItem(run));
   }
 
   async LoadDailyRecordCounts(days: number = 7, provider?: IRunViewProvider | null): Promise<DailyRecordCount[]> {
@@ -412,27 +464,37 @@ export class IntegrationDataService {
       EntityName: 'MJ: Company Integration Runs',
       ExtraFilter: `StartedAt >= '${cutoffStr}'`,
       OrderBy: 'StartedAt ASC',
+      MaxRows: 2000,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords',
                'Status', 'ErrorLog', 'Integration', 'Company', 'RunByUser'],
       ResultType: 'simple'
     });
 
-    return this.aggregateDailyCounts(result.Results, days);
+    if (!result.Success) {
+      const msg = result.ErrorMessage || 'Failed to load daily sync counts.';
+      this.LastErrorMessage = msg;
+      throw new Error(msg);
+    }
+
+    const runs = await this.EnrichInProgressRuns(result.Results, provider);
+    return this.aggregateDailyCounts(runs, days);
   }
 
   ComputeKPIs(summaries: IntegrationSummary[]): IntegrationKPIs {
     const totalIntegrations = summaries.length;
-    // 'Queued' counts as an active sync: worker-mode enqueues a run that has been asked for and
-    // not yet finished, which is what this KPI means. Omitting it made every worker-mode
-    // deployment under-report in-flight work.
     const activeSyncs = summaries.filter(
       s => s.LatestRun?.Status === 'In Progress' || s.LatestRun?.Status === 'Pending' || s.LatestRun?.Status === 'Queued'
     ).length;
     const recordsSyncedToday = summaries.reduce((acc, s) => acc + s.TotalRecordsSyncedToday, 0);
 
+    // Compute error rate strictly over the same RecentRuns denominator so it always stays within [0, 100].
     const totalRuns = summaries.reduce((acc, s) => acc + s.RecentRuns.length, 0);
-    const totalErrors = summaries.reduce((acc, s) => acc + s.TotalErrors, 0);
-    const errorRate = totalRuns > 0 ? (totalErrors / totalRuns) * 100 : 0;
+    const recentErrors = summaries.reduce(
+      (acc, s) => acc + s.RecentRuns.filter(r => r.Status === 'Failed').length,
+      0
+    );
+    const rawRate = totalRuns > 0 ? (recentErrors / totalRuns) * 100 : 0;
+    const errorRate = Math.min(100, Math.max(0, rawRate));
 
     const durationsMs = summaries
       .filter(s => s.DurationMs != null)
@@ -494,33 +556,118 @@ export class IntegrationDataService {
 
     const saved = await em.Save();
     if (!saved) {
-      console.error('[IntegrationDataService] Failed to create entity map:', em.LatestResult?.CompleteMessage);
+      const msg = em.LatestResult?.CompleteMessage || 'Failed to create entity map.';
+      this.LastErrorMessage = msg;
+      console.error('[IntegrationDataService] Failed to create entity map:', msg);
       return null;
     }
+    this.LastErrorMessage = null;
     return em;
   }
 
   async DeleteEntityMap(entityMapID: string): Promise<boolean> {
     const md = this.Provider;
     const em = await md.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps');
-    await em.Load(entityMapID);
-    return em.Delete();
+    const loaded = await em.Load(entityMapID);
+    if (!loaded) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || `Entity map ${entityMapID} could not be loaded.`;
+      return false;
+    }
+    const deleted = await em.Delete();
+    if (!deleted) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || 'Failed to delete entity map.';
+      return false;
+    }
+    this.LastErrorMessage = null;
+    return true;
   }
 
   async ToggleEntityMapEnabled(entityMapID: string, enabled: boolean): Promise<boolean> {
     const md = this.Provider;
     const em = await md.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps');
-    await em.Load(entityMapID);
+    const loaded = await em.Load(entityMapID);
+    if (!loaded) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || `Entity map ${entityMapID} could not be loaded.`;
+      return false;
+    }
     em.SyncEnabled = enabled;
-    return em.Save();
+    const saved = await em.Save();
+    if (!saved) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || 'Failed to save SyncEnabled change.';
+      return false;
+    }
+    this.LastErrorMessage = null;
+    return true;
   }
 
   async UpdateSyncDirection(entityMapID: string, direction: 'Pull' | 'Push' | 'Bidirectional'): Promise<boolean> {
     const md = this.Provider;
     const em = await md.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps');
-    await em.Load(entityMapID);
+    const loaded = await em.Load(entityMapID);
+    if (!loaded) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || `Entity map ${entityMapID} could not be loaded.`;
+      return false;
+    }
     em.SyncDirection = direction;
-    return em.Save();
+    const saved = await em.Save();
+    if (!saved) {
+      this.LastErrorMessage = em.LatestResult?.CompleteMessage || 'Failed to save SyncDirection change.';
+      return false;
+    }
+    this.LastErrorMessage = null;
+    return true;
+  }
+
+  async UpdateEntityMapRules(
+    entityMapID: string,
+    updates: {
+      SyncDirection?: 'Pull' | 'Push' | 'Bidirectional';
+      ConflictResolution?: 'SourceWins' | 'DestWins' | 'MostRecent' | 'Manual';
+      DeleteBehavior?: 'SoftDelete' | 'DoNothing' | 'HardDelete';
+      Priority?: number;
+      SyncEnabled?: boolean;
+      MatchStrategy?: string | null;
+    }
+  ): Promise<IntegrationOperationResult<MJCompanyIntegrationEntityMapEntity>> {
+    try {
+      const md = this.Provider;
+      const em = await md.GetEntityObject<MJCompanyIntegrationEntityMapEntity>('MJ: Company Integration Entity Maps');
+      if (!(await em.Load(entityMapID))) {
+        const msg = em.LatestResult?.CompleteMessage || `Entity map ${entityMapID} could not be loaded.`;
+        return { Success: false, ErrorMessage: msg, ErrorCode: DetectIntegrationErrorCode(msg) };
+      }
+      if (updates.SyncDirection !== undefined) em.SyncDirection = updates.SyncDirection;
+      if (updates.ConflictResolution !== undefined) em.ConflictResolution = updates.ConflictResolution;
+      if (updates.DeleteBehavior !== undefined) em.DeleteBehavior = updates.DeleteBehavior;
+      if (updates.Priority !== undefined) em.Priority = updates.Priority;
+      if (updates.SyncEnabled !== undefined) em.SyncEnabled = updates.SyncEnabled;
+      if (updates.MatchStrategy !== undefined) em.MatchStrategy = updates.MatchStrategy;
+
+      if (!(await em.Save())) {
+        const msg = em.LatestResult?.CompleteMessage || 'Failed to update entity map rules.';
+        return { Success: false, ErrorMessage: msg, ErrorCode: DetectIntegrationErrorCode(msg) };
+      }
+      return { Success: true, Data: em };
+    } catch (err) {
+      const msg = ExtractErrorMessage(err, 'Failed to update entity map rules.');
+      return { Success: false, ErrorMessage: msg, ErrorCode: DetectIntegrationErrorCode(msg) };
+    }
+  }
+
+  async ResetWatermark(watermarkID: string): Promise<IntegrationOperationResult> {
+    try {
+      const md = this.Provider;
+      const wm = await md.GetEntityObject<MJCompanyIntegrationSyncWatermarkEntity>('MJ: Company Integration Sync Watermarks');
+      if (!(await wm.Load(watermarkID))) {
+        return { Success: false, ErrorMessage: wm.LatestResult?.CompleteMessage || 'Watermark not found.' };
+      }
+      if (!(await wm.Delete())) {
+        return { Success: false, ErrorMessage: wm.LatestResult?.CompleteMessage || 'Failed to reset watermark.' };
+      }
+      return { Success: true };
+    } catch (err) {
+      return { Success: false, ErrorMessage: ExtractErrorMessage(err, 'Failed to reset watermark.') };
+    }
   }
 
   // --- Field Map CRUD ---
@@ -554,17 +701,29 @@ export class IntegrationDataService {
 
     const saved = await fm.Save();
     if (!saved) {
-      console.error('[IntegrationDataService] Failed to create field map:', fm.LatestResult?.CompleteMessage);
+      const msg = fm.LatestResult?.CompleteMessage || 'Failed to create field map.';
+      this.LastErrorMessage = msg;
+      console.error('[IntegrationDataService] Failed to create field map:', msg);
       return null;
     }
+    this.LastErrorMessage = null;
     return fm;
   }
 
   async DeleteFieldMap(fieldMapID: string): Promise<boolean> {
     const md = this.Provider;
     const fm = await md.GetEntityObject<MJCompanyIntegrationFieldMapEntity>('MJ: Company Integration Field Maps');
-    await fm.Load(fieldMapID);
-    return fm.Delete();
+    if (!(await fm.Load(fieldMapID))) {
+      this.LastErrorMessage = fm.LatestResult?.CompleteMessage || `Field map ${fieldMapID} could not be loaded.`;
+      return false;
+    }
+    const deleted = await fm.Delete();
+    if (!deleted) {
+      this.LastErrorMessage = fm.LatestResult?.CompleteMessage || 'Failed to delete field map.';
+      return false;
+    }
+    this.LastErrorMessage = null;
+    return true;
   }
 
   async UpdateFieldMap(fieldMapID: string, updates: {
@@ -578,7 +737,10 @@ export class IntegrationDataService {
   }): Promise<boolean> {
     const md = this.Provider;
     const fm = await md.GetEntityObject<MJCompanyIntegrationFieldMapEntity>('MJ: Company Integration Field Maps');
-    await fm.Load(fieldMapID);
+    if (!(await fm.Load(fieldMapID))) {
+      this.LastErrorMessage = fm.LatestResult?.CompleteMessage || `Field map ${fieldMapID} could not be loaded.`;
+      return false;
+    }
     if (updates.SourceFieldName !== undefined) fm.SourceFieldName = updates.SourceFieldName;
     if (updates.DestinationFieldName !== undefined) fm.DestinationFieldName = updates.DestinationFieldName;
     if (updates.IsKeyField !== undefined) fm.IsKeyField = updates.IsKeyField;
@@ -586,7 +748,13 @@ export class IntegrationDataService {
     if (updates.Direction !== undefined) fm.Direction = updates.Direction;
     if (updates.Status !== undefined) fm.Status = updates.Status;
     if (updates.TransformPipeline !== undefined) fm.TransformPipeline = updates.TransformPipeline;
-    return fm.Save();
+    const saved = await fm.Save();
+    if (!saved) {
+      this.LastErrorMessage = fm.LatestResult?.CompleteMessage || 'Failed to save field map.';
+      return false;
+    }
+    this.LastErrorMessage = null;
+    return true;
   }
 
   /** Load available MJ entities for mapping target selection */
@@ -798,17 +966,19 @@ export class IntegrationDataService {
     entityID: string,
     provider?: IRunViewProvider | null
   ): Promise<{ StartedAt: Date | string | null; EndedAt: Date | string | null; Status: string; TotalRecords: number } | null> {
+    if (!IsValidUUID(companyIntegrationID) || !IsValidUUID(entityID)) return null;
     const rv = this.createRunView(provider);
     // Get runs for this integration, most recent first
     const runsResult = await rv.RunView<IntegrationRunRow>({
       EntityName: 'MJ: Company Integration Runs',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'StartedAt DESC',
       MaxRows: 5,
       Fields: ['ID', 'CompanyIntegrationID', 'StartedAt', 'EndedAt', 'TotalRecords', 'Status'],
       ResultType: 'simple'
     });
     if (runsResult.Results.length === 0) return null;
+    await this.EnrichInProgressRuns(runsResult.Results, provider);
 
     // Check each run's details to find one that touched this entity
     for (const run of runsResult.Results) {
@@ -825,7 +995,7 @@ export class IntegrationDataService {
           StartedAt: run.StartedAt,
           EndedAt: run.EndedAt,
           Status: run.Status,
-          TotalRecords: run.TotalRecords
+          TotalRecords: this.ResolveEffectiveTotalRecords(run)
         };
       }
     }
@@ -835,7 +1005,7 @@ export class IntegrationDataService {
       StartedAt: latest.StartedAt,
       EndedAt: latest.EndedAt,
       Status: latest.Status,
-      TotalRecords: latest.TotalRecords
+      TotalRecords: this.ResolveEffectiveTotalRecords(latest)
     };
   }
 
@@ -843,11 +1013,203 @@ export class IntegrationDataService {
   async StartSyncWithDirection(
     companyIntegrationID: string,
     fullSync: boolean,
-    syncDirection: 'Pull' | 'Push' | 'Bidirectional'
-  ): Promise<{ Success: boolean; Message: string }> {
-    const provider = this.Provider as unknown as GraphQLDataProvider;
-    const client = new GraphQLIntegrationClient(provider);
-    return client.StartSync(companyIntegrationID, undefined, fullSync, syncDirection);
+    syncDirection: 'Pull' | 'Push' | 'Bidirectional',
+    entityMapIDs?: string[]
+  ): Promise<{ Success: boolean; Message: string; RunID?: string }> {
+    const client = this.getIntegrationClient();
+    return client.StartSync(companyIntegrationID, undefined, fullSync, syncDirection, entityMapIDs);
+  }
+
+  /** Enqueue a durable worker-mode sync job. */
+  async EnqueueSync(
+    companyIntegrationID: string,
+    fullSync = false,
+    syncDirection?: 'Pull' | 'Push' | 'Bidirectional',
+    entityMapIDs?: string[]
+  ): Promise<{ Success: boolean; Message: string; RunID?: string }> {
+    const client = this.getIntegrationClient();
+    return client.EnqueueSync(companyIntegrationID, fullSync, entityMapIDs, syncDirection);
+  }
+
+  /** Request cross-process cancellation of an in-flight sync run. */
+  async CancelSync(companyIntegrationID: string): Promise<IntegrationOperationResult> {
+    const res = await this.getIntegrationClient().CancelSync(companyIntegrationID);
+    return res.Success
+      ? { Success: true }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** Probe unsaved credentials before creating a CompanyIntegration record. */
+  async ProbeCredentials(integrationID: string, credentialValues: string): Promise<ConnectionTestGraphQLResult> {
+    return this.getIntegrationClient().ProbeCredentials(integrationID, credentialValues);
+  }
+
+  /** Safely deactivate a connection, pausing schedules and signalling cancel for in-flight runs. */
+  async DeactivateConnection(companyIntegrationID: string): Promise<DeactivateConnectionResult> {
+    return this.getIntegrationClient().DeactivateConnection(companyIntegrationID);
+  }
+
+  /** Reactivate a paused connection and restore schedules paused by deactivation. */
+  async ReactivateConnection(companyIntegrationID: string): Promise<IntegrationOperationResult> {
+    const res = await this.getIntegrationClient().ReactivateConnection(companyIntegrationID, false, false);
+    return res.Success
+      ? { Success: true }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** List scheduled jobs (sync and discovery) for a connection. */
+  async ListIntegrationSchedules(companyIntegrationID: string): Promise<ListSchedulesResult> {
+    return this.getIntegrationClient().ListSchedules(companyIntegrationID);
+  }
+
+  /** Create a sync or discovery scheduled job via GraphQL. */
+  async CreateIntegrationSchedule(input: {
+    CompanyIntegrationID: string;
+    Name: string;
+    CronExpression: string;
+    Timezone?: string;
+    Description?: string;
+    SyncDirection?: 'Pull' | 'Push' | 'Bidirectional';
+    FullSync?: boolean;
+    JobKind?: 'sync' | 'discovery';
+    DeactivateAbsent?: boolean;
+  }): Promise<IntegrationOperationResult<string>> {
+    const res = await this.getIntegrationClient().CreateSchedule(input);
+    return res.Success
+      ? { Success: true, Data: res.ScheduledJobID }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** Update an integration scheduled job via GraphQL. */
+  async UpdateIntegrationSchedule(
+    scheduledJobID: string,
+    cronExpression?: string,
+    timezone?: string,
+    name?: string
+  ): Promise<IntegrationOperationResult> {
+    const res = await this.getIntegrationClient().UpdateSchedule(scheduledJobID, cronExpression, timezone, name);
+    return res.Success
+      ? { Success: true }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** Enable or pause an integration scheduled job via GraphQL. */
+  async ToggleIntegrationSchedule(scheduledJobID: string, enabled: boolean): Promise<IntegrationOperationResult> {
+    const res = await this.getIntegrationClient().ToggleSchedule(scheduledJobID, enabled);
+    return res.Success
+      ? { Success: true }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** Delete an integration scheduled job via GraphQL. */
+  async DeleteIntegrationSchedule(scheduledJobID: string, companyIntegrationID?: string): Promise<IntegrationOperationResult> {
+    const res = await this.getIntegrationClient().DeleteSchedule(scheduledJobID, companyIntegrationID);
+    return res.Success
+      ? { Success: true }
+      : { Success: false, ErrorMessage: res.Message, ErrorCode: DetectIntegrationErrorCode(res.Message) };
+  }
+
+  /** Query server-derived active operations (sync, RSU, discovery, maintenance). */
+  async GetActiveOperations(companyIntegrationID: string): Promise<ActiveOperationsResult> {
+    return this.getIntegrationClient().GetActiveOperations(companyIntegrationID);
+  }
+
+  /** Query paginated sync history for a connection. */
+  async GetSyncHistoryPage(companyIntegrationID: string, limit = 25, offset = 0): Promise<SyncHistoryPageResult> {
+    return this.getIntegrationClient().GetSyncHistory(companyIntegrationID, limit, offset);
+  }
+
+  /** List durable multi-kind integration runs (SyncRun, RSU, Discovery, ConnectorCreation). */
+  async ListDurableRuns(options?: {
+    companyIntegrationID?: string;
+    runKind?: string;
+    inFlightOnly?: boolean;
+    limit?: number;
+    offset?: number;
+  }): Promise<IntegrationListRunsResult> {
+    return this.getIntegrationClient().ListRuns(options);
+  }
+
+  /** Tail incremental structured events for a durable run artifact. */
+  async TailRunEvents(runID: string, sinceSeq = 0): Promise<IntegrationTailRunEventsResult> {
+    return this.getIntegrationClient().TailRunEvents(runID, sinceSeq);
+  }
+
+  /** Load HTTP API logs recorded for a specific sync run. */
+  async LoadRunAPILogs(runID: string, provider?: IRunViewProvider | null): Promise<RunAPILogRow[]> {
+    if (!IsValidUUID(runID)) return [];
+    const rv = this.createRunView(provider);
+    const result = await rv.RunView<RunAPILogRow>({
+      EntityName: 'MJ: Company Integration Run API Logs',
+      ExtraFilter: `CompanyIntegrationRunID='${runID.trim()}'`,
+      OrderBy: 'ExecutedAt DESC',
+      MaxRows: 100,
+      Fields: ['ID', 'CompanyIntegrationRunID', 'ExecutedAt', 'IsSuccess', 'RequestMethod', 'URL', 'Parameters'],
+      ResultType: 'simple'
+    });
+    if (!result.Success) {
+      throw new Error(result.ErrorMessage || 'Failed to load API logs.');
+    }
+    return result.Results;
+  }
+
+  /** Fetch typed sync tuning configuration for a connection. */
+  async GetSyncConfig(companyIntegrationID: string): Promise<IntegrationSyncConfigResult> {
+    return this.getIntegrationClient().GetSyncConfig(companyIntegrationID);
+  }
+
+  /** Save typed sync tuning configuration for a connection. */
+  async SetSyncConfig(companyIntegrationID: string, config: IntegrationSyncConfigInput): Promise<IntegrationSyncConfigResult> {
+    return this.getIntegrationClient().SetSyncConfig(companyIntegrationID, config);
+  }
+
+  /** Fetch connector-declared dynamic settings schema. */
+  async GetConnectorSettingsSchema(companyIntegrationID: string): Promise<ConnectorSettingsSchemaResult> {
+    return this.getIntegrationClient().GetConnectorSettingsSchema(companyIntegrationID);
+  }
+
+  /** Fetch connector CRUD capabilities. */
+  async GetConnectorCapabilities(companyIntegrationID: string): Promise<ConnectorCapabilitiesResult> {
+    return this.getIntegrationClient().GetConnectorCapabilities(companyIntegrationID);
+  }
+
+  /** List custom overflow column candidates awaiting user promotion. */
+  async ListCustomColumnCandidates(companyIntegrationID: string, entityName?: string): Promise<CustomColumnCandidatesResult> {
+    return this.getIntegrationClient().ListCustomColumnCandidates(companyIntegrationID, entityName);
+  }
+
+  /** Promote user-accepted custom overflow columns to real SQL columns. */
+  async PromoteCustomColumns(companyIntegrationID: string, entityNames?: string[]): Promise<PromoteCustomColumnsResult> {
+    return this.getIntegrationClient().PromoteCustomColumns(companyIntegrationID, entityNames);
+  }
+
+  /** Generate strongly-typed MJ Actions for an integration object/verb. */
+  async GenerateIntegrationAction(
+    integrationName: string,
+    objectName: string,
+    verb?: 'Get' | 'Create' | 'Update' | 'Delete' | 'Search' | 'List'
+  ): Promise<IntegrationGenerateActionResultOutput> {
+    return this.getIntegrationClient().GenerateAction(integrationName, objectName, verb);
+  }
+
+  /** Start a detached async schema discovery run. */
+  async StartSchemaRefresh(companyIntegrationID: string, universalPKConvention?: string): Promise<StartSchemaRefreshResult> {
+    return this.getIntegrationClient().StartSchemaRefresh(companyIntegrationID, universalPKConvention);
+  }
+
+  /** Run widen-only schema evolution for a connection. */
+  async RunSchemaEvolution(
+    companyIntegrationID: string,
+    options?: {
+      platform?: string;
+      autoEnableNewObjects?: boolean;
+      autoEnableNewColumns?: boolean;
+      deactivateAbsent?: boolean;
+      cascadeRemoveDependents?: boolean;
+      acceptCustomColumns?: string[];
+    }
+  ): Promise<SchemaEvolutionResult> {
+    return this.getIntegrationClient().SchemaEvolution(companyIntegrationID, options);
   }
 
   /** Run an integration sync via the "Run Integration Sync" action */
@@ -1034,7 +1396,7 @@ export class IntegrationDataService {
     const sourceType = this.resolveSourceType(integration, sourceTypes);
     const integrationName = integration.Integration ?? '';
     const def = integrationDefs.find(d => d.Name === integrationName);
-    const icon = (def?.Get('Icon') as string | null) ?? null;
+    const icon = def?.Icon ?? null;
 
     return {
       Integration: integration,
@@ -1058,6 +1420,55 @@ export class IntegrationDataService {
     return sourceTypes.find(st => UUIDsEqual(st.ID, integration.SourceTypeID)) ?? null;
   }
 
+  /**
+   * Fetches ProgressJSON only for In Progress rows and merges it onto those rows by ID.
+   * Terminal runs never download ProgressJSON, and zero extra queries run when no sync is active.
+   */
+  async EnrichInProgressRuns(runs: IntegrationRunRow[], provider?: IRunViewProvider | null): Promise<IntegrationRunRow[]> {
+    const inProgress = runs.filter(r => r.Status === 'In Progress');
+    if (inProgress.length === 0) return runs;
+
+    const idList = inProgress.map(r => `'${r.ID.replace(/'/g, "''")}'`).join(',');
+    const rv = this.createRunView(provider);
+    const res = await rv.RunView<{ ID: string; ProgressJSON?: string | null }>({
+      EntityName: 'MJ: Company Integration Runs',
+      ExtraFilter: `Status='In Progress' AND ID IN (${idList})`,
+      Fields: ['ID', 'ProgressJSON'],
+      SkipTotalRowCount: true,
+      ResultType: 'simple',
+    });
+    if (!res.Success || !res.Results?.length) return runs;
+
+    const byID = new Map<string, string | null | undefined>();
+    for (const row of res.Results) {
+      byID.set(row.ID.toLowerCase(), row.ProgressJSON);
+    }
+    for (const run of inProgress) {
+      const progressJSON = byID.get(run.ID.toLowerCase());
+      if (progressJSON !== undefined) {
+        run.ProgressJSON = progressJSON;
+      }
+    }
+    return runs;
+  }
+
+  /**
+   * Returns live RecordsProcessed from ProgressJSON for In Progress runs when
+   * CompanyIntegrationRun.TotalRecords has not been finalized yet.
+   */
+  ResolveEffectiveTotalRecords(run: Pick<IntegrationRunRow, 'Status' | 'TotalRecords' | 'ProgressJSON'>): number {
+    const stored = run.TotalRecords ?? 0;
+    if (run.Status === 'In Progress' && run.ProgressJSON) {
+      try {
+        const parsed = JSON.parse(run.ProgressJSON) as { RecordsProcessed?: unknown };
+        if (typeof parsed.RecordsProcessed === 'number' && Number.isFinite(parsed.RecordsProcessed)) {
+          return Math.max(stored, parsed.RecordsProcessed);
+        }
+      } catch { /* fall back to stored TotalRecords */ }
+    }
+    return stored;
+  }
+
   private buildActivityFeedItem(run: IntegrationRunRow): ActivityFeedItem {
     return {
       RunID: run.ID,
@@ -1066,7 +1477,7 @@ export class IntegrationDataService {
       StatusColor: this.runStatusColor(run),
       StartedAt: run.StartedAt,
       RelativeTime: this.computeRelativeTime(run.StartedAt),
-      TotalRecords: run.TotalRecords,
+      TotalRecords: this.ResolveEffectiveTotalRecords(run),
       RunByUser: run.RunByUser
     };
   }
@@ -1086,7 +1497,7 @@ export class IntegrationDataService {
     todayStart.setHours(0, 0, 0, 0);
     return runs
       .filter(r => r.StartedAt && new Date(r.StartedAt) >= todayStart)
-      .reduce((acc, r) => acc + r.TotalRecords, 0);
+      .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
   }
 
   private computeDuration(run: IntegrationRunRow | null): number | null {
@@ -1097,18 +1508,25 @@ export class IntegrationDataService {
   private aggregateDailyCounts(runs: IntegrationRunRow[], days: number): DailyRecordCount[] {
     const result: DailyRecordCount[] = [];
     const today = new Date();
+    const useShortDate = days > 7;
 
     for (let i = days - 1; i >= 0; i--) {
       const date = new Date(today);
       date.setDate(date.getDate() - i);
       const dateStr = date.toISOString().split('T')[0];
-      const label = date.toLocaleDateString(undefined, { weekday: 'short' });
+      const label = useShortDate
+        ? date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+        : date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' });
 
-      const dayRecords = runs
-        .filter(r => DateCellDayKey(r.StartedAt) === dateStr)
-        .reduce((acc, r) => acc + r.TotalRecords, 0);
+      const dayRuns = runs.filter(r => DateCellDayKey(r.StartedAt) === dateStr);
+      const dayRecords = dayRuns
+        .filter(r => r.Status !== 'Failed')
+        .reduce((acc, r) => acc + this.ResolveEffectiveTotalRecords(r), 0);
+      const failedRecords = dayRuns
+        .filter(r => r.Status === 'Failed')
+        .reduce((acc, r) => acc + Math.max(1, this.ResolveEffectiveTotalRecords(r)), 0);
 
-      result.push({ Date: dateStr, Label: label, Records: dayRecords });
+      result.push({ Date: dateStr, Label: label, Records: dayRecords, FailedRecords: failedRecords });
     }
     return result;
   }

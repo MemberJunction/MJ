@@ -990,12 +990,21 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             ).rejects.toThrow(/Read-Only/);
 
             // 6. WebSocket graphql-ws onSubscribe blocks mutation over WebSocket
-            const wsErrors = await ValidateImpersonationWebSocketSubscribe(
-                userPayload,
-                'mutation { RunAction(input: { ActionID: "1" }) { Success } }',
-                undefined
+            const wsActorSpy = vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id: string) =>
+                id.toLowerCase() === ACTOR_USER_ID.toLowerCase()
+                    ? makeUser({ id: ACTOR_USER_ID, name: 'Actor', email: 'actor@example.com', roles: [{ RoleID: 'role-support', Role: 'Support' }] })
+                    : undefined
             );
-            expect(wsErrors?.[0]?.extensions?.['code']).toBe('IMPERSONATION_READ_ONLY');
+            try {
+                const wsErrors = await ValidateImpersonationWebSocketSubscribe(
+                    userPayload,
+                    'mutation { RunAction(input: { ActionID: "1" }) { Success } }',
+                    undefined
+                );
+                expect(wsErrors?.[0]?.extensions?.['code']).toBe('IMPERSONATION_READ_ONLY');
+            } finally {
+                wsActorSpy.mockRestore();
+            }
 
             // 7. Express HTTP guard blocks REST writes AND OAuth/MagicLink/Widget capability routes
             const httpGuard = CreateImpersonationHttpGuardMiddleware('/');
@@ -1027,11 +1036,11 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             // 8. DataHooks block BaseEntity Save & Delete inside ClientCrudBoundary (while allowing server record-access audit writes outside boundary!)
             const accountEntity = { EntityInfo: { Name: 'Accounts' }, IsSaved: false } as unknown as BaseEntity;
             const auditEntity = { EntityInfo: { Name: 'MJ: Audit Logs' }, IsSaved: false } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(accountEntity, target)).toBe('string');
-            expect(typeof ImpersonationPreDeleteHook(accountEntity, target)).toBe('string');
-            expect(ImpersonationPreSaveHook(auditEntity, target)).toBe(true);
+            expect(typeof (await ImpersonationPreSaveHook(accountEntity, target))).toBe('string');
+            expect(typeof (await ImpersonationPreDeleteHook(accountEntity, target))).toBe('string');
+            expect(await ImpersonationPreSaveHook(auditEntity, target)).toBe(true);
             await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(async () => {
-                expect(typeof ImpersonationPreSaveHook(auditEntity, target)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(auditEntity, target))).toBe('string');
             });
         });
 
@@ -1173,8 +1182,8 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                 expect(IsEntityForbiddenDuringImpersonation(entityName, target)).toBe(true);
                 expect(() => ImpersonationPreRunViewHook({ EntityName: entityName }, target)).toThrow();
                 const entityObj = { EntityInfo: { Name: entityName }, IsSaved: true } as unknown as BaseEntity;
-                expect(typeof ImpersonationPreSaveHook(entityObj, target)).toBe('string');
-                expect(typeof ImpersonationPreDeleteHook(entityObj, target)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(entityObj, target))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(entityObj, target))).toBe('string');
             }
 
             // Narrow CurrentUser self-bootstrap permits ONLY target's own ID, never another user!
@@ -1550,8 +1559,8 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
 
                 // Writes are still blocked on the unstamped copy
                 const accountEntity = { EntityInfo: { Name: 'Accounts' }, IsSaved: false } as unknown as BaseEntity;
-                expect(typeof ImpersonationPreSaveHook(accountEntity, unstampedTargetCopy)).toBe('string');
-                expect(typeof ImpersonationPreDeleteHook(accountEntity, unstampedTargetCopy)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(accountEntity, unstampedTargetCopy))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(accountEntity, unstampedTargetCopy))).toBe('string');
 
                 // Internal system-user lookup inside the same request stays exempt!
                 expect(GetImpersonationSession(sysUser)).toBeNull();
@@ -1594,11 +1603,11 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     },
                 ],
             } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(forgedNewKey, normalUser)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(forgedNewKey, normalUser))).toBe('string');
 
             // 3. Allowed strictly inside WithImpersonationKeyMintScope (server resolver's own mint)
             await WithImpersonationKeyMintScope(async () => {
-                expect(ImpersonationPreSaveHook(forgedNewKey, normalUser)).toBe(true);
+                expect(await ImpersonationPreSaveHook(forgedNewKey, normalUser)).toBe(true);
             });
 
             // 4. Rejects stripping or mutating the MJ-Impersonation: prefix mid-session on an existing row
@@ -1614,7 +1623,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     },
                 ],
             } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(strippedExistingKey, normalUser)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(strippedExistingKey, normalUser))).toBe('string');
 
             // 5. Protected fields (ExpiresAt extension, UserID swap, non-Revoked Status changes) are refused outside mint scope
             const baseLabelField = {
@@ -1637,7 +1646,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     },
                 ],
             } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(expiresAtExtend, normalUser)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(expiresAtExtend, normalUser))).toBe('string');
 
             const userIdSwap = {
                 EntityInfo: { Name: 'MJ: API Keys' },
@@ -1647,7 +1656,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     { Name: 'UserID', Value: ADMIN_TARGET_ID, OldValue: TARGET_USER_ID, Dirty: true },
                 ],
             } as unknown as BaseEntity;
-            expect(typeof ImpersonationPreSaveHook(userIdSwap, normalUser)).toBe('string');
+            expect(typeof (await ImpersonationPreSaveHook(userIdSwap, normalUser))).toBe('string');
 
             // 6. Benign LastUsedAt-only updates remain allowed outside mint scope
             const lastUsedOnly = {
@@ -1661,7 +1670,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     { Name: 'LastUsedAt', Value: new Date(), OldValue: null, Dirty: true },
                 ],
             } as unknown as BaseEntity;
-            expect(ImpersonationPreSaveHook(lastUsedOnly, normalUser)).toBe(true);
+            expect(await ImpersonationPreSaveHook(lastUsedOnly, normalUser)).toBe(true);
         });
 
         it('refuses MJEndUserImpersonation on a forged key with no resolver-minted Started audit row and writes ZERO audit rows naming the admin', async () => {
@@ -2199,7 +2208,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             });
         });
 
-        it('refuses writes/deletes to durable background-work entities even in ActAs mode', () => {
+        it('refuses writes/deletes to durable background-work entities even in ActAs mode', async () => {
             RegisterServerUserImpersonationConfig({ enabled: true, allowWrites: true });
             const target = makeUser({ id: TARGET_USER_ID, name: 'Bob', email: 'bob@example.com' });
             StampImpersonationSession(target, {
@@ -2214,8 +2223,8 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             for (const entityName of IMPERSONATION_WRITE_FORBIDDEN_ENTITY_NAMES) {
                 expect(IsEntityWriteForbiddenDuringImpersonation(entityName, target)).toBe(true);
                 const entityObj = { EntityInfo: { Name: entityName }, IsSaved: false } as unknown as BaseEntity;
-                expect(typeof ImpersonationPreSaveHook(entityObj, target)).toBe('string');
-                expect(typeof ImpersonationPreDeleteHook(entityObj, target)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(entityObj, target))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(entityObj, target))).toBe('string');
             }
         });
     });
@@ -2335,12 +2344,21 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             };
 
             // Fragment-only / mismatched operationName -> fails closed!
-            const badOpErrors = await ValidateImpersonationWebSocketSubscribe(
-                userPayload,
-                'query ActualOp { __typename }',
-                'WrongOperationName'
+            const wsActorSpy2 = vi.spyOn(UserCache.Instance, 'UserByID').mockImplementation((id: string) =>
+                id.toLowerCase() === ACTOR_USER_ID.toLowerCase()
+                    ? makeUser({ id: ACTOR_USER_ID, name: 'Actor', email: 'actor@example.com', roles: [{ RoleID: 'role-support', Role: 'Support' }] })
+                    : undefined
             );
-            expect(badOpErrors?.[0]?.extensions?.['code']).toBe('BAD_USER_INPUT');
+            try {
+                const badOpErrors = await ValidateImpersonationWebSocketSubscribe(
+                    userPayload,
+                    'query ActualOp { __typename }',
+                    'WrongOperationName'
+                );
+                expect(badOpErrors?.[0]?.extensions?.['code']).toBe('BAD_USER_INPUT');
+            } finally {
+                wsActorSpy2.mockRestore();
+            }
 
             // Register a fake active WebSocket and verify MJEndUserImpersonation closes it with 4403
             const closeSpy = vi.fn();
@@ -2896,7 +2914,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                     statusField.Dirty = next !== statusField.OldValue;
                 },
                 Save: vi.fn(async () => {
-                    const verdict = ImpersonationPreSaveHook(mockKeyEntity as unknown as BaseEntity, incidentAdmin);
+                    const verdict = await ImpersonationPreSaveHook(mockKeyEntity as unknown as BaseEntity, incidentAdmin);
                     if (verdict !== true) {
                         return false;
                     }
@@ -2921,7 +2939,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                 .mockImplementation(async (id, user) => {
                     statusField.Value = 'Revoked';
                     statusField.Dirty = true;
-                    return ImpersonationPreSaveHook(mockKeyEntity as unknown as BaseEntity, user) === true && id === MINTED_KEY_ID;
+                    return (await ImpersonationPreSaveHook(mockKeyEntity as unknown as BaseEntity, user)) === true && id === MINTED_KEY_ID;
                 });
             try {
                 const apiKeyResolver = new APIKeyResolver();
@@ -2937,7 +2955,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             }
         });
 
-        it('refuses changing Status from Revoked back to Active (or any non-Revoked status) on an MJ-Impersonation: key for EVERY caller', () => {
+        it('refuses changing Status from Revoked back to Active (or any non-Revoked status) on an MJ-Impersonation: key for EVERY caller', async () => {
             const callers: UserInfo[] = [
                 makeUser({ id: TARGET_USER_ID, name: 'Bob', email: 'bob@example.com' }),
                 makeUser({
@@ -2967,7 +2985,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                             { Name: 'Status', Value: attemptedStatus, OldValue: 'Revoked', Dirty: true },
                         ],
                     } as unknown as BaseEntity;
-                    const verdict = ImpersonationPreSaveHook(reactivateEntity, caller);
+                    const verdict = await ImpersonationPreSaveHook(reactivateEntity, caller);
                     expect(
                         typeof verdict,
                         `Caller ${caller.Name} setting Status='${attemptedStatus}' must be refused`
@@ -2976,7 +2994,7 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
             }
         });
 
-        it('Finding 9: blocks MJ: Public Endpoints and MJ: Page Domains in impersonation guard, pattern fallback, and API-key deny scope pattern', () => {
+        it('Finding 9: blocks MJ: Public Endpoints and MJ: Page Domains in impersonation guard, pattern fallback, and API-key deny scope pattern', async () => {
             const target = makeUser({ id: TARGET_USER_ID, name: 'Bob', email: 'bob@example.com' });
             StampImpersonationSession(target, {
                 apiKeyId: MINTED_KEY_ID,
@@ -2995,8 +3013,8 @@ describe('User Impersonation — Principal Adversarial Security Suite', () => {
                 expect(IsEntityForbiddenDuringImpersonation(entityName, target)).toBe(true);
                 expect(() => ImpersonationPreRunViewHook({ EntityName: entityName }, target)).toThrow();
                 const entityObj = { EntityInfo: { Name: entityName }, IsSaved: true } as unknown as BaseEntity;
-                expect(typeof ImpersonationPreSaveHook(entityObj, target)).toBe('string');
-                expect(typeof ImpersonationPreDeleteHook(entityObj, target)).toBe('string');
+                expect(typeof (await ImpersonationPreSaveHook(entityObj, target))).toBe('string');
+                expect(typeof (await ImpersonationPreDeleteHook(entityObj, target))).toBe('string');
             }
 
             // API-key deny pattern sync covers both MJ: Public Endpoints and MJ: Page Domains

@@ -107,6 +107,11 @@ export interface ArtifactNavigationAnchor {
   Heading?: string;
   BlockID?: string;
   HighlightMs?: number;
+  ConversationID?: string;
+  ConversationDetailID?: string;
+  SuggestionID?: string;
+  OpenComments?: boolean;
+  Quote?: string;
 }
 
 export type ArtifactSelectionDomain = 'document' | 'spreadsheet' | 'slides' | 'whiteboard';

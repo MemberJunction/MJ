@@ -3,7 +3,7 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "d9228a6d",
-  "RecordedAt": "2026-11-22T18:54:55.152Z",
+  "RecordedAt": "2026-12-21T09:46:57.366Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
@@ -14,20 +14,20 @@
   ],
   "Steps": [
     {
-      "Instruction": "I need to open the 'Realtime Recordings' application via the application switcher dropdown next to the logo.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "Click the application switcher dropdown next to the logo to find and open 'Realtime Recordings'.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Switch application \u2014 current: Home",
+          "Name": "Switch application — current: Home",
           "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
           "BoundingBox": {
             "XMin": 62,
             "YMin": 12,
-            "XMax": 168,
+            "XMax": 172,
             "YMax": 48
           }
         }
@@ -35,29 +35,26 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The application switcher dialog is open with a 'Find an app...' input field focused (or index [44] link 'Realtime Recordings' in the interactive elements list). I can click 'Realtime Recordings' direc",
+      "Instruction": "The application switcher modal is open with a 'Find an app...' search box at index 2. I will type 'Realtime Recordings' into it to find the application.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
+        "Method": "type",
+        "Text": "Realtime Recordings",
+        "PressEnter": false,
         "Target": {
-          "Role": "link",
-          "Name": "Realtime Recordings",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[40]",
-          "Scope": "group:All applications",
+          "Role": "textbox",
+          "Name": "Find an app",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[1]/div[1]/input[1]",
+          "Scope": "dialog:Application launcher",
           "BoundingBox": {
-            "XMin": 217,
-            "YMin": 1321,
-            "XMax": 492,
-            "YMax": 1399
+            "XMin": 256,
+            "YMin": 114,
+            "XMax": 1000,
+            "YMax": 135
           }
         }
       },
@@ -65,16 +62,83 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "Typing 'Realtime Recordings' returned no matching apps. I will close the application launcher modal (index 3) and then open 'Notetaker' (index 16) from My applications, as Notetaker is the recording a",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search everything...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[1]/mj-search-composite[1]/div[1]/mj-search-input[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 847,
+            "YMin": 11,
+            "XMax": 1002,
+            "YMax": 49
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is closed. I will click 'Open Notetaker' (index 13) to open the Notetaker application.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/realtime-recordings/Recordings"
+        "UrlPattern": "http://localhost:4200/app/notetaker/Studio"
+      }
+    },
+    {
+      "Instruction": "We are in Notetaker Studio. There is a 'Recordings' tab at index 4 in the top bar. I will click it to view the recordings list.",
+      "UrlBefore": "http://localhost:4200/app/notetaker/Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Recordings",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 377,
+            "YMin": 13,
+            "XMax": 516,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/notetaker/Studio"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/notetaker/Recordings"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/realtime-recordings/Recordings",
+      "UrlPattern": "http://localhost:4200/app/notetaker/Recordings",
       "Description": "final URL of the passing run"
     }
   ],

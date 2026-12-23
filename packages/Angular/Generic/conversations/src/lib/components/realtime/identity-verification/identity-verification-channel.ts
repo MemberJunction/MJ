@@ -47,6 +47,32 @@ const FIELD_PARAM = { type: 'string', enum: ['name', 'email'], description: 'Whi
  * Opt in per agent or app with `channels.config.IdentityVerification`; open it from the host with
  * `openChannel('IdentityVerification', { name, email })` or let the agent open it on demand.
  */
+/** Name of the canonical `MJ: Templates` record holding the `IdentityVerification` channel instructions. */
+export const IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS_TEMPLATE_NAME =
+  'Realtime Channel - Identity Verification Instructions';
+
+/**
+ * Built-in fallback instructions matching
+ * `metadata/templates/templates/realtime-channel-identity-verification-instructions.template.md`
+ * byte-for-byte for offline initialization and unit tests.
+ */
+export const FALLBACK_IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS =
+  'Helps the user prove who they are by email, during this call. Ask for their name and email, `fill` what you hear, ' +
+  'then ask the user to check the form and press Confirm — only they can confirm, so never claim you did. ' +
+  'Once both are confirmed, `submit` emails them a code and a link. They can type the code in themselves, or you can ' +
+  '`enter_code` if they read it to you; or they can open the link, which completes it on its own. ' +
+  'Never repeat a code or an email back unprompted. Check `status`: it becomes "verified" when the server confirms it — ' +
+  'do not treat the person as verified before that.';
+
+/**
+ * Resolves `IdentityVerificationChannel` descriptor instructions, preferring a non-empty
+ * server-loaded template override and falling back to {@link FALLBACK_IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS}.
+ */
+export function ResolveIdentityVerificationChannelInstructions(override?: string | null): string {
+  const trimmed = override?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : FALLBACK_IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS;
+}
+
 @RegisterClass(BaseRealtimeChannelClient, 'IdentityVerificationChannel')
 export class IdentityVerificationChannel extends BaseRealtimeChannelClient<IdentityVerificationSurfaceComponent> {
   /** The state machine. Public so the surface and tests share the one instance. */
@@ -54,6 +80,15 @@ export class IdentityVerificationChannel extends BaseRealtimeChannelClient<Ident
 
   private surface: IdentityVerificationSurfaceComponent | null = null;
   private eventsSub: Subscription | null = null;
+  private instructionsTemplateOverride: string | null = null;
+
+  /**
+   * Applies a server-resolved `Realtime Channel - Identity Verification Instructions` template override.
+   * Passing `null` or whitespace restores {@link FALLBACK_IDENTITY_VERIFICATION_CHANNEL_INSTRUCTIONS}.
+   */
+  public SetInstructionsTemplate(override: string | null): void {
+    this.instructionsTemplateOverride = override;
+  }
 
   public get ChannelName(): string {
     return IDENTITY_VERIFICATION_CHANNEL_NAME;
@@ -78,13 +113,7 @@ export class IdentityVerificationChannel extends BaseRealtimeChannelClient<Ident
       Version: REALTIME_CHANNEL_CONTRACT_VERSION,
       DisplayName: 'Identity verification',
       OwningPackage: '@memberjunction/ng-conversations',
-      Instructions:
-        'Helps the user prove who they are by email, during this call. Ask for their name and email, `fill` what you hear, ' +
-        'then ask the user to check the form and press Confirm — only they can confirm, so never claim you did. ' +
-        'Once both are confirmed, `submit` emails them a code and a link. They can type the code in themselves, or you can ' +
-        '`enter_code` if they read it to you; or they can open the link, which completes it on its own. ' +
-        'Never repeat a code or an email back unprompted. Check `status`: it becomes "verified" when the server confirms it — ' +
-        'do not treat the person as verified before that.',
+      Instructions: ResolveIdentityVerificationChannelInstructions(this.instructionsTemplateOverride),
       Nouns: [
         { Name: 'name', Description: "The person's name, as entered.", Schema: { type: 'string' } },
         { Name: 'email', Description: "The person's email address, as entered.", Schema: { type: 'string' } },

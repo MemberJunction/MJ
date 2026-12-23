@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
+import { RuntimeSchemaManager } from '@memberjunction/schema-engine';
 import { STANDARD_COLUMN_DESCRIPTIONS } from '../DDLGenerator.js';
+import { SchemaBuilder } from '../SchemaBuilder.js';
 import { SchemaEvolution } from '../SchemaEvolution.js';
 import type { SourceObjectInfo, TargetTableConfig, TargetColumnConfig, ExistingTableInfo } from '../interfaces.js';
 
@@ -91,7 +93,7 @@ describe('SchemaEvolution', () => {
             expect(diff.ModifiedColumns).toHaveLength(0);
         });
 
-        it('should detect modified columns (type change within same family)', () => {
+        it('should detect modified columns (type change within same family) when AllowColumnModifications is enabled', () => {
             const target = MakeTargetConfig([
                 { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'NVARCHAR(500)', IsNullable: true, MaxLength: 500, Precision: null, Scale: null, DefaultValue: null },
             ]);
@@ -99,10 +101,16 @@ describe('SchemaEvolution', () => {
                 { Name: 'Email', SqlType: 'NVARCHAR(255)', IsNullable: true },
             ]);
 
-            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
-            expect(diff.ModifiedColumns).toHaveLength(1);
-            expect(diff.ModifiedColumns[0].OldType).toBe('NVARCHAR(255)');
-            expect(diff.ModifiedColumns[0].NewType).toBe('NVARCHAR(500)');
+            const defaultDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(defaultDiff.ModifiedColumns).toHaveLength(0);
+            expect(defaultDiff.SkippedModifications).toHaveLength(1);
+            expect(defaultDiff.Warnings).toHaveLength(1);
+            expect(defaultDiff.Warnings[0]).toContain('add-only by default');
+
+            const optInDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(optInDiff.ModifiedColumns).toHaveLength(1);
+            expect(optInDiff.ModifiedColumns[0].OldType).toBe('NVARCHAR(255)');
+            expect(optInDiff.ModifiedColumns[0].NewType).toBe('NVARCHAR(500)');
         });
 
         it('should warn and skip cross-family type changes on existing columns (e.g. NVARCHAR to INT or DECIMAL)', () => {
@@ -125,7 +133,7 @@ describe('SchemaEvolution', () => {
             expect(diff.Warnings[2]).toContain("Column 'CreatedAt' type family changed from NVARCHAR(255) to DATETIMEOFFSET");
         });
 
-        it('should detect modified columns (nullability change)', () => {
+        it('should detect modified columns (nullability change) when AllowColumnModifications is enabled', () => {
             const target = MakeTargetConfig([
                 { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'NVARCHAR(255)', IsNullable: false, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
             ]);
@@ -133,10 +141,57 @@ describe('SchemaEvolution', () => {
                 { Name: 'Email', SqlType: 'NVARCHAR(255)', IsNullable: true },
             ]);
 
-            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
-            expect(diff.ModifiedColumns).toHaveLength(1);
-            expect(diff.ModifiedColumns[0].OldNullable).toBe(true);
-            expect(diff.ModifiedColumns[0].NewNullable).toBe(false);
+            const defaultDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(defaultDiff.ModifiedColumns).toHaveLength(0);
+            expect(defaultDiff.SkippedModifications).toHaveLength(1);
+            expect(defaultDiff.Warnings).toHaveLength(1);
+
+            const optInDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(optInDiff.ModifiedColumns).toHaveLength(1);
+            expect(optInDiff.ModifiedColumns[0].OldNullable).toBe(true);
+            expect(optInDiff.ModifiedColumns[0].NewNullable).toBe(false);
+        });
+
+        it('should still reject invalid platform types and cross-family changes even when AllowColumnModifications is enabled', () => {
+            const target = MakeTargetConfig([
+                { SourceFieldName: 'created_at', TargetColumnName: 'CreatedAt', TargetSqlType: 'DATETIMEOFFSET(4000)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'is_active', TargetColumnName: 'IsActive', TargetSqlType: 'BIT(4000)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'amount', TargetColumnName: 'Amount', TargetSqlType: 'DECIMAL(4000,2)', IsNullable: true, MaxLength: null, Precision: 4000, Scale: 2, DefaultValue: null },
+                { SourceFieldName: 'external_id', TargetColumnName: 'ExternalId', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+            ]);
+            const existing = MakeExistingTable([
+                { Name: 'CreatedAt', SqlType: 'DATETIME2', IsNullable: false },
+                { Name: 'IsActive', SqlType: 'BIT', IsNullable: false },
+                { Name: 'Amount', SqlType: 'DECIMAL(10,2)', IsNullable: true },
+                { Name: 'ExternalId', SqlType: 'UNIQUEIDENTIFIER', IsNullable: false },
+            ]);
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver', { AllowColumnModifications: true });
+            expect(diff.ModifiedColumns).toEqual([]);
+            expect(diff.SkippedModifications).toHaveLength(4);
+            expect(diff.Warnings).toHaveLength(4);
+            expect(diff.Warnings[0]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[1]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[2]).toContain("not valid for sqlserver");
+            expect(diff.Warnings[3]).toContain("type family changed");
+        });
+
+        it('should normalize PostgreSQL type aliases without emitting spurious warnings', () => {
+            const target = MakeTargetConfig([
+                { SourceFieldName: 'email', TargetColumnName: 'Email', TargetSqlType: 'VARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'count', TargetColumnName: 'Count', TargetSqlType: 'INTEGER', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+                { SourceFieldName: 'updated_at', TargetColumnName: 'UpdatedAt', TargetSqlType: 'TIMESTAMPTZ(6)', IsNullable: true, MaxLength: null, Precision: null, Scale: null, DefaultValue: null },
+            ]);
+            const existing = MakeExistingTable([
+                { Name: 'Email', SqlType: 'character varying(255)', IsNullable: true },
+                { Name: 'Count', SqlType: 'int4', IsNullable: true },
+                { Name: 'UpdatedAt', SqlType: 'timestamp(6) with time zone', IsNullable: true },
+            ]);
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'postgresql');
+            expect(diff.ModifiedColumns).toEqual([]);
+            expect(diff.SkippedModifications).toBeUndefined();
+            expect(diff.Warnings).toEqual([]);
         });
 
         it('should detect removed columns', () => {
@@ -334,10 +389,281 @@ describe('SchemaEvolution', () => {
                 AddedColumns: [],
                 ModifiedColumns: [],
                 RemovedColumns: ['OldField'],
+                Warnings: [],
             };
             const sql = evo.GenerateEvolutionMigration(diff, 'hubspot', 'Contact', 'sqlserver');
             expect(sql).toContain('DEPRECATED');
             expect(sql).toContain('OldField');
+        });
+
+        it('should emit single-statement EXEC sp_executesql for SQL Server owned index drops before ALTER COLUMN', () => {
+            const diff = {
+                AddedColumns: [],
+                ModifiedColumns: [
+                    {
+                        ColumnName: 'versionnumber',
+                        OldType: 'NVARCHAR(450)',
+                        NewType: 'NVARCHAR(MAX)',
+                        OldNullable: false,
+                        NewNullable: true,
+                    },
+                    {
+                        ColumnName: 'address1_addressid',
+                        OldType: 'NVARCHAR(450)',
+                        NewType: 'NVARCHAR(812)',
+                        OldNullable: false,
+                        NewNullable: true,
+                    },
+                ],
+                RemovedColumns: [],
+                Warnings: [],
+            };
+            const sql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'sqlserver');
+
+            // Each ALTER COLUMN must be preceded by an atomic single-statement EXEC sp_executesql
+            const firstDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N''versionnumber'')");
+            const firstAlterIdx = sql.indexOf('ALTER COLUMN [versionnumber] NVARCHAR(MAX) NULL');
+            expect(firstDropIdx).toBeGreaterThan(-1);
+            expect(firstAlterIdx).toBeGreaterThan(firstDropIdx);
+
+            const secondDropIdx = sql.indexOf("LOWER(c.name) = LOWER(N''address1_addressid'')");
+            const secondAlterIdx = sql.indexOf('ALTER COLUMN [address1_addressid] NVARCHAR(812) NULL');
+            expect(secondDropIdx).toBeGreaterThan(firstAlterIdx);
+            expect(secondAlterIdx).toBeGreaterThan(secondDropIdx);
+
+            // Must be wrapped in EXEC sp_executesql (no top-level DECLARE that can collide or split across batches)
+            expect(sql).not.toMatch(/^DECLARE\s+@/m);
+            expect(sql).toContain("EXEC sp_executesql N'");
+            expect(sql).toContain('i.is_primary_key = 0');
+            expect(sql).toContain('i.is_unique_constraint = 0');
+            expect(sql).toContain('i.type > 0');
+            expect(sql).toContain('IF LEN(@sql) > 0 EXEC sp_executesql @sql;');
+
+            // Scoped strictly to builder/CodeGen-owned index prefixes with escaped LIKE wildcards
+            expect(sql).toContain("LOWER(i.name) LIKE LOWER(N''IX\\_protech\\_account\\_%'') ESCAPE N''\\''");
+            expect(sql).toContain("LOWER(i.name) LIKE LOWER(N''IDX\\_AUTO\\_MJ\\_%'') ESCAPE N''\\''");
+
+            // PostgreSQL with modified columns must never emit SQL Server sys.indexes / sp_executesql
+            const pgSql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'postgresql');
+            expect(pgSql).not.toContain('sys.indexes');
+            expect(pgSql).not.toContain('sp_executesql');
+        });
+
+        it('does not emit SQL Server index drop block for in-place bounded string widening with unchanged nullability', () => {
+            const diff = {
+                AddedColumns: [],
+                ModifiedColumns: [
+                    {
+                        ColumnName: 'email',
+                        OldType: 'NVARCHAR(100)',
+                        NewType: 'NVARCHAR(255)',
+                        OldNullable: true,
+                        NewNullable: true,
+                    },
+                    {
+                        ColumnName: 'code',
+                        OldType: 'VARCHAR(50)',
+                        NewType: 'VARCHAR(200)',
+                        OldNullable: false,
+                        NewNullable: false,
+                    },
+                ],
+                RemovedColumns: [],
+                Warnings: [],
+            };
+            const sql = evo.GenerateEvolutionMigration(diff, 'protech', 'account', 'sqlserver');
+            expect(sql).not.toContain('sys.indexes');
+            expect(sql).not.toContain('sp_executesql');
+            expect(sql).toContain('ALTER COLUMN [email] NVARCHAR(255) NULL');
+            expect(sql).toContain('ALTER COLUMN [code] VARCHAR(200) NOT NULL');
+        });
+
+        it('survives RuntimeSchemaManager.SplitMigrationBatches chunking on a >32 KB SQL Server migration without splitting blocks or colliding variables', () => {
+            const mods = Array.from({ length: 60 }, (_, idx) => ({
+                ColumnName: `col_${idx}`,
+                OldType: 'NVARCHAR(100)',
+                NewType: 'NVARCHAR(MAX)',
+                OldNullable: false,
+                NewNullable: true,
+            }));
+            const migration1 = evo.GenerateEvolutionMigration(
+                { AddedColumns: [], ModifiedColumns: mods, RemovedColumns: [], Warnings: [] },
+                'protech',
+                'account',
+                'sqlserver'
+            );
+            // Include the colliding table+column pair account.contact_id2 and account_contact.id2
+            const migration2 = evo.GenerateEvolutionMigration(
+                {
+                    AddedColumns: [],
+                    ModifiedColumns: [{ ColumnName: 'contact_id2', OldType: 'NVARCHAR(450)', NewType: 'NVARCHAR(MAX)', OldNullable: false, NewNullable: true }],
+                    RemovedColumns: [],
+                    Warnings: [],
+                },
+                'protech',
+                'account',
+                'sqlserver'
+            );
+            const migration3 = evo.GenerateEvolutionMigration(
+                {
+                    AddedColumns: [],
+                    ModifiedColumns: [{ ColumnName: 'id2', OldType: 'NVARCHAR(450)', NewType: 'NVARCHAR(MAX)', OldNullable: false, NewNullable: true }],
+                    RemovedColumns: [],
+                    Warnings: [],
+                },
+                'protech',
+                'account_contact',
+                'sqlserver'
+            );
+            const fullSql = [migration1, migration2, migration3].join('\n\n');
+            expect(fullSql.length).toBeGreaterThan(32 * 1024);
+
+            const batches = RuntimeSchemaManager.SplitMigrationBatches(fullSql, 'sqlserver');
+            expect(batches.length).toBeGreaterThan(1);
+            for (const batch of batches) {
+                // No chunk may start mid-block or contain a bare top-level DECLARE/SELECT/IF LEN
+                expect(batch.trimStart()).not.toMatch(/^(SELECT|IF LEN)/);
+                expect(batch).not.toMatch(/^DECLARE\s+@/m);
+                const execCount = (batch.match(/EXEC sp_executesql N'/g) ?? []).length;
+                const alterCount = (batch.match(/ALTER TABLE /g) ?? []).length;
+                // Every EXEC block in a chunk is complete (has its closing quote + semicolon)
+                const completeExecCount = (batch.match(/EXEC sp_executesql N'[\s\S]*?IF LEN\(@sql\) > 0 EXEC sp_executesql @sql;';/g) ?? []).length;
+                expect(completeExecCount).toBe(execCount);
+                expect(execCount + alterCount).toBeGreaterThan(0);
+            }
+        });
+
+        it('should drop and recreate soft-PK indexes when a table is re-keyed even with no column changes', () => {
+            const target: TargetTableConfig = {
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'pa_name', TargetColumnName: 'pa_name', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'AccountContact',
+                PrimaryKeyFields: ['pa_chapterid'],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: true },
+                    { Name: 'pa_name', SqlType: 'NVARCHAR(255)', IsNullable: true },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'AccountContact',
+                PrimaryKeyFields: ['pa_name'],
+                Indexes: ['IX_protech_AccountContact_PK'],
+            };
+
+            const ssDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(ssDiff.DroppedIndexes).toEqual(expect.arrayContaining([
+                'IX_protech_AccountContact_PK',
+                'IDX_AUTO_MJ_SOFTPK_AccountContact',
+            ]));
+            // Must recreate PK index even though existing.Indexes already had the old IX_*_PK name
+            expect(ssDiff.AddedIndexes).toEqual(expect.arrayContaining([
+                { IndexName: 'IX_protech_AccountContact_PK', Columns: ['pa_chapterid'] },
+            ]));
+
+            const ssSql = evo.GenerateEvolutionMigration(ssDiff, 'protech', 'AccountContact', 'sqlserver');
+            const dropPkPos = ssSql.indexOf('IX_protech_AccountContact_PK');
+            const dropSoftPkPos = ssSql.indexOf('IDX_AUTO_MJ_SOFTPK_AccountContact');
+            const createPkPos = ssSql.indexOf('CREATE INDEX [IX_protech_AccountContact_PK]');
+            expect(dropPkPos).toBeGreaterThan(-1);
+            expect(dropSoftPkPos).toBeGreaterThan(-1);
+            expect(createPkPos).toBeGreaterThan(dropPkPos);
+            expect(ssSql).toContain('([pa_chapterid])');
+
+            // PostgreSQL uses snake_case idx_auto_mj_softpk_<snake_case> and table-scoped DO $$ drops
+            const pgDiff = evo.DiffSchema(MakeSourceObject(), target, existing, 'postgresql');
+            expect(pgDiff.DroppedIndexes).toEqual(expect.arrayContaining([
+                'IX_protech_AccountContact_PK',
+                'idx_auto_mj_softpk_account_contact',
+            ]));
+            const pgSql = evo.GenerateEvolutionMigration(pgDiff, 'protech', 'AccountContact', 'postgresql');
+            expect(pgSql).not.toContain('sys.indexes');
+            expect(pgSql).toContain('DO $$');
+            expect(pgSql).toContain("t.relname = 'AccountContact'");
+            expect(pgSql).toContain("'IX_protech_AccountContact_PK'");
+            expect(pgSql).toContain("'idx_auto_mj_softpk_account_contact'");
+            // PostgreSQL table-scoped DO $$ block survives SplitMigrationBatches
+            const pgBatches = RuntimeSchemaManager.SplitMigrationBatches(pgSql, 'postgresql');
+            expect(pgBatches.length).toBeGreaterThanOrEqual(1);
+        });
+
+        it('validates schemaName and tableName on the drop-only path', () => {
+            const diff = {
+                AddedColumns: [],
+                ModifiedColumns: [],
+                RemovedColumns: [],
+                Warnings: [],
+                DroppedIndexes: ['IX_protech_account_PK'],
+            };
+            expect(() => evo.GenerateEvolutionMigration(diff, 'protech', 'has space', 'sqlserver')).toThrow();
+            expect(() => evo.GenerateEvolutionMigration(diff, 'bad schema', 'account', 'sqlserver')).toThrow();
+            expect(() => evo.GenerateEvolutionMigration(diff, 'protech', 'has space', 'postgresql')).toThrow();
+        });
+
+        it('handles PK change edge cases: empty existing PKs, case-insensitive match, length growth, and order-insensitive composite set convergence', () => {
+            const makeTarget = (pks: string[]): TargetTableConfig => ({
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'code', TargetColumnName: 'code', TargetSqlType: 'NVARCHAR(100)', IsNullable: false, MaxLength: 100, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'eventCode', TargetColumnName: 'eventCode', TargetSqlType: 'NVARCHAR(100)', IsNullable: false, MaxLength: 100, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'pheedloop',
+                TableName: 'Attendee',
+                PrimaryKeyFields: pks,
+            });
+            const makeExisting = (pks: string[] | undefined): ExistingTableInfo => ({
+                ...MakeExistingTable([
+                    { Name: 'code', SqlType: 'NVARCHAR(100)', IsNullable: false },
+                    { Name: 'eventCode', SqlType: 'NVARCHAR(100)', IsNullable: false },
+                ]),
+                SchemaName: 'pheedloop',
+                TableName: 'Attendee',
+                PrimaryKeyFields: pks,
+                Indexes: ['IX_pheedloop_Attendee_PK'],
+            });
+
+            // Empty existing PrimaryKeyFields -> no drop
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting([]), 'sqlserver').DroppedIndexes).toBeUndefined();
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting(undefined), 'sqlserver').DroppedIndexes).toBeUndefined();
+
+            // Case-insensitive match -> no drop
+            expect(evo.DiffSchema(MakeSourceObject(), makeTarget(['code']), makeExisting(['CODE']), 'sqlserver').DroppedIndexes).toBeUndefined();
+
+            // Key gains a column -> drop + recreate
+            const grownDiff = evo.DiffSchema(MakeSourceObject(), makeTarget(['code', 'eventCode']), makeExisting(['code']), 'sqlserver');
+            expect(grownDiff.DroppedIndexes).toEqual(expect.arrayContaining(['IX_pheedloop_Attendee_PK']));
+            expect(grownDiff.AddedIndexes).toEqual(expect.arrayContaining([{ IndexName: 'IX_pheedloop_Attendee_PK', Columns: ['code', 'eventCode'] }]));
+
+            // Same composite PK columns in different load order -> converges (no drop loop)
+            const reorderedDiff = evo.DiffSchema(MakeSourceObject(), makeTarget(['eventCode', 'code']), makeExisting(['code', 'eventCode']), 'sqlserver');
+            expect(reorderedDiff.DroppedIndexes).toBeUndefined();
+            expect(reorderedDiff.AddedIndexes).toEqual([]);
+        });
+
+        it('does not treat reordered __mj_integration_InstanceCode composite PK as a re-key', () => {
+            const target: TargetTableConfig = {
+                ...MakeTargetConfig([
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_chapterid', '__mj_integration_InstanceCode'],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: false },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['__mj_integration_InstanceCode', 'pa_chapterid'],
+                Indexes: ['IX_protech_pa_chapter_PK'],
+            };
+
+            const diff = evo.DiffSchema(MakeSourceObject(), target, existing, 'sqlserver');
+            expect(diff.DroppedIndexes).toBeUndefined();
+            expect(diff.AddedIndexes).toEqual([]);
         });
     });
 
@@ -359,6 +685,63 @@ describe('SchemaEvolution', () => {
             const fks = evo.GenerateEvolutionSoftFKUpdates(diff, config);
             expect(fks).toHaveLength(1);
             expect(fks[0].FieldName).toBe('OwnerID');
+        });
+    });
+
+    describe('SchemaBuilder re-key migration emission', () => {
+        it('emits a migration and updated additionalSchemaInfo when only the soft PK changes on an existing table', () => {
+            const builder = new SchemaBuilder();
+            const sourceObj: SourceObjectInfo = {
+                ExternalName: 'pa_chapter',
+                ExternalLabel: 'Chapter',
+                Fields: [
+                    { Name: 'pa_chapterid', Label: 'Chapter ID', SourceType: 'string', IsRequired: true, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null, IsPrimaryKey: true, IsForeignKey: false, ForeignKeyTarget: null },
+                    { Name: 'pa_name', Label: 'Name', SourceType: 'string', IsRequired: false, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null, IsPrimaryKey: false, IsForeignKey: false, ForeignKeyTarget: null },
+                ],
+                PrimaryKeyFields: ['pa_chapterid'],
+                Relationships: [],
+            };
+            const target: TargetTableConfig = {
+                SourceObjectName: 'pa_chapter',
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                EntityName: 'Protech Chapters',
+                PrimaryKeyFields: ['pa_chapterid'],
+                Columns: [
+                    { SourceFieldName: 'pa_chapterid', TargetColumnName: 'pa_chapterid', TargetSqlType: 'NVARCHAR(450)', IsNullable: false, MaxLength: 450, Precision: null, Scale: null, DefaultValue: null },
+                    { SourceFieldName: 'pa_name', TargetColumnName: 'pa_name', TargetSqlType: 'NVARCHAR(255)', IsNullable: true, MaxLength: 255, Precision: null, Scale: null, DefaultValue: null },
+                ],
+                SoftForeignKeys: [],
+            };
+            const existing: ExistingTableInfo = {
+                ...MakeExistingTable([
+                    { Name: 'pa_chapterid', SqlType: 'NVARCHAR(450)', IsNullable: true },
+                    { Name: 'pa_name', SqlType: 'NVARCHAR(255)', IsNullable: true },
+                ]),
+                SchemaName: 'protech',
+                TableName: 'pa_chapter',
+                PrimaryKeyFields: ['pa_name'],
+            };
+
+            const out = builder.BuildSchema({
+                SourceSchema: { Objects: [sourceObj] },
+                TargetConfigs: [target],
+                Platform: 'sqlserver',
+                MJVersion: '6.2.2',
+                SourceType: 'Protech',
+                AdditionalSchemaInfoPath: '/tmp/nonexistent-additionalSchemaInfo.json',
+                MigrationsDir: 'migrations/rsu',
+                MetadataDir: 'metadata',
+                ExistingTables: [existing],
+                EntitySettingsForTargets: {},
+            });
+
+            expect(out.Errors).toEqual([]);
+            expect(out.MigrationFiles).toHaveLength(1);
+            expect(out.MigrationFiles[0].Content).toContain('IX_protech_pa_chapter_PK');
+            expect(out.MigrationFiles[0].Content).toContain('IDX_AUTO_MJ_SOFTPK_pa_chapter');
+            expect(out.MigrationFiles[0].Content).toContain('([pa_chapterid])');
+            expect(out.AdditionalSchemaInfoUpdate?.Content).toContain('"FieldName": "pa_chapterid"');
         });
     });
 });

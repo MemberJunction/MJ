@@ -583,3 +583,14 @@ EOF
 5. **Confirm every PR context reports**: open a throwaway PR to `next` and check that `migration naming`, `migration changeset`, `migration immutability`, `script references`, `Parse migrations (T-SQL syntax check)`, `build`, `repo: guards`, `Clean-room EntityField drift`, `Foreign Key Index Coverage (MC4)` and (when a `package.json` changed) `caret pins (advisory)` all appear.
 6. **First release**: merge a changeset to `next`, wait for `version.yml` to open the Version Packages PR, then run **Actions → Cut the Release**. `publish.yml` then publishes, tags, and opens the back-merge into `next`.
 
+---
+
+## Related Guides & Package References
+
+- [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) — Core MJ release workflow, publish rails, and back-merge recovery
+- [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md) — Renovate tiers, pinning governance, and vulnerability triage
+- [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — CI build caching and artifact signing
+- [Integration Testing Quickstart](INTEGRATION_TESTING_QUICKSTART.md) — Running deterministic and live integration test suites
+- [`@memberjunction/open-app` README](../packages/OpenApp/README.md) — Open App specification and repo structure
+- [`CodeGenLib CLAUDE.md`](../packages/CodeGenLib/CLAUDE.md) — CodeGen drift checks and entity generation
+

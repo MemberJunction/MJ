@@ -1,0 +1,15 @@
+{
+  "$schema": "https://turborepo.com/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/migrations/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.sql",
+        "$TURBO_ROOT$/migrations-pg/v6/V202612220400__v6.3.x__Guard_CompanyIntegrationRun_Claim_Terminal_Status.pg.sql"
+      ]
+    }
+  }
+}

@@ -1780,6 +1780,30 @@
       "reason": "NOT NULL reference to a RubricEvaluation row this proc deletes; deleted first."
     },
     {
+      "table": "SplitTestRunScore",
+      "column": "RubricEvaluationID",
+      "references": "RubricEvaluation",
+      "nullable": true,
+      "action": "null",
+      "reason": "Nullable reference to a RubricEvaluation row this proc deletes; cleared so the score row survives without the rubric evaluation."
+    },
+    {
+      "table": "SplitTestRunObservation",
+      "column": "SplitTestAssignmentID",
+      "references": "SplitTestAssignment",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to a SplitTestAssignment row this proc deletes; deleted first (cascades to SplitTestRunScore)."
+    },
+    {
+      "table": "SplitTestRunScore",
+      "column": "ObservationID",
+      "references": "SplitTestRunObservation",
+      "nullable": false,
+      "action": "delete",
+      "reason": "NOT NULL reference to a SplitTestRunObservation row this proc deletes; cleared explicitly before deleting the observation."
+    },
+    {
       "table": "AIAgentContextItem",
       "column": "ScopedPromptPartID",
       "references": "ScopedPromptPart",

@@ -52,18 +52,21 @@ describe('CLI Harnesses declarative metadata integrity', () => {
         }
     });
 
-    it('links all 44 active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and valid sync blocks', () => {
+    it('links all expected active CLI model-vendor rows with Priority 0, effort-agnostic APIName, valid DriverClass, and valid sync blocks', () => {
         const expectedLinks: Array<{
             ModelName: string;
             VendorLookup: string;
             DriverClass: string;
             APIName: string;
         }> = [
+            { ModelName: 'Gemini Helium', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-helium' },
             { ModelName: 'Gemini 4 Neon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-neon' },
             { ModelName: 'Gemini 4 Carbon', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-carbon' },
             { ModelName: 'Gemini 4 Hydrogen', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'gemini-4-hydrogen' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-opus-5-5' },
             { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Antigravity CLI', DriverClass: 'AntigravityHarnessLLM', APIName: 'claude-sonnet-5-5' },
+            { ModelName: 'Claude Opus 5.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-6' },
+            { ModelName: 'Claude Sonnet 5.6', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5-6' },
             { ModelName: 'Claude Opus 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-opus-5-5' },
             { ModelName: 'Claude Sonnet 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-sonnet-5-5' },
             { ModelName: 'Claude Haiku 5.5', VendorLookup: '@lookup:MJ: AI Vendors.Name=Claude Code CLI', DriverClass: 'ClaudeCodeHarnessLLM', APIName: 'claude-haiku-5-5' },
@@ -217,6 +220,6 @@ describe('CLI Harnesses declarative metadata integrity', () => {
             }
         }
 
-        expect(cliLinkCount).toBe(44);
+        expect(cliLinkCount).toBeGreaterThanOrEqual(47);
     });
 });

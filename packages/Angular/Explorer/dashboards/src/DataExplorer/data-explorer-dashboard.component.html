@@ -61,7 +61,7 @@
       (ResizeEnd)="OnNavWidthSaved($event)"
       (CollapsedChange)="OnNavCollapsedChanged($event)">
       <!-- Persistent Command Studio Left Rail -->
-      <div paneFirst class="navigation-panel" [@slideInLeft]>
+      <div paneFirst class="navigation-panel" data-mj-tour-anchor="core.data-explorer.entities" [@slideInLeft]>
         @if (!IsMobileViewport) {
           <ng-container *ngTemplateOutlet="navPanelTemplate"></ng-container>
         }
@@ -117,7 +117,7 @@
 
             <div class="header-center">
               @if (SelectedEntity) {
-                <div class="smart-filter-container">
+                <div class="smart-filter-container" data-mj-tour-anchor="core.data-explorer.search">
                   <i class="fa-solid fa-search filter-icon" aria-hidden="true"></i>
                   <input
                     #filterInput
@@ -139,7 +139,7 @@
             <div class="header-right"></div>
           </div>
 
-          <div class="content-body">
+          <div class="content-body" [class.dx-record-detail-open]="State.detailPanelOpen && SelectedRecord !== null">
             <mj-view-workspace
               class="explorer-view-workspace"
               [Provider]="Provider"
@@ -209,6 +209,7 @@
               <button
                 type="button"
                 class="header-action-btn"
+                data-mj-tour-anchor="core.data-explorer.quick-access"
                 [class.active]="State.quickAccessPanelOpen"
                 (click)="ToggleQuickAccessPanel()"
                 title="Recents & Favorites"
@@ -297,7 +298,7 @@
                             }
                           </h3>
                           <div class="studio-section-controls">
-                            <div class="studio-views-search">
+                            <div class="studio-views-search" data-mj-tour-anchor="core.data-explorer.search">
                               <i class="fa-solid fa-magnifying-glass studio-views-search-icon" aria-hidden="true"></i>
                               <input
                                 type="text"

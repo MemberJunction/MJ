@@ -81,16 +81,17 @@ function createService(): { service: NavigationService; manager: WorkspaceStateM
   manager.UpdateConfiguration(CreateDefaultWorkspaceConfiguration());
   const apps = [HOME, DASHBOARDS];
   const service = Object.create(NavigationService.prototype) as NavigationService;
-  const internals = service as unknown as Record<string, unknown>;
   // Object.create skips the field initializers
-  internals['dashboardEditModeRequests'] = new Subject<string>();
-  internals['workspaceManager'] = manager;
-  internals['appManager'] = {
-    GetAppByName: (name: string) => apps.find((a) => a.Name === name),
-    GetAppById: (id: string) => apps.find((a) => a.ID.toLowerCase() === id.toLowerCase()),
-    GetActiveApp: () => HOME,
-  };
-  internals['shiftKeyPressed'] = false;
+  Object.assign(service, {
+    dashboardEditModeRequests: new Subject<string>(),
+    workspaceManager: manager,
+    appManager: {
+      GetAppByName: (name: string) => apps.find((a) => a.Name === name),
+      GetAppById: (id: string) => apps.find((a) => a.ID.toLowerCase() === id.toLowerCase()),
+      GetActiveApp: () => HOME,
+    },
+    shiftKeyPressed: false,
+  });
   return { service, manager };
 }
 
@@ -125,6 +126,36 @@ function collect(service: NavigationService, tabId: string, owner: ResourceData)
   const received: Record<string, string>[] = [];
   service.ObserveTabQueryParams(tabId, owner).subscribe((params) => received.push(params));
   return received;
+}
+
+/** Atomically replaces a tab's resource identity and query params in one configuration emission. */
+function replaceTab(
+  manager: WorkspaceStateManager,
+  tabId: string,
+  applicationId: string,
+  navItem: NavItem,
+  queryParams: Record<string, string>
+): void {
+  const config = manager.GetConfiguration();
+  manager.UpdateConfiguration({
+    ...config,
+    tabs: config.tabs.map((t) =>
+      t.id === tabId
+        ? {
+            ...t,
+            applicationId,
+            title: navItem.Label,
+            configuration: {
+              resourceType: navItem.ResourceType,
+              driverClass: navItem.DriverClass,
+              appId: applicationId,
+              navItemName: navItem.Label,
+              queryParams,
+            },
+          }
+        : t
+    ),
+  });
 }
 
 describe('ObserveTabQueryParams with an owner, after a tab is reused for another app', () => {
@@ -165,6 +196,189 @@ describe('ObserveTabQueryParams with an owner, after a tab is reused for another
     service.UpdateTabQueryParams(tabId, { dashboard: DASHBOARD_ID });
 
     expect(received.at(-1)).toEqual({ dashboard: DASHBOARD_ID });
+  });
+
+  it('re-emits to resource A when switching A -> B -> A with equal query params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const params = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, params);
+    const homeTab = tabById(manager, tabId);
+    const homeReceived = collect(service, tabId, ownerOf(homeTab));
+    expect(homeReceived).toEqual([params]);
+
+    // Atomically replace the tab's resource identity to B while keeping identical query params.
+    replaceTab(manager, tabId, DASHBOARDS.ID, LIBRARY_NAV_ITEM, params);
+    expect(homeReceived).toHaveLength(1);
+
+    replaceTab(manager, tabId, HOME.ID, HOME_NAV_ITEM, params);
+    expect(homeReceived).toEqual([params, params]);
+  });
+
+  it('re-emits to resource A when switching A(P1) -> B(P2) -> A(P2)', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    const p2 = { dashboard: OTHER_DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    replaceTab(manager, tabId, DASHBOARDS.ID, LIBRARY_NAV_ITEM, p2);
+    expect(homeReceived).toHaveLength(1);
+
+    replaceTab(manager, tabId, HOME.ID, HOME_NAV_ITEM, p2);
+    expect(homeReceived).toEqual([p1, p2]);
+  });
+
+  it('re-emits empty params to resource A when switching A({}) -> B({}) -> A({})', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([{}]);
+
+    expect(openLibrary(service)).toBe(tabId);
+    expect(homeReceived).toHaveLength(1);
+
+    expect(openHome(service)).toBe(tabId);
+    expect(homeReceived).toEqual([{}, {}]);
+  });
+
+  it('re-emits to resource A after the tab temporarily disappears and returns with equal empty params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const originalConfig = manager.GetConfiguration();
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([{}]);
+
+    // Temporarily remove the tab from workspace configuration, then restore it identically.
+    manager.UpdateConfiguration({ ...originalConfig, tabs: [], activeTabId: null });
+    expect(homeReceived).toHaveLength(1);
+
+    manager.UpdateConfiguration(originalConfig);
+    expect(homeReceived).toEqual([{}, {}]);
+  });
+
+  it('keeps consecutive identical param emissions deduplicated for the same visible owner', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const params = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, params);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([params]);
+
+    // Re-applying identical params and triggering an unrelated config update must stay suppressed.
+    service.UpdateTabQueryParams(tabId, params);
+    manager.UpdateTabTitle(tabId, 'Home Updated');
+    service.UpdateTabQueryParams(tabId, { dashboard: DASHBOARD_ID });
+
+    expect(homeReceived).toEqual([params]);
+  });
+
+  it('keeps ownerless observers deduplicated across resource switches with equal params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const params = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, params);
+    const received: Record<string, string>[] = [];
+    service.ObserveTabQueryParams(tabId).subscribe((p) => received.push(p));
+    expect(received).toEqual([params]);
+
+    replaceTab(manager, tabId, DASHBOARDS.ID, LIBRARY_NAV_ITEM, params);
+    replaceTab(manager, tabId, HOME.ID, HOME_NAV_ITEM, params);
+
+    expect(received).toEqual([params]);
+  });
+
+  it('does not deliver a transient {} when a plain nav switch returns to an owner that had params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId); // OpenTab drops queryParams
+    expect(openHome(service)).toBe(tabId);    // plain return, no queryParams
+    // The tab container then restores the cached component's saved params
+    manager.UpdateTabConfiguration(tabId, { queryParams: p1 });
+
+    expect(homeReceived.some((p) => Object.keys(p).length === 0)).toBe(false);
+    expect(homeReceived.at(-1)).toEqual(p1);
+  });
+
+  it('continues skipping transient {} across repeated plain A(P1) -> B({}) -> A({}) returns', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+
+    expect(homeReceived).toEqual([p1]);
+  });
+
+  it('still emits {} when params are cleared while the owner remains visible, and on a later return', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    // Clearing params while visible is a real clear, not a tab-reuse placeholder.
+    service.UpdateTabQueryParams(tabId, { dashboard: null });
+    expect(homeReceived).toEqual([p1, {}]);
+
+    // Because the last visible params were empty, returning with {} still emits.
+    expect(openLibrary(service)).toBe(tabId);
+    expect(openHome(service)).toBe(tabId);
+    expect(homeReceived).toEqual([p1, {}, {}]);
+  });
+
+  it('isolates hidden-to-visible empty-return suppression state per subscription', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const homeOwner = ownerOf(tabById(manager, tabId));
+    const p1 = { dashboard: DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+
+    const stream = service.ObserveTabQueryParams(tabId, homeOwner);
+    const firstObserver: Record<string, string>[] = [];
+    stream.subscribe((p) => firstObserver.push(p));
+    expect(firstObserver).toEqual([p1]);
+
+    // Switch to Library (queryParams dropped). Subscribe a second observer while Home is hidden.
+    expect(openLibrary(service)).toBe(tabId);
+    const secondObserver: Record<string, string>[] = [];
+    stream.subscribe((p) => secondObserver.push(p));
+    expect(secondObserver).toEqual([]);
+
+    // Plain return to Home with {}: first observer had non-empty params so skips {},
+    // second observer never saw non-empty params while visible so receives {}.
+    expect(openHome(service)).toBe(tabId);
+    expect(firstObserver).toEqual([p1]);
+    expect(secondObserver).toEqual([{}]);
+  });
+
+  it('still emits non-empty params when returning to an owner that previously had params', () => {
+    const { service, manager } = createService();
+    const tabId = openHome(service);
+    const p1 = { dashboard: DASHBOARD_ID };
+    const p2 = { dashboard: OTHER_DASHBOARD_ID };
+    service.UpdateTabQueryParams(tabId, p1);
+    const homeReceived = collect(service, tabId, ownerOf(tabById(manager, tabId)));
+    expect(homeReceived).toEqual([p1]);
+
+    expect(openLibrary(service)).toBe(tabId); // OpenTab drops queryParams to {}
+    replaceTab(manager, tabId, HOME.ID, HOME_NAV_ITEM, p2);
+
+    expect(homeReceived).toEqual([p1, p2]);
   });
 });
 

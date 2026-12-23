@@ -5,7 +5,7 @@
  * Each step is delegated to a specialized handler.
  */
 import { join } from 'node:path';
-import { readFileSync, rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import type { AppInstallCallbacks, InstallOptions, UpgradeOptions, RemoveOptions, AppOperationResult, ErrorPhase, PassthroughInstallOptions, AppHookPayload, AppStatus, InstallAction, DependenciesFromHead } from '../types/open-app-types.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
@@ -18,7 +18,7 @@ import type { GitHubClientOptions, ManifestFetchResult, MigrationDownloadResult 
 import { ResolveAppSource, SubpathFromLocator, type OpenAppSource, type SourceContext } from '../source/open-app-source.js';
 import { IsLocalAppLocator } from '../source/local-app-source.js';
 import semver from 'semver';
-import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
+import { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, EnsurePostgreSQLAppSchemaPrivileges, SchemaExists, ValidateSchemaName, MJ_APP_SCHEMA_PREFIX, type SchemaNameValidation, type SchemaOperationResult, type ValidateSchemaNameOptions } from './schema-manager.js';
 import { RunFkGraphTeardown, BuildRootDoomedPredicate } from './entity-teardown.js';
 import { OfferTemplateUser } from './template-user.js';
 import { ExtractApplicationIds } from './migration-application-ids.js';
@@ -27,6 +27,7 @@ import { CreateAppTempDir } from './temp-dir.js';
 import { RunAppMigrations, type SkywayDatabaseConfig } from './migration-runner.js';
 import { AddAppPackages, RemoveAppPackages, RunPackageInstallAsync, BumpPrefixedDependencies, PreflightAppPackages, ListPackageStepFiles, type AppPackageGroups, type PackageManagerOptions, type PackageManagerType, type VersionStrategy, type WorkspaceTarget } from './package-manager.js';
 import { RestoreFileSnapshot, SnapshotFiles } from './file-snapshot.js';
+import { ResolveClientPackagePath } from './workspace-paths.js';
 import { CheckWorkspacePackages, DetectDevWorkspaceParent, DiscoverWorkspacePackages } from './workspace-packages.js';
 import { BuildHookResolutionBases, ResolveHookModule } from './hook-module-resolver.js';
 import { AddServerDynamicPackages, AddClientDynamicPackages, AddPublicPages, CheckPublicPageSlugConflicts, RemoveServerDynamicPackages, PruneDynamicPackagesNotInManifest, ToggleServerDynamicPackages, AddEntityPackageMapping, RemoveEntityPackageMapping, AddExcludeSchema, RemoveExcludeSchema } from './config-manager.js';
@@ -46,6 +47,7 @@ import {
   CheckSchemaSharedByOtherApps,
   type SchemaShareCheck,
   FindDependentApps,
+  FindDependentAppRanges,
   ListInstalledApps,
   UpdateAppRecord,
   SetAppStep,
@@ -1141,6 +1143,51 @@ export async function DropSchemaAndReport(
 // UPGRADE FLOW
 // ─────────────────────────────────────────────────────────────────────────────
 
+/** True when a declared dependency version range places no constraint on the version. */
+function IsUnconstrainedVersionRange(range: string | null | undefined): boolean {
+  const trimmed = (range ?? '').trim();
+  return trimmed === '' || trimmed === '*' || trimmed.toLowerCase() === 'latest';
+}
+
+/**
+ * Checks whether already-installed dependent apps still accept the target upgrade version.
+ * Returns a failure message when any dependent's recorded version range would be violated
+ * and `force` is false; emits a warning via `OnWarn` and returns undefined when `force` is true.
+ */
+async function CheckDependentAppCompatibility(
+  appName: string,
+  targetVersion: string,
+  force: boolean | undefined,
+  context: OrchestratorContext,
+): Promise<string | undefined> {
+  const dependents = (await FindDependentAppRanges(context.ContextUser, appName)) ?? [];
+  const incompatible: Array<{ AppName: string; VersionRange: string }> = [];
+
+  for (const dep of dependents) {
+    if (dep.AppName === appName || IsUnconstrainedVersionRange(dep.VersionRange)) {
+      continue;
+    }
+    const compat = CheckDependencyVersionCompatibility(targetVersion, dep.VersionRange);
+    if (!compat.Compatible) {
+      incompatible.push(dep);
+    }
+  }
+
+  if (incompatible.length === 0) {
+    return undefined;
+  }
+
+  const details = incompatible.map((d) => `${d.AppName} (requires '${d.VersionRange}')`).join(', ');
+  const message =
+    `Upgrading '${appName}' to v${targetVersion} violates version requirements of dependent app(s): ${details}.`;
+
+  if (force) {
+    context.Callbacks?.OnWarn?.('Validate', `${message} Continuing because --force was specified.`);
+    return undefined;
+  }
+  return `${message} Use --force to override.`;
+}
+
 /**
  * Executes the upgrade flow for an installed Open App.
  */
@@ -1259,6 +1306,13 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     const effectiveUpgradeVersion = explicitUpgradeVersion ? targetVersion.replace(/^v/, '') : manifest.version;
     const effectiveUpgradeStrategy: VersionStrategy | undefined = appSource.PackageVersionStrategy ?? (explicitUpgradeVersion ? 'exact' : context.VersionStrategy);
 
+    // Reverse dependency check: verify already-installed dependent apps still accept the target version
+    // before touching npm, dependencies, the database, or host files (#6329).
+    const dependentError = await CheckDependentAppCompatibility(options.AppName, effectiveUpgradeVersion, options.Force, context);
+    if (dependentError) {
+      return BuildFailureResult('Upgrade', options.AppName, targetVersion, 'Schema', startTime, dependentError);
+    }
+
     // Before migrations, dependency installs or any file change: an expired npm token found here
     // leaves the host untouched instead of half-upgraded (#5517).
     const workspaceCheck = await CheckSourceWorkspacePackages(manifest, context, appSource);
@@ -1349,6 +1403,12 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
 
     // Step 4: Run migrations (Skyway applies only new ones — always safe to re-run)
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'MigrationsApplied') && manifest.migrations && manifest.schema) {
+      // The app already runs without these grants, so a failure is reported and does not block the upgrade.
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(manifest.schema.name, context.DatabaseProvider);
+      const grantIssue = grantResult.Success ? grantResult.Warning : grantResult.ErrorMessage;
+      if (grantIssue) {
+        context.Callbacks?.OnWarn?.('Schema', grantIssue);
+      }
       const migrationResult = await HandleMigrations(manifest, context, appSource);
       if (!migrationResult.Success) {
         // OpenApp migrations are forward-only — there is no automatic down/rollback, so the
@@ -1380,15 +1440,18 @@ export async function UpgradeApp(options: UpgradeOptions, context: OrchestratorC
     if (!IsStepDone(UPGRADE_STEP_ORDER, resumeCheckpoint, 'PackagesInstalled')) {
       // The previous version is still installed and runnable, so when the package install fails
       // the true state is the one before this step: put the files it changed back (#5517).
-      const packageFiles = SnapshotFiles(
-        ListPackageStepFiles({
+      const clientDir = join(context.RepoRoot, ResolveClientPackagePath(context.RepoRoot, context.ClientPackagePath));
+      const packageFiles = SnapshotFiles([
+        ...ListPackageStepFiles({
           RepoRoot: context.RepoRoot,
           ServerPackagePath: context.ServerPackagePath,
           ClientPackagePath: context.ClientPackagePath,
           AdditionalTargets: context.AdditionalTargets,
           PackageManager: context.PackageManager,
         }),
-      );
+        join(clientDir, 'src', 'app', 'generated', 'class-registrations-manifest.ts'),
+        join(clientDir, 'src', 'app', 'generated', 'public-pages.generated.ts'),
+      ]);
       // The record still holds the previous version's manifest here (it is rewritten in Step 9),
       // also on a resumed attempt, so its pins can be told apart from the host's own deps.
       const replaced = await ResolveReplacedPackages(existingApp, context);
@@ -2843,6 +2906,13 @@ async function HandleSchemaCreation(manifest: MJAppManifest, context: Orchestrat
           return { Success: false, ErrorMessage: migratable.ErrorMessage, Created: false };
         }
       }
+      const grantResult = await EnsurePostgreSQLAppSchemaPrivileges(canonicalSchemaName, context.DatabaseProvider);
+      if (!grantResult.Success) {
+        return { Success: false, ErrorMessage: grantResult.ErrorMessage, Created: false };
+      }
+      if (grantResult.Warning) {
+        context.Callbacks?.OnWarn?.('Schema', grantResult.Warning);
+      }
       return { Success: true, Created: false };
     }
     return { Success: false, ErrorMessage: `Schema '${manifest.schema.name}' already exists` };
@@ -3041,7 +3111,7 @@ async function DownloadTeardownScripts(manifest: MJAppManifest, context: Orchest
   }
 
   const platform = context.DatabaseProvider.Dialect.PlatformKey;
-  const dir = platform === 'postgresql' ? `${teardownDir}-pg` : teardownDir;
+  const dir = platform === 'postgresql' ? `${TrimTrailingSlashes(teardownDir)}-pg` : teardownDir;
   const tempDir = CreateAppTempDir(manifest.name, 'teardown');
 
   try {
@@ -3153,14 +3223,34 @@ async function RunTeardownScripts(manifest: MJAppManifest, context: Orchestrator
   return { Success: true };
 }
 
+/** Removes trailing `/` characters from a repository directory path. */
+function TrimTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  return value.slice(0, end);
+}
+
+/** Removes all existing entries inside a temp directory without deleting the directory itself. */
+function ClearDirectoryContents(dirPath: string): void {
+  try {
+    for (const entry of readdirSync(dirPath)) {
+      rmSync(join(dirPath, entry), { recursive: true, force: true });
+    }
+  } catch {
+    // Best-effort cleanup before fallback download
+  }
+}
+
 /**
  * Downloads an app's migration files for the LIVE database platform.
  *
  * On PostgreSQL, prefer a sibling `<directory>-pg` folder (the `.pg.sql` set) —
  * mirroring core `mj migrate`'s `migrations` → `migrations-pg` swap — and fall
- * back to the declared directory when no PG variant exists (dialect-neutral or
- * SQL-Server-only apps). On SQL Server, always use the declared directory.
- * Files are read from the app's source.
+ * back to the declared directory only when no PG variant exists (NotFound or empty).
+ * Any other failure (corrupt archive, size limit, auth, network) is returned directly.
+ * On SQL Server, always use the declared directory.
  */
 async function DownloadAppMigrations(
   manifest: MJAppManifest,
@@ -3172,24 +3262,15 @@ async function DownloadAppMigrations(
   const isPG = context.DatabaseProvider.Dialect.PlatformKey === 'postgresql';
 
   if (isPG) {
-    let end = baseDir.length;
-    while (end > 0 && baseDir.charCodeAt(end - 1) === 47) {
-      end--;
-    }
-    const pgDir = `${baseDir.slice(0, end)}-pg`;
+    const pgDir = `${TrimTrailingSlashes(baseDir)}-pg`;
     const pgResult = await source.CopySqlDirectory(pgDir, manifest.version, tempDir);
-    // Use the PG-specific set only if it exists AND has files; otherwise fall
-    // back to the declared directory (a 404 yields Success:false, an empty dir
-    // yields Success:true with no files — both mean "no PG variant here").
-    //
-    // The source's app name (`manifest.name`, set by `ForManifest`) matters MORE here than
-    // anywhere else: this probe reads a 404 as "no PG variant", so a ref that does not exist is
-    // indistinguishable from a repo that ships no `-pg` set. Without the app name, a
-    // package-tagged monorepo app's PG migrations are skipped silently on this line before the
-    // declared directory fails loudly on the next one.
     if (pgResult.Success && (pgResult.Files?.length ?? 0) > 0) {
       return pgResult;
     }
+    if (!pgResult.Success && !pgResult.NotFound) {
+      return pgResult;
+    }
+    ClearDirectoryContents(tempDir);
   }
 
   return source.CopySqlDirectory(baseDir, manifest.version, tempDir);
@@ -3398,9 +3479,18 @@ async function HandlePackageInstallation(
   const prefix = manifest.packages?.prefix;
   if (prefix) {
     const bareVersion = packageVersion ?? manifest.version;
-    const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
-    if (updatedCount > 0) {
-      context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+    try {
+      const updatedCount = BumpPrefixedDependencies(context.RepoRoot, prefix, bareVersion);
+      if (updatedCount > 0) {
+        context.Callbacks?.OnProgress?.('Packages', `Bumped ${updatedCount} workspace package.json file(s) with prefix '${prefix}' to ${bareVersion}`);
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        Success: false,
+        PackageJsonUpdated: true,
+        ErrorMessage: `Failed to update workspace dependencies with prefix '${prefix}': ${message}`,
+      };
     }
   }
 

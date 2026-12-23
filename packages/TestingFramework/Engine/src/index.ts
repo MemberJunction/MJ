@@ -17,7 +17,14 @@ export * from './drivers/PromptEvalDriver';
 export * from './drivers/DecisionEvalDriver';
 export * from './drivers/PinnedDecisionRunner';
 export * from './drivers/RubricCalibrationTestDriver';
+export * from './drivers/RecordedReplayDriver';
 export * from './drivers/calibration';
+
+// Replay & Run Tape
+export * from './replay';
+
+// Remote Operations
+export * from './operations/TestingInspectEvidenceServerOperation';
 
 // Oracle interface and implementations
 export * from './oracles/IOracle';

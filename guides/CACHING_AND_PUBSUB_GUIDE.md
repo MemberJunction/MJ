@@ -2265,8 +2265,16 @@ answered as a cache miss when they lose, logged at most once per ten seconds. Wr
 invalidations are not timed out; that is also why this is not ioredis's client-wide `commandTimeout`.
 `GetIndexGroupKeys` is asked by saves to find the slots peer servers wrote, so when it times out the
 command is left running and the slots it returns are removed once Redis answers: a stall delays that
-invalidation rather than dropping it. A command that fails outright answers "none", and those peer
-slots last until their TTL.
+invalidation rather than dropping it. When a mutation or index-group lookup fails while disconnected
+or due to a transient Redis error, the provider tracks bounded dirty keys, index groups, and
+categories (default caps: 1,000 keys, 256 groups, 64 categories — escalating to a category clear or
+cache-category flush on overflow) and replays those deletions to Redis before allowing affected reads
+to hit again; other keys keep answering. A notification that fails to publish is replayed the same
+way. Connected transient failures retry with exponential backoff and issue surgical
+invalidations without dropping the full local cache. After a disconnect, a replay that Redis refuses
+flushes the local cache once, however often it is retried, and the replay that succeeds flushes it
+again, because entries cached in between may have missed peer events. That replay also advances the
+shared epoch and broadcasts peer invalidations.
 
 **Reconnection never gives up.** The ceiling is on the delay between attempts
 (`maxRetryDelayMs`, default 30s), not on the number of attempts. Setting `maxRetries` reinstates a
@@ -2284,10 +2292,10 @@ provider.OnConnectionRestored(() => health.markCacheUp());
 provider.OnReconciliationRequired(() => myEngine.flushEverythingItHolds());
 ```
 
-These are the primary signal **because logging cannot carry it in production**: `LogStatus` and
-`LogStatusEx` are both suppressed when `GetProductionStatus()` is true, so the lifecycle messages
-never reach a deployed log pipeline. Loss and recovery are therefore also logged on the error
-channel, which does survive.
+These are the primary signal because `LogStatus` and default `LogStatusEx` calls are suppressed
+when `GetProductionStatus()` is true (unless `includeInProduction: true` is passed explicitly), so
+ordinary status messages do not reach a deployed log pipeline. Loss and recovery are therefore also
+logged on the error channel, which does survive.
 
 ### Immediately after a reconnect
 
@@ -2302,9 +2310,16 @@ shared-cache mutation, carried on every `CacheChangedEvent` as `Epoch`, and comp
 | On reconnect | What happens |
 |---|---|
 | Epoch unchanged | **The local cache is KEPT.** Nothing was invalidated anywhere while this process was away, so what it holds is still valid. |
-| Epoch advanced | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
+| Epoch unchanged, but a refused replay already flushed during this outage | **Flush again.** Entries cached between that flush and the reconnect are not trusted. |
+| Epoch moved only by this process's own writes | **The local cache is KEPT.** |
+| Epoch advanced otherwise | **Everything local is dropped** and re-warmed — this process cannot know *what* it missed. |
 | This process mutated while disconnected | The epoch is bumped so **siblings** flush too, and this process flushes as well. |
 | The epoch cannot be read | **Flush.** If correctness cannot be established, the safe answer is the expensive one. |
+
+A process compares Redis against the epoch it is **caught up to**, not the highest one it has seen. An
+event received on a live subscription moves that point; its own write moves it only when the write is
+the very next epoch. Otherwise a write made while just the subscription was down would hide a sibling's
+change that never arrived.
 
 The first row is the reason the counter exists. A blind flush-on-every-reconnect is also correct, but
 it throws away a valid cache every time a connection blips.
@@ -2632,10 +2647,12 @@ mechanisms available (`BaseEngine` property configs, a `LocalCacheManager` chang
 periodic staleness check). A cache with none of those is stale from the first write on any other
 server, and no amount of testing in one process will show it.
 
-## Further Reading
-
+## Related Guides & Package References
 - [`packages/MJCore/README.md`](../packages/MJCore/readme.md) — Core framework overview
 - [`packages/RedisProvider/README.md`](../packages/RedisProvider/README.md) — Redis provider setup
 - [`packages/GraphQLDataProvider/README.md`](../packages/GraphQLDataProvider/README.md) — Client-side data provider
 - [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Server configuration
 - [`guides/DASHBOARD_BEST_PRACTICES.md`](DASHBOARD_BEST_PRACTICES.md) — Dashboard patterns including engine caching
+- [Server Scaling & Pluggable Broadcast Architecture](SERVER_SCALING_AND_BROADCAST_ARCHITECTURE.md) — Multi-replica cache invalidation and broadcast adapters
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Keeping engines warm and avoiding idle DB wake-ups
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — How invalidation events travel between server and client

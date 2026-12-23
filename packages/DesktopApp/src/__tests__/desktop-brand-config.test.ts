@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
     DEFAULT_DESKTOP_BRAND_DISPLAY_NAME,
     DEFAULT_DESKTOP_BRAND_SCHEME,
+    NormalizeDesktopExplorerUrl,
     ResolveDesktopRuntimeBrandBundle,
     SanitizeDesktopRuntimeBrandConfig,
 } from '../main/desktop-brand-config.js';
@@ -480,5 +481,87 @@ describe('Slice 3A: DesktopApp MJ_BRAND_CONFIG & app://mj-shell/brand-config.jso
         } finally {
             booted.Dispose();
         }
+    });
+
+    it('normalizes and validates api.explorerUrl and api.allowedExplorerOrigins fail-closed', () => {
+        expect(NormalizeDesktopExplorerUrl('https://App.Acme.org/')).toBe('https://app.acme.org');
+        expect(NormalizeDesktopExplorerUrl('https://app.acme.org/explorer/')).toBe('https://app.acme.org/explorer');
+        expect(NormalizeDesktopExplorerUrl('http://localhost:4201/')).toBe('http://localhost:4201');
+        expect(NormalizeDesktopExplorerUrl('http://127.0.0.1:4201')).toBe('http://127.0.0.1:4201');
+        expect(NormalizeDesktopExplorerUrl('http://[::1]:4201/')).toBe('http://[::1]:4201');
+
+        expect(NormalizeDesktopExplorerUrl('http://app.acme.org')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('https://user:pass@app.acme.org')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('https://@app.acme.org')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('https://*.acme.org')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('https://app.acme.org?foo=1')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('https://app.acme.org#top')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('javascript:alert(1)')).toBeNull();
+        expect(NormalizeDesktopExplorerUrl('app://mj-shell')).toBeNull();
+
+        const valid = SanitizeDesktopRuntimeBrandConfig({
+            slug: 'acme-hub',
+            displayName: 'Acme Hub',
+            api: {
+                defaultServerUrl: 'https://api.acme.org/graphql',
+                allowServerSwitching: false,
+                authDiscoveryMode: 'catalog',
+                explorerUrl: 'https://App.Acme.org/',
+                allowedExplorerOrigins: [
+                    'https://app.acme.org/',
+                    'https://APP.acme.org',
+                    'http://localhost:4201/',
+                    'http://insecure.acme.org',
+                    'https://*.acme.org',
+                    'https://user:pass@app.acme.org',
+                    'https://app.acme.org?x=1',
+                    'https://app.acme.org/with-path',
+                ],
+            },
+        });
+        expect(valid.api.explorerUrl).toBe('https://app.acme.org');
+        expect(valid.api.allowedExplorerOrigins).toEqual([
+            'https://app.acme.org',
+            'http://localhost:4201',
+        ]);
+
+        // Fail-closed: explicit allowedExplorerOrigins with only invalid/wildcard entries stays [] (NOT undefined)
+        const invalid = SanitizeDesktopRuntimeBrandConfig({
+            api: {
+                explorerUrl: 'http://insecure.acme.org',
+                allowedExplorerOrigins: ['https://*.acme.org', 'javascript:alert(1)'],
+            },
+        });
+        expect(invalid.api.explorerUrl).toBeUndefined();
+        expect(invalid.api.allowedExplorerOrigins).toEqual([]);
+
+        // Fail-closed: valid explorerUrl is dropped when explicit allowedExplorerOrigins had zero valid entries
+        const validExplorerWithAllInvalidAllowlist = SanitizeDesktopRuntimeBrandConfig({
+            api: {
+                explorerUrl: 'https://app.acme.org',
+                allowedExplorerOrigins: ['https://*.acme.org'],
+            },
+        });
+        expect(validExplorerWithAllInvalidAllowlist.api.explorerUrl).toBeUndefined();
+        expect(validExplorerWithAllInvalidAllowlist.api.allowedExplorerOrigins).toEqual([]);
+
+        // Omitted allowedExplorerOrigins stays undefined and preserves a valid explorerUrl
+        const omittedAllowlist = SanitizeDesktopRuntimeBrandConfig({
+            api: {
+                explorerUrl: 'https://app.acme.org/',
+            },
+        });
+        expect(omittedAllowlist.api.explorerUrl).toBe('https://app.acme.org');
+        expect(omittedAllowlist.api.allowedExplorerOrigins).toBeUndefined();
+
+        // Fail-closed: drops explorerUrl when outside allowedExplorerOrigins
+        const outsideAllowlist = SanitizeDesktopRuntimeBrandConfig({
+            api: {
+                explorerUrl: 'https://other.acme.org',
+                allowedExplorerOrigins: ['https://app.acme.org'],
+            },
+        });
+        expect(outsideAllowlist.api.explorerUrl).toBeUndefined();
+        expect(outsideAllowlist.api.allowedExplorerOrigins).toEqual(['https://app.acme.org']);
     });
 });

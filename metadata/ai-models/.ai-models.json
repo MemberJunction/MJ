@@ -1560,8 +1560,8 @@
             "ID": "2ABC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.395Z",
-            "checksum": "2a56d90d715ac98b20f8e7d1f16ea3dba8ef436bb6c1cf29be0d2ffb29e2a118"
+            "lastModified": "2026-12-22T19:05:21.620Z",
+            "checksum": "d5b3a6d5540bb1977b592f3bf7004fdec5e4a15b6888f64cd825592174493a59"
           }
         },
         {
@@ -1822,8 +1822,8 @@
             "ID": "2BBC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.396Z",
-            "checksum": "2a56d90d715ac98b20f8e7d1f16ea3dba8ef436bb6c1cf29be0d2ffb29e2a118"
+            "lastModified": "2026-12-22T19:05:21.627Z",
+            "checksum": "cd3a6790808178c114f57740a6ff02c947f7c20e5f980a307d35beac199b8892"
           }
         },
         {
@@ -1882,8 +1882,8 @@
             "ID": "2CBC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.397Z",
-            "checksum": "2a56d90d715ac98b20f8e7d1f16ea3dba8ef436bb6c1cf29be0d2ffb29e2a118"
+            "lastModified": "2026-12-22T19:05:21.632Z",
+            "checksum": "48ebb53256186519fe125c8235bba8ac033b63364774864b21ae4115fbacb4d5"
           }
         },
         {
@@ -1942,8 +1942,8 @@
             "ID": "3DBC433E-F36B-1410-867F-007B559E242F"
           },
           "sync": {
-            "lastModified": "2026-01-28T22:07:14.398Z",
-            "checksum": "3ef0da3743fe451d86dba81f17c99ab4e36ae8c8ec4594cf08129734314fd92c"
+            "lastModified": "2026-12-22T19:05:21.637Z",
+            "checksum": "b91ff2dfa5772f38ed44d7764f382667c8de1c137ce6ec3e679a5bc86a8750cb"
           }
         },
         {
@@ -12935,7 +12935,7 @@
     "fields": {
       "Name": "MiniMax-M2.5",
       "PowerRank": 20,
-      "Description": "MiniMax's frontier MoE model released February 12, 2026. 230B total parameters (10B active) with 204K token context window and 128K output capacity. Achieves 80.2% on SWE-bench Verified, comparable to Claude Opus on coding benchmarks. Features built-in chain-of-thought reasoning (<think> tags), function calling, and agentic tool use. Extensively trained with RL across hundreds of thousands of real-world environments. Open-weights under MIT license.",
+      "Description": "MiniMax's frontier MoE model released February 12, 2026. 230B total parameters (10B active) with 204K token context window and 128K output capacity. Achieves 80.2% on SWE-bench Verified, comparable to Claude Opus on coding benchmarks. Features built-in chain-of-thought reasoning (<think> tags), function calling, and agentic tool use. Extensively trained with RL across hundreds of thousands of real-world environments. Open-weights under MIT license. MiniMax retired MiniMax-M2.5 on its own pay-as-you-go API on 2026-11-18 (recommended replacement: MiniMax-M3 / M3.1 Flash); the open weights remain available on OpenRouter and Fireworks.ai.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -12976,7 +12976,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.5",
             "MaxInputTokens": 204800,
@@ -12990,8 +12990,8 @@
             "ID": "D064C8B1-A247-4728-9E00-140820612ACD"
           },
           "sync": {
-            "lastModified": "2026-02-27T20:01:06.017Z",
-            "checksum": "c95d249148d86711a4a1c99e36890a7419dc9cf375c2ff5c939675751dbfc5a5"
+            "lastModified": "2026-12-22T19:05:21.736Z",
+            "checksum": "ae446a791ff0cf717a50d8fdb87bb13403c8dd76f14d827e2eabe30da63a1c1c"
           }
         },
         {
@@ -13052,14 +13052,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-02-12T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.5 pricing on MiniMax as of February 2026. 230B MoE model (10B active) with 204K context and 128K output. Cached input available at $0.03/1M tokens.",
+            "Comments": "MiniMax-M2.5 pricing on MiniMax as of February 2026. 230B MoE model (10B active) with 204K context and 128K output. Cached input available at $0.03/1M tokens. EXPIRED 2026-11-18: MiniMax retired the M2.5 family on its pay-as-you-go API (closed to new users 2026-10-19). Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -13067,8 +13068,8 @@
             "ID": "0441C917-DD13-4978-893A-BA0AA82EB1FB"
           },
           "sync": {
-            "lastModified": "2026-06-03T16:00:05.117Z",
-            "checksum": "e0d621fc0f6994a790cfa85da8ca24ad092938632bf3e96c8601f2aeb84dce2f"
+            "lastModified": "2026-12-22T19:05:21.760Z",
+            "checksum": "25be6eb06c831f17f5fab51f99177c975559af6c8a9ce14a6637747eb1bf58aa"
           }
         },
         {
@@ -13125,17 +13126,17 @@
       "ID": "4E731CAA-9765-41DD-A6CB-F68945561753"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:39.082Z",
-      "checksum": "395c27fe30a509799b741b3b969b8c054548ccf8536e796ed67698a7a909fc78"
+      "lastModified": "2026-12-22T19:05:21.440Z",
+      "checksum": "c6f8b46e8abc8d55c74132527405de29d8c27acbb61345ab3ee69102e746d6eb"
     }
   },
   {
     "fields": {
       "Name": "MiniMax-M2.5-highspeed",
       "PowerRank": 20,
-      "Description": "MiniMax's high-speed variant of M2.5, identical in capability but optimized for ~100 tokens/sec output (vs ~60 tps for standard M2.5). Same 230B MoE architecture (10B active) with 204K context and 128K output. Ideal for latency-sensitive agentic workflows where rapid iteration matters. 2x the price of standard M2.5 but still very cost-effective for frontier-class performance.",
+      "Description": "MiniMax's high-speed variant of M2.5, identical in capability but optimized for ~100 tokens/sec output (vs ~60 tps for standard M2.5). Same 230B MoE architecture (10B active) with 204K context and 128K output. Ideal for latency-sensitive agentic workflows where rapid iteration matters. 2x the price of standard M2.5 but still very cost-effective for frontier-class performance. RETIRED 2026-11-18: MiniMax retired the M2.5 family on its pay-as-you-go API, and MiniMax was the only provider serving the highspeed variant.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 10,
       "CostRank": 4,
       "InheritTypeModalities": true,
@@ -13174,7 +13175,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.5-highspeed",
             "MaxInputTokens": 204800,
@@ -13188,8 +13189,8 @@
             "ID": "F0D3DA50-89B7-47AA-8B7B-58820FB3BBBD"
           },
           "sync": {
-            "lastModified": "2026-02-27T20:01:06.071Z",
-            "checksum": "bd360fdcc3d7f767f5c1d84aa50d2ab155ac9dd4bb7018fd2d723b9a4361d2a2"
+            "lastModified": "2026-12-22T19:05:21.768Z",
+            "checksum": "122535b79bdcd5fd209ee1227497f429bafa0742dcac8635b1984f5834212a27"
           }
         }
       ],
@@ -13199,14 +13200,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-02-12T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.6,
             "OutputPricePerUnit": 2.4,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.5-highspeed pricing on MiniMax as of February 2026. 2x standard M2.5 pricing for ~100 tps output speed (vs ~60 tps standard). Same model capability, optimized for low-latency inference.",
+            "Comments": "MiniMax-M2.5-highspeed pricing on MiniMax as of February 2026. 2x standard M2.5 pricing for ~100 tps output speed (vs ~60 tps standard). Same model capability, optimized for low-latency inference. EXPIRED 2026-11-18: MiniMax retired the M2.5 family, including MiniMax-M2.5-highspeed, on its pay-as-you-go API. Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -13214,8 +13216,8 @@
             "ID": "66D273F8-BDB7-44C5-9986-BE4E36A68E53"
           },
           "sync": {
-            "lastModified": "2026-06-03T16:00:05.119Z",
-            "checksum": "88e401667a364b5365ba303dc5ec18751d9f2370c36721f484ff090ad51dcc0a"
+            "lastModified": "2026-12-22T19:05:21.773Z",
+            "checksum": "5b5daf6be47bfbef250c56db0f40862894e398eebb310c77bbe58b8b69bed59f"
           }
         }
       ]
@@ -13224,8 +13226,8 @@
       "ID": "6D185CAB-A4C0-4B5F-AC34-6C922CE6F1A8"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:39.089Z",
-      "checksum": "1bf8a816d3f624246edaf5a3a23e56ee5479e7b553ce56247c59f1ccde3e29ba"
+      "lastModified": "2026-12-22T19:05:21.451Z",
+      "checksum": "4cd8233639f7ca27a67293fdb4eb9e21a1e4cbf1a855bac8a936310efc9a624c"
     }
   },
   {
@@ -15171,7 +15173,7 @@
     "fields": {
       "Name": "Gemini 3.1 Flash TTS",
       "PowerRank": 10,
-      "Description": "Google's expressive text-to-speech model (Preview, April 15, 2026). Supports 70+ languages, 200+ expressive audio tags for vocal style/pace/delivery control, native multi-speaker dialogue, and scene direction. 8,192 input tokens text, 16,384 output tokens audio. All audio watermarked with SynthID. Elo score 1,211 on Artificial Analysis TTS leaderboard. Knowledge cutoff January 2025.",
+      "Description": "Google's expressive text-to-speech model (Preview, April 15, 2026). Supports 70+ languages, 200+ expressive audio tags for vocal style/pace/delivery control, native multi-speaker dialogue, and scene direction. 8,192 input tokens text, 16,384 output tokens audio. All audio watermarked with SynthID. Elo score 1,211 on Artificial Analysis TTS leaderboard. Knowledge cutoff January 2025. Scheduled for shutdown on the Gemini API no earlier than January 30, 2027 (moved from an earlier December 2026 date); Google names gemini-3.8-flash-tts or gemini-3.8-flash-lite-tts as replacements. Source: https://ai.google.dev/gemini-api/docs/deprecations",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=TTS",
       "IsActive": true,
       "SpeedRank": 10,
@@ -15302,8 +15304,8 @@
       "ID": "B7CF86E7-F3AF-4A15-9A7D-D038D7D36EFB"
     },
     "sync": {
-      "lastModified": "2026-04-20T23:52:27.407Z",
-      "checksum": "d605a079a0d76bd88ca766b8c5a2a65cfe2cac6fc4d728df7f0421ff1e1bea9a"
+      "lastModified": "2026-12-22T19:05:21.457Z",
+      "checksum": "e5aa3bf6ec551028bfb5fcfb367433ffe1c5d391b9fbe8e2a7f768ecad40e39f"
     }
   },
   {
@@ -15437,7 +15439,7 @@
     "fields": {
       "Name": "MiniMax-M2.7",
       "PowerRank": 21,
-      "Description": "MiniMax's frontier self-evolving MoE model (March 18, 2026). 228B total parameters in a Mixture-of-Experts architecture with native chain-of-thought reasoning (no separate thinking variant). 196K token context, 128K output capacity. Supports image input and function calling. Ranks #1 on Artificial Analysis Intelligence Index (score 50). Benchmarks: 56.2% SWE-Pro, 57.0% Terminal Bench 2, 1495 ELO on GDPval-AA. Open-weights released April 12, 2026. Direct successor to M2.5.",
+      "Description": "MiniMax's frontier self-evolving MoE model (March 18, 2026). 228B total parameters in a Mixture-of-Experts architecture with native chain-of-thought reasoning (no separate thinking variant). 196K token context, 128K output capacity. Supports image input and function calling. Ranks #1 on Artificial Analysis Intelligence Index (score 50). Benchmarks: 56.2% SWE-Pro, 57.0% Terminal Bench 2, 1495 ELO on GDPval-AA. Open-weights released April 12, 2026. Direct successor to M2.5. MiniMax retired MiniMax-M2.7 on its own pay-as-you-go API on 2026-11-18 (recommended replacement: MiniMax-M3 / M3.1 Flash); the open weights remain available on OpenRouter and Fireworks.ai.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 8,
@@ -15479,7 +15481,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "Priority": 0,
-            "Status": "Active",
+            "Status": "Inactive",
             "DriverClass": "MiniMaxLLM",
             "APIName": "MiniMax-M2.7",
             "MaxInputTokens": 196608,
@@ -15493,8 +15495,8 @@
             "ID": "6F2BA169-046D-40D3-BFAF-F5446CD331A0"
           },
           "sync": {
-            "lastModified": "2026-04-20T23:52:33.740Z",
-            "checksum": "fd625e19b381f72ecb439aafb0d4e1f04aa4cc7b6dc4f0b069f55d7c1a0785d9"
+            "lastModified": "2026-12-22T19:05:22.060Z",
+            "checksum": "8a39d86be5dfff67554630d3e500b6987a5cf364238f8933f213dbb9f6b0ee9f"
           }
         },
         {
@@ -15555,14 +15557,15 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=MiniMax",
             "StartedAt": "2026-03-18T00:00:00.000Z",
-            "Status": "Active",
+            "EndedAt": "2026-11-18T00:00:00.000Z",
+            "Status": "Expired",
             "Currency": "USD",
             "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
             "InputPricePerUnit": 0.3,
             "OutputPricePerUnit": 1.2,
             "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
             "ProcessingType": "Realtime",
-            "Comments": "MiniMax-M2.7 pricing on MiniMax direct API as of March 2026. 228B MoE with native chain-of-thought reasoning. Cached input available at $0.06/1M tokens.",
+            "Comments": "MiniMax-M2.7 pricing on MiniMax direct API as of March 2026. 228B MoE with native chain-of-thought reasoning. Cached input available at $0.06/1M tokens. EXPIRED 2026-11-18: MiniMax retired the M2.7 family on its pay-as-you-go API (closed to new users 2026-10-19). Row preserved for historical pricing lookups. Source: https://platform.minimax.io/docs/faq/models",
             "CacheReadPricePerUnit": null,
             "CacheWritePricePerUnit": null
           },
@@ -15570,8 +15573,8 @@
             "ID": "E74896EB-C363-4AD1-8E2C-D561D0174FC3"
           },
           "sync": {
-            "lastModified": "2026-06-03T16:00:05.583Z",
-            "checksum": "95cf8b56de062f07cf14cf8a58c47f7cdafee2b1a77e12c6dbafcb6f99e7bdad"
+            "lastModified": "2026-12-22T19:05:22.066Z",
+            "checksum": "8f7284190e112856103778f4b3573ad0c393a0a1eb8707db91d983a7474f7d59"
           }
         },
         {
@@ -15628,8 +15631,8 @@
       "ID": "35091064-5CD4-41D8-A7E7-1F160F4AE540"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:40.508Z",
-      "checksum": "37eeb41895879879d6b36b446b58661f7ce4a4b5694ac7ee4857ea6b13693570"
+      "lastModified": "2026-12-22T19:05:21.784Z",
+      "checksum": "5c2d51a9f81f8c3ed10a95e3101e5212de2aa35010439d90fb90ab0d0a3802bf"
     }
   },
   {
@@ -16745,7 +16748,7 @@
     "fields": {
       "Name": "Kimi K2.6",
       "PowerRank": 18,
-      "Description": "Moonshot AI's open-weight flagship coding and agent model, released April 20, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, native INT4 quantization, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window with output ceiling matching the context. Multimodal (text/image/video in, text out). Top open-weights performer on the Artificial Analysis Intelligence Index (54). Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. Strong long-horizon coding and multi-agent orchestration with agent swarm scaling to hundreds of parallel sub-agents.",
+      "Description": "Moonshot AI's open-weight flagship coding and agent model, released April 20, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, native INT4 quantization, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window with output ceiling matching the context. Multimodal (text/image/video in, text out). Top open-weights performer on the Artificial Analysis Intelligence Index (54). Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. Strong long-horizon coding and multi-agent orchestration with agent swarm scaling to hundreds of parallel sub-agents. DEPRECATED on the Moonshot API: closed to new users since 2026-11-01, and Moonshot plans to retire all K2-series models by the end of December 2026 (no exact day published). Migrate to Kimi K3 / K3.1 Pro.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -16787,7 +16790,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Moonshot AI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "MoonshotLLM",
             "APIName": "kimi-k2.6",
             "MaxInputTokens": 262144,
@@ -16806,8 +16809,8 @@
             "ID": "68FC8051-B204-4960-A113-33F448A68E66"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:41.329Z",
-            "checksum": "3a0a8b9b6a43f0885101ec7e009a44707b1112d07f72dc1a5316afcb85c38b14"
+            "lastModified": "2026-12-22T19:05:22.074Z",
+            "checksum": "9a518317bae59d63b15d7800ad6b44a1033034abdca1bc10c8f4dbbcf599e74c"
           }
         },
         {
@@ -16865,8 +16868,8 @@
       "ID": "90456F5D-3603-4A93-ACB6-86F06A657AAA"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:40.495Z",
-      "checksum": "f19da947a271561e09e4560f77457c68baea60512063d6859486bf5f198d0c8d"
+      "lastModified": "2026-12-22T19:05:21.794Z",
+      "checksum": "a943ae570af2b2e7a3a2333262780cb750118ae0f1486945dea45350678c8cce"
     }
   },
   {
@@ -17535,9 +17538,9 @@
     "fields": {
       "Name": "GPT Realtime 2",
       "PowerRank": 11,
-      "Description": "OpenAI's second-generation speech-to-speech voice model (May 7, 2026). GPT-5-class reasoning surfaced through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool calls, spoken preambles, and recovery on failed tasks. 128K token context (4x the predecessor). Multi-channel pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input, $24/M text output, $5/M image input. Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
+      "Description": "DEPRECATED 2026-12-01: OpenAI deprecated gpt-realtime-2 with shutdown scheduled June 1, 2027 (https://developers.openai.com/api/docs/deprecations). Migrate to GPT Realtime 2.1 (gpt-realtime-2.1). Original description: OpenAI's second-generation speech-to-speech voice model (May 7, 2026). GPT-5-class reasoning surfaced through the audio modality with five reasoning effort levels (minimal/low/medium/high/xhigh, default low), parallel tool calls, spoken preambles, and recovery on failed tasks. 128K token context (4x the predecessor). Multi-channel pricing: $32/M audio input ($0.40 cached), $64/M audio output, $4/M text input, $24/M text output, $5/M image input. Streaming full-duplex realtime model driven via BaseRealtimeModel (DriverClass OpenAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 8,
       "InheritTypeModalities": true,
@@ -17625,8 +17628,8 @@
       "ID": "562BA6F2-9D4C-4CBF-8865-4A97EEA0F14C"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:22.719Z",
-      "checksum": "bc837aa91442b450b3400e2ed29ce55a7f496ffda5b0c2d5af602fd1f553021a"
+      "lastModified": "2026-12-22T19:05:21.464Z",
+      "checksum": "1caed10d91195a5e08ee6deafd2581339b481d2f730d3d36c759aea2a34a4c10"
     }
   },
   {
@@ -20014,9 +20017,9 @@
     "fields": {
       "Name": "AssemblyAI Voice Agent",
       "PowerRank": 9,
-      "Description": "AssemblyAI's Voice Agent API (launched April 2026) \u2014 a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update \u2014 no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
+      "Description": "DEPRECATED: AssemblyAI retires the hosted Voice Agent API on February 1, 2027. Migrate to AssemblyAI Voice (assemblyai-stt-3-7-realtime-agent). Original description: AssemblyAI's Voice Agent API (launched April 2026) \u2014 a single-websocket speech-to-speech stack treated as a realtime model: Universal-3 Pro streaming ASR, server-side turn detection and barge-in, LLM reasoning, JSON-Schema tool calling, and conversational TTS (30+ voices, 6 languages). Per-session prompt/tool/voice/turn-detection config is supplied natively via session.update \u2014 no server-side agent object to manage. Flat $4.50/session-hour billing (no token usage events). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass AssemblyAIRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 5,
       "InheritTypeModalities": true
@@ -20050,17 +20053,17 @@
       "ID": "E934CE9A-93DB-4FE3-B806-4144F108E930"
     },
     "sync": {
-      "lastModified": "2026-06-16T01:17:09.484Z",
-      "checksum": "0e7038d9968183d769f1a02ea7af7611201d18fa27c0c5400b2f0444d75b22a4"
+      "lastModified": "2026-12-22T19:05:21.473Z",
+      "checksum": "fb901048f3b1ef9c48b70a3a17f584ed3b075478fb750c87e86f4b29a9ef51c8"
     }
   },
   {
     "fields": {
       "Name": "Grok Voice",
       "PowerRank": 11,
-      "Description": "xAI's Grok Voice Agent API \u2014 a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
+      "Description": "DEPRECATED / SUPERSEDED: First-generation Grok Voice model superseded by Grok Voice Think Fast 2.0 (July 2026) and Grok Voice 3.0 (October 14, 2026; grok-voice-latest points to grok-voice-3.0). Migrate to Grok Voice 3.0. Original description: xAI's Grok Voice Agent API \u2014 a streaming, full-duplex, tool-calling speech-to-speech realtime model. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime, Base64-encoded PCM16 @ 24 kHz audio), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, and RAG. Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime). Superseded by Grok Voice Think Fast 2.0 (announced July 29, 2026); xAI's grok-voice-latest alias resolves to Think Fast 2.0 as of August 5, 2026, while this entry's pinned grok-voice API name continues to serve the prior generation.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 8,
       "CostRank": 5,
       "InheritTypeModalities": true,
@@ -20103,8 +20106,8 @@
       "ID": "19A9861F-1178-437D-941A-A4382B7D5FCA"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:22.761Z",
-      "checksum": "4bb33efe5b0ff178e82cb80d46a8ab5613e070f4905f58e32b254b3f506b4302"
+      "lastModified": "2026-12-22T19:05:21.478Z",
+      "checksum": "eb0763c9fcd401cc8bbef444a8f0d2724207b9ed4dc4a5dde956f08a20ff59ff"
     }
   },
   {
@@ -20167,7 +20170,7 @@
     "fields": {
       "Name": "Kimi K2.7-Code",
       "PowerRank": 18,
-      "Description": "Moonshot AI's coding-specialist successor to Kimi K2.6, released June 12, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window. Purpose-built for software engineering: reports a +21.8 pp gain on Kimi Code Bench v2 over K2.6. Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai.",
+      "Description": "Moonshot AI's coding-specialist successor to Kimi K2.6, released June 12, 2026. 1-trillion-parameter Mixture-of-Experts with 32B active parameters per token, Modified MIT License (open weights on Hugging Face). 256K (262,144) token context window. Purpose-built for software engineering: reports a +21.8 pp gain on Kimi Code Bench v2 over K2.6. Provides OpenAI/Anthropic-compatible API at platform.moonshot.ai. DEPRECATED on the Moonshot API: closed to new users since 2026-11-01, and Moonshot plans to retire all K2-series models by the end of December 2026 (no exact day published). Migrate to Kimi K3 / K3.1 Pro.",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
       "IsActive": true,
       "SpeedRank": 7,
@@ -20209,7 +20212,7 @@
             "ModelID": "@parent:ID",
             "VendorID": "@lookup:MJ: AI Vendors.Name=Moonshot AI",
             "Priority": 1,
-            "Status": "Active",
+            "Status": "Deprecated",
             "DriverClass": "MoonshotLLM",
             "APIName": "kimi-k2.7-code",
             "MaxInputTokens": 262144,
@@ -20228,8 +20231,8 @@
             "ID": "E01B1112-8617-4EF8-8279-F23500033E19"
           },
           "sync": {
-            "lastModified": "2026-09-13T20:06:41.641Z",
-            "checksum": "5d26c9ce3a13adf11800bfe007eca1efb19387302bdb39e39ef893e62b33b73a"
+            "lastModified": "2026-12-22T19:05:22.364Z",
+            "checksum": "d7f4e3ae5fe1c872552c711dac9044d23cd42038155246f42e47efba31bdd4d3"
           }
         },
         {
@@ -20287,8 +20290,8 @@
       "ID": "D1D5D286-9D7F-4FCC-94A3-FCA086970E22"
     },
     "sync": {
-      "lastModified": "2026-09-13T20:06:41.480Z",
-      "checksum": "c6d80ba34aa56f7d031a577e678756549cc1a5e4afa585c91f1949371db4405c"
+      "lastModified": "2026-12-22T19:05:22.092Z",
+      "checksum": "b5629c6364cc832fe14df43044c65c523c6c87da030f445872b87e01a4392b58"
     }
   },
   {
@@ -23911,9 +23914,9 @@
     "fields": {
       "Name": "Grok Voice Think Fast 2.0",
       "PowerRank": 12,
-      "Description": "xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think \u2014 ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
+      "Description": "DEPRECATED 2026-10-14: Per https://docs.x.ai/developers/release-notes, grok-voice-2.0 is deprecated (no shutdown date published yet). Migrate to Grok Voice 3.0 (grok-voice-3.0). Original description: xAI's second-generation speech-to-speech realtime voice model, announced July 29, 2026; the grok-voice-latest alias resolves to it as of August 5, 2026. Reasons while speaking rather than pausing to think \u2014 ~60% fewer reasoning tokens than Think Fast 1.0 at ~0.70s time-to-first-audio. Transcription WER 1.5-2.0x better than dedicated STT (Deepgram Nova 3, ElevenLabs Scribe v2) on xAI's 24-language eval, widening to ~10x in noisy environments; 20+ languages with automatic language detection. OpenAI-Realtime-API compatible (WebSocket endpoint wss://api.x.ai/v1/realtime), so the MJ driver reuses the OpenAI SDK pointed at xAI's base URL. Supports custom function tools plus xAI's built-in web search, X search, collections search, and remote MCP tools. Priced per minute of audio ($0.08/min API list price). Drives the Realtime agent type / Voice Co-Agent via BaseRealtimeModel (DriverClass GrokRealtime).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 9,
       "CostRank": 4,
       "InheritTypeModalities": true,
@@ -24002,8 +24005,8 @@
       "ID": "9E9C9FBD-0092-4873-9D47-D45E3026DDA0"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:23.447Z",
-      "checksum": "4cbe2b24be2f487ebcb70059b4e7837dc5405548e00b2a9c07d3069fef4ea971"
+      "lastModified": "2026-12-22T19:05:21.832Z",
+      "checksum": "2e5d361be5c9648089fc112d652a8acc5cffe95e20b2f7fa63c5b6c98f68b251"
     }
   },
   {
@@ -26371,9 +26374,9 @@
     "fields": {
       "Name": "GPT-Live 1",
       "PowerRank": 14,
-      "Description": "OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 \u03bc-law, and A-law formats with per-minute billing ($0.05/min).",
+      "Description": "DEPRECATED 2026-12-01: OpenAI deprecated gpt-live-1 with shutdown scheduled June 1, 2027 (https://developers.openai.com/api/docs/deprecations). Migrate to GPT-Live 1.1 or GPT-Live 1.2. Original description: OpenAI's GPT-Live 1 speech-to-speech realtime model. Features native full-duplex conversational audio with dual delegation (local and remote reasoning planes) over raw WebSocket and SIP, supporting PCM16, G.711 \u03bc-law, and A-law formats with per-minute billing ($0.05/min).",
       "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
-      "IsActive": true,
+      "IsActive": false,
       "SpeedRank": 10,
       "CostRank": 5,
       "InheritTypeModalities": true,
@@ -26502,8 +26505,8 @@
       "ID": "51F8EF42-316F-41CB-81E9-A63996AD90F7"
     },
     "sync": {
-      "lastModified": "2026-11-10T23:41:22.792Z",
-      "checksum": "48ca06919ffdedee1f6d0266525cbb8da1ea28f497b614ea7956516a82b7c4d8"
+      "lastModified": "2026-12-22T19:05:21.502Z",
+      "checksum": "08582690bb6365fa2abf0d8979222a1aa1d6a247ed4b436a6e20910a1c1f94fb"
     }
   },
   {
@@ -33471,6 +33474,218 @@
   },
   {
     "fields": {
+      "Name": "Gemini Helium",
+      "PowerRank": 27,
+      "Description": "Google's efficiency-optimized Gemini Helium model (gemini-helium, released December 18, 2026), succeeding Gemini 4 Hydrogen for high-volume workflows, parallel subagents, coding, and agentic tasks. Matches or exceeds Gemini 4 Hydrogen quality using over 40% fewer output tokens with high throughput and lower latency. Unified 1,048,576-token context window, 65,536-token synchronous output, multimodal input (text, image, audio, video, PDF), tunable thinking levels (minimal, low, medium, high, xhigh), function calling, and structured JSON outputs. Standard global pricing: $1.50/1M input, $7.50/1M output, $0.075/1M cache read (batch $0.75/$3.75).",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 12,
+      "CostRank": 7,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Gemini 4 Hydrogen",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "A3A3362F-EF0D-420D-B900-7EF338AFF127"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.133Z",
+            "checksum": "ef6d226602de06d06d965a5292f2f0ba86cb37545982834713369adf4bcee8d7"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "GeminiLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7068D362-302A-48A2-9B25-F24C15537F57"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.153Z",
+            "checksum": "f2f8be7192d0136727c2f3afa596ca42e0b04c9afb924308b587b88eadd7aba9"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "791BD081-31C4-4063-8522-B1456E1289DC"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.164Z",
+            "checksum": "3fcf98609ecf65358ac420d771c2812f3292c8752fd039f404e5b38056fb5187"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "VertexLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "BD21830B-F888-47DB-A3B5-142F3C51C843"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.174Z",
+            "checksum": "80f92a709b341670afb9b7e5e9aa3cea168e7ab348fba7c703a70c63164b4ef2"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenRouter",
+            "Priority": 50,
+            "Status": "Active",
+            "DriverClass": "OpenRouterLLM",
+            "APIName": "google/gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "B9369ED9-9492-43AF-82D6-E5487CA00BAB"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.184Z",
+            "checksum": "d7ea7fd286ef5a01afbaa74a318a3270348c61598fde33149fc32d824a500c0d"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Antigravity CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "AntigravityHarnessLLM",
+            "APIName": "gemini-helium",
+            "MaxInputTokens": 1048576,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "6773FC06-958D-4B7F-9A4D-0EA37F42C01A"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.194Z",
+            "checksum": "c5050e93430485c50712fbc9beb35ecc44ada4fd2a2aac20036ce385266008a8"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Google",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Google AI Studio as of 2026-12-18: $1.50/1M input, $7.50/1M output (includes reasoning tokens), $0.075/1M cache read (batch: $0.75/$3.75; non-global regional: $1.65/$8.25). Verified against generativelanguage.googleapis.com/v1beta/models on 2026-12-18.",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "4C349EEC-7319-44B8-83D7-6E72D3C6033D"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.204Z",
+            "checksum": "efa9b705eff1826dcfffbcf79c6551dc79e62d3bdaab7f32df606504a2b57726"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Vertex AI",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 1.5,
+            "OutputPricePerUnit": 7.5,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "Gemini Helium (gemini-helium) standard global pricing on Vertex AI, mirrored at parity with Google direct ($1.50/1M input, $7.50/1M output, $0.075/1M cache read; regional non-global $1.65/$8.25).",
+            "CacheReadPricePerUnit": 0.075,
+            "CacheWritePricePerUnit": null
+          },
+          "primaryKey": {
+            "ID": "A5106F5B-DF19-4863-B942-74AFFD8A4ED2"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.212Z",
+            "checksum": "bac60ecebde03fbb676efb96ed34babf377767bc49fda3b9482b6b33198b85e1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "677D210C-6950-4883-8F7B-83A4A74D645D"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:21.896Z",
+      "checksum": "64c89060795b25168f6296d4cb995417763b1b6e804f913ee7c6850cd0f6bc62"
+    }
+  },
+  {
+    "fields": {
       "Name": "GPT-Live 1.1",
       "PowerRank": 15,
       "Description": "OpenAI's GPT-Live 1.1 speech-to-speech realtime model (released November 19, 2026), the successor to GPT-Live 1 on the same Live API (`v1/live/sessions`). Native full-duplex conversational audio over WebRTC and WebSocket, with more accurate speech transcription and improved pronunciation and accent consistency in multilingual conversations. Uses the same context events and per-minute billing as GPT-Live 1 ($0.05/min active, $0.02/min WebRTC standby); concurrent-session limits are separate from GPT-Live 1.",
@@ -35307,6 +35522,742 @@
     "sync": {
       "lastModified": "2026-12-14T19:03:56.629Z",
       "checksum": "be6bd721c703c233013c8dd5210fb22507d8e32e025f8e80830199a8950f5133"
+    }
+  },
+  {
+    "fields": {
+      "Name": "GPT-Live 1.2",
+      "PowerRank": 16,
+      "Description": "OpenAI's GPT-Live 1.2 full-duplex voice and live video realtime model (released December 18, 2026), succeeding GPT-Live 1.1 on the same Live API (`v1/live/sessions`). Supports concurrent microphone audio and H.264 live video/screen input over WebRTC (toggleable mid-call), the `speech_eagerness` turn-timing parameter (`low`, `medium`, `high`), Instant Connect pre-negotiated WebRTC tickets, and an expanded voice catalog (38 additional voices alongside the legacy 10). Pricing (billed per second): $0.05/min active audio-only, $0.07/min active audio + video (+$0.02/min while video is shared), $0.02/min WebRTC standby; backend delegation model and tool usage billed separately.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=Realtime",
+      "IsActive": true,
+      "SpeedRank": 10,
+      "CostRank": 5,
+      "InheritTypeModalities": false,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=GPT-Live 1.1",
+      "ModelConfiguration": {
+        "Realtime": {
+          "FullDuplex": true,
+          "ConnectionMaxSeconds": 3600,
+          "ReconnectBufferSeconds": 10,
+          "TrustNativeResumption": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": false,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer",
+            "ModelConfiguration": {
+              "Realtime": {
+                "FullDuplex": true
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "F0763F87-9A9B-4FED-94D5-B1FBDE60B3E0"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.231Z",
+            "checksum": "a2f9c947629d79f37348f6b767f5b430c587ae114009a3d1af0e36f591d0a03e"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAILiveRealtime",
+            "APIName": "gpt-live-1.2",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "Realtime": {
+                "FullDuplex": true,
+                "Pricing": {
+                  "VideoInput": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  },
+                  "Standby": {
+                    "Price": 0.02,
+                    "Unit": "Per Minute",
+                    "Currency": "USD"
+                  }
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "CF28F454-4515-4286-AA48-76AF47A48EFC"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.247Z",
+            "checksum": "e8ecafca03e8f3f51d64992f7c75956d266a490307b47abd13d2495f9b5a7896"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=OpenAI",
+            "StartedAt": "2026-12-18T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Minutes",
+            "InputPricePerUnit": 0.05,
+            "OutputPricePerUnit": 0,
+            "CacheReadPricePerUnit": null,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per Minute",
+            "ProcessingType": "Realtime",
+            "Comments": "GPT-Live 1.2 per-minute list pricing (as of 2026-12-18): $0.05/min active audio-only session duration (billed per second). Active audio + video bills $0.07/min (+$0.02/min surcharge only while video is shared, modeled via ModelConfiguration.Realtime.Pricing.VideoInput) and WebRTC standby bills $0.02/min (modeled via ModelConfiguration.Realtime.Pricing.Standby). Backend delegation model and tool usage is billed separately."
+          },
+          "primaryKey": {
+            "ID": "DB7F1A52-FDC1-4BD1-87B0-B84AB6EC4C55"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.263Z",
+            "checksum": "9cc77a1a5e97e02f9783530a0968a1d19a29fcb323f6df2e76194fcc686ff9d9"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "91ABB786-5B7D-40BB-9E66-95BCD52EB522"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.308Z",
+            "checksum": "f8171426b7dc656559fc1d68637c37f797d940b9c5b929773f690788b582a155"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Audio",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "040AD03F-44CF-4F73-A13B-C32BBD76DB26"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.317Z",
+            "checksum": "8d6d666fa5eb5d736786ac5179ba5e83a67e54c5e46e55119f71fa7cb1c4678b"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "EEDBFEBF-CD80-489E-8C5C-1641A846CE74"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.325Z",
+            "checksum": "e62690b66a41bf9d5d5bd30218d3c45f05062f347770a683d15135dca97f803a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Text",
+            "Direction": "Output",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "5584C262-8615-4B4E-8B29-4A2C0D386565"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.332Z",
+            "checksum": "16dd2415bd0f49e0bd34d574f77c77aa96912cbdf9218f57d322995db6f5574a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Video",
+            "Direction": "Input",
+            "IsSupported": true
+          },
+          "primaryKey": {
+            "ID": "BED88C79-8458-4803-8B01-A00875DCF327"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.341Z",
+            "checksum": "c9e1bf2b9193a5fe359ad318bf51e5b32bb73e46ef963fcd636f407877e6a923"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "473CB4C7-560A-4EFA-929A-0F4C4837C15E"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:21.912Z",
+      "checksum": "a8541e836554618d19da2e16eeeebf52f840d92a88262a614a8b547955c87a13"
+    }
+  },
+  {
+    "fields": {
+      "Name": "SubQ Savant 1.5",
+      "PowerRank": 19,
+      "Description": "Subquadratic's ultra-long-context reasoning model featuring a 4M-token (4,194,304) context window with flat-rate pricing ($0.10/1M input, $0.01/1M cached input, $0.50/1M output). Served via SubQ's OpenAI-compatible API (https://api.subq.ai/v1) with native tool calling, structured JSON outputs, streaming with usage accounting, automatic prefix prompt caching, and reasoning effort control.",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 1,
+      "InheritTypeModalities": true,
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": false,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "PrefixPromptCache": true
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "58CCD758-6E0C-419E-9EDB-7A486215575F"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:21.966Z",
+            "checksum": "f28a88595179273b4e19cec8a2136e0c66f4718c5238799a40bcc0ed6982081a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "OpenAICompatibleLLM",
+            "APIName": "subq-savant-1.5",
+            "MaxInputTokens": 4194304,
+            "MaxOutputTokens": 65536,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "OpenAICompatible": {
+                  "FixedTemperature": 1
+                }
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "5CC41C39-72AE-4975-84E4-C9F908DE7F70"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:21.984Z",
+            "checksum": "92c5d135081612d1bae64e57b8875193423d522a4fd4adea33fe180992e3178c"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Subquadratic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 0.1,
+            "OutputPricePerUnit": 0.5,
+            "CacheReadPricePerUnit": 0.01,
+            "CacheWritePricePerUnit": null,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "Comments": "SubQ Savant 1.5 (subq-savant-1.5) pricing on Subquadratic as of December 2026: $0.10/1M input, $0.01/1M cached input (0.1x input, Family B published absolute), $0.50/1M output (reasoning tokens billed as output). Flat pricing across the 4M-token context window; no cache-write charge."
+          },
+          "primaryKey": {
+            "ID": "F0CD9B65-87A3-4343-A583-17E82A6FE7A6"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.030Z",
+            "checksum": "68a6385a677ab02cf4945a00a8e1b86d6f1326e51f891570a278b8a574c146e4"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FF33693E-DEDB-4DFA-9436-4AB8E8263645"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:21.573Z",
+      "checksum": "dfebb97a8c48c9535e9211c28f10823929646122ee13622c0954d0b50c2f29ac"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Opus 5.6",
+      "PowerRank": 28,
+      "Description": "Anthropic's Opus-class flagship, released December 21, 2026 as the successor to Claude Opus 5.5, and the model Anthropic recommends starting with for most workloads. Built for long-running agentic coding and knowledge work: multi-hour autonomous coding agents, large-scale refactoring, complex systems engineering, vision-heavy workflows and computer use. 1M-token context, 128K max output. Adaptive thinking is always on, with an effort setting that defaults to medium. Text and image input, text output; reliable knowledge cutoff October 2026. Forced tool use, prefill and non-default sampling parameters can return a 400 (see the migration guide's request requirements). Requires 30-day data retention unless the organization is eligible for zero data retention; a non-compliant Claude API request returns a 400. Priced at $4/$20 per 1M - the same rate as Opus 5.5 - with cache reads $0.20 (0.05x base input), 5-minute cache writes $5 and 1-hour cache writes $8; Batch API is 50% off. Available on the Claude API, Amazon Bedrock (global.anthropic.claude-opus-5-6), Google Cloud, Microsoft Foundry (Hosted on Anthropic option only) and Claude Platform on AWS (all claude-opus-5-6); the Claude API, Bedrock and Claude Code CLI routes are modelled here. The Bedrock route is seeded at Preview because AWS offers Opus 5.6 to eligible customers only, billed through AWS Marketplace. Retirement not sooner than December 21, 2027. Source: https://platform.claude.com/docs/en/models/opus-5-6/overview",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 8,
+      "CostRank": 9,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Claude Opus 5.5",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "SupportsForcedToolChoice": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "8708A48E-5A05-4DBC-A15E-5B2EDE4604F8"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.544Z",
+            "checksum": "855fe6d2f60967860a8183f7790fefe88ca5d1b5d8efb698e65b239d38b8f014"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "AnthropicLLM",
+            "APIName": "claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7E898CAD-A9BE-425B-80D6-ACA8584CE645"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.554Z",
+            "checksum": "fdb273099a779fee8505606fa5ee744d617e21f5ff1da7d4e1fed170c875d86b"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Preview",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.anthropic.claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "6E396308-681D-474F-B776-113B2C0421B5"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.563Z",
+            "checksum": "af656503172e768dcf5fa0489d4a5a3604bbc8eada2c71568375182d08f1b571"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-opus-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "D4C4B6C2-A888-4274-9CB9-FEF7D672A35F"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.573Z",
+            "checksum": "d40dfa5fe644b9692615dec7b22e8cdd87c81d862cb23fe0042c67a65ef1e82f"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 4,
+            "OutputPricePerUnit": 20,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.2,
+            "CacheWritePricePerUnit": 5,
+            "Comments": "Claude Opus 5.6 launch pricing on Anthropic direct (2026-12-21), from Anthropic's model page: $4/$20 per 1M in/out, cache read $0.20/1M (0.05x base input), 5-minute cache write $5/1M, 1-hour cache write $8/1M (not representable in this schema). Batch API is half rate ($2/$10). Source: https://platform.claude.com/docs/en/models/opus-5-6/overview"
+          },
+          "primaryKey": {
+            "ID": "E6B8E009-8DA8-47C9-856A-5841F3E08573"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.582Z",
+            "checksum": "b25271ef35430c52c667120498e7c12bdfe98987de5020614cac4c02882e6b74"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 4,
+            "OutputPricePerUnit": 20,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.2,
+            "CacheWritePricePerUnit": 5,
+            "Comments": "Claude Opus 5.6 on Amazon Bedrock, global cross-region profile (global.anthropic.claude-opus-5-6): Anthropic list price mirrored onto this route, consistent with every other Claude row for this vendor ($4/$20 per 1M, cache read $0.20, 5-minute cache write $5). AWS's pricing page shows $4/$20 Global and $4.40/$22 US cross-region in search results, but this session could not open it to confirm the model; US cross-region is not modelled. Bedrock access is limited to eligible customers via AWS Marketplace. Sources: Source: https://platform.claude.com/docs/en/models/opus-5-6/overview ; https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-opus-5-6.html"
+          },
+          "primaryKey": {
+            "ID": "E1B06470-3BD1-42CC-9298-3794711F9B3A"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.590Z",
+            "checksum": "72b3574dce20f3af257090f3001caf5c9606e9f484cc57f26ced569d2ab320f4"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "image/jpeg,image/png,image/gif,image/webp",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "B691A62A-047D-4638-999E-87F4894DE5F7"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.597Z",
+            "checksum": "1ddec9afb6a11edbba5f48279bda146ba6d45de97aa9afc4a207c89adcd75a5e"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=File",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "application/pdf",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "07FD02DC-C586-47A7-9858-C1E270C6B192"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.604Z",
+            "checksum": "3b77d9a6f1c579eef20117cdc31dc5639080a3da17720076ceb4fbf776350206"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "FD95D8A4-F0EB-46BE-AD50-3CEDFE02DF6C"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:22.530Z",
+      "checksum": "cc7a43ad15ce001a7176c3d86c2a08c50132a9ca3e10a5d087063206520de0fa"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Sonnet 5.6",
+      "PowerRank": 24,
+      "Description": "Anthropic's Sonnet-class model, released December 21, 2026 as the successor to Claude Sonnet 5.5. Built for well-scoped coding, agent and enterprise workloads: bug fixes, targeted code generation, data analysis, content creation, visual understanding and agentic tool use. 1M-token context, 128K max output. Adaptive thinking is always on, with an effort setting that defaults to medium. Text and image input, text output; reliable knowledge cutoff October 2026. Forced tool use, prefill and non-default sampling parameters can return a 400 (see the migration guide's request requirements). Priced at $2/$10 per 1M - the same rate as Sonnet 5.5 - with cache reads $0.10 (0.05x base input), 5-minute cache writes $2.50 and 1-hour cache writes $4; Batch API is 50% off. Available on the Claude API, Amazon Bedrock (global.anthropic.claude-sonnet-5-6), Google Cloud, Microsoft Foundry and Claude Platform on AWS (all claude-sonnet-5-6); the Claude API, Bedrock and Claude Code CLI routes are modelled here. Retirement not sooner than December 21, 2027. Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview",
+      "AIModelTypeID": "@lookup:MJ: AI Model Types.Name=LLM",
+      "IsActive": true,
+      "SpeedRank": 7,
+      "CostRank": 5,
+      "InheritTypeModalities": true,
+      "PriorVersionID": "@lookup:MJ: AI Models.Name=Claude Sonnet 5.5",
+      "ModelConfiguration": {
+        "LLM": {
+          "SupportsNativeToolCalling": true,
+          "DefaultToNativeToolCalling": true,
+          "NativeControlFlow": "implicit",
+          "NativeToolResults": true,
+          "SupportsForcedToolChoice": false
+        }
+      }
+    },
+    "relatedEntities": {
+      "MJ: AI Model Vendors": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 0,
+            "Status": "Active",
+            "SupportedResponseFormats": "Any",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": false,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Model Developer"
+          },
+          "primaryKey": {
+            "ID": "C07C6C80-E016-4E4D-AAA3-1D7A4A3CCE3E"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.434Z",
+            "checksum": "855fe6d2f60967860a8183f7790fefe88ca5d1b5d8efb698e65b239d38b8f014"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "Priority": 1,
+            "Status": "Active",
+            "DriverClass": "AnthropicLLM",
+            "APIName": "claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "5DC7087C-0FEF-42A2-906C-953829F70E2F"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.443Z",
+            "checksum": "2414256efed308f48c7c16265b982cfd4cc760cf86baefaee0070ae27430a8c6"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "Priority": 5,
+            "Status": "Active",
+            "DriverClass": "BedrockLLM",
+            "APIName": "global.anthropic.claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider",
+            "ModelConfiguration": {
+              "LLM": {
+                "SupportsNativeToolCalling": false
+              }
+            }
+          },
+          "primaryKey": {
+            "ID": "6D5D8E1C-91ED-448A-9531-C778BF4E5518"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.453Z",
+            "checksum": "c9b0e5f95b357ae1294332c471d9e2b1a1ab1dc434cf3d922c97fd7c0b22ed4a"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Claude Code CLI",
+            "Priority": 0,
+            "Status": "Active",
+            "DriverClass": "ClaudeCodeHarnessLLM",
+            "APIName": "claude-sonnet-5-6",
+            "MaxInputTokens": 1000000,
+            "MaxOutputTokens": 128000,
+            "SupportedResponseFormats": "Any, JSON",
+            "SupportsEffortLevel": true,
+            "SupportsStreaming": true,
+            "TypeID": "@lookup:MJ: AI Vendor Type Definitions.Name=Inference Provider"
+          },
+          "primaryKey": {
+            "ID": "7E544275-E904-48FD-8C41-86241A2C7F6F"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.463Z",
+            "checksum": "c71f57777254afed49270fb07f5d597dc6a9d84414ab3ad55382f89ccf995442"
+          }
+        }
+      ],
+      "MJ: AI Model Costs": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Anthropic",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 2,
+            "OutputPricePerUnit": 10,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.1,
+            "CacheWritePricePerUnit": 2.5,
+            "Comments": "Claude Sonnet 5.6 launch pricing on Anthropic direct (2026-12-21), from Anthropic's model page: $2/$10 per 1M in/out, cache read $0.10/1M (0.05x base input), 5-minute cache write $2.50/1M, 1-hour cache write $4/1M (not representable in this schema). Batch API is half rate ($1/$5). Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview"
+          },
+          "primaryKey": {
+            "ID": "AB1AEDCD-56D3-4B39-B55C-4D1935515210"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.478Z",
+            "checksum": "d110b69656e93dca32c3b7d62902dfefcea2307588e417390d1062a47d58c808"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "VendorID": "@lookup:MJ: AI Vendors.Name=Amazon Bedrock",
+            "StartedAt": "2026-12-21T00:00:00.000Z",
+            "Status": "Active",
+            "Currency": "USD",
+            "PriceTypeID": "@lookup:MJ: AI Model Price Types.Name=Tokens",
+            "InputPricePerUnit": 2,
+            "OutputPricePerUnit": 10,
+            "UnitTypeID": "@lookup:MJ: AI Model Price Unit Types.Name=Per 1M Tokens",
+            "ProcessingType": "Realtime",
+            "CacheReadPricePerUnit": 0.1,
+            "CacheWritePricePerUnit": 2.5,
+            "Comments": "Claude Sonnet 5.6 on Amazon Bedrock, global cross-region profile (global.anthropic.claude-sonnet-5-6): Anthropic list price mirrored onto this route, consistent with every other Claude row for this vendor ($2/$10 per 1M, cache read $0.10, 5-minute cache write $2.50). Regional and US cross-region inference is typically priced 10% higher and is not modelled. Sources: Source: https://platform.claude.com/docs/en/models/sonnet-5-6/overview ; https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-anthropic-claude-sonnet-5-6.html"
+          },
+          "primaryKey": {
+            "ID": "A6477D96-CB8B-403F-985B-22F8CE6C911B"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.486Z",
+            "checksum": "365dcb09187c9ad0c26715afe318e5ca3065305ca5563f4666213474a6154fc6"
+          }
+        }
+      ],
+      "MJ: AI Model Modalities": [
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=Image",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "image/jpeg,image/png,image/gif,image/webp",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "3E14EF35-DC7B-4BF6-A6C8-A482B11D9256"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.499Z",
+            "checksum": "1ddec9afb6a11edbba5f48279bda146ba6d45de97aa9afc4a207c89adcd75a5e"
+          }
+        },
+        {
+          "fields": {
+            "ModelID": "@parent:ID",
+            "ModalityID": "@lookup:MJ: AI Modalities.Name=File",
+            "Direction": "Input",
+            "IsSupported": true,
+            "SupportedFormats": "application/pdf",
+            "MaxSizeBytes": 33554432,
+            "MaxCountPerMessage": 5,
+            "Comments": "Matches AnthropicLLM.GetFileCapabilities in packages/AI/Providers/Anthropic/src/models/anthropic.ts."
+          },
+          "primaryKey": {
+            "ID": "136A5EA7-4DD2-474D-94FF-D44508FD5A04"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:22.508Z",
+            "checksum": "3b77d9a6f1c579eef20117cdc31dc5639080a3da17720076ceb4fbf776350206"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "20AB8BCC-1271-454F-AEF8-4E84D5FE55AC"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:22.410Z",
+      "checksum": "20ef2c04f88a623991a99f1e0cd3526f00107f71437cf16dc9f125f3a1d5081c"
     }
   }
 ]

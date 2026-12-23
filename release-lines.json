@@ -1,7 +1,7 @@
 {
   "$schema": "./ci/release-lines.schema.json",
   "edge": {
-    "newest": "6.3.0-edge.6",
+    "newest": "6.3.0-edge.7",
     "releases": {
       "6.1.0-edge.0": {
         "dbImpact": "schema"
@@ -74,6 +74,9 @@
       },
       "6.3.0-edge.6": {
         "dbImpact": "schema"
+      },
+      "6.3.0-edge.7": {
+        "dbImpact": "schema"
       }
     }
   },
@@ -105,7 +108,7 @@
     "5.51": {
       "status": "maintenance",
       "certifiedBuild": "5.51.0",
-      "newest": "5.51.9",
+      "newest": "5.51.11",
       "candidateDate": "2026-07-31",
       "certifiedDate": "2026-08-14",
       "supportEnds": "2027-02-14",
@@ -137,6 +140,12 @@
         },
         "5.51.9": {
           "dbImpact": "none"
+        },
+        "5.51.10": {
+          "dbImpact": "metadata"
+        },
+        "5.51.11": {
+          "dbImpact": "metadata"
         }
       },
       "scorecard": "certifications/5.51.0.md"
@@ -144,7 +153,7 @@
     "6.1": {
       "status": "maintenance",
       "certifiedBuild": "6.1.4",
-      "newest": "6.1.12",
+      "newest": "6.1.14",
       "candidateDate": "2026-09-11",
       "certifiedDate": "2026-09-28",
       "supportEnds": "2027-01-28",
@@ -188,6 +197,12 @@
         },
         "6.1.12": {
           "dbImpact": "none"
+        },
+        "6.1.13": {
+          "dbImpact": "metadata"
+        },
+        "6.1.14": {
+          "dbImpact": "metadata"
         }
       },
       "scorecard": "certifications/6.1.3.md"
@@ -195,7 +210,7 @@
     "6.2": {
       "status": "certified",
       "certifiedBuild": "6.2.2",
-      "newest": "6.2.6",
+      "newest": "6.2.8",
       "candidateDate": "2026-11-04",
       "certifiedDate": "2026-11-23",
       "supportEnds": "2027-03-23",
@@ -221,6 +236,12 @@
         },
         "6.2.6": {
           "dbImpact": "none"
+        },
+        "6.2.7": {
+          "dbImpact": "metadata"
+        },
+        "6.2.8": {
+          "dbImpact": "metadata"
         }
       },
       "scorecard": "certifications/6.2.1.md"

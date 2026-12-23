@@ -27,6 +27,7 @@ import {
     UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
 } from '../graph/GraphEngine';
 import { GraphAccessPolicyRegistry } from '../graph/GraphAccessPolicy';
+import { HasCustomGraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider';
 import { CoerceEffectiveDate, IsConceptEffectiveAsOf, ResolveEffectiveAsOfDate } from '../graph/EffectiveDateFilter';
 import { RenderCanonDocumentMarkdown, type CanonDocumentOptions } from '../graph/CanonDocumentRenderer';
 import {
@@ -599,6 +600,7 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         }
 
         const rlsCoveredByGraphPermissions =
+            !HasCustomGraphPermissionProvider() &&
             !graphsEntity.FieldLevelSecurityApplies &&
             GraphAccessPolicyRegistry.GetNodePolicy(GRAPHS_ENTITY) == null &&
             !HasRegisteredVisibilityRule(graphsEntity, provider) &&
@@ -1170,12 +1172,15 @@ export class CanonGraphEngine extends BaseSingleton<CanonGraphEngine> {
         if (!CanPrincipalsReadEntity(graphsEntity, principals)) {
             return [];
         }
-        // Graph-permission equivalence: when every principal is exempt from RLS on MJ: Graphs or governed
-        // solely by `UI: Accessible Graphs` RLS — and no FLS, node policy, visibility rule, API-key filter,
-        // or AuditCollector applies — FilterReadableGraphs below enforces the identical per-graph Read
-        // predicate once instead of running the database RLS filter again; non-qualifying requests fall
-        // back to the full FilterNodesForUser filter path.
+        // Graph-permission equivalence: when the stock GraphPermissionProvider is active and every
+        // principal is exempt from RLS on MJ: Graphs or governed solely by `UI: Accessible Graphs`
+        // RLS — and no FLS, node policy, visibility rule, API-key filter, or AuditCollector
+        // applies — FilterReadableGraphs below enforces the identical per-graph Read predicate once
+        // instead of running the database RLS filter again; non-qualifying requests (including any
+        // host with a custom GraphPermissionProvider subclass) fall back to FilterNodesForUser so
+        // PreRunView security hooks always run.
         const rlsCoveredByGraphPermissions =
+            !HasCustomGraphPermissionProvider() &&
             !options.AuditCollector &&
             !graphsEntity.FieldLevelSecurityApplies &&
             GraphAccessPolicyRegistry.GetNodePolicy('MJ: Graphs') == null &&

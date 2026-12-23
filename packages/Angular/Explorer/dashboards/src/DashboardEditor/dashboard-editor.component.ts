@@ -30,6 +30,7 @@ import {
     ResetCardGridToDefault,
     ResolveDashboardLayoutMode,
     ResolveLayeredCardGridLayout,
+    ResolveUserInfoStore,
     SetCardGridUserLayoutWidth,
     UpdateCardGridUserPlacementConfig,
 } from '@memberjunction/ng-dashboard-viewer';
@@ -121,6 +122,9 @@ import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from './d
 
 /** The entity of the dashboard records DashboardEngine caches. */
 const DASHBOARDS_ENTITY_NAME = 'MJ: Dashboards';
+
+/** UserInfoEngine setting key storing whether the collapsible Studio left-rail Parts Palette is open. */
+const EDITOR_PALETTE_OPEN_SETTING_KEY = 'mj.dashboard-editor.palette-open';
 
 /** How long Save waits for the dashboard screenshot. After that it saves without a new one. */
 const SAVE_SCREENSHOT_TIMEOUT_MS = 1500;
@@ -302,9 +306,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Effective horizontal container width (`'standard' | 'full'`) for the active Card Grid editing target. */
     public ActiveLayoutWidth: CardGridLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
 
-    // ── Inline Card Grid Part Gallery State ──────────────────
-    /** True while the Card Grid Part Gallery modal is open. */
+    // ── Inline Card Grid Part Gallery & Studio Left-Rail Palette State ──
+    /** True while the Part Gallery modal is open. */
     public WidgetGalleryOpen = false;
+    /** True while the collapsible left-rail Studio Parts Palette is open. */
+    public PartPaletteOpen = false;
     /** True while discovering pluggable parts for the Part Gallery. */
     public WidgetGalleryLoading = false;
     /** Search filter text inside the Card Grid Part Gallery. */
@@ -401,6 +407,12 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Total matching parts shown in the Unified Part Gallery (`Data & Views` + App/Custom parts). */
     public get TotalFilteredGalleryCount(): number {
         return this.FilteredDataViewItems.length + this.FilteredGalleryWidgets.length;
+    }
+    /** WidgetIds currently placed on the active canvas/layer (bound to `<mj-widget-namespace-browser>`). */
+    public get ActiveLayerAddedWidgetIds(): string[] {
+        return this.DiscoveredWidgets
+            .filter(w => this.IsWidgetAddedInActiveLayer(w))
+            .map(w => w.WidgetId);
     }
     /** The part types the part dialog offers: the viewer's part types. */
     public get PartTypes(): MJDashboardPartTypeEntity[] { return this.viewer?.GetPartTypes() ?? NO_PART_TYPES; }
@@ -624,6 +636,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsCustomizingPersonal = false;
         this.IsSaving = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.CurrentLayoutMode = 'golden-layout';
         this.EditTarget = 'personal';
         this.SelectedRoleId = null;
@@ -786,6 +799,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.EditTarget = 'personal';
         if (!this.IsCustomizingPersonal) {
             this.WidgetGalleryOpen = false;
+            this.PartPaletteOpen = false;
+        } else {
+            this.restoreSavedPalettePreference();
         }
         if (this.viewer) {
             this.viewer.IsEditing = this.IsCustomizingPersonal;
@@ -831,6 +847,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.viewer.IsEditing = true;
         }
         this.refreshLayerBarState();
+        this.restoreSavedPalettePreference();
         return true;
     }
 
@@ -844,6 +861,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsEditing = false;
         this.IsCustomizingPersonal = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.EditTarget = 'personal';
         this.hasCardGridDraftChanges = false;
         this.layoutModeChangedInSession = false;
@@ -1273,6 +1291,19 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
+    /** Opens or collapses the Dashboard Studio left-rail Parts Palette and persists preference via `UserInfoEngine`. */
+    public async TogglePartPalette(open?: boolean): Promise<void> {
+        if (this.IsSaving) return;
+        const next = open !== undefined ? open : !this.PartPaletteOpen;
+        this.PartPaletteOpen = next;
+        this.persistPalettePreference(next);
+        if (next) {
+            await this.ensureDiscoveredWidgetsLoaded();
+        } else {
+            SafeDetectChanges(this.cdr);
+        }
+    }
+
     /** Opens or closes the Unified Part Gallery modal (for BOTH Card Grid and Golden Layout) and discovers parts when opened. */
     public async ToggleWidgetGallery(open?: boolean): Promise<void> {
         if (this.IsSaving) return;
@@ -1285,17 +1316,23 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
         const next = open !== undefined ? open : !this.WidgetGalleryOpen;
         this.WidgetGalleryOpen = next;
-        const reqSeq = ++this.widgetGalleryRequestSeq;
         if (this.viewer) {
             this.viewer.CardGridCatalogOpen = next;
         }
         if (!next) {
+            this.widgetGalleryRequestSeq++;
             this.WidgetGalleryLoading = false;
             SafeDetectChanges(this.cdr);
             return;
         }
 
-        // Synchronously seed compiled Angular parts so the gallery is never empty/0 available.
+        await this.ensureDiscoveredWidgetsLoaded();
+    }
+
+    private async ensureDiscoveredWidgetsLoaded(): Promise<void> {
+        const reqSeq = ++this.widgetGalleryRequestSeq;
+
+        // Synchronously seed compiled Angular parts so the gallery/palette is never empty/0 available.
         if (this.DiscoveredWidgets.length === 0) {
             const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
                 .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
@@ -1333,6 +1370,32 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                 this.WidgetGalleryLoading = false;
                 SafeDetectChanges(this.cdr);
             }
+        }
+    }
+
+    private restoreSavedPalettePreference(): void {
+        try {
+            const store = ResolveUserInfoStore(this.ProviderToUse);
+            if (!store) return;
+            const saved = store.GetSetting(EDITOR_PALETTE_OPEN_SETTING_KEY);
+            if (saved === 'true') {
+                this.PartPaletteOpen = true;
+                void this.ensureDiscoveredWidgetsLoaded();
+            }
+        } catch {
+            // Unloaded or stubbed UserInfoEngine in stripped tests -> default collapsed
+        }
+    }
+
+    private persistPalettePreference(open: boolean): void {
+        try {
+            const provider = this.ProviderToUse;
+            const store = ResolveUserInfoStore(provider);
+            const user = provider?.CurrentUser;
+            if (!store || !user || typeof provider.GetEntityObject !== 'function') return;
+            store.SetSettingDebounced(EDITOR_PALETTE_OPEN_SETTING_KEY, open ? 'true' : 'false', user);
+        } catch {
+            // Non-fatal preference persistence failure
         }
     }
 
@@ -1632,6 +1695,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsEditing = false;
         this.IsCustomizingPersonal = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.EditTarget = 'personal';
         this.hasCardGridDraftChanges = false;
         this.layoutModeChangedInSession = false;

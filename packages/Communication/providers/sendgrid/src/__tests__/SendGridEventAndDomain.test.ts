@@ -536,4 +536,46 @@ describe('SendGridProvider — Domain Authentication & Suppression Sync', () => 
     );
     expect(drainResponseBodyMock).toHaveBeenCalledTimes(1);
   });
+
+  it('CreateDomainAuthentication forwards Subdomain, AutomaticSecurity=false, CustomDkimSelector, CustomSpf, Default and maps manual DNS records', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: async () => JSON.stringify({
+        id: 77777,
+        dns: {
+          mail_server: { host: 'em9.example.com', type: 'mx', data: 'mx.sendgrid.net', valid: false },
+          subdomain_spf: { host: 'em9.example.com', type: 'txt', data: 'v=spf1 include:sendgrid.net ~all', valid: false },
+          dkim: { host: 'mj1._domainkey.example.com', type: 'txt', data: 'k=rsa; t=s; p=MIGfMA0', valid: false },
+        },
+      }),
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const res = await provider.CreateDomainAuthentication({
+      Domain: 'example.com',
+      Subdomain: 'em9',
+      AutomaticSecurity: false,
+      CustomDkimSelector: 'mj1',
+      CustomSpf: true,
+      Default: true,
+    });
+
+    expect(res.Success).toBe(true);
+    expect(res.ProviderDomainID).toBe('77777');
+    const body = JSON.parse(String((fetchMock.mock.calls[0][1] as { body: string }).body)) as Record<string, unknown>;
+    expect(body).toEqual({
+      domain: 'example.com',
+      automatic_security: false,
+      subdomain: 'em9',
+      custom_dkim_selector: 'mj1',
+      custom_spf: true,
+      default: true,
+    });
+    expect(res.DNSRecords).toEqual([
+      { Type: 'MX', Purpose: 'ReturnPath', Host: 'em9.example.com', Value: 'mx.sendgrid.net', Validated: false },
+      { Type: 'TXT', Purpose: 'DKIM', Host: 'mj1._domainkey.example.com', Value: 'k=rsa; t=s; p=MIGfMA0', Validated: false },
+      { Type: 'TXT', Purpose: 'SPF', Host: 'em9.example.com', Value: 'v=spf1 include:sendgrid.net ~all', Validated: false },
+    ]);
+  });
 });

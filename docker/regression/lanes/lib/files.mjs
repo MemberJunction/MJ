@@ -7,6 +7,8 @@ import { AppsOfTags } from './plan.mjs';
 
 const TESTS_ROOT = 'metadata-optional/regression-test/tests';
 const TESTS_DIR = `${TESTS_ROOT}/regression`;
+const SUITE_FILE = 'metadata-optional/regression-test/test-suites/.regression-suite.json';
+const SUITE_MEMBER_PREFIX = '@lookup:MJ: Tests.Name=';
 const NOT_SCRIPTABLE_FILE = 'metadata-optional/regression-test/not-scriptable.json';
 const LANES_DIR = 'docker/regression/test-results/lanes';
 
@@ -14,13 +16,42 @@ function readJson(path) {
     return JSON.parse(readFileSync(path, 'utf8'));
 }
 
+function readSuiteMembershipStatus(repoRoot) {
+    const suitePath = join(repoRoot, SUITE_FILE);
+    if (!existsSync(suitePath)) return new Map();
+    const suite = readJson(suitePath);
+    const members = suite?.relatedEntities?.['MJ: Test Suite Tests'];
+    if (!Array.isArray(members)) return new Map();
+    const map = new Map();
+    for (const member of members) {
+        const testId = String(member?.fields?.TestID ?? '');
+        if (!testId.startsWith(SUITE_MEMBER_PREFIX)) continue;
+        const name = testId.slice(SUITE_MEMBER_PREFIX.length);
+        const status = member?.fields?.Status ?? 'Active';
+        const rawConfig = member?.fields?.Configuration;
+        let skipReason;
+        if (rawConfig && typeof rawConfig === 'object') {
+            skipReason = rawConfig.skipReason;
+        } else if (typeof rawConfig === 'string') {
+            try {
+                skipReason = JSON.parse(rawConfig)?.skipReason;
+            } catch {
+                // ignore malformed JSON
+            }
+        }
+        map.set(name, { SuiteStatus: status, SkipReason: typeof skipReason === 'string' ? skipReason : undefined });
+    }
+    return map;
+}
+
 /**
- * Returns `{ Name, HasScript, Path, ScriptPath, Apps }` for each regression test file, in file
- * name order. `ScriptPath` is the script file that the test refers to, when it has one. `Apps`
- * holds the names of the Open Apps the test needs.
+ * Returns `{ Name, HasScript, Path, ScriptPath, Apps, SuiteStatus, SkipReason }` for each
+ * regression test file, in file name order. `ScriptPath` is the script file that the test refers
+ * to, when it has one. `Apps` holds the names of the Open Apps the test needs.
  */
 export function ReadTests(repoRoot) {
     const dir = join(repoRoot, TESTS_DIR);
+    const membership = readSuiteMembershipStatus(repoRoot);
     return readdirSync(dir)
         .filter((file) => /^\.T\d+.*\.json$/.test(file))
         .sort()
@@ -30,7 +61,16 @@ export function ReadTests(repoRoot) {
             const scriptPath = typeof reference === 'string' && reference.startsWith('@file:')
                 ? join(repoRoot, TESTS_ROOT, reference.slice('@file:'.length))
                 : undefined;
-            return { Name: fields.Name, HasScript: Boolean(reference), Path: join(dir, file), ScriptPath: scriptPath, Apps: AppsOfTags(fields.Tags) };
+            const member = membership.get(fields.Name);
+            return {
+                Name: fields.Name,
+                HasScript: Boolean(reference),
+                Path: join(dir, file),
+                ScriptPath: scriptPath,
+                Apps: AppsOfTags(fields.Tags),
+                SuiteStatus: member?.SuiteStatus ?? 'Active',
+                ...(member?.SkipReason ? { SkipReason: member.SkipReason } : {}),
+            };
         });
 }
 

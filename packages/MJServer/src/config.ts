@@ -258,6 +258,20 @@ const scheduledJobsSchema = z.object({
    * wake, so this bounds how late such a change applies. Minimum 1.
    */
   routineIndexRefreshMinutes: z.number().min(1).optional().default(60),
+  /**
+   * How long a due job whose driver class this server does not have is left alone before one failed
+   * run and one notification record it (#7922). Must outlast the gap between a deployment's database
+   * step and its new server code going live. Minimum 1.
+   */
+  missingDriverGraceMinutes: z.number().min(1).optional().default(360),
+  /**
+   * Shortest time in milliseconds between database checks for scheduled jobs written without a
+   * pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL). The
+   * check runs only when the scheduler wakes, so it can be later: up to `routineIndexRefreshMinutes`
+   * while no job is due, and not at all while there are no active jobs. Default 300000 (5 minutes);
+   * 0 disables the check. A failed pub/sub subscription is retried independently of it.
+   */
+  jobReconcileIntervalMs: z.number().min(0).optional().default(300000),
 });
 
 /**
@@ -1060,13 +1074,26 @@ const telephonySchema = z.object({
  * `communicationProvider` is configured. Policy set here is the BASE layer; the config cascade
  * (`channels.config.IdentityVerification`) snapshotted onto each session at mint overrides it per knob.
  */
-const identityVerificationSchema = z.object({
+export const IdentityVerificationConfigSchema = z.object({
   /** Master switch. When false the verify routes are not mounted and the GraphQL operations refuse. */
   enabled: zodBooleanWithTransforms().default(false),
-  /** CommunicationEngine provider that delivers the verification email (e.g. 'SendGrid', 'Microsoft Graph'). Required to send. */
+  /**
+   * CommunicationEngine provider that delivers verification email (e.g. 'SendGrid', 'Microsoft Graph').
+   * At least one of `communicationProvider` or `smsCommunicationProvider` must be configured when `enabled` is true;
+   * email operations fail closed with `verification_unavailable` when this is unset.
+   */
   communicationProvider: z.string().optional(),
   /** From address of the verification email. */
   fromAddress: z.string().optional(),
+  /**
+   * Optional CommunicationEngine provider that delivers verification SMS messages (e.g. 'Twilio').
+   * `SendSms` calls `CommunicationEngine.SendSingleMessage(smsCommunicationProvider, 'SMS', message)`,
+   * so the configured provider MUST have a message type named exactly `'SMS'`. Either this or
+   * `communicationProvider` enables verification; SMS operations fail closed when this is unset.
+   */
+  smsCommunicationProvider: z.string().optional(),
+  /** Optional sender phone number / messaging service ID for verification SMS messages. */
+  smsFromNumber: z.string().optional(),
   /**
    * Server-only secret the typed verification code is HMAC'd under before it is stored on the session
    * (at least 16 characters; 32+ random characters recommended). REQUIRED: without it verification is
@@ -1082,8 +1109,10 @@ const identityVerificationSchema = z.object({
    */
   deliveryMode: z.enum(['send', 'dry-run']).optional().default('send'),
   /**
-   * Base URL the emailed link is built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
+   * Base URL verification links are built from (`<publicBaseUrl>/realtime/verify/<token>`). Defaults to the
    * server's `publicUrl`, or `baseUrl:graphqlPort` when that is unset — the same derivation magic links use.
+   * Validated when `enabled: true` (must be `https:`, or `http:` for local loopback `localhost`/`127.0.0.1`/`[::1]`
+   * only); an invalid URL logs an error and treats verification as unavailable rather than aborting startup.
    */
   publicBaseUrl: z.string().optional(),
   /**
@@ -1117,10 +1146,10 @@ const identityVerificationSchema = z.object({
     codeAttemptWindowMs: z.coerce.number().optional().default(600_000),
     /** Code submissions per session per window. Default 10. 0 disables. */
     perSessionCodeAttempts: z.coerce.number().optional().default(10),
-    /** Window (ms) of the public `/realtime/verify` route limiter. Default 60s. */
-    redeemWindowMs: z.coerce.number().optional().default(60_000),
-    /** `/realtime/verify` requests per IP per window. Default 30. */
-    redeemPerIp: z.coerce.number().optional().default(30),
+    /** Window (ms) of the public `/realtime/verify` route limiter. Positive integer up to 2,147,483,647 ms. Default 60s. */
+    redeemWindowMs: z.coerce.number().int().min(1).max(2_147_483_647).optional().default(60_000),
+    /** `/realtime/verify` requests per IP per window. Positive integer (cannot be disabled with 0). Default 30. */
+    redeemPerIp: z.coerce.number().int().min(1).optional().default(30),
   }).optional().default({}),
 }).passthrough();
 
@@ -1166,7 +1195,7 @@ const realtimeSchema = z.object({
   /** Master switch. When false, the WebRTC SDP broker router is not mounted. Defaults to true. */
   enabled: zodBooleanWithTransforms().default(true),
   /** Mid-session identity verification (off by default). */
-  identityVerification: identityVerificationSchema.optional().default({}),
+  identityVerification: IdentityVerificationConfigSchema.optional().default({}),
   /**
    * Seconds a client-direct call's recording waits for missing shards after its terminal signal before it
    * is assembled anyway as `Partial` (gaps become silence). Defaults to 90.
@@ -1277,6 +1306,8 @@ const limitsResourceGuardsSchema = z.object({
   MaxReinvokeDepth: z.number().int().positive().optional(),
   maxProviderRaiseAttempts: z.number().int().positive().optional(),
   MaxProviderRaiseAttempts: z.number().int().positive().optional(),
+  maxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
+  MaxHumanRequestRaiseAttempts: z.number().int().positive().optional(),
   clientToolTimeoutMs: z.number().int().positive().optional(),
   ClientToolTimeoutMs: z.number().int().positive().optional(),
   pipelineDeadlineMs: z.number().int().positive().optional(),
@@ -1488,7 +1519,7 @@ export type TelephonyConfig = z.infer<typeof telephonySchema>;
 export type RealtimeConfig = z.infer<typeof realtimeSchema>;
 export type EngagementBeaconConfig = z.infer<typeof EngagementBeaconSchema>;
 export type ConversationBrowserConfig = z.infer<typeof conversationBrowserSchema>;
-export type IdentityVerificationConfig = z.infer<typeof identityVerificationSchema>;
+export type IdentityVerificationConfig = z.infer<typeof IdentityVerificationConfigSchema>;
 export type TwilioTelephonyConfig = z.infer<typeof twilioTelephonySchema>;
 export type VonageTelephonyConfig = z.infer<typeof vonageTelephonySchema>;
 export type RingCentralTelephonyConfig = z.infer<typeof ringcentralTelephonySchema>;
@@ -1644,7 +1675,9 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     maxConcurrentJobs: 5,
     defaultLockTimeout: 600000,
     staleLockCleanupInterval: 300000,
-    routineIndexRefreshMinutes: 60
+    routineIndexRefreshMinutes: 60,
+    missingDriverGraceMinutes: 360,
+    jobReconcileIntervalMs: 300000
   },
 
   // Event-loop stall monitor defaults (MJ #5510) — on; warns on a >=1s stall, 5s sampling window

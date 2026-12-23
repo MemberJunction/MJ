@@ -164,8 +164,16 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             expect(borderWin?.IgnoreMouseEvents).toBe(true);
             expect(borderWin?.Options.Transparent).toBe(true);
             expect(borderWin?.Options.AlwaysOnTop).toBe(true);
+            expect(borderWin?.Options.Focusable).toBe(false);
+            expect(borderWin?.Options.NonActivatingPanel).toBe(true);
             expect(borderWin?.Visible).toBe(true);
+            expect(borderWin?.ShowInactiveCalls).toBeGreaterThanOrEqual(1);
+            expect(borderWin?.ShowCalls).toBe(0);
+            expect(hudWin?.Options.Focusable).toBe(false);
+            expect(hudWin?.Options.NonActivatingPanel).toBe(true);
             expect(hudWin?.Visible).toBe(true);
+            expect(hudWin?.ShowInactiveCalls).toBeGreaterThanOrEqual(1);
+            expect(hudWin?.ShowCalls).toBe(0);
 
             // Read-only snapshot allowed in ActWithApproval; unapproved click blocked; approved click executes!
             const snapRes = await manager.ExecuteAction({ Kind: 'snapshot' });
@@ -176,10 +184,12 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             expect(unapprovedClick.Allowed).toBe(false);
             expect(unapprovedClick.ErrorCode).toBe('approval_required');
 
-            const approvedClick = await manager.ExecuteAction({ Kind: 'click', X: 200, Y: 300, ApprovedByUser: true });
-            expect(approvedClick.Allowed).toBe(true);
-            expect(approvedClick.Executed).toBe(true);
-            expect(fakeBackend.Calls).toContain('click:200,300:left');
+            // Phase 0A (G8): caller-supplied ApprovedByUser=true carries zero authority; Guided Click stays gated until Phase 2D
+            const forgedApprovalClick = await manager.ExecuteAction({ Kind: 'click', X: 200, Y: 300, ApprovedByUser: true });
+            expect(forgedApprovalClick.Allowed).toBe(false);
+            expect(forgedApprovalClick.Executed).toBe(false);
+            expect(forgedApprovalClick.ErrorCode).toBe('approval_required');
+            expect(fakeBackend.Calls).not.toContain('click:200,300:left');
 
             // Advance clock past 5 minutes -> lease auto-expires and OS input is refused
             now += 5 * 60 * 1000 + 1;
@@ -298,6 +308,95 @@ describe('DesktopControlHostManager (ADR-6 Opt-In OS Desktop Control)', () => {
             expect(manager.GetStateSnapshot().OverlayState).toBe('off');
             expect(manager.IsKillSwitchRegistered).toBe(false);
             expect((await manager.ExecuteAction({ Kind: 'click', X: 300, Y: 300 })).Allowed).toBe(false);
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('suppresses false mouse-takeover pauses while Click/Scroll is in-flight and across overlapping GetCursorPosition polls', async () => {
+        const fakeBackend = createFakeNativeBackend({ Cursor: { X: 100, Y: 100 } });
+        let resolveClick!: () => void;
+        let resolveScroll!: () => void;
+        let resolvePollCursor!: (pt: { X: number; Y: number }) => void;
+        let holdPollCursor = false;
+
+        fakeBackend.Backend.Click = vi.fn(async (x: number, y: number) => {
+            await new Promise<void>((r) => {
+                resolveClick = r;
+            });
+            fakeBackend.SetCursor({ X: x, Y: y });
+        });
+        fakeBackend.Backend.Scroll = vi.fn(async (_dx: number, _dy: number, x?: number, y?: number) => {
+            await new Promise<void>((r) => {
+                resolveScroll = r;
+            });
+            if (x !== undefined && y !== undefined) {
+                fakeBackend.SetCursor({ X: x, Y: y });
+            }
+        });
+        const baseGetCursor = fakeBackend.Backend.GetCursorPosition;
+        fakeBackend.Backend.GetCursorPosition = vi.fn(async () => {
+            if (holdPollCursor) {
+                return new Promise<{ X: number; Y: number }>((r) => {
+                    resolvePollCursor = r;
+                });
+            }
+            return baseGetCursor();
+        });
+
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: fakeBackend.Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost(),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            MouseTakeoverThresholdPx: 40,
+            TakeoverPollIntervalMs: 60_000,
+        });
+
+        try {
+            await manager.RequestControlLease({
+                RequestId: 'req-race',
+                SessionId: 'sess-race',
+                RequesterName: 'Desktop Assistant',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await manager.RespondToConsentRequest('req-race', true);
+
+            // Seed cursor target at (100, 100)
+            await manager.ExecuteAction({ Kind: 'moveMouse', X: 100, Y: 100 });
+            fakeBackend.SetCursor({ X: 100, Y: 100 });
+
+            // 1. Mid-flight Click: OS cursor is still at old (100, 100) while target is (800, 600)
+            const clickPromise = manager.ExecuteAction({ Kind: 'click', X: 800, Y: 600 });
+            await vi.waitFor(() => expect(fakeBackend.Backend.Click).toHaveBeenCalledTimes(1));
+            expect(await manager.CheckRuntimeSafetyGuards()).toBe(false);
+            expect(manager.GetStateSnapshot().ActiveLease?.Status).toBe('active');
+            resolveClick();
+            expect((await clickPromise).Executed).toBe(true);
+
+            // 2. Mid-flight Scroll: OS cursor lags behind target (300, 200) -> no false takeover
+            const scrollPromise = manager.ExecuteAction({ Kind: 'scroll', DeltaX: 0, DeltaY: -300, X: 300, Y: 200 });
+            await vi.waitFor(() => expect(fakeBackend.Backend.Scroll).toHaveBeenCalledTimes(1));
+            expect(await manager.CheckRuntimeSafetyGuards()).toBe(false);
+            expect(manager.GetStateSnapshot().ActiveLease?.Status).toBe('active');
+            resolveScroll();
+            expect((await scrollPromise).Executed).toBe(true);
+
+            // 3. Overlapping poll that sampled pre-action cursor across a new agent move -> ignored cleanly
+            holdPollCursor = true;
+            const overlappingPoll = manager.CheckRuntimeSafetyGuards();
+            holdPollCursor = false;
+            await manager.ExecuteAction({ Kind: 'moveMouse', X: 500, Y: 400 });
+            resolvePollCursor({ X: 300, Y: 200 });
+            expect(await overlappingPoll).toBe(false);
+            expect(manager.GetStateSnapshot().ActiveLease?.Status).toBe('active');
+
+            // 4. Real human mouse move after action finishes STILL triggers instant mouse-takeover pause
+            fakeBackend.SetCursor({ X: 900, Y: 800 });
+            expect(await manager.CheckRuntimeSafetyGuards()).toBe(true);
+            expect(manager.GetStateSnapshot().ActiveLease?.Status).toBe('paused');
         } finally {
             manager.Dispose();
         }
