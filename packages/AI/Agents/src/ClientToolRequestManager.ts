@@ -36,6 +36,70 @@ export interface ClientToolRequestNotificationPayload {
 /** The PubSub topic used for client tool requests */
 export const CLIENT_TOOL_REQUEST_TOPIC = 'CLIENT_TOOL_REQUEST';
 
+const ANONYMOUS_OWNER_KEY_PREFIX = 'anon:';
+
+/** Minimal principal shape needed to derive a client-tool ownership key. */
+export interface ClientToolOwnerPrincipal {
+    ID?: string | null;
+    IsMagicLinkAnonymous?: boolean;
+    AnonymousVisitorID?: string;
+    MagicLinkScope?: { ResourceID?: string } | undefined;
+}
+
+function nonEmptyTrimmed(value: string | null | undefined): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Derives a single canonical ownership key for client-tool sessions and requests, shared by
+ * `AgentActionExecutionHelper` and `ClientToolRequestResolver`.
+ *
+ * - Missing/empty `ID` → `null` (unauthenticated — fail closed).
+ * - Named user (`!IsMagicLinkAnonymous`) → normalized lowercase `ID` string (preserves full
+ *   backward compatibility with callers passing plain UUIDs).
+ * - Anonymous magic-link / widget guest (`IsMagicLinkAnonymous === true`) with a scope
+ *   (`MagicLinkScope.ResourceID` first, else `AnonymousVisitorID`, matching
+ *   `ResolveRLSScopeResourceID` / `ResolveSessionScopeIdentity`) → `anon:<lower-user-id>:<scope>`
+ *   where `<scope>` preserves case (opaque base64url token).
+ * - Anonymous guest carrying neither `MagicLinkScope.ResourceID` nor `AnonymousVisitorID` →
+ *   `null` (fail closed, matching `AuthorizeSessionAccess` / `IsUnscopedAnonymousMagicLinkUser`,
+ *   because unscoped guests share a single database user ID and cannot be isolated).
+ */
+export function ResolveClientToolOwnerKey(principal: ClientToolOwnerPrincipal | null | undefined): string | null {
+    const userID = nonEmptyTrimmed(principal?.ID);
+    if (!userID) {
+        return null;
+    }
+    const normalizedUserID = userID.toLowerCase();
+    if (!principal?.IsMagicLinkAnonymous) {
+        return normalizedUserID;
+    }
+    const scope = nonEmptyTrimmed(principal.MagicLinkScope?.ResourceID) ?? nonEmptyTrimmed(principal.AnonymousVisitorID);
+    if (!scope) {
+        return null;
+    }
+    return `${ANONYMOUS_OWNER_KEY_PREFIX}${normalizedUserID}:${scope}`;
+}
+
+/**
+ * Compares two client-tool owner keys produced by {@link ResolveClientToolOwnerKey} (or legacy
+ * plain user UUIDs). Anonymous keys compare strictly (`===`) because opaque base64url visitor
+ * scopes are case-significant; named-user UUID keys compare case-insensitively via `UUIDsEqual`.
+ */
+export function ClientToolOwnersMatch(expectedOwner: string | null | undefined, callerOwner: string | null | undefined): boolean {
+    if (!expectedOwner || !callerOwner) {
+        return false;
+    }
+    if (expectedOwner.startsWith(ANONYMOUS_OWNER_KEY_PREFIX) || callerOwner.startsWith(ANONYMOUS_OWNER_KEY_PREFIX)) {
+        return expectedOwner === callerOwner;
+    }
+    return UUIDsEqual(expectedOwner, callerOwner);
+}
+
 /**
  * Singleton that manages pending client tool requests.
  * BaseAgent publishes a request and awaits the Promise.
@@ -163,7 +227,7 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
             LogError(`ClientToolRequestManager: no pending request for ${response.RequestID}`);
             return false;
         }
-        if (pending.OwnerUserID && (!callerUserID || !UUIDsEqual(pending.OwnerUserID, callerUserID))) {
+        if (pending.OwnerUserID && !ClientToolOwnersMatch(pending.OwnerUserID, callerUserID)) {
             LogError(`ClientToolRequestManager: rejected unauthorized response for ${response.RequestID}`);
             return false;
         }
@@ -192,7 +256,7 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     public SetSessionTools(sessionID: string, tools: ClientToolMetadata[], ownerUserID?: string): boolean {
         if (ownerUserID) {
             const existingOwner = this.sessionOwners.Get(sessionID);
-            if (existingOwner && !UUIDsEqual(existingOwner, ownerUserID)) {
+            if (existingOwner && !ClientToolOwnersMatch(existingOwner, ownerUserID)) {
                 LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
                 return false;
             }

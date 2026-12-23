@@ -30,7 +30,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
 });
 
-import { ClientToolRequestManager } from '../ClientToolRequestManager';
+import { ClientToolOwnersMatch, ClientToolRequestManager, ResolveClientToolOwnerKey } from '../ClientToolRequestManager';
 
 describe('ClientToolRequestManager', () => {
     let manager: ClientToolRequestManager;
@@ -276,6 +276,51 @@ describe('ClientToolRequestManager', () => {
 
             manager.ClearSession('session-owned-2');
             expect(manager.GetSessionOwner('session-owned-2')).toBeUndefined();
+        });
+
+        it('isolates scoped anonymous guests sharing the same user ID (case-sensitive scopes)', async () => {
+            const sharedAnonId = '99999999-0000-4000-8000-000000000009';
+            const guestA = ResolveClientToolOwnerKey({
+                ID: sharedAnonId,
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'VisitorAbC',
+            });
+            const guestB = ResolveClientToolOwnerKey({
+                ID: sharedAnonId,
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'Visitorabc',
+            });
+            const scopedGuest = ResolveClientToolOwnerKey({
+                ID: sharedAnonId,
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'VisitorAbC',
+                MagicLinkScope: { ResourceID: 'res-scope-1' },
+            });
+            const unscopedGuest = ResolveClientToolOwnerKey({
+                ID: sharedAnonId,
+                IsMagicLinkAnonymous: true,
+            });
+
+            expect(guestA).toBe(`anon:${sharedAnonId}:VisitorAbC`);
+            expect(guestB).toBe(`anon:${sharedAnonId}:Visitorabc`);
+            expect(scopedGuest).toBe(`anon:${sharedAnonId}:res-scope-1`);
+            expect(unscopedGuest).toBeNull();
+            expect(ClientToolOwnersMatch(guestA, guestB)).toBe(false);
+            expect(ClientToolOwnersMatch(guestA, guestA)).toBe(true);
+            expect(ClientToolOwnersMatch(guestA, sharedAnonId)).toBe(false);
+
+            const toolA = [{ Name: 'GuestTool', Description: 'A', InputSchema: {} }];
+            expect(manager.SetSessionTools('session-guest-a', toolA, guestA!)).toBe(true);
+            expect(manager.SetSessionTools('session-guest-a', [], guestB!)).toBe(false);
+
+            const promise = manager.RequestClientTool(
+                'req-guest-a', 'GuestTool', {},
+                'session-guest-a', 'run-g', 5000, 'desc', guestA!
+            );
+            expect(manager.ReceiveResponse({ RequestID: 'req-guest-a', Success: false }, guestB!)).toBe(false);
+            expect(manager.ReceiveResponse({ RequestID: 'req-guest-a', Success: true, Result: 'guest-ok' }, guestA!)).toBe(true);
+            expect((await promise).Result).toBe('guest-ok');
+            manager.ClearSession('session-guest-a');
         });
     });
 });

@@ -31,7 +31,7 @@ import {
 import type { ActionResultSpilloverManager } from '../../ActionResultSpilloverManager';
 import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
-import { ClientToolRequestManager } from '../../ClientToolRequestManager';
+import { ClientToolRequestManager, ResolveClientToolOwnerKey } from '../../ClientToolRequestManager';
 import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
 import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
@@ -711,7 +711,7 @@ export class AgentActionExecutionHelper {
                     agentRunID,
                     timeoutMs,
                     tool.Description,
-                    params.contextUser?.ID
+                    ResolveClientToolOwnerKey(params.contextUser) ?? undefined
                 );
             } finally {
                 ctx.LivenessWatchdog?.ResumeFromExternalWait(`client-tool:${tool.Name}`);

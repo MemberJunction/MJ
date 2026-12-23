@@ -12,9 +12,14 @@
 import { Resolver, Subscription, Root, ObjectType, Field, Float, Mutation, Arg, Ctx } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { LogStatus, LogError, type UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
 import { ResolverBase } from '../generic/ResolverBase.js';
-import { ClientToolRequestManager, CLIENT_TOOL_REQUEST_TOPIC, ClientToolRequestNotificationPayload } from '@memberjunction/ai-agents';
+import {
+    ClientToolOwnersMatch,
+    ClientToolRequestManager,
+    CLIENT_TOOL_REQUEST_TOPIC,
+    ClientToolRequestNotificationPayload,
+    ResolveClientToolOwnerKey,
+} from '@memberjunction/ai-agents';
 import { ParseClientToolMedia, type ClientToolMetadata } from '@memberjunction/ai-core-plus';
 
 /** Maximum serialized size of `toolsJson` accepted by UpdateClientToolDefinitions (1 MiB fallback guard against oversized payloads). */
@@ -24,24 +29,28 @@ export const MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES = 1024 * 1024;
 export type ClientToolRequestContext = Pick<AppContext, 'userPayload'>;
 
 /**
- * Extracts the authenticated non-anonymous caller's user ID from GraphQL context.
- * Returns `null` (fail closed) when unauthenticated, missing user ID, or an anonymous magic-link guest
- * (anonymous guests share a single database user ID and have no legitimate client-tool channel).
+ * Extracts the authenticated caller's canonical client-tool owner key from GraphQL context.
+ *
+ * - Named user → normalized lowercase user ID.
+ * - Scoped anonymous magic-link / widget guest (`MagicLinkScope.ResourceID` or
+ *   `AnonymousVisitorID`) → `anon:<lower-user-id>:<scope>` so distinct visitors sharing the
+ *   Anonymous account are isolated from each other while legitimate same-visitor flows keep working.
+ * - Unauthenticated caller or unscoped anonymous guest (missing both `MagicLinkScope.ResourceID`
+ *   and `AnonymousVisitorID`) → `null` (fail closed).
  */
 export function ResolveClientToolCallerUserID(context: ClientToolRequestContext | undefined): string | null {
-    const user = context?.userPayload?.userRecord as (Partial<UserInfo> & { IsMagicLinkAnonymous?: boolean }) | undefined;
-    if (!user || !user.ID || user.IsMagicLinkAnonymous) {
-        return null;
-    }
-    return user.ID;
+    const user = context?.userPayload?.userRecord as
+        | (Partial<Pick<UserInfo, 'ID' | 'IsMagicLinkAnonymous' | 'AnonymousVisitorID' | 'MagicLinkScope'>>)
+        | undefined;
+    return ResolveClientToolOwnerKey(user);
 }
 
 /**
  * Filter predicate for the `ClientToolRequest` subscription. Exported for direct unit testing.
  * Fails closed unless:
- *   1. the caller is authenticated with a valid non-anonymous user ID,
+ *   1. the caller is authenticated with a valid owner key (named user ID or scoped anonymous guest key),
  *   2. `payload.SessionID` matches `args.sessionID` (non-empty), AND
- *   3. when a request owner (`payload.OwnerUserID`) or session owner is known, it matches the caller's user ID.
+ *   3. when a request owner (`payload.OwnerUserID`) or session owner is known, it matches the caller's owner key.
  */
 export function ClientToolRequestFilter(data: {
     payload: ClientToolRequestNotificationPayload;
@@ -52,12 +61,12 @@ export function ClientToolRequestFilter(data: {
     if (!args?.sessionID || !payload?.SessionID || payload.SessionID !== args.sessionID) {
         return false;
     }
-    const callerUserID = ResolveClientToolCallerUserID(context);
-    if (!callerUserID) {
+    const callerOwnerKey = ResolveClientToolCallerUserID(context);
+    if (!callerOwnerKey) {
         return false;
     }
     const expectedOwner = payload.OwnerUserID || ClientToolRequestManager.Instance.GetSessionOwner?.(payload.SessionID);
-    if (expectedOwner && !UUIDsEqual(expectedOwner, callerUserID)) {
+    if (expectedOwner && !ClientToolOwnersMatch(expectedOwner, callerOwnerKey)) {
         return false;
     }
     return true;
@@ -145,7 +154,7 @@ export class ClientToolRequestResolver extends ResolverBase {
     ): Promise<boolean> {
         const callerUserID = ResolveClientToolCallerUserID(context);
         if (!callerUserID) {
-            LogError(`RespondToClientToolRequest: rejected unauthenticated caller for ${requestID}`);
+            LogError(`RespondToClientToolRequest: rejected unauthenticated or unscoped caller for ${requestID}`);
             return false;
         }
 
@@ -155,7 +164,7 @@ export class ClientToolRequestResolver extends ResolverBase {
         }
 
         const expectedOwner = ClientToolRequestManager.Instance.GetRequestOwner?.(requestID);
-        if (expectedOwner && !UUIDsEqual(expectedOwner, callerUserID)) {
+        if (expectedOwner && !ClientToolOwnersMatch(expectedOwner, callerUserID)) {
             LogError(`RespondToClientToolRequest: rejected unauthorized caller for ${requestID}`);
             return false;
         }
@@ -205,7 +214,7 @@ export class ClientToolRequestResolver extends ResolverBase {
     ): Promise<boolean> {
         const callerUserID = ResolveClientToolCallerUserID(context);
         if (!callerUserID) {
-            LogError('UpdateClientToolDefinitions: rejected unauthenticated caller');
+            LogError('UpdateClientToolDefinitions: rejected unauthenticated or unscoped caller');
             return false;
         }
 
@@ -220,7 +229,7 @@ export class ClientToolRequestResolver extends ResolverBase {
         }
 
         const existingOwner = ClientToolRequestManager.Instance.GetSessionOwner?.(sessionID);
-        if (existingOwner && !UUIDsEqual(existingOwner, callerUserID)) {
+        if (existingOwner && !ClientToolOwnersMatch(existingOwner, callerUserID)) {
             LogError(`UpdateClientToolDefinitions: rejected unauthorized write for session ${sessionID}`);
             return false;
         }

@@ -108,7 +108,8 @@ function measureSelectionDepth(
     selectionSet: SelectionSetNode | undefined,
     fragments: Map<string, FragmentDefinitionNode>,
     excludeIntrospection: boolean,
-    visited: Set<string>
+    memo: Map<string, number>,
+    visiting: Set<string>
 ): number {
     if (!selectionSet || selectionSet.selections.length === 0) {
         return 0;
@@ -120,21 +121,28 @@ function measureSelectionDepth(
             if (excludeIntrospection && INTROSPECTION_FIELDS.has(selection.name.value)) {
                 continue;
             }
-            candidate = 1 + measureSelectionDepth(selection.selectionSet, fragments, excludeIntrospection, visited);
+            candidate = 1 + measureSelectionDepth(selection.selectionSet, fragments, excludeIntrospection, memo, visiting);
         } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-            candidate = measureSelectionDepth(selection.selectionSet, fragments, excludeIntrospection, visited);
+            candidate = measureSelectionDepth(selection.selectionSet, fragments, excludeIntrospection, memo, visiting);
         } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
             const name = selection.name.value;
-            if (visited.has(name)) {
+            if (visiting.has(name)) {
                 continue;
             }
-            const fragment = fragments.get(name);
-            if (!fragment) {
-                continue;
+            const cached = memo.get(name);
+            if (cached !== undefined) {
+                candidate = cached;
+            } else {
+                const fragment = fragments.get(name);
+                if (!fragment) {
+                    continue;
+                }
+                visiting.add(name);
+                const fragDepth = measureSelectionDepth(fragment.selectionSet, fragments, excludeIntrospection, memo, visiting);
+                visiting.delete(name);
+                memo.set(name, fragDepth);
+                candidate = fragDepth;
             }
-            visited.add(name);
-            candidate = measureSelectionDepth(fragment.selectionSet, fragments, excludeIntrospection, visited);
-            visited.delete(name);
         }
         if (candidate > maxChildDepth) {
             maxChildDepth = candidate;
@@ -145,7 +153,7 @@ function measureSelectionDepth(
 
 /**
  * Recursively computes the maximum selection-set depth across all operations in a document.
- * Handles named fragments, inline fragments, and cyclic fragments without overflowing the stack.
+ * Memoized and cycle-safe so fragment DAGs and cyclic cliques run in O(V+E) time.
  */
 export function MeasureDocumentDepth(
     document: DocumentNode,
@@ -153,10 +161,11 @@ export function MeasureDocumentDepth(
 ): number {
     const excludeIntrospection = options?.ExcludeIntrospection ?? true;
     const fragments = collectFragments(document);
+    const memo = new Map<string, number>();
     let maxDepth = 0;
     for (const def of document.definitions) {
         if (def.kind === Kind.OPERATION_DEFINITION) {
-            const depth = measureSelectionDepth(def.selectionSet, fragments, excludeIntrospection, new Set<string>());
+            const depth = measureSelectionDepth(def.selectionSet, fragments, excludeIntrospection, memo, new Set<string>());
             if (depth > maxDepth) {
                 maxDepth = depth;
             }
@@ -487,20 +496,23 @@ export function CreateGraphQLDosTelemetryPlugin(
             let depth = 0;
             let aliasCount = 0;
             let complexity = 0;
+            let didAttemptMeasure = false;
             let recorded = false;
 
             const measureDocument = (doc: DocumentNode | undefined): void => {
                 if (!doc) return;
+                didAttemptMeasure = true;
                 depth = MeasureDocumentDepth(doc, { ExcludeIntrospection: config.ExcludeIntrospection });
                 aliasCount = CountDocumentAliases(doc);
                 complexity = EstimateDocumentComplexity(doc, config.FieldWeights, config.DefaultFieldWeight);
             };
 
-            const finalize = (doc: DocumentNode | undefined): void => {
+            const finalize = (doc: DocumentNode | undefined, errors?: ReadonlyArray<unknown>): void => {
                 if (recorded) return;
                 recorded = true;
                 try {
-                    if (doc && depth === 0 && aliasCount === 0 && complexity === 0) {
+                    const hasValidationOrExecErrors = Boolean(errors && errors.length > 0);
+                    if (doc && !didAttemptMeasure && !hasValidationOrExecErrors) {
                         measureDocument(doc);
                     }
                     const durationMs = Math.max(0, Date.now() - startedAt);
@@ -525,7 +537,7 @@ export function CreateGraphQLDosTelemetryPlugin(
                     }
                 },
                 async willSendResponse(rc) {
-                    finalize(rc.document);
+                    finalize(rc.document, rc.errors);
                 },
             };
         },

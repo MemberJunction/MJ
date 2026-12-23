@@ -13,8 +13,10 @@
  *   2. Universal ID format `^(?:IT|REG|EVAL)-[A-Z0-9]+-\d{4,}$` (by default legacy Core MJ
  *      IDs `IT\d+[a-z]?` and `T\d{3,}` are also accepted; pass `--strict-universal` to
  *      require universal IDs exclusively).
- *   3. Any test with `Status: "Deprecated"` must supply a non-empty
- *      `Configuration.deprecatedReason` string (and optional `Configuration.supersededBy`).
+ *   3. `Status` must match `CK_Test_Status` (`Active`, `Disabled`, or `Pending`). Retiring a test
+ *      uses `Status: "Disabled"` with a non-empty `Configuration.deprecatedReason` (and optional
+ *      `Configuration.supersededBy`); `Status: "Deprecated"` is rejected because `MJ: Tests.Status`
+ *      does not allow it.
  *   4. With `--base <ref>`, compares `<ref>` against the current working tree and fails
  *      closed if any existing test ID is deleted or renamed, or if a newly added test
  *      uses an unrecognized ID format.
@@ -39,6 +41,7 @@ export const SCAN_DIRS = [
 ];
 
 export const DUPLICATE_BASELINE_FILE = '.github/scripts/test-ids-duplicate-baseline.json';
+export const ALLOWED_TEST_STATUSES = new Set(['Active', 'Disabled', 'Pending']);
 export const UNIVERSAL_ID_RE = /^((?:IT|REG|EVAL)-[A-Z0-9]+-\d{4,})(?:\s|$|-|:)/;
 export const LEGACY_ID_RE = /^(IT\d+[a-z]?|T\d{3,})(?:\s|$|-|:)/;
 
@@ -214,10 +217,18 @@ function checkDuplicates(records, baselineIds, errors) {
 function checkDeprecatedAndFormat(records, strictUniversal, errors) {
     for (const rec of records) {
         if (rec.status === 'Deprecated') {
+            errors.push(
+                `Invalid Status "Deprecated" in test "${rec.name}" (${rec.file}): MJ: Tests.Status only allows Active, Disabled, or Pending (CK_Test_Status). Use Status: "Disabled" with Configuration.deprecatedReason (and optional Configuration.supersededBy) to retire a test.`
+            );
+        } else if (rec.status !== null && !ALLOWED_TEST_STATUSES.has(rec.status)) {
+            errors.push(
+                `Invalid Status "${rec.status}" in test "${rec.name}" (${rec.file}): MJ: Tests.Status only allows Active, Disabled, or Pending (CK_Test_Status).`
+            );
+        } else if (rec.status === 'Disabled') {
             const reason = rec.configuration?.deprecatedReason;
             if (!isNonEmptyString(reason)) {
                 errors.push(
-                    `Deprecated test "${rec.name}" (${rec.file}) must specify a non-empty Configuration.deprecatedReason`
+                    `Disabled/retired test "${rec.name}" (${rec.file}) must specify a non-empty Configuration.deprecatedReason (and optional Configuration.supersededBy)`
                 );
             }
         }

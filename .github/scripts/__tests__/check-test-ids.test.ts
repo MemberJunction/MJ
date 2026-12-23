@@ -91,7 +91,7 @@ describe('check-test-ids', () => {
         expect(result.errors.some((e) => e.includes('Renamed test ID "IT-MJ-0001" -> "IT-MJ-0002"'))).toBe(true);
     });
 
-    it('allows Status: "Deprecated" with Configuration.deprecatedReason and rejects without it', () => {
+    it('allows Status: "Disabled" with Configuration.deprecatedReason, rejects without it, and rejects Status: "Deprecated"', () => {
         const root = makeTempRepo();
         const file = 'metadata-optional/integration-test/tests/integration/.a.json';
         writeTestFile(root, file, {
@@ -104,7 +104,7 @@ describe('check-test-ids', () => {
             primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
             fields: {
                 Name: 'IT-MJ-0001 - Existing',
-                Status: 'Deprecated',
+                Status: 'Disabled',
                 Configuration: { deprecatedReason: 'Replaced by IT-MJ-0002', supersededBy: 'IT-MJ-0002' },
             },
         });
@@ -114,13 +114,36 @@ describe('check-test-ids', () => {
             primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
             fields: {
                 Name: 'IT-MJ-0001 - Existing',
-                Status: 'Deprecated',
+                Status: 'Disabled',
                 Configuration: {},
             },
         });
         const missingReason = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
         expect(missingReason.ok).toBe(false);
         expect(missingReason.errors.some((e) => e.includes('deprecatedReason'))).toBe(true);
+
+        writeTestFile(root, file, {
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            fields: {
+                Name: 'IT-MJ-0001 - Existing',
+                Status: 'Deprecated',
+                Configuration: { deprecatedReason: 'Replaced by IT-MJ-0002' },
+            },
+        });
+        const invalidDeprecated = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
+        expect(invalidDeprecated.ok).toBe(false);
+        expect(invalidDeprecated.errors.some((e) => e.includes('CK_Test_Status') && e.includes('"Disabled"'))).toBe(true);
+
+        writeTestFile(root, file, {
+            primaryKey: { ID: '11111111-1111-1111-1111-111111111111' },
+            fields: {
+                Name: 'IT-MJ-0001 - Existing',
+                Status: 'Archived',
+            },
+        });
+        const invalidOther = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
+        expect(invalidOther.ok).toBe(false);
+        expect(invalidOther.errors.some((e) => e.includes('Invalid Status "Archived"'))).toBe(true);
     });
 
     it('fails on invalid new test ID format and enforces --strict-universal', () => {

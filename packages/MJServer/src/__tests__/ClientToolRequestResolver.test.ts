@@ -39,19 +39,27 @@ vi.mock('type-graphql', () => {
     };
 });
 
-// Replace the agent package so the resolver test does not load the @memberjunction/ai-agents graph.
-vi.mock('@memberjunction/ai-agents', () => ({
-    ClientToolRequestManager: {
-        MAX_TOOLS_PER_SESSION: 200,
-        Instance: {
-            ReceiveResponse: h.receiveResponse,
-            GetRequestOwner: h.getRequestOwner,
-            GetSessionOwner: h.getSessionOwner,
-            SetSessionTools: h.setSessionTools,
+// Replace the agent package singleton so the resolver test does not load the full @memberjunction/ai-agents graph,
+// while reusing the real pure owner-key helpers directly from ClientToolRequestManager.ts to prevent drift.
+vi.mock('@memberjunction/ai-agents', async () => {
+    const actual = await vi.importActual<typeof import('../../../AI/Agents/src/ClientToolRequestManager.js')>(
+        '../../../AI/Agents/src/ClientToolRequestManager.js'
+    );
+    return {
+        ResolveClientToolOwnerKey: actual.ResolveClientToolOwnerKey,
+        ClientToolOwnersMatch: actual.ClientToolOwnersMatch,
+        ClientToolRequestManager: {
+            MAX_TOOLS_PER_SESSION: 200,
+            Instance: {
+                ReceiveResponse: h.receiveResponse,
+                GetRequestOwner: h.getRequestOwner,
+                GetSessionOwner: h.getSessionOwner,
+                SetSessionTools: h.setSessionTools,
+            },
         },
-    },
-    CLIENT_TOOL_REQUEST_TOPIC: 'CLIENT_TOOL_REQUEST',
-}));
+        CLIENT_TOOL_REQUEST_TOPIC: 'CLIENT_TOOL_REQUEST',
+    };
+});
 
 // Keep the resolver's logs out of the test output, and observable.
 vi.mock('@memberjunction/core', async (importOriginal) => {
@@ -67,7 +75,11 @@ import {
 } from '../resolvers/ClientToolRequestResolver.js';
 
 const OWNER_ID = 'AA11BB22-0000-4000-8000-000000000001';
+const OWNER_KEY = OWNER_ID.toLowerCase();
 const OTHER_USER_ID = 'CC33DD44-0000-4000-8000-000000000002';
+const SHARED_ANON_ID = 'DD44EE55-0000-4000-8000-000000000003';
+const GUEST_A_KEY = `anon:${SHARED_ANON_ID.toLowerCase()}:VisitorA`;
+const GUEST_B_KEY = `anon:${SHARED_ANON_ID.toLowerCase()}:VisitorB`;
 const SESSION_ID = 'session-abc-123';
 
 /** Base64 content of 3 bytes ("ABC"). */
@@ -126,8 +138,8 @@ beforeEach(() => {
 });
 
 describe('ResolveClientToolCallerUserID', () => {
-    it('returns the user ID for an authenticated named user', () => {
-        expect(ResolveClientToolCallerUserID(contextFor(OWNER_ID))).toBe(OWNER_ID);
+    it('returns the normalized user ID for an authenticated named user', () => {
+        expect(ResolveClientToolCallerUserID(contextFor(OWNER_ID))).toBe(OWNER_KEY);
     });
 
     it('returns null when context, userPayload, userRecord, or ID is missing', () => {
@@ -136,8 +148,21 @@ describe('ResolveClientToolCallerUserID', () => {
         expect(ResolveClientToolCallerUserID({ userPayload: { email: 'x', sessionId: 's', userRecord: {} } })).toBeNull();
     });
 
-    it('returns null for anonymous magic-link guests', () => {
-        expect(ResolveClientToolCallerUserID(contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).toBeNull();
+    it('returns isolated scoped owner keys for anonymous guests and null when unscoped', () => {
+        expect(ResolveClientToolCallerUserID(contextFor(SHARED_ANON_ID, {
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'VisitorA',
+        }))).toBe(GUEST_A_KEY);
+        expect(ResolveClientToolCallerUserID(contextFor(SHARED_ANON_ID, {
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'VisitorB',
+        }))).toBe(GUEST_B_KEY);
+        expect(ResolveClientToolCallerUserID(contextFor(SHARED_ANON_ID, {
+            IsMagicLinkAnonymous: true,
+            AnonymousVisitorID: 'VisitorA',
+            MagicLinkScope: { ResourceID: 'ResourceScope1' },
+        }))).toBe(`anon:${SHARED_ANON_ID.toLowerCase()}:ResourceScope1`);
+        expect(ResolveClientToolCallerUserID(contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).toBeNull();
     });
 });
 
@@ -150,16 +175,34 @@ describe('ClientToolRequestFilter (subscription)', () => {
         })).toBe(true);
     });
 
-    it('rejects unauthenticated and anonymous subscribers', () => {
+    it('allows scoped anonymous guest A and denies guest B sharing the same anonymous user ID', () => {
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: GUEST_A_KEY }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorA' }),
+        })).toBe(true);
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: GUEST_A_KEY }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorB' }),
+        })).toBe(false);
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: GUEST_A_KEY }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'visitora' }),
+        })).toBe(false);
+    });
+
+    it('rejects unauthenticated and unscoped anonymous subscribers', () => {
         expect(ClientToolRequestFilter({
             payload: notification(),
             args: { sessionID: SESSION_ID },
             context: undefined,
         })).toBe(false);
         expect(ClientToolRequestFilter({
-            payload: notification(),
+            payload: notification({ OwnerUserID: GUEST_A_KEY }),
             args: { sessionID: SESSION_ID },
-            context: contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }),
+            context: contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }),
         })).toBe(false);
     });
 
@@ -207,11 +250,26 @@ describe('ClientToolRequestFilter (subscription)', () => {
 });
 
 describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
-    it('rejects unauthenticated callers without touching ReceiveResponse', async () => {
+    it('allows scoped anonymous guest A and denies guest B on RespondToClientToolRequest', async () => {
+        h.getRequestOwner.mockReturnValue(GUEST_A_KEY);
+        const guestACtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorA' });
+        const guestBCtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorB' });
+
+        await expect(respond(undefined, '{"ok":true}', guestBCtx)).resolves.toBe(false);
+        expect(h.receiveResponse).not.toHaveBeenCalled();
+
+        await expect(respond(undefined, '{"ok":true}', guestACtx)).resolves.toBe(true);
+        expect(h.receiveResponse).toHaveBeenCalledWith(
+            { RequestID: 'req-1', Success: true, Result: { ok: true }, ErrorMessage: undefined, Media: undefined },
+            GUEST_A_KEY
+        );
+    });
+
+    it('rejects unauthenticated and unscoped anonymous callers without touching ReceiveResponse', async () => {
         const resolver = new ClientToolRequestResolver();
         await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, undefined as unknown as AppContext)).resolves.toBe(false);
         await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(undefined))).resolves.toBe(false);
-        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
         expect(h.receiveResponse).not.toHaveBeenCalled();
     });
 
@@ -295,14 +353,32 @@ describe('ClientToolRequestResolver.UpdateClientToolDefinitions', () => {
         expect(h.setSessionTools).toHaveBeenCalledWith(
             SESSION_ID,
             [{ Name: 'OpenTab', Description: 'Opens a tab', InputSchema: {} }],
-            OWNER_ID
+            OWNER_KEY
         );
     });
 
-    it('rejects unauthenticated and anonymous callers', async () => {
+    it('allows scoped anonymous guest A and denies guest B on UpdateClientToolDefinitions', async () => {
+        const resolver = new ClientToolRequestResolver();
+        const guestACtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorA' });
+        const guestBCtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorB' });
+
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, guestACtx)).resolves.toBe(true);
+        expect(h.setSessionTools).toHaveBeenCalledWith(
+            SESSION_ID,
+            [{ Name: 'OpenTab', Description: 'Opens a tab', InputSchema: {} }],
+            GUEST_A_KEY
+        );
+
+        h.setSessionTools.mockClear();
+        h.getSessionOwner.mockReturnValue(GUEST_A_KEY);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, guestBCtx)).resolves.toBe(false);
+        expect(h.setSessionTools).not.toHaveBeenCalled();
+    });
+
+    it('rejects unauthenticated and unscoped anonymous callers', async () => {
         const resolver = new ClientToolRequestResolver();
         await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, undefined as unknown as AppContext)).resolves.toBe(false);
-        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
         expect(h.setSessionTools).not.toHaveBeenCalled();
     });
 

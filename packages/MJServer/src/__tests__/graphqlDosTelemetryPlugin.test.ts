@@ -42,16 +42,47 @@ describe('graphqlDosTelemetryPlugin helpers', () => {
         expect(EstimateDocumentComplexity(cyclic)).toBeGreaterThan(0);
     });
 
-    it('handles diamond fragment bombs in O(V+E) time and saturates complexity safely', () => {
-        const lines: string[] = ['fragment F0 on Node { a b }'];
+    it('handles diamond fragment bombs in O(V+E) time for depth, aliases, and complexity', () => {
+        const flatLines: string[] = ['fragment F0 on Node { a b }'];
         for (let i = 1; i <= 60; i++) {
-            lines.push(`fragment F${i} on Node { ...F${i - 1} ...F${i - 1} }`);
+            flatLines.push(`fragment F${i} on Node { ...F${i - 1} ...F${i - 1} }`);
         }
-        lines.push('query Bomb { root { ...F60 } }');
-        const bomb = parse(lines.join('\n'));
+        flatLines.push('query Bomb { root { ...F60 } }');
+        const flatBomb = parse(flatLines.join('\n'));
 
-        const complexity = EstimateDocumentComplexity(bomb);
-        expect(complexity).toBe(Number.MAX_SAFE_INTEGER);
+        const nestedLines: string[] = ['fragment N0 on Node { a b }'];
+        for (let i = 1; i <= 60; i++) {
+            nestedLines.push(`fragment N${i} on Node { child { ...N${i - 1} ...N${i - 1} } }`);
+        }
+        nestedLines.push('query NestedBomb { root { ...N60 } }');
+        const nestedBomb = parse(nestedLines.join('\n'));
+
+        const start = Date.now();
+        expect(MeasureDocumentDepth(flatBomb)).toBe(2); // root -> a/b
+        expect(MeasureDocumentDepth(nestedBomb)).toBe(62); // root (1) -> 60 x child (61) -> a/b (62)
+        expect(EstimateDocumentComplexity(flatBomb)).toBe(Number.MAX_SAFE_INTEGER);
+        expect(EstimateDocumentComplexity(nestedBomb)).toBe(Number.MAX_SAFE_INTEGER);
+        expect(Date.now() - start).toBeLessThan(1000);
+    });
+
+    it('handles a 30-fragment cyclic clique in linear time for all AST walkers', () => {
+        const size = 30;
+        const lines: string[] = [];
+        for (let i = 0; i < size; i++) {
+            const spreads = Array.from({ length: size }, (_, j) => (j === i ? '' : `...C${j}`))
+                .filter(Boolean)
+                .join(' ');
+            lines.push(`fragment C${i} on Node { f${i} ${spreads} }`);
+        }
+        lines.push('query Clique { root { ...C0 } }');
+        const clique = parse(lines.join('\n'));
+
+        const start = Date.now();
+        expect(MeasureDocumentDepth(clique)).toBe(2); // root (1) -> f{i} (2)
+        expect(CountDocumentAliases(clique)).toBe(0);
+        // Memoized DFS assigns C29=1, C28=2, ..., C0=2^(size-1) plus root (1) in O(V+E) time.
+        expect(EstimateDocumentComplexity(clique)).toBe(2 ** (size - 1) + 1);
+        expect(Date.now() - start).toBeLessThan(1000);
     });
 
     it('counts explicit aliases and weighted field complexity', () => {
@@ -150,6 +181,64 @@ describe('CreateGraphQLDosTelemetryPlugin', () => {
         } as never);
 
         await expect(hooks!.willSendResponse!({ document: doc } as never)).resolves.toBeUndefined();
+    });
+
+    it('processes a 60-level diamond through plugin hooks quickly and skips re-measuring invalid documents', async () => {
+        const warnings: unknown[] = [];
+        const tracker = new GraphQLDosTelemetryTracker(10);
+        const plugin = CreateGraphQLDosTelemetryPlugin({
+            Enabled: true,
+            SoftDepthLimit: 12,
+            SoftComplexityLimit: 500,
+            Tracker: tracker,
+            OnWarning: (m) => warnings.push(m),
+        });
+
+        const diamondLines: string[] = ['fragment D0 on Node { a b }'];
+        for (let i = 1; i <= 60; i++) {
+            diamondLines.push(`fragment D${i} on Node { child { ...D${i - 1} ...D${i - 1} } }`);
+        }
+        diamondLines.push('query Diamond { root { ...D60 } }');
+        const diamondQuery = diamondLines.join('\n');
+        const diamondDoc = parse(diamondQuery);
+
+        const start = Date.now();
+        const diamondHooks = await plugin.requestDidStart!({
+            request: { operationName: 'Diamond', query: diamondQuery },
+        } as never);
+        await diamondHooks!.didResolveOperation!({ document: diamondDoc } as never);
+        await diamondHooks!.willSendResponse!({ document: diamondDoc } as never);
+        expect(Date.now() - start).toBeLessThan(1000);
+
+        expect(warnings).toHaveLength(1);
+        expect((warnings[0] as { Depth: number }).Depth).toBe(62);
+
+        // Validation-rejected cyclic clique: didResolveOperation never runs, willSendResponse receives errors
+        const cliqueLines: string[] = [];
+        for (let i = 0; i < 30; i++) {
+            const spreads = Array.from({ length: 30 }, (_, j) => (j === i ? '' : `...K${j}`))
+                .filter(Boolean)
+                .join(' ');
+            cliqueLines.push(`fragment K${i} on Node { f${i} ${spreads} }`);
+        }
+        cliqueLines.push('query InvalidClique { root { ...K0 } }');
+        const cliqueQuery = cliqueLines.join('\n');
+        const cliqueDoc = parse(cliqueQuery);
+
+        const cycleStart = Date.now();
+        const cycleHooks = await plugin.requestDidStart!({
+            request: { operationName: 'InvalidClique', query: cliqueQuery },
+        } as never);
+        await cycleHooks!.willSendResponse!({
+            document: cliqueDoc,
+            errors: [new Error('Cannot spread fragment "K0" within itself.')],
+        } as never);
+        expect(Date.now() - cycleStart).toBeLessThan(1000);
+
+        // Validation-failed document was not re-measured (depth/complexity remain 0)
+        expect(tracker.GetSummary().TotalOperations).toBe(2);
+        expect(tracker.GetSummary().MaxDepth).toBe(62);
+        expect(warnings).toHaveLength(1);
     });
 
     it('respects GRAPHQL_DOS_TELEMETRY_ENABLED opt-in flag', async () => {
