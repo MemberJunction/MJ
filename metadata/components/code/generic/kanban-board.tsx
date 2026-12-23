@@ -18,7 +18,7 @@ function KanbanBoard({
   utilities,
   callbacks,
 }: KanbanBoardProps) {
-  const HostKanbanBoard = displays.KanbanBoard;
+  const HostKanbanBoard = displays?.KanbanBoard;
 
   const entityInfo = React.useMemo(() => {
     if (!entityName || !utilities?.md?.Entities) {
@@ -59,7 +59,7 @@ function KanbanBoard({
     return out;
   }, [effectiveGroupField, columnOrder, wipLimits, sortByField, sortDirection, includeUnassignedColumn, unassignedLabel]);
 
-  const handleOpenRecord = (row: Readonly<Record<string, MJRunViewCellValue>>) => {
+  const handleOpenRecord = (row: Readonly<Record<string, MJRunViewCellValue>>): boolean => {
     const payload = { record: row as Record<string, MJJsonValue>, cancel: false };
     onCardClick?.(payload);
     if (!payload.cancel && entityName && callbacks?.OpenEntityRecord) {
@@ -75,22 +75,40 @@ function KanbanBoard({
         callbacks.OpenEntityRecord(entityName, { KeyValuePairs: keyPairs });
       }
     }
+    return payload.cancel;
   };
+
+  if (!HostKanbanBoard) {
+    return (
+      <div
+        role="alert"
+        data-testid="mj-kanban-board-unavailable"
+        style={{
+          padding: '16px',
+          border: '1px solid var(--mj-status-error)',
+          borderRadius: '4px',
+          color: 'var(--mj-status-error)',
+        }}
+      >
+        Kanban display widget is unavailable: host did not inject props.displays.KanbanBoard.
+      </div>
+    );
+  }
 
   return (
     <HostKanbanBoard
       Data={records}
       Config={config}
+      ReadOnly={true}
       AriaLabel={entityName ? `${entityName} Kanban board` : 'Kanban board'}
       TestId="mj-kanban-board"
-      OnAfterSelectionChange={(args) => {
-        const selectedKey = args.SelectedKeys[0];
-        if (!selectedKey) {
+      OnBeforeCardActivate={(args) => {
+        if (!args.Record) {
           return;
         }
-        const match = records.find((row) => String(row['ID'] ?? '') === selectedKey);
-        if (match) {
-          handleOpenRecord(match);
+        const canceled = handleOpenRecord(args.Record);
+        if (canceled) {
+          args.Cancel = true;
         }
       }}
     />

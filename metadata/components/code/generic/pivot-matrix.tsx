@@ -12,7 +12,7 @@ function PivotMatrix({
   blankLabel = '(Blank)',
   displays,
 }: PivotMatrixProps) {
-  const HostPivotTable = displays.PivotTable;
+  const HostPivotTable = displays?.PivotTable;
 
   const config = React.useMemo<Record<string, MJJsonValue>>(() => {
     const normalizedValues = Array.isArray(values) && values.length > 0
@@ -30,6 +30,23 @@ function PivotMatrix({
       blankLabel,
     };
   }, [rowFields, columnFields, values, blankLabel]);
+
+  if (!HostPivotTable) {
+    return (
+      <div
+        role="alert"
+        data-testid="mj-pivot-matrix-unavailable"
+        style={{
+          padding: '16px',
+          border: '1px solid var(--mj-status-error)',
+          borderRadius: '4px',
+          color: 'var(--mj-status-error)',
+        }}
+      >
+        Pivot display widget is unavailable: host did not inject props.displays.PivotTable.
+      </div>
+    );
+  }
 
   return (
     <HostPivotTable

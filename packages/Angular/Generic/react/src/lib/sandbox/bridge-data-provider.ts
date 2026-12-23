@@ -787,9 +787,26 @@ function parseBridgeUserViewInfo(obj: JsonObject): SimpleUserViewInfo {
           Object.entries(enabledRaw).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean'),
         )
       : undefined;
+    const rawViewTypeConfigs = Array.isArray(obj['DisplayState']['viewTypeConfigs'])
+      ? obj['DisplayState']['viewTypeConfigs']
+          .filter((entry): entry is JsonObject => IsJsonObject(entry) && typeof entry['viewTypeId'] === 'string' && IsJsonObject(entry['config']))
+          .map((entry) => ({
+            viewTypeId: String(entry['viewTypeId']),
+            config: entry['config'] as JsonObject,
+          }))
+      : undefined;
+    const rawEnabledIds = Array.isArray(obj['DisplayState']['enabledViewTypeIds'])
+      ? obj['DisplayState']['enabledViewTypeIds'].filter((id): id is string => typeof id === 'string')
+      : undefined;
+    const rawUniversal = IsJsonObject(obj['DisplayState']['universalSettings'])
+      ? obj['DisplayState']['universalSettings']
+      : undefined;
     displayState = {
-      defaultMode: typeof obj['DisplayState']['defaultMode'] === 'string' ? obj['DisplayState']['defaultMode'] : undefined,
-      enabledModes,
+      ...(typeof obj['DisplayState']['defaultMode'] === 'string' ? { defaultMode: obj['DisplayState']['defaultMode'] } : {}),
+      ...(enabledModes ? { enabledModes } : {}),
+      ...(rawViewTypeConfigs ? { viewTypeConfigs: rawViewTypeConfigs } : {}),
+      ...(rawEnabledIds ? { enabledViewTypeIds: rawEnabledIds } : {}),
+      ...(rawUniversal ? { universalSettings: rawUniversal } : {}),
     };
   }
 
@@ -1155,6 +1172,7 @@ export class BridgeDataProvider {
             ? serializePlatformSqlOrString(params.extraFilter)
             : undefined,
         draftFilter: params.draftFilter as RuntimeValue,
+        replaceViewWhereClause: params.replaceViewWhereClause,
         orderBy: typeof params.orderBy === 'string'
           ? params.orderBy
           : params.orderBy
@@ -1278,7 +1296,10 @@ export class BridgeDataProvider {
    */
   public async RunQuery(params: RunQueryParams): Promise<RunQueryResult> {
     if (this.accessPolicy) {
-      const check = this.accessPolicy.CheckQueryAccess(params.QueryName, params.CategoryPath);
+      const check = this.accessPolicy.CheckQueryAccess(params.QueryName, params.CategoryPath, {
+        queryId: params.QueryID,
+        requireExecute: true,
+      });
       if (!check.Allowed) {
         return buildEmptyRunQueryFailure(params, check.Reason ?? 'Query execution denied.');
       }
@@ -1888,8 +1909,48 @@ export class BridgeHostDispatcher {
 
   private async handleRunQuery(params: JsonObject): Promise<JsonValue> {
     const queryParams = this.extractRunQueryParams(params['Params']);
-    this.policy.AssertQueryAccess(queryParams.QueryName, queryParams.CategoryPath);
-    const result = await this.runQueryRunner.RunQuery(queryParams);
+    this.policy.AssertQueryAccess(queryParams.QueryName, queryParams.CategoryPath, {
+      queryId: queryParams.QueryID,
+      requireExecute: true,
+    });
+    const resolvedQuery = this.findHostQuery({
+      queryId: queryParams.QueryID,
+      queryName: queryParams.QueryName,
+      categoryPath: queryParams.CategoryPath,
+    });
+    if (resolvedQuery) {
+      this.policy.AssertQueryAccess(resolvedQuery.Name, resolvedQuery.CategoryPath, {
+        queryId: resolvedQuery.ID,
+        requireExecute: true,
+      });
+      const currentUser = this.provider?.CurrentUser;
+      if (
+        currentUser &&
+        typeof resolvedQuery.UserHasRunPermissions === 'function' &&
+        !resolvedQuery.UserHasRunPermissions(currentUser)
+      ) {
+        return toJsonObject({
+          QueryID: resolvedQuery.ID,
+          QueryName: resolvedQuery.Name,
+          Success: false,
+          Results: [],
+          RowCount: 0,
+          TotalRowCount: 0,
+          ExecutionTime: 0,
+          ErrorMessage: 'Requested Saved Query is not accessible to the current user.',
+        });
+      }
+    }
+    const result = await this.runQueryRunner.RunQuery(
+      resolvedQuery
+        ? {
+            ...queryParams,
+            QueryID: resolvedQuery.ID,
+            QueryName: resolvedQuery.Name,
+            CategoryPath: queryParams.CategoryPath ?? resolvedQuery.CategoryPath,
+          }
+        : queryParams,
+    );
     const normalized = NormalizeBridgeRunQueryResult(result);
     return toJsonObject({
       QueryID: normalized.QueryID,
@@ -2303,6 +2364,7 @@ export class BridgeHostDispatcher {
     const draftFilter = IsJsonObject(params['draftFilter'])
       ? (parseBridgeCompositeFilter(params['draftFilter']) as CompositeFilterDescriptor)
       : null;
+    const replaceViewWhereClause = params['replaceViewWhereClause'] === true;
     const extraFilter = deserializePlatformSqlOrString(params['extraFilter']);
     const orderBy = deserializePlatformSqlOrString(params['orderBy']);
     const userSearchString = typeof params['userSearchString'] === 'string' ? params['userSearchString'] : null;
@@ -2320,6 +2382,7 @@ export class BridgeHostDispatcher {
         HostColumnFields: requestedFields ?? null,
         DraftFilter: draftFilter,
         ExtraFilter: extraFilter ?? null,
+        ReplaceViewWhereClause: replaceViewWhereClause,
         OrderBy: orderBy ?? null,
         UserSearchString: userSearchString,
         MaxRows: maxRows,
@@ -2352,14 +2415,18 @@ export class BridgeHostDispatcher {
     const scrubbedResult = this.scrubRowsHostSide(rawResult, entityInfo, denied);
     const serializedView = resolvedView ? SerializeUserViewEntity(resolvedView, denied) : null;
 
+    const effectiveFilterObj = replaceViewWhereClause
+      ? draftFilter
+      : (draftFilter ?? serializedView?.FilterState ?? null);
+
     return toJsonObject({
       View: serializedView ? serializeUserViewInfoToJson(serializedView) : null,
       RunViewResult: this.serializeRunViewResult(scrubbedResult),
       TotalRowCount: scrubbedResult.TotalRowCount ?? scrubbedResult.Results.length,
-      EffectiveFilter: serializedView?.FilterState
+      EffectiveFilter: effectiveFilterObj
         ? toJsonObject({
-            logic: serializedView.FilterState.logic,
-            filters: serializedView.FilterState.filters as RuntimeValue,
+            logic: effectiveFilterObj.logic,
+            filters: effectiveFilterObj.filters as RuntimeValue,
           })
         : null,
     });

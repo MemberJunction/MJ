@@ -25,7 +25,7 @@ function UserViewViewer({
   savedUserSettings,
   onSaveUserSettings,
 }: UserViewViewerProps) {
-  const HostUserViewViewer = displays.UserViewViewer;
+  const HostUserViewViewer = displays?.UserViewViewer;
 
   const activeConfig = React.useMemo<Record<string, MJJsonValue>>(() => {
     const config: Record<string, MJJsonValue> = { pageSize };
@@ -51,6 +51,37 @@ function UserViewViewer({
     }
   };
 
+  const forwardRowClick = (args: { Cancel: boolean; Record?: Readonly<Record<string, MJRunViewCellValue>> }) => {
+    if (!onRowClick || !args.Record) {
+      return;
+    }
+    const eventPayload = {
+      record: args.Record as Record<string, MJJsonValue>,
+      cancel: args.Cancel,
+    };
+    onRowClick(eventPayload);
+    if (eventPayload.cancel) {
+      args.Cancel = true;
+    }
+  };
+
+  if (!HostUserViewViewer) {
+    return (
+      <div
+        role="alert"
+        data-testid="mj-user-view-viewer-unavailable"
+        style={{
+          padding: '16px',
+          border: '1px solid var(--mj-status-error)',
+          borderRadius: '4px',
+          color: 'var(--mj-status-error)',
+        }}
+      >
+        User view display widget is unavailable: host did not inject props.displays.UserViewViewer.
+      </div>
+    );
+  }
+
   return (
     <HostUserViewViewer
       ViewID={viewId}
@@ -58,6 +89,7 @@ function UserViewViewer({
       EntityName={entityName}
       ViewType={viewMode}
       Config={activeConfig}
+      ReadOnly={true}
       ShowViewSwitcher={showViewSwitcher}
       ShowViewTypeSwitcher={true}
       ShowFilterPills={showFilterPills}
@@ -79,19 +111,9 @@ function UserViewViewer({
       OnViewTypeChanged={(nextType) => {
         onViewModeChanged?.({ viewMode: toLegacyMode(nextType) });
       }}
-      OnBeforeRowSelect={(args) => {
-        if (!onRowClick || !args.Record) {
-          return;
-        }
-        const eventPayload = {
-          record: args.Record as Record<string, MJJsonValue>,
-          cancel: args.Cancel,
-        };
-        onRowClick(eventPayload);
-        if (eventPayload.cancel) {
-          args.Cancel = true;
-        }
-      }}
+      OnBeforeRowActivate={forwardRowClick}
+      OnBeforeCardActivate={forwardRowClick}
+      OnBeforeRowSelect={forwardRowClick}
     />
   );
 }

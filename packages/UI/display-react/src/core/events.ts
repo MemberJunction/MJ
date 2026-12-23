@@ -92,6 +92,26 @@ export class AfterRowSelectEventArgs extends MJEventArgs<string> {
   }
 }
 
+export class BeforeRowActivateEventArgs extends MJCancellableEventArgs<string> {
+  public readonly RowKey: string;
+  public readonly Record: DisplayRecord;
+  constructor(source: string, rowKey: string, record: DisplayRecord) {
+    super(source);
+    this.RowKey = rowKey;
+    this.Record = record;
+  }
+}
+
+export class AfterRowActivateEventArgs extends MJEventArgs<string> {
+  public readonly RowKey: string;
+  public readonly Record: DisplayRecord;
+  constructor(source: string, rowKey: string, record: DisplayRecord) {
+    super(source);
+    this.RowKey = rowKey;
+    this.Record = record;
+  }
+}
+
 export class BeforeRowExpandEventArgs extends MJCancellableEventArgs<string> {
   public readonly RowKey: string;
   public readonly Record: DisplayRecord;

@@ -684,6 +684,7 @@ export function CreateInRealmViewingTransport(
         HostColumnFields: requestedFields ?? null,
         DraftFilter: params.draftFilter as ExtendedCompositeFilterDescriptor | CompositeFilterDescriptor | null | undefined,
         ExtraFilter: params.extraFilter ?? null,
+        ReplaceViewWhereClause: params.replaceViewWhereClause,
         OrderBy: params.orderBy ?? null,
         UserSearchString: params.userSearchString ?? null,
         MaxRows: params.maxRows,
@@ -717,11 +718,14 @@ export function CreateInRealmViewingTransport(
       };
 
       const serializedView = viewEntity ? SerializeUserViewEntity(viewEntity, denied) : null;
+      const effectiveFilter = params.replaceViewWhereClause
+        ? (params.draftFilter ?? null)
+        : (params.draftFilter ?? serializedView?.FilterState ?? null);
       return {
         View: serializedView,
         RunViewResult: sanitizedResult,
         TotalRowCount: sanitizedResult.TotalRowCount ?? sanitizedRows.length,
-        EffectiveFilter: serializedView?.FilterState ?? (params.draftFilter ?? null),
+        EffectiveFilter: effectiveFilter,
       };
     },
   };

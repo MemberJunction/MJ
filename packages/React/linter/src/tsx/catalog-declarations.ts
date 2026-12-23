@@ -250,47 +250,125 @@ interface MJDisplayWidgetProps<TConfig extends object = Record<string, MJJsonVal
 interface MJDisplayDataGridProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJGridDisplayKeys>> {
   RowExpandable?: boolean | ((record: MJDisplayRecord, rowKey: string) => boolean);
   RenderDetailRow?: (context: { RowKey: string; Record: MJDisplayRecord; RowIndex: number; Collapse: () => void }) => MJReactNode;
-  OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
-  OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  RenderCell?: (context: { RowKey: string; Record: MJDisplayRecord; Field: MJDatasetFieldSummary; Value: MJRunViewCellValue; FormattedValue: string }) => MJReactNode;
+  RenderToolbarActions?: () => MJReactNode;
+  OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord; Selected?: boolean }) => void;
+  OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord; Selected?: boolean }) => void;
+  OnBeforeRowActivate?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeRowExpand?: (args: MJCancellableDisplayEvent & { RowKey: string; Record: MJDisplayRecord; Expanding: boolean }) => void;
   OnAfterRowExpand?: (args: { RowKey: string; Record: MJDisplayRecord; Expanded: boolean }) => void;
+  OnBeforeCellEdit?: (args: MJCancellableDisplayEvent & { RowKey: string; FieldName: string; OldValue: MJRunViewCellValue; NewValue: MJRunViewCellValue; Record: MJDisplayRecord }) => void;
+  OnAfterCellEdit?: (args: { RowKey: string; FieldName: string; OldValue: MJRunViewCellValue; NewValue: MJRunViewCellValue }) => void;
+  OnBeforeSortChange?: (args: MJCancellableDisplayEvent & { FieldName: string; NextSort: ReadonlyArray<{ field: string; direction: 'asc' | 'desc' }> }) => void;
+  OnBeforeQuickAdd?: (args: MJCancellableDisplayEvent & { Payload: Record<string, MJRunViewCellValue> }) => void;
 }
 
-type MJDisplayCardGalleryProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJCardsDisplayKeys>>;
-type MJDisplayRecordCardProps = {
+interface MJDisplayCardGalleryProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJCardsDisplayKeys>> {
+  OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey: string; Record: MJDisplayRecord }) => void;
+  OnAfterCardActivate?: (args: { CardKey: string; Record: MJDisplayRecord }) => void;
+  OnBeforeCardSelect?: (args: MJCancellableDisplayEvent & { CardKey: string; Record: MJDisplayRecord; Selected: boolean }) => void;
+  OnAfterCardSelect?: (args: { CardKey: string; Record: MJDisplayRecord; Selected: boolean }) => void;
+}
+
+interface MJDisplayRecordCardProps {
   Record: MJDisplayRecord;
+  RecordKey: string;
   Schema?: MJDatasetSchemaSummary | null;
-  Title?: string;
-  Subtitle?: string;
+  Template?: Record<string, MJJsonValue> | null;
+  Selected?: boolean;
+  ShowQuickActions?: boolean;
   ClassName?: string;
   Style?: Record<string, string | number | undefined>;
-  TestId?: string;
-  OnClick?: (record: MJDisplayRecord) => void;
-};
-
-interface MJDisplayKanbanBoardProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJKanbanDisplayKeys>> {
-  OnBeforeCardMove?: (args: MJCancellableDisplayEvent & { CardId: string; FromColumnKey: string; ToColumnKey: string }) => void;
-  OnAfterCardMove?: (args: { CardId: string; FromColumnKey: string; ToColumnKey: string }) => void;
+  AriaLabel?: string;
+  RenderCardBody?: (record: MJDisplayRecord, template: Record<string, MJJsonValue> | null) => MJReactNode;
+  RenderCardActions?: (record: MJDisplayRecord, recordKey: string) => MJReactNode;
+  OnActivate?: (record: MJDisplayRecord, recordKey: string) => void;
+  OnToggleSelect?: (record: MJDisplayRecord, recordKey: string) => void;
 }
 
-type MJDisplayChartDisplayProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJChartDisplayKeys>>;
-type MJDisplayPivotTableProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJPivotDisplayKeys>>;
-type MJDisplayTimelineFeedProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJTimelineDisplayKeys>>;
+interface MJDisplayKanbanBoardProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJKanbanDisplayKeys>> {
+  OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey: string; Record: MJDisplayRecord }) => void;
+  OnAfterCardActivate?: (args: { CardKey: string; Record: MJDisplayRecord }) => void;
+  OnBeforeCardMove?: (args: MJCancellableDisplayEvent & { CardId: string; FromColumnKey: string; ToColumnKey: string; FromSwimlaneKey?: string; ToSwimlaneKey?: string; FieldPatches?: Readonly<Record<string, MJRunViewCellValue>> }) => void;
+  OnAfterCardMove?: (args: { CardId: string; FromColumnKey: string; ToColumnKey: string; FromSwimlaneKey?: string; ToSwimlaneKey?: string; FieldPatches?: Readonly<Record<string, MJRunViewCellValue>> }) => void;
+  OnBeforeColumnToggle?: (args: MJCancellableDisplayEvent & { ColumnKey: string; Collapsing: boolean }) => void;
+  OnBeforeQuickAddCard?: (args: MJCancellableDisplayEvent & { ColumnKey: string; SwimlaneKey?: string; Payload: Record<string, MJRunViewCellValue> }) => void;
+}
+
+interface MJDisplayChartDisplayProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJChartDisplayKeys>> {
+  OnBeforeSeriesToggle?: (args: MJCancellableDisplayEvent & { SeriesName: string; Hidden: boolean }) => void;
+  OnBeforeChartSegmentClick?: (args: MJCancellableDisplayEvent & { Category: string; SeriesName: string; Value: number | null }) => void;
+  OnAfterChartSegmentClick?: (args: { Category: string; SeriesName: string; Value: number | null }) => void;
+}
+
+interface MJDisplayPivotTableProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJPivotDisplayKeys>> {
+  OnBeforePivotRowToggle?: (args: MJCancellableDisplayEvent & { RowKey: string; Collapsing: boolean }) => void;
+  OnBeforePivotCellClick?: (args: MJCancellableDisplayEvent & { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null }) => void;
+  OnAfterPivotCellClick?: (args: { RowKey: string; ColumnKey: string; MetricLabel: string; Value: number | null }) => void;
+}
+
+interface MJDisplayTimelineFeedProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJTimelineDisplayKeys>> {
+  OnBeforeTimelineItemClick?: (args: MJCancellableDisplayEvent & { ItemKey: string; Record: MJDisplayRecord }) => void;
+  OnAfterTimelineItemClick?: (args: { ItemKey: string; Record: MJDisplayRecord }) => void;
+}
 
 interface MJDisplayGanttChartProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJGanttDisplayKeys>> {
   OnBeforeTaskReschedule?: (args: MJCancellableDisplayEvent & { TaskId: string; OldStart: Date; OldEnd: Date; NewStart: Date; NewEnd: Date }) => void;
   OnAfterTaskReschedule?: (args: { TaskId: string; NewStart: Date; NewEnd: Date; CascadedTaskIds: readonly string[] }) => void;
+  OnBeforeTaskResize?: (args: MJCancellableDisplayEvent & { TaskId: string; OldStart: Date; OldEnd: Date; NewStart: Date; NewEnd: Date }) => void;
+  OnAfterTaskResize?: (args: { TaskId: string; NewStart: Date; NewEnd: Date }) => void;
+  OnBeforeTaskProgressChange?: (args: MJCancellableDisplayEvent & { TaskId: string; OldProgressPct: number; NewProgressPct: number }) => void;
   OnBeforeLinkCreate?: (args: MJCancellableDisplayEvent & { PredecessorID: string; SuccessorID: string; LinkType: string; LagDays: number }) => void;
   OnAfterLinkCreate?: (args: { LinkID: string; PredecessorID: string; SuccessorID: string; LinkType: string; LagDays: number }) => void;
+  OnBeforeLinkDelete?: (args: MJCancellableDisplayEvent & { LinkID: string; PredecessorID: string; SuccessorID: string }) => void;
+  OnAfterLinkDelete?: (args: { LinkID: string }) => void;
+  OnBeforeGanttRowToggle?: (args: MJCancellableDisplayEvent & { TaskId: string; Collapsing: boolean }) => void;
 }
 
-type MJDisplayCalendarDisplayProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJCalendarDisplayKeys>>;
-type MJDisplayMapDisplayProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJMapDisplayKeys>>;
-type MJDisplayClusterScatterProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJClusterDisplayKeys>>;
-type MJDisplayWordCloudProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJTagCloudDisplayKeys>>;
-type MJDisplayGraphDisplayProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJGraphDisplayKeys>>;
-type MJDisplayHierarchyTreeProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJHierarchyDisplayKeys>>;
-type MJDisplayTreeViewProps = MJDisplayWidgetProps<MJDisplayConfigOf<MJHierarchyDisplayKeys>>;
+interface MJDisplayCalendarDisplayProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJCalendarDisplayKeys>> {
+  OnBeforeCalendarEventMove?: (args: MJCancellableDisplayEvent & { EventKey: string; Record: MJDisplayRecord; TargetDate: Date; FieldPatches: Readonly<Record<string, string>> }) => void;
+  OnAfterCalendarEventMove?: (args: { EventKey: string; TargetDate: Date; FieldPatches: Readonly<Record<string, string>> }) => void;
+  OnBeforeCalendarQuickCreate?: (args: MJCancellableDisplayEvent & { Date: Date }) => void;
+  OnBeforeCalendarEventClick?: (args: MJCancellableDisplayEvent & { EventKey: string; Record: MJDisplayRecord }) => void;
+}
+
+interface MJDisplayMapDisplayProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJMapDisplayKeys>> {
+  OnBeforeMapPointSelect?: (args: MJCancellableDisplayEvent & { PointKey: string; Lat: number; Lng: number; Record: MJDisplayRecord }) => void;
+  OnAfterMapPointSelect?: (args: { PointKey: string; Record: MJDisplayRecord }) => void;
+  OnBeforeBoundsChange?: (args: MJCancellableDisplayEvent & { Bounds: Record<string, number> | null }) => void;
+}
+
+interface MJDisplayClusterScatterProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJClusterDisplayKeys>> {
+  OnBeforeClusterPointSelect?: (args: MJCancellableDisplayEvent & { PointId: string; ClusterId: number; Record: MJDisplayRecord }) => void;
+  OnAfterClusterPointSelect?: (args: { PointId: string; ClusterId: number; NearestNeighborIds: readonly string[] }) => void;
+  OnBeforeClusterFilter?: (args: MJCancellableDisplayEvent & { ClusterId: number | null }) => void;
+}
+
+interface MJDisplayWordCloudProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJTagCloudDisplayKeys>> {
+  OnBeforeTagSelect?: (args: MJCancellableDisplayEvent & { Tag: string; Weight: number; RecordCount: number }) => void;
+  OnAfterTagSelect?: (args: { Tag: string; MatchingRecords: readonly MJDisplayRecord[] }) => void;
+}
+
+interface MJDisplayGraphDisplayProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJGraphDisplayKeys>> {
+  OnBeforeGraphNodeSelect?: (args: MJCancellableDisplayEvent & { NodeId: string; Label: string }) => void;
+  OnAfterGraphNodeSelect?: (args: { NodeId: string; Label: string }) => void;
+  OnBeforeGraphEdgeSelect?: (args: MJCancellableDisplayEvent & { EdgeId: string; SourceID: string; TargetID: string }) => void;
+  OnBeforeGraphLayoutChange?: (args: MJCancellableDisplayEvent & { LayoutMode: string }) => void;
+  OnBeforeGraphHopChange?: (args: MJCancellableDisplayEvent & { FocusNodeId: string | null; MaxHops: number }) => void;
+}
+
+interface MJDisplayHierarchyEventsProps {
+  OnBeforeNodeToggle?: (args: MJCancellableDisplayEvent & { NodeId: string; Expanding: boolean }) => void;
+  OnAfterNodeToggle?: (args: { NodeId: string; Expanded: boolean }) => void;
+  OnBeforeNodeSelect?: (args: MJCancellableDisplayEvent & { NodeId: string; Name: string }) => void;
+  OnAfterNodeSelect?: (args: { NodeId: string; Name: string }) => void;
+  OnBeforeNodeReparent?: (args: MJCancellableDisplayEvent & { NodeId: string; OldParentId: string | null; NewParentId: string | null }) => void;
+  OnAfterNodeReparent?: (args: { NodeId: string; OldParentId: string | null; NewParentId: string | null }) => void;
+}
+
+interface MJDisplayHierarchyTreeProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJHierarchyDisplayKeys>>, MJDisplayHierarchyEventsProps {}
+interface MJDisplayTreeViewProps extends MJDisplayWidgetProps<MJDisplayConfigOf<MJHierarchyDisplayKeys>>, MJDisplayHierarchyEventsProps {}
 
 interface MJDisplayDataViewerProps extends MJDisplayWidgetProps<Record<string, MJJsonValue>> {
   EntityName?: string;
@@ -303,6 +381,10 @@ interface MJDisplayDataViewerProps extends MJDisplayWidgetProps<Record<string, M
   OnAfterViewTypeChange?: (args: { ViewType: MJBuiltInDisplayType }) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeRowActivate?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
   OnBeforeCardMove?: (args: MJCancellableDisplayEvent) => void;
   OnAfterCardMove?: (args: object) => void;
 }
@@ -333,6 +415,10 @@ interface MJDisplayUserViewViewerProps {
   OnViewTypeChanged?: (viewType: MJBuiltInDisplayType) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeRowActivate?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
 }
 
 interface MJDisplayQueryViewerProps {
@@ -358,6 +444,10 @@ interface MJDisplayQueryViewerProps {
   OnViewTypeChanged?: (viewType: MJBuiltInDisplayType) => void;
   OnBeforeRowSelect?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
   OnAfterRowSelect?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeRowActivate?: (args: MJCancellableDisplayEvent & { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterRowActivate?: (args: { RowKey?: string; Record?: MJDisplayRecord }) => void;
+  OnBeforeCardActivate?: (args: MJCancellableDisplayEvent & { CardKey?: string; Record?: MJDisplayRecord }) => void;
+  OnAfterCardActivate?: (args: { CardKey?: string; Record?: MJDisplayRecord }) => void;
 }
 
 interface MJDisplayRegistry {

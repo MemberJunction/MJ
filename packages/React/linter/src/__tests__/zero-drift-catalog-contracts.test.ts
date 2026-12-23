@@ -122,7 +122,12 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
               <GraphDisplay Data={rows} />
               <HierarchyTree Data={rows} />
               <TreeView Data={rows} />
-              <RecordCard Record={rows[0]} />
+              <RecordCard Record={rows[0]} RecordKey="1" />
+              <KanbanBoard Data={rows} OnBeforeCardActivate={(e) => { e.Cancel = true; }} />
+              <CalendarDisplay Data={rows} OnBeforeCalendarEventClick={(e) => { e.Cancel = true; }} />
+              <GraphDisplay Data={rows} OnBeforeGraphNodeSelect={(e) => { e.Cancel = true; }} />
+              <HierarchyTree Data={rows} OnBeforeNodeReparent={(e) => { e.Cancel = true; }} />
+              <DataGrid Data={rows} OnBeforeRowActivate={(e) => { e.Cancel = true; }} />
               <DataViewer Data={rows} ViewType="Gantt" OnBeforeViewTypeChange={(e) => { e.Cancel = true; }} />
               <UserViewViewer EntityName="Deals" ViewType="Kanban" />
               <QueryViewer QueryName="Pipeline Summary" ViewType="Chart" />
@@ -136,6 +141,73 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
     const result = TypeCheckTsxComponentSpec(spec);
     expect(result.diagnostics).toEqual([]);
     expect(result.passed).toBe(true);
+  });
+
+  it('rejects invalid RecordCard props and enforces zero event drift against display-react (F-8)', () => {
+    const invalidSpec: ComponentSpec = {
+      name: 'InvalidRecordCardUsage',
+      title: 'Invalid RecordCard',
+      description: 'Proves drifted RecordCard props fail Gate G8',
+      type: 'dashboard',
+      language: 'tsx',
+      erasableSyntaxOnly: true,
+      location: 'embedded',
+      functionalRequirements: 'Check',
+      technicalDesign: 'Check',
+      exampleUsage: '<InvalidRecordCardUsage />',
+      code: `
+        function InvalidRecordCardUsage({ displays }: InvalidRecordCardUsageProps) {
+          const { RecordCard } = displays;
+          const row: MJDisplayRecord = { ID: '1', Name: 'Alpha' };
+          return (
+            <div>
+              <RecordCard Record={row} />
+              <RecordCard Record={row} RecordKey="1" Title="NonExistent" />
+            </div>
+          );
+        }
+      `,
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+    };
+    const invalidResult = TypeCheckTsxComponentSpec(invalidSpec);
+    expect(invalidResult.passed).toBe(false);
+    expect(invalidResult.diagnostics.length).toBeGreaterThanOrEqual(2);
+
+    // Automated drift check against actual display-react component prop declarations
+    const snapshot = LoadCatalogDeclarationsSnapshot();
+    const displayReactComponentsDir = resolve(REPO_ROOT, 'packages/UI/display-react/src/components');
+    const componentFiles = [
+      'CalendarDisplay.tsx',
+      'CardGallery.tsx',
+      'ChartDisplay.tsx',
+      'ClusterScatter.tsx',
+      'DataGrid.tsx',
+      'GanttChart.tsx',
+      'GraphDisplay.tsx',
+      'HierarchyTree.tsx',
+      'KanbanBoard.tsx',
+      'MapDisplay.tsx',
+      'PivotTable.tsx',
+      'TimelineFeed.tsx',
+      'TreeView.tsx',
+      'WordCloud.tsx',
+    ];
+    for (const file of componentFiles) {
+      const source = readFileSync(resolve(displayReactComponentsDir, file), 'utf8');
+      const eventMatches = source.matchAll(/^\s*(On[A-Z][A-Za-z]*)\?:/gm);
+      for (const match of eventMatches) {
+        const eventName = match[1];
+        expect(snapshot.AmbientDeclarations, `${file} event ${eventName}`).toContain(`${eventName}?:`);
+      }
+    }
+
+    const recordCardSource = readFileSync(resolve(displayReactComponentsDir, 'RecordCard.tsx'), 'utf8');
+    const recordCardInterfaceMatch = /export interface RecordCardProps\s*\{([\s\S]*?)\}/.exec(recordCardSource);
+    expect(recordCardInterfaceMatch).toBeTruthy();
+    const propMatches = recordCardInterfaceMatch![1].matchAll(/^\s*([A-Z][A-Za-z]*)\??:/gm);
+    for (const match of propMatches) {
+      expect(snapshot.AmbientDeclarations, `RecordCard prop ${match[1]}`).toContain(match[1]);
+    }
   });
 
   it('validates the refactored thin TSX wrappers (user-view-viewer, kanban-board, pivot-matrix) under Gate G8', () => {

@@ -30,9 +30,11 @@ import type {
 } from '@memberjunction/interactive-component-types';
 import {
   EntitySchemaAdapter,
+  FindViewTypeConfigEntry,
   GetDeniedFieldSet,
   type IMJDatasetSchema,
 } from '@memberjunction/viewing-core';
+import { UUIDsEqual } from '@memberjunction/global';
 
 /** Authoritative list of the 17 host UI primitives exposed on `props.primitives`. */
 export const UI_PRIMITIVE_COMPONENT_NAMES = [
@@ -170,6 +172,10 @@ export interface MJDataViewerProps {
   OnAfterViewTypeChange?: (args: AfterViewTypeChangeEventArgs) => void;
   OnBeforeRowSelect?: (args: MJCancellableEventArgs<string> & { RowKey?: string; Record?: DisplayRecord }) => void;
   OnAfterRowSelect?: (args: MJEventArgs<string> & { RowKey?: string; Record?: DisplayRecord }) => void;
+  OnBeforeRowActivate?: (args: MJCancellableEventArgs<string> & { RowKey?: string; Record?: DisplayRecord }) => void;
+  OnAfterRowActivate?: (args: MJEventArgs<string> & { RowKey?: string; Record?: DisplayRecord }) => void;
+  OnBeforeCardActivate?: (args: MJCancellableEventArgs<string> & { CardKey?: string; Record?: DisplayRecord }) => void;
+  OnAfterCardActivate?: (args: MJEventArgs<string> & { CardKey?: string; Record?: DisplayRecord }) => void;
   OnBeforeCardMove?: (args: MJCancellableEventArgs<string>) => void;
   OnAfterCardMove?: (args: MJEventArgs<string>) => void;
   OnStateChange?: (args: MJEventArgs<string> & { State?: Record<string, unknown> }) => void;
@@ -202,6 +208,10 @@ export interface MJUserViewViewerProps {
   OnViewTypeChanged?: (viewType: BuiltInViewTypeName) => void;
   OnBeforeRowSelect?: MJDataViewerProps['OnBeforeRowSelect'];
   OnAfterRowSelect?: MJDataViewerProps['OnAfterRowSelect'];
+  OnBeforeRowActivate?: MJDataViewerProps['OnBeforeRowActivate'];
+  OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
+  OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
+  OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
 }
 
 /** Props accepted by the L3R `<QueryViewer>` composite component. */
@@ -228,6 +238,10 @@ export interface MJQueryViewerProps {
   OnViewTypeChanged?: (viewType: BuiltInViewTypeName) => void;
   OnBeforeRowSelect?: MJDataViewerProps['OnBeforeRowSelect'];
   OnAfterRowSelect?: MJDataViewerProps['OnAfterRowSelect'];
+  OnBeforeRowActivate?: MJDataViewerProps['OnBeforeRowActivate'];
+  OnAfterRowActivate?: MJDataViewerProps['OnAfterRowActivate'];
+  OnBeforeCardActivate?: MJDataViewerProps['OnBeforeCardActivate'];
+  OnAfterCardActivate?: MJDataViewerProps['OnAfterCardActivate'];
 }
 
 /** Complete `props.displays` registry injected into React/Skip components. */
@@ -253,37 +267,101 @@ const VIEW_TYPE_COMPONENT_KEY: Readonly<Record<BuiltInViewTypeName, keyof PureDi
   Hierarchy: 'HierarchyTree',
 };
 
+/** Canonical `MJ: View Types` UUIDs from `metadata/view-types/.view-types.json`. */
+export const CANONICAL_VIEW_TYPE_IDS: Readonly<Record<BuiltInViewTypeName, string>> = {
+  Grid: '964FF5F8-E907-42F8-97F7-ED9988FAB5F2',
+  Cards: '0710F394-1FC4-4784-B1B1-9667DE2036E5',
+  Timeline: 'BCD1C1B8-158A-45A4-9525-D4A2BC096AAF',
+  Map: 'ECC439A3-2042-4B01-80B0-C64D267684BA',
+  Calendar: 'E96278BA-C2FF-49CF-AFA6-5A2674A84526',
+  Cluster: 'FBB362C5-05EE-4CE8-875B-037806392CDD',
+  TagCloud: 'D817A859-720B-49C7-A0B3-BD8C6C23E189',
+  Kanban: 'AA701F93-EA42-4368-BDDF-E7A7A40DA793',
+  Chart: '01F114F2-FABF-4873-B278-93CD1C6C45FB',
+  Pivot: '0AA349EF-CFA3-4525-AB22-65C99DB3D674',
+  Gantt: '63588076-B0E1-4D0A-8B9C-298D0B412E32',
+  Graph: 'F380BAAC-58FB-452C-A0C2-6D5000B88B29',
+  Hierarchy: '9CD19632-AAEE-4FBC-BB75-622C22E6DD66',
+};
+
+const VIEW_TYPE_ALIASES: Readonly<Record<BuiltInViewTypeName, readonly string[]>> = {
+  Grid: ['Grid', 'grid', 'table', 'GridViewType'],
+  Cards: ['Cards', 'cards', 'card', 'CardsViewType'],
+  Kanban: ['Kanban', 'kanban', 'KanbanViewType'],
+  Chart: ['Chart', 'chart', 'ChartViewType'],
+  Pivot: ['Pivot', 'pivot', 'PivotViewType'],
+  Timeline: ['Timeline', 'timeline', 'TimelineViewType'],
+  Gantt: ['Gantt', 'gantt', 'GanttViewType'],
+  Calendar: ['Calendar', 'calendar', 'CalendarViewType'],
+  Map: ['Map', 'map', 'MapViewType'],
+  Cluster: ['Cluster', 'cluster', 'ClusterViewType'],
+  TagCloud: ['TagCloud', 'tagcloud', 'tag_cloud', 'wordcloud', 'TagCloudViewType'],
+  Graph: ['Graph', 'graph', 'GraphViewType'],
+  Hierarchy: ['Hierarchy', 'hierarchy', 'tree', 'HierarchyViewType'],
+};
+
 const NORMALIZED_VIEW_TYPE_MAP: Readonly<Record<string, BuiltInViewTypeName>> = {
   grid: 'Grid',
+  gridviewtype: 'Grid',
   table: 'Grid',
   cards: 'Cards',
+  cardsviewtype: 'Cards',
   card: 'Cards',
   kanban: 'Kanban',
+  kanbanviewtype: 'Kanban',
   chart: 'Chart',
+  chartviewtype: 'Chart',
   pivot: 'Pivot',
+  pivotviewtype: 'Pivot',
   timeline: 'Timeline',
+  timelineviewtype: 'Timeline',
   gantt: 'Gantt',
+  ganttviewtype: 'Gantt',
   calendar: 'Calendar',
+  calendarviewtype: 'Calendar',
   map: 'Map',
+  mapviewtype: 'Map',
   cluster: 'Cluster',
+  clusterviewtype: 'Cluster',
   tagcloud: 'TagCloud',
+  tagcloudviewtype: 'TagCloud',
   tag_cloud: 'TagCloud',
   wordcloud: 'TagCloud',
   graph: 'Graph',
+  graphviewtype: 'Graph',
   hierarchy: 'Hierarchy',
+  hierarchyviewtype: 'Hierarchy',
   tree: 'Hierarchy',
 };
 
-/** Maps user-friendly or lowercase view type strings to canonical `BuiltInViewTypeName`. */
+/**
+ * Resolves a canonical `MJ: View Types` UUID, driver class name, or alias to a
+ * `BuiltInViewTypeName`, returning `null` if unrecognized.
+ */
+export function ResolveDisplayTypeName(raw: string | null | undefined): BuiltInViewTypeName | null {
+  if (!raw || typeof raw !== 'string') {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  for (const [name, id] of Object.entries(CANONICAL_VIEW_TYPE_IDS) as Array<[BuiltInViewTypeName, string]>) {
+    if (UUIDsEqual(trimmed, id)) {
+      return name;
+    }
+  }
+  const lower = trimmed.toLowerCase();
+  const suffix = lower.includes(':') ? lower.slice(lower.lastIndexOf(':') + 1) : lower;
+  return NORMALIZED_VIEW_TYPE_MAP[lower] ?? NORMALIZED_VIEW_TYPE_MAP[suffix] ?? null;
+}
+
+/** Maps user-friendly names, driver classes, or canonical `MJ: View Types` UUIDs to `BuiltInViewTypeName`. */
 export function NormalizeDisplayTypeName(
   raw: string | null | undefined,
   fallback: BuiltInViewTypeName = 'Grid',
 ): BuiltInViewTypeName {
-  if (!raw || typeof raw !== 'string') {
-    return fallback;
-  }
-  const normalized = NORMALIZED_VIEW_TYPE_MAP[raw.trim().toLowerCase()];
-  return normalized ?? fallback;
+  return ResolveDisplayTypeName(raw) ?? fallback;
 }
 
 function scrubRowsByDeniedSet(
@@ -329,12 +407,14 @@ function extractConfigForViewType(
 ): Readonly<Record<string, unknown>> {
   const entries = displayConfig?.viewTypeConfigs;
   let stored: Record<string, unknown> = {};
-  if (Array.isArray(entries)) {
-    const needle = viewType.toLowerCase();
-    const match = entries.find((entry) => {
-      const id = entry.viewTypeId.toLowerCase();
-      return id === needle || id === `${needle}viewtype` || id.endsWith(`:${needle}`);
-    });
+  if (Array.isArray(entries) && entries.length > 0) {
+    const canonicalId = CANONICAL_VIEW_TYPE_IDS[viewType];
+    const aliases = [
+      ...(VIEW_TYPE_ALIASES[viewType] ?? []),
+      `vt-${viewType.toLowerCase()}`,
+      `viewtype:${viewType.toLowerCase()}`,
+    ];
+    const match = FindViewTypeConfigEntry(entries, canonicalId, aliases);
     if (match && match.config && typeof match.config === 'object') {
       stored = match.config;
     }
@@ -370,6 +450,10 @@ function createDataViewerComponent(
       OnAfterViewTypeChange,
       OnBeforeRowSelect,
       OnAfterRowSelect,
+      OnBeforeRowActivate,
+      OnAfterRowActivate,
+      OnBeforeCardActivate,
+      OnAfterCardActivate,
       OnBeforeCardMove,
       OnAfterCardMove,
       OnStateChange,
@@ -396,23 +480,34 @@ function createDataViewerComponent(
     );
 
     const defaultViewType = reactLib.useMemo<BuiltInViewTypeName>(() => {
-      if (ViewType) {
-        return NormalizeDisplayTypeName(ViewType, 'Grid');
+      const resolvedProp = ResolveDisplayTypeName(ViewType);
+      if (resolvedProp) {
+        return resolvedProp;
       }
       const legacyMode = (DisplayConfiguration as SimpleDisplayConfiguration | null | undefined)?.defaultMode;
-      if (legacyMode) {
-        return NormalizeDisplayTypeName(legacyMode, 'Grid');
+      const resolvedLegacy = ResolveDisplayTypeName(legacyMode);
+      if (resolvedLegacy) {
+        return resolvedLegacy;
       }
       return 'Grid';
     }, [ViewType, DisplayConfiguration]);
 
     const [activeViewType, setActiveViewType] = reactLib.useState<BuiltInViewTypeName>(defaultViewType);
+    const [hasUserSelectedViewType, setHasUserSelectedViewType] = reactLib.useState<boolean>(false);
 
     reactLib.useEffect(() => {
-      if (ViewType) {
-        setActiveViewType(NormalizeDisplayTypeName(ViewType, activeViewType));
+      const resolvedProp = ResolveDisplayTypeName(ViewType);
+      if (resolvedProp) {
+        setHasUserSelectedViewType(false);
+        setActiveViewType(resolvedProp);
       }
     }, [ViewType]);
+
+    reactLib.useEffect(() => {
+      if (!hasUserSelectedViewType && defaultViewType !== activeViewType) {
+        setActiveViewType(defaultViewType);
+      }
+    }, [defaultViewType, hasUserSelectedViewType]);
 
     const availableTypes = reactLib.useMemo<BuiltInViewTypeName[]>(() => {
       const enabled = Object.values(availability)
@@ -430,6 +525,7 @@ function createDataViewerComponent(
       if (beforeArgs.Cancel) {
         return;
       }
+      setHasUserSelectedViewType(true);
       setActiveViewType(nextType);
       OnAfterViewTypeChange?.(new AfterViewTypeChangeEventArgs('DataViewer', nextType));
     };
@@ -494,6 +590,10 @@ function createDataViewerComponent(
       EmptyLabel,
       OnBeforeRowSelect,
       OnAfterRowSelect,
+      OnBeforeRowActivate,
+      OnAfterRowActivate,
+      OnBeforeCardActivate,
+      OnAfterCardActivate,
       OnBeforeCardMove,
       OnAfterCardMove,
       OnStateChange,
@@ -550,26 +650,57 @@ function createUserViewViewerComponent(
       OnViewTypeChanged,
       OnBeforeRowSelect,
       OnAfterRowSelect,
+      OnBeforeRowActivate,
+      OnAfterRowActivate,
+      OnBeforeCardActivate,
+      OnAfterCardActivate,
     } = props;
 
-    const persistedType =
+    const savedSettingViewType =
       SavedUserSettings && typeof SavedUserSettings['viewType'] === 'string'
         ? SavedUserSettings['viewType']
         : SavedUserSettings && typeof SavedUserSettings['viewMode'] === 'string'
           ? SavedUserSettings['viewMode']
-          : ViewType;
+          : undefined;
 
     const [selectedViewId, setSelectedViewId] = reactLib.useState<string | undefined>(ViewID);
     const [activeView, setActiveView] = reactLib.useState<SimpleUserViewInfo | null>(null);
     const [availableViews, setAvailableViews] = reactLib.useState<SimpleUserViewInfo[]>([]);
     const [rows, setRows] = reactLib.useState<DisplayRecord[]>([]);
     const [activeFilter, setActiveFilter] = reactLib.useState<SimpleUserViewInfo['FilterState']>(null);
+    const [draftStateByView, setDraftStateByView] = reactLib.useState<
+      Record<string, { filter: SimpleUserViewInfo['FilterState']; edited: boolean; revision: number }>
+    >({});
     const [loading, setLoading] = reactLib.useState<boolean>(false);
     const [errorMessage, setErrorMessage] = reactLib.useState<string | null>(null);
+
+    const currentViewKey = reactLib.useMemo(() => {
+      if (selectedViewId && selectedViewId.trim().length > 0) {
+        return `id:${selectedViewId.trim().toLowerCase()}`;
+      }
+      if (ViewName && ViewName.trim().length > 0) {
+        return `name:${ViewName.trim().toLowerCase()}`;
+      }
+      if (EntityName && EntityName.trim().length > 0) {
+        return `entity:${EntityName.trim().toLowerCase()}`;
+      }
+      return '';
+    }, [selectedViewId, ViewName, EntityName]);
+
+    const currentDraft = currentViewKey ? draftStateByView[currentViewKey] : undefined;
+    const activeDraftEdited = Boolean(currentDraft?.edited);
+    const activeDraftFilter = activeDraftEdited ? (currentDraft?.filter ?? null) : null;
+    const activeDraftRevision = activeDraftEdited ? (currentDraft?.revision ?? 0) : 0;
 
     reactLib.useEffect(() => {
       setSelectedViewId(ViewID);
     }, [ViewID]);
+
+    reactLib.useEffect(() => {
+      if (!activeDraftEdited) {
+        setActiveFilter(activeView?.ID && currentViewKey === `id:${activeView.ID.trim().toLowerCase()}` ? (activeView.FilterState ?? null) : null);
+      }
+    }, [currentViewKey]);
 
     reactLib.useEffect(() => {
       let active = true;
@@ -580,13 +711,19 @@ function createUserViewViewerComponent(
         setLoading(true);
         setErrorMessage(null);
         try {
+          let resolvedEntityName = EntityName;
           if (selectedViewId || ViewName || EntityName) {
+            const isDraftEmpty =
+              !activeDraftFilter ||
+              !Array.isArray(activeDraftFilter.filters) ||
+              activeDraftFilter.filters.length === 0;
             const result = await Utilities.views.ExecuteView({
               viewId: selectedViewId,
               viewName: selectedViewId ? undefined : ViewName,
               entityName: EntityName,
               extraFilter: ExtraFilter ?? null,
-              draftFilter: activeFilter ?? null,
+              draftFilter: activeDraftEdited ? activeDraftFilter : null,
+              replaceViewWhereClause: activeDraftEdited && isDraftEmpty ? true : undefined,
               maxRows: MaxRows,
             });
             if (!active) return;
@@ -596,13 +733,17 @@ function createUserViewViewerComponent(
             } else {
               setRows((result.RunViewResult.Results ?? []) as DisplayRecord[]);
               if (result.View) {
+                resolvedEntityName = result.View.Entity || resolvedEntityName;
                 setActiveView(result.View);
-                setActiveFilter(result.View.FilterState ?? null);
+                setActiveFilter(activeDraftEdited ? activeDraftFilter : (result.View.FilterState ?? null));
                 OnViewChanged?.(result.View);
+              } else {
+                setActiveView(null);
+                setActiveFilter(activeDraftEdited ? activeDraftFilter : null);
               }
             }
           }
-          const listEntity = EntityName || activeView?.Entity;
+          const listEntity = EntityName || resolvedEntityName || activeView?.Entity;
           if (ShowViewSwitcher && listEntity) {
             const list = await Utilities.views.ListViewsForEntity(listEntity);
             if (active) {
@@ -623,7 +764,37 @@ function createUserViewViewerComponent(
       return () => {
         active = false;
       };
-    }, [selectedViewId, ViewName, EntityName, ExtraFilter, MaxRows, ShowViewSwitcher, Utilities]);
+    }, [selectedViewId, ViewName, EntityName, ExtraFilter, MaxRows, ShowViewSwitcher, Utilities, activeDraftRevision]);
+
+    const handleSwitchSavedView = (nextViewId: string | undefined) => {
+      const nextKey = nextViewId && nextViewId.trim().length > 0 ? `id:${nextViewId.trim().toLowerCase()}` : '';
+      if (nextKey !== currentViewKey) {
+        setDraftStateByView((prev) => {
+          if (!(currentViewKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[currentViewKey];
+          return next;
+        });
+        setActiveFilter(null);
+      }
+      setSelectedViewId(nextViewId);
+    };
+
+    const handleRemovePill = (pillPath: readonly number[]) => {
+      if (!Utilities?.views?.RemoveFilterPill || !currentViewKey) {
+        return;
+      }
+      const nextFilter = Utilities.views.RemoveFilterPill(activeFilter, pillPath);
+      setActiveFilter(nextFilter);
+      setDraftStateByView((prev) => ({
+        ...prev,
+        [currentViewKey]: {
+          filter: nextFilter,
+          edited: true,
+          revision: (prev[currentViewKey]?.revision ?? 0) + 1,
+        },
+      }));
+    };
 
     const pills = reactLib.useMemo(() => {
       if (!ShowFilterPills || !activeFilter || !Utilities?.views?.BuildFilterPills) {
@@ -668,7 +839,7 @@ function createUserViewViewerComponent(
               {
                 'aria-label': 'Select Saved View',
                 value: selectedViewId ?? activeView?.ID ?? '',
-                onChange: (event: { target: { value: string } }) => setSelectedViewId(event.target.value || undefined),
+                onChange: (event: { target: { value: string } }) => handleSwitchSavedView(event.target.value || undefined),
                 style: {
                   padding: '4px 8px',
                   fontSize: '12px',
@@ -734,7 +905,7 @@ function createUserViewViewerComponent(
                     {
                       type: 'button',
                       'aria-label': `Remove filter ${pill.Label}`,
-                      onClick: () => setActiveFilter(Utilities.views!.RemoveFilterPill(activeFilter, pill.Path)),
+                      onClick: () => handleRemovePill(pill.Path),
                       style: { border: 0, background: 'transparent', cursor: 'pointer', padding: '0 2px' },
                     },
                     '×',
@@ -751,6 +922,14 @@ function createUserViewViewerComponent(
         ? h('div', { role: 'status', style: { color: 'var(--mj-display-text-muted)', fontSize: '13px' } }, 'Loading view...')
         : null;
 
+    const effectiveViewDisplayConfig = DisplayConfiguration ?? activeView?.DisplayState ?? null;
+    const effectiveViewType =
+      savedSettingViewType ??
+      ViewType ??
+      activeView?.ViewTypeID ??
+      (effectiveViewDisplayConfig as SimpleDisplayConfiguration | null | undefined)?.defaultMode ??
+      undefined;
+
     return h(
       'div',
       {
@@ -764,8 +943,8 @@ function createUserViewViewerComponent(
       h(dataViewer, {
         Data: rows,
         EntityName: activeView?.Entity ?? EntityName,
-        ViewType: persistedType,
-        DisplayConfiguration: DisplayConfiguration ?? activeView?.DisplayState ?? null,
+        ViewType: effectiveViewType,
+        DisplayConfiguration: effectiveViewDisplayConfig,
         Config,
         ShowViewTypeSwitcher,
         ReadOnly,
@@ -777,6 +956,10 @@ function createUserViewViewerComponent(
         },
         OnBeforeRowSelect,
         OnAfterRowSelect,
+        OnBeforeRowActivate,
+        OnAfterRowActivate,
+        OnBeforeCardActivate,
+        OnAfterCardActivate,
       }),
     );
   };
@@ -811,12 +994,16 @@ function createQueryViewerComponent(
       OnViewTypeChanged,
       OnBeforeRowSelect,
       OnAfterRowSelect,
+      OnBeforeRowActivate,
+      OnAfterRowActivate,
+      OnBeforeCardActivate,
+      OnAfterCardActivate,
     } = props;
 
-    const persistedType =
+    const savedSettingViewType =
       SavedUserSettings && typeof SavedUserSettings['viewType'] === 'string'
         ? SavedUserSettings['viewType']
-        : ViewType;
+        : undefined;
 
     const [selectedQueryId, setSelectedQueryId] = reactLib.useState<string | undefined>(QueryID);
     const [activeQuery, setActiveQuery] = reactLib.useState<SimpleQueryInfo | null>(null);
@@ -929,6 +1116,14 @@ function createQueryViewerComponent(
         ? h('div', { role: 'status', style: { color: 'var(--mj-display-text-muted)', fontSize: '13px' } }, 'Loading query...')
         : null;
 
+    const effectiveQueryDisplayConfig = DisplayConfiguration ?? displayConfig ?? activeQuery?.DisplayState ?? null;
+    const effectiveQueryViewType =
+      savedSettingViewType ??
+      ViewType ??
+      activeQuery?.ViewTypeID ??
+      (effectiveQueryDisplayConfig as SimpleDisplayConfiguration | null | undefined)?.defaultMode ??
+      undefined;
+
     return h(
       'div',
       {
@@ -941,8 +1136,8 @@ function createQueryViewerComponent(
       h(dataViewer, {
         Data: rows,
         Schema: schema,
-        ViewType: persistedType,
-        DisplayConfiguration: DisplayConfiguration ?? displayConfig ?? activeQuery?.DisplayState ?? null,
+        ViewType: effectiveQueryViewType,
+        DisplayConfiguration: effectiveQueryDisplayConfig,
         Config,
         ShowViewTypeSwitcher,
         ReadOnly: true,
@@ -954,6 +1149,10 @@ function createQueryViewerComponent(
         },
         OnBeforeRowSelect,
         OnAfterRowSelect,
+        OnBeforeRowActivate,
+        OnAfterRowActivate,
+        OnBeforeCardActivate,
+        OnAfterCardActivate,
       }),
     );
   };

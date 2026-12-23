@@ -24,9 +24,11 @@ import {
 } from '@memberjunction/display-core';
 import { DEFAULT_KANBAN_CONFIG } from '../core/descriptor-registry.js';
 import {
+  AfterCardActivateEventArgs,
   AfterCardMoveEventArgs,
   AfterExportEventArgs,
   AfterSelectionChangeEventArgs,
+  BeforeCardActivateEventArgs,
   BeforeCardMoveEventArgs,
   BeforeColumnToggleEventArgs,
   BeforeExportEventArgs,
@@ -63,6 +65,8 @@ export interface KanbanBoardProps extends CommonDisplayWidgetProps {
   Config?: KanbanViewConfigSpec;
   RenderCard?: (record: DisplayRecord, cardId: string, column: KanbanColumn) => ReactNode;
   RenderColumnHeader?: (column: KanbanColumn) => ReactNode;
+  OnBeforeCardActivate?: (args: BeforeCardActivateEventArgs) => void;
+  OnAfterCardActivate?: (args: AfterCardActivateEventArgs) => void;
   OnBeforeCardMove?: (args: BeforeCardMoveEventArgs) => void;
   OnAfterCardMove?: (args: AfterCardMoveEventArgs) => void;
   OnBeforeColumnToggle?: (args: BeforeColumnToggleEventArgs) => void;
@@ -87,6 +91,8 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
     Id,
     TestId,
     ReadOnly = false,
+    OnBeforeCardActivate,
+    OnAfterCardActivate,
     OnBeforeCardMove,
     OnAfterCardMove,
     OnBeforeColumnToggle,
@@ -246,6 +252,18 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
     [activeSelected, OnBeforeSelectionChange, OnAfterSelectionChange],
   );
 
+  const activateCard = useCallback(
+    (record: DisplayRecord, cardId: string) => {
+      const before = new BeforeCardActivateEventArgs(KANBAN_SOURCE, cardId, record);
+      OnBeforeCardActivate?.(before);
+      if (before.Cancel) return;
+      commitSelection([cardId]);
+      OnAfterCardActivate?.(new AfterCardActivateEventArgs(KANBAN_SOURCE, cardId, record));
+      Announce(`Opened card ${cardId}`);
+    },
+    [OnBeforeCardActivate, OnAfterCardActivate, commitSelection, Announce],
+  );
+
   const handleExport = useCallback(
     (format: DisplayExportFormat): string => {
       const before = new BeforeExportEventArgs(KANBAN_SOURCE, format);
@@ -287,11 +305,18 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
 
   const handleCardKeyDown = (
     event: ReactKeyboardEvent<HTMLDivElement>,
+    record: DisplayRecord,
     cardId: string,
     colIdx: number,
     columns: readonly KanbanColumn[],
     laneIdx?: number,
   ) => {
+    if (event.target !== event.currentTarget) return;
+    if (!event.shiftKey && event.key === 'Enter') {
+      event.preventDefault();
+      activateCard(record, cardId);
+      return;
+    }
     if (event.shiftKey && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
       event.preventDefault();
       const targetIdx = colIdx + (event.key === 'ArrowRight' ? 1 : -1);
@@ -376,8 +401,13 @@ export const KanbanBoard = forwardRef<DisplayWidgetHandle, KanbanBoardProps>(fun
                       draggable={!ReadOnly && mergedConfig.allowCardDrag !== false}
                       aria-label={`${cardTitle}. Press Shift+Arrow keys to move.`}
                       aria-selected={activeSelected.has(cardId)}
+                      onClick={(e) => {
+                        const target = e.target as HTMLElement | null;
+                        if (target && target.closest('button, input, select, textarea, a')) return;
+                        activateCard(rec, cardId);
+                      }}
                       onDragStart={() => setDraggingCard({ CardId: cardId, FromCol: col.Key, FromLane: laneKey })}
-                      onKeyDown={(e) => handleCardKeyDown(e, cardId, colIdx, columns, laneIdx)}
+                      onKeyDown={(e) => handleCardKeyDown(e, rec, cardId, colIdx, columns, laneIdx)}
                     >
                       {RenderCard ? (
                         RenderCard(rec, cardId, col)

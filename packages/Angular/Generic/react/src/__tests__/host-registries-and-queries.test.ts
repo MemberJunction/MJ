@@ -5,6 +5,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
+import ts from 'typescript';
 import {
   EntityInfo,
   QueryFieldInfo,
@@ -22,6 +23,8 @@ import {
   BuildHostDisplayRegistry,
   BuildHostPrimitiveRegistry,
   CreateHostUIBundle,
+  GetInjectedDisplayNames,
+  GetInjectedPrimitiveNames,
 } from '../lib/displays/host-registries';
 import {
   BridgeDataProvider,
@@ -30,10 +33,34 @@ import {
   type SandboxHostRunQueryRunner,
 } from '../lib/sandbox/bridge-data-provider';
 import { ComponentAccessPolicy } from '../lib/sandbox/component-access-policy';
+import { BootstrapSandboxFrame } from '../lib/sandbox/sandbox-frame-bootstrap';
 import {
+  CreateInitMessage,
   WebViewSandboxTransport,
   type WebViewBridgeEndpoint,
 } from '../lib/sandbox/sandbox-protocol';
+
+function compileGenericTsxWrapper(slug: string, reactLib: typeof React): React.FunctionComponent<Record<string, unknown>> {
+  const cwd = ts.sys.getCurrentDirectory().replace(/\\/g, '/');
+  const filePath = `${cwd}/../../../../metadata/components/code/generic/${slug}.tsx`;
+  const source = ts.sys.readFile(filePath, 'utf8');
+  if (!source) {
+    throw new Error(`Could not read generic TSX wrapper at ${filePath}`);
+  }
+  const transpiled = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2020,
+      jsx: ts.JsxEmit.React,
+    },
+  });
+  const fnNameMatch = /function\s+([A-Za-z0-9_]+)\s*\(/.exec(source);
+  if (!fnNameMatch) {
+    throw new Error(`Could not find component function name in ${slug}.tsx`);
+  }
+  const factory = new Function('React', `${transpiled.outputText}\nreturn ${fnNameMatch[1]};`);
+  return factory(reactLib) as React.FunctionComponent<Record<string, unknown>>;
+}
 
 function createConnectedPair(channelId: string) {
   const hostListeners = new Set<(raw: string | JsonObject) => void>();
@@ -256,10 +283,19 @@ describe('ng-react host registries (props.primitives + props.displays) & bridged
         valueField: 'Amount',
       });
 
-      // allowExecute: false fails closed
+      // allowExecute: false fails closed via ExecuteQuery AND via rq.RunQuery (F-6)
       const readOnlyExec = await utilities.queries!.ExecuteQuery({ queryId: readOnlyQuery.ID, queryName: 'ReadOnly Meta Query' });
       expect(readOnlyExec.RunQueryResult.Success).toBe(false);
       expect(readOnlyExec.RunQueryResult.ErrorMessage).toContain('allowExecute: false');
+
+      const deniedByName = await utilities.rq!.RunQuery({ QueryName: 'ReadOnly Meta Query', CategoryPath: 'Sales' });
+      expect(deniedByName.Success).toBe(false);
+      expect(deniedByName.ErrorMessage).toContain('allowExecute: false');
+
+      const deniedByIdOnly = await utilities.rq!.RunQuery({ QueryID: readOnlyQuery.ID });
+      expect(deniedByIdOnly.Success).toBe(false);
+      expect(deniedByIdOnly.ErrorMessage).toContain('allowExecute: false');
+      expect(runQueryRunner.RunQuery).toHaveBeenCalledTimes(1); // Only allowedQuery ever ran
 
       // Undeclared query fails closed
       await expect(utilities.queries!.GetQuery({ queryId: hiddenQuery.ID, queryName: 'Undeclared Secret Query' })).rejects.toThrow();
@@ -267,6 +303,178 @@ describe('ng-react host registries (props.primitives + props.displays) & bridged
       cfgSpy.mockRestore();
       allSpy.mockRestore();
       bridge.Dispose();
+      dispatcher.Dispose();
+    }
+  });
+
+  it('caches host registries per React instance so re-renders preserve DataViewer state (F-5)', () => {
+    const firstDisplays = BuildHostDisplayRegistry(React);
+    const secondDisplays = BuildHostDisplayRegistry(React);
+    const firstPrimitives = BuildHostPrimitiveRegistry();
+    const secondPrimitives = BuildHostPrimitiveRegistry();
+
+    expect(secondDisplays).toBe(firstDisplays);
+    expect(secondPrimitives).toBe(firstPrimitives);
+
+    const otherReact = { ...React };
+    expect(BuildHostDisplayRegistry(otherReact)).not.toBe(firstDisplays);
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    containers.push(container);
+    const root = createRoot(container);
+    roots.push(root);
+
+    const rows = [
+      { ID: '1', Name: 'Alpha', Status: 'Open', Amount: 10 },
+      { ID: '2', Name: 'Beta', Status: 'Done', Amount: 20 },
+    ];
+
+    const renderWithProps = (savedSettings: Record<string, unknown>) => {
+      const displays = BuildHostDisplayRegistry(React);
+      flushSync(() =>
+        root.render(
+          React.createElement(displays.DataViewer as unknown as React.FunctionComponent<Record<string, unknown>>, {
+            Data: rows,
+            SavedUserSettings: savedSettings,
+            Config: { groupByField: 'Status', titleField: 'Name' },
+          }),
+        ),
+      );
+    };
+
+    renderWithProps({ theme: 'light' });
+    const kanbanTab = container.querySelector<HTMLButtonElement>('[data-testid="mj-data-viewer-tab-kanban"]');
+    expect(kanbanTab).toBeTruthy();
+    flushSync(() => kanbanTab!.click());
+    expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
+
+    // Re-render with updated props -> state must remain 'Kanban' (no remount)
+    renderWithProps({ theme: 'dark' });
+    expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
+  });
+
+  it('renders EntityDataGrid in kanban and pivot mode with injected displays and fails safely when absent (F-1)', async () => {
+    const KanbanWrapper = compileGenericTsxWrapper('kanban-board', React);
+    const PivotWrapper = compileGenericTsxWrapper('pivot-matrix', React);
+    const UserViewWrapper = compileGenericTsxWrapper('user-view-viewer', React);
+    const EntityDataGridComp = compileGenericTsxWrapper('entity-data-grid', React);
+
+    // Without displays, thin wrappers render safe fallback alerts instead of throwing TypeError
+    const noDisplayKanban = renderIntoDom(React.createElement(KanbanWrapper, { records: [] }));
+    expect(noDisplayKanban.querySelector('[data-testid="mj-kanban-board-unavailable"]')).toBeTruthy();
+    const noDisplayPivot = renderIntoDom(React.createElement(PivotWrapper, { records: [] }));
+    expect(noDisplayPivot.querySelector('[data-testid="mj-pivot-matrix-unavailable"]')).toBeTruthy();
+    const noDisplayViewer = renderIntoDom(React.createElement(UserViewWrapper, {}));
+    expect(noDisplayViewer.querySelector('[data-testid="mj-user-view-viewer-unavailable"]')).toBeTruthy();
+
+    const displays = BuildHostDisplayRegistry(React);
+    const primitives = BuildHostPrimitiveRegistry();
+    const sampleRows = [
+      { ID: '1', Name: 'Alpha', Status: 'Open', Amount: 100 },
+      { ID: '2', Name: 'Beta', Status: 'Won', Amount: 250 },
+    ];
+    const mockUtilities = {
+      md: {
+        Entities: [
+          {
+            ID: 'ent-deals',
+            Name: 'Deals',
+            Fields: [
+              { Name: 'ID', IsPrimaryKey: true },
+              { Name: 'Name', IsNameField: true },
+              { Name: 'Status', Type: 'nvarchar' },
+              { Name: 'Amount', Type: 'decimal' },
+            ],
+          },
+        ],
+      },
+      rv: {
+        RunView: vi.fn(async () => ({
+          Success: true,
+          Results: sampleRows,
+          RowCount: 2,
+          TotalRowCount: 2,
+          ExecutionTime: 1,
+          ErrorMessage: '',
+        })),
+      },
+    };
+
+    const kanbanContainer = renderIntoDom(
+      React.createElement(EntityDataGridComp, {
+        entityName: 'Deals',
+        viewMode: 'kanban',
+        kanbanGroupByField: 'Status',
+        utilities: mockUtilities,
+        primitives,
+        displays,
+        components: { KanbanBoard: KanbanWrapper, PivotMatrix: PivotWrapper },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    flushSync(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+    flushSync(() => {});
+    expect(kanbanContainer.querySelector('[data-testid="mj-kanban-board"]')).toBeTruthy();
+    expect(kanbanContainer.textContent).toContain('Alpha');
+
+    const pivotContainer = renderIntoDom(
+      React.createElement(EntityDataGridComp, {
+        entityName: 'Deals',
+        viewMode: 'pivot',
+        pivotConfig: { rowFields: ['Status'], columnFields: [] },
+        utilities: mockUtilities,
+        primitives,
+        displays,
+        components: { KanbanBoard: KanbanWrapper, PivotMatrix: PivotWrapper },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    flushSync(() => {});
+    await new Promise((r) => setTimeout(r, 10));
+    flushSync(() => {});
+    expect(pivotContainer.querySelector('[data-testid="mj-pivot-matrix"]')).toBeTruthy();
+  });
+
+  it('bootstraps iframe sandbox frame props.primitives & props.displays from init payload (F-7)', async () => {
+    const { hostTransport, frameTransport } = createConnectedPair('chan-frame-boot-s11');
+    const policy = new ComponentAccessPolicy({
+      mode: 'views',
+      entities: [{ name: 'Deals', displayFields: ['ID', 'Name', 'Status'], fieldMetadata: [], permissionLevelNeeded: ['read'] }],
+      queries: [],
+    });
+    const dispatcher = new BridgeHostDispatcher(hostTransport, policy, {});
+    const initMsg = CreateInitMessage('chan-frame-boot-s11', {
+      ComponentName: 'SandboxedDisplay',
+      Code: 'export default () => null;',
+      Language: 'tsx',
+      ComponentProps: { title: 'Hello', displays: 'shadow-attempt' },
+      InjectedPrimitives: [...GetInjectedPrimitiveNames()],
+      InjectedDisplays: [...GetInjectedDisplayNames()],
+    });
+
+    const frameCtx = BootstrapSandboxFrame(initMsg.Payload, frameTransport, React, { AccessPolicy: policy });
+    try {
+      // Host-isolated registries cannot be shadowed by ComponentProps
+      expect(frameCtx.Props['title']).toBe('Hello');
+      expect(typeof (frameCtx.Displays as Record<string, unknown>)['DataViewer']).toBe('function');
+      expect(frameCtx.Props['displays']).toBe(frameCtx.Displays);
+      expect(frameCtx.Props['primitives']).toBe(frameCtx.Primitives);
+
+      const DataViewer = frameCtx.Displays.DataViewer as unknown as React.FunctionComponent<Record<string, unknown>>;
+      const container = renderIntoDom(
+        React.createElement(DataViewer, {
+          Data: [{ ID: '1', Name: 'Framed Alpha', Status: 'Open' }],
+          ViewType: 'Kanban',
+          Config: { groupByField: 'Status', titleField: 'Name' },
+          Utilities: frameCtx.Utilities,
+        }),
+      );
+      expect(container.querySelector('[data-testid="mj-data-viewer"]')?.getAttribute('data-view-type')).toBe('Kanban');
+      expect(container.textContent).toContain('Framed Alpha');
+    } finally {
+      frameCtx.Dispose();
       dispatcher.Dispose();
     }
   });

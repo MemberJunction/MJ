@@ -37,12 +37,19 @@ import {
   type UIPrimitiveRegistry,
 } from '@memberjunction/ui-primitives-core/component-spec';
 
+let cachedPrimitiveRegistry: UIPrimitiveRegistry | null = null;
+const displayRegistryCache = new WeakMap<object, MJDisplayRegistry>();
+const hostUIBundleCache = new WeakMap<object, { primitives: UIPrimitiveRegistry; displays: MJDisplayRegistry }>();
+
 /**
- * Builds the host-controlled `props.primitives` registry sourced directly from
+ * Builds (and caches) the host-controlled `props.primitives` registry sourced directly from
  * `@memberjunction/ui-primitives-core/component-spec`.
  */
 export function BuildHostPrimitiveRegistry(): UIPrimitiveRegistry {
-  return CreateUIPrimitiveRegistry();
+  if (!cachedPrimitiveRegistry) {
+    cachedPrimitiveRegistry = CreateUIPrimitiveRegistry();
+  }
+  return cachedPrimitiveRegistry;
 }
 
 /**
@@ -73,12 +80,23 @@ export function BuildPureDisplayWidgetMap(): PureDisplayWidgetMap {
 export type HostReactModule = typeof ReactNS | DisplayReactRuntime;
 
 /**
- * Builds the complete host-controlled `props.displays` registry containing all 13 pure
- * L1R display widgets (+ `RecordCard` & `TreeView`) plus MJ-aware `<DataViewer>` (`L2R`),
- * `<UserViewViewer>` (`L3R`), and `<QueryViewer>` (`L3R`).
+ * Builds (and caches per React runtime instance) the complete host-controlled `props.displays`
+ * registry containing all 13 pure L1R display widgets (+ `RecordCard` & `TreeView`) plus
+ * MJ-aware `<DataViewer>` (`L2R`), `<UserViewViewer>` (`L3R`), and `<QueryViewer>` (`L3R`).
+ *
+ * Caching per `reactLib` via `WeakMap` guarantees stable component function identity across
+ * re-renders (theme changes, `SavedUserSettings` updates, `Refresh`) so React never remounts
+ * viewer subtrees unnecessarily.
  */
 export function BuildHostDisplayRegistry(reactLib: HostReactModule): MJDisplayRegistry {
-  return CreateMJDisplayRegistry(reactLib as DisplayReactRuntime, BuildPureDisplayWidgetMap());
+  const key = reactLib as object;
+  const existing = displayRegistryCache.get(key);
+  if (existing) {
+    return existing;
+  }
+  const registry = CreateMJDisplayRegistry(reactLib as DisplayReactRuntime, BuildPureDisplayWidgetMap());
+  displayRegistryCache.set(key, registry);
+  return registry;
 }
 
 /**
@@ -96,16 +114,23 @@ export function GetInjectedDisplayNames(): readonly string[] {
 }
 
 /**
- * Builds the host-isolated `primitives` + `displays` prop bundle shared between
- * in-realm rendering and iframe-opaque sandbox bootstraps so user `components`
- * entries can never shadow host primitives or display widgets.
+ * Builds (and caches per React runtime instance) the host-isolated `primitives` + `displays`
+ * prop bundle shared between in-realm rendering and iframe-opaque sandbox bootstraps so user
+ * `components` entries can never shadow host primitives or display widgets.
  */
 export function CreateHostUIBundle(reactLib: HostReactModule): {
   primitives: UIPrimitiveRegistry;
   displays: MJDisplayRegistry;
 } {
-  return Object.freeze({
+  const key = reactLib as object;
+  const existing = hostUIBundleCache.get(key);
+  if (existing) {
+    return existing;
+  }
+  const bundle = Object.freeze({
     primitives: BuildHostPrimitiveRegistry(),
     displays: BuildHostDisplayRegistry(reactLib),
   });
+  hostUIBundleCache.set(key, bundle);
+  return bundle;
 }

@@ -141,6 +141,7 @@ export interface SimpleExecuteViewParams {
     entityName?: string;
     extraFilter?: string | PlatformSQL | null;
     draftFilter?: SimpleCompositeFilterDescriptor | CompositeFilterDescriptor | null;
+    replaceViewWhereClause?: boolean;
     orderBy?: string | PlatformSQL | null;
     fields?: string[];
     userSearchString?: string | null;

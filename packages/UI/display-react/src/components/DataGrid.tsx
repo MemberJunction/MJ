@@ -33,12 +33,14 @@ import {
 import {
   AfterCellEditEventArgs,
   AfterExportEventArgs,
+  AfterRowActivateEventArgs,
   AfterRowExpandEventArgs,
   AfterRowSelectEventArgs,
   AfterSelectionChangeEventArgs,
   BeforeCellEditEventArgs,
   BeforeExportEventArgs,
   BeforeQuickAddEventArgs,
+  BeforeRowActivateEventArgs,
   BeforeRowExpandEventArgs,
   BeforeRowSelectEventArgs,
   BeforeSelectionChangeEventArgs,
@@ -90,6 +92,8 @@ export interface DataGridProps extends CommonDisplayWidgetProps {
   Sort?: readonly SortState[];
   OnBeforeRowSelect?: (args: BeforeRowSelectEventArgs) => void;
   OnAfterRowSelect?: (args: AfterRowSelectEventArgs) => void;
+  OnBeforeRowActivate?: (args: BeforeRowActivateEventArgs) => void;
+  OnAfterRowActivate?: (args: AfterRowActivateEventArgs) => void;
   OnBeforeRowExpand?: (args: BeforeRowExpandEventArgs) => void;
   OnAfterRowExpand?: (args: AfterRowExpandEventArgs) => void;
   OnBeforeCellEdit?: (args: BeforeCellEditEventArgs) => void;
@@ -121,6 +125,8 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
     Sort,
     OnBeforeRowSelect,
     OnAfterRowSelect,
+    OnBeforeRowActivate,
+    OnAfterRowActivate,
     OnBeforeRowExpand,
     OnAfterRowExpand,
     OnBeforeCellEdit,
@@ -266,6 +272,17 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
       Announce(`Row ${rowKey} ${selecting ? 'selected' : 'deselected'}`);
     },
     [activeSelected, OnBeforeRowSelect, OnAfterRowSelect, commitSelection, Announce],
+  );
+
+  const activateRow = useCallback(
+    (record: DisplayRecord, rowKey: string) => {
+      const before = new BeforeRowActivateEventArgs(GRID_SOURCE, rowKey, record);
+      OnBeforeRowActivate?.(before);
+      if (before.Cancel) return;
+      OnAfterRowActivate?.(new AfterRowActivateEventArgs(GRID_SOURCE, rowKey, record));
+      Announce(`Opened row ${rowKey}`);
+    },
+    [OnBeforeRowActivate, OnAfterRowActivate, Announce],
   );
 
   const toggleRowExpand = useCallback(
@@ -426,9 +443,14 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
     if (event.key === ' ' && !editingCell) {
       event.preventDefault();
       toggleRowSelection(record, rowKey);
-    } else if (event.key === 'Enter' && canExpandRows && !editingCell) {
-      event.preventDefault();
-      toggleRowExpand(record, rowKey);
+    } else if (event.key === 'Enter' && !editingCell) {
+      if (canExpandRows) {
+        event.preventDefault();
+        toggleRowExpand(record, rowKey);
+      } else if (OnBeforeRowActivate || OnAfterRowActivate) {
+        event.preventDefault();
+        activateRow(record, rowKey);
+      }
     } else if (event.key === 'ArrowRight' && canExpandRows && !mdState.ExpandedKeys.has(rowKey) && !editingCell) {
       event.preventDefault();
       toggleRowExpand(record, rowKey);
@@ -575,6 +597,12 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
                       aria-selected={isSelected}
                       aria-expanded={rowCanExpand ? isExpanded : undefined}
                       tabIndex={0}
+                      onClick={(e) => {
+                        if (editingCell) return;
+                        const target = e.target as HTMLElement | null;
+                        if (target && target.closest('button, input, select, textarea, a')) return;
+                        activateRow(record, rowKey);
+                      }}
                       onKeyDown={(e) => handleRowKeyDown(e, record, rowKey)}
                     >
                       {canExpandRows && (
