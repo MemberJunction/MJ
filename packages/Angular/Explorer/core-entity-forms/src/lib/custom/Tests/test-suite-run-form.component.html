@@ -55,8 +55,6 @@
         </div>
       </div>
       <div class="header-actions">
-        <!-- Evaluation Mode Toggle -->
-        <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
         @if (record.SuiteID) {
           <button mjButton (click)="reRunSuite()" variant="primary">
             <i class="fas fa-play"></i> Re-run Suite
@@ -504,6 +502,10 @@
               }
             </div>
             <div class="runs-actions">
+              <app-evaluation-mode-toggle
+                [compact]="true"
+                [showLabel]="false"
+              ></app-evaluation-mode-toggle>
               <button mjButton (click)="exportToCSV()">
                 <i class="fas fa-download"></i> Export CSV
               </button>

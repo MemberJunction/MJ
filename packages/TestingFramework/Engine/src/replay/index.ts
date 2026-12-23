@@ -6,3 +6,4 @@
 export * from './pii-scrubber';
 export * from './run-tape-builder';
 export * from './replay-interpreter';
+export * from './decision-fork-runner';

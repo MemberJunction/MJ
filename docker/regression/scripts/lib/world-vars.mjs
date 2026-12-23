@@ -19,7 +19,7 @@
  *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --file ./goal.json
  *   node docker/regression/scripts/lib/world-vars.mjs --world-manifest <path> --dir ./metadata-optional/regression-test --out-dir /tmp/reg-substituted
  */
-import { cpSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -161,6 +161,21 @@ export function substituteWorldVars(input, manifest) {
     return input;
 }
 
+function substituteTextContent(raw, ext, manifest) {
+    PLACEHOLDER_RE.lastIndex = 0;
+    if (!PLACEHOLDER_RE.test(raw)) {
+        PLACEHOLDER_RE.lastIndex = 0;
+        return { content: raw, changed: false };
+    }
+    PLACEHOLDER_RE.lastIndex = 0;
+    if (ext === '.json') {
+        const parsed = JSON.parse(raw);
+        const replaced = substituteWorldVars(parsed, manifest);
+        return { content: `${JSON.stringify(replaced, null, 2)}\n`, changed: true };
+    }
+    return { content: substituteWorldVars(raw, manifest), changed: true };
+}
+
 /**
  * Recursively copies `srcDir` into `outDir` and substitutes `{{world.*}}` tokens
  * in text and JSON files without mutating `srcDir`. JSON files are parsed and
@@ -174,38 +189,47 @@ export function substituteWorldVarsInDir(srcDir, outDir, manifest) {
     }
     let filesProcessed = 0;
     let filesSubstituted = 0;
-    for (const entry of readdirSync(srcDir)) {
-        const srcPath = join(srcDir, entry);
-        const destPath = join(outDir, entry);
-        const st = statSync(srcPath);
-        if (st.isDirectory()) {
+    for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
+        const name = entry.name;
+        const srcPath = join(srcDir, name);
+        const destPath = join(outDir, name);
+        if (entry.isDirectory()) {
             const child = substituteWorldVarsInDir(srcPath, destPath, manifest);
             filesProcessed += child.filesProcessed;
             filesSubstituted += child.filesSubstituted;
             continue;
         }
-        filesProcessed += 1;
-        const ext = extname(entry).toLowerCase();
-        if (!TEXT_EXTENSIONS.has(ext)) {
-            cpSync(srcPath, destPath);
+        if (!entry.isFile() && !entry.isSymbolicLink()) {
             continue;
         }
-        const raw = readFileSync(srcPath, 'utf8');
-        if (!PLACEHOLDER_RE.test(raw)) {
-            PLACEHOLDER_RE.lastIndex = 0;
-            writeFileSync(destPath, raw, 'utf8');
-            continue;
+        const ext = extname(name).toLowerCase();
+        const fd = openSync(srcPath, 'r');
+        let isDir = false;
+        try {
+            const st = fstatSync(fd);
+            if (st.isDirectory()) {
+                isDir = true;
+            } else if (st.isFile()) {
+                filesProcessed += 1;
+                if (!TEXT_EXTENSIONS.has(ext)) {
+                    writeFileSync(destPath, readFileSync(fd), { mode: st.mode });
+                } else {
+                    const raw = readFileSync(fd, 'utf8');
+                    const substituted = substituteTextContent(raw, ext, manifest);
+                    writeFileSync(destPath, substituted.content, 'utf8');
+                    if (substituted.changed) {
+                        filesSubstituted += 1;
+                    }
+                }
+            }
+        } finally {
+            closeSync(fd);
         }
-        PLACEHOLDER_RE.lastIndex = 0;
-        if (ext === '.json') {
-            const parsed = JSON.parse(raw);
-            const replaced = substituteWorldVars(parsed, manifest);
-            writeFileSync(destPath, `${JSON.stringify(replaced, null, 2)}\n`, 'utf8');
-        } else {
-            const replaced = substituteWorldVars(raw, manifest);
-            writeFileSync(destPath, replaced, 'utf8');
+        if (isDir) {
+            const child = substituteWorldVarsInDir(srcPath, destPath, manifest);
+            filesProcessed += child.filesProcessed;
+            filesSubstituted += child.filesSubstituted;
         }
-        filesSubstituted += 1;
     }
     return { filesProcessed, filesSubstituted };
 }

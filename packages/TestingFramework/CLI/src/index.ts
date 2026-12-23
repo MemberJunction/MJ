@@ -16,7 +16,31 @@ export { CompareCommand } from './commands/compare';
 export { ScriptsCommand } from './commands/scripts';
 export { PromoteCriteriaCommand } from './commands/promote-criteria';
 export { RubricCommands } from './commands/rubric-commands';
+export {
+    HarborCommand,
+    type HarborCliInspectOptions,
+    type HarborCliExportOptions,
+    type HarborCliRewardOptions,
+} from './commands/harbor';
 export { BenchmarkCommand } from './commands/benchmark';
+export {
+    MJBenchCommand,
+    DEFAULT_MJ_BENCH_DEFINITION,
+    DEFAULT_MJ_BENCH_K_TRIALS,
+    DEFAULT_MJ_BENCH_SUITE_PREFIX,
+    ParseBenchConfigList,
+    ResolveBenchRepoRoot,
+    ResolveBenchGitSha,
+    ResolveBenchMjVersion,
+    BuildTargetScoresFromSuiteResults,
+    FormatLeaderboardTable,
+    FormatComparisonReport,
+    LoadComparableRun,
+    type MJBenchRunOptions,
+    type MJBenchExportOptions,
+    type MJBenchLeaderboardOptions,
+    type MJBenchCompareOptions,
+} from './commands/mj-bench';
 export {
     DEFAULT_BENCHMARK_BASELINE_FILE,
     DEFAULT_BENCHMARK_HISTORY_FILE,

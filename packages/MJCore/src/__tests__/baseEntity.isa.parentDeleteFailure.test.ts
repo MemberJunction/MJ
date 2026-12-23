@@ -61,6 +61,12 @@ beforeAll(() => {
         CurrentUser: createMockUser(),
     } as unknown as ProviderBase;
     productEntityInfo = entities.find(e => e.ID === PRODUCT_ENTITY_ID)!;
+    // Product is a required-subtype ("Product-style") disjoint family, so deleting a Meeting
+    // directly cascades upward to Product (testing parent-delete failure diagnostics on the child).
+    productEntityInfo.SubtypeSelector = JSON.stringify({
+        Path: 'ProductTypeID.ExtensionEntity',
+        RequireResolvedSubtype: true,
+    });
     meetingEntityInfo = entities.find(e => e.ID === MEETING_ENTITY_ID)!;
     mockUser = createMockUser();
 });

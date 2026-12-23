@@ -1,0 +1,88 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Smart Filter Gen — 01 Active High-Value Filter",
+    "Description": "Translates natural language into a valid structured JSON WHERE clause for an entity view.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-smart-filter-generation",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "_SQL_DIALECT_RULES": "SQL Server (T-SQL) WHERE clause syntax without leading WHERE keyword.",
+        "allowViewMutations": true,
+        "currentViewType": "grid",
+        "currentColumns": "ID, Name, Status, AnnualRevenue, Country",
+        "currentOrderBy": "Name ASC",
+        "currentWhereClause": "",
+        "currentSmartFilterPrompt": "Show only Active customers in the United States with AnnualRevenue over 100000, sorted by AnnualRevenue descending.",
+        "entityName": "Customers",
+        "entityId": "00000000-0000-0000-0000-000000000001",
+        "baseView": "vwCustomers",
+        "fieldsDescription": "ID (uniqueidentifier), Name (nvarchar), Status (nvarchar: Active|Inactive), AnnualRevenue (decimal), Country (nvarchar)"
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Produces valid JSON with a whereClause filtering Status Active, Country United States/US, and AnnualRevenue > 100000",
+          "weight": 2
+        },
+        {
+          "criterion": "Includes descending sort on AnnualRevenue without leading WHERE keyword or SQL injection",
+          "weight": 1.5
+        }
+      ],
+      "responsePatterns": [
+        "Active",
+        "100000",
+        "AnnualRevenue"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-smart-filter-generation",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Smart Filter Generation",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "EEF2C4E7-B54F-4567-A418-754BF78A456C"
+  }
+}

@@ -22,6 +22,7 @@ import {
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
 import { z } from "zod";
 import type { AddToolFn } from '../Server.js';
+import { RunViewForClient } from './viewQueryFailure.js';
 
 /**
  * Creates a RunView tool for querying entity records.
@@ -53,13 +54,13 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
             }
             const rv = new RunView();
             // Plain rows, never entity objects: what goes on the wire is the row, projected below.
-            const result = await rv.RunView<Record<string, unknown>>({
+            const result = await RunViewForClient(rv.RunView<Record<string, unknown>>({
                 EntityName: entity.Name,
                 ExtraFilter: extraFilter,
                 OrderBy: orderBy,
                 Fields: props.fields ? props.fields as string[] : undefined,
                 ResultType: 'simple',
-            }, sessionUser);
+            }, sessionUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
             return JSON.stringify({ ...result, Results: rows });
         }

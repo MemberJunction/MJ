@@ -304,6 +304,8 @@ A `latest` symlink in `test-results/` always points at the most recent run. Runs
 
 ## Related Docs
 
+- [guides/testing-framework/computer-use-and-regression-testing.md](../../guides/testing-framework/computer-use-and-regression-testing.md) — Flagship guide covering `ComputerUseTestDriver`, replay scripts, Docker/CI runs, and authoring OpenApp browser regression tests
+- [guides/testing-framework/README.md](../../guides/testing-framework/README.md) — Full MemberJunction Testing Framework hub guide
 - [docker/regression/REGRESSION_TESTING.md](../../docker/regression/REGRESSION_TESTING.md) — running and debugging the Docker stack
 - [docker/CLAUDE.md](../../docker/CLAUDE.md) — Docker environment overview (workbench + regression)
 - [plans/regression-testing/plan.md](../../plans/regression-testing/plan.md) — original design doc

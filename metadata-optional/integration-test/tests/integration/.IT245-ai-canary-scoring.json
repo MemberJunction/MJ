@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT245 - Live AI Canary Async Scoring and Report",
+    "Description": "Exercises the live AI canary server seams directly against the live database: canary draft creation, activation, root observation interception, and ServerOperationOnly write protection (CS1); WorkQueue ClaimToken fencing and managed-goal zero-overwrite protection (CS2); EvaluatedDenominator snapshot rollup and write-free Testing.GetCanaryReport (CS3); and authoritative Kill cancelling open observations and updating GetCanaryReport immediately (CS4). Deterministic server tier.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Live AI canary observation interception, ClaimToken-fenced async scoring, managed-goal protection, EvaluatedDenominator snapshots, write-free reporting, and immediate kill-switch cancellation all pass deterministically."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "ai-canary-scoring"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "24C2A28A-2D1A-44C1-BA3B-4A1E65A271C1"
+  }
+}

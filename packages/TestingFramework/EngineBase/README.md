@@ -1,189 +1,145 @@
 # @memberjunction/testing-engine-base
 
-Base engine for MemberJunction's testing framework. Provides metadata caching for test types, tests, suites, rubrics, and shared type definitions. UI-safe -- contains no execution logic.
+Isomorphic, browser-safe metadata engine, shared type definitions, statistical estimators, and Remote Operation contracts for the MemberJunction Testing Framework. Contains **zero server or execution dependencies** so it can be imported safely in Angular UI packages, CLI tools, and server engines alike.
+
+> **Related Docs:** [Testing Framework Root](../README.md) · [Testing Framework Guide](../../../guides/testing-framework/README.md) · [Execution Engine (`@memberjunction/testing-engine`)](../Engine/README.md) · [Angular UI (`@memberjunction/ng-testing`)](../../Angular/Generic/Testing/README.md)
+
+---
 
 ## Architecture
 
 ```mermaid
-graph TD
+flowchart TD
+    subgraph "Metadata Entities (Cached in TestEngineBase)"
+        TT["MJ: Test Types"]
+        T["MJ: Tests"]
+        TS["MJ: Test Suites"]
+        TST["MJ: Test Suite Tests"]
+        TOT["MJ: Test Run Output Types"]
+        TR["MJ: Test Rubrics (deprecated)"]
+    end
+
     subgraph "@memberjunction/testing-engine-base"
-        A[TestEngineBase] --> B[Test Types Cache]
-        A --> C[Tests Cache]
-        A --> D[Test Suites Cache]
-        A --> E["Test Rubrics Cache (deprecated)"]
-        A --> F[Suite Tests Cache]
-        G[Types Module] --> H[TestRunOptions]
-        G --> I[SuiteRunOptions]
-        G --> J[TestRunResult]
-        G --> K[TestSuiteRunResult]
-        G --> L[Variable System Types]
+        EB["TestEngineBase (BaseEngine singleton)"]
+        TYPES["Core Execution, Result & Variable Types"]
+        METRICS["Trial Metrics — pass@k, pass^k, Pareto, Calibration"]
+        TAPE["Run Tape v1 & Evidence Types"]
+        OPS["Shared BaseRemotableOperation Contracts"]
+        ARCH["Eval Architect & Promotion/Fork Types"]
+        MJB["MJ Bench Manifest & Leaderboard Types"]
     end
 
-    subgraph "Data Sources"
-        M["MJ: Test Types"]
-        N["MJ: Tests"]
-        O["MJ: Test Suites"]
-        P["MJ: Test Rubrics (deprecated, not read at execution)"]
-        Q["MJ: Test Suite Tests"]
-    end
+    TT --> EB
+    T --> EB
+    TS --> EB
+    TST --> EB
+    TOT --> EB
+    TR --> EB
 
-    M --> B
-    N --> C
-    O --> D
-    P --> E
-    Q --> F
-
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style B fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style C fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style D fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style E fill:#7c5295,stroke:#563a6b,color:#fff
-    style G fill:#b8762f,stroke:#8a5722,color:#fff
+    EB --> ENG["@memberjunction/testing-engine"]
+    EB --> UI["@memberjunction/ng-testing & Testing Workbench"]
+    OPS --> ENG
+    OPS --> UI
+    METRICS --> ENG
+    METRICS --> UI
 ```
 
-## Overview
+---
 
-This package serves two purposes:
+## Metadata Caching (`TestEngineBase`)
 
-1. **Metadata Caching**: `TestEngineBase` is a singleton engine that loads and caches all testing metadata, providing fast lookups by ID, name, type, and tag
-2. **Shared Types**: Comprehensive type definitions for test execution, results, variables, and configuration used across the entire testing stack
+`TestEngineBase` extends `BaseEngine<TestEngineBase>` and caches read-heavy testing metadata in memory on both client and server:
 
-**Key capabilities:**
+- **Cached metadata entities:** `MJ: Test Types`, `MJ: Tests`, `MJ: Test Suites`, `MJ: Test Suite Tests`, `MJ: Test Run Output Types` (plus deprecated `MJ: Test Rubrics` retained for backwards compatibility — versioned rubrics live in `MJ: Rubrics` / `MJ: Rubric Versions`).
+- **Transactional run entities** (`MJ: Test Runs`, `MJ: Test Suite Runs`, `MJ: Test Run Feedbacks`) are **not** held in `TestEngineBase`; query them via `RunView` or persist them through [`TestEngine`](../Engine/README.md).
 
-- Cached access to test types, tests, suites, rubrics, and suite-test associations
-- Lookup methods by ID, name, type, and tag
-- Active-only filtering for tests and suites
-- Suite test sequencing with proper sort order
-- Complete type system for test execution, results, validation, and variables
-- Progress and logging callback interfaces for real-time execution updates
-
-## Installation
-
-```bash
-npm install @memberjunction/testing-engine-base
-```
-
-## Usage
-
-### Loading Metadata
+### Usage
 
 ```typescript
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
 
 const engine = TestEngineBase.Instance;
 await engine.Config(false, contextUser);
-```
 
-### Querying Tests
+// Lookups by ID, name, type, tag, and suite membership
+const test = engine.GetTestByName('Sage - Executive Brief Synthesis');
+const testType = engine.GetTestTypeByName('Agent Eval');
+const suite = engine.GetTestSuiteByName('MJ Bench — Sage');
 
-```typescript
-// By type
-const agentTests = engine.GetTestsByType(typeId);
-
-// By tag
-const regressionTests = engine.GetTestsByTag('regression');
-
-// By name
-const test = engine.GetTestByName('Agent Summarization Test');
-
-// Active only
 const activeTests = engine.GetActiveTests();
 const activeSuites = engine.GetActiveTestSuites();
-
-// Tests in a suite (sorted by sequence)
-const suiteTests = engine.GetTestsForSuite(suiteId);
+const agentTests = testType ? engine.GetTestsByType(testType.ID) : [];
+const regressionTests = engine.GetTestsByTag('regression');
+const orderedSuiteTests = suite ? engine.GetTestsForSuite(suite.ID) : [];
 ```
 
-### Using Types
+### `TestEngineBase` API Summary
 
-```typescript
-import {
-    TestRunOptions,
-    SuiteRunOptions,
-    TestRunResult,
-    TestSuiteRunResult,
-    OracleResult,
-    TestRunVariables
-} from '@memberjunction/testing-engine-base';
+| Member | Return Type | Description |
+|---|---|---|
+| `Config(forceRefresh?, contextUser?, provider?)` | `Promise<void>` | Loads and caches testing metadata for the active `IMetadataProvider`. |
+| `TestTypes` / `Tests` / `TestSuites` / `TestSuiteTests` / `TestOutputTypes` | Entity arrays | Direct access to cached metadata collections (`TestRubrics` is deprecated). |
+| `GetTestTypeByID(id)` / `GetTestTypeByName(name)` | `MJTestTypeEntity \| undefined` | Case-insensitive name or UUID lookup for `MJ: Test Types`. |
+| `GetTestByID(id)` / `GetTestByName(name)` | `MJTestEntity \| undefined` | Lookup for `MJ: Tests`. |
+| `GetTestSuiteByID(id)` / `GetTestSuiteByName(name)` | `MJTestSuiteEntity \| undefined` | Lookup for `MJ: Test Suites`. |
+| `GetTestsByType(typeId)` / `GetTestsByTag(tag)` | `MJTestEntity[]` | Filter cached tests by type ID or tag string. |
+| `GetTestsForSuite(suiteId)` | `MJTestEntity[]` | Returns suite member tests ordered by `Sequence`. |
+| `GetActiveTests()` / `GetActiveTestSuites()` | Entity arrays | Returns records whose `Status === 'Active'`. |
 
-// Configure a test run
-const options: TestRunOptions = {
-    verbose: true,
-    environment: 'staging',
-    gitCommit: 'abc123',
-    variables: { AIConfiguration: 'gpt-4o', Temperature: 0.7 },
-    progressCallback: (progress) => console.log(progress.message)
-};
+---
 
-// Suite run options add parallel/failFast controls
-const suiteOptions: SuiteRunOptions = {
-    ...options,
-    parallel: true,
-    maxParallel: 5,
-    failFast: false
-};
-```
+## Pure Statistical & Evaluation Helpers (`trial-metrics.types.ts`)
 
-## Type Reference
+Shared deterministic math used identically by server engines, CLI reporters, and Angular Workbench widgets:
 
-### Core Result Types
+| Export | Purpose |
+|---|---|
+| `DeriveTrialSeed(baseSeed, trialIndex)` | Deterministic SplitMix32 provenance seed derivation per trial index. |
+| `ComputePassAtK(n, c, k)` | Unbiased estimator `1 - C(n - c, k) / C(n, k)` — probability at least one of `k` trials passes. |
+| `ComputePassHatK(n, c, k)` | Exact reliability estimator `C(c, k) / C(n, k)` — probability all `k` trials pass. |
+| `ComputeLatencyQuantile(values, quantile)` | Linear-interpolated (R type 7) latency quantiles (p50, p95, p99). |
+| `ProjectParallelParentCost(runs)` | Prevents double-counting when `IsParallelParent: true` rollups coexist with child trial runs. |
+| `ComputeTrialSummaryStats(...)` | Aggregates trial outcomes, pass rates, latency quantiles, and costs. |
+| `ComputeParetoFrontier(candidates, options?)` | Multi-layer dominance ranking maximizing accuracy/score and minimizing cost (and optional latency). |
+| `EvaluateOracleDisagreement(...)` | Flags material score divergences between judge evaluators and human verdicts. |
+| `ComputeJudgeCalibrationMetrics(pairs, options?)` | Computes Balanced Agreement, Cohen's κ, Pearson *r*, Spearman *ρ*, mean `\|Δ\|`, and confusion matrix. |
 
-| Type | Description |
-|------|-------------|
-| `TestRunResult` | Complete result from a single test execution |
-| `TestSuiteRunResult` | Aggregate result from a suite execution |
-| `OracleResult` | Result from an individual oracle evaluation |
-| `ValidationResult` | Configuration validation result with errors/warnings |
+---
 
-### Execution Options
+## Exported Modules & Contracts
 
-| Type | Description |
-|------|-------------|
-| `TestRunOptions` | Options for running a single test (verbose, dryRun, variables, etc.) |
-| `SuiteRunOptions` | Options for running a suite (parallel, failFast, sequence filters) |
-| `TestProgress` | Progress callback data (step, percentage, message) |
-| `TestLogMessage` | Log message from test execution (level, message, metadata) |
+| Module | Key Exports |
+|---|---|
+| `types.ts` | `TestRunOptions`, `SuiteRunOptions`, `TestRunResult`, `TestSuiteRunResult`, `OracleResult`, `OracleConfig`, `ScoringWeights`, `ValidationResult`, `ValidationError`, `ValidationWarning`, `RunContextDetails`, `TestProgress`, `TestLogMessage`, `TestRunOutputItem`, `SuiteFixtureContext`, `ReplayTelemetry`, `PriorAttemptSummary`, and variable cascade types (`TestTypeVariablesSchema`, `TestVariableDefinition`, `TestVariablesConfig`, `TestSuiteVariablesConfig`, `ResolvedTestVariables`, `TestRunVariables`). |
+| `run-tape.types.ts` | Canonical `RunTape` v1 schema, step records, fidelity tags, and redaction summaries. |
+| `inspect-evidence-operation.ts` | `TESTING_INSPECT_EVIDENCE_OPERATION_KEY` (`'Testing.InspectEvidence'`), `TestingInspectEvidenceOperation`, input/output types. |
+| `promotion-and-fork.types.ts` & `promotion-and-fork-operations.ts` | `TestingPreviewPromotionOperation` (`'Testing.PreviewPromotion'`), `TestingApplyProposalOperation` (`'Testing.ApplyProposal'`), `TestingForkDecisionOperation` (`'Testing.ForkDecision'`), `TESTING_APPLY_PROPOSAL_WRITE_ENTITIES`, scope helpers. |
+| `eval-architect.types.ts` | `EvalCohort`, `EvalProposal`, `EvalProposalPayload`, `BoundEvalApprovalRequest`, `EvalProposalQueueFilter`, `BuildEvalApprovalScopeKey`, `IsApprovalExpired`. |
+| `mj-bench.types.ts` | Benchmark definition manifests, pillar/target structures, run artifact schemas, leaderboard snapshots, and regression comparison types. |
 
-### Variable System
+---
 
-| Type | Description |
-|------|-------------|
-| `TestTypeVariablesSchema` | Schema defining available variables for a test type |
-| `TestVariableDefinition` | Single variable definition (name, dataType, valueSource, etc.) |
-| `TestVariablesConfig` | Variable overrides at the test level |
-| `TestSuiteVariablesConfig` | Variable values at the suite level |
-| `ResolvedTestVariables` | Final resolved values with source tracking |
-| `TestRunVariables` | Variable values provided at run time |
+## Installation & Build
 
-### Context Types
+```bash
+# Add to a workspace package's package.json, then install at repo root:
+pnpm install
 
-| Type | Description |
-|------|-------------|
-| `RunContextDetails` | Execution environment details (OS, Node.js, CI/CD, git info) |
-| `OracleConfig` | Oracle-specific configuration properties |
-| `ScoringWeights` | Weights for different oracle evaluation dimensions |
-
-## Relationship to Other Testing Packages
-
-```mermaid
-graph LR
-    A["testing-engine-base<br/>(Metadata + Types)"] --> B["testing-engine<br/>(Execution)"]
-    B --> C["testing-cli<br/>(CLI Interface)"]
-
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style B fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style C fill:#7c5295,stroke:#563a6b,color:#fff
+# Compile and test this package
+cd packages/TestingFramework/EngineBase
+pnpm run build
+pnpm test
 ```
 
 ## Dependencies
 
 | Package | Purpose |
-|---------|---------|
-| `@memberjunction/core` | BaseEngine, UserInfo, IMetadataProvider |
-| `@memberjunction/core-entities` | Test entity types |
-| `@memberjunction/global` | MJGlobal utilities |
-| `rxjs` | Observable patterns |
-| `debug` | Debug logging |
+|---|---|
+| `@memberjunction/core` | `BaseEngine`, `BaseRemotableOperation`, `UserInfo`, `IMetadataProvider` |
+| `@memberjunction/core-entities` | Generated `MJ: Test*` entity classes and JSON configuration types |
+| `@memberjunction/global` | Singleton and registry utilities |
+| `rxjs` | Reactive streams |
+| `debug` | Diagnostic logging |
 
 ## License
 
