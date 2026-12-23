@@ -42,6 +42,7 @@ import { SharedViewWarningDialogComponent } from './lib/shared-view-warning-dial
 import { RecycleBinComponent } from './lib/recycle-bin/recycle-bin.component';
 import { RecycleBinChipComponent } from './lib/recycle-bin/recycle-bin-chip.component';
 import { ViewSelectorComponent } from './lib/view-selector/view-selector.component';
+import { ViewQueryPickerComponent } from './lib/view-query-picker/view-query-picker.component';
 import { ViewWorkspaceComponent } from './lib/view-workspace/view-workspace.component';
 import { FilterBuilderDialogComponent } from './lib/view-workspace/filter-builder-dialog/filter-builder-dialog.component';
 import { FilterPillBarComponent } from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
@@ -118,6 +119,7 @@ LoadEntityActionUX();
     RecycleBinComponent,
     RecycleBinChipComponent,
     ViewSelectorComponent,
+    ViewQueryPickerComponent,
     ViewWorkspaceComponent,
     FilterBuilderDialogComponent,
     FilterPillBarComponent,
@@ -209,6 +211,7 @@ LoadEntityActionUX();
     SharedViewWarningDialogComponent,
     RecycleBinComponent,
     ViewSelectorComponent,
+    ViewQueryPickerComponent,
     ViewWorkspaceComponent,
     FilterBuilderDialogComponent,
     FilterPillBarComponent,

@@ -1,0 +1,246 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { ComponentFixture } from '@angular/core/testing';
+import type { EntityInfo, IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { ResourcePermissionEngine } from '@memberjunction/core-entities';
+import { RenderComponentFixture, Query, QueryAll } from '@memberjunction/ng-test-utils';
+import {
+  ViewQueryPickerComponent,
+  type ViewQueryPickerSelectionEvent,
+} from '../lib/view-query-picker/view-query-picker.component';
+import type {
+  ViewQueryQueryInput,
+  ViewQueryUserViewInput,
+  ViewQueryViewTypeInput,
+} from '../lib/view-query-picker/view-query-discovery.helper';
+
+const RESTRICTED_USER_ID = '10000000-0000-0000-0000-000000000001';
+const OTHER_USER_ID = '20000000-0000-0000-0000-000000000002';
+const USER_VIEWS_RT_ID = '30000000-0000-0000-0000-000000000003';
+
+describe('ViewQueryPickerComponent (DOM, WCAG 2.1 AA, Restricted-User Exclusion)', () => {
+  const restrictedUser = { ID: RESTRICTED_USER_ID, Name: 'Restricted User', UserRoles: [] } as unknown as UserInfo;
+
+  const mockProvider = {
+    CurrentUser: restrictedUser,
+    EntityByID: (id: string) =>
+      ({
+        ID: id,
+        Name: id === 'ent-secret' ? 'SecretPayroll' : 'Orders',
+        GetUserPermisions: () => ({ CanRead: id !== 'ent-secret' }),
+      }) as unknown as EntityInfo,
+    EntityByName: (name: string) =>
+      ({
+        ID: name === 'SecretPayroll' ? 'ent-secret' : 'ent-orders',
+        Name: name,
+        GetUserPermisions: () => ({ CanRead: name !== 'SecretPayroll' }),
+      }) as unknown as EntityInfo,
+    SearchEntity: vi.fn(async () => [
+      // Vector search leaks unauthorized view — MUST still be excluded in DOM!
+      { entityRecordDocumentId: 'doc-unauth', recordId: 'v-shared-no-perm', score: 0.99, matchType: 'semantic', components: { semantic: 0.99 } },
+      { entityRecordDocumentId: 'doc-ok', recordId: 'v-owned-donut', score: 0.92, matchType: 'semantic', components: { semantic: 0.92 } },
+    ]),
+  } as unknown as IMetadataProvider;
+
+  const viewTypes: ViewQueryViewTypeInput[] = [
+    {
+      ID: 'vt-chart',
+      Name: 'Chart',
+      DisplayName: 'Chart',
+      Configuration: {
+        PreviewMotifs: [
+          { MatchField: 'chartType', MatchValue: 'donut', SubtypeLabel: 'Donut', PreviewSvg: '<svg viewBox="0 0 160 56"></svg>' },
+        ],
+      },
+    },
+    { ID: 'vt-gantt', Name: 'Gantt', DisplayName: 'Gantt' },
+    {
+      ID: 'vt-map',
+      Name: 'Map',
+      DisplayName: 'Map',
+      Configuration: {
+        PreviewMotifs: [
+          { MatchField: 'renderMode', MatchValue: 'choropleth', SubtypeLabel: 'Choropleth', PreviewSvg: '<svg viewBox="0 0 160 56"></svg>' },
+        ],
+      },
+    },
+  ];
+
+  const views: ViewQueryUserViewInput[] = [
+    {
+      ID: 'v-owned-donut',
+      Name: 'My Donut Revenue',
+      UserID: RESTRICTED_USER_ID,
+      EntityID: 'ent-orders',
+      Entity: 'Orders',
+      Category: 'Sales',
+      ViewTypeID: 'vt-chart',
+      IsShared: false,
+      DisplayState: JSON.stringify({ viewTypeConfigs: [{ viewTypeId: 'vt-chart', config: { chartType: 'donut' } }] }),
+    },
+    {
+      ID: 'v-shared-allowed',
+      Name: 'Shared Regional Map',
+      UserID: OTHER_USER_ID,
+      EntityID: 'ent-orders',
+      Entity: 'Orders',
+      Category: 'Geo',
+      ViewTypeID: 'vt-map',
+      IsShared: true,
+      DisplayState: JSON.stringify({ viewTypeConfigs: [{ viewTypeId: 'vt-map', config: { renderMode: 'choropleth' } }] }),
+    },
+    {
+      ID: 'v-unshared-other',
+      Name: 'Forbidden Unshared View',
+      UserID: OTHER_USER_ID,
+      EntityID: 'ent-orders',
+      Entity: 'Orders',
+      ViewTypeID: 'vt-gantt',
+      IsShared: false,
+    },
+    {
+      ID: 'v-shared-no-perm',
+      Name: 'Forbidden Shared No Perm',
+      UserID: OTHER_USER_ID,
+      EntityID: 'ent-orders',
+      Entity: 'Orders',
+      ViewTypeID: 'vt-gantt',
+      IsShared: true,
+    },
+    {
+      ID: 'v-noread-entity',
+      Name: 'Forbidden No Read Entity',
+      UserID: RESTRICTED_USER_ID,
+      EntityID: 'ent-secret',
+      Entity: 'SecretPayroll',
+      ViewTypeID: 'vt-gantt',
+      IsShared: false,
+    },
+  ];
+
+  const queries: ViewQueryQueryInput[] = [
+    {
+      ID: 'q-approved-gantt',
+      Name: 'Approved Delivery Plan',
+      Status: 'Approved',
+      Category: 'Ops',
+      ViewTypeID: 'vt-gantt',
+      UserHasRunPermissions: () => true,
+    },
+    {
+      ID: 'q-pending-hidden',
+      Name: 'Forbidden Pending Query',
+      Status: 'Pending',
+      Category: 'Ops',
+      ViewTypeID: 'vt-gantt',
+      UserHasRunPermissions: () => true,
+    },
+  ];
+
+  beforeEach(() => {
+    vi.spyOn(ResourcePermissionEngine, 'GetProviderInstance').mockReturnValue({
+      ResourceTypeIdByName: (name: string | null | undefined) =>
+        name?.trim().toLowerCase() === 'user views' ? USER_VIEWS_RT_ID : null,
+      ResourceTypes: [{ ID: USER_VIEWS_RT_ID, Name: 'User Views', Entity: 'MJ: User Views' }],
+      GetUserResourcePermissionLevel: (_rtId: string, recordId: string) =>
+        recordId === 'v-shared-allowed' ? 'View' : null,
+      Config: vi.fn(async () => undefined),
+    } as unknown as ResourcePermissionEngine);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function render(extraInputs: Record<string, unknown> = {}): ComponentFixture<ViewQueryPickerComponent> {
+    return RenderComponentFixture(ViewQueryPickerComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ViewQueryPickerComponent],
+      inputs: {
+        Provider: mockProvider,
+        CurrentUserOverride: restrictedUser,
+        UserViewsSource: views,
+        QueriesSource: queries,
+        ViewTypesSource: viewTypes,
+        AlwaysOpen: true,
+        ...extraInputs,
+      },
+      autoDetect: true,
+    });
+  }
+
+  it('excludes unshared, shared-without-ResourcePermission, no-Read-entity views and non-approved queries from rendered DOM listbox', () => {
+    const f = render();
+    const listboxText = Query(f, '[data-testid="vqp-listbox"]')?.textContent ?? '';
+
+    expect(listboxText).toContain('My Donut Revenue');
+    expect(listboxText).toContain('Shared Regional Map');
+    expect(listboxText).toContain('Approved Delivery Plan');
+
+    expect(listboxText).not.toContain('Forbidden Unshared View');
+    expect(listboxText).not.toContain('Forbidden Shared No Perm');
+    expect(listboxText).not.toContain('Forbidden No Read Entity');
+    expect(listboxText).not.toContain('Forbidden Pending Query');
+
+    // Preview motif badges for Chart · Donut, Map · Choropleth, Gantt
+    expect(Query(f, '[data-testid="vqp-motif-v-owned-donut"]')?.textContent?.trim()).toBe('Chart · Donut');
+    expect(Query(f, '[data-testid="vqp-motif-v-shared-allowed"]')?.textContent?.trim()).toBe('Map · Choropleth');
+    expect(Query(f, '[data-testid="vqp-motif-q-approved-gantt"]')?.textContent?.trim()).toBe('Gantt');
+  });
+
+  it('provides full WCAG 2.1 AA combobox/listbox/option ARIA roles, keyboard navigation, and polite live-region announcements', () => {
+    const emitted: ViewQueryPickerSelectionEvent[] = [];
+    const f = render();
+    f.componentInstance.ItemSelected.subscribe((e) => emitted.push(e));
+
+    const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
+    const listbox = Query(f, '[data-testid="vqp-listbox"]') as HTMLElement;
+    const live = Query(f, '[data-testid="vqp-live-region"]') as HTMLElement;
+
+    expect(input.getAttribute('role')).toBe('combobox');
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+    expect(listbox.getAttribute('role')).toBe('listbox');
+    expect(live.getAttribute('role')).toBe('status');
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent).toContain('3 results available');
+
+    const options = QueryAll(f, '[role="option"]');
+    expect(options).toHaveLength(3);
+
+    // ArrowDown -> first option active -> aria-activedescendant updates
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    f.detectChanges();
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[0].id);
+
+    // Enter selects active option
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    f.detectChanges();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].Id).toBe('v-owned-donut');
+
+    // ViewType filter lists all 13 built-in ViewTypes
+    const vtSelect = Query(f, '[data-testid="vqp-filter-viewtype"]') as HTMLSelectElement;
+    expect(vtSelect.options.length).toBe(14); // "All View Types" + 13 ViewTypes
+  });
+
+  it('runs debounced hybrid semantic search without leaking forbidden vector results', async () => {
+    vi.useFakeTimers();
+    const f = render();
+    const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
+
+    input.value = 'donut';
+    input.dispatchEvent(new Event('input'));
+    f.detectChanges();
+
+    await vi.advanceTimersByTimeAsync(250);
+    f.detectChanges();
+
+    const text = Query(f, '[data-testid="vqp-listbox"]')?.textContent ?? '';
+    expect(text).toContain('My Donut Revenue');
+    expect(text).not.toContain('Forbidden Shared No Perm');
+    expect(f.componentInstance.UsedRemoteSemantic).toBe(true);
+  });
+});

@@ -60,6 +60,10 @@ export * from './lib/shared-view-warning-dialog/shared-view-warning-dialog.compo
 // View Selector (saved-view dropdown)
 export * from './lib/view-selector/view-selector.component';
 
+// Permission-aware Hybrid Semantic + Keyword View & Query Picker
+export * from './lib/view-query-picker/view-query-discovery.helper';
+export * from './lib/view-query-picker/view-query-picker.component';
+
 // View Workspace (composite: browse an entity's data across saved views)
 export * from './lib/view-workspace/view-workspace.component';
 export * from './lib/view-workspace/pinned-views.helper';
