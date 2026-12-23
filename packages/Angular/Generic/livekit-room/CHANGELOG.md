@@ -1,5 +1,23 @@
 # @memberjunction/ng-livekit-room
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [a9792ef]
+- Updated dependencies [1e799b1]
+- Updated dependencies [735d927]
+- Updated dependencies [8edf32e]
+- Updated dependencies [c514159]
+- Updated dependencies [15b8d88]
+- Updated dependencies [d25b154]
+- Updated dependencies [5b7ece6]
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/livekit-room-core@6.3.0-edge.7
+  - @memberjunction/ai-realtime-client@6.3.0-edge.7
+  - @memberjunction/ng-whiteboard@6.3.0-edge.7
+  - @memberjunction/ng-realtime-media@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes
