@@ -35,6 +35,7 @@ import { ClientToolOwnersMatch, ClientToolRequestManager, ResolveClientToolOwner
 describe('ClientToolRequestManager', () => {
     let manager: ClientToolRequestManager;
     let mockPublish: ReturnType<typeof vi.fn>;
+    const testOwner = '11111111-0000-4000-8000-000000000001';
 
     beforeEach(() => {
         // Get the singleton (fresh due to mock)
@@ -52,7 +53,7 @@ describe('ClientToolRequestManager', () => {
             // Start the request but don't await — simulate immediate client response
             const promise = manager.RequestClientTool(
                 'req-1', 'NavigateToRecord', { EntityName: 'Members', RecordID: '123' },
-                'session-abc', 'run-xyz', 5000, 'Navigate to member'
+                'session-abc', 'run-xyz', 5000, 'Navigate to member', testOwner
             );
 
             // Verify the publish was called
@@ -71,7 +72,7 @@ describe('ClientToolRequestManager', () => {
                 RequestID: 'req-1',
                 Success: true,
                 Result: { navigated: true }
-            });
+            }, testOwner);
 
             const result = await promise;
             expect(result.Success).toBe(true);
@@ -83,7 +84,7 @@ describe('ClientToolRequestManager', () => {
 
             const promise = manager.RequestClientTool(
                 'req-timeout', 'SlowTool', {},
-                'session-1', 'run-1', 100
+                'session-1', 'run-1', 100, undefined, testOwner
             );
 
             // Advance past the timeout
@@ -116,14 +117,14 @@ describe('ClientToolRequestManager', () => {
         it('should resolve the pending promise when response matches', async () => {
             const promise = manager.RequestClientTool(
                 'req-match', 'Tool', {},
-                'session-1', 'run-1', 5000
+                'session-1', 'run-1', 5000, undefined, testOwner
             );
 
             const found = manager.ReceiveResponse({
                 RequestID: 'req-match',
                 Success: true,
                 Result: 'done'
-            });
+            }, testOwner);
 
             expect(found).toBe(true);
             const result = await promise;
@@ -135,21 +136,21 @@ describe('ClientToolRequestManager', () => {
             const found = manager.ReceiveResponse({
                 RequestID: 'unknown-id',
                 Success: true
-            });
+            }, testOwner);
             expect(found).toBe(false);
         });
 
         it('should handle error responses', async () => {
             const promise = manager.RequestClientTool(
                 'req-err', 'FailTool', {},
-                'session-1', 'run-1', 5000
+                'session-1', 'run-1', 5000, undefined, testOwner
             );
 
             manager.ReceiveResponse({
                 RequestID: 'req-err',
                 Success: false,
                 ErrorMessage: 'Tool not found on client'
-            });
+            }, testOwner);
 
             const result = await promise;
             expect(result.Success).toBe(false);
@@ -163,12 +164,12 @@ describe('ClientToolRequestManager', () => {
 
             const promise = manager.RequestClientTool(
                 'req-count', 'CountTool', {},
-                'session-1', 'run-1', 5000
+                'session-1', 'run-1', 5000, undefined, testOwner
             );
 
             expect(manager.PendingRequestCount).toBe(1);
 
-            manager.ReceiveResponse({ RequestID: 'req-count', Success: true });
+            manager.ReceiveResponse({ RequestID: 'req-count', Success: true }, testOwner);
             await promise;
 
             expect(manager.PendingRequestCount).toBe(0);
@@ -179,7 +180,7 @@ describe('ClientToolRequestManager', () => {
 
             manager.RequestClientTool(
                 'req-count-timeout', 'TimeoutTool', {},
-                'session-1', 'run-1', 50
+                'session-1', 'run-1', 50, undefined, testOwner
             );
 
             expect(manager.PendingRequestCount).toBe(1);
@@ -201,7 +202,7 @@ describe('ClientToolRequestManager', () => {
                 { Name: 'ToolB', Description: 'Test B', InputSchema: {} }
             ];
 
-            manager.SetSessionTools('session-1', tools);
+            expect(manager.SetSessionTools('session-1', tools, testOwner)).toBe(true);
             const retrieved = manager.GetSessionTools('session-1');
             expect(retrieved).toHaveLength(2);
             expect(retrieved[0].Name).toBe('ToolA');
@@ -213,7 +214,7 @@ describe('ClientToolRequestManager', () => {
         });
 
         it('should clear session tools', () => {
-            manager.SetSessionTools('session-clear', [{ Name: 'X', Description: 'X', InputSchema: {} }]);
+            expect(manager.SetSessionTools('session-clear', [{ Name: 'X', Description: 'X', InputSchema: {} }], testOwner)).toBe(true);
             expect(manager.GetSessionTools('session-clear')).toHaveLength(1);
 
             manager.ClearSession('session-clear');
@@ -224,7 +225,7 @@ describe('ClientToolRequestManager', () => {
             const tool = { Name: 'X', Description: 'X', InputSchema: {} };
             const max = (ClientToolRequestManager as unknown as { MAX_SESSIONS: number }).MAX_SESSIONS;
             for (let i = 0; i < max + 5; i++) {
-                manager.SetSessionTools(`cap-${i}`, [tool]);
+                manager.SetSessionTools(`cap-${i}`, [tool], testOwner);
             }
             expect(manager.GetSessionTools('cap-0')).toEqual([]);
             expect(manager.GetSessionTools(`cap-${max + 4}`)).toHaveLength(1);
@@ -234,7 +235,7 @@ describe('ClientToolRequestManager', () => {
             const tools = Array.from({ length: ClientToolRequestManager.MAX_TOOLS_PER_SESSION + 50 }, (_, i) => (
                 { Name: `T${i}`, Description: 'd', InputSchema: {} }
             ));
-            manager.SetSessionTools('big-session', tools);
+            expect(manager.SetSessionTools('big-session', tools, testOwner)).toBe(true);
             expect(manager.GetSessionTools('big-session')).toHaveLength(ClientToolRequestManager.MAX_TOOLS_PER_SESSION);
         });
     });
@@ -345,6 +346,64 @@ describe('ClientToolRequestManager', () => {
             expect(manager.GetSessionOwner('session-owned-by-guest')).toBe(guestA);
             expect(manager.PendingRequestCount).toBe(0);
             manager.ClearSession('session-owned-by-guest');
+        });
+
+        it('fails closed in ReceiveResponse when the pending request has no owner', async () => {
+            vi.useFakeTimers();
+            const promise = manager.RequestClientTool(
+                'req-unowned', 'Tool', {},
+                'session-unowned-req', 'run-u', 50
+            );
+
+            expect(manager.GetRequestOwner('req-unowned')).toBeUndefined();
+            expect(manager.ReceiveResponse({ RequestID: 'req-unowned', Success: true, Result: 'spoofed' }, attacker)).toBe(false);
+            expect(manager.ReceiveResponse({ RequestID: 'req-unowned', Success: true, Result: 'spoofed' })).toBe(false);
+            expect(manager.PendingRequestCount).toBe(1);
+
+            vi.advanceTimersByTime(60);
+            const result = await promise;
+            expect(result.Success).toBe(false);
+            expect(result.ErrorMessage).toContain('timed out');
+            vi.useRealTimers();
+        });
+
+        it('fails closed in SetSessionTools when ownerUserID is missing or existing session owner is lost', () => {
+            const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
+            const toolB = [{ Name: 'B', Description: 'B', InputSchema: {} }];
+
+            expect(manager.SetSessionTools('session-no-owner', toolA)).toBe(false);
+            expect(manager.SetSessionTools('session-no-owner', toolA, '   ')).toBe(false);
+            expect(manager.GetSessionTools('session-no-owner')).toEqual([]);
+
+            // Simulate an existing session whose owner record was lost/expired.
+            expect(manager.SetSessionTools('session-lost-owner', toolA, owner)).toBe(true);
+            (manager as unknown as { sessionOwners: { Delete: (key: string) => void } }).sessionOwners.Delete('session-lost-owner');
+            expect(manager.GetSessionOwner('session-lost-owner')).toBeUndefined();
+
+            expect(manager.SetSessionTools('session-lost-owner', toolB, attacker)).toBe(false);
+            expect(manager.GetSessionTools('session-lost-owner')).toEqual(toolA);
+            manager.ClearSession('session-lost-owner');
+        });
+
+        it('fails closed in RequestClientTool when an existing session is owned or has lost its owner', async () => {
+            const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
+            expect(manager.SetSessionTools('session-ownerless-req', toolA, owner)).toBe(true);
+
+            const noOwnerResult = await manager.RequestClientTool(
+                'req-no-owner', 'A', {},
+                'session-ownerless-req', 'run-no-owner', 5000
+            );
+            expect(noOwnerResult.Success).toBe(false);
+            expect(noOwnerResult.ErrorMessage).toContain('owned by another user');
+
+            (manager as unknown as { sessionOwners: { Delete: (key: string) => void } }).sessionOwners.Delete('session-ownerless-req');
+            const lostOwnerResult = await manager.RequestClientTool(
+                'req-lost-owner', 'A', {},
+                'session-ownerless-req', 'run-lost-owner', 5000, undefined, attacker
+            );
+            expect(lostOwnerResult.Success).toBe(false);
+            expect(lostOwnerResult.ErrorMessage).toContain('owner is unknown');
+            manager.ClearSession('session-ownerless-req');
         });
     });
 });

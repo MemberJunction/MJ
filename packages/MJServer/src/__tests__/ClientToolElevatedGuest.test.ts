@@ -173,16 +173,17 @@ describe('Elevated widget-guest client-tool ownership isolation', () => {
         expect(hijackResult.Success).toBe(false);
         expect(ClientToolRequestManager.Instance.GetSessionOwner(SESSION_ID)).toBe(ownerKey);
 
-        // Mutation: guest B is denied (pending request stays alive); guest A succeeds and resolves the run.
-        const deniedResp = await resolver.RespondToClientToolRequest(
+        // Mutation: guest B is denied with FORBIDDEN (pending request stays alive); guest A succeeds and resolves the run.
+        await expect(resolver.RespondToClientToolRequest(
             'req-elevated-1',
             true,
             '{"spoofed":true}',
             undefined,
             undefined,
             makeContext(guestB)
-        );
-        expect(deniedResp).toBe(false);
+        )).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
         expect(ClientToolRequestManager.Instance.PendingRequestCount).toBe(1);
 
         const acceptedResp = await resolver.RespondToClientToolRequest(

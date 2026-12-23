@@ -177,12 +177,20 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
         }
 
         const existingOwner = this.sessionOwners.Get(sessionID);
-        if (ownerUserID && existingOwner && !ClientToolOwnersMatch(existingOwner, ownerUserID)) {
+        if (existingOwner && (!ownerUserID || !ClientToolOwnersMatch(existingOwner, ownerUserID))) {
             LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — owned by another user`);
             return {
                 RequestID: requestID,
                 Success: false,
                 ErrorMessage: `Client tool "${toolName}" rejected: session is owned by another user`,
+            };
+        }
+        if (!existingOwner && this.sessionTools.Has(sessionID)) {
+            LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — existing session has no recorded owner`);
+            return {
+                RequestID: requestID,
+                Success: false,
+                ErrorMessage: `Client tool "${toolName}" rejected: session owner is unknown`,
             };
         }
         const effectiveOwner = existingOwner ?? ownerUserID;
@@ -227,8 +235,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     /**
      * Called by the RespondToClientToolRequest GraphQL mutation.
      * Resolves the pending Promise so the agent loop continues.
-     * When the pending request has an owner user ID, `callerUserID` must match or the response
-     * is rejected without disturbing the pending request.
+     * Fails closed unless the pending request has a registered owner AND `callerUserID` matches;
+     * unauthorized or unowned responses are rejected without disturbing the pending request.
      */
     public ReceiveResponse(response: ClientToolResponse, callerUserID?: string): boolean {
         const pending = this.pendingRequests.get(response.RequestID);
@@ -236,8 +244,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
             LogError(`ClientToolRequestManager: no pending request for ${response.RequestID}`);
             return false;
         }
-        if (pending.OwnerUserID && !ClientToolOwnersMatch(pending.OwnerUserID, callerUserID)) {
-            LogError(`ClientToolRequestManager: rejected unauthorized response for ${response.RequestID}`);
+        if (!pending.OwnerUserID || !ClientToolOwnersMatch(pending.OwnerUserID, callerUserID)) {
+            LogError(`ClientToolRequestManager: rejected unauthorized or unowned response for ${response.RequestID}`);
             return false;
         }
         clearTimeout(pending.Timer);
@@ -259,18 +267,26 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
 
     /**
      * Store enriched tool definitions for a session.
-     * When `ownerUserID` is provided, binds the session owner on first write and rejects
-     * conflicting writes from a different user.
+     * Requires a non-empty `ownerUserID` (fails closed otherwise), binds the session owner on
+     * first write for a brand-new session, and rejects conflicting writes from a different user
+     * or writes targeting an existing session whose owner record is missing.
      */
     public SetSessionTools(sessionID: string, tools: ClientToolMetadata[], ownerUserID?: string): boolean {
-        if (ownerUserID) {
-            const existingOwner = this.sessionOwners.Get(sessionID);
-            if (existingOwner && !ClientToolOwnersMatch(existingOwner, ownerUserID)) {
+        if (!ownerUserID || !ownerUserID.trim()) {
+            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — missing ownerUserID`);
+            return false;
+        }
+        const existingOwner = this.sessionOwners.Get(sessionID);
+        if (existingOwner) {
+            if (!ClientToolOwnersMatch(existingOwner, ownerUserID)) {
                 LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
                 return false;
             }
-            this.sessionOwners.Set(sessionID, ownerUserID);
+        } else if (this.sessionTools.Has(sessionID)) {
+            LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — existing session has no recorded owner`);
+            return false;
         }
+        this.sessionOwners.Set(sessionID, ownerUserID);
         this.sessionTools.Set(sessionID, tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION));
         return true;
     }
