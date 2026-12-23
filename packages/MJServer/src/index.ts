@@ -396,6 +396,53 @@ export {
     type ControlCanaryOutput,
 } from './operations/CanaryOperations.js';
 export {
+    TESTING_GET_CANARY_REPORT_KEY,
+    TESTING_CANARY_READ_SCOPE,
+    TestingGetCanaryReportOperation,
+    LoadGetCanaryReportOperation,
+    type GetCanaryReportInput,
+    type CanaryReportOutput,
+    type CanaryReportVariantSummary,
+    type CanaryReportGoalComparison,
+    type CanaryWorkQueueLag,
+    type CanaryLosingRunItem,
+} from './operations/GetCanaryReportOperation.js';
+export {
+    TestingGetBenchmarkLeaderboardOperation,
+    LoadGetBenchmarkLeaderboardOperation,
+} from './operations/GetBenchmarkLeaderboardOperation.js';
+export {
+    AI_EXPERIMENT_ENQUEUE_SCORE_OP,
+    AI_EXPERIMENT_CLAIM_SCORE_OP,
+    AI_EXPERIMENT_RECORD_SCORE_OP,
+    AI_EXPERIMENT_RECONCILE_SCORE_OP,
+    AI_EXPERIMENT_SCORE_TOPIC,
+    AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS,
+    AIExperimentScoringService,
+    AIExperimentScoringWorkHandler,
+    AIExperimentScoreReconciler,
+    StartAIExperimentScoreReconciler,
+    StopAIExperimentScoreReconciler,
+    ComputeScorerHash,
+    ComputeFrozenScoreCohortHash,
+    EvaluateDeterministicGoal,
+    LoadAIExperimentScoring,
+    type AIExperimentScoreMessagePayload,
+    type AIExperimentSnapshotRefreshMessagePayload,
+    type AIExperimentQueueMessagePayload,
+    type AIExperimentPublishStatus,
+    type AIExperimentScorePublisher,
+    type PublishObservationScoresResult,
+    type EnqueueScoreResult,
+    type ClaimScoreResult,
+    type AIExperimentEvaluationOutput,
+    type RecordScoreResult,
+    type ReconcileScoreResult,
+    type ReconcileSweepResult,
+    type AIExperimentScoreEvaluator,
+    type RefreshCanarySnapshotsResult,
+} from './services/AIExperimentScoringService.js';
+export {
     NodeAsyncAIExperimentContextTracker,
     InstallNodeAsyncAIExperimentContextTracker,
 } from './experiments/NodeAsyncAIExperimentContextTracker.js';
@@ -505,6 +552,9 @@ import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
 import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
 import { LoadCanaryOperations } from './operations/CanaryOperations.js';
+import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
+import { LoadGetBenchmarkLeaderboardOperation } from './operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
 import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
 import {
@@ -523,6 +573,9 @@ LoadCommsAdminOperations();
 LoadToursServer();
 LoadMessagingAppOperations();
 LoadCanaryOperations();
+LoadGetCanaryReportOperation();
+LoadGetBenchmarkLeaderboardOperation();
+LoadAIExperimentScoring();
 InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({
   GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
@@ -2588,6 +2641,9 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
     StartWorkQueueHost(configInfo.workQueue, workQueueProvider, providerSource)
       .catch(error => console.error('❌ Failed to start the work queue host:', error));
+    if (resumeUser) {
+      StartAIExperimentScoreReconciler(providerSource, resumeUser);
+    }
   }
 
 

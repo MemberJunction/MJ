@@ -112,6 +112,7 @@ export {
     ProjectedParamCount, projectedParamCount,
     UseJsonArgShape, useJsonArgShape,
 } from './crudSprocFieldRules.js';
+export { ResolveRLSEnforcementRolloutConfig } from './rlsRolloutConfig.js';
 export { ResolveDbPlatformFromEnv, resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
 export { UserCache } from './UserCache.js';
 export type { FindUserOptions } from './UserCache.js';

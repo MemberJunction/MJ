@@ -50,10 +50,24 @@
         </div>
       </div>
       <div class="header-actions">
-        <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
-        <button mjButton (click)="exportToExcel()" title="Export to CSV">
-          <i class="fas fa-file-excel"></i> Export
+        <button mjButton variant="outline" (click)="OpenCanaryDraftDialog()" title="Graduate this suite into a live AI Canary Split Test">
+          <i class="fas fa-heart-pulse"></i> Canary via Split Test
         </button>
+        <div class="suite-export-menu" (keydown.escape)="ExportMenuOpen = false">
+          <button type="button" mjButton variant="outline" (click)="OnToggleExportMenu()" [attr.aria-expanded]="ExportMenuOpen" title="Export or Harbor Import/Export">
+            <i class="fas fa-file-export"></i> Export <i class="fas fa-caret-down"></i>
+          </button>
+          @if (ExportMenuOpen) {
+            <div class="suite-export-dropdown" role="menu">
+              <button type="button" mjButton size="sm" variant="flat" role="menuitem" (click)="ExportMenuOpen = false; exportToExcel()">
+                <i class="fas fa-file-csv"></i> Export Suite Runs (CSV)
+              </button>
+              <button type="button" mjButton size="sm" variant="flat" role="menuitem" (click)="OnToggleHarborPanel()">
+                <i class="fa-solid fa-box-archive"></i> Harbor Import / Export
+              </button>
+            </div>
+          }
+        </div>
         <button mjButton (click)="runSuite()" variant="primary">
           <i class="fas fa-play"></i> Run Suite
         </button>
@@ -84,6 +98,13 @@
         role="tab"
         [attr.aria-selected]="activeTab === 'overview'">
         <i class="fas fa-th-large"></i> Overview
+      </button>
+      <button class="tab"
+        [class.active]="activeTab === 'rubric'"
+        (click)="changeTab('rubric')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'rubric'">
+        <i class="fas fa-scale-balanced"></i> Suite Rubric
       </button>
       <button class="tab"
         [class.active]="activeTab === 'tests'"
@@ -119,11 +140,322 @@
         [attr.aria-selected]="activeTab === 'compare'">
         <i class="fas fa-balance-scale"></i> Compare
       </button>
+      <button class="tab"
+        [class.active]="activeTab === 'config-json'"
+        (click)="changeTab('config-json')"
+        role="tab"
+        [attr.aria-selected]="activeTab === 'config-json'">
+        <i class="fas fa-code"></i> Config JSON
+      </button>
     </div>
   </div>
 
+  @if (ShowCanaryDraftDialog) {
+    <div class="suite-v5-card" data-testid="suite-canary-draft-dialog" role="dialog" aria-label="Create Canary via Split Test">
+      <div class="suite-v5-card-header">
+        <h3><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> Canary via Split Test</h3>
+        <button type="button" mjButton size="sm" variant="flat" (click)="ShowCanaryDraftDialog = false">
+          <i class="fa-solid fa-times" aria-hidden="true"></i>
+        </button>
+      </div>
+      @if (CanaryDraftError) {
+        <p class="suite-v5-error" role="alert">{{ CanaryDraftError }}</p>
+      }
+      <div class="suite-policy-grid">
+        <label class="suite-policy-field">
+          <span>Canary Name</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftName" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Target Type</span>
+          <select class="config-input" [(ngModel)]="CanaryDraftTargetType">
+            <option value="Agent">Agent</option>
+            <option value="Prompt">Prompt</option>
+          </select>
+        </label>
+        <label class="suite-policy-field">
+          <span>Target ID (Agent or Prompt)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftTargetId" placeholder="UUID" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Eligibility Suite Run ID (Completed)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftSuiteRunId" placeholder="UUID of a Completed suite run" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Model ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerModelId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Vendor ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerVendorId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Configuration ID</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerConfigId" placeholder="UUID (optional)" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Effort Level</span>
+          <input type="number" class="config-input" [(ngModel)]="CanaryDraftChallengerEffortLevel" placeholder="Optional" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Max Tokens</span>
+          <input type="number" min="1" class="config-input" [(ngModel)]="CanaryDraftChallengerMaxTokens" placeholder="Optional" />
+        </label>
+        <label class="suite-policy-field">
+          <span>Challenger Policy Overrides (JSON)</span>
+          <input type="text" class="config-input" [(ngModel)]="CanaryDraftChallengerPolicyJson" placeholder='e.g. {"temperature": 0.2}' />
+        </label>
+      </div>
+      <p class="suite-v5-muted">At least one challenger override is required. Created canaries start in <strong>Draft</strong>; activate them from <strong>Testing Workbench → Live Canaries</strong>.</p>
+      <div class="suite-v5-actions">
+        <button type="button" mjButton size="sm" variant="primary" [disabled]="IsCreatingCanary" (click)="OnCreateCanaryDraft()">
+          <i class="fa-solid fa-rocket" aria-hidden="true"></i> {{ IsCreatingCanary ? 'Creating…' : 'Create Canary Draft' }}
+        </button>
+        <button type="button" mjButton size="sm" variant="outline" (click)="ShowCanaryDraftDialog = false">Cancel</button>
+      </div>
+    </div>
+  }
+
+  @if (ShowHarborPanel) {
+          <section class="suite-v5-card" data-testid="suite-form-harbor-panel">
+            <h3><i class="fa-solid fa-box-archive" aria-hidden="true"></i> Harbor Import / Export Preview</h3>
+            <p class="suite-v5-muted">Harbor bundle storage RPC is not yet configured on this server. Paste output from <code>mj harbor import --json</code> to preview.</p>
+            <textarea class="config-input" rows="3" [(ngModel)]="HarborJsonDraft" placeholder="Paste mj harbor import --json payload..."></textarea>
+            <div class="suite-v5-actions">
+              <button type="button" mjButton size="sm" variant="primary" (click)="OnParseHarborPreview()">Preview JSON</button>
+            </div>
+            @if (HarborErrorMessage) {
+              <p class="suite-v5-error" role="alert">{{ HarborErrorMessage }}</p>
+            }
+            <mj-harbor-import-preview
+              [Preview]="HarborPreview"
+              [ShowActions]="false">
+            </mj-harbor-import-preview>
+          </section>
+        }
+
   <!-- Tab Content -->
   <div class="tab-content" [class.has-savebar]="isDirty">
+    <!-- Suite Rubric & Defaults Tab (real @memberjunction/ng-rubrics widgets + inheritance indicators) -->
+    @if (activeTab === 'rubric') {
+      <div class="suite-v5-tab" data-testid="suite-form-rubric-tab">
+        <div class="suite-v5-toolbar">
+          <div class="suite-v5-badge" [attr.title]="record.RubricID ? 'Rubric ID: ' + record.RubricID : null">
+            <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+            <span>Suite Default Rubric: {{ SuiteDefaultRubricLabel }}</span>
+          </div>
+          <div class="suite-v5-actions">
+            <button type="button" mjButton size="sm" variant="outline" (click)="ShowSuiteRubricDiff = !ShowSuiteRubricDiff">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Version Diff
+            </button>
+          </div>
+        </div>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Suite Default Rubric Version Board</h3>
+          @if (SuiteRubricLoadError) {
+            <p class="suite-v5-error" role="alert">{{ SuiteRubricLoadError }}</p>
+          }
+          <mj-rubric-version-board
+            [Cards]="SuiteRubricVersionCards"
+            (Open)="OnSuiteRubricOpenVersion($event)">
+          </mj-rubric-version-board>
+        </section>
+
+        @if (SuiteRubricNodes.length > 0) {
+          <section class="suite-v5-card">
+            <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Suite Default Rubric Preview</h3>
+            <mj-rubric-builder
+              [Nodes]="SuiteRubricNodes"
+              [Scales]="SuiteRubricScales"
+              [Bands]="SuiteRubricBands"
+              [Version]="SuitePublishedRubricVersion ?? SuiteDraftRubricVersion"
+              [ReadOnly]="true">
+            </mj-rubric-builder>
+          </section>
+        }
+
+        @if (ShowSuiteRubricDiff) {
+          <section class="suite-v5-card" data-testid="suite-form-rubric-diff">
+            <h3><i class="fa-solid fa-code-compare" aria-hidden="true"></i> Rubric Version Diff</h3>
+            <mj-rubric-version-diff
+              [Base]="SuitePublishedRubricVersion"
+              [Draft]="SuiteDraftRubricVersion">
+            </mj-rubric-version-diff>
+          </section>
+        }
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-sliders" aria-hidden="true"></i> Execution Policy &amp; Budget Controls</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field">
+              <span>Default Trials</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionDefaultTrials" placeholder="1" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Concurrency</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="ExecutionMaxConcurrency" placeholder="1" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Budget Cap (USD)</span>
+              <input type="number" min="0" step="0.01" class="config-input" [(ngModel)]="ExecutionBudgetCapUSD" placeholder="Unlimited" />
+            </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="ExecutionFailFast" />
+              <span>Fail Fast</span>
+            </label>
+          </div>
+          <p class="suite-v5-muted">Per-member retry overrides live on each <code>MJ: Test Suite Tests</code> row configuration.</p>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Quality Gates</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field">
+              <span>Min Pass Rate (0–1)</span>
+              <input type="number" min="0" max="1" step="0.01" class="config-input" [(ngModel)]="GateMinPassRate" placeholder="None" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Mean Latency (ms)</span>
+              <input type="number" min="0" class="config-input" [(ngModel)]="GateMaxMeanLatencyMS" placeholder="None" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Max Cost / Run (USD)</span>
+              <input type="number" min="0" step="0.01" class="config-input" [(ngModel)]="GateMaxCostPerRunUSD" placeholder="None" />
+            </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="GateRequireZeroFailures" />
+              <span>Require Zero Gate Failures</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-heart-pulse" aria-hidden="true"></i> Live Canary Template</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field">
+              <span>Default Traffic (%)</span>
+              <input type="number" min="1" max="100" class="config-input" [(ngModel)]="CanaryDefaultTrafficPct" placeholder="10" />
+            </label>
+            <label class="suite-policy-field">
+              <span>Min Sample / Variant</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="CanaryMinSamplePerVariant" placeholder="None" />
+            </label>
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="CanaryAutoPauseOnRegression" />
+              <span>Auto-Pause on Regression</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <h3><i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Eval Architect Configuration</h3>
+          <div class="suite-policy-grid">
+            <label class="suite-policy-field suite-policy-checkbox">
+              <input type="checkbox" [(ngModel)]="EvalArchitectEnabled" />
+              <span>Enable Eval Architect</span>
+            </label>
+            <label class="suite-policy-field">
+              <span>Cadence</span>
+              <select class="config-input" [(ngModel)]="EvalArchitectCadence">
+                @for (cadence of EvalArchitectCadenceOptions; track cadence) {
+                  <option [value]="cadence">{{ cadence }}</option>
+                }
+              </select>
+            </label>
+            <label class="suite-policy-field">
+              <span>Source Retention (days)</span>
+              <input type="number" min="1" class="config-input" [(ngModel)]="EvalArchitectRetentionDays" placeholder="None" />
+            </label>
+          </div>
+        </section>
+
+        <section class="suite-v5-card">
+          <div class="suite-v5-card-header">
+            <h3><i class="fa-solid fa-layer-group" aria-hidden="true"></i> Cohort &amp; Rubric Inheritance</h3>
+            <div class="suite-cohort-pills" role="group" aria-label="Filter member tests by cohort">
+              @for (cohort of CohortFilterOptions; track cohort) {
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  [variant]="CohortFilter === cohort ? 'primary' : 'outline'"
+                  (click)="OnSetCohortFilter(cohort)">
+                  {{ cohort }}
+                </button>
+              }
+            </div>
+          </div>
+          @if (suiteTests.length === 0) {
+            <p class="suite-v5-muted">Load or add tests in the Tests tab to review cohort assignments and rubric inheritance.</p>
+          } @else {
+            <div class="suite-inherit-list">
+              @for (row of suiteTests; track row.ID) {
+                @if (CohortFilter === 'All' || GetMemberCohort(row) === CohortFilter) {
+                  <div class="suite-inherit-row">
+                    <span class="suite-inherit-name">{{ row.Test || row.TestID }}</span>
+                    <span
+                      class="suite-inherit-badge"
+                      [class.suite-inherit-badge--override]="GetMemberRubricStatus(row) === 'override'"
+                      [class.suite-inherit-badge--none]="GetMemberRubricStatus(row) === 'none'">
+                      <i class="fa-solid" [class.fa-link]="GetMemberRubricStatus(row) === 'inherits'" [class.fa-code-branch]="GetMemberRubricStatus(row) === 'override'" [class.fa-minus]="GetMemberRubricStatus(row) === 'none'" aria-hidden="true"></i>
+                      {{ GetMemberRubricBadgeLabel(row) }}
+                    </span>
+                    <select
+                      class="config-input suite-rubric-select"
+                      title="Test-level rubric (updates MJ: Tests.RubricID across all suites and standalone runs)"
+                      [attr.aria-label]="'Test-level rubric for ' + (row.Test || row.TestID) + ' (affects all suites)'"
+                      [ngModel]="GetMemberRubricId(row)"
+                      (ngModelChange)="OnSetMemberRubricOverride(row, $event)">
+                      <option [ngValue]="null">Inherit Suite Default (clears test-level rubric)</option>
+                      @for (rubric of RubricOptions; track rubric.id) {
+                        <option [ngValue]="rubric.id">{{ rubric.name }}</option>
+                      }
+                    </select>
+                    @if (GetMemberRubricId(row)) {
+                      <button
+                        type="button"
+                        mjButton
+                        size="sm"
+                        variant="flat"
+                        title="Reset member to inherit suite default rubric"
+                        (click)="OnSetMemberRubricOverride(row, null)">
+                        Reset
+                      </button>
+                    }
+                    <select
+                      class="config-input suite-cohort-select"
+                      [attr.aria-label]="'Cohort for ' + (row.Test || row.TestID)"
+                      [ngModel]="GetMemberCohort(row)"
+                      (ngModelChange)="OnSetMemberCohort(row, $event)">
+                      <option value="Active">Active</option>
+                      <option value="HeldOut">HeldOut</option>
+                      <option value="Calibration">Calibration</option>
+                    </select>
+                  </div>
+                }
+              }
+            </div>
+          }
+        </section>
+      </div>
+    }
+
+    <!-- Config JSON Tab -->
+    @if (activeTab === 'config-json') {
+      <div class="suite-v5-tab" data-testid="suite-form-config-json-tab">
+        <section class="suite-v5-card">
+          <div class="suite-v5-card-header">
+            <h3><i class="fa-solid fa-code" aria-hidden="true"></i> Typed Configuration JSON</h3>
+            <button type="button" mjButton size="sm" variant="outline" (click)="OnCopySuiteConfigJson()">
+              <i class="fa-solid fa-copy" aria-hidden="true"></i> Copy JSON
+            </button>
+          </div>
+          <pre class="config-json-pre">{{ SuiteConfigJsonPretty }}</pre>
+        </section>
+      </div>
+    }
+
     <!-- Overview Tab -->
     @if (activeTab === 'overview') {
       <div class="overview-tab">
@@ -178,7 +510,7 @@
                 id="suite-rubric"
                 class="config-input"
                 [ngModel]="record.RubricID"
-                (ngModelChange)="record.RubricID = $event || null"
+                (ngModelChange)="OnSuiteRubricIDChange($event)"
               >
                 <option [ngValue]="null">— None —</option>
                 @for (rubric of RubricOptions; track rubric.id) {
@@ -380,6 +712,7 @@
 
     <!-- Runs Tab -->
     @if (activeTab === 'runs') {
+      <div class="suite-runs-eval-toggle"><app-evaluation-mode-toggle></app-evaluation-mode-toggle></div>
       <div class="runs-tab">
         <!-- Loading State -->
         @if (loadingRuns) {
@@ -925,6 +1258,11 @@
         <div class="compare-selection">
           <div class="compare-run-selector">
             <h4>Run A (Baseline)</h4>
+            @if (loadingRuns) {
+              <div class="compare-empty-note"><i class="fas fa-spinner fa-spin"></i> Loading suite runs…</div>
+            } @else if (suiteRuns.length === 0) {
+              <div class="compare-empty-note">No completed suite runs yet. Run this suite to compare executions.</div>
+            }
             @if (!loadingRuns && suiteRuns.length > 0) {
               <div class="run-selector-list">
                 @for (run of suiteRuns; track run) {

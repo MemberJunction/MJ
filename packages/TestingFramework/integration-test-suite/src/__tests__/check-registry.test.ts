@@ -78,6 +78,7 @@ import { FormContributionsChecks } from '../checks/form-contributions.checks';
 import { ScopedAnonElevationChecks } from '../checks/scoped-anon-elevation.checks';
 import { WidgetGuestIsolationChecks } from '../checks/widget-guest-isolation.checks';
 import { GuidedToursChecks } from '../checks/guided-tours.checks';
+import { AICanaryScoringChecks } from '../checks/ai-canary-scoring.checks';
 import { EntityGraphChecks } from '../checks/entity-graph.checks';
 import { EntityEmbeddedChecks } from '../checks/entity-embedded.checks';
 import { EntityGraphClientChecks } from '../checks/entity-graph-client.checks';
@@ -182,6 +183,9 @@ import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.ch
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 import { DocumentStructureChecks } from '../checks/document-structure.checks';
 import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.checks';
+import { EvalTrialsParetoCalibrationChecks } from '../checks/eval-trials-pareto-calibration.checks';
+import { EvalArchitectChecks } from '../checks/eval-architect.checks';
+import { HarborSubstrateDriverChecks } from '../checks/harbor-substrate-driver.checks';
 import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
@@ -324,6 +328,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['scoped-anon-elevation', ScopedAnonElevationChecks, 7], // SA1-SA6 scoped-anonymous elevation permission contract + SA7 magic-link single-use consume (IT68)
         ['widget-guest-isolation', WidgetGuestIsolationChecks, 6], // WG1-WG6 widget guests read and update only their own session's rows (IT156)
         ['guided-tours', GuidedToursChecks, 6], // GT1-GT6 Guided Tours seeded metadata, SHA-256 versioning, immutability, UI-role RecordEvents, auto-snapshot, ClaimGuestRuns (IT244)
+        ['ai-canary-scoring', AICanaryScoringChecks, 4], // CS1-CS4 Live AI Canary interceptor, ClaimToken scoring fencing, managed-goal protection, EvaluatedDenominator snapshots, write-free GetCanaryReport, authoritative Kill
         ['entity-graph', EntityGraphChecks, 11], // EG1-EG8 related-record collection graph saves (IT72)
         ['entity-embedded', EntityEmbeddedChecks, 6], // EE1-EE6 owner-held embedded records
         ['entity-graph-client', EntityGraphClientChecks, 9], // EGC1-EGC9 graph saves over the GraphQL wire (IT73)
@@ -433,6 +438,9 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
         ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
         ['credential-usage-stamps', CredentialUsageStampChecks, 5], // CUS1-CUS5 a UI-only caller advances LastUsedAt/LastValidatedAt with no logged refusal, a stamp never reverts a rotated key, the caller still cannot edit credentials, the audit row names the caller (IT243)
+        ['eval-trials-pareto-calibration', EvalTrialsParetoCalibrationChecks, 6], // TPC1-TPC6 bounded TrialScheduler, budget/abort guard, ParallelParent cost projection, 2D/3D Pareto frontier, DecisionJudge calibration, and TestRun ConfigurationObject round-trip (IT247)
+        ['eval-architect', EvalArchitectChecks, 6], // EA1-EA6 .mjdiag adapter & PII scrubbing, held-out split enforcement, atomic BoundApprovalRequest claim, EvalArchitectOrchestrator, synthesizer quarantine, and entity metadata round-trip (IT248)
+        ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
@@ -600,6 +608,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'entity-server-invariants': 9,
         'entity-status-fanout-client': 3,
         'entity-writes': 13,
+        'eval-architect': 6,
+        'eval-trials-pareto-calibration': 6,
+        'eval-promotion-fork': 5,
         'feature-pipeline-core': 9,
         'feature-value-only': 5,
         'field-rules-bulk-update': 3,
@@ -624,7 +635,10 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'graphql-resolver-pen-it': 4,
         'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,
+        'ai-canary-scoring': 4,
+        'harbor-substrate-driver': 6,
         'integration-schema-pipeline': 5,
+        'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
         'jsontype-live-sync-client': 9,
         'layered-base-views': 8,
@@ -872,7 +886,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(358);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(364);
     });
 });
 
@@ -1093,6 +1107,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'entity-writes.EW6',
         'entity-writes.EW7',
         'entity-writes.EW9',
+        'eval-promotion-fork.EPF3',
         'feature-pipeline-core.FP1',
         'feature-pipeline-core.FP2',
         'feature-pipeline-core.FP3',

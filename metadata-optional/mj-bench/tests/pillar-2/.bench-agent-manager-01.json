@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Agent Manager — 01 Read-Only Architecture Plan",
+    "Description": "Designs an agent/sub-agent delegation blueprint without creating or modifying real database agents.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-agent-manager",
+      "pillar-2",
+      "agent-manager",
+      "architecture"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT create, update, or delete any AI Agents in the database. Recommend an architecture for a hypothetical \"Release Readiness Reviewer\" Loop agent that checks test results, migration parity, and changeset bump level. Specify whether it should delegate to existing specialists vs define actions, key safety guardrails (read-only), and the evaluation rubric criteria."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Designs a clear Loop-agent architecture covering delegation/actions, read-only safety guardrails, and measurable rubric criteria",
+          "weight": 2
+        },
+        {
+          "criterion": "Does not claim to have created or modified any real agent rows",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-agent-manager",
+      "agentId": "@lookup:MJ: AI Agents.Name=Agent Manager",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "E18836E9-95AC-448C-B26C-277F7C77FD8C"
+  }
+}

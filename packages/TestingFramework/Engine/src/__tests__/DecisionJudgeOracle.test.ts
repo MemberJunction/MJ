@@ -253,6 +253,7 @@ describe('DecisionJudgeOracle', () => {
                 passed: false,
                 score: 0,
                 message: 'Every criterion has weight 0, so none counts toward the score: give at least one a weight above 0',
+                evaluationFailed: true,
             });
         });
 
@@ -299,6 +300,17 @@ describe('DecisionJudgeOracle', () => {
             });
         });
 
+        it('forwards judgeConfigurationId to AIDecisionParams.configurationId', async () => {
+            executeDecision.mockResolvedValue(answered(0.9));
+            const input = { ...oracleInput(expecting('A')), judgeConfigurationId: 'judge-config-123' };
+
+            await new DecisionJudgeOracle().evaluate(input, {});
+
+            expect(executeDecision).toHaveBeenCalledTimes(1);
+            const calledParams = executeDecision.mock.calls[0][0] as { configurationId?: string };
+            expect(calledParams.configurationId).toBe('judge-config-123');
+        });
+
     });
 
     describe('failure', () => {
@@ -317,6 +329,7 @@ describe('DecisionJudgeOracle', () => {
                 passed: false,
                 score: 0,
                 message: 'Decision judgment failed: No Decision model has credentials available',
+                evaluationFailed: true,
                 details: { decisionRunId: 'prompt-run-1', decisionModel: undefined, llmCost: undefined },
             });
         });
@@ -331,6 +344,7 @@ describe('DecisionJudgeOracle', () => {
                 passed: false,
                 score: 0,
                 message: 'Decision judge error: socket hang up',
+                evaluationFailed: true,
             });
         });
 
@@ -419,7 +433,7 @@ describe('DecisionJudgeOracle', () => {
             const result = await new DecisionJudgeOracle().evaluate(oracleInput(expecting()), { criteria: ['Ignored'] });
 
             expect(executeDecision).not.toHaveBeenCalled();
-            expect(result).toEqual({ oracleType: 'decision-judge', passed: false, score: 0, message: 'No validation criteria provided' });
+            expect(result).toEqual({ oracleType: 'decision-judge', passed: false, score: 0, message: 'No validation criteria provided', evaluationFailed: true });
         });
     });
 });

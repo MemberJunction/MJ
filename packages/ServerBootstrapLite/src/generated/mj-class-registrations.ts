@@ -1943,14 +1943,18 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (6 classes)
+// @memberjunction/testing-engine (10 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/feature-pipelines-engine (4 classes)
@@ -3684,16 +3688,20 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
-    TestingInspectEvidenceServerOperation,
-    DecisionFeaturePipelineDriver,
-    FeaturePipelineGoldenSetDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
+    DecisionFeaturePipelineDriver,
+    FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
@@ -3787,7 +3795,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1674;
+export const CLASS_REGISTRATIONS_COUNT = 1678;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

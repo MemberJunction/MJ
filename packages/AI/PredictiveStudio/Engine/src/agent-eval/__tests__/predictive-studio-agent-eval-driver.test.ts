@@ -71,6 +71,7 @@ class MemoryAndMetadataFake {
     const self = this;
     const provider = {
       Entities: this.Entities,
+      EntityByName: (name: string) => this.Entities.find((e) => e.Name.toLowerCase() === name.toLowerCase()),
       async RunView<T>(params: RunViewParams): Promise<{ Success: boolean; Results: T[]; ErrorMessage?: string }> {
         const entity = params.EntityName;
         const filter = params.ExtraFilter ?? '';
@@ -422,6 +423,7 @@ describe('PSRubricOracle — judges only the criteria a test names (D5-59)', () 
   function MakeRubricProvider(): IMetadataProvider {
     const provider = {
       Entities: [MakeEntity('MJ: Rubric Versions'), MakeEntity('MJ: Rubric Criteria')],
+      EntityByName: (name: string) => [MakeEntity('MJ: Rubric Versions'), MakeEntity('MJ: Rubric Criteria')].find((e) => e.Name.toLowerCase() === name.toLowerCase()),
       async RunView<T>(params: RunViewParams): Promise<{ Success: boolean; Results: T[] }> {
         if (params.EntityName === 'MJ: Rubric Versions') return { Success: true, Results: [{ ID: VERSION_ID }] as unknown as T[] };
         if (params.EntityName === 'MJ: Rubric Criteria') {

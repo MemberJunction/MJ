@@ -155,7 +155,7 @@ const loadNgDashboardsSchedulingDashboardsModule = {
   load: () => import('@memberjunction/ng-dashboards/scheduling-dashboards.module').then(() => {})
 };
 
-// --- @memberjunction/ng-dashboards → ./testing-dashboards.module (6 entries) ---
+// --- @memberjunction/ng-dashboards → ./testing-dashboards.module (9 entries) ---
 const loadNgDashboardsTestingDashboardsModule = {
   chunkId: '@memberjunction/ng-dashboards/testing-dashboards.module',
   load: () => import('@memberjunction/ng-dashboards/testing-dashboards.module').then(() => {})
@@ -418,6 +418,9 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   // @memberjunction/ng-dashboards → ./testing-dashboards.module
   'BaseDashboard::TestingDashboard': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingAnalyticsResource': loadNgDashboardsTestingDashboardsModule,
+  'BaseResourceComponent::TestingBenchmarksResource': loadNgDashboardsTestingDashboardsModule,
+  'BaseResourceComponent::TestingCanariesResource': loadNgDashboardsTestingDashboardsModule,
+  'BaseResourceComponent::TestingDashboard': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingDashboardTabResource': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingExplorerResource': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingReviewResource': loadNgDashboardsTestingDashboardsModule,
@@ -447,4 +450,4 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
 
 };
 
-export const LAZY_FEATURE_CONFIG_COUNT = 199;
+export const LAZY_FEATURE_CONFIG_COUNT = 202;

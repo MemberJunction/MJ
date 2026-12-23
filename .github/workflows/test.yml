@@ -264,6 +264,7 @@ jobs:
             .github/workflows/pg-migrations.yml
             .github/workflows/claude-pack.yml
             .github/workflows/build.yml
+            .github/workflows/mj-bench-release-gate.yml
             .github/workflows/release-test.yml
             .github/workflows/publish.yml
             .github/workflows/desktop-release.yml

@@ -130,6 +130,7 @@ async function initializeSqlServerProvider(config: MJConfig): Promise<DatabasePr
     pool,
     config.mjCoreSchema || '__mj'
   );
+  providerConfig.RLSEnforcementRolloutConfig = config.RLSEnforcementRolloutConfig;
 
   // CLI-style process ⇒ 'task' entry-point default: no engine pre-warm, engines lazy-load
   // on first touch. MJ_STARTUP_MODE or mj.config.cjs startup.mode can override.
@@ -170,6 +171,8 @@ async function initializePostgresProvider(config: MJConfig): Promise<DatabasePro
     // PG per-statement timeout when set (pg defaults to no statement timeout).
     ...(config.dbRequestTimeout ? { statement_timeout: Number(config.dbRequestTimeout) } : {}),
   });
+  // Node exits on an unhandled pool 'error' event, which pg emits when the server drops an idle connection.
+  pgPool.on('error', (err) => console.error('[PostgreSQL pool] Idle connection error (connection evicted):', err.message));
 
   const testClient = await pgPool.connect();
   await testClient.query('SELECT 1');
@@ -191,6 +194,7 @@ async function initializePostgresProvider(config: MJConfig): Promise<DatabasePro
     coreSchema,
     1, // must be > 0 to trigger initial metadata load (AllowRefresh gate in PostgreSQLDataProvider)
   );
+  pgConfigData.RLSEnforcementRolloutConfig = config.RLSEnforcementRolloutConfig;
 
   // The provider runs on the pool above (which already carries the statement timeout), rather than
   // opening a second pool of its own.

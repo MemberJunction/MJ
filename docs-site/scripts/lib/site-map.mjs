@@ -72,10 +72,34 @@ export function compareReleasesDesc(a, b) {
 export function relativeSiteLink(fromSlug, toSlug, anchor = '') {
   const hash = anchor ? `#${anchor}` : '';
   if (fromSlug === toSlug) return hash || './';
-  const fromDir = `/${fromSlug}/`;
+  const fromDir = fromSlug ? `/${fromSlug}/` : '/';
   const toDir = `/${toSlug}/`;
   const rel = path.posix.relative(fromDir, toDir);
   return `${rel}/${hash}`;
+}
+
+/**
+ * Relative URL from a rendered site page slug (directory format, trailing slash)
+ * to a static file served directly from `public/` (no trailing slash).
+ * Example: ('guides/caching-and-pubsub', 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html')
+ *          -> '../MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'
+ */
+export function relativeStaticLink(fromSlug, toPublicPath, anchor = '') {
+  const hash = anchor ? `#${anchor}` : '';
+  const fromDir = fromSlug ? `/${fromSlug}/` : '/';
+  const toFile = `/${toPublicPath.replace(/^\/+/, '')}`;
+  return `${path.posix.relative(fromDir, toFile)}${hash}`;
+}
+
+/**
+ * Relative path from an ingested content markdown file (e.g.
+ * 'guides/testing-framework/workbench-and-ui.md') to a co-located asset copied
+ * under `src/content/docs/` (e.g. 'guides/testing-framework/assets/x.png').
+ * Astro resolves markdown image paths relative to the `.md` file directory.
+ */
+export function relativeContentAssetLink(fromOutPath, toAssetPath) {
+  const fromDir = path.posix.dirname(fromOutPath);
+  return path.posix.relative(fromDir, toAssetPath);
 }
 
 /** Split 'a/b.md#section' into { file: 'a/b.md', anchor: 'section' } */

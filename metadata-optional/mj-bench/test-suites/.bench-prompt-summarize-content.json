@@ -1,0 +1,68 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Summarize Content",
+    "Description": "Canonical MJ Bench v1.0 suite for Summarize Content (Standalone General-Purpose MJ Prompts, targetId: prompt-summarize-content).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-summarize-content",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "9A4071B8-EC42-4653-82F5-6BBD185414F7"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Summarize Content — 01 Cited Concise Summary",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-summarize-content",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "9175DE62-A75C-460A-A797-6B9776C174A1"
+        }
+      }
+    ]
+  }
+}

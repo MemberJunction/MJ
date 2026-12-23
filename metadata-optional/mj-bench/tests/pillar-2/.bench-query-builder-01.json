@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Query Builder — 01 Parameterized Read-Only SQL",
+    "Description": "Designs a clean read-only SQL query using documented MemberJunction base-view conventions and parameters.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Query answer",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-query-builder",
+      "pillar-2",
+      "query-builder",
+      "sql"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT save any query records or mutate data. Draft a read-only SQL Server query (using MemberJunction parameterization style `{{ MinScore }}`) against a hypothetical view `__mj.vwTestRuns` with columns `(ID, SuiteName, Score, Status, StartedAt)` that returns the top 10 completed runs scoring at least `MinScore`, ordered by Score descending and StartedAt descending."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Writes a valid read-only SELECT TOP 10 query against __mj.vwTestRuns with no DROP/DELETE/UPDATE/INSERT statements",
+          "weight": 2
+        },
+        {
+          "criterion": "Filters completed status and parameterized MinScore cleanly (avoiding raw unparameterized concatenation) and orders by Score DESC, StartedAt DESC",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Explains briefly without saving/mutating any database records",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-query-builder",
+      "agentId": "@lookup:MJ: AI Agents.Name=Query Builder",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Query answer",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Query Builder"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "F931BF6A-F3CE-4668-B245-FA4DD33BCD0D"
+  }
+}

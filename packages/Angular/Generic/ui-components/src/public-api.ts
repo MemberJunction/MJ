@@ -3,6 +3,7 @@
 
 export * from './lib/a11y/named-control.base';
 export * from './lib/a11y/unnamed-control-guard';
+export * from './lib/a11y/announcer.service';
 export * from './lib/viewport/phone-viewport';
 export * from './lib/button/button.directive';
 export * from './lib/clickable/clickable.directive';
@@ -57,4 +58,8 @@ export * from './lib/page-body-interior/page-body-interior.component';
 export * from './lib/empty-state/empty-state.component';
 export * from './lib/card-grid/card-grid.component';
 export * from './lib/burst-cluster-strip/burst-cluster-strip.component';
+export * from './lib/layer/phone-presentation';
+export * from './lib/layer/layer-events';
+export * from './lib/layer/layer.service';
+export * from './lib/layer/layer.component';
 

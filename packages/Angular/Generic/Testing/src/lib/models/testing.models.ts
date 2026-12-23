@@ -1,3 +1,24 @@
+import type { InspectableRunEntity } from '@memberjunction/testing-engine-base';
+
+/**
+ * Normalizes a `MJ: Test Runs.TargetType` value (including eval-driver literals like
+ * `'AI Agent'` / `'AI Prompt'`) into the entity name accepted by Run Tape Viewer and
+ * Test Promotion Dialog.
+ */
+export function ResolveInspectableRunEntity(targetType: string | null | undefined): InspectableRunEntity | null {
+  if (!targetType) {
+    return null;
+  }
+  const normalized = targetType.trim().toLowerCase();
+  if (normalized === 'mj: ai agent runs' || normalized === 'ai agent run' || normalized === 'agent' || normalized === 'ai agent') {
+    return 'MJ: AI Agent Runs';
+  }
+  if (normalized === 'mj: ai prompt runs' || normalized === 'ai prompt run' || normalized === 'prompt' || normalized === 'ai prompt') {
+    return 'MJ: AI Prompt Runs';
+  }
+  return null;
+}
+
 /**
  * Testing Framework Models
  * Shared interfaces and types for the testing framework
@@ -226,6 +247,16 @@ export interface MatrixCellData {
   duration: number | null;
   /** Cost in USD */
   cost: number | null;
+  /** Optional retry attempt count for this cell */
+  retryCount?: number;
+  /** Optional flag indicating DecisionJudge vs LLMJudge disagreement */
+  hasDisagreement?: boolean;
+  /** Optional flag indicating disagreement exceeded calibration threshold */
+  flaggedForCalibration?: boolean;
+  /** Optional 1-based trial index when cell represents one trial */
+  trialIndex?: number;
+  /** Optional total trial count when cell represents one trial */
+  trialTotal?: number;
 }
 
 /**
@@ -254,6 +285,20 @@ export interface MatrixRowData {
   testId: string;
   /** Test name */
   testName: string;
+  /** Optional unbiased `pass@k` map (0..1) keyed by `k` */
+  passAtK?: Record<number, number>;
+  /** Optional exact `pass^k` consistency map (0..1) keyed by `k` */
+  passHatK?: Record<number, number>;
+  /** Optional non-double-counted total cost in USD across displayed runs */
+  totalCostUSD?: number | null;
+  /** Optional median latency in milliseconds */
+  medianLatencyMs?: number | null;
+  /** Optional p95 latency in milliseconds */
+  p95LatencyMs?: number | null;
+  /** Optional aggregate retry count across displayed runs */
+  retryCount?: number;
+  /** Optional aggregate judge disagreement count across displayed runs */
+  disagreementCount?: number;
 }
 
 /**
