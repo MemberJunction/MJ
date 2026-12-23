@@ -48,7 +48,7 @@ interface RecordedQueryCall {
 }
 
 function createFakeSqlExecutor(
-    handler: (sql: string, params: ReadonlyArray<SqlClaimParameterValue>) => ReadonlyArray<SqlClaimRow | { PoolSize: number }>,
+    handler: (sql: string, params: ReadonlyArray<SqlClaimParameterValue>) => ReadonlyArray<SqlClaimRow | { PoolSize: number } | { PrimaryKeyID: string }>,
     withTransactionSupport: boolean = false
 ): { Executor: SqlClaimQueryExecutor; Calls: RecordedQueryCall[]; Transactions: number } {
     const calls: RecordedQueryCall[] = [];
@@ -308,6 +308,43 @@ describe('World fixture claiming', () => {
             expect(claimed.Record.PrimaryKeyID).toBe('acct-suite');
             expect(claimed.Record.ClaimedBy).toBe('suite-owner-1');
         });
+
+        it('backtracks in ClaimGraph when the first parent candidate lacks a matching child (F-2)', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+            await store.RegisterPoolRecord(makeRecord('A', 'a2', {}));
+            await store.RegisterPoolRecord(makeRecord('O', 'o1', { AID: 'a2' }));
+
+            const g = await store.ClaimGraph([
+                { Alias: 'a', EntityName: 'A', Predicates: {} },
+                { Alias: 'o', EntityName: 'O', Predicates: {}, ParentAlias: 'a', ForeignKeyField: 'AID' },
+            ]);
+
+            expect(g.a.Record.PrimaryKeyID).toBe('a2');
+            expect(g.o.Record.PrimaryKeyID).toBe('o1');
+            expect((await store.GetRecord('A', 'a1'))?.Status).toBe('available');
+        });
+
+        it('preserves claimed, mutated, and canonical read-only records on re-registration (F-4)', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(makeRecord('A', 'a1', { Tag: 'orig' }));
+            await store.Claim('A', {});
+            await store.RegisterPoolRecord(makeRecord('A', 'a1', { Tag: 'reset' }));
+            await expect(store.Claim('A', {})).rejects.toThrow(WorldPoolExhaustedError);
+
+            await store.RegisterPoolRecord(makeRecord('A', 'a2', { Tag: 'orig' }));
+            const second = await store.Claim('A', {});
+            await second.MarkMutated({ Tag: 'mutated' });
+            await store.RegisterPoolRecord(makeRecord('A', 'a2', { Tag: 'reset' }));
+            const a2 = await store.GetRecord('A', 'a2');
+            expect(a2?.Status).toBe('mutated');
+            expect(a2?.Fields.Tag).toBe('mutated');
+
+            await store.RegisterPoolRecord(makeRecord('Q', 'q1', {}, { CanonicalReadOnly: true }));
+            await expect(
+                store.RegisterPoolRecord(makeRecord('Q', 'q1', {}, { CanonicalReadOnly: false }))
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+        });
     });
 
     describe('FileLeaseFixtureClaimStore', () => {
@@ -389,6 +426,103 @@ describe('World fixture claiming', () => {
 
             const acct = await store.GetRecord('CRM: Accounts', 'acct-s1');
             expect(acct?.Status).toBe('available');
+        });
+
+        it('no duplicates when many claimers meet a stale lock (F-1)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-race-'));
+            tempDirs.push(dir);
+
+            for (let t = 0; t < 50; t++) {
+                const f = join(dir, `s${t}.json`);
+                const seed = new FileLeaseFixtureClaimStore(f);
+                for (let i = 0; i < 20; i++) {
+                    await seed.RegisterPoolRecord(makeRecord('A', `a${i}`, {}));
+                }
+                await writeFile(`${f}.lock`, JSON.stringify({ Token: 'dead', Pid: 1, AcquiredAtMs: Date.now() - 60_000 }));
+                const old = new Date(Date.now() - 60_000);
+                await utimes(`${f}.lock`, old, old);
+
+                const handles = await Promise.all(
+                    Array.from({ length: 12 }, () => new FileLeaseFixtureClaimStore(f).Claim('A', {}))
+                );
+                expect(new Set(handles.map((x) => x.Record.PrimaryKeyID)).size).toBe(12);
+            }
+        });
+
+        it('fails loudly when the recovery lockfile itself is orphaned (F-1)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-rec-orphan-'));
+            tempDirs.push(dir);
+            const f = join(dir, 'state.json');
+
+            const store = new FileLeaseFixtureClaimStore(f, {
+                StaleLockMs: 50,
+                LockTimeoutMs: 500,
+                RetryBaseDelayMs: 5,
+            });
+            await store.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+
+            const old = new Date(Date.now() - 5_000);
+            await writeFile(`${f}.lock`, JSON.stringify({ Token: 'dead-main', Pid: 1, AcquiredAtMs: Date.now() - 5_000 }));
+            await utimes(`${f}.lock`, old, old);
+            await writeFile(`${f}.lock.recovery`, JSON.stringify({ Token: 'dead-rec', Pid: 2, AcquiredAtMs: Date.now() - 5_000 }));
+            await utimes(`${f}.lock.recovery`, old, old);
+
+            await expect(store.Claim('A', {})).rejects.toThrow(/Orphaned fixture claim recovery lockfile/);
+        });
+
+        it('succeeds with zero duplicates under tight StaleLockMs (F-1)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-hb-'));
+            tempDirs.push(dir);
+            const f = join(dir, 'state.json');
+
+            const holder = new FileLeaseFixtureClaimStore(f, {
+                StaleLockMs: 80,
+                LockTimeoutMs: 1_000,
+                RetryBaseDelayMs: 10,
+            });
+            await holder.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+            await holder.RegisterPoolRecord(makeRecord('A', 'a2', {}));
+
+            const results = await Promise.all(
+                Array.from({ length: 2 }, () =>
+                    new FileLeaseFixtureClaimStore(f, { StaleLockMs: 80, LockTimeoutMs: 2_000 }).Claim('A', {})
+                )
+            );
+            expect(new Set(results.map((r) => r.Record.PrimaryKeyID)).size).toBe(2);
+        });
+
+        it('does not reset a live lease when another worker re-registers the same record (F-4)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-rereg-'));
+            tempDirs.push(dir);
+            const f = join(dir, 'state.json');
+
+            const a = new FileLeaseFixtureClaimStore(f);
+            const b = new FileLeaseFixtureClaimStore(f);
+            await a.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+            await a.Claim('A', {});
+            await b.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+
+            await expect(b.Claim('A', {})).rejects.toThrow(WorldPoolExhaustedError);
+        });
+
+        it('backtracks in ClaimGraph without leaving earlier candidates claimed (F-2)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-bt-'));
+            tempDirs.push(dir);
+            const f = join(dir, 'state.json');
+
+            const store = new FileLeaseFixtureClaimStore(f);
+            await store.RegisterPoolRecord(makeRecord('A', 'a1', {}));
+            await store.RegisterPoolRecord(makeRecord('A', 'a2', {}));
+            await store.RegisterPoolRecord(makeRecord('O', 'o1', { AID: 'a2' }));
+
+            const g = await store.ClaimGraph([
+                { Alias: 'a', EntityName: 'A', Predicates: {} },
+                { Alias: 'o', EntityName: 'O', Predicates: {}, ParentAlias: 'a', ForeignKeyField: 'AID' },
+            ]);
+
+            expect(g.a.Record.PrimaryKeyID).toBe('a2');
+            expect(g.o.Record.PrimaryKeyID).toBe('o1');
+            expect((await store.GetRecord('A', 'a1'))?.Status).toBe('available');
         });
     });
 
@@ -474,7 +608,7 @@ describe('World fixture claiming', () => {
 
             const fake = createFakeSqlExecutor((sql, params) => {
                 if (sql.includes('FOR UPDATE SKIP LOCKED') && params[0] === 'CRM: Accounts') {
-                    return [acctRow];
+                    return sql.includes('NOT IN') ? [] : [acctRow];
                 }
                 if (sql.includes('FOR UPDATE SKIP LOCKED') && params[0] === 'CRM: Orders') {
                     return [];
@@ -484,6 +618,9 @@ describe('World fixture claiming', () => {
                 }
                 if (sql.startsWith('SELECT "EntityName"')) {
                     return [acctRow];
+                }
+                if (sql.startsWith('UPDATE "__mj_test_world_claim"') && sql.includes('RETURNING "PrimaryKeyID"')) {
+                    return [{ PrimaryKeyID: 'acct-sql-1' }];
                 }
                 return [];
             }, true);
@@ -511,6 +648,165 @@ describe('World fixture claiming', () => {
             expect(releaseCall).toBeDefined();
             expect(releaseCall?.Parameters).toContain('acct-sql-1');
             expect(releaseCall?.Parameters).toContain('tok-parent');
+        });
+
+        it('backtracks in SqlFixtureClaimStore.ClaimGraph when first parent lacks a matching child (F-2)', async () => {
+            const rows: Record<string, SqlClaimRow> = {
+                a1: {
+                    EntityName: 'A',
+                    PrimaryKeyID: 'a1',
+                    FieldsJson: JSON.stringify({}),
+                    Status: 'available',
+                    CanonicalReadOnly: false,
+                    ClaimedBy: null,
+                    ClaimToken: null,
+                    ClaimedAt: null,
+                    LeaseExpiresAt: null,
+                },
+                a2: {
+                    EntityName: 'A',
+                    PrimaryKeyID: 'a2',
+                    FieldsJson: JSON.stringify({}),
+                    Status: 'available',
+                    CanonicalReadOnly: false,
+                    ClaimedBy: null,
+                    ClaimToken: null,
+                    ClaimedAt: null,
+                    LeaseExpiresAt: null,
+                },
+                o1: {
+                    EntityName: 'O',
+                    PrimaryKeyID: 'o1',
+                    FieldsJson: JSON.stringify({ AID: 'a2' }),
+                    Status: 'available',
+                    CanonicalReadOnly: false,
+                    ClaimedBy: null,
+                    ClaimToken: null,
+                    ClaimedAt: null,
+                    LeaseExpiresAt: null,
+                },
+            };
+
+            const fake = createFakeSqlExecutor((sql, params) => {
+                if (sql.includes('FOR UPDATE SKIP LOCKED')) {
+                    const entity = params[0];
+                    if (entity === 'A') {
+                        const excluded = sql.includes('NOT IN') ? params.slice(2, -3) : [];
+                        const candidate = ['a1', 'a2'].find((id) => !excluded.includes(id));
+                        if (!candidate) {
+                            return [];
+                        }
+                        const row = rows[candidate];
+                        row.Status = 'claimed';
+                        row.ClaimToken = String(params[params.length - 2]);
+                        return [{ ...row }];
+                    }
+                    if (entity === 'O') {
+                        const fkValue = params[3];
+                        if (fkValue === 'a2' && rows.o1.Status === 'available') {
+                            rows.o1.Status = 'claimed';
+                            rows.o1.ClaimToken = String(params[params.length - 2]);
+                            return [{ ...rows.o1 }];
+                        }
+                        return [];
+                    }
+                }
+                if (sql.startsWith('SELECT "EntityName"')) {
+                    const pk = String(params[1]);
+                    return rows[pk] ? [{ ...rows[pk] }] : [];
+                }
+                if (sql.startsWith('UPDATE "__mj_test_world_claim"') && sql.includes('RETURNING "PrimaryKeyID"')) {
+                    const pk = String(params[3]);
+                    if (rows[pk] && rows[pk].ClaimToken === params[4]) {
+                        rows[pk].Status = String(params[0]) as SqlClaimRow['Status'];
+                        rows[pk].ClaimToken = null;
+                        return [{ PrimaryKeyID: pk }];
+                    }
+                    return [];
+                }
+                return [];
+            }, true);
+
+            const store = new SqlFixtureClaimStore({ Dialect: 'postgresql', Executor: fake.Executor });
+            const g = await store.ClaimGraph([
+                { Alias: 'a', EntityName: 'A', Predicates: {} },
+                { Alias: 'o', EntityName: 'O', Predicates: {}, ParentAlias: 'a', ForeignKeyField: 'AID' },
+            ]);
+
+            expect(g.a.Record.PrimaryKeyID).toBe('a2');
+            expect(g.o.Record.PrimaryKeyID).toBe('o1');
+            expect(rows.a1.Status).toBe('released');
+            expect(rows.a2.Status).toBe('claimed');
+        });
+
+        it('rejects SQL Mint collisions without DO UPDATE or WHEN MATCHED in both dialects (F-3)', async () => {
+            for (const dialect of ['postgresql', 'sqlserver'] as const) {
+                const fake = createFakeSqlExecutor(() => []);
+                const store = new SqlFixtureClaimStore({ Dialect: dialect, Executor: fake.Executor });
+
+                await expect(
+                    store.Claim('Q', {}, { Mint: async () => makeRecord('Q', 'q1', {}) })
+                ).rejects.toThrow(/collides with an existing record/);
+
+                for (const call of fake.Calls) {
+                    expect(call.Sql.toUpperCase()).not.toContain('DO UPDATE');
+                    expect(call.Sql.toUpperCase()).not.toContain('WHEN MATCHED');
+                }
+            }
+        });
+
+        it('refuses SQL RegisterPoolRecord downgrade of a canonical read-only row (F-4)', async () => {
+            const canonicalRow: SqlClaimRow = {
+                EntityName: 'Q',
+                PrimaryKeyID: 'q1',
+                FieldsJson: JSON.stringify({}),
+                Status: 'available',
+                CanonicalReadOnly: true,
+                ClaimedBy: null,
+                ClaimToken: null,
+                ClaimedAt: null,
+                LeaseExpiresAt: null,
+            };
+            const fake = createFakeSqlExecutor((sql) => {
+                if (sql.startsWith('SELECT')) {
+                    return [canonicalRow];
+                }
+                return [];
+            });
+            const store = new SqlFixtureClaimStore({ Dialect: 'postgresql', Executor: fake.Executor });
+
+            await expect(
+                store.RegisterPoolRecord(makeRecord('Q', 'q1', {}, { CanonicalReadOnly: false }))
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+            expect(fake.Calls.some((c) => c.Sql.startsWith('INSERT') || c.Sql.startsWith('UPDATE') || c.Sql.startsWith('MERGE'))).toBe(false);
+        });
+
+        it('throws WorldClaimTokenError when SQL MarkMutated or Release updates zero rows (F-5)', async () => {
+            for (const dialect of ['postgresql', 'sqlserver'] as const) {
+                const claimedRow: SqlClaimRow = {
+                    EntityName: 'A',
+                    PrimaryKeyID: 'a1',
+                    FieldsJson: JSON.stringify({}),
+                    Status: 'claimed',
+                    CanonicalReadOnly: false,
+                    ClaimedBy: 'w1',
+                    ClaimToken: 'T',
+                    ClaimedAt: '2026-12-23T12:00:00.000Z',
+                    LeaseExpiresAt: '2026-12-23T12:05:00.000Z',
+                };
+                const fake = createFakeSqlExecutor((sql) => (sql.startsWith('SELECT') ? [claimedRow] : []));
+                const store = new SqlFixtureClaimStore({ Dialect: dialect, Executor: fake.Executor });
+
+                await expect(store.MarkMutated('A', 'a1', 'T')).rejects.toThrow(WorldClaimTokenError);
+                await expect(store.Release('A', 'a1', 'T')).rejects.toThrow(WorldClaimTokenError);
+
+                const expectedReturning = dialect === 'sqlserver' ? 'OUTPUT INSERTED.PrimaryKeyID' : 'RETURNING "PrimaryKeyID"';
+                const updateCalls = fake.Calls.filter((c) => c.Sql.startsWith('UPDATE'));
+                expect(updateCalls).toHaveLength(2);
+                for (const call of updateCalls) {
+                    expect(call.Sql).toContain(expectedReturning);
+                }
+            }
         });
     });
 });

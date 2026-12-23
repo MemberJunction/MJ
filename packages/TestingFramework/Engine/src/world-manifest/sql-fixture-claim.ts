@@ -24,6 +24,7 @@ import {
     ResolveClaimOptions,
     ResolveGraphOrder,
     ValidateCanonicalRegistration,
+    WorldClaimTokenError,
     WorldPoolExhaustedError,
     WorldReadOnlyFixtureError,
     type WorldFixtureClaimStore,
@@ -354,10 +355,31 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
         this.now = options.Now ?? ((): number => Date.now());
     }
 
-    /** Inserts or updates a fixture record in the SQL claim table. */
+    /** Inserts a fixture record if absent; never overwrites existing state or downgrades canonical records. */
     public async RegisterPoolRecord(record: WorldClaimRecord): Promise<void> {
         ValidateCanonicalRegistration(record);
-        await this.upsertRecord(this.executor, record);
+        const existing = await this.getRecordWithExecutor(this.executor, record.EntityName, record.PrimaryKeyID);
+        if (existing) {
+            if (existing.CanonicalReadOnly && !record.CanonicalReadOnly) {
+                throw new WorldReadOnlyFixtureError(
+                    record.EntityName,
+                    record.PrimaryKeyID,
+                    `Cannot downgrade canonical read-only fixture '${record.EntityName}' (${record.PrimaryKeyID}) to a mutable pool record.`
+                );
+            }
+            return;
+        }
+        const insertedRows = await this.insertIfAbsentRecord(this.executor, record);
+        if (insertedRows === 0 && !record.CanonicalReadOnly) {
+            const afterRace = await this.getRecordWithExecutor(this.executor, record.EntityName, record.PrimaryKeyID);
+            if (afterRace?.CanonicalReadOnly) {
+                throw new WorldReadOnlyFixtureError(
+                    record.EntityName,
+                    record.PrimaryKeyID,
+                    `Cannot downgrade canonical read-only fixture '${record.EntityName}' (${record.PrimaryKeyID}) to a mutable pool record.`
+                );
+            }
+        }
     }
 
     /** Atomically claims a single eligible mutable record using dialect-native row locking. */
@@ -377,14 +399,14 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
                 throw new WorldReadOnlyFixtureError(minted.EntityName, minted.PrimaryKeyID);
             }
             const { Updated, ClaimToken } = ApplyClaimTransition(minted, OwnerId, LeaseMs, this.now());
-            await this.upsertRecord(this.executor, Updated);
+            await this.insertMintedRecord(this.executor, Updated);
             return BuildClaimHandle(this, Updated, ClaimToken);
         }
         const poolSize = await this.queryMutablePoolSize(this.executor, entityName);
         throw new WorldPoolExhaustedError(entityName, predicates, poolSize);
     }
 
-    /** Atomically claims a graph of records, rolling back earlier claims if any node fails. */
+    /** Atomically claims a graph of records with backtracking, rolling back earlier claims if any node fails. */
     public async ClaimGraph(
         nodes: ReadonlyArray<WorldClaimGraphNodeSpec>,
         options?: WorldClaimOptions
@@ -397,19 +419,52 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
             const ordered = ResolveGraphOrder(nodes);
             const claimedByAlias: Record<string, WorldClaimRecord> = {};
             const acquired: Array<{ Alias: string; Record: WorldClaimRecord; ClaimToken: string }> = [];
-            const excludedKeys: string[] = [];
+            let deepestFailure: { Depth: number; EntityName: string; Predicates: WorldClaimPredicates } | undefined;
 
-            try {
-                for (const node of ordered) {
-                    const predicates = BuildNodePredicates(node, claimedByAlias);
+            const tryClaimAtIndex = async (idx: number): Promise<boolean> => {
+                if (idx === ordered.length) {
+                    return true;
+                }
+                const node = ordered[idx];
+                const predicates = BuildNodePredicates(node, claimedByAlias);
+                const triedAtLevel: string[] = [];
+
+                while (true) {
+                    const heldForEntity = acquired
+                        .filter((item) => item.Record.EntityName === node.EntityName)
+                        .map((item) => item.Record.PrimaryKeyID);
+                    const excludedKeys = [...heldForEntity, ...triedAtLevel];
                     const result = await this.claimSingleWithExecutor(exec, node.EntityName, predicates, OwnerId, LeaseMs, excludedKeys);
                     if (!result) {
-                        const poolSize = await this.queryMutablePoolSize(exec, node.EntityName);
-                        throw new WorldPoolExhaustedError(node.EntityName, predicates, poolSize);
+                        if (!deepestFailure || idx >= deepestFailure.Depth) {
+                            deepestFailure = { Depth: idx, EntityName: node.EntityName, Predicates: predicates };
+                        }
+                        return false;
                     }
+                    triedAtLevel.push(result.Record.PrimaryKeyID);
+                    const entry = { Alias: node.Alias, Record: result.Record, ClaimToken: result.ClaimToken };
                     claimedByAlias[node.Alias] = result.Record;
-                    excludedKeys.push(result.Record.PrimaryKeyID);
-                    acquired.push({ Alias: node.Alias, Record: result.Record, ClaimToken: result.ClaimToken });
+                    acquired.push(entry);
+
+                    if (await tryClaimAtIndex(idx + 1)) {
+                        return true;
+                    }
+                    acquired.pop();
+                    delete claimedByAlias[node.Alias];
+                    await this.transitionWithExecutor(exec, entry.Record.EntityName, entry.Record.PrimaryKeyID, entry.ClaimToken, 'released');
+                }
+            };
+
+            try {
+                const matched = await tryClaimAtIndex(0);
+                if (!matched) {
+                    const failure = deepestFailure ?? {
+                        Depth: 0,
+                        EntityName: ordered[0].EntityName,
+                        Predicates: ordered[0].Predicates,
+                    };
+                    const poolSize = await this.queryMutablePoolSize(exec, failure.EntityName);
+                    throw new WorldPoolExhaustedError(failure.EntityName, failure.Predicates, poolSize);
                 }
             } catch (error) {
                 for (let i = acquired.length - 1; i >= 0; i--) {
@@ -503,39 +558,87 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
         const sql = this.dialect === 'sqlserver'
             ? `UPDATE ${this.quotedTable}\n` +
               `SET Status = ${statusParam}, FieldsJson = ${fieldsParam}, ClaimedBy = NULL, ClaimToken = NULL, ClaimedAt = NULL, LeaseExpiresAt = NULL\n` +
-              `WHERE EntityName = ${entityParam} AND PrimaryKeyID = ${pkParam} AND ClaimToken = ${tokenParam} AND CanonicalReadOnly = 0;`
+              `OUTPUT INSERTED.PrimaryKeyID\n` +
+              `WHERE EntityName = ${entityParam} AND PrimaryKeyID = ${pkParam} AND Status = 'claimed' AND ClaimToken = ${tokenParam} AND CanonicalReadOnly = 0;`
             : `UPDATE ${this.quotedTable}\n` +
               `SET "Status" = ${statusParam}, "FieldsJson" = ${fieldsParam}::jsonb, "ClaimedBy" = NULL, "ClaimToken" = NULL, "ClaimedAt" = NULL, "LeaseExpiresAt" = NULL\n` +
-              `WHERE "EntityName" = ${entityParam} AND "PrimaryKeyID" = ${pkParam} AND "ClaimToken" = ${tokenParam} AND "CanonicalReadOnly" = FALSE;`;
-        await exec.Query(sql, params);
+              `WHERE "EntityName" = ${entityParam} AND "PrimaryKeyID" = ${pkParam} AND "Status" = 'claimed' AND "ClaimToken" = ${tokenParam} AND "CanonicalReadOnly" = FALSE\n` +
+              `RETURNING "PrimaryKeyID";`;
+        const updatedRows = await exec.Query<{ PrimaryKeyID: string }>(sql, params);
+        if (updatedRows.length === 0) {
+            throw new WorldClaimTokenError(
+                entityName,
+                primaryKeyId,
+                `Claim token mismatch or lease lost while transitioning '${entityName}' (${primaryKeyId}) to '${nextStatus}'.`
+            );
+        }
     }
 
-    private async upsertRecord(exec: SqlClaimQueryExecutor, record: WorldClaimRecord): Promise<void> {
+    private buildRecordParams(record: WorldClaimRecord): {
+        Params: SqlClaimParameterValue[];
+        EntityParam: string;
+        PkParam: string;
+        FieldsParam: string;
+        StatusParam: string;
+        ReadOnlyParam: string;
+        OwnerParam: string;
+        TokenParam: string;
+        ClaimedAtParam: string;
+        LeaseExpiresParam: string;
+    } {
         const params: SqlClaimParameterValue[] = [];
-        const entityParam = nextPlaceholder(this.dialect, params, record.EntityName);
-        const pkParam = nextPlaceholder(this.dialect, params, record.PrimaryKeyID);
-        const fieldsParam = nextPlaceholder(this.dialect, params, JSON.stringify(record.Fields));
-        const statusParam = nextPlaceholder(this.dialect, params, record.Status);
-        const readOnlyParam = nextPlaceholder(
-            this.dialect,
-            params,
-            this.dialect === 'sqlserver' ? (record.CanonicalReadOnly ? 1 : 0) : record.CanonicalReadOnly
-        );
-        const ownerParam = nextPlaceholder(this.dialect, params, record.ClaimedBy ?? null);
-        const tokenParam = nextPlaceholder(this.dialect, params, record.ClaimToken ?? null);
-        const claimedAtParam = nextPlaceholder(this.dialect, params, record.ClaimedAt ?? null);
-        const leaseExpiresParam = nextPlaceholder(this.dialect, params, record.LeaseExpiresAt ?? null);
+        return {
+            Params: params,
+            EntityParam: nextPlaceholder(this.dialect, params, record.EntityName),
+            PkParam: nextPlaceholder(this.dialect, params, record.PrimaryKeyID),
+            FieldsParam: nextPlaceholder(this.dialect, params, JSON.stringify(record.Fields)),
+            StatusParam: nextPlaceholder(this.dialect, params, record.Status),
+            ReadOnlyParam: nextPlaceholder(
+                this.dialect,
+                params,
+                this.dialect === 'sqlserver' ? (record.CanonicalReadOnly ? 1 : 0) : record.CanonicalReadOnly
+            ),
+            OwnerParam: nextPlaceholder(this.dialect, params, record.ClaimedBy ?? null),
+            TokenParam: nextPlaceholder(this.dialect, params, record.ClaimToken ?? null),
+            ClaimedAtParam: nextPlaceholder(this.dialect, params, record.ClaimedAt ?? null),
+            LeaseExpiresParam: nextPlaceholder(this.dialect, params, record.LeaseExpiresAt ?? null),
+        };
+    }
 
+    private async insertIfAbsentRecord(exec: SqlClaimQueryExecutor, record: WorldClaimRecord): Promise<number> {
+        const p = this.buildRecordParams(record);
         const sql = this.dialect === 'sqlserver'
-            ? `MERGE ${this.quotedTable} AS target\n` +
-              `USING (SELECT ${entityParam} AS EntityName, ${pkParam} AS PrimaryKeyID) AS src\n` +
-              `ON target.EntityName = src.EntityName AND target.PrimaryKeyID = src.PrimaryKeyID\n` +
-              `WHEN MATCHED THEN UPDATE SET FieldsJson = ${fieldsParam}, Status = ${statusParam}, CanonicalReadOnly = ${readOnlyParam}, ClaimedBy = ${ownerParam}, ClaimToken = ${tokenParam}, ClaimedAt = ${claimedAtParam}, LeaseExpiresAt = ${leaseExpiresParam}\n` +
-              `WHEN NOT MATCHED THEN INSERT (EntityName, PrimaryKeyID, FieldsJson, Status, CanonicalReadOnly, ClaimedBy, ClaimToken, ClaimedAt, LeaseExpiresAt) VALUES (${entityParam}, ${pkParam}, ${fieldsParam}, ${statusParam}, ${readOnlyParam}, ${ownerParam}, ${tokenParam}, ${claimedAtParam}, ${leaseExpiresParam});`
+            ? `INSERT INTO ${this.quotedTable} (EntityName, PrimaryKeyID, FieldsJson, Status, CanonicalReadOnly, ClaimedBy, ClaimToken, ClaimedAt, LeaseExpiresAt)\n` +
+              `OUTPUT INSERTED.PrimaryKeyID\n` +
+              `SELECT ${p.EntityParam}, ${p.PkParam}, ${p.FieldsParam}, ${p.StatusParam}, ${p.ReadOnlyParam}, ${p.OwnerParam}, ${p.TokenParam}, ${p.ClaimedAtParam}, ${p.LeaseExpiresParam}\n` +
+              `WHERE NOT EXISTS (\n` +
+              `    SELECT 1 FROM ${this.quotedTable} WITH (UPDLOCK, HOLDLOCK)\n` +
+              `    WHERE EntityName = ${p.EntityParam} AND PrimaryKeyID = ${p.PkParam}\n` +
+              `);`
             : `INSERT INTO ${this.quotedTable} ("EntityName", "PrimaryKeyID", "FieldsJson", "Status", "CanonicalReadOnly", "ClaimedBy", "ClaimToken", "ClaimedAt", "LeaseExpiresAt")\n` +
-              `VALUES (${entityParam}, ${pkParam}, ${fieldsParam}::jsonb, ${statusParam}, ${readOnlyParam}, ${ownerParam}, ${tokenParam}, ${claimedAtParam}, ${leaseExpiresParam})\n` +
-              `ON CONFLICT ("EntityName", "PrimaryKeyID") DO UPDATE SET "FieldsJson" = EXCLUDED."FieldsJson", "Status" = EXCLUDED."Status", "CanonicalReadOnly" = EXCLUDED."CanonicalReadOnly", "ClaimedBy" = EXCLUDED."ClaimedBy", "ClaimToken" = EXCLUDED."ClaimToken", "ClaimedAt" = EXCLUDED."ClaimedAt", "LeaseExpiresAt" = EXCLUDED."LeaseExpiresAt";`;
-        await exec.Query(sql, params);
+              `VALUES (${p.EntityParam}, ${p.PkParam}, ${p.FieldsParam}::jsonb, ${p.StatusParam}, ${p.ReadOnlyParam}, ${p.OwnerParam}, ${p.TokenParam}, ${p.ClaimedAtParam}, ${p.LeaseExpiresParam})\n` +
+              `ON CONFLICT ("EntityName", "PrimaryKeyID") DO NOTHING\n` +
+              `RETURNING "PrimaryKeyID";`;
+        const rows = await exec.Query<{ PrimaryKeyID: string }>(sql, p.Params);
+        return rows.length;
+    }
+
+    private async insertMintedRecord(exec: SqlClaimQueryExecutor, record: WorldClaimRecord): Promise<void> {
+        const p = this.buildRecordParams(record);
+        const sql = this.dialect === 'sqlserver'
+            ? `INSERT INTO ${this.quotedTable} (EntityName, PrimaryKeyID, FieldsJson, Status, CanonicalReadOnly, ClaimedBy, ClaimToken, ClaimedAt, LeaseExpiresAt)\n` +
+              `OUTPUT INSERTED.PrimaryKeyID\n` +
+              `VALUES (${p.EntityParam}, ${p.PkParam}, ${p.FieldsParam}, ${p.StatusParam}, ${p.ReadOnlyParam}, ${p.OwnerParam}, ${p.TokenParam}, ${p.ClaimedAtParam}, ${p.LeaseExpiresParam});`
+            : `INSERT INTO ${this.quotedTable} ("EntityName", "PrimaryKeyID", "FieldsJson", "Status", "CanonicalReadOnly", "ClaimedBy", "ClaimToken", "ClaimedAt", "LeaseExpiresAt")\n` +
+              `VALUES (${p.EntityParam}, ${p.PkParam}, ${p.FieldsParam}::jsonb, ${p.StatusParam}, ${p.ReadOnlyParam}, ${p.OwnerParam}, ${p.TokenParam}, ${p.ClaimedAtParam}, ${p.LeaseExpiresParam})\n` +
+              `ON CONFLICT ("EntityName", "PrimaryKeyID") DO NOTHING\n` +
+              `RETURNING "PrimaryKeyID";`;
+        const rows = await exec.Query<{ PrimaryKeyID: string }>(sql, p.Params);
+        if (rows.length === 0) {
+            throw new Error(
+                `Minted fixture '${record.EntityName}' (${record.PrimaryKeyID}) collides with an existing record.`
+            );
+        }
     }
 
     private async getRecordWithExecutor(

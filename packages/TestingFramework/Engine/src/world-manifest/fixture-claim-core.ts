@@ -185,6 +185,30 @@ export function ValidateCanonicalRegistration(record: WorldClaimRecord): void {
     }
 }
 
+/**
+ * Applies insert-if-absent pool registration semantics:
+ * - Throws {@link WorldReadOnlyFixtureError} if an attempt is made to downgrade a canonical read-only record.
+ * - Never overwrites existing `'claimed'`, `'mutated'`, `'released'`, or `'available'` records.
+ * Returns a cloned record to insert when absent, or `undefined` when the existing row must be preserved.
+ */
+export function MergePoolRegistration(
+    existing: WorldClaimRecord | undefined,
+    incoming: WorldClaimRecord
+): WorldClaimRecord | undefined {
+    ValidateCanonicalRegistration(incoming);
+    if (!existing) {
+        return CloneRecord(incoming);
+    }
+    if (existing.CanonicalReadOnly && !incoming.CanonicalReadOnly) {
+        throw new WorldReadOnlyFixtureError(
+            incoming.EntityName,
+            incoming.PrimaryKeyID,
+            `Cannot downgrade canonical read-only fixture '${incoming.EntityName}' (${incoming.PrimaryKeyID}) to a mutable pool record.`
+        );
+    }
+    return undefined;
+}
+
 function scalarValuesEqual(actual: WorldClaimScalarValue | undefined, expected: WorldClaimScalarValue): boolean {
     if (actual === undefined) {
         return false;
@@ -417,6 +441,67 @@ export function FindEligibleInMap(
     return undefined;
 }
 
+interface GraphSearchState {
+    Records: Map<string, WorldClaimRecord>;
+    Ordered: ReadonlyArray<WorldClaimGraphNodeSpec>;
+    OwnerId: string;
+    LeaseMs: number;
+    NowMs: number;
+    ClaimedKeys: Set<string>;
+    ClaimedByAlias: Record<string, WorldClaimRecord>;
+    Results: Array<{ Alias: string; Key: string; Record: WorldClaimRecord; ClaimToken: string }>;
+    DeepestFailure?: { Depth: number; EntityName: string; Predicates: WorldClaimPredicates };
+}
+
+function buildExcludedKeys(active: ReadonlySet<string>, tried: ReadonlySet<string>): Set<string> {
+    const combined = new Set<string>(active);
+    for (const key of tried) {
+        combined.add(key);
+    }
+    return combined;
+}
+
+function recordDeepestFailure(
+    state: GraphSearchState,
+    depth: number,
+    entityName: string,
+    predicates: WorldClaimPredicates
+): void {
+    if (!state.DeepestFailure || depth >= state.DeepestFailure.Depth) {
+        state.DeepestFailure = { Depth: depth, EntityName: entityName, Predicates: predicates };
+    }
+}
+
+function tryClaimGraphAtIndex(state: GraphSearchState, idx: number): boolean {
+    if (idx === state.Ordered.length) {
+        return true;
+    }
+    const node = state.Ordered[idx];
+    const predicates = BuildNodePredicates(node, state.ClaimedByAlias);
+    const triedKeys = new Set<string>();
+
+    while (true) {
+        const excluded = buildExcludedKeys(state.ClaimedKeys, triedKeys);
+        const match = FindEligibleInMap(state.Records, node.EntityName, predicates, state.NowMs, excluded);
+        if (!match) {
+            recordDeepestFailure(state, idx, node.EntityName, predicates);
+            return false;
+        }
+        triedKeys.add(match.Key);
+        const { Updated, ClaimToken } = ApplyClaimTransition(match.Record, state.OwnerId, state.LeaseMs, state.NowMs);
+        state.ClaimedKeys.add(match.Key);
+        state.ClaimedByAlias[node.Alias] = Updated;
+        state.Results.push({ Alias: node.Alias, Key: match.Key, Record: Updated, ClaimToken });
+
+        if (tryClaimGraphAtIndex(state, idx + 1)) {
+            return true;
+        }
+        state.Results.pop();
+        delete state.ClaimedByAlias[node.Alias];
+        state.ClaimedKeys.delete(match.Key);
+    }
+}
+
 export function ClaimGraphFromMap(
     records: Map<string, WorldClaimRecord>,
     nodes: ReadonlyArray<WorldClaimGraphNodeSpec>,
@@ -425,32 +510,34 @@ export function ClaimGraphFromMap(
     nowMs: number
 ): Array<{ Alias: string; Record: WorldClaimRecord; ClaimToken: string }> {
     const ordered = ResolveGraphOrder(nodes);
-    const stagedUpdates = new Map<string, WorldClaimRecord>();
-    const claimedByAlias: Record<string, WorldClaimRecord> = {};
-    const claimedKeys = new Set<string>();
-    const results: Array<{ Alias: string; Record: WorldClaimRecord; ClaimToken: string }> = [];
+    const state: GraphSearchState = {
+        Records: records,
+        Ordered: ordered,
+        OwnerId: ownerId,
+        LeaseMs: leaseMs,
+        NowMs: nowMs,
+        ClaimedKeys: new Set<string>(),
+        ClaimedByAlias: {},
+        Results: [],
+    };
 
-    for (const node of ordered) {
-        const predicates = BuildNodePredicates(node, claimedByAlias);
-        const match = FindEligibleInMap(records, node.EntityName, predicates, nowMs, claimedKeys);
-        if (!match) {
-            throw new WorldPoolExhaustedError(
-                node.EntityName,
-                predicates,
-                CountMutablePoolSize(records.values(), node.EntityName)
-            );
-        }
-        const { Updated, ClaimToken } = ApplyClaimTransition(match.Record, ownerId, leaseMs, nowMs);
-        claimedKeys.add(match.Key);
-        stagedUpdates.set(match.Key, Updated);
-        claimedByAlias[node.Alias] = Updated;
-        results.push({ Alias: node.Alias, Record: Updated, ClaimToken });
+    if (!tryClaimGraphAtIndex(state, 0)) {
+        const failure = state.DeepestFailure ?? {
+            Depth: 0,
+            EntityName: ordered[0].EntityName,
+            Predicates: ordered[0].Predicates,
+        };
+        throw new WorldPoolExhaustedError(
+            failure.EntityName,
+            failure.Predicates,
+            CountMutablePoolSize(records.values(), failure.EntityName)
+        );
     }
 
-    for (const [key, updated] of stagedUpdates.entries()) {
-        records.set(key, updated);
+    for (const item of state.Results) {
+        records.set(item.Key, item.Record);
     }
-    return results;
+    return state.Results.map(({ Alias, Record, ClaimToken }) => ({ Alias, Record, ClaimToken }));
 }
 
 export function ResolveClaimOptions(
