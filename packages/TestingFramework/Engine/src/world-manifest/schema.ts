@@ -34,6 +34,8 @@ const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const RFC4122_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const WORLD_PLACEHOLDER_PATTERN = /\{\{\s*world\.([A-Za-z0-9_.-]+)\s*\}\}/g;
+const GIT_SHA_PATTERN = /^[0-9a-fA-F]{40}$/;
+const APP_SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 /**
  * Returns true when `value` is a strictly formatted, non-nil RFC-4122 UUID (version 1–5,
@@ -69,26 +71,34 @@ function isNonEmptyString(value: unknown): value is string {
     return typeof value === 'string' && value.trim().length > 0;
 }
 
+function isValidGitSha(value: unknown): value is string {
+    return typeof value === 'string' && GIT_SHA_PATTERN.test(value);
+}
+
+function isValidAppSlug(value: unknown): value is string {
+    return typeof value === 'string' && APP_SLUG_PATTERN.test(value);
+}
+
 function validateLayer(value: unknown, pathLabel: string, errors: string[]): value is WorldManifestLayer {
     if (!isRecord(value)) {
         errors.push(`${pathLabel} must be an object`);
         return false;
     }
     const startLen = errors.length;
-    if (!isNonEmptyString(value.AppSlug)) {
-        errors.push(`${pathLabel}.AppSlug must be a non-empty string`);
+    if (!isValidAppSlug(value.AppSlug)) {
+        errors.push(`${pathLabel}.AppSlug must be a canonical lowercase slug matching ${APP_SLUG_PATTERN.source}`);
     }
     if (!isNonEmptyString(value.Version)) {
         errors.push(`${pathLabel}.Version must be a non-empty string`);
     }
-    if (!isNonEmptyString(value.GitSha)) {
-        errors.push(`${pathLabel}.GitSha must be a non-empty string`);
+    if (!isValidGitSha(value.GitSha)) {
+        errors.push(`${pathLabel}.GitSha must be a 40-character hexadecimal git commit SHA`);
     }
     if (typeof value.HasNewCommitsSincePriorEdge !== 'boolean') {
         errors.push(`${pathLabel}.HasNewCommitsSincePriorEdge must be a boolean`);
     }
-    if (!Array.isArray(value.DependsOn) || !value.DependsOn.every(isNonEmptyString)) {
-        errors.push(`${pathLabel}.DependsOn must be an array of non-empty strings`);
+    if (!Array.isArray(value.DependsOn) || !value.DependsOn.every(isValidAppSlug)) {
+        errors.push(`${pathLabel}.DependsOn must be an array of canonical lowercase slugs matching ${APP_SLUG_PATTERN.source}`);
     }
     return errors.length === startLen;
 }
@@ -110,8 +120,8 @@ function validateIdentities(value: unknown, errors: string[]): void {
         if (!isNonEmptyString(entry.Email)) {
             errors.push(`${prefix}.Email must be a non-empty string`);
         }
-        if (!isNonEmptyString(entry.AppSlug)) {
-            errors.push(`${prefix}.AppSlug must be a non-empty string`);
+        if (!isValidAppSlug(entry.AppSlug)) {
+            errors.push(`${prefix}.AppSlug must be a canonical lowercase slug matching ${APP_SLUG_PATTERN.source}`);
         }
         if (entry.RoleNames !== undefined && (!Array.isArray(entry.RoleNames) || !entry.RoleNames.every(isNonEmptyString))) {
             errors.push(`${prefix}.RoleNames must be an array of non-empty strings`);
@@ -219,8 +229,8 @@ function validateRecords(value: unknown, errors: string[]): void {
                 `(got ${JSON.stringify(entry.Id)})`
             );
         }
-        if (!isNonEmptyString(entry.AppSlug)) {
-            errors.push(`${prefix}.AppSlug must be a non-empty string`);
+        if (!isValidAppSlug(entry.AppSlug)) {
+            errors.push(`${prefix}.AppSlug must be a canonical lowercase slug matching ${APP_SLUG_PATTERN.source}`);
         }
         if (entry.CreatedByTestId !== undefined && !isNonEmptyString(entry.CreatedByTestId)) {
             errors.push(`${prefix}.CreatedByTestId must be a non-empty string`);
