@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { TestBed } from '@angular/core/testing';
 import { RubricVersionDiffComponent } from './version-diff.component';
+import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import { Draft } from './dom-fixture';
 
 describe('RubricVersionDiffComponent (DOM)', () => {
@@ -70,7 +71,8 @@ describe('RubricVersionDiffComponent (DOM)', () => {
     });
     it('hides Rubric version diff eyebrow when Base is null and shows Rubric Version · version', async () => {
         const draft: RubricVersionSnapshot = {
-            versionId: 'v-1',
+            ...Draft(),
+            id: 'v-1',
             majorVersion: 1,
             minorVersion: 0,
             patchVersion: 0,
