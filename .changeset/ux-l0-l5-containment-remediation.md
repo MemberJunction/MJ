@@ -20,6 +20,7 @@
 "@memberjunction/ng-query-viewer": minor
 "@memberjunction/ng-trees": minor
 "@memberjunction/react-display-showcase": minor
+"@memberjunction/server-bootstrap-lite": minor
 "mj_explorer": minor
 ---
 
