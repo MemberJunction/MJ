@@ -1,5 +1,6 @@
 ---
 "@memberjunction/ai-agents": patch
+"@memberjunction/ai-core-plus": patch
 "@memberjunction/server": patch
 ---
 

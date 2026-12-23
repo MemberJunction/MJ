@@ -711,7 +711,7 @@ export class AgentActionExecutionHelper {
                     agentRunID,
                     timeoutMs,
                     tool.Description,
-                    ResolveClientToolOwnerKey(params.contextUser) ?? undefined
+                    ResolveClientToolOwnerKey(params.clientToolOwnerUser ?? params.contextUser) ?? undefined
                 );
             } finally {
                 ctx.LivenessWatchdog?.ResumeFromExternalWait(`client-tool:${tool.Name}`);

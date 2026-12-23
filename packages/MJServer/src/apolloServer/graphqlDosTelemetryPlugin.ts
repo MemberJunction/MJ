@@ -16,6 +16,7 @@
  */
 
 import type { ApolloServerPlugin } from '@apollo/server';
+import type { RequestHandler } from 'express';
 import { Kind, type DocumentNode, type FragmentDefinitionNode, type SelectionSetNode } from 'graphql';
 import { LogStatus } from '@memberjunction/core';
 import type { AppContext } from '../types.js';
@@ -490,7 +491,7 @@ export function CreateGraphQLDosTelemetryPlugin(
             const startedAt = Date.now();
             const operationName = requestCtx.request.operationName ?? 'anonymous';
             const payloadBytes = MeasurePayloadByteSize(requestCtx.request.query, requestCtx.request.variables);
-            const rawBody: unknown = (requestCtx.request.http as { body?: unknown } | undefined)?.body;
+            const rawBody: unknown = requestCtx.request.http?.body;
             const batchSize = MeasureRequestBatchSize(rawBody);
 
             let depth = 0;
@@ -541,5 +542,88 @@ export function CreateGraphQLDosTelemetryPlugin(
                 },
             };
         },
+    };
+}
+
+/** Pre-Apollo HTTP batch telemetry recorded before Apollo rejects or splits array bodies. */
+export interface GraphQLDosBatchMetrics {
+    BatchSize: number;
+    PayloadBytes: number;
+    ExceededThresholds: string[];
+}
+
+/** Configuration options for {@link CreateGraphQLDosBatchMiddleware}. */
+export interface GraphQLDosBatchMiddlewareOptions {
+    Enabled?: boolean;
+    SoftBatchSizeLimit?: number;
+    Tracker?: GraphQLDosTelemetryTracker;
+    OnWarning?: (metrics: GraphQLDosBatchMetrics) => void;
+}
+
+function defaultBatchWarningLogger(metrics: GraphQLDosBatchMetrics): void {
+    LogStatus(JSON.stringify({
+        ts: new Date().toISOString(),
+        event: 'gql.dos.batch_soft_limit_exceeded',
+        batchSize: metrics.BatchSize,
+        payloadBytes: metrics.PayloadBytes,
+        exceededThresholds: metrics.ExceededThresholds,
+    }));
+}
+
+/**
+ * Creates a strictly warn-only Express middleware that measures incoming GraphQL HTTP batch size
+ * (`Array.isArray(req.body) ? req.body.length : 1`) before Apollo Server rejects or splits batched
+ * array payloads.
+ *
+ * Note: MJServer currently leaves Apollo's `allowBatchedHttpRequests` at its default (`false`),
+ * so batched arrays are rejected by Apollo with HTTP 400 before plugin hooks run. Register this
+ * middleware after JSON body parsing and before `expressMiddleware(apolloServer, ...)` to observe
+ * both rejected batch attempts and real batches if batching is ever enabled.
+ *
+ * GUARANTEE: This middleware NEVER throws, NEVER modifies responses, and NEVER blocks any request.
+ */
+export function CreateGraphQLDosBatchMiddleware(
+    options?: GraphQLDosBatchMiddlewareOptions
+): RequestHandler {
+    const enabled = options?.Enabled ?? IsGraphQLDosTelemetryEnabled();
+    const softBatchSizeLimit = options?.SoftBatchSizeLimit
+        ?? parsePositiveIntEnv('GRAPHQL_DOS_SOFT_BATCH_SIZE_LIMIT', DEFAULT_DOS_SOFT_BATCH_SIZE_LIMIT);
+    const onWarning = options?.OnWarning ?? defaultBatchWarningLogger;
+
+    return (req, _res, next) => {
+        if (!enabled) {
+            next();
+            return;
+        }
+        try {
+            const batchSize = MeasureRequestBatchSize(req.body);
+            if (batchSize > softBatchSizeLimit) {
+                let payloadBytes = 0;
+                try {
+                    payloadBytes = req.body === undefined ? 0 : Buffer.byteLength(JSON.stringify(req.body), 'utf8');
+                } catch {
+                    // Unserializable bodies must never break warn-only middleware.
+                }
+                const metrics: GraphQLDosBatchMetrics = {
+                    BatchSize: batchSize,
+                    PayloadBytes: payloadBytes,
+                    ExceededThresholds: [`batchSize>${softBatchSizeLimit}`],
+                };
+                options?.Tracker?.Record({
+                    OperationName: 'http_batch',
+                    Depth: 0,
+                    AliasCount: 0,
+                    Complexity: 0,
+                    BatchSize: batchSize,
+                    PayloadBytes: payloadBytes,
+                    DurationMs: 0,
+                    ExceededThresholds: metrics.ExceededThresholds,
+                });
+                onWarning(metrics);
+            }
+        } catch {
+            // Telemetry must never interfere with GraphQL request execution.
+        }
+        next();
     };
 }

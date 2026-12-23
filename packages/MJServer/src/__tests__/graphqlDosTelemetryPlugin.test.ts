@@ -1,7 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
+import { ApolloServer, HeaderMap } from '@apollo/server';
+import type { Request, Response } from 'express';
 import { parse } from 'graphql';
 import {
     CountDocumentAliases,
+    CreateGraphQLDosBatchMiddleware,
     CreateGraphQLDosTelemetryPlugin,
     EstimateDocumentComplexity,
     GraphQLDosTelemetryTracker,
@@ -9,6 +12,8 @@ import {
     MeasureDocumentDepth,
     MeasurePayloadByteSize,
     MeasureRequestBatchSize,
+    type GraphQLDosBatchMetrics,
+    type GraphQLDosMetrics,
 } from '../apolloServer/graphqlDosTelemetryPlugin.js';
 
 describe('graphqlDosTelemetryPlugin helpers', () => {
@@ -129,42 +134,115 @@ describe('graphqlDosTelemetryPlugin helpers', () => {
 });
 
 describe('CreateGraphQLDosTelemetryPlugin', () => {
-    it('emits warn-only telemetry when soft thresholds are exceeded and never blocks requests', async () => {
-        const warnings: unknown[] = [];
+    const testTypeDefs = `
+        type Leaf { leaf: String }
+        type Child { child: Leaf }
+        type Query { root: Child }
+    `;
+    const testResolvers = {
+        Query: { root: () => ({ child: { leaf: 'ok' } }) },
+    };
+
+    function jsonHeaders(): HeaderMap {
+        return new HeaderMap([['content-type', 'application/json']]);
+    }
+
+    it('runs inside a real ApolloServer via executeHTTPGraphQLRequest (batching disabled by default)', async () => {
+        const warnings: GraphQLDosMetrics[] = [];
         const tracker = new GraphQLDosTelemetryTracker(10);
-        const plugin = CreateGraphQLDosTelemetryPlugin({
-            Enabled: true,
-            SoftDepthLimit: 1,
-            SoftAliasLimit: 1,
-            SoftComplexityLimit: 2,
-            SoftBatchSizeLimit: 1,
-            SoftPayloadBytesLimit: 10,
-            Tracker: tracker,
-            OnWarning: (m) => warnings.push(m),
+        const server = new ApolloServer({
+            typeDefs: testTypeDefs,
+            resolvers: testResolvers,
+            plugins: [
+                CreateGraphQLDosTelemetryPlugin({
+                    Enabled: true,
+                    SoftDepthLimit: 1,
+                    SoftAliasLimit: 1,
+                    SoftComplexityLimit: 2,
+                    SoftPayloadBytesLimit: 10,
+                    Tracker: tracker,
+                    OnWarning: (m) => warnings.push(m),
+                }),
+            ],
         });
+        await server.start();
+        try {
+            const singleRes = await server.executeHTTPGraphQLRequest({
+                httpGraphQLRequest: {
+                    method: 'POST',
+                    headers: jsonHeaders(),
+                    search: '',
+                    body: {
+                        operationName: 'Heavy',
+                        query: 'query Heavy { a1: root { a2: child { leaf } } }',
+                    },
+                },
+                context: async () => ({} as never),
+            });
+            expect(singleRes.status ?? 200).toBe(200);
+            expect(warnings).toHaveLength(1);
+            expect(warnings[0].Depth).toBe(3);
+            expect(warnings[0].AliasCount).toBe(2);
+            expect(warnings[0].BatchSize).toBe(1);
+            expect(warnings[0].ExceededThresholds).toEqual(
+                expect.arrayContaining(['depth>1', 'aliases>1', 'complexity>2', 'payloadBytes>10'])
+            );
 
-        const doc = parse('query Heavy { a1: root { a2: child { leaf } } }');
-        const hooks = await plugin.requestDidStart!({
-            request: {
-                operationName: 'Heavy',
-                query: 'query Heavy { a1: root { a2: child { leaf } } }',
-                http: { body: [{}, {}] },
-            },
-        } as never);
+            // With MJServer's default allowBatchedHttpRequests: false, Apollo rejects array bodies with 400 before plugin hooks.
+            const rejectedBatchRes = await server.executeHTTPGraphQLRequest({
+                httpGraphQLRequest: {
+                    method: 'POST',
+                    headers: jsonHeaders(),
+                    search: '',
+                    body: [{ query: '{ root { child { leaf } } }' }, { query: '{ root { child { leaf } } }' }],
+                },
+                context: async () => ({} as never),
+            });
+            expect(rejectedBatchRes.status).toBe(400);
+            expect(tracker.GetSummary().TotalOperations).toBe(1);
+        } finally {
+            await server.stop();
+        }
+    });
 
-        expect(hooks).toBeDefined();
-        await expect(hooks!.didResolveOperation!({ document: doc } as never)).resolves.toBeUndefined();
-        await expect(hooks!.willSendResponse!({ document: doc } as never)).resolves.toBeUndefined();
-
-        expect(warnings).toHaveLength(1);
-        const recorded = warnings[0] as { ExceededThresholds: string[]; Depth: number; AliasCount: number; BatchSize: number };
-        expect(recorded.Depth).toBe(3);
-        expect(recorded.AliasCount).toBe(2);
-        expect(recorded.BatchSize).toBe(2);
-        expect(recorded.ExceededThresholds).toEqual(
-            expect.arrayContaining(['depth>1', 'aliases>1', 'complexity>2', 'batchSize>1', 'payloadBytes>10'])
-        );
-        expect(tracker.GetSummary().TotalOperations).toBe(1);
+    it('shows Apollo splits batched arrays before requestDidStart when allowBatchedHttpRequests is enabled', async () => {
+        const observed: GraphQLDosMetrics[] = [];
+        const tracker = new GraphQLDosTelemetryTracker(10);
+        const server = new ApolloServer({
+            typeDefs: testTypeDefs,
+            resolvers: testResolvers,
+            allowBatchedHttpRequests: true,
+            plugins: [
+                CreateGraphQLDosTelemetryPlugin({
+                    Enabled: true,
+                    SoftDepthLimit: 0,
+                    Tracker: tracker,
+                    OnWarning: (m) => observed.push(m),
+                }),
+            ],
+        });
+        await server.start();
+        try {
+            const batchRes = await server.executeHTTPGraphQLRequest({
+                httpGraphQLRequest: {
+                    method: 'POST',
+                    headers: jsonHeaders(),
+                    search: '',
+                    body: [
+                        { operationName: 'One', query: 'query One { root { child { leaf } } }' },
+                        { operationName: 'Two', query: 'query Two { root { child { leaf } } }' },
+                    ],
+                },
+                context: async () => ({} as never),
+            });
+            expect(batchRes.status ?? 200).toBe(200);
+            // Apollo calls requestDidStart once per operation with BatchSize 1 — which is why CreateGraphQLDosBatchMiddleware measures pre-Apollo.
+            expect(observed).toHaveLength(2);
+            expect(observed.every((m) => m.BatchSize === 1)).toBe(true);
+            expect(tracker.GetSummary().TotalOperations).toBe(2);
+        } finally {
+            await server.stop();
+        }
     });
 
     it('never throws even when OnWarning throws (strict non-blocking guarantee)', async () => {
@@ -257,5 +335,54 @@ describe('CreateGraphQLDosTelemetryPlugin', () => {
             else process.env.GRAPHQL_DOS_TELEMETRY_ENABLED = prev;
         }
         vi.restoreAllMocks();
+    });
+});
+
+describe('CreateGraphQLDosBatchMiddleware', () => {
+    it('measures pre-Apollo batch size, warns above threshold, records tracker, and never blocks', () => {
+        const warnings: GraphQLDosBatchMetrics[] = [];
+        const tracker = new GraphQLDosTelemetryTracker(10);
+        const middleware = CreateGraphQLDosBatchMiddleware({
+            Enabled: true,
+            SoftBatchSizeLimit: 2,
+            Tracker: tracker,
+            OnWarning: (m) => warnings.push(m),
+        });
+
+        const next = vi.fn();
+        // Single object body — below limit
+        middleware({ body: { query: '{ ok }' } } as Request, {} as Response, next);
+        // Array of 2 — at limit (no warning)
+        middleware({ body: [{ query: '{ a }' }, { query: '{ b }' }] } as Request, {} as Response, next);
+        // Array of 3 — exceeds limit (warned + recorded, still calls next)
+        middleware({ body: [{ query: '{ a }' }, { query: '{ b }' }, { query: '{ c }' }] } as Request, {} as Response, next);
+
+        expect(next).toHaveBeenCalledTimes(3);
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0].BatchSize).toBe(3);
+        expect(warnings[0].PayloadBytes).toBeGreaterThan(0);
+        expect(warnings[0].ExceededThresholds).toEqual(['batchSize>2']);
+        expect(tracker.GetSummary().MaxBatchSize).toBe(3);
+        expect(tracker.GetSummary().WarningCount).toBe(1);
+    });
+
+    it('is a no-op when disabled and swallows warning handler errors', () => {
+        const onWarning = vi.fn();
+        const disabled = CreateGraphQLDosBatchMiddleware({ Enabled: false, SoftBatchSizeLimit: 1, OnWarning: onWarning });
+        const nextDisabled = vi.fn();
+        disabled({ body: [{}, {}, {}] } as Request, {} as Response, nextDisabled);
+        expect(onWarning).not.toHaveBeenCalled();
+        expect(nextDisabled).toHaveBeenCalledTimes(1);
+
+        const throwing = CreateGraphQLDosBatchMiddleware({
+            Enabled: true,
+            SoftBatchSizeLimit: 1,
+            OnWarning: () => {
+                throw new Error('boom');
+            },
+        });
+        const nextThrowing = vi.fn();
+        expect(() => throwing({ body: [{}, {}] } as Request, {} as Response, nextThrowing)).not.toThrow();
+        expect(nextThrowing).toHaveBeenCalledTimes(1);
     });
 });

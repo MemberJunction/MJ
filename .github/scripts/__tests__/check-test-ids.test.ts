@@ -35,11 +35,12 @@ afterEach(() => {
 });
 
 describe('check-test-ids', () => {
-    it('passes against the real Core MJ repository', () => {
-        const result = checkTestIds({ rootDir: REPO_ROOT });
+    it('passes against the real Core MJ repository and tracks every record under --base', () => {
+        const result = checkTestIds({ rootDir: REPO_ROOT, baseRef: 'HEAD' });
         expect(result.errors).toEqual([]);
         expect(result.ok).toBe(true);
         expect(result.recognizedIds).toBeGreaterThan(400);
+        expect(result.trackedBaseRecords).toBe(result.scannedRecords);
     });
 
     it('fails on duplicate canonical test IDs', () => {
@@ -71,6 +72,41 @@ describe('check-test-ids', () => {
         const result = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
         expect(result.ok).toBe(false);
         expect(result.errors.some((e) => e.includes('Deleted test ID "IT-MJ-0001"'))).toBe(true);
+    });
+
+    it('fails when a non-prefixed base test record is deleted or renamed (by primaryKey or file+Name fallback)', () => {
+        const root = makeTempRepo();
+        const pkFile = 'metadata-optional/integration-test/tests/gates/.gate.json';
+        const fallbackFile = 'metadata/tests/core-agent-rubrics/.rubric.json';
+        writeTestFile(root, pkFile, {
+            primaryKey: { ID: '33333333-3333-3333-3333-333333333333' },
+            fields: { Name: 'Gate: Auth Smoke Check', Status: 'Active' },
+        });
+        writeTestFile(root, fallbackFile, {
+            fields: { Name: 'Rubric: Citation Quality', Status: 'Active' },
+        });
+        initGit(root);
+
+        // Delete both non-prefixed records
+        rmSync(join(root, pkFile));
+        rmSync(join(root, fallbackFile));
+        const deleted = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
+        expect(deleted.ok).toBe(false);
+        expect(deleted.trackedBaseRecords).toBe(2);
+        expect(deleted.errors.some((e) => e.includes('Deleted test record "Gate: Auth Smoke Check"'))).toBe(true);
+        expect(deleted.errors.some((e) => e.includes('Deleted or renamed test record "Rubric: Citation Quality"'))).toBe(true);
+
+        // Restore with renamed Name on the primaryKey record — must fail rename check
+        writeTestFile(root, pkFile, {
+            primaryKey: { ID: '33333333-3333-3333-3333-333333333333' },
+            fields: { Name: 'Gate: Auth Smoke Check Renamed', Status: 'Active' },
+        });
+        writeTestFile(root, fallbackFile, {
+            fields: { Name: 'Rubric: Citation Quality', Status: 'Active' },
+        });
+        const renamed = checkTestIds({ rootDir: root, baseRef: 'HEAD' });
+        expect(renamed.ok).toBe(false);
+        expect(renamed.errors.some((e) => e.includes('Renamed test record "Gate: Auth Smoke Check" -> "Gate: Auth Smoke Check Renamed"'))).toBe(true);
     });
 
     it('fails when an existing test ID is renamed relative to --base', () => {

@@ -241,39 +241,61 @@ function checkDeprecatedAndFormat(records, strictUniversal, errors) {
     }
 }
 
+function recordFallbackKey(rec) {
+    return `${rec.file.replaceAll('\\', '/')}::${rec.name}`;
+}
+
 function checkAgainstBase(baseRecords, headRecords, errors) {
     const headIds = new Set(headRecords.map((r) => r.id).filter(Boolean));
     const headByPk = new Map();
+    const headByFallback = new Map();
     for (const rec of headRecords) {
         if (rec.primaryKeyId) headByPk.set(rec.primaryKeyId, rec);
+        headByFallback.set(recordFallbackKey(rec), rec);
     }
 
     const basePks = new Set(baseRecords.map((r) => r.primaryKeyId).filter(Boolean));
     const baseIds = new Set(baseRecords.map((r) => r.id).filter(Boolean));
+    const baseFallbackKeys = new Set(baseRecords.map(recordFallbackKey));
 
-    // Check every canonical test ID from base is still present (not deleted or renamed).
+    // Check every base test record is still present (both ID-prefixed and non-prefixed records).
     for (const baseRec of baseRecords) {
-        if (!baseRec.id) continue;
         if (baseRec.primaryKeyId) {
             const headMatch = headByPk.get(baseRec.primaryKeyId);
             if (!headMatch) {
-                errors.push(`Deleted test ID "${baseRec.id}" (${baseRec.file} — "${baseRec.name}")`);
+                if (baseRec.id) {
+                    errors.push(`Deleted test ID "${baseRec.id}" (${baseRec.file} — "${baseRec.name}")`);
+                } else {
+                    errors.push(`Deleted test record "${baseRec.name}" (pk ${baseRec.primaryKeyId}, ${baseRec.file})`);
+                }
                 continue;
             }
-            if (headMatch.id !== baseRec.id) {
+            if (baseRec.id) {
+                if (headMatch.id !== baseRec.id) {
+                    errors.push(
+                        `Renamed test ID "${baseRec.id}" -> "${headMatch.id ?? '(none)'}" (${baseRec.file} -> ${headMatch.file})`
+                    );
+                }
+            } else if (headMatch.name !== baseRec.name) {
                 errors.push(
-                    `Renamed test ID "${baseRec.id}" -> "${headMatch.id ?? '(none)'}" (${baseRec.file} -> ${headMatch.file})`
+                    `Renamed test record "${baseRec.name}" -> "${headMatch.name}" (pk ${baseRec.primaryKeyId}, ${baseRec.file} -> ${headMatch.file})`
                 );
-                continue;
             }
-        } else if (!headIds.has(baseRec.id)) {
-            errors.push(`Deleted or renamed test ID "${baseRec.id}" (${baseRec.file} — "${baseRec.name}")`);
+        } else if (baseRec.id) {
+            if (!headIds.has(baseRec.id)) {
+                errors.push(`Deleted or renamed test ID "${baseRec.id}" (${baseRec.file} — "${baseRec.name}")`);
+            }
+        } else if (!headByFallback.has(recordFallbackKey(baseRec))) {
+            errors.push(`Deleted or renamed test record "${baseRec.name}" (${baseRec.file})`);
         }
     }
 
-    // Any brand-new test (not in base by primaryKey or ID) must carry a valid ID format.
+    // Any brand-new test (not in base by primaryKey, ID, or file+Name fallback) must carry a valid ID format.
     for (const headRec of headRecords) {
-        const isExisting = (headRec.primaryKeyId && basePks.has(headRec.primaryKeyId)) || (headRec.id && baseIds.has(headRec.id));
+        const isExisting =
+            (headRec.primaryKeyId && basePks.has(headRec.primaryKeyId)) ||
+            (headRec.id && baseIds.has(headRec.id)) ||
+            baseFallbackKeys.has(recordFallbackKey(headRec));
         if (!isExisting && !headRec.id) {
             errors.push(
                 `New test "${headRec.name}" (${headRec.file}) must start with a valid test ID (e.g., IT-SCOPE-0001, REG-SCOPE-0001, EVAL-SCOPE-0001)`
@@ -293,9 +315,11 @@ export function checkTestIds({ rootDir = DEFAULT_ROOT, baseRef = null, strictUni
     checkDuplicates(records, baselineIds, errors);
     checkDeprecatedAndFormat(records, strictUniversal, errors);
 
+    let trackedBaseRecords = 0;
     if (baseRef) {
         const baseRecords = scanGitRef(rootDir, baseRef, errors);
         if (baseRecords) {
+            trackedBaseRecords = baseRecords.length;
             checkAgainstBase(baseRecords, records, errors);
         }
     }
@@ -305,6 +329,7 @@ export function checkTestIds({ rootDir = DEFAULT_ROOT, baseRef = null, strictUni
         errors,
         scannedRecords: records.length,
         recognizedIds: records.filter((r) => r.id !== null).length,
+        trackedBaseRecords,
     };
 }
 

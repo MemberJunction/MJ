@@ -176,8 +176,17 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
             };
         }
 
-        const effectiveOwner = ownerUserID || this.sessionOwners.Get(sessionID);
-        if (ownerUserID && !this.sessionOwners.Get(sessionID)) {
+        const existingOwner = this.sessionOwners.Get(sessionID);
+        if (ownerUserID && existingOwner && !ClientToolOwnersMatch(existingOwner, ownerUserID)) {
+            LogError(`ClientToolRequestManager: rejected RequestClientTool "${toolName}" for session ${sessionID} — owned by another user`);
+            return {
+                RequestID: requestID,
+                Success: false,
+                ErrorMessage: `Client tool "${toolName}" rejected: session is owned by another user`,
+            };
+        }
+        const effectiveOwner = existingOwner ?? ownerUserID;
+        if (ownerUserID && !existingOwner) {
             this.sessionOwners.Set(sessionID, ownerUserID);
         }
 

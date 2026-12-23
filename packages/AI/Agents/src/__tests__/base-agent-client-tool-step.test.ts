@@ -189,4 +189,23 @@ describe('BaseAgent client tools step', () => {
 
         expect(lastMessage(params).content).toBe(`Client tool results:\n✓ **GetDashboardScreenshot**: succeeded\n  Result: ${JSON.stringify(result)}`);
     });
+
+    it('uses clientToolOwnerUser instead of elevated contextUser when binding client tool requests', async () => {
+        const agent = makeAgent();
+        const spy = answerWith({ Success: true, Result: { ok: true } });
+        const params: ExecuteAgentParams = {
+            ...makeParams(),
+            contextUser: { ID: 'system-user-id' } as UserInfo,
+            clientToolOwnerUser: {
+                ID: 'anon-shared-id',
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'VisitorGuest1',
+            } as UserInfo,
+        };
+
+        await runStep(agent, params);
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(spy.mock.calls[0][7]).toBe('anon:anon-shared-id:VisitorGuest1');
+    });
 });

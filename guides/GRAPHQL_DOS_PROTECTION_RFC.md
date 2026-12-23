@@ -16,7 +16,7 @@ Today `MJServer` exposes its GraphQL endpoint without query-shape resource ceili
 
 ## What Shipped Today (Warn-Only Telemetry)
 
-An opt-in, strictly non-blocking Apollo Server plugin (`CreateGraphQLDosTelemetryPlugin`) is available in `packages/MJServer/src/apolloServer/graphqlDosTelemetryPlugin.ts`:
+An opt-in, strictly non-blocking Apollo Server plugin (`CreateGraphQLDosTelemetryPlugin`) and matching pre-Apollo Express middleware (`CreateGraphQLDosBatchMiddleware`) are available in `packages/MJServer/src/apolloServer/graphqlDosTelemetryPlugin.ts`:
 
 - **Opt-in flag:** `GRAPHQL_DOS_TELEMETRY_ENABLED=true` (disabled by default; zero runtime overhead/behavior change when unset).
 - **Guarantee:** NEVER rejects, blocks, throws, or mutates any request or response.
@@ -26,7 +26,8 @@ An opt-in, strictly non-blocking Apollo Server plugin (`CreateGraphQLDosTelemetr
   - Weighted field complexity (memoized O(V+E) with safe saturation at `Number.MAX_SAFE_INTEGER`)
   - Request batch size and UTF-8 serialized payload byte size
   - Rolling in-memory latency percentiles (P50 / P95 / P99)
-- **Structured warning event:** `gql.dos.soft_limit_exceeded` via `LogStatus` when any soft ceiling is crossed.
+- **Batching reality in MJServer today:** `buildApolloServer` leaves Apollo Server's `allowBatchedHttpRequests` at its default (`false`), so HTTP batched array payloads are rejected with HTTP 400 (`Batching is not enabled`) before Apollo's plugin hooks (`requestDidStart`) execute — and even when batching is enabled, Apollo splits an array into individual `requestDidStart` calls where `request.http.body` is a single operation. `CreateGraphQLDosBatchMiddleware` runs in Express right after JSON body parsing and before `expressMiddleware(apolloServer, ...)` so it measures `Array.isArray(req.body) ? req.body.length : 1` pre-Apollo (emitting `gql.dos.batch_soft_limit_exceeded`).
+- **Structured warning event:** `gql.dos.soft_limit_exceeded` (per-operation plugin) and `gql.dos.batch_soft_limit_exceeded` (pre-Apollo Express middleware) via `LogStatus` when any soft ceiling is crossed.
 
 ## Proposed Soft & Hard Ceilings
 
@@ -35,7 +36,7 @@ An opt-in, strictly non-blocking Apollo Server plugin (`CreateGraphQLDosTelemetr
 | Query depth | `GRAPHQL_DOS_SOFT_DEPTH_LIMIT` | `12` | `15` (excluding introspection) | Introspection may use a separate rule when enabled |
 | Alias count | `GRAPHQL_DOS_SOFT_ALIAS_LIMIT` | `25` | `40` | Targets alias amplification attacks |
 | Weighted complexity | `GRAPHQL_DOS_SOFT_COMPLEXITY_LIMIT` | `500` | `1,000` (list/view fields weighted higher) | Exact weights tuned from Explorer + More Cheese traffic |
-| Batch size | `GRAPHQL_DOS_SOFT_BATCH_SIZE_LIMIT` | `10` | `10` (or disable batching if unused) | Confirm whether any client sends batched arrays |
+| Batch size | `GRAPHQL_DOS_SOFT_BATCH_SIZE_LIMIT` | `10` (pre-Apollo middleware) | Keep disabled (`allowBatchedHttpRequests: false`) or cap at `10` | MJServer currently leaves batching disabled; middleware observes attempted arrays and any future opt-in |
 | GraphQL body size | `GRAPHQL_DOS_SOFT_PAYLOAD_BYTES_LIMIT` | `1 MiB` | `2 MiB` on `/graphql`; retain larger limit only on dedicated upload routes | Replaces blanket `50mb` JSON limit |
 | HTTP security headers | — | — | `helmet` defaults with CSP tuned for Playground/Explorer | Audit CORS & embedded widget routes first |
 

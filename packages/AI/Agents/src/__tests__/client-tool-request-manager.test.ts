@@ -322,5 +322,29 @@ describe('ClientToolRequestManager', () => {
             expect((await promise).Result).toBe('guest-ok');
             manager.ClearSession('session-guest-a');
         });
+
+        it('rejects RequestClientTool when session is already owned by another user and does not re-bind it', async () => {
+            const systemUserId = '55555555-0000-4000-8000-000000000005';
+            const sharedAnonId = '99999999-0000-4000-8000-000000000009';
+            const guestA = ResolveClientToolOwnerKey({
+                ID: sharedAnonId,
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'VisitorA',
+            })!;
+
+            expect(manager.SetSessionTools('session-owned-by-guest', [{ Name: 'T', Description: 'd', InputSchema: {} }], guestA)).toBe(true);
+            mockPublish.mockClear();
+
+            const rejected = await manager.RequestClientTool(
+                'req-hijack', 'T', {},
+                'session-owned-by-guest', 'run-sys', 5000, 'desc', systemUserId
+            );
+            expect(rejected.Success).toBe(false);
+            expect(rejected.ErrorMessage).toContain('owned by another user');
+            expect(mockPublish).not.toHaveBeenCalled();
+            expect(manager.GetSessionOwner('session-owned-by-guest')).toBe(guestA);
+            expect(manager.PendingRequestCount).toBe(0);
+            manager.ClearSession('session-owned-by-guest');
+        });
     });
 });

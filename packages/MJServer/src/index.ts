@@ -38,6 +38,7 @@ import { CreateGraphQLWebSocketServer } from './graphqlWebSocketServer.js';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import { ArtifactCollaborationServer, RedisTicketReplayStore, RedisYjsRoomRelay } from './collaboration/index.js';
 import buildApolloServer from './apolloServer/index.js';
+import { CreateGraphQLDosBatchMiddleware } from './apolloServer/graphqlDosTelemetryPlugin.js';
 import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
 import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap, type UserHandlingInfo } from './config.js';
 import {
@@ -2280,6 +2281,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         EnableGraphQLCompressionHits(res, GraphQLReplyIdentity);
         next();
       },
+      CreateGraphQLDosBatchMiddleware(),
       expressMiddleware(apolloServer, {
         context: contextFunction({
                                    setupComplete$,
