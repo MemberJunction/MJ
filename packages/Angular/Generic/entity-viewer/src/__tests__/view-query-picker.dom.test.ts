@@ -243,4 +243,49 @@ describe('ViewQueryPickerComponent (DOM, WCAG 2.1 AA, Restricted-User Exclusion)
     expect(text).not.toContain('Forbidden Shared No Perm');
     expect(f.componentInstance.UsedRemoteSemantic).toBe(true);
   });
+
+  it('keeps the panel open when tabbing from the input to filters with AlwaysOpen=false, and closes on focusout or click outside', () => {
+    const f = render({ AlwaysOpen: false });
+    const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
+
+    // Closed initially
+    expect(Query(f, '[data-testid="vqp-panel"]')).toBeNull();
+    expect(input.getAttribute('aria-expanded')).toBe('false');
+
+    // Focusing the input opens the panel
+    input.dispatchEvent(new FocusEvent('focus'));
+    f.detectChanges();
+    expect(Query(f, '[data-testid="vqp-panel"]')).not.toBeNull();
+    expect(input.getAttribute('aria-expanded')).toBe('true');
+
+    // Tabbing from the input to an internal filter keeps the panel open
+    const filterSelect = Query(f, '[data-testid="vqp-filter-viewtype"]') as HTMLSelectElement;
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+    input.dispatchEvent(new FocusEvent('focusout', { relatedTarget: filterSelect, bubbles: true }));
+    f.detectChanges();
+    expect(f.componentInstance.IsOpen).toBe(true);
+    expect(Query(f, '[data-testid="vqp-panel"]')).not.toBeNull();
+
+    // Moving focus to an element outside the host closes the panel
+    const outsideButton = document.createElement('button');
+    document.body.appendChild(outsideButton);
+    try {
+      filterSelect.dispatchEvent(new FocusEvent('focusout', { relatedTarget: outsideButton, bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.IsOpen).toBe(false);
+      expect(Query(f, '[data-testid="vqp-panel"]')).toBeNull();
+
+      // Re-open, then click outside (mousedown on document body/outside element) closes the panel
+      input.dispatchEvent(new FocusEvent('focus'));
+      f.detectChanges();
+      expect(f.componentInstance.IsOpen).toBe(true);
+
+      outsideButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      f.detectChanges();
+      expect(f.componentInstance.IsOpen).toBe(false);
+      expect(Query(f, '[data-testid="vqp-panel"]')).toBeNull();
+    } finally {
+      outsideButton.remove();
+    }
+  });
 });

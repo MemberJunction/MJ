@@ -52,6 +52,7 @@
         class="mj-vqp__icon-btn"
         aria-label="Clear search"
         data-testid="vqp-clear-search"
+        (mousedown)="$event.preventDefault()"
         (click)="ClearSearch()"
       >
         <i class="fa-solid fa-xmark" aria-hidden="true"></i>
@@ -144,6 +145,7 @@
               type="button"
               class="mj-vqp__reset-btn"
               data-testid="vqp-reset-filters"
+              (mousedown)="$event.preventDefault()"
               (click)="ResetFilters()"
             >
               Reset

@@ -2,7 +2,9 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
   EventEmitter,
+  HostListener,
   Input,
   OnDestroy,
   OnInit,
@@ -75,6 +77,7 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
   private static readonly CATALOG_MAX_ROWS = 500; // Caps single metadata fetch while covering typical catalogs
 
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly instanceId = `mj-vqp-${++ViewQueryPickerComponent.nextInstanceId}`;
 
   public readonly ListboxId = `${this.instanceId}-listbox`;
@@ -600,24 +603,41 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
       case 'Escape':
         if (this.IsOpen && !this.AlwaysOpen) {
           event.preventDefault();
-          this.IsOpen = false;
-          this.ActiveOptionIndex = -1;
-          this.cdr.markForCheck();
+          this.closePanel();
         } else if (this.SearchText) {
           event.preventDefault();
           this.ClearSearch();
         }
         break;
-      case 'Tab':
-        if (!this.AlwaysOpen) {
-          this.IsOpen = false;
-          this.ActiveOptionIndex = -1;
-          this.cdr.markForCheck();
-        }
-        break;
       default:
         break;
     }
+  }
+
+  /** Closes the discovery panel when focus moves outside this component host. */
+  @HostListener('focusout', ['$event'])
+  public OnFocusOut(event: FocusEvent): void {
+    if (this.AlwaysOpen || !this.IsOpen) {
+      return;
+    }
+    const related = event.relatedTarget as Node | null;
+    if (related && this.hostRef.nativeElement.contains(related)) {
+      return;
+    }
+    this.closePanel();
+  }
+
+  /** Closes the discovery panel when the user clicks outside this component host. */
+  @HostListener('document:mousedown', ['$event'])
+  public OnDocumentMouseDown(event: MouseEvent): void {
+    if (this.AlwaysOpen || !this.IsOpen) {
+      return;
+    }
+    const target = event.target as Node | null;
+    if (target && this.hostRef.nativeElement.contains(target)) {
+      return;
+    }
+    this.closePanel();
   }
 
   public SelectScope(scope: ViewQueryPickerScope): void {
@@ -832,6 +852,12 @@ export class ViewQueryPickerComponent extends BaseAngularComponent implements On
     if (this.ActiveOptionIndex >= this.DisplayedItems.length) {
       this.ActiveOptionIndex = this.DisplayedItems.length > 0 ? 0 : -1;
     }
+    this.cdr.markForCheck();
+  }
+
+  private closePanel(): void {
+    this.IsOpen = false;
+    this.ActiveOptionIndex = -1;
     this.cdr.markForCheck();
   }
 

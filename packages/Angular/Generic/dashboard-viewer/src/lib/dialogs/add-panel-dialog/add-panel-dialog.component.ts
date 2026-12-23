@@ -16,6 +16,8 @@ import { MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { BaseConfigPanel, ConfigPanelResult } from '../../config-panels/base-config-panel';
+import { QueryConfigPanelComponent } from '../../config-panels/query-config-panel.component';
+import { ViewConfigPanelComponent } from '../../config-panels/view-config-panel.component';
 import type { PanelConfig } from '../../models/dashboard-types';
 import type { DashboardPartDialogResult } from '../part-dialog/dashboard-part-dialog.component';
 
@@ -280,6 +282,7 @@ export class AddPanelDialogComponent extends BaseAngularComponent implements Aft
         this.CurrentResult = null;
         this.CanAddPart = false;
         this.loadError = null;
+        this.pendingPickerSelection = null;
         this.destroyConfigPanel();
         this.cdr.detectChanges();
     }
@@ -434,14 +437,19 @@ export class AddPanelDialogComponent extends BaseAngularComponent implements Aft
             panel.Provider = this.Provider;
             panel.partType = this.SelectedPartType;
             panel.panel = null; // New panel, not editing
-            panel.config = this.buildInitialPanelConfig(); // Start with defaults or quick-picked View/Query
+            const picked = this.pendingPickerSelection;
+            this.pendingPickerSelection = null;
+            panel.config = null; // Start with defaults
 
-            // Subscribe to config changes
+            // Subscribe to config changes BEFORE applying quick-pick so CanAddPart/title stay in sync
             panel.configChanged.subscribe((result: ConfigPanelResult) => {
                 this.OnConfigChanged(result);
             });
 
             this.IsLoadingPanel = false;
+            if (picked) {
+                this.applyPickerSelectionToPanel(panel, picked);
+            }
             this.cdr.detectChanges();
 
         } catch (error) {
@@ -453,14 +461,27 @@ export class AddPanelDialogComponent extends BaseAngularComponent implements Aft
     }
 
     /**
-     * Builds the initial panel config when a View or Query was chosen via the quick picker.
+     * Applies a quick-picked View or Query through the loaded config panel so name,
+     * title, validation state, and `configChanged` update consistently.
      */
-    private buildInitialPanelConfig(): PanelConfig | null {
-        const picked = this.pendingPickerSelection;
-        this.pendingPickerSelection = null;
-        if (!picked) {
-            return null;
+    private applyPickerSelectionToPanel(panel: BaseConfigPanel, picked: ViewQueryPickerSelectionEvent): void {
+        if (picked.Kind === 'view' && panel instanceof ViewConfigPanelComponent) {
+            panel.OnPickerViewSelected(picked);
+            return;
         }
+        if (picked.Kind === 'query' && panel instanceof QueryConfigPanelComponent) {
+            panel.OnPickerQuerySelected(picked);
+            return;
+        }
+        panel.config = this.buildFallbackPanelConfig(picked);
+        this.OnConfigChanged(panel.getResult());
+    }
+
+    /**
+     * Builds a fallback panel config when a custom panel class is registered in place of
+     * `ViewConfigPanelComponent` or `QueryConfigPanelComponent`.
+     */
+    private buildFallbackPanelConfig(picked: ViewQueryPickerSelectionEvent): PanelConfig {
         if (picked.Kind === 'view') {
             return {
                 type: 'View',
