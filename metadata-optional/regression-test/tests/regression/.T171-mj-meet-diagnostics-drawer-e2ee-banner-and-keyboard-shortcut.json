@@ -42,9 +42,7 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      },
-      "ReplayScript": "@file:regression/scripts/t171-mj-meet-diagnostics-drawer-e2ee-banner-and-keyboard-shortcut.json",
-      "needsLiveReplayVerify": true
+      }
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,livekit,diagnostics,e2ee,shortcuts",

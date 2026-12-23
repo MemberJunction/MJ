@@ -42,9 +42,7 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      },
-      "ReplayScript": "@file:regression/scripts/t177-mj-meet-meeting-controls-and-hand-raise.json",
-      "needsLiveReplayVerify": true
+      }
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,livekit,meeting-controls,hand-raise",

@@ -2968,17 +2968,6 @@
       {
         "fields": {
           "SuiteID": "@parent:ID",
-          "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0212 - Telephony Operations Dashboard Load",
-          "Sequence": 209,
-          "Status": "Active"
-        },
-        "primaryKey": {
-          "ID": "E74B8630-DD2D-483E-9D26-5BE9A1570833"
-        }
-      },
-      {
-        "fields": {
-          "SuiteID": "@parent:ID",
           "TestID": "@lookup:MJ: Tests.Name=REG-MJ-0213 - Video Studio Productions Load",
           "Sequence": 210,
           "Status": "Active"

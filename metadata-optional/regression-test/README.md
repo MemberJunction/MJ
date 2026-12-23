@@ -94,7 +94,7 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 - **`goal`**: the prompt the controller LLM follows. Be specific about the success state (e.g. "verify the dashboard renders with the user's apps visible") rather than the steps to take. The controller decides the steps.
 - **`startUrl`**: where the browser opens.
 - **`allowedDomains`**: hostnames the controller is allowed to navigate to (other domains get blocked).
-- **`auth.bindings`**: the test's own user. The stack logs the browser in as the user whose email is the `Key` (`cu-t###@regression.test`, the test's number), with MJ's local dev login. `db-setup` creates the user. See "Test users and login" in [`docker/regression/REGRESSION_TESTING.md`](../../docker/regression/REGRESSION_TESTING.md).
+- **`auth.bindings`**: the test's own user. The stack logs the browser in as the user whose email is the `Key` (`cu-t###@regression.test` for `T###` tests, or `cu-reg-mj-####@regression.test` for `REG-MJ-####` tests), with MJ's local dev login. `db-setup` creates the user. See "Test users and login" in [`docker/regression/REGRESSION_TESTING.md`](../../docker/regression/REGRESSION_TESTING.md).
 
 ### `ExpectedOutcomes` — what counts as success
 
@@ -146,6 +146,17 @@ Every test file has the same top-level shape (system fields like `primaryKey` an
 - **`screenshotHistoryDepth`**: number of recent screenshots passed to the controller as visual context.
 - **`judgeFrequency`**: how often the LLM judge re-evaluates progress. `EveryNSteps:3` runs the judge on steps 3, 6, 9, etc. Use `EveryStep` for short tests; `OnStagnation:N` for long ones.
 - **`oracles`**: scoring functions. The three built-in ones (`goal-completion`, `url-match`, `step-count`) are usually enough.
+
+## Test ID Families
+
+Two naming families coexist in `tests/regression/` (numbers are tracked separately per family, and all IDs are append-only):
+
+| Family | File pattern | `Name` prefix | Dev-login email |
+|---|---|---|---|
+| `T###` | `.T###-kebab-title.json` | `T### - Title` | `cu-t###@regression.test` |
+| `REG-MJ-####` | `.REG-MJ-####-kebab-title.json` | `REG-MJ-#### - Title` | `cu-reg-mj-####@regression.test` |
+
+The shared pattern helpers live in [`docker/regression/scripts/lib/test-names.cjs`](../../docker/regression/scripts/lib/test-names.cjs) and are used by per-test user provisioning, diagnostics sessions, lane file discovery, refusal/browser-error log parsers, HTML reporting, and the `author-regression-test` skill.
 
 ## Tags & Priority
 

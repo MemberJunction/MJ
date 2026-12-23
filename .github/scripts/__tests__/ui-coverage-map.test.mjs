@@ -19,11 +19,17 @@ const REQUIRED_ZERO_COVERAGE_APPS = [
     'Tour Studio',
     'Work Queue',
     'Scheduling',
-    'Realtime Recordings',
-    'Login Studio',
     'My Connected Accounts',
-    'Agent Feedback',
     'Field Notes (Sample)',
+    // Standalone Realtime Recordings, Login Studio, and Agent Feedback apps are Deprecated;
+    // their live surfaces are tested under Notetaker, Appearance Studio, and AI respectively.
+    'AI',
+];
+
+const RELOCATED_DEPRECATED_SURFACES = [
+    { TestId: 'REG-MJ-0201', AppName: 'Notetaker', DashboardOrResource: 'RealtimeRecordingsDashboard' },
+    { TestId: 'REG-MJ-0202', AppName: 'Appearance Studio', DashboardOrResource: 'LoginStudioResource' },
+    { TestId: 'REG-MJ-0204', AppName: 'AI', DashboardOrResource: 'ConversationFeedbackResource' },
 ];
 
 const REQUIRED_DASHBOARD_RESOURCES = [
@@ -33,7 +39,6 @@ const REQUIRED_DASHBOARD_RESOURCES = [
     'AdminMetadataOverridesResource',
     'DashboardEditor',
     'HealthObservatoryResource',
-    'TelephonyOperationsDashboard',
     'VideoStudioProductionsResource',
     'VideoStudioArchetypesResource',
     'VideoStudioBrandKitsResource',
@@ -47,6 +52,11 @@ const REQUIRED_DASHBOARD_RESOURCES = [
     'AdminAuthorizationsResource',
     'AdminDeveloperTools',
     'UserRoutines',
+];
+
+/** Dashboards with no nav entry in shipped metadata/applications/*.json (explicitly left uncovered). */
+const UNREACHABLE_UNCOVERED_DASHBOARDS = [
+    'TelephonyOperationsDashboard',
 ];
 
 function loadTestsByIdPrefix() {
@@ -73,7 +83,7 @@ describe('ui-coverage-map.json audit', () => {
 
     it('conforms to the WorldManifestUiCoverageEntry[] schema', () => {
         expect(Array.isArray(coverageMap)).toBe(true);
-        expect(coverageMap.length).toBeGreaterThanOrEqual(32);
+        expect(coverageMap.length).toBeGreaterThanOrEqual(31);
         for (const entry of coverageMap) {
             expect(typeof entry.AppName).toBe('string');
             expect(entry.AppName.trim().length).toBeGreaterThan(0);
@@ -90,17 +100,29 @@ describe('ui-coverage-map.json audit', () => {
         }
     });
 
-    it('maps all 12 previously zero-coverage applications', () => {
+    it('maps all active previously zero-coverage applications and relocated deprecated surfaces', () => {
         const coveredApps = new Set(coverageMap.map((e) => e.AppName));
         for (const appName of REQUIRED_ZERO_COVERAGE_APPS) {
             expect(coveredApps.has(appName), `Missing app in ui-coverage-map.json: ${appName}`).toBe(true);
         }
+        for (const surface of RELOCATED_DEPRECATED_SURFACES) {
+            const match = coverageMap.find(
+                (e) =>
+                    e.AppName === surface.AppName &&
+                    e.DashboardOrResource === surface.DashboardOrResource &&
+                    e.RequiredTestIds.includes(surface.TestId),
+            );
+            expect(match, `Expected ${surface.TestId} mapped to ${surface.AppName} / ${surface.DashboardOrResource}`).toBeDefined();
+        }
     });
 
-    it('maps all 20 uncovered dashboards and resources', () => {
+    it('maps all reachable uncovered dashboards and keeps unreachable ones explicitly unmapped', () => {
         const coveredResources = new Set(coverageMap.map((e) => e.DashboardOrResource));
         for (const res of REQUIRED_DASHBOARD_RESOURCES) {
             expect(coveredResources.has(res), `Missing dashboard/resource in ui-coverage-map.json: ${res}`).toBe(true);
+        }
+        for (const res of UNREACHABLE_UNCOVERED_DASHBOARDS) {
+            expect(coveredResources.has(res), `Unreachable dashboard should not be falsely mapped: ${res}`).toBe(false);
         }
     });
 
@@ -119,10 +141,10 @@ describe('ui-coverage-map.json audit', () => {
         }
     });
 
-    it('ensures T171-T180 and T190 all reference existing replay script files', () => {
-        const targetIds = ['T171', 'T172', 'T173', 'T174', 'T175', 'T176', 'T177', 'T178', 'T179', 'T180', 'T190'];
-        const newlyAuthored = new Set(['T171', 'T175', 'T177', 'T178', 'T179', 'T180', 'T190']);
-        for (const tid of targetIds) {
+    it('keeps recorded replay scripts intact and leaves unrecorded tests on the LLM tier', () => {
+        const recordedIds = ['T172', 'T173', 'T174', 'T176'];
+        const unrecordedIds = ['T171', 'T175', 'T177', 'T178', 'T179', 'T180', 'T190'];
+        for (const tid of recordedIds) {
             const test = testsById.get(tid);
             expect(test, `${tid} test file missing`).toBeDefined();
             const cfg = test.record.fields.Configuration;
@@ -130,9 +152,13 @@ describe('ui-coverage-map.json audit', () => {
             const rel = cfg.ReplayScript.replace(/^@file:/, '');
             const fullPath = join(REG_DIR, 'tests', rel);
             expect(existsSync(fullPath), `${tid} replay script missing on disk: ${fullPath}`).toBe(true);
-            if (newlyAuthored.has(tid)) {
-                expect(cfg.needsLiveReplayVerify, `${tid} should flag needsLiveReplayVerify`).toBe(true);
-            }
+        }
+        for (const tid of unrecordedIds) {
+            const test = testsById.get(tid);
+            expect(test, `${tid} test file missing`).toBeDefined();
+            const cfg = test.record.fields.Configuration;
+            expect(cfg.ReplayScript, `${tid} should stay on the LLM tier until recorded live`).toBeUndefined();
+            expect(cfg.needsLiveReplayVerify, `${tid} should not carry unused needsLiveReplayVerify flag`).toBeUndefined();
         }
     });
 });

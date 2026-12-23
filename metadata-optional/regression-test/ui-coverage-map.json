@@ -49,14 +49,14 @@
     ]
   },
   {
-    "AppName": "Realtime Recordings",
+    "AppName": "Notetaker",
     "DashboardOrResource": "RealtimeRecordingsDashboard",
     "RequiredTestIds": [
       "REG-MJ-0201"
     ]
   },
   {
-    "AppName": "Login Studio",
+    "AppName": "Appearance Studio",
     "DashboardOrResource": "LoginStudioResource",
     "RequiredTestIds": [
       "REG-MJ-0202"
@@ -70,8 +70,8 @@
     ]
   },
   {
-    "AppName": "Agent Feedback",
-    "DashboardOrResource": "AgentFeedback",
+    "AppName": "AI",
+    "DashboardOrResource": "ConversationFeedbackResource",
     "RequiredTestIds": [
       "REG-MJ-0204"
     ]
@@ -123,13 +123,6 @@
     "DashboardOrResource": "HealthObservatoryResource",
     "RequiredTestIds": [
       "REG-MJ-0211"
-    ]
-  },
-  {
-    "AppName": "Communication",
-    "DashboardOrResource": "TelephonyOperationsDashboard",
-    "RequiredTestIds": [
-      "REG-MJ-0212"
     ]
   },
   {

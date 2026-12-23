@@ -42,9 +42,7 @@
         "goal-completion": 0.5,
         "step-count": 0.3,
         "url-match": 0.2
-      },
-      "ReplayScript": "@file:regression/scripts/t175-mj-meet-guest-waiting-room-and-moderation.json",
-      "needsLiveReplayVerify": true
+      }
     },
     "Status": "Active",
     "Tags": "P1,regression,mj-meet,guest-access,waiting-room,moderation,rls",

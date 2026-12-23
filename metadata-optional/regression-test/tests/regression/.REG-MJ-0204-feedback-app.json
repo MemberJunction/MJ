@@ -2,12 +2,12 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "REG-MJ-0204 - Agent Feedback App Load",
-    "Description": "Verifies the Agent Feedback application loads user ratings and comments cleanly.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Agent Feedback at http://localhost:4200/app/agent-feedback (or via the application switcher dropdown). Wait until feedback ratings and comments or a clean empty state load properly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/agent-feedback\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0204@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Agent Feedback loads cleanly displaying feedback records or an explicit empty state\",\n    \"Application chrome and navigation remain responsive without error banners\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies ConversationFeedbackResource loads user ratings and comments via its active AI → Feedback navigation item (the standalone Agent Feedback app is Deprecated).",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to the AI application at http://localhost:4200/app/ai (or via the application switcher dropdown), then open the 'Feedback' navigation tab. Wait until feedback ratings and comments or a clean empty state load properly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/ai\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0204@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/ai\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"AI → Feedback loads cleanly displaying feedback records or an explicit empty state\",\n    \"Application chrome and navigation remain responsive without error banners\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
-      "maxSteps": 20,
+      "maxSteps": 25,
       "maxExecutionTime": 300000,
       "screenshotHistoryDepth": 3,
       "viewportWidth": 1280,
@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P2,regression,feedback",
+    "Tags": "P2,regression,ai,feedback",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

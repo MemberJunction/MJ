@@ -2,12 +2,12 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "REG-MJ-0202 - Login Studio Designer Load",
-    "Description": "Verifies Login Studio loads the sign-in page designer workspace cleanly.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Login Studio at http://localhost:4200/app/login-studio (or via the application switcher dropdown). Wait until the sign-in page designer finishes loading and confirm layout, story panel, and sign-in column controls render cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/login-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0202@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Login Studio loads showing the sign-in page designer canvas and configuration controls\",\n    \"Story panel and sign-in column blocks render cleanly without errors\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies LoginStudioResource loads the sign-in page designer via its active Appearance Studio → Sign-in Page navigation item (the standalone Login Studio app is Deprecated).",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Appearance Studio at http://localhost:4200/app/appearance-studio (or via the application switcher dropdown), then open the 'Sign-in Page' navigation tab. Wait until the sign-in page designer finishes loading and confirm layout, story panel, and sign-in column controls render cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/appearance-studio\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0202@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/appearance-studio\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"Appearance Studio → Sign-in Page loads showing the sign-in page designer canvas and configuration controls\",\n    \"Story panel and sign-in column blocks render cleanly without errors\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
-      "maxSteps": 20,
+      "maxSteps": 25,
       "maxExecutionTime": 300000,
       "screenshotHistoryDepth": 3,
       "viewportWidth": 1280,
@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P2,regression,login-studio",
+    "Tags": "P2,regression,appearance-studio,login-studio",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,

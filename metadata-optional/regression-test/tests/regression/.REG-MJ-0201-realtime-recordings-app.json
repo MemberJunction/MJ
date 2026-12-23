@@ -2,12 +2,12 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
     "Name": "REG-MJ-0201 - Realtime Recordings App Load",
-    "Description": "Explicit app-level smoke coverage for the Realtime Recordings application.",
-    "InputDefinition": "{\n  \"goal\": \"Navigate to Realtime Recordings at http://localhost:4200/app/realtime-recordings (or via the application switcher dropdown). Wait until the recordings list or empty state finishes loading cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/realtime-recordings\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0201@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
-    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 20,\n  \"judgeValidationCriteria\": [\n    \"Realtime Recordings loads cleanly showing session recordings or an explicit empty state\",\n    \"Search and playback workspace chrome displays properly\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
+    "Description": "Verifies RealtimeRecordingsDashboard renders cleanly via its active Notetaker → Recordings navigation item (the standalone Realtime Recordings app is Deprecated).",
+    "InputDefinition": "{\n  \"goal\": \"Navigate to Notetaker at http://localhost:4200/app/notetaker (or via the application switcher dropdown), then open the 'Recordings' navigation tab. Wait until the recordings list or empty state finishes loading cleanly. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/notetaker\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0201@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200/app/notetaker\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 25,\n  \"judgeValidationCriteria\": [\n    \"Notetaker → Recordings opens cleanly showing session recordings or an explicit empty state\",\n    \"Search and playback workspace chrome displays properly\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
     "Configuration": {
       "headless": true,
-      "maxSteps": 20,
+      "maxSteps": 25,
       "maxExecutionTime": 300000,
       "screenshotHistoryDepth": 3,
       "viewportWidth": 1280,
@@ -37,7 +37,7 @@
       }
     },
     "Status": "Active",
-    "Tags": "P2,regression,realtime-recordings",
+    "Tags": "P2,regression,notetaker,realtime-recordings",
     "Priority": 0,
     "EstimatedDurationSeconds": null,
     "EstimatedCostUSD": null,
