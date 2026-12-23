@@ -33,11 +33,26 @@
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.6",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.6",
+    "@memberjunction/display-react": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.6",
     "@memberjunction/interactive-component-types": "6.3.0-edge.6",
-    "rxjs": "^7.8.2",
-    "@memberjunction/viewing-core": "6.3.0-edge.6"
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.6",
+    "@memberjunction/viewing-core": "6.3.0-edge.6",
+    "rxjs": "^7.8.2"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    },
+    "react-dom": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@types/node": "24.10.11",

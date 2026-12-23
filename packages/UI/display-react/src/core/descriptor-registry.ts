@@ -417,6 +417,8 @@ export const DISPLAY_REACT_CATALOG: readonly DisplayReactWidgetDescriptor[] = [
       ...COMMON_EVENTS,
       'OnBeforeRowSelect',
       'OnAfterRowSelect',
+      'OnBeforeRowActivate',
+      'OnAfterRowActivate',
       'OnBeforeRowExpand',
       'OnAfterRowExpand',
       'OnBeforeCellEdit',
@@ -453,6 +455,8 @@ export const DISPLAY_REACT_CATALOG: readonly DisplayReactWidgetDescriptor[] = [
     DefaultConfig: DEFAULT_KANBAN_CONFIG as Readonly<Record<string, unknown>>,
     EventNames: [
       ...COMMON_EVENTS,
+      'OnBeforeCardActivate',
+      'OnAfterCardActivate',
       'OnBeforeCardMove',
       'OnAfterCardMove',
       'OnBeforeColumnToggle',

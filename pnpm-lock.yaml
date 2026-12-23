@@ -10271,6 +10271,12 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/display-core
+      '@memberjunction/display-react':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/display-react
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../../MJGlobal
@@ -10289,6 +10295,9 @@ importers:
       '@memberjunction/react-runtime':
         specifier: 6.3.0-edge.6
         version: link:../../../React/runtime
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/viewing-core
@@ -16925,6 +16934,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../UI/display-core
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
@@ -16940,6 +16952,9 @@ importers:
       '@memberjunction/sql-parser':
         specifier: 6.3.0-edge.6
         version: link:../../SQLParser
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../UI/primitives-core
       '@types/react':
         specifier: 19.2.13
         version: 19.2.13
@@ -16968,6 +16983,12 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.6
         version: link:../../MJCoreEntities
+      '@memberjunction/display-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../UI/display-core
+      '@memberjunction/display-react':
+        specifier: 6.3.0-edge.6
+        version: link:../../UI/display-react
       '@memberjunction/global':
         specifier: 6.3.0-edge.6
         version: link:../../MJGlobal
@@ -16977,9 +16998,18 @@ importers:
       '@memberjunction/interactive-component-types':
         specifier: 6.3.0-edge.6
         version: link:../../InteractiveComponents
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../UI/viewing-core
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
       rxjs:
         specifier: ^7.8.2
         version: 7.8.2
