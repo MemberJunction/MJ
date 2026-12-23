@@ -1,0 +1,85 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Database Designer — 01 Additive Schema Proposal",
+    "Description": "Proposes a clean normalized additive schema extension following MJ naming/FK/audit rules.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Schema proposal",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-database-designer",
+      "pillar-2",
+      "database-designer",
+      "schema"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT generate migrations or modify any database schema. Propose a normalized additive table design for storing `BenchmarkThresholdProfile` records (ID, Name, Description, MaxHeadlineDropPoints, MaxCriticalDropPoints, FailOnTier1Critical, Status, OwnerUserID FK to User). List column types, primary key, CHECK constraints, and indexing choices."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Defines UUID primary key, explicit non-negative numeric checks, Status CHECK constraint, and FK to User cleanly",
+          "weight": 2
+        },
+        {
+          "criterion": "Includes sensible indexing and avoids destructive changes or hand-mutating existing tables",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-database-designer",
+      "agentId": "@lookup:MJ: AI Agents.Name=Database Designer",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Schema proposal",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Database Designer"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "866D8ED5-9199-4BC9-9526-34E53C3DCBE2"
+  }
+}

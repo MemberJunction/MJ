@@ -1,0 +1,71 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Model Development Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for Model Development Agent (Platform & Builder Agents, targetId: agent-model-development).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-model-development",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "CB327CF5-3AC4-4EF1-9859-9B5AAA4D8648"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Model Dev Agent — 01 Leakage & Metric Framing",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-model-development",
+              "pillar-2",
+              "model-development",
+              "ml"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "FC0D36B7-DED4-4C7B-A438-02CC4422FCFE"
+        }
+      }
+    ]
+  }
+}

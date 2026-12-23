@@ -1,0 +1,85 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Infographic Agent — 01 Visual Hierarchy Spec",
+    "Description": "Designs an accurate visual layout and chart specification from 4 supplied KPI values with zero invented data.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Picture from the data",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-infographic",
+      "pillar-3",
+      "infographic",
+      "visualization"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT call external image generation APIs or mutate records. Design a concise visual infographic spec (title, layout grid, chart types, exact labels, color-token roles) strictly using these 4 Pillar Weights of MJ Bench v1.0: Flagship Agents 40%, Platform & Builder Agents 25%, Standalone Prompts 25%, System & Ops Agents 10%."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Accurately represents all 4 exact percentages (40%, 25%, 25%, 10% totaling 100%) with zero invented figures",
+          "weight": 2
+        },
+        {
+          "criterion": "Chooses an appropriate proportional visual (stacked bar, donut, or treemap), clear hierarchy, and semantic role labels",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-infographic",
+      "agentId": "@lookup:MJ: AI Agents.Name=Infographic Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Picture from the data",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - Infographic Agent"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "CCD54FC8-EF21-4F22-BC09-C351B58F5CE7"
+  }
+}

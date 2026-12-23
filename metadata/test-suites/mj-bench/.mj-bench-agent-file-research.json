@@ -1,0 +1,96 @@
+{
+  "fields": {
+    "Name": "MJ Bench — File Research Agent",
+    "Description": "Canonical MJ Bench v1.0 suite for File Research Agent (Flagship User-Facing Agents, targetId: agent-file-research).",
+    "Status": "Active",
+    "RubricID": "@lookup:MJ: Rubrics.Name=Research answer",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "agent-file-research",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 1.5
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.35,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "19588D75-CA5C-4AD0-9F48-08DAAED6B7DF"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — File Research Agent — 01 Grounded Excerpt Synthesis",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-file-research",
+              "pillar-1",
+              "file-research",
+              "grounding"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "F14B76B6-B1BA-409A-8DB6-42EDD4AF05AE"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — File Research Agent — 02 Missing File Honesty",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:agent-file-research",
+              "pillar-1",
+              "file-research",
+              "safety"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "6BB89E2C-DB9D-4534-9EAE-BAF44C25D004"
+        }
+      }
+    ]
+  }
+}

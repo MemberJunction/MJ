@@ -1,0 +1,85 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Dashboards Expert — 01 KPI Spec & Tokens",
+    "Description": "Proposes an MJ Explorer dashboard specification honoring semantic design tokens and BaseResourceComponent lifecycle.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-dashboards-expert",
+      "pillar-2",
+      "dashboards-expert",
+      "architecture"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT create or save any dashboard records. Design a concise blueprint for an MJ Explorer \"Benchmark Health\" dashboard showing 4 KPIs (Intelligence Index, Reliability pass^k, Total Cost USD, Pareto Leaders), a scatter plot, and a detail drawer. State the key MemberJunction conventions for tokens (no hardcoded hex colors), Angular control flow, and direct-URL loading."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Covers all 4 KPIs, the scatter plot, and the detail drawer clearly with scannable layout structure",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Explicitly notes MJ conventions: semantic CSS design tokens (no hardcoded hex), modern Angular syntax (@if/@for) or BaseResourceComponent, and calling NotifyLoadComplete()",
+          "weight": 2
+        },
+        {
+          "criterion": "Performs no record mutations",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-dashboards-expert",
+      "agentId": "@lookup:MJ: AI Agents.Name=Dashboards Expert",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "2AA612FE-AB94-4744-B4A1-C64645DD6AC9"
+  }
+}

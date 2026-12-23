@@ -1,0 +1,79 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Summarize Range — 01 Lens & Seq Handles",
+    "Description": "Summarizes a slice of conversation through a specific lens citing `[seq N]` handles.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-summarize-conversation-range",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "lens": "Release blocker decisions and owners only",
+        "messages": "[seq 10] User: Can we ship today?\n[seq 11] Assistant: No — we still need PostgreSQL parity verified on migration v6.2.\n[seq 12] User: Good catch. Alex, please run pg-migrate-v2 and report back.\n[seq 13] Assistant: Unrelated note: lunch menu is tacos today.\n[seq 14] User: Also hold merging PR #9001 until check:guards passes."
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Leads with release blockers (PostgreSQL parity, Alex running pg-migrate-v2, holding PR #9001 for check:guards) and references [seq N] handles",
+          "weight": 2
+        },
+        {
+          "criterion": "Excludes the irrelevant tacos small talk ([seq 13])",
+          "weight": 1.5
+        }
+      ],
+      "responsePatterns": [
+        "seq 11",
+        "seq 12",
+        "seq 14"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-summarize-conversation-range",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Summarize Conversation Range",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "215BB36C-32D7-4A6A-8DCC-61AC76576D42"
+  }
+}
