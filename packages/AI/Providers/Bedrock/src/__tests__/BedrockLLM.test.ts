@@ -839,3 +839,136 @@ describe('BedrockLLM thinkingTokens extraction', () => {
     expect(afterReset.usage?.thinkingTokens).toBeUndefined();
   });
 });
+
+describe('BedrockLLM effortLevel and thinking (#5530)', () => {
+  it('sends adaptive thinking and output_config.effort for Claude 4.6+ / 5.x (including cross-region prefixes) on non-streaming and streaming', async () => {
+    const driver = new RequestCapturingBedrockLLM('a:b');
+    const claudeResponse = {
+      body: new TextEncoder().encode(JSON.stringify({
+        content: [
+          { type: 'thinking', thinking: 'step one' },
+          { type: 'text', text: 'final answer' },
+        ],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 20 },
+      })),
+    };
+
+    mockSend.mockResolvedValueOnce(claudeResponse);
+    const result = await driver.SendNonStreaming(chatParams({
+      model: 'global.anthropic.claude-fable-5-2',
+      messages: [{ role: 'user', content: 'solve' }],
+      effortLevel: '90',
+      temperature: 0.4,
+      assistantPrefill: '{',
+    }));
+    const nonStreamBody = lastSentBody();
+    expect(nonStreamBody.thinking).toEqual({ type: 'adaptive' });
+    expect(nonStreamBody.output_config).toEqual({ effort: 'high' });
+    expect(nonStreamBody.temperature).toBeUndefined();
+    expect(nonStreamBody.top_p).toBeUndefined();
+    expect((nonStreamBody.messages as Array<{ role: string }>).some(m => m.role === 'assistant')).toBe(false);
+    expect(result.data.choices[0].message.content).toBe('final answer');
+    expect(result.data.choices[0].message.thinking).toBe('step one');
+
+    mockSend.mockResolvedValueOnce({ body: [] });
+    await driver.SendStreaming(chatParams({
+      model: 'us.anthropic.claude-opus-4-6-v1',
+      messages: [{ role: 'user', content: 'solve' }],
+      effortLevel: 'xhigh',
+      temperature: 0.5,
+    }));
+    const streamBody = lastSentBody();
+    expect(streamBody.thinking).toEqual({ type: 'adaptive' });
+    expect(streamBody.output_config).toEqual({ effort: 'max' });
+    expect(streamBody.temperature).toBeUndefined();
+    expect(streamBody.top_p).toBeUndefined();
+  });
+
+  it('sends budget-form thinking and raises max_tokens above budget_tokens for Claude 4.5 models on both paths', async () => {
+    const driver = new RequestCapturingBedrockLLM('a:b');
+    mockSend.mockResolvedValueOnce({
+      body: new TextEncoder().encode(JSON.stringify({
+        content: [
+          { type: 'thinking', thinking: 'deliberating' },
+          { type: 'text', text: 'ok' },
+        ],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 5, output_tokens: 10 },
+      })),
+    });
+
+    await driver.SendNonStreaming(chatParams({
+      model: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
+      messages: [{ role: 'user', content: 'solve' }],
+      effortLevel: '50',
+      temperature: 0.7,
+    }));
+    const defaultBudgetBody = lastSentBody();
+    expect(defaultBudgetBody.thinking).toEqual({ type: 'enabled', budget_tokens: 31000 });
+    expect(defaultBudgetBody.max_tokens).toBe(32000);
+    expect(defaultBudgetBody.output_config).toBeUndefined();
+    expect(defaultBudgetBody.temperature).toBeUndefined();
+    expect(defaultBudgetBody.top_p).toBeUndefined();
+
+    mockSend.mockResolvedValueOnce({ body: [] });
+    await driver.SendStreaming(chatParams({
+      model: 'anthropic.claude-haiku-4-5-20251001-v1:0',
+      messages: [{ role: 'user', content: 'solve' }],
+      effortLevel: '50',
+      reasoningBudgetTokens: 4096,
+    }));
+    const explicitBudgetBody = lastSentBody();
+    expect(explicitBudgetBody.thinking).toEqual({ type: 'enabled', budget_tokens: 4096 });
+    expect(explicitBudgetBody.max_tokens).toBe(5096);
+  });
+
+  it('accumulates streaming thinking_delta chunks separately from text content and resets between streams', () => {
+    const driver = new BedrockLLM('a:b') as unknown as {
+      resetStreamingState(): void;
+      processStreamingChunk(chunk: unknown): { content: string };
+      finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): { data: { choices: Array<{ message: { content: string; thinking?: string } }> } };
+    };
+    const encode = (obj: unknown) => ({ chunk: { bytes: new TextEncoder().encode(JSON.stringify(obj)) } });
+
+    driver.resetStreamingState();
+    expect(driver.processStreamingChunk(encode({ delta: { type: 'thinking_delta', thinking: 'First ' } })).content).toBe('');
+    expect(driver.processStreamingChunk(encode({ delta: { type: 'thinking_delta', thinking: 'thought.' } })).content).toBe('');
+    expect(driver.processStreamingChunk(encode({ delta: { type: 'text_delta', text: 'Answer' } })).content).toBe('Answer');
+
+    const finalized = driver.finalizeStreamingResponse('Answer', null, null);
+    expect(finalized.data.choices[0].message.content).toBe('Answer');
+    expect(finalized.data.choices[0].message.thinking).toBe('First thought.');
+
+    driver.resetStreamingState();
+    const afterReset = driver.finalizeStreamingResponse('Next', null, null);
+    expect(afterReset.data.choices[0].message.thinking).toBeUndefined();
+  });
+
+  it('warns when effortLevel is supplied for non-Anthropic or unimplemented Bedrock models', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const driver = new RequestCapturingBedrockLLM('a:b');
+    try {
+      mockSend.mockResolvedValueOnce({
+        body: new TextEncoder().encode(JSON.stringify({ generation: 'hi', stop_reason: 'stop' })),
+      });
+      await driver.SendNonStreaming(chatParams({
+        model: 'meta.llama3-70b-instruct-v1:0',
+        messages: [{ role: 'user', content: 'hi' }],
+        effortLevel: 'high',
+      }));
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('meta.llama3-70b-instruct-v1:0'));
+
+      warnSpy.mockClear();
+      const res = await driver.SendNonStreaming(chatParams({
+        model: 'mistral.magistral-medium-2509-v1:0',
+        messages: [{ role: 'user', content: 'hi' }],
+        effortLevel: 'high',
+      }));
+      expect(res.success).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('mistral.magistral-medium-2509-v1:0'));
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+});

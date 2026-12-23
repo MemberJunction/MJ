@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/split-tests-client",
   "type": "module",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction: Split Tests Client — lightweight, zero-server-dependency TypeScript contracts, URL carryover helpers, and surface adapters for Pages, Comms, Prompts, Agents, Checkout, and Guided Tours.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -180,6 +180,7 @@ describe('CommunicationEngineBase', () => {
             const mockRun = {
                 Status: 'Pending',
                 EndedAt: null as Date | null,
+                ErrorMessage: null as string | null,
                 Save: mockSave.mockResolvedValue(true),
             };
 
@@ -188,6 +189,27 @@ describe('CommunicationEngineBase', () => {
             expect(result).toBe(true);
             expect(mockRun.Status).toBe('Complete');
             expect(mockRun.EndedAt).toBeInstanceOf(Date);
+            expect(mockRun.ErrorMessage).toBeNull();
+        });
+
+        it('should mark run as Failed and record ErrorMessage when provided', async () => {
+            const mockRun = {
+                Status: 'Pending',
+                EndedAt: null as Date | null,
+                ErrorMessage: null as string | null,
+                Save: mockSave.mockResolvedValue(true),
+            };
+
+            const result = await (engine as unknown as Record<string, Function>)['EndRun'](
+                mockRun,
+                'Failed',
+                '2 of 3 message(s) failed: Template error'
+            );
+
+            expect(result).toBe(true);
+            expect(mockRun.Status).toBe('Failed');
+            expect(mockRun.EndedAt).toBeInstanceOf(Date);
+            expect(mockRun.ErrorMessage).toBe('2 of 3 message(s) failed: Template error');
         });
     });
 

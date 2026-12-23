@@ -129,7 +129,11 @@ describe('realtime prompt metadata files', () => {
             expect(record, `missing metadata record for ${name}`).toBeDefined();
             expect(record!.fields.Status).toBe('Active');
             expect(record!.primaryKey?.ID).toMatch(/^[0-9A-F-]{36}$/i);
-            expect(record!.sync).toBeUndefined();
+            if (record!.sync !== undefined) {
+                const sync = record!.sync as Record<string, unknown>;
+                expect(typeof sync['lastModified']).toBe('string');
+                expect(typeof sync['checksum']).toBe('string');
+            }
             expect(record!.fields.TemplateText?.startsWith('@file:templates/realtime/')).toBe(true);
             const relFile = record!.fields.TemplateText!.slice('@file:'.length);
             const content = readFileSync(resolve(PROMPTS_DIR, relFile), 'utf8');

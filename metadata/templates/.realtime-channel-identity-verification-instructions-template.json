@@ -20,8 +20,16 @@
           "TemplateText": "@file:templates/realtime-channel-identity-verification-instructions.template.md",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.103Z",
+          "checksum": "54a76a2324f84d3003dede65d4c36ac6ad60fd4abcda9a2f6169309d98ba5c7c"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.094Z",
+    "checksum": "081debebef886fc4869254897e08870ce2aa69e0cd7f0c88fcf0dcd1063cbf39"
   }
 }

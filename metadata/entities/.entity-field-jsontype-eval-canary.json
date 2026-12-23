@@ -18,6 +18,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Suites&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.359Z",
+            "checksum": "1805978a546c9f18ccd31e02cf4bc3b0d51f67a9cfa78c772882479e03899a3f"
           }
         }
       ]
@@ -40,6 +44,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Suite Tests&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.369Z",
+            "checksum": "ca490c97f816fcd51768827e7b3dd42e5d2abcf1a6de3b7654772d01a4531762"
           }
         }
       ]
@@ -62,6 +70,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Suite Runs&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.379Z",
+            "checksum": "fcd0842e3259ac9952ccfd9e7bd1276174fbfbb8df6a44904e4870496ea248b6"
           }
         }
       ]
@@ -84,6 +96,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Runs&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.389Z",
+            "checksum": "b1331374950835df7c96a349444234d56f95105b7a11fef6c35a5ad25708d39d"
           }
         }
       ]
@@ -106,6 +122,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Run Feedbacks&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.399Z",
+            "checksum": "9d72710050196c65d0e8d0bb68f12d634f3a239e5620cd1d2e240a7d24e4a238"
           }
         }
       ]
@@ -128,6 +148,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Test Run Outputs&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.409Z",
+            "checksum": "a4b50a3aa33e55648befd5ebf35ad030a1e761bf77bc8a64b18925e67a0eba8f"
           }
         }
       ]
@@ -150,6 +174,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Snapshots&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.418Z",
+            "checksum": "5fef9f5a37ade43f7748220e1cb87ca4d15c206f9447b57f96bcbc0dda95101e"
           }
         }
       ]
@@ -172,6 +200,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Assignments&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.440Z",
+            "checksum": "5f6689f0cbc9de2bb0a739f343eeb3bff5abfbff3a2b80cac3316f8ee784e61e"
           }
         }
       ]
@@ -194,6 +226,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Observations&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.450Z",
+            "checksum": "a382c53a41488251408215a62a8e238b5c50a6c772e7a51629c41009b65f6993"
           }
         }
       ]
@@ -216,6 +252,10 @@
           },
           "primaryKey": {
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Split Test Run Scores&Name=Configuration"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:05:10.463Z",
+            "checksum": "34ea3d979edc681ba5ccb9f7b20e5c5771e9e403c39c6e0f03e6c472d479c6e8"
           }
         }
       ]
