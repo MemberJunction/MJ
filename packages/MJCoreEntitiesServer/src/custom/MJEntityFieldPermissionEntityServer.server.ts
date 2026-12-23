@@ -28,9 +28,11 @@ import {
 } from './fieldPermissionAccess';
 import {
     CachedSystemUser,
+    GuardedGroupRule,
     GuardedTransactionGroupRefusal,
     LoadStoredSystemUser,
     PendingGuardedGroupWrite,
+    QueuedSystemUserGuardCheck,
     ReleaseGuardedTransactionGroupWrite,
     ReserveGuardedTransactionGroupWrite,
     RunSerializedSystemUserGuardWrite,
@@ -41,6 +43,15 @@ import { HasPendingEntityPermission } from './pendingEntityPermissions';
 
 /** Where a rule is bound: the (role, field) pair its row occupies. */
 type RuleBinding = { RoleID: string | null; EntityFieldID: string | null };
+
+/** One save or delete of a rule: the binding its stored row has and the rule it stores. */
+type RuleWrite = {
+    ID: string;
+    /** Undefined for a create. Null when the stored binding cannot be established. */
+    Prior: RuleBinding | null | undefined;
+    /** Null for a delete. */
+    Next: (FieldPermissionRuleForRole & { EntityFieldID: string }) | null;
+};
 
 /** A resolved target field together with the entity that owns it. */
 type RuleTarget = { Entity: EntityInfo; Field: EntityFieldInfo };
@@ -165,7 +176,7 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         const executeWrite = async (): Promise<boolean> => {
             let saved = false;
             try {
-                const rejection = await this.systemUserSaveRejection();
+                const rejection = await this.systemUserRejection(this.IsSaved ? 'update' : 'create');
                 if (rejection) {
                     return this.refuse(rejection, 'save');
                 }
@@ -221,34 +232,84 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         return refusal;
     }
 
-    /**
-     * The system-user checks for a save, on the role set as stored in the database (the cached one
-     * lags a role assigned a moment ago): a `Deny` on a role the system user holds; an edit that
-     * strips its last `Allow`; and a transaction group holding this and another guarded write that
-     * concerns it. An insert that restricts nothing needs none of these and reads nothing, which
-     * keeps reconciliation's bulk inserts free. A read that fails refuses the save.
-     */
-    private async systemUserSaveRejection(): Promise<string | null> {
+    /** The system-user checks for this object's save or delete, as it is called. A read that fails refuses the write. */
+    private async systemUserRejection(type: BaseEntityResult['Type']): Promise<string | null> {
         this.pendingGroupWrite = null;
-        const restricting = IsRestrictingFieldRuleAnyCase(this);
-        if (!this.IsSaved && !restricting) {
+        const write = this.captureWrite(type);
+        if (!MJEntityFieldPermissionEntityServer.canTakeAccess(write)) {
             return null;
         }
         try {
-            const systemUser = await LoadStoredSystemUser(this.RunViewProviderToUse);
-            const prior = this.IsSaved ? this.priorBinding() : null;
-            const concerns = UserHoldsRole(systemUser, this.RoleID) || (prior === null && this.IsSaved) || UserHoldsRole(systemUser, prior?.RoleID);
-            const groupRefusal = this.groupRefusal(concerns);
-            if (groupRefusal) {
-                return groupRefusal;
-            }
-            if (restricting && UserHoldsRole(systemUser, this.RoleID)) {
-                return MJEntityFieldPermissionEntityServer.SystemUserRoleRejectionReason(this.RoleID, this, systemUser);
-            }
-            return this.IsSaved ? await this.systemUserEditLossReason(systemUser) : null;
+            return await this.storedStateRejection(write, (concerns) => this.groupRefusal(concerns));
         } catch (e) {
             return MJEntityFieldPermissionEntityServer.unverifiableMessage(e);
         }
+    }
+
+    /**
+     * The system-user checks again when the transaction group holding this write is submitted. Two
+     * groups queued at the same moment each pass them before either has written. The rule is captured
+     * here, where the write's SQL is fixed, so a later edit of this object does not change what is
+     * checked.
+     */
+    public override PrepareQueuedWriteCheck(result: BaseEntityResult): (() => Promise<boolean>) | null {
+        const write = this.captureWrite(result.Type);
+        if (!MJEntityFieldPermissionEntityServer.canTakeAccess(write)) {
+            return null;
+        }
+        return QueuedSystemUserGuardCheck({
+            Entity: this,
+            Result: result,
+            Place: this.pendingGroupWrite,
+            RejectionReason: (groupRule) => this.storedStateRejection(write, groupRule),
+            UnverifiableReason: MJEntityFieldPermissionEntityServer.unverifiableMessage,
+        });
+    }
+
+    /** The binding this object's save or delete leaves and the rule it stores, as they are now. */
+    private captureWrite(type: BaseEntityResult['Type']): RuleWrite {
+        const { ID, RoleID, EntityFieldID, ReadAccess, UpdateAccess, CreateAccess } = this;
+        return {
+            ID,
+            Prior: type === 'create' ? undefined : this.priorBinding(),
+            Next: type === 'delete' ? null : { RoleID, EntityFieldID, ReadAccess, UpdateAccess, CreateAccess },
+        };
+    }
+
+    /**
+     * Whether `write` can take access from anyone. An insert that restricts nothing cannot, so it is
+     * not checked and reads nothing, which keeps reconciliation's bulk inserts free.
+     */
+    private static canTakeAccess(write: RuleWrite): boolean {
+        return write.Prior !== undefined || IsRestrictingFieldRuleAnyCase(write.Next);
+    }
+
+    /**
+     * The system-user checks for `write`, on the role set as stored in the database (the cached one
+     * lags a role assigned a moment ago): a transaction group holding this and another guarded write
+     * that concerns the system user; a `Deny` on a role it holds; and an edit or a delete that strips
+     * its last `Allow`. Throws when the role set cannot be read.
+     */
+    private async storedStateRejection(write: RuleWrite, groupRule: GuardedGroupRule): Promise<string | null> {
+        const { Prior: prior, Next: next } = write;
+        const systemUser = await LoadStoredSystemUser(this.RunViewProviderToUse);
+        const takesNextRole = UserHoldsRole(systemUser, next?.RoleID);
+        const groupRefusal = groupRule(prior === null || takesNextRole || UserHoldsRole(systemUser, prior?.RoleID));
+        if (groupRefusal) {
+            return groupRefusal;
+        }
+        if (next && takesNextRole && IsRestrictingFieldRuleAnyCase(next)) {
+            return MJEntityFieldPermissionEntityServer.SystemUserRoleRejectionReason(next.RoleID, next, systemUser);
+        }
+        if (prior === undefined) {
+            return null;
+        }
+        if (prior === null) {
+            return UNDETERMINED_PRIOR_BINDING_MESSAGE;
+        }
+        return next
+            ? this.systemUserEditLossReason(write.ID, prior, next, systemUser)
+            : this.systemUserDeleteLossReason(write.ID, prior, systemUser);
     }
 
     /** The refusal when the system user's field access cannot be checked because a read failed. */
@@ -277,7 +338,7 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         const executeDelete = async (): Promise<boolean> => {
             let deleted = false;
             try {
-                const rejection = await this.systemUserDeleteRejection();
+                const rejection = await this.systemUserRejection('delete');
                 if (rejection) {
                     return this.refuse(rejection, 'delete');
                 }
@@ -308,20 +369,6 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         }
     }
 
-    /** The system-user checks for a delete, on the role set as stored in the database. */
-    private async systemUserDeleteRejection(): Promise<string | null> {
-        this.pendingGroupWrite = null;
-        try {
-            const systemUser = await LoadStoredSystemUser(this.RunViewProviderToUse);
-            const prior = this.priorBinding();
-            const concerns = prior === null || UserHoldsRole(systemUser, prior.RoleID);
-            const groupRefusal = this.groupRefusal(concerns);
-            return groupRefusal ?? (await this.systemUserDeleteLossReason(systemUser));
-        } catch (e) {
-            return MJEntityFieldPermissionEntityServer.unverifiableMessage(e);
-        }
-    }
-
     /** Rewrites each Access value to its canonical spelling; unrecognized values are left for validation to report. */
     private normalizeAccessSpellings(): void {
         for (const verb of FieldPermissionAccessVerbs) {
@@ -348,7 +395,7 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
     }
 
     /**
-     * Why the pending EDIT would leave the system user short of its entity-level access, or null.
+     * Why an EDIT would leave the system user short of its entity-level access, or null.
      *
      * An edit that changes `RoleID` or `EntityFieldID` MOVES the rule: it is a delete from the
      * target it leaves as well as an insert into the one it joins. Judging only the destination
@@ -356,71 +403,68 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
      * re-point that row at a role the system user does not hold, and the cheap exit on the NEW
      * role waved it through. So both targets are evaluated:
      *
-     * - **the destination field**, with this row's new values projected in, whenever the system
+     * - **the destination field**, with the row's new values projected in, whenever the system
      *   user holds the new role — or, when the field is unchanged, the old one (the row's old
      *   binding drops out of that same field's aggregate);
-     * - **the vacated field**, with this row removed, whenever the field itself changed and the
+     * - **the vacated field**, with the row removed, whenever the field itself changed and the
      *   system user holds the old role.
      *
      * The cheap exits are what keep the queries off ordinary permission administration: the
      * aggregation only consults rules bound to roles the user holds, so a change touching no such
      * role cannot move the system user's access at all.
      */
-    private async systemUserEditLossReason(systemUser: UserInfo | null): Promise<string | null> {
-        const prior = this.priorBinding();
-        if (!prior) {
-            return UNDETERMINED_PRIOR_BINDING_MESSAGE;
-        }
+    private async systemUserEditLossReason(
+        ruleID: string,
+        prior: RuleBinding,
+        next: NonNullable<RuleWrite['Next']>,
+        systemUser: UserInfo | null
+    ): Promise<string | null> {
         const holds = (roleID: string | null) => UserHoldsRole(systemUser, roleID);
-        const fieldMoved = !UUIDsEqual(prior.EntityFieldID, this.EntityFieldID);
-        const touchesDestination = holds(this.RoleID) || (!fieldMoved && holds(prior.RoleID));
+        const fieldMoved = !UUIDsEqual(prior.EntityFieldID, next.EntityFieldID);
+        const touchesDestination = holds(next.RoleID) || (!fieldMoved && holds(prior.RoleID));
         if (touchesDestination) {
-            const rejection = await this.projectedLossReason(this.EntityFieldID, true, systemUser);
+            const rejection = await this.projectedLossReason(next.EntityFieldID, ruleID, next, systemUser);
             if (rejection) {
                 return rejection;
             }
         }
         if (fieldMoved && holds(prior.RoleID)) {
-            return this.projectedLossReason(prior.EntityFieldID, false, systemUser);
+            return this.projectedLossReason(prior.EntityFieldID, ruleID, null, systemUser);
         }
         return null;
     }
 
-    /** Why deleting this row would leave the system user short of its entity-level access, or null. */
-    private async systemUserDeleteLossReason(systemUser: UserInfo | null): Promise<string | null> {
-        const prior = this.priorBinding();
-        if (!prior) {
-            return UNDETERMINED_PRIOR_BINDING_MESSAGE;
-        }
+    /** Why deleting a rule would leave the system user short of its entity-level access, or null. */
+    private async systemUserDeleteLossReason(ruleID: string, prior: RuleBinding, systemUser: UserInfo | null): Promise<string | null> {
         if (!UserHoldsRole(systemUser, prior.RoleID)) {
             return null;
         }
-        return this.projectedLossReason(prior.EntityFieldID, false, systemUser);
+        return this.projectedLossReason(prior.EntityFieldID, ruleID, null, systemUser);
     }
 
     /**
-     * Projects one field's stored rules with this row's change applied and asks whether the
+     * Projects one field's stored rules with one rule's change applied and asks whether the
      * system user keeps its access there.
      *
      * @param entityFieldID the field whose aggregate to evaluate
-     * @param includeThisRow true to project this row in with its CURRENT values (it is on this
-     *                       field after the change); false to project it out (it is leaving)
+     * @param ruleID the rule being changed
+     * @param next the changed rule, projected in when it is on this field after the change; null to
+     *             project it out because it is leaving
      * @param systemUser the system user with its role set as stored
      */
-    private async projectedLossReason(entityFieldID: string | null, includeThisRow: boolean, systemUser: UserInfo | null): Promise<string | null> {
+    private async projectedLossReason(
+        entityFieldID: string | null,
+        ruleID: string,
+        next: FieldPermissionRuleForRole | null,
+        systemUser: UserInfo | null
+    ): Promise<string | null> {
         const target = this.resolveTargetByFieldID(entityFieldID);
         if (!target) {
             return null;
         }
         const current = await this.loadCurrentRules(target.Field.ID);
-        const others: FieldPermissionRuleForRole[] = current.filter((r) => !UUIDsEqual(r.ID, this.ID));
-        const projected = includeThisRow
-            ? [
-                  ...others,
-                  { RoleID: this.RoleID, ReadAccess: this.ReadAccess, UpdateAccess: this.UpdateAccess, CreateAccess: this.CreateAccess },
-              ]
-            : others;
-        return SystemUserFieldAccessLossReason(target.Entity, target.Field, projected, systemUser);
+        const others: FieldPermissionRuleForRole[] = current.filter((r) => !UUIDsEqual(r.ID, ruleID));
+        return SystemUserFieldAccessLossReason(target.Entity, target.Field, next ? [...others, next] : others, systemUser);
     }
 
     /**

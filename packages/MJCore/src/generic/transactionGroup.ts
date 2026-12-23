@@ -37,6 +37,13 @@ export class TransactionItem {
      * the group's transaction holds until it commits or rolls back.
      */
     public CheckBeforeSubmit?: () => Promise<boolean>;
+    /**
+     * The entity's own check on a queued save or delete ({@link BaseEntity.PrepareQueuedWriteCheck}).
+     * It works like {@link CheckBeforeSubmit}, but every item's entity check runs before any item's
+     * `CheckBeforeSubmit`. A lock an entity check takes is then always taken before the row locks of
+     * the other checks, whatever the order of the items, so the two kinds of lock cannot deadlock.
+     */
+    public EntityCheckBeforeSubmit?: () => Promise<boolean>;
 
     public get Vars(): any {
         return this._vars;
@@ -568,28 +575,35 @@ export abstract class TransactionGroupBase {
     }
 
     /**
-     * Runs every item's {@link TransactionItem.CheckBeforeSubmit} inside the open group transaction.
-     * Every check runs even after one returns `false`, so each rejected item reports its own reason.
-     * A check that throws stops here: the error (for example a lost connection or a deadlock during
+     * Runs every item's {@link TransactionItem.EntityCheckBeforeSubmit}, and when they all pass every
+     * item's {@link TransactionItem.CheckBeforeSubmit}, inside the open group transaction.
+     * Every check of a kind runs even after one returns `false`, so each rejected item reports its own
+     * reason. A check that throws stops here: the error (for example a lost connection or a deadlock during
      * the locked read) usually leaves the transaction unusable, so it goes to `Submit()`'s failure
      * path, which rolls back and fails every item with that error.
      *
      * @returns `true` when every check passed (or no item has one)
      */
     private async checkPendingTransactions(): Promise<boolean> {
-        let allPassed = true;
-        for (const pending of this._pendingTransactions) {
-            if (pending.CheckBeforeSubmit && !(await pending.CheckBeforeSubmit())) {
-                allPassed = false;
+        for (const kind of ['EntityCheckBeforeSubmit', 'CheckBeforeSubmit'] as const) {
+            let allPassed = true;
+            for (const pending of this._pendingTransactions) {
+                const check = pending[kind];
+                if (check && !(await check.call(pending))) {
+                    allPassed = false;
+                }
+            }
+            if (!allPassed) {
+                return false;
             }
         }
-        return allPassed;
+        return true;
     }
 
     /**
-     * Fails every item of a group that a {@link TransactionItem.CheckBeforeSubmit} rejected before
-     * any statement ran. Items whose check failed keep the reason the check recorded; the others
-     * are told the group was rolled back because of another item.
+     * Fails every item of a group that a pre-submit check rejected before any statement ran. Items
+     * whose check failed keep the reason the check recorded; the others are told the group was rolled
+     * back because of another item.
      *
      * Each callback is called exactly once: one that throws is logged and the rest still run, so
      * the error never reaches `Submit()`'s outer failure path, which would call them all again.

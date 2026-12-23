@@ -9433,6 +9433,28 @@ export abstract class BaseEntity<T = unknown> {
         return false;
     }
 
+    /**
+     * Extension point for an entity whose rules must hold when a `TransactionGroup` is submitted, not
+     * only when the write is queued into it. A database provider calls this as it queues a save or
+     * delete of this entity. The returned function runs at `Submit()`, inside the group's database
+     * transaction and before any of its statements, so a lock it takes there is held until the group
+     * commits or rolls back.
+     *
+     * The write's SQL is fixed when it is queued. Capture the values the check needs before
+     * returning, because this object may change before the group is submitted.
+     *
+     * To refuse the write, the returned function records the reason on `result` and resolves
+     * `false`; the whole group is then rolled back. An error it throws fails the group too.
+     *
+     * An override in a class whose parent also overrides this must run the parent's check as well.
+     *
+     * @param _result the queued write's result; its `Type` says whether the write creates, updates or deletes
+     * @returns the check to run at submit, or `null` (the default) when there is none
+     */
+    public PrepareQueuedWriteCheck(_result: BaseEntityResult): (() => Promise<boolean>) | null {
+        return null;
+    }
+
     public Validate(): ValidationResult  {
         if (this._isValidating) {
             const emptyResult = new ValidationResult();

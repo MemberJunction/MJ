@@ -2806,6 +2806,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                     // ---- Transaction Group path ----
                     // Captured before GenerateSaveSQL, matching the direct path, which checks
                     // before it generates the update.
+                    const entityCheck = entity.PrepareQueuedWriteCheck(entityResult);
                     const concurrencyCheck = bNewRecord
                         ? null
                         : this.PrepareQueuedUpdateConcurrencyCheck(entity, user, options, entityResult);
@@ -2912,6 +2913,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                                 groupAssignedFields = [];
                             }
                         };
+                    }
+                    if (entityCheck) {
+                        txItem.EntityCheckBeforeSubmit = entityCheck;
                     }
                     if (concurrencyCheck) {
                         txItem.CheckBeforeSubmit = concurrencyCheck;
@@ -3183,43 +3187,46 @@ export abstract class DatabaseProviderBase extends ProviderBase {
                 }
                 extraData.entityName = entity.EntityInfo.Name;
 
-                entity.TransactionGroup.AddTransaction(
-                    new TransactionItem(
-                        entity,
-                        'Delete',
-                        sqlDetails.literalSQL ?? sqlDetails.fullSQL,
-                        sqlDetails.literalSQL ? null : (sqlDetails.parameters ?? null),
-                        extraData,
-                        (transactionResult: Record<string, unknown>, success: boolean) => {
-                            entityResult.EndedAt = new Date();
-                            if (success && transactionResult) {
-                                // Same key check as the direct path, through the provider's own override
-                                // (PostgreSQL accepts its legacy `_result_id` shape there).
-                                if (!this.ValidateDeleteResult(entity, [transactionResult], entityResult)) {
-                                    entityResult.Success = false;
-                                    throw new Error(
-                                        entityResult.Message ||
-                                            `Failed to delete ${entity.EntityInfo.Name}: record not found or primary key mismatch`,
-                                    );
-                                }
-                                CrossEntityPolicyEngine.Instance.NotifyEntityMutated(this, entity, 'Delete');
-                                this.OnAfterDeleteExecute(entity, user, options);
-                                entityResult.NewValues = this.MapTransactionResultToNewValues(transactionResult);
-                                entityResult.Success = true;
-                            } else {
+                const txItem = new TransactionItem(
+                    entity,
+                    'Delete',
+                    sqlDetails.literalSQL ?? sqlDetails.fullSQL,
+                    sqlDetails.literalSQL ? null : (sqlDetails.parameters ?? null),
+                    extraData,
+                    (transactionResult: Record<string, unknown>, success: boolean) => {
+                        entityResult.EndedAt = new Date();
+                        if (success && transactionResult) {
+                            // Same key check as the direct path, through the provider's own override
+                            // (PostgreSQL accepts its legacy `_result_id` shape there).
+                            if (!this.ValidateDeleteResult(entity, [transactionResult], entityResult)) {
                                 entityResult.Success = false;
-                                if (!entityResult.Message) {
-                                    // TransactionGroupBase.Submit() logs the original.
-                                    if (transactionResult instanceof Error) {
-                                        this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
-                                    } else {
-                                        entityResult.Message = 'Transaction failed to commit';
-                                    }
+                                throw new Error(
+                                    entityResult.Message ||
+                                        `Failed to delete ${entity.EntityInfo.Name}: record not found or primary key mismatch`,
+                                );
+                            }
+                            CrossEntityPolicyEngine.Instance.NotifyEntityMutated(this, entity, 'Delete');
+                            this.OnAfterDeleteExecute(entity, user, options);
+                            entityResult.NewValues = this.MapTransactionResultToNewValues(transactionResult);
+                            entityResult.Success = true;
+                        } else {
+                            entityResult.Success = false;
+                            if (!entityResult.Message) {
+                                // TransactionGroupBase.Submit() logs the original.
+                                if (transactionResult instanceof Error) {
+                                    this.setCallerSafeWriteFailure(entityResult, transactionResult, entity, user, 'delete', true);
+                                } else {
+                                    entityResult.Message = 'Transaction failed to commit';
                                 }
                             }
-                        },
-                    ),
+                        }
+                    },
                 );
+                const entityCheck = entity.PrepareQueuedWriteCheck(entityResult);
+                if (entityCheck) {
+                    txItem.EntityCheckBeforeSubmit = entityCheck;
+                }
+                entity.TransactionGroup.AddTransaction(txItem);
                 return true;
             } else {
                 // ---- Direct execution path ----
