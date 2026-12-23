@@ -147,9 +147,9 @@ describe('MJTestSuiteFormComponentExtended persistence & parity fixes', () => {
     expect(form.GetMemberRubricBadgeLabel({ TestID: 't-inherit' } as BadgeRow)).toBe('No Rubric');
   });
 
-  it('restores validated suite form preferences from UserInfoEngine (PR-7)', () => {
+  it('restores validated suite form preferences from UserInfoEngine without overriding default overview tab (PR-7)', () => {
     getSettingSpy.mockReturnValue(JSON.stringify({
-      activeTab: 'config-json',
+      activeTab: 'compare',
       cohortFilter: 'HeldOut',
       analyticsView: 'matrix',
       filtersCollapsed: true,
@@ -162,7 +162,7 @@ describe('MJTestSuiteFormComponentExtended persistence & parity fixes', () => {
     form.RestoreSuiteFormPrefs();
 
     expect(getSettingSpy).toHaveBeenCalledWith(TEST_SUITE_FORM_PREFS_KEY);
-    expect(form.ActiveTab).toBe('config-json');
+    expect(form.ActiveTab).toBe('overview');
     expect(form.CohortFilter).toBe('HeldOut');
     expect(form.AnalyticsView).toBe('matrix');
     expect(form.FiltersCollapsed).toBe(true);
@@ -550,7 +550,7 @@ describe('MJTestSuiteFormComponentExtended PR-4, PR-6, PR-8, PR-11 regressions',
       ShowShortcuts: false,
     });
     restored.RestoreSuiteFormPrefs();
-    expect(restored.ActiveTab).toBe('analytics');
+    expect(restored.ActiveTab).toBe('overview');
     expect(restored.CohortFilter).toBe('HeldOut');
     expect(restored.AnalyticsView).toBe('matrix');
     expect(restored.AnalyticsTimeRange).toBe('90d');

@@ -1329,7 +1329,6 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
   }
 
   public RestoreSuiteFormPrefs(): void {
-    const validTabs = new Set(['overview', 'rubric', 'tests', 'runs', 'analytics', 'compare', 'config-json']);
     const validCohorts = new Set<SuiteCohortFilter>(['All', 'Active', 'HeldOut', 'Calibration']);
     const validViews = new Set(['summary', 'matrix', 'chart']);
     const validRanges = new Set(['7d', '30d', '90d', 'all']);
@@ -1339,9 +1338,7 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
         return;
       }
       const parsed = JSON.parse(raw) as Record<string, unknown>;
-      if (typeof parsed['activeTab'] === 'string' && validTabs.has(parsed['activeTab'])) {
-        this.ActiveTab = parsed['activeTab'];
-      }
+      // Deliberately do NOT restore activeTab globally — opening any Test Suite should land on Overview cleanly.
       if (typeof parsed['cohortFilter'] === 'string' && validCohorts.has(parsed['cohortFilter'] as SuiteCohortFilter)) {
         this.CohortFilter = parsed['cohortFilter'] as SuiteCohortFilter;
       }
@@ -1377,7 +1374,6 @@ export class MJTestSuiteFormComponentExtended extends MJTestSuiteFormComponent i
       UserInfoEngine.Instance.SetSettingDebounced(
         TEST_SUITE_FORM_PREFS_KEY,
         JSON.stringify({
-          activeTab: this.ActiveTab,
           cohortFilter: this.CohortFilter,
           analyticsView: this.AnalyticsView,
           filtersCollapsed: this.FiltersCollapsed,
