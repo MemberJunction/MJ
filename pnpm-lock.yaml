@@ -16201,6 +16201,9 @@ importers:
       react-native-webview:
         specifier: 13.15.0
         version: 13.15.0(react-native@0.81.5(@babel/core@7.29.7)(@types/react@19.2.13)(react@19.1.0))(react@19.1.0)
+      rxjs:
+        specifier: ^7.8.2
+        version: 7.8.2
       uuid:
         specifier: 13.0.1
         version: 13.0.1

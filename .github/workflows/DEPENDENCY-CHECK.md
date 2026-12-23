@@ -13,8 +13,7 @@ The `dependency-check.yml` workflow runs on every pull request and checks for:
 ## When It Runs
 
 - Automatically on every PR to the `next` branch
-- Only when TypeScript files or package.json files are modified
-- Can be manually triggered via workflow_dispatch
+- Only when the PR changes a JavaScript or TypeScript file, a `package.json`, the lockfile, `pnpm-workspace.yaml`, `knip.json` or the workflow itself
 
 ## What Happens
 
@@ -22,7 +21,7 @@ The `dependency-check.yml` workflow runs on every pull request and checks for:
 2. Generates a report of dependency issues
 3. Posts a comment on the PR with the results
 4. Uploads the full report as an artifact
-5. **⚠️ BLOCKS the PR** if missing dependencies are found (configuration hints are allowed)
+5. **⚠️ BLOCKS the PR** if missing dependencies are found (configuration hints are allowed) or if Knip does not finish
 
 ## How to Fix Issues
 
@@ -72,9 +71,11 @@ npm install
 
 ## Local Testing
 
-Test dependency issues locally before pushing:
+Test dependency issues locally before pushing. Knip needs about 8 GB of memory for this repository, which is more than Node allows by default, so raise the limit first:
 
 ```bash
+export NODE_OPTIONS=--max-old-space-size=12288
+
 # Check for missing dependencies only
 npm run deps:missing
 
@@ -144,14 +145,27 @@ This workflow catches missing dependencies **before** they break consuming proje
 If Knip incorrectly reports an issue:
 
 1. Check if it's a type-only import - these may not be detected
-2. Add to `ignoreDependencies` in `knip.json`
+2. Add it to `ignoreDependencies` of that package, under `workspaces` in `knip.json`, with a comment that gives the reason
 3. Verify the package is actually used (not dead code)
+
+### Knip Does Not Finish
+
+The check fails when Knip exits with a code other than 0 (no issues) or 1 (issues found), and when it exits with 1 but reports no issue. The log of the Knip step shows the error.
+
+Exit codes 134 and 137 usually mean that Knip ran out of memory. Its memory use grows with the source code: a complete run needed about 8 GB in December 2026.
+
+1. Raise `NODE_OPTIONS` in the Knip step of `dependency-check.yml`. It allows 12 GB, and the runner has 16 GB.
+2. If that is not enough, add `--isolate-workspaces` to the Knip command. Knip then analyzes one package at a time and needs less than half of the memory. It also skips root files that only packages import, so list those files in `knip.json`:
+
+   ```json
+   "workspaces": { ".": { "entry": ["vitest.shared.ts", "vitest.dom.shared.ts", "vitest.dom.setup.ts"] } }
+   ```
 
 ### Performance
 
 If Knip is too slow:
 
-1. Check the `paths` filter in `dependency-check.yml`
+1. Check the file filter in the `changes` job of `dependency-check.yml`
 2. Limit to specific workspaces in `knip.json`
 3. Increase the workflow timeout (currently 15 minutes)
 
