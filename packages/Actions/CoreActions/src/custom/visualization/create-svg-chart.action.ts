@@ -83,15 +83,15 @@ export class CreateSVGChartAction extends BaseAction {
             const showLegend = showLegendParam ? this.ensureString(showLegendParam, 'ShowLegend').toLowerCase() === 'true' : false;
 
             const option = BuildEChartsOption({
-                chartType: chartType as (typeof validTypes)[number],
-                data,
-                branding,
-                title,
-                xAxisLabel,
-                yAxisLabel,
-                showGrid,
-                showLegend,
-                interactive: false,
+                ChartType: chartType as (typeof validTypes)[number],
+                Data: data,
+                Branding: branding,
+                Title: title,
+                XAxisLabel: xAxisLabel,
+                YAxisLabel: yAxisLabel,
+                ShowGrid: showGrid,
+                ShowLegend: showLegend,
+                Interactive: false,
             });
 
             const svg = this.renderEChartsSvg(option, width, height);

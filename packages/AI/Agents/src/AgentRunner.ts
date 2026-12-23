@@ -25,6 +25,7 @@ import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageForma
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
 import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
+import { ResolvePayloadArtifactTypeID, SerializePayloadForArtifactType } from './payload-artifact-extractors';
 import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
@@ -283,154 +284,6 @@ export class AgentRunner {
 
     /** Artifact type for structured research report payloads containing `{ report: { html } }`. */
     private static readonly RESEARCH_CONTENT_ARTIFACT_TYPE_ID = 'a7b8c9d0-e1f2-3a4b-5c6d-7e8f9a0b1c2d';
-    private static readonly SVG_IMAGE_ARTIFACT_TYPE_ID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
-    private static readonly CHART_ARTIFACT_TYPE_ID = 'c4a7e1b2-8d3f-4a9e-b12c-6f8e3d9a0c11';
-
-    /**
-     * Extracts a canonical interactive ECharts chart spec (`{ engine: 'echarts', title?, option }`)
-     * from an agent payload when present (checking `chart`, `echartsOption`, `chartOption`, `option`,
-     * or nested objects up to depth 3).
-     */
-    private static extractPayloadEChartsSpec(payload: unknown): Record<string, unknown> | null {
-        const isPlainObj = (v: unknown): v is Record<string, unknown> =>
-            typeof v === 'object' && v !== null && !Array.isArray(v);
-
-        const isOptionObj = (v: unknown): v is Record<string, unknown> =>
-            isPlainObj(v) && 'series' in v && v.series != null;
-
-        const wrapSpec = (option: Record<string, unknown>, title?: unknown): Record<string, unknown> => {
-            const optionTitle = isPlainObj(option.title)
-                ? option.title.text
-                : Array.isArray(option.title) && isPlainObj(option.title[0])
-                    ? option.title[0].text
-                    : undefined;
-            const resolvedTitle =
-                typeof title === 'string' && title.trim()
-                    ? title.trim()
-                    : typeof optionTitle === 'string' && optionTitle.trim()
-                        ? optionTitle.trim()
-                        : undefined;
-            return {
-                engine: 'echarts',
-                ...(resolvedTitle ? { title: resolvedTitle } : {}),
-                option,
-            };
-        };
-
-        const matchObject = (obj: Record<string, unknown>): Record<string, unknown> | null => {
-            if (obj.engine === 'echarts' && isOptionObj(obj.option)) {
-                return wrapSpec(obj.option, obj.title);
-            }
-            if (isPlainObj(obj.chart) && isOptionObj(obj.chart.option)) {
-                return wrapSpec(obj.chart.option, obj.chart.title ?? obj.title);
-            }
-            if (isOptionObj(obj.echartsOption)) {
-                return wrapSpec(obj.echartsOption, obj.title);
-            }
-            if (isOptionObj(obj.chartOption)) {
-                return wrapSpec(obj.chartOption, obj.title);
-            }
-            if (isOptionObj(obj.option)) {
-                return wrapSpec(obj.option, obj.title);
-            }
-            if (isOptionObj(obj)) {
-                return wrapSpec(obj, isPlainObj(obj.title) ? obj.title.text : obj.title);
-            }
-            return null;
-        };
-
-        if (!isPlainObj(payload)) {
-            return null;
-        }
-        const topMatch = matchObject(payload);
-        if (topMatch) {
-            return topMatch;
-        }
-
-        const visited = new WeakSet<object>();
-        const walk = (node: Record<string, unknown>, depth: number): Record<string, unknown> | null => {
-            if (depth > 3 || visited.has(node)) return null;
-            visited.add(node);
-            for (const value of Object.values(node)) {
-                if (isPlainObj(value)) {
-                    const found = matchObject(value);
-                    if (found) return found;
-                }
-            }
-            for (const value of Object.values(node)) {
-                if (isPlainObj(value)) {
-                    const nested = walk(value, depth + 1);
-                    if (nested) return nested;
-                }
-            }
-            return null;
-        };
-
-        return walk(payload, 0);
-    }
-
-    /**
-     * Extracts raw SVG markup from infographic/SVG payloads when present.
-     * Checks canonical paths (`infographic.svg`, `svg`) first, then walks nested objects/arrays
-     * up to depth 4 so custom keys like `chartSvg` or `actionsChart.svg` still persist as clean SVG.
-     */
-    private static extractPayloadSvg(payload: unknown): string | null {
-        const isSvgString = (value: unknown): string | null => {
-            if (typeof value !== 'string') {
-                return null;
-            }
-            const trimmed = value.trim();
-            return trimmed.includes('<svg') && trimmed.includes('</svg>') ? trimmed : null;
-        };
-
-        const directString = isSvgString(payload);
-        if (directString) {
-            return directString;
-        }
-        if (typeof payload !== 'object' || payload === null) {
-            return null;
-        }
-
-        if (!Array.isArray(payload)) {
-            const obj = payload as Record<string, unknown>;
-            const infographic =
-                typeof obj.infographic === 'object' && obj.infographic !== null && !Array.isArray(obj.infographic)
-                    ? (obj.infographic as Record<string, unknown>)
-                    : undefined;
-            const preferred = isSvgString(infographic?.svg) ?? isSvgString(obj.svg);
-            if (preferred) {
-                return preferred;
-            }
-        }
-
-        const visited = new WeakSet<object>();
-        const walk = (node: unknown, depth: number): string | null => {
-            if (depth > 4 || typeof node !== 'object' || node === null) {
-                return null;
-            }
-            if (visited.has(node)) {
-                return null;
-            }
-            visited.add(node);
-
-            const values = Array.isArray(node) ? node : Object.values(node as Record<string, unknown>);
-            for (const value of values) {
-                const match = isSvgString(value);
-                if (match) {
-                    return match;
-                }
-            }
-            for (const value of values) {
-                const nested = walk(value, depth + 1);
-                if (nested) {
-                    return nested;
-                }
-            }
-            return null;
-        };
-
-        return walk(payload, 0);
-    }
 
     /**
      * Max length of `MJ: Artifacts.Name` (`nvarchar(255)`).
@@ -2382,21 +2235,8 @@ export class AgentRunner {
 
             const resolvedArtifactTypeId =
                 artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider);
-            const extractedSvg =
-                resolvedArtifactTypeId && UUIDsEqual(resolvedArtifactTypeId, AgentRunner.SVG_IMAGE_ARTIFACT_TYPE_ID)
-                    ? AgentRunner.extractPayloadSvg(payload)
-                    : null;
-            const extractedChartSpec =
-                resolvedArtifactTypeId && UUIDsEqual(resolvedArtifactTypeId, AgentRunner.CHART_ARTIFACT_TYPE_ID)
-                    ? AgentRunner.extractPayloadEChartsSpec(payload)
-                    : null;
-
-            // Serialize the payload canonically once — used for both dedup check and version creation.
-            // SVG Image artifacts store raw SVG markup directly so SvgArtifactViewerPlugin renders them.
-            // Chart artifacts store the canonical `{ engine: 'echarts', title?, option }` JSON directly.
-            const serializedContent =
-                extractedSvg
-                ?? (extractedChartSpec ? SerializeCanonicalJson(extractedChartSpec) : SerializeCanonicalJson(payload));
+            const { SerializedContent: serializedContent, ChartTitle: chartTitle } =
+                SerializePayloadForArtifactType(payload, resolvedArtifactTypeId);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.
@@ -2443,7 +2283,6 @@ export class AgentRunner {
             const synthesisRecord = (typeof payloadRecord?.synthesis === 'object' && payloadRecord.synthesis !== null && !Array.isArray(payloadRecord.synthesis))
                 ? (payloadRecord.synthesis as AgentRunnerJsonObject)
                 : undefined;
-            const chartTitle = typeof extractedChartSpec?.title === 'string' ? extractedChartSpec.title : undefined;
             const payloadName = AgentRunner.safeDirectiveText(
                 payloadRecord?.title ?? payloadRecord?.name ?? payloadRecord?.savedQueryName ?? reportRecord?.name ?? chartTitle,
                 AgentRunner.ARTIFACT_NAME_MAX_LENGTH
@@ -3040,16 +2879,17 @@ export class AgentRunner {
             ? (payloadObj.report as AgentRunnerJsonObject)
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
-        const hasInfographicSvg = AgentRunner.extractPayloadSvg(payloadObj) !== null;
-        const hasInteractiveChart = !hasInfographicSvg && AgentRunner.extractPayloadEChartsSpec(payloadObj) !== null;
-        artifact.TypeID = payloadArtifactTypeID
-            || (hasInteractiveChart ? AgentRunner.CHART_ARTIFACT_TYPE_ID : undefined)
-            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
-            || (hasReportHtml
-                ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID
-                : hasInfographicSvg
-                  ? AgentRunner.SVG_IMAGE_ARTIFACT_TYPE_ID
-                  : AgentRunner.JSON_ARTIFACT_TYPE_ID);
+        const agentDefaultTypeId = agent
+            ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID)
+            : undefined;
+        artifact.TypeID = ResolvePayloadArtifactTypeID(
+            payloadObj,
+            payloadArtifactTypeID,
+            agentDefaultTypeId,
+            hasReportHtml,
+            AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID,
+            AgentRunner.JSON_ARTIFACT_TYPE_ID
+        );
 
         artifact.UserID = contextUser.ID;
         artifact.EnvironmentID = (contextUser as UserInfoWithEnvironment).EnvironmentID || MJEnvironmentEntityExtended.DefaultEnvironmentID;

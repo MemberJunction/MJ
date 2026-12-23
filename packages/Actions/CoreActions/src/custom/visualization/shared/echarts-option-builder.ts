@@ -3,24 +3,24 @@ import { Branding } from './svg-types';
 import { GetPalette, GetColorForIndex } from './svg-theming';
 
 export interface ChartDataPoint {
-    label?: string;
-    x?: number | string;
-    y?: number;
-    value?: number;
-    color?: string;
+    Label?: string;
+    X?: number | string;
+    Y?: number;
+    Value?: number;
+    Color?: string;
 }
 
 export interface BuildEChartsOptionParams {
-    chartType: 'bar' | 'line' | 'pie' | 'scatter' | 'area';
-    data: ChartDataPoint[];
-    branding: Branding;
-    title: string;
-    xAxisLabel: string;
-    yAxisLabel: string;
-    showGrid: boolean;
-    showLegend: boolean;
+    ChartType: 'bar' | 'line' | 'pie' | 'scatter' | 'area';
+    Data: ChartDataPoint[];
+    Branding: Branding;
+    Title: string;
+    XAxisLabel: string;
+    YAxisLabel: string;
+    ShowGrid: boolean;
+    ShowLegend: boolean;
     /** When true, omits hardcoded background/text colors and enables interactive hover tooltips for browser rendering. */
-    interactive: boolean;
+    Interactive: boolean;
 }
 
 /** Unquoted font stack so serialized SVG/JSON attributes never contain HTML-escaped quotes. */
@@ -117,11 +117,11 @@ export function NormalizeChartData(
         const resolvedColor = resolveColor(rawColor);
         const xVal = typeof rawX === 'number' ? rawX : String(rawX ?? '');
         return {
-            label: String(rawX ?? ''),
-            x: xVal,
-            y: numY,
-            value: numY,
-            ...(resolvedColor ? { color: resolvedColor } : {}),
+            Label: String(rawX ?? ''),
+            X: xVal,
+            Y: numY,
+            Value: numY,
+            ...(resolvedColor ? { Color: resolvedColor } : {}),
         };
     });
 }
@@ -132,7 +132,17 @@ export function NormalizeChartData(
  * (`interactive: true`).
  */
 export function BuildEChartsOption(params: BuildEChartsOptionParams): EChartsOption {
-    const { chartType, data, branding, title, xAxisLabel, yAxisLabel, showGrid, showLegend, interactive } = params;
+    const {
+        ChartType: chartType,
+        Data: data,
+        Branding: branding,
+        Title: title,
+        XAxisLabel: xAxisLabel,
+        YAxisLabel: yAxisLabel,
+        ShowGrid: showGrid,
+        ShowLegend: showLegend,
+        Interactive: interactive,
+    } = params;
     const palette = GetPalette(branding.palette);
     const colors = palette.categorical;
     const axisTextColor = interactive ? undefined : '#374151';
@@ -225,10 +235,10 @@ function buildCartesianOption(
     const isNumericX =
         chartType !== 'bar' &&
         data.every(
-            (d) => typeof d.x === 'number' || (typeof d.x === 'string' && d.x.trim() !== '' && !Number.isNaN(Number(d.x)))
+            (d) => typeof d.X === 'number' || (typeof d.X === 'string' && d.X.trim() !== '' && !Number.isNaN(Number(d.X)))
         );
 
-    const labels = data.map((d, i) => d.label || String(d.x ?? i + 1));
+    const labels = data.map((d, i) => d.Label || String(d.X ?? i + 1));
     const rotateLabels = !isNumericX && (labels.length > 5 || labels.some((l) => l.length > 10));
 
     const gridTop = title ? 52 : 24;
@@ -292,9 +302,9 @@ function buildCartesianOption(
                 barMaxWidth: 52,
                 barCategoryGap: '28%',
                 data: data.map((d, i) => ({
-                    value: d.value ?? d.y ?? 0,
+                    value: d.Value ?? d.Y ?? 0,
                     itemStyle: {
-                        color: d.color || GetColorForIndex(i, branding.palette),
+                        color: d.Color || GetColorForIndex(i, branding.palette),
                         borderRadius: [5, 5, 0, 0],
                     },
                 })),
@@ -319,8 +329,8 @@ function buildCartesianOption(
     } else {
         const primaryColor = GetColorForIndex(0, branding.palette);
         const seriesData = isNumericX
-            ? data.map((d) => [typeof d.x === 'number' ? d.x : Number(d.x), d.y ?? d.value ?? 0])
-            : data.map((d) => d.y ?? d.value ?? 0);
+            ? data.map((d) => [typeof d.X === 'number' ? d.X : Number(d.X), d.Y ?? d.Value ?? 0])
+            : data.map((d) => d.Y ?? d.Value ?? 0);
 
         series = [
             {
@@ -371,12 +381,12 @@ function buildScatterOption(
     splitLineColor?: string
 ): EChartsOption {
     const points = data.map((d, i) => {
-        const xNum = typeof d.x === 'number' ? d.x : Number(d.x);
-        const yNum = d.y ?? d.value ?? 0;
+        const xNum = typeof d.X === 'number' ? d.X : Number(d.X);
+        const yNum = d.Y ?? d.Value ?? 0;
         return {
             value: [Number.isFinite(xNum) ? xNum : i, yNum],
             itemStyle: {
-                color: d.color || GetColorForIndex(0, branding.palette),
+                color: d.Color || GetColorForIndex(0, branding.palette),
                 opacity: 0.78,
             },
         };
@@ -431,12 +441,12 @@ function buildPieOption(
     showLegend: boolean,
     interactive: boolean
 ): EChartsOption {
-    const total = data.reduce((sum, d) => sum + Math.max(0, d.value ?? d.y ?? 0), 0);
+    const total = data.reduce((sum, d) => sum + Math.max(0, d.Value ?? d.Y ?? 0), 0);
     const pieData = data.map((d, i) => ({
-        name: d.label || String(d.x ?? `Item ${i + 1}`),
-        value: Math.max(0, d.value ?? d.y ?? 0),
+        name: d.Label || String(d.X ?? `Item ${i + 1}`),
+        value: Math.max(0, d.Value ?? d.Y ?? 0),
         itemStyle: {
-            color: d.color || GetColorForIndex(i, branding.palette),
+            color: d.Color || GetColorForIndex(i, branding.palette),
             ...(interactive ? {} : { borderColor: palette.background }),
             borderWidth: 2,
             borderRadius: 4,

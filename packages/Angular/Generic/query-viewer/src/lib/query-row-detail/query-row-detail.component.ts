@@ -131,8 +131,8 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
     public HideEmptyFields: boolean = true;
 
     private resizeListenersAttached = false;
-    private readonly boundMouseMove = (event: MouseEvent): void => this.onMouseMove(event);
-    private readonly boundMouseUp = (): void => this.onMouseUp();
+    private readonly boundMouseMove = (event: MouseEvent): void => this.OnMouseMove(event);
+    private readonly boundMouseUp = (): void => this.OnMouseUp();
     private destroy$ = new Subject<void>();
     private widthPersistSubject = new Subject<number>();
     private minWidth = 300;
@@ -415,7 +415,7 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
       return this.OnResizeStart(event);
     }
 
-    onMouseMove(event: MouseEvent): void {
+    public OnMouseMove(event: MouseEvent): void {
         if (!this.IsResizing) return;
 
         const containerRect = this.elementRef.nativeElement.parentElement?.getBoundingClientRect();
@@ -426,7 +426,12 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
         this.cdr.markForCheck();
     }
 
-    onMouseUp(): void {
+    /** @deprecated Use {@link OnMouseMove}. */
+    public onMouseMove(event: MouseEvent): void {
+        return this.OnMouseMove(event);
+    }
+
+    public OnMouseUp(): void {
         if (this.IsResizing) {
             this.IsResizing = false;
             document.body.style.cursor = '';
@@ -434,6 +439,11 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
             this.widthPersistSubject.next(this.PanelWidth);
         }
         this.detachResizeListeners();
+    }
+
+    /** @deprecated Use {@link OnMouseUp}. */
+    public onMouseUp(): void {
+        return this.OnMouseUp();
     }
 
     private attachResizeListeners(): void {

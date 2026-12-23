@@ -1,0 +1,215 @@
+import { UUIDsEqual } from '@memberjunction/global';
+import { SerializeCanonicalJson } from './artifact-reuse-path';
+
+/** Artifact type ID for raw SVG Image artifacts rendered by `SvgArtifactViewerPlugin`. */
+export const SVG_IMAGE_ARTIFACT_TYPE_ID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
+
+/** Artifact type ID for interactive Apache ECharts Chart artifacts rendered by `EChartsArtifactViewerPlugin`. */
+export const CHART_ARTIFACT_TYPE_ID = 'c4a7e1b2-8d3f-4a9e-b12c-6f8e3d9a0c11';
+
+/** Max recursion depth when locating an ECharts spec inside a nested agent payload object. */
+const MAX_CHART_WALK_DEPTH = 3;
+
+/** Max recursion depth when locating raw SVG markup inside a nested agent payload object or array. */
+const MAX_SVG_WALK_DEPTH = 4;
+
+/**
+ * Extracts a canonical interactive ECharts chart spec (`{ engine: 'echarts', title?, option }`)
+ * from an agent payload when present (checking `chart`, `echartsOption`, `chartOption`, `option`,
+ * or nested objects up to `MAX_CHART_WALK_DEPTH`).
+ */
+export function ExtractPayloadEChartsSpec(payload: unknown): Record<string, unknown> | null {
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+        typeof v === 'object' && v !== null && !Array.isArray(v);
+
+    const isOptionObj = (v: unknown): v is Record<string, unknown> =>
+        isPlainObj(v) && 'series' in v && v.series != null;
+
+    const wrapSpec = (option: Record<string, unknown>, title?: unknown): Record<string, unknown> => {
+        const optionTitle = isPlainObj(option.title)
+            ? option.title.text
+            : Array.isArray(option.title) && isPlainObj(option.title[0])
+                ? option.title[0].text
+                : undefined;
+        const resolvedTitle =
+            typeof title === 'string' && title.trim()
+                ? title.trim()
+                : typeof optionTitle === 'string' && optionTitle.trim()
+                    ? optionTitle.trim()
+                    : undefined;
+        return {
+            engine: 'echarts',
+            ...(resolvedTitle ? { title: resolvedTitle } : {}),
+            option,
+        };
+    };
+
+    const matchObject = (obj: Record<string, unknown>): Record<string, unknown> | null => {
+        if (obj.engine === 'echarts' && isOptionObj(obj.option)) {
+            return wrapSpec(obj.option, obj.title);
+        }
+        if (isPlainObj(obj.chart) && isOptionObj(obj.chart.option)) {
+            return wrapSpec(obj.chart.option, obj.chart.title ?? obj.title);
+        }
+        if (isOptionObj(obj.echartsOption)) {
+            return wrapSpec(obj.echartsOption, obj.title);
+        }
+        if (isOptionObj(obj.chartOption)) {
+            return wrapSpec(obj.chartOption, obj.title);
+        }
+        if (isOptionObj(obj.option)) {
+            return wrapSpec(obj.option, obj.title);
+        }
+        if (isOptionObj(obj)) {
+            return wrapSpec(obj, isPlainObj(obj.title) ? obj.title.text : obj.title);
+        }
+        return null;
+    };
+
+    if (!isPlainObj(payload)) {
+        return null;
+    }
+    const topMatch = matchObject(payload);
+    if (topMatch) {
+        return topMatch;
+    }
+
+    const visited = new WeakSet<object>();
+    const walk = (node: Record<string, unknown>, depth: number): Record<string, unknown> | null => {
+        if (depth > MAX_CHART_WALK_DEPTH || visited.has(node)) return null;
+        visited.add(node);
+        for (const value of Object.values(node)) {
+            if (isPlainObj(value)) {
+                const found = matchObject(value);
+                if (found) return found;
+            }
+        }
+        for (const value of Object.values(node)) {
+            if (isPlainObj(value)) {
+                const nested = walk(value, depth + 1);
+                if (nested) return nested;
+            }
+        }
+        return null;
+    };
+
+    return walk(payload, 0);
+}
+
+/**
+ * Extracts raw SVG markup from infographic/SVG payloads when present.
+ * Checks canonical paths (`infographic.svg`, `svg`) first, then walks nested objects/arrays
+ * up to `MAX_SVG_WALK_DEPTH` so custom keys like `chartSvg` or `actionsChart.svg` still persist cleanly.
+ */
+export function ExtractPayloadSvg(payload: unknown): string | null {
+    const isSvgString = (value: unknown): string | null => {
+        if (typeof value !== 'string') {
+            return null;
+        }
+        const trimmed = value.trim();
+        return trimmed.includes('<svg') && trimmed.includes('</svg>') ? trimmed : null;
+    };
+
+    const directString = isSvgString(payload);
+    if (directString) {
+        return directString;
+    }
+    if (typeof payload !== 'object' || payload === null) {
+        return null;
+    }
+
+    if (!Array.isArray(payload)) {
+        const obj = payload as Record<string, unknown>;
+        const infographic =
+            typeof obj.infographic === 'object' && obj.infographic !== null && !Array.isArray(obj.infographic)
+                ? (obj.infographic as Record<string, unknown>)
+                : undefined;
+        const preferred = isSvgString(infographic?.svg) ?? isSvgString(obj.svg);
+        if (preferred) {
+            return preferred;
+        }
+    }
+
+    const visited = new WeakSet<object>();
+    const walk = (node: unknown, depth: number): string | null => {
+        if (depth > MAX_SVG_WALK_DEPTH || typeof node !== 'object' || node === null) {
+            return null;
+        }
+        if (visited.has(node)) {
+            return null;
+        }
+        visited.add(node);
+
+        const values = Array.isArray(node) ? node : Object.values(node as Record<string, unknown>);
+        for (const value of values) {
+            const match = isSvgString(value);
+            if (match) {
+                return match;
+            }
+        }
+        for (const value of values) {
+            const nested = walk(value, depth + 1);
+            if (nested) {
+                return nested;
+            }
+        }
+        return null;
+    };
+
+    return walk(payload, 0);
+}
+
+export interface SerializedPayloadArtifact {
+    SerializedContent: string;
+    ChartTitle?: string;
+}
+
+/**
+ * Serializes an agent payload for artifact storage, unwrapping raw SVG for SVG Image artifacts
+ * and canonical `{ engine: 'echarts', title?, option }` JSON for Chart artifacts.
+ */
+export function SerializePayloadForArtifactType(
+    payload: unknown,
+    artifactTypeId: string | undefined
+): SerializedPayloadArtifact {
+    const extractedSvg =
+        artifactTypeId && UUIDsEqual(artifactTypeId, SVG_IMAGE_ARTIFACT_TYPE_ID)
+            ? ExtractPayloadSvg(payload)
+            : null;
+    const extractedChartSpec =
+        artifactTypeId && UUIDsEqual(artifactTypeId, CHART_ARTIFACT_TYPE_ID)
+            ? ExtractPayloadEChartsSpec(payload)
+            : null;
+
+    const SerializedContent =
+        extractedSvg
+        ?? (extractedChartSpec ? SerializeCanonicalJson(extractedChartSpec) : SerializeCanonicalJson(payload));
+    const ChartTitle = typeof extractedChartSpec?.title === 'string' ? extractedChartSpec.title : undefined;
+
+    return { SerializedContent, ChartTitle };
+}
+
+/**
+ * Resolves the target artifact type ID for a newly created payload artifact, prioritizing
+ * explicit payload type, interactive ECharts detection, agent default, research report HTML,
+ * raw SVG detection, and finally JSON fallback.
+ */
+export function ResolvePayloadArtifactTypeID(
+    payloadObj: Record<string, unknown>,
+    explicitTypeId: string | undefined,
+    agentDefaultTypeId: string | undefined,
+    hasReportHtml: boolean,
+    researchContentTypeId: string,
+    jsonTypeId: string
+): string {
+    const hasInfographicSvg = ExtractPayloadSvg(payloadObj) !== null;
+    const hasInteractiveChart = !hasInfographicSvg && ExtractPayloadEChartsSpec(payloadObj) !== null;
+    return explicitTypeId
+        || (hasInteractiveChart ? CHART_ARTIFACT_TYPE_ID : undefined)
+        || agentDefaultTypeId
+        || (hasReportHtml
+            ? researchContentTypeId
+            : hasInfographicSvg
+                ? SVG_IMAGE_ARTIFACT_TYPE_ID
+                : jsonTypeId);
+}

@@ -41,7 +41,9 @@ interface ComponentRow {
     Description?: string | null;
 }
 
+/** Default per-category match count when Limit is omitted, keeping LLM tool responses concise. */
 const DEFAULT_LIMIT = 10;
+/** Upper bound per source category to avoid oversized RunView queries and prompt token bloat. */
 const MAX_LIMIT = 25;
 
 /**

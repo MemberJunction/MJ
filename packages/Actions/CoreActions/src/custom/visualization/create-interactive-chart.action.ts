@@ -92,15 +92,15 @@ export class CreateInteractiveChartAction extends BaseAction {
 
                 const data = NormalizeChartData(rawData, chartType, branding, xField, yField, thetaField, colorField);
                 option = BuildEChartsOption({
-                    chartType: chartType as (typeof validTypes)[number],
-                    data,
-                    branding,
-                    title,
-                    xAxisLabel,
-                    yAxisLabel,
-                    showGrid,
-                    showLegend,
-                    interactive: true,
+                    ChartType: chartType as (typeof validTypes)[number],
+                    Data: data,
+                    Branding: branding,
+                    Title: title,
+                    XAxisLabel: xAxisLabel,
+                    YAxisLabel: yAxisLabel,
+                    ShowGrid: showGrid,
+                    ShowLegend: showLegend,
+                    Interactive: true,
                 });
             }
 

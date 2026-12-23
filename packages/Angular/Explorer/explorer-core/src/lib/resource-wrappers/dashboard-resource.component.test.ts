@@ -885,6 +885,7 @@ describe('DashboardResource agent awareness', () => {
       'AddPanel',
       'RemovePanel',
       'MovePanel',
+      'SwapPanels',
       'ResizePanel',
       'UpdatePanelSettings',
       'GetDashboardScreenshot',

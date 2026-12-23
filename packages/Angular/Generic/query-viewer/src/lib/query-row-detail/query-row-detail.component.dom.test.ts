@@ -207,7 +207,7 @@ describe('QueryRowDetailComponent (DOM)', () => {
       RowData: { Name: 'Ada' },
     });
     const comp = f.componentInstance;
-    const moveSpy = vi.spyOn(comp, 'onMouseMove');
+    const moveSpy = vi.spyOn(comp, 'OnMouseMove');
 
     document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
     expect(moveSpy).not.toHaveBeenCalled();
