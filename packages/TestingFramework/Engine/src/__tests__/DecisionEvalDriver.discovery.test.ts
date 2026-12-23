@@ -338,14 +338,17 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('records an answer that came after the timeout as not injected, with why, though the call alone was quick enough', async () => {
-            const { result } = await timed(900, 700);
+            const searchMs = DECISION_DISCOVERY_TIMEOUT_MS - 600;
+            const callMs = 700;
+            const totalMs = searchMs + callMs;
+            const { result } = await timed(searchMs, callMs);
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                LatencyMs: 700, DiscoveryLatencyMs: 1600, WithinProductionTimeout: false, WouldInject: false,
+                LatencyMs: callMs, DiscoveryLatencyMs: totalMs, WithinProductionTimeout: false, WouldInject: false,
                 // The answer is still recorded, for calibration and top-1.
                 ChosenAgentId: BILLING.ID, Confidence: 0.99, AnyApplies: 0.9
             });
-            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(1600));
+            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(totalMs));
             expect(actual.VerdictReason).toMatch(/^timed out/);
             expect(result.status).toBe('Passed');
         });
@@ -356,7 +359,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('passes a none label when the suggestion would have come too late', async () => {
-            const { result } = await timed(1000, 1000, NONE_LABEL);
+            const { result } = await timed(DECISION_DISCOVERY_TIMEOUT_MS, 500, NONE_LABEL);
             expect(actualOf(result).WouldInject).toBe(false);
             expect(result.status).toBe('Passed');
         });

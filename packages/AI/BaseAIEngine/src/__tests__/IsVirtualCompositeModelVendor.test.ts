@@ -48,10 +48,11 @@ describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
         vi.spyOn(engine, 'ModelVendorsByModelID', 'get').mockReturnValue(modelVendors as never);
         vi.spyOn(engine, 'IsInferenceProvider').mockReturnValue(true);
 
-        expect(engine.CalculateModelCost('model-llm-decision', 'vendor-mj', { promptTokens: 10, completionTokens: 5 })).toBeNull();
+        const usage = { promptTokens: 10, completionTokens: 5, totalInputTokens: 10, totalTokens: 15 };
+        expect(engine.CalculateModelCost('model-llm-decision', 'vendor-mj', usage)).toBeNull();
         expect(logErrorSpy).not.toHaveBeenCalled();
 
-        expect(engine.CalculateModelCost('model-openai', 'vendor-openai', { promptTokens: 10, completionTokens: 5 })).toBeNull();
+        expect(engine.CalculateModelCost('model-openai', 'vendor-openai', usage)).toBeNull();
         expect(logErrorSpy).toHaveBeenCalledTimes(1);
         expect(String(logErrorSpy.mock.calls[0][0])).toContain('No active Realtime cost configuration');
     });

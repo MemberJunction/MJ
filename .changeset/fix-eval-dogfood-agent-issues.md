@@ -6,6 +6,7 @@
 "@memberjunction/ai-prompts": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/core-entities-server": minor
+"@memberjunction/testing-engine": minor
 ---
 
 Fix empirical agent-framework and core-agent issues uncovered by `EVAL-DOGFOOD-1`:
