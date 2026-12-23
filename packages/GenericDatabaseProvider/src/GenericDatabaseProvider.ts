@@ -28,6 +28,8 @@ import {
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
     FieldSecurityError,
+    MarkClientSafeRefusal,
+    IsClientSafeRefusal,
     FieldSecuritySQLGate,
     ProviderBase,
     EntitySaveOptions,
@@ -6653,7 +6655,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             const exceptionStopTime = new Date();
             LogError(e);
-            return {
+            const failed = {
                 RowCount: 0,
                 TotalRowCount: 0,
                 Results: [],
@@ -6662,6 +6664,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Success: false,
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
+            // A read-permission refusal keeps its mark, so a client transport keeps its message.
+            return IsClientSafeRefusal(e) ? MarkClientSafeRefusal(failed) : failed;
         }
     }
 
@@ -7788,14 +7792,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
-    /** The message refusing `user` Read on `entityInfo`, or null when the user may read it. */
-    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): string | null {
+    /** The error refusing `user` Read on `entityInfo`, or null when the user may read it. */
+    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): Error | null {
         try {
             this.CheckUserReadPermissions(entityInfo.Name, user);
             this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             return null;
         } catch (e) {
-            return e instanceof Error ? e.message : String(e);
+            return e instanceof Error ? e : new Error(String(e));
         }
     }
 
@@ -7833,7 +7837,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Aggregates over denied fields as a live reconstruction channel on this path.
             // Rejection is per-item (the response shape has per-item error status), with
             // the same deliberately ambiguous message as every other rejection path.
-            const gateRejectedByIndex = new Map<number, string>();
+            const gateRejectedByIndex = new Map<number, unknown>();
             for (let i = 0; i < params.length; i++) {
                 // Shallow-clone: widening must never leak into the caller's objects
                 params[i] = { ...params[i], params: { ...params[i].params } };
@@ -7856,7 +7860,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 try {
                     this.AssertPredicatesRespectFieldSecurity(p, user);
                 } catch (gateError: unknown) {
-                    gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
+                    gateRejectedByIndex.set(i, gateError);
                     continue;
                 }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
@@ -7898,9 +7902,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const item = params[i];
                 // Field-security gate rejections short-circuit every leg for this item —
                 // no cache consult, no currency check, no execution.
-                const gateRejection = gateRejectedByIndex.get(i);
-                if (gateRejection !== undefined) {
-                    errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
+                if (gateRejectedByIndex.has(i)) {
+                    const gateError = gateRejectedByIndex.get(i);
+                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateError instanceof Error ? gateError.message : String(gateError) };
+                    errorResults.push(gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(rejected) : rejected);
                     continue;
                 }
                 const entityInfo = this.resolveEntityInfoForCacheCheck(item.params);
@@ -7911,7 +7916,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (entityInfo) {
                     const permissionError = this.readPermissionError(entityInfo, user);
                     if (permissionError !== null) {
-                        errorResults.push({ viewIndex: i, status: 'error', errorMessage: permissionError });
+                        const denied: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: permissionError.message };
+                        errorResults.push(IsClientSafeRefusal(permissionError) ? MarkClientSafeRefusal(denied) : denied);
                         continue;
                     }
                     if (
@@ -8060,7 +8066,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             fingerprint,
                         });
                     } catch (e) {
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
+                        const failed: RunViewWithCacheCheckResult<T> = { viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+                        errorResults.push(e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed);
                     }
                 }
 
@@ -8071,7 +8078,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!serverStatus || !serverStatus.success) {
                         const statusError = serverStatus?.errorMessage || 'Failed to get cache status';
                         const fieldSecurityError = FieldSecuritySQLGate.ErrorForInvalidColumn(statusError, entityInfo, user);
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError?.message ?? statusError });
+                        errorResults.push(fieldSecurityError
+                            ? MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError.message })
+                            : { viewIndex: index, status: 'error', errorMessage: statusError });
                         continue;
                     }
 
@@ -8471,7 +8480,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e: unknown) {
             // A field-security refusal fails this item only, as the up-front gate does on this path.
             if (e instanceof Error && e.name === FieldSecurityError.ErrorName) {
-                return { viewIndex, status: 'error', errorMessage: e.message };
+                return MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex, status: 'error', errorMessage: e.message });
             }
             throw e;
         }
@@ -9015,7 +9024,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            return { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            const failed: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            return e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed;
         }
     }
 
