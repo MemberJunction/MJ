@@ -7,7 +7,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { BaseSingleton, MJLruCache } from '@memberjunction/global';
+import { BaseSingleton, MJLruCache, UUIDsEqual } from '@memberjunction/global';
 import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogStatus, LogError } from '@memberjunction/core';
 import { ClientToolMetadata, ClientToolResponse } from '@memberjunction/ai-core-plus';
 
@@ -15,6 +15,8 @@ import { ClientToolMetadata, ClientToolResponse } from '@memberjunction/ai-core-
 interface PendingRequest {
     Resolve: (response: ClientToolResponse) => void;
     Timer: ReturnType<typeof setTimeout>;
+    SessionID: string;
+    OwnerUserID?: string;
 }
 
 /** Payload published to the CLIENT_TOOL_REQUEST PubSub topic */
@@ -27,6 +29,8 @@ export interface ClientToolRequestNotificationPayload {
     Params: string;
     TimeoutMs: number;
     Description: string;
+    /** Authenticated user ID that owns the session/request. Server-side filter key only; never returned to clients. */
+    OwnerUserID?: string;
 }
 
 /** The PubSub topic used for client tool requests */
@@ -53,6 +57,15 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
      * relying on `ClearSession`.
      */
     private sessionTools = new MJLruCache<string, ClientToolMetadata[]>({
+        maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxClientToolSessions,
+        ttlMs: ClientToolRequestManager.SESSION_TTL_MS,
+    });
+
+    /**
+     * Authenticated owner user ID per session (bound on first write or tool request).
+     * Shares the same size and idle TTL bounds as `sessionTools`.
+     */
+    private sessionOwners = new MJLruCache<string, string>({
         maxSize: LimitsConfigResolver.Resolve().Limits.Tuning.MaxClientToolSessions,
         ttlMs: ClientToolRequestManager.SESSION_TTL_MS,
     });
@@ -88,7 +101,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
         sessionID: string,
         agentRunID: string,
         timeoutMs: number,
-        description?: string
+        description?: string,
+        ownerUserID?: string
     ): Promise<ClientToolResponse> {
         if (!this.publishFn) {
             return {
@@ -96,6 +110,11 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 Success: false,
                 ErrorMessage: 'PubSub not configured — cannot send client tool requests'
             };
+        }
+
+        const effectiveOwner = ownerUserID || this.sessionOwners.Get(sessionID);
+        if (ownerUserID && !this.sessionOwners.Get(sessionID)) {
+            this.sessionOwners.Set(sessionID, ownerUserID);
         }
 
         return new Promise<ClientToolResponse>((resolve) => {
@@ -109,7 +128,12 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 });
             }, timeoutMs);
 
-            this.pendingRequests.set(requestID, { Resolve: resolve, Timer: timer });
+            this.pendingRequests.set(requestID, {
+                Resolve: resolve,
+                Timer: timer,
+                SessionID: sessionID,
+                OwnerUserID: effectiveOwner,
+            });
 
             const notification: ClientToolRequestNotificationPayload = {
                 AgentRunID: agentRunID,
@@ -118,7 +142,8 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
                 ToolName: toolName,
                 Params: JSON.stringify(params),
                 TimeoutMs: timeoutMs,
-                Description: description ?? ''
+                Description: description ?? '',
+                OwnerUserID: effectiveOwner,
             };
 
             this.publishFn!(CLIENT_TOOL_REQUEST_TOPIC, notification as unknown as Record<string, unknown>);
@@ -129,11 +154,17 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     /**
      * Called by the RespondToClientToolRequest GraphQL mutation.
      * Resolves the pending Promise so the agent loop continues.
+     * When the pending request has an owner user ID, `callerUserID` must match or the response
+     * is rejected without disturbing the pending request.
      */
-    public ReceiveResponse(response: ClientToolResponse): boolean {
+    public ReceiveResponse(response: ClientToolResponse, callerUserID?: string): boolean {
         const pending = this.pendingRequests.get(response.RequestID);
         if (!pending) {
             LogError(`ClientToolRequestManager: no pending request for ${response.RequestID}`);
+            return false;
+        }
+        if (pending.OwnerUserID && (!callerUserID || !UUIDsEqual(pending.OwnerUserID, callerUserID))) {
+            LogError(`ClientToolRequestManager: rejected unauthorized response for ${response.RequestID}`);
             return false;
         }
         clearTimeout(pending.Timer);
@@ -143,9 +174,32 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
         return true;
     }
 
-    /** Store enriched tool definitions for a session */
-    public SetSessionTools(sessionID: string, tools: ClientToolMetadata[]): void {
+    /** Return the owner user ID bound to a pending request, if known. */
+    public GetRequestOwner(requestID: string): string | undefined {
+        return this.pendingRequests.get(requestID)?.OwnerUserID;
+    }
+
+    /** Return the owner user ID bound to a session, if known. */
+    public GetSessionOwner(sessionID: string): string | undefined {
+        return this.sessionOwners.Get(sessionID);
+    }
+
+    /**
+     * Store enriched tool definitions for a session.
+     * When `ownerUserID` is provided, binds the session owner on first write and rejects
+     * conflicting writes from a different user.
+     */
+    public SetSessionTools(sessionID: string, tools: ClientToolMetadata[], ownerUserID?: string): boolean {
+        if (ownerUserID) {
+            const existingOwner = this.sessionOwners.Get(sessionID);
+            if (existingOwner && !UUIDsEqual(existingOwner, ownerUserID)) {
+                LogError(`ClientToolRequestManager: rejected SetSessionTools for session ${sessionID} — owned by another user`);
+                return false;
+            }
+            this.sessionOwners.Set(sessionID, ownerUserID);
+        }
         this.sessionTools.Set(sessionID, tools.slice(0, ClientToolRequestManager.MAX_TOOLS_PER_SESSION));
+        return true;
     }
 
     /** Get enriched tool definitions for prompt injection */
@@ -156,6 +210,7 @@ export class ClientToolRequestManager extends BaseSingleton<ClientToolRequestMan
     /** Clean up when session ends */
     public ClearSession(sessionID: string): void {
         this.sessionTools.Delete(sessionID);
+        this.sessionOwners.Delete(sessionID);
     }
 
     /** Get the number of pending requests (useful for testing/monitoring) */

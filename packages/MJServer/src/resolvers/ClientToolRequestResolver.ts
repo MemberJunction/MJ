@@ -11,10 +11,65 @@
 
 import { Resolver, Subscription, Root, ObjectType, Field, Float, Mutation, Arg, Ctx } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { LogStatus, LogError } from '@memberjunction/core';
+import { LogStatus, LogError, type UserInfo } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ClientToolRequestManager, CLIENT_TOOL_REQUEST_TOPIC, ClientToolRequestNotificationPayload } from '@memberjunction/ai-agents';
-import { ParseClientToolMedia } from '@memberjunction/ai-core-plus';
+import { ParseClientToolMedia, type ClientToolMetadata } from '@memberjunction/ai-core-plus';
+
+/** Maximum serialized size of `toolsJson` accepted by UpdateClientToolDefinitions (1 MiB fallback guard against oversized payloads). */
+export const MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES = 1024 * 1024;
+
+/** Minimal connection/request context shape required by ClientToolRequest auth checks. */
+export type ClientToolRequestContext = Pick<AppContext, 'userPayload'>;
+
+/**
+ * Extracts the authenticated non-anonymous caller's user ID from GraphQL context.
+ * Returns `null` (fail closed) when unauthenticated, missing user ID, or an anonymous magic-link guest
+ * (anonymous guests share a single database user ID and have no legitimate client-tool channel).
+ */
+export function ResolveClientToolCallerUserID(context: ClientToolRequestContext | undefined): string | null {
+    const user = context?.userPayload?.userRecord as (Partial<UserInfo> & { IsMagicLinkAnonymous?: boolean }) | undefined;
+    if (!user || !user.ID || user.IsMagicLinkAnonymous) {
+        return null;
+    }
+    return user.ID;
+}
+
+/**
+ * Filter predicate for the `ClientToolRequest` subscription. Exported for direct unit testing.
+ * Fails closed unless:
+ *   1. the caller is authenticated with a valid non-anonymous user ID,
+ *   2. `payload.SessionID` matches `args.sessionID` (non-empty), AND
+ *   3. when a request owner (`payload.OwnerUserID`) or session owner is known, it matches the caller's user ID.
+ */
+export function ClientToolRequestFilter(data: {
+    payload: ClientToolRequestNotificationPayload;
+    args: { sessionID: string };
+    context: ClientToolRequestContext | undefined;
+}): boolean {
+    const { payload, args, context } = data;
+    if (!args?.sessionID || !payload?.SessionID || payload.SessionID !== args.sessionID) {
+        return false;
+    }
+    const callerUserID = ResolveClientToolCallerUserID(context);
+    if (!callerUserID) {
+        return false;
+    }
+    const expectedOwner = payload.OwnerUserID || ClientToolRequestManager.Instance.GetSessionOwner?.(payload.SessionID);
+    if (expectedOwner && !UUIDsEqual(expectedOwner, callerUserID)) {
+        return false;
+    }
+    return true;
+}
+
+function isValidClientToolDefinition(value: unknown): value is ClientToolMetadata {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const record = value as Record<string, unknown>;
+    return typeof record.Name === 'string' && record.Name.trim().length > 0;
+}
 
 @ObjectType()
 export class ClientToolRequestNotification {
@@ -50,14 +105,17 @@ export class ClientToolRequestResolver extends ResolverBase {
      */
     @Subscription(() => ClientToolRequestNotification, {
         topics: CLIENT_TOOL_REQUEST_TOPIC,
-        filter: ({ payload, args }: { payload: ClientToolRequestNotificationPayload; args: { sessionID: string } }) => {
-            return payload.SessionID === args.sessionID;
-        },
+        filter: ({ payload, args, context }: {
+            payload: ClientToolRequestNotificationPayload;
+            args: { sessionID: string };
+            context: ClientToolRequestContext | undefined;
+        }) => ClientToolRequestFilter({ payload, args, context }),
     })
     ClientToolRequest(
         @Root() notification: ClientToolRequestNotificationPayload,
         @Arg('sessionID') _sessionID: string
     ): ClientToolRequestNotification {
+        // NOTE: OwnerUserID is intentionally NOT returned — it is a server-side filter key only.
         return {
             AgentRunID: notification.AgentRunID,
             SessionID: notification.SessionID,
@@ -83,8 +141,25 @@ export class ClientToolRequestResolver extends ResolverBase {
         @Arg('result', { nullable: true }) result: string | undefined,
         @Arg('errorMessage', { nullable: true }) errorMessage: string | undefined,
         @Arg('media', { nullable: true }) media: string | undefined,
-        @Ctx() _context: AppContext = {} as AppContext
+        @Ctx() context: AppContext = {} as AppContext
     ): Promise<boolean> {
+        const callerUserID = ResolveClientToolCallerUserID(context);
+        if (!callerUserID) {
+            LogError(`RespondToClientToolRequest: rejected unauthenticated caller for ${requestID}`);
+            return false;
+        }
+
+        if (!requestID || !requestID.trim()) {
+            LogError('RespondToClientToolRequest: requestID is required');
+            return false;
+        }
+
+        const expectedOwner = ClientToolRequestManager.Instance.GetRequestOwner?.(requestID);
+        if (expectedOwner && !UUIDsEqual(expectedOwner, callerUserID)) {
+            LogError(`RespondToClientToolRequest: rejected unauthorized caller for ${requestID}`);
+            return false;
+        }
+
         try {
             const parsedMedia = ParseClientToolMedia(media);
             // `=== true` narrows the union; this package compiles without strictNullChecks.
@@ -100,7 +175,7 @@ export class ClientToolRequestResolver extends ResolverBase {
                     RequestID: requestID,
                     Success: false,
                     ErrorMessage: `Client tool media rejected: ${parsedMedia.error}`
-                });
+                }, callerUserID);
 
             if (!found) {
                 LogError(`RespondToClientToolRequest: no pending request for ${requestID} (may have timed out)`);
@@ -113,7 +188,7 @@ export class ClientToolRequestResolver extends ResolverBase {
                 RequestID: requestID,
                 Success: false,
                 ErrorMessage: `Client tool response rejected: ${msg}`
-            });
+            }, callerUserID);
             return false;
         }
     }
@@ -126,15 +201,49 @@ export class ClientToolRequestResolver extends ResolverBase {
     async UpdateClientToolDefinitions(
         @Arg('sessionID') sessionID: string,
         @Arg('tools') toolsJson: string,
-        @Ctx() _context: AppContext = {} as AppContext
+        @Ctx() context: AppContext = {} as AppContext
     ): Promise<boolean> {
+        const callerUserID = ResolveClientToolCallerUserID(context);
+        if (!callerUserID) {
+            LogError('UpdateClientToolDefinitions: rejected unauthenticated caller');
+            return false;
+        }
+
+        if (!sessionID || !sessionID.trim()) {
+            LogError('UpdateClientToolDefinitions: sessionID is required');
+            return false;
+        }
+
+        if (typeof toolsJson !== 'string' || Buffer.byteLength(toolsJson, 'utf8') > MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES) {
+            LogError(`UpdateClientToolDefinitions: tools payload exceeds ${MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES} bytes`);
+            return false;
+        }
+
+        const existingOwner = ClientToolRequestManager.Instance.GetSessionOwner?.(sessionID);
+        if (existingOwner && !UUIDsEqual(existingOwner, callerUserID)) {
+            LogError(`UpdateClientToolDefinitions: rejected unauthorized write for session ${sessionID}`);
+            return false;
+        }
+
         try {
-            const tools = JSON.parse(toolsJson);
+            const tools: unknown = JSON.parse(toolsJson);
             if (!Array.isArray(tools)) {
                 LogError('UpdateClientToolDefinitions: tools must be a JSON array');
                 return false;
             }
-            ClientToolRequestManager.Instance.SetSessionTools(sessionID, tools);
+            if (tools.length > ClientToolRequestManager.MAX_TOOLS_PER_SESSION) {
+                LogError(`UpdateClientToolDefinitions: tools count ${tools.length} exceeds limit ${ClientToolRequestManager.MAX_TOOLS_PER_SESSION}`);
+                return false;
+            }
+            if (!tools.every(isValidClientToolDefinition)) {
+                LogError('UpdateClientToolDefinitions: every tool definition must be an object with a non-empty Name');
+                return false;
+            }
+            const stored = ClientToolRequestManager.Instance.SetSessionTools(sessionID, tools, callerUserID);
+            if (stored === false) {
+                LogError(`UpdateClientToolDefinitions: rejected write for session ${sessionID}`);
+                return false;
+            }
             LogStatus(`UpdateClientToolDefinitions: stored ${tools.length} tools for session ${sessionID}`);
             return true;
         } catch (error) {

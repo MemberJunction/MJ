@@ -170,7 +170,9 @@
     "check:entity-documents": "node .github/scripts/check-entity-documents.mjs",
     "check:entity-documents:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-entity-documents",
     "check:prompt-model-routes": "node .github/scripts/check-prompt-model-routes.mjs",
-    "check:prompt-model-routes:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-prompt-model-routes"
+    "check:prompt-model-routes:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-prompt-model-routes",
+    "check:test-ids": "node .github/scripts/check-test-ids.mjs",
+    "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids"
   },
   "repository": {
     "type": "git",

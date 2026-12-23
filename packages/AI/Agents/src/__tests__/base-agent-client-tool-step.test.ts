@@ -124,7 +124,7 @@ describe('BaseAgent client tools step', () => {
         const next = await runStep(agent, params);
 
         expect(request).toHaveBeenCalledExactlyOnceWith(
-            expect.stringMatching(/^ct_/), 'GetDashboardScreenshot', { maxWidth: 1280 }, 'browser-session-1', 'unknown', 30_000, 'Look at the dashboard',
+            expect.stringMatching(/^ct_/), 'GetDashboardScreenshot', { maxWidth: 1280 }, 'browser-session-1', 'unknown', 30_000, 'Look at the dashboard', 'user-1',
         );
         expect(next).toMatchObject({ step: 'Success', terminate: true, message: 'The revenue panel is narrow.' });
         expect(agent.CreatedSteps).toEqual(['Client Tool: GetDashboardScreenshot']);

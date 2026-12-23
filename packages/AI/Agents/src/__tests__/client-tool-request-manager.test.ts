@@ -238,4 +238,44 @@ describe('ClientToolRequestManager', () => {
             expect(manager.GetSessionTools('big-session')).toHaveLength(ClientToolRequestManager.MAX_TOOLS_PER_SESSION);
         });
     });
+
+    describe('Ownership binding', () => {
+        const owner = 'AA11BB22-0000-4000-8000-000000000001';
+        const attacker = 'CC33DD44-0000-4000-8000-000000000002';
+
+        it('rejects cross-user responses without resolving the pending request', async () => {
+            const promise = manager.RequestClientTool(
+                'req-owned', 'Tool', {},
+                'session-owned-1', 'run-1', 5000, 'desc', owner
+            );
+
+            expect(mockPublish.mock.calls[0][1].OwnerUserID).toBe(owner);
+            expect(manager.GetRequestOwner('req-owned')).toBe(owner);
+            expect(manager.ReceiveResponse({ RequestID: 'req-owned', Success: false }, attacker)).toBe(false);
+            expect(manager.ReceiveResponse({ RequestID: 'req-owned', Success: false })).toBe(false);
+            expect(manager.PendingRequestCount).toBe(1);
+
+            expect(manager.ReceiveResponse({ RequestID: 'req-owned', Success: true, Result: 'ok' }, owner.toLowerCase())).toBe(true);
+            const result = await promise;
+            expect(result.Success).toBe(true);
+            expect(result.Result).toBe('ok');
+            manager.ClearSession('session-owned-1');
+        });
+
+        it('binds session owner on SetSessionTools and rejects conflicting writers until cleared', () => {
+            const toolA = [{ Name: 'A', Description: 'A', InputSchema: {} }];
+            const toolB = [{ Name: 'B', Description: 'B', InputSchema: {} }];
+
+            expect(manager.SetSessionTools('session-owned-2', toolA, owner)).toBe(true);
+            expect(manager.GetSessionOwner('session-owned-2')).toBe(owner);
+            expect(manager.SetSessionTools('session-owned-2', toolB, attacker)).toBe(false);
+            expect(manager.GetSessionTools('session-owned-2')).toEqual(toolA);
+
+            expect(manager.SetSessionTools('session-owned-2', toolB, owner.toLowerCase())).toBe(true);
+            expect(manager.GetSessionTools('session-owned-2')).toEqual(toolB);
+
+            manager.ClearSession('session-owned-2');
+            expect(manager.GetSessionOwner('session-owned-2')).toBeUndefined();
+        });
+    });
 });

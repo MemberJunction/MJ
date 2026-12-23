@@ -62,8 +62,16 @@ export class ISAEntityResolver {
         @Ctx() { providers, userPayload }: AppContext
     ): Promise<ISAChildEntityResult> {
         try {
+            const contextUser = userPayload?.userRecord;
+            if (!contextUser) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'User is not authenticated'
+                };
+            }
+
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-            const entityInfo = provider.Entities.find(e => e.Name === EntityName);
+            const entityInfo = provider.EntityByName(EntityName);
 
             if (!entityInfo) {
                 return {
@@ -88,7 +96,7 @@ export class ISAEntityResolver {
             const result = await entityProvider.FindISAChildEntity(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                contextUser
             );
 
             if (result) {
@@ -125,8 +133,16 @@ export class ISAEntityResolver {
         @Ctx() { providers, userPayload }: AppContext
     ): Promise<ISAChildEntitiesResult> {
         try {
+            const contextUser = userPayload?.userRecord;
+            if (!contextUser) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'User is not authenticated'
+                };
+            }
+
             const provider = GetReadOnlyProvider(providers, { allowFallbackToReadWrite: true });
-            const entityInfo = provider.Entities.find(e => e.Name === EntityName);
+            const entityInfo = provider.EntityByName(EntityName);
 
             if (!entityInfo) {
                 return {
@@ -150,7 +166,7 @@ export class ISAEntityResolver {
             const results = await entityProvider.FindISAChildEntities(
                 entityInfo,
                 RecordID,
-                userPayload?.userRecord
+                contextUser
             );
 
             return {

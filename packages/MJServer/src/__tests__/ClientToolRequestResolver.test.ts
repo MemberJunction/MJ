@@ -1,18 +1,25 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import type { ClientToolResponse } from '@memberjunction/ai-core-plus';
+import type { ClientToolMetadata, ClientToolResponse } from '@memberjunction/ai-core-plus';
+import type { ClientToolRequestNotificationPayload } from '@memberjunction/ai-agents';
+import type { AppContext } from '../types.js';
 
 /**
- * RespondToClientToolRequest is the seam between a browser's tool answer and the waiting agent run:
- * the resolver checks the media with the real ParseClientToolMedia and hands the answer to
- * ClientToolRequestManager.ReceiveResponse, which this suite replaces to see what the run receives.
+ * Tests ClientToolRequestResolver's authentication, session/request ownership checks,
+ * media/JSON validation, and oversized/malformed tool definition handling across all
+ * three operations: ClientToolRequest subscription filter, RespondToClientToolRequest,
+ * and UpdateClientToolDefinitions.
  */
 const h = vi.hoisted(() => ({
-    receiveResponse: vi.fn((_response: ClientToolResponse): boolean => true),
+    receiveResponse: vi.fn((_response: ClientToolResponse, _callerUserID?: string): boolean => true),
+    getRequestOwner: vi.fn((_requestID: string): string | undefined => undefined),
+    getSessionOwner: vi.fn((_sessionID: string): string | undefined => undefined),
+    setSessionTools: vi.fn((_sessionID: string, _tools: ClientToolMetadata[], _ownerUserID?: string): boolean => true),
     logError: vi.fn(),
+    logStatus: vi.fn(),
 }));
 
 // The resolver's GraphQL decorators read TypeScript type metadata that the test transform does not
-// emit, so they become no-ops; the suite calls the resolver method directly.
+// emit, so they become no-ops; the suite calls the resolver methods and exported filter directly.
 vi.mock('type-graphql', () => {
     const noopDecorator = () => () => undefined;
     const decorators = [
@@ -34,26 +41,69 @@ vi.mock('type-graphql', () => {
 
 // Replace the agent package so the resolver test does not load the @memberjunction/ai-agents graph.
 vi.mock('@memberjunction/ai-agents', () => ({
-    ClientToolRequestManager: { Instance: { ReceiveResponse: h.receiveResponse } },
+    ClientToolRequestManager: {
+        MAX_TOOLS_PER_SESSION: 200,
+        Instance: {
+            ReceiveResponse: h.receiveResponse,
+            GetRequestOwner: h.getRequestOwner,
+            GetSessionOwner: h.getSessionOwner,
+            SetSessionTools: h.setSessionTools,
+        },
+    },
     CLIENT_TOOL_REQUEST_TOPIC: 'CLIENT_TOOL_REQUEST',
 }));
 
-// Keep the resolver's error log out of the test output, and observable.
+// Keep the resolver's logs out of the test output, and observable.
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<Record<string, unknown>>();
-    return { ...actual, LogError: h.logError, LogStatus: vi.fn() };
+    return { ...actual, LogError: h.logError, LogStatus: h.logStatus };
 });
 
-import { ClientToolRequestResolver } from '../resolvers/ClientToolRequestResolver.js';
+import {
+    ClientToolRequestFilter,
+    ClientToolRequestResolver,
+    MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES,
+    ResolveClientToolCallerUserID,
+} from '../resolvers/ClientToolRequestResolver.js';
+
+const OWNER_ID = 'AA11BB22-0000-4000-8000-000000000001';
+const OTHER_USER_ID = 'CC33DD44-0000-4000-8000-000000000002';
+const SESSION_ID = 'session-abc-123';
 
 /** Base64 content of 3 bytes ("ABC"). */
 const SMALL_BASE64 = 'QUJD';
 /** Base64 content that decodes to 2,000,004 bytes, over the 2,000,000-byte limit. */
 const OVERSIZED_BASE64 = 'A'.repeat(2_666_672);
 
+function contextFor(userId?: string, extra: Record<string, unknown> = {}): AppContext {
+    return {
+        userPayload: userId
+            ? { email: 'user@example.com', sessionId: SESSION_ID, userRecord: { ID: userId, ...extra } }
+            : undefined,
+    } as unknown as AppContext;
+}
+
+function notification(overrides: Partial<ClientToolRequestNotificationPayload> = {}): ClientToolRequestNotificationPayload {
+    return {
+        AgentRunID: 'run-1',
+        SessionID: SESSION_ID,
+        RequestID: 'req-1',
+        ToolName: 'NavigateToRecord',
+        Params: '{}',
+        TimeoutMs: 5000,
+        Description: 'Navigate',
+        OwnerUserID: OWNER_ID,
+        ...overrides,
+    };
+}
+
 /** Sends one answer through the mutation, as the browser does. */
-function respond(media: string | undefined, result: string | undefined = '{"ok":true}'): Promise<boolean> {
-    return new ClientToolRequestResolver().RespondToClientToolRequest('req-1', true, result, undefined, media);
+function respond(
+    media: string | undefined,
+    result: string | undefined = '{"ok":true}',
+    context: AppContext = contextFor(OWNER_ID)
+): Promise<boolean> {
+    return new ClientToolRequestResolver().RespondToClientToolRequest('req-1', true, result, undefined, media, context);
 }
 
 /** The response the waiting run received. */
@@ -65,10 +115,130 @@ function received(): ClientToolResponse {
 beforeEach(() => {
     h.receiveResponse.mockReset();
     h.receiveResponse.mockReturnValue(true);
+    h.getRequestOwner.mockReset();
+    h.getRequestOwner.mockReturnValue(undefined);
+    h.getSessionOwner.mockReset();
+    h.getSessionOwner.mockReturnValue(undefined);
+    h.setSessionTools.mockReset();
+    h.setSessionTools.mockReturnValue(true);
     h.logError.mockReset();
+    h.logStatus.mockReset();
+});
+
+describe('ResolveClientToolCallerUserID', () => {
+    it('returns the user ID for an authenticated named user', () => {
+        expect(ResolveClientToolCallerUserID(contextFor(OWNER_ID))).toBe(OWNER_ID);
+    });
+
+    it('returns null when context, userPayload, userRecord, or ID is missing', () => {
+        expect(ResolveClientToolCallerUserID(undefined)).toBeNull();
+        expect(ResolveClientToolCallerUserID({ userPayload: undefined })).toBeNull();
+        expect(ResolveClientToolCallerUserID({ userPayload: { email: 'x', sessionId: 's', userRecord: {} } })).toBeNull();
+    });
+
+    it('returns null for anonymous magic-link guests', () => {
+        expect(ResolveClientToolCallerUserID(contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).toBeNull();
+    });
+});
+
+describe('ClientToolRequestFilter (subscription)', () => {
+    it('delivers when sessionID matches and caller owns the notification (case-insensitive UUID)', () => {
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: OWNER_ID.toUpperCase() }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OWNER_ID.toLowerCase()),
+        })).toBe(true);
+    });
+
+    it('rejects unauthenticated and anonymous subscribers', () => {
+        expect(ClientToolRequestFilter({
+            payload: notification(),
+            args: { sessionID: SESSION_ID },
+            context: undefined,
+        })).toBe(false);
+        expect(ClientToolRequestFilter({
+            payload: notification(),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }),
+        })).toBe(false);
+    });
+
+    it('rejects cross-user hijack when notification OwnerUserID belongs to another user', () => {
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: OWNER_ID }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OTHER_USER_ID),
+        })).toBe(false);
+    });
+
+    it('rejects cross-user hijack using session owner when notification omits OwnerUserID', () => {
+        h.getSessionOwner.mockReturnValue(OWNER_ID);
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: undefined }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OTHER_USER_ID),
+        })).toBe(false);
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: undefined }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OWNER_ID),
+        })).toBe(true);
+    });
+
+    it('rejects mismatched or empty sessionID', () => {
+        expect(ClientToolRequestFilter({
+            payload: notification(),
+            args: { sessionID: 'other-session' },
+            context: contextFor(OWNER_ID),
+        })).toBe(false);
+        expect(ClientToolRequestFilter({
+            payload: notification(),
+            args: { sessionID: '' },
+            context: contextFor(OWNER_ID),
+        })).toBe(false);
+    });
+
+    it('does not expose OwnerUserID on the returned notification', () => {
+        const result = new ClientToolRequestResolver().ClientToolRequest(notification(), SESSION_ID);
+        expect(result).not.toHaveProperty('OwnerUserID');
+        expect(result.SessionID).toBe(SESSION_ID);
+        expect(result.RequestID).toBe('req-1');
+    });
 });
 
 describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
+    it('rejects unauthenticated callers without touching ReceiveResponse', async () => {
+        const resolver = new ClientToolRequestResolver();
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, undefined as unknown as AppContext)).resolves.toBe(false);
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(undefined))).resolves.toBe(false);
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        expect(h.receiveResponse).not.toHaveBeenCalled();
+    });
+
+    it('rejects empty requestID', async () => {
+        const res = await new ClientToolRequestResolver().RespondToClientToolRequest('  ', true, '{"ok":true}', undefined, undefined, contextFor(OWNER_ID));
+        expect(res).toBe(false);
+        expect(h.receiveResponse).not.toHaveBeenCalled();
+    });
+
+    it('rejects cross-user caller even with malformed JSON so victim request is untouched', async () => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID);
+
+        await expect(respond(undefined, '{not json', contextFor(OTHER_USER_ID))).resolves.toBe(false);
+        expect(h.receiveResponse).not.toHaveBeenCalled();
+        expect(h.logError).toHaveBeenCalledWith(expect.stringContaining('rejected unauthorized caller'));
+    });
+
+    it('allows the owner (case-insensitive UUID) and forwards callerUserID', async () => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID.toUpperCase());
+
+        await expect(respond(undefined, '{"ok":true}', contextFor(OWNER_ID.toLowerCase()))).resolves.toBe(true);
+        expect(h.receiveResponse).toHaveBeenCalledWith(
+            { RequestID: 'req-1', Success: true, Result: { ok: true }, ErrorMessage: undefined, Media: undefined },
+            OWNER_ID.toLowerCase()
+        );
+    });
+
     it('hands valid media to the waiting run with the result', async () => {
         const media = JSON.stringify([{ MimeType: 'image/jpeg', Base64: SMALL_BASE64, Width: 1280, Height: 720 }]);
 
@@ -112,5 +282,49 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
             ErrorMessage: expect.stringMatching(/^Client tool response rejected: /),
         });
         expect(h.logError).toHaveBeenCalledWith(expect.stringContaining('RespondToClientToolRequest error:'));
+    });
+});
+
+describe('ClientToolRequestResolver.UpdateClientToolDefinitions', () => {
+    const validToolsJson = JSON.stringify([{ Name: 'OpenTab', Description: 'Opens a tab', InputSchema: {} }]);
+
+    it('stores valid tool definitions for the authenticated owner', async () => {
+        const res = await new ClientToolRequestResolver().UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OWNER_ID));
+
+        expect(res).toBe(true);
+        expect(h.setSessionTools).toHaveBeenCalledWith(
+            SESSION_ID,
+            [{ Name: 'OpenTab', Description: 'Opens a tab', InputSchema: {} }],
+            OWNER_ID
+        );
+    });
+
+    it('rejects unauthenticated and anonymous callers', async () => {
+        const resolver = new ClientToolRequestResolver();
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, undefined as unknown as AppContext)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OWNER_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        expect(h.setSessionTools).not.toHaveBeenCalled();
+    });
+
+    it('rejects cross-user writes to a session owned by another user', async () => {
+        h.getSessionOwner.mockReturnValue(OWNER_ID);
+        const res = await new ClientToolRequestResolver().UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OTHER_USER_ID));
+        expect(res).toBe(false);
+        expect(h.setSessionTools).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-array JSON, malformed JSON, empty sessionID, invalid tool entries, and oversized payloads', async () => {
+        const resolver = new ClientToolRequestResolver();
+        const ctx = contextFor(OWNER_ID);
+
+        await expect(resolver.UpdateClientToolDefinitions('', validToolsJson, ctx)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, '{"not":"array"}', ctx)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, '{bad json', ctx)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, JSON.stringify([{ Description: 'missing name' }]), ctx)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, ' '.repeat(MAX_CLIENT_TOOL_DEFINITIONS_JSON_BYTES + 1), ctx)).resolves.toBe(false);
+
+        const tooMany = JSON.stringify(Array.from({ length: 201 }, (_, i) => ({ Name: `T${i}`, Description: 'd', InputSchema: {} })));
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, tooMany, ctx)).resolves.toBe(false);
+        expect(h.setSessionTools).not.toHaveBeenCalled();
     });
 });

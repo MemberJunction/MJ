@@ -204,6 +204,26 @@ export { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 export * from './serverRoleConfigUnits.js';
 export * from './broadcast/index.js';
 export { ApplyRootVariablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
+export {
+  CreateGraphQLDosTelemetryPlugin,
+  GraphQLDosTelemetryTracker,
+  IsGraphQLDosTelemetryEnabled,
+  MeasureDocumentDepth,
+  CountDocumentAliases,
+  EstimateDocumentComplexity,
+  MeasureRequestBatchSize,
+  MeasurePayloadByteSize,
+  DEFAULT_DOS_SOFT_DEPTH_LIMIT,
+  DEFAULT_DOS_SOFT_ALIAS_LIMIT,
+  DEFAULT_DOS_SOFT_COMPLEXITY_LIMIT,
+  DEFAULT_DOS_SOFT_BATCH_SIZE_LIMIT,
+  DEFAULT_DOS_SOFT_PAYLOAD_BYTES_LIMIT,
+  DEFAULT_DOS_LATENCY_WINDOW_SIZE,
+  DEFAULT_DOS_FIELD_WEIGHT,
+  type GraphQLDosMetrics,
+  type GraphQLDosTelemetryOptions,
+  type GraphQLDosTelemetrySummary,
+} from './apolloServer/graphqlDosTelemetryPlugin.js';
 
 /**
  * Returns the configured database platform from the `DB_PLATFORM` environment
