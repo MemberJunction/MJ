@@ -1114,7 +1114,7 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
         const tag1 = await p.CheckpointStep(h, 'turn-1', { ResumeAfterCheckpoint: true });
         // Force a later retry that hits HTTP 409 on the same actor's tag (bypassing local cache)
         registry.UpdateStatus('mj-default', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-409', RunId: 'r-409' }), 'Running', {
-            LastCheckpointTag: undefined,
+            LastStepCheckpointTag: undefined,
         });
         vi.mocked(client.CreateTag).mockRejectedValueOnce(
             new Error('Substrate Control.CreateTag failed (409 Conflict): duplicate'),
@@ -1129,7 +1129,7 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
             sourceActorName: 'some-other-actor',
         });
         registry.UpdateStatus('mj-default', BuildSubstrateActorName({ Scope: 'agent', AgentId: 'a-409', RunId: 'r-409' }), 'Running', {
-            LastCheckpointTag: undefined,
+            LastStepCheckpointTag: undefined,
         });
         vi.mocked(client.CreateTag).mockRejectedValueOnce(
             new Error('Substrate Control.CreateTag failed (409 Conflict): duplicate'),
@@ -1549,4 +1549,88 @@ describe('Round 5 regressions (#7318 — Astra R4)', () => {
             expect(tags.size).toBe(0);
         });
     }
+
+    it('preserves step-boundary checkpoint tags when a subsequent hibernation checkpoint is created and reclaimed', async () => {
+        const { client, tags, deletedTags } = createMockControlClient();
+        const provider = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+        });
+        const key = { Scope: 'agent', AgentId: 'a-step-hib', RunId: 'r-step-hib' } as const;
+        const handle = await provider.Provision(key, {});
+
+        const stepTag = await provider.CheckpointStep(handle, 'turn-1', { ResumeAfterCheckpoint: true });
+        expect(tags.has(`mj-default/${stepTag}`)).toBe(true);
+
+        const hibCp = await provider.CreateHibernationCheckpoint(handle);
+        expect(tags.has(`mj-default/${hibCp.TagName}`)).toBe(true);
+
+        // Finalize('awaiting_feedback') reclaims superseded hibernation tags ONLY — NEVER step checkpoint tags!
+        await provider.Finalize(handle, 'awaiting_feedback');
+        expect(tags.has(`mj-default/${stepTag}`)).toBe(true);
+        expect(deletedTags.some((t) => t.tagName === stepTag)).toBe(false);
+    });
+
+    it('ReleaseLease defers local actorRegistry lease release until distributed workspaceCoordinator.Release settles', async () => {
+        const { client } = createMockControlClient();
+        let distHeld = false;
+        let resolveDistRelease!: () => void;
+        let distReleaseStarted = false;
+
+        const coordinator = {
+            Acquire: vi.fn(async () => {
+                if (distHeld) {
+                    throw new Error('DISTRIBUTED_LOCK_CONFLICT: lock still held remotely');
+                }
+                distHeld = true;
+                return { LeaseToken: `tok-${Math.random().toString(36).slice(2)}` };
+            }),
+            Release: vi.fn(async () => {
+                distReleaseStarted = true;
+                await new Promise<void>((resolve) => {
+                    resolveDistRelease = () => {
+                        distHeld = false;
+                        resolve();
+                    };
+                });
+            }),
+        };
+
+        const provider = new SubstrateSandboxProvider({
+            controlClient: client,
+            actorRegistry: registry,
+            coordinationMode: 'distributed',
+            workspaceCoordinator: coordinator,
+        });
+        const key = { Scope: 'agent', AgentId: 'a-dist-rel', RunId: 'r-dist-rel-1' } as const;
+        const handle = await provider.Provision(key, { Concurrency: 'fail' });
+
+        const releasePromise = provider.ReleaseLease(handle);
+        expect(distReleaseStarted).toBe(true);
+
+        // While distributed Release() is still in flight, local lease MUST still be held!
+        const actorName = BuildSubstrateActorName(key);
+        expect(registry.GetActiveLease('mj-default', actorName)).toBeDefined();
+
+        // A concurrent 'fail'-mode Provision must reject locally (never pass local lock and collide on distributed lock)
+        await expect(
+            provider.Provision({ ...key, RunId: 'r-dist-rel-2' }, { Concurrency: 'fail' }),
+        ).rejects.toThrow(/currently locked/i);
+        expect(coordinator.Acquire).toHaveBeenCalledTimes(1);
+
+        // Once distributed Release() completes, local lease is freed and next Provision succeeds cleanly
+        resolveDistRelease();
+        await releasePromise;
+        expect(registry.GetActiveLease('mj-default', actorName)).toBeUndefined();
+
+        const handle2 = await provider.Provision({ ...key, RunId: 'r-dist-rel-3' }, { Concurrency: 'fail' });
+        expect(handle2).toBeDefined();
+        resolveDistRelease = () => {
+            distHeld = false;
+        };
+        coordinator.Release.mockImplementationOnce(async () => {
+            distHeld = false;
+        });
+        await provider.Finalize(handle2, 'success');
+    });
 });

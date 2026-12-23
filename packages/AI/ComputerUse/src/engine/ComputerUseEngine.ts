@@ -173,6 +173,8 @@ export class ComputerUseEngine {
      *  delays return promptly instead of holding a worker slot to step's end.
      *  Recreated per Run() so a reused engine instance starts un-aborted. */
     private abortController: AbortController = new AbortController();
+    private activeRunContext?: RunContext;
+    private finalJudgeAbortController?: AbortController;
 
     /** Whether this engine owns its browser adapter lifecycle (Launch/Close) */
     private _ownsAdapter: boolean = true;
@@ -214,6 +216,7 @@ export class ComputerUseEngine {
             params.ElementGrounding = true;
         }
         const context = new RunContext(params);
+        this.activeRunContext = context;
 
         this.log(`Run starting — Goal: "${params.Goal}"`);
         this.log(`  StartUrl: ${params.StartUrl ?? '(none)'}`);
@@ -242,6 +245,9 @@ export class ComputerUseEngine {
             result = this.buildErrorResult(context, error);
             return result;
         } finally {
+            if (this.activeRunContext === context) {
+                this.activeRunContext = undefined;
+            }
             // Stop the trace (if any) BEFORE the context closes, stamping the
             // path on the result so the caller can retain-or-discard.
             await this.stopTracingIfRequested(params, result);
@@ -317,6 +323,8 @@ export class ComputerUseEngine {
     public Stop(): void {
         this.cancelled = true;
         this.abortController.abort();
+        this.activeRunContext?.Cancel();
+        this.finalJudgeAbortController?.abort();
     }
 
     /**
@@ -337,8 +345,8 @@ export class ComputerUseEngine {
      * actions, judge) so the step unwinds promptly; the main loop maps the throw
      * to a single clean `Cancelled` status.
      */
-    private ensureNotCancelled(): void {
-        if (this.cancelled) {
+    private ensureNotCancelled(context?: RunContext): void {
+        if (context ? context.IsCancelled : this.cancelled) {
             throw new CancellationError();
         }
     }
@@ -359,6 +367,7 @@ export class ComputerUseEngine {
         this.abortController = new AbortController();
         this.activeParams = params;
         const context = new RunContext(params, ReplayScreenshotDepth(params.ScreenshotHistoryDepth, trace.Steps.length));
+        this.activeRunContext = context;
         const replay = new ReplayInfo();
 
         this.log(`Replay starting — Test ${trace.TestId}, ${trace.Steps.length} recorded steps`);
@@ -382,9 +391,8 @@ export class ComputerUseEngine {
             }
             if (error instanceof StepDeadlineError) {
                 this.log(`Replay time budget exceeded — ${error.Reason}; expiring gracefully`);
-                // Same as the LLM tier: the abandoned step is still running, so tell
-                // it to unwind rather than leaving it free to drive the page.
                 this.cancelled = true;
+                context.Cancel();
                 this.abortController.abort();
                 result = this.buildResult(context, 'TimeBudgetExceeded', false);
                 result.Replay = replay;
@@ -395,6 +403,9 @@ export class ComputerUseEngine {
             result.Replay = replay;
             return result;
         } finally {
+            if (this.activeRunContext === context) {
+                this.activeRunContext = undefined;
+            }
             await this.stopTracingIfRequested(params, result);
             await this.closeBrowser();
             this.log('Browser closed');
@@ -712,7 +723,7 @@ export class ComputerUseEngine {
         this.log(`Running deterministic prelude — ${prelude.Actions.length} scripted actions (zero LLM)`);
         try {
             for (const action of prelude.Actions) {
-                this.ensureNotCancelled();
+                this.ensureNotCancelled(context);
                 const result = await this.executeSingleBrowserAction(action, context);
                 if (!result.Success) {
                     this.logError(`Prelude action ${action.Type} failed: ${result.Error ?? 'unknown'}`);
@@ -740,7 +751,7 @@ export class ComputerUseEngine {
         }
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         const selectorVisible = hasSelector
-            ? await this.waitForTargetVisible(prelude.ExpectSelector!, ComputerUseEngine.REPLAY_PRECONDITION_TIMEOUT_MS)
+            ? await this.waitForTargetVisible(prelude.ExpectSelector!, ComputerUseEngine.REPLAY_PRECONDITION_TIMEOUT_MS, context)
             : false;
         const urlMatched = hasUrl
             ? TraceUrlMatches(prelude.ExpectUrlPattern!, this.browserAdapter.CurrentUrl, volatile)
@@ -788,7 +799,7 @@ export class ComputerUseEngine {
 
         for (let stepNumber = 1; stepNumber <= context.Params.MaxSteps; stepNumber++) {
             // Check cancellation
-            if (this.cancelled) {
+            if (context.IsCancelled) {
                 return this.buildResult(context, 'Cancelled', false, this.terminalVerdict(context, lastVerdict));
             }
 
@@ -836,14 +847,19 @@ export class ComputerUseEngine {
                 }
                 if (error instanceof StepDeadlineError) {
                     this.log(`Time budget exceeded — ${error.Reason} — DURING step ${stepNumber}; expiring gracefully`);
-                    // The step we stopped waiting on is still running: a page call
-                    // cannot be cancelled. Tell it to unwind at its next cooperative
-                    // checkpoint, or it makes a model call per expiry and — on the
-                    // shared-context path, where workers reuse one browser — can act
-                    // on whatever page the NEXT test has since opened.
                     this.cancelled = true;
+                    context.Cancel();
                     this.abortController.abort();
-                    const verdict = await this.finalVerdictOnTermination(context, stepNumber, lastVerdict);
+                    const finalJudgeAbort = new AbortController();
+                    this.finalJudgeAbortController = finalJudgeAbort;
+                    let verdict: JudgeVerdict | undefined;
+                    try {
+                        verdict = await this.finalVerdictOnTermination(context, stepNumber, lastVerdict, finalJudgeAbort.signal);
+                    } finally {
+                        if (this.finalJudgeAbortController === finalJudgeAbort) {
+                            this.finalJudgeAbortController = undefined;
+                        }
+                    }
                     const result = this.buildResult(context, 'TimeBudgetExceeded', false, verdict);
                     this.onRunComplete(result);
                     return result;
@@ -1062,14 +1078,14 @@ export class ComputerUseEngine {
         const maxMs = context.Params.MaxExecutionTimeMs;
         // No budget configured: still race the abort, so Stop() can unwind.
         if (!maxMs || maxMs <= 0) {
-            return RaceStepAgainstDeadline(step, null, 'no budget', this.abortController.signal);
+            return RaceStepAgainstDeadline(step, null, 'no budget', context.AbortSignal);
         }
         const ceiling = WallClockCeilingMs(maxMs);
         return RaceStepAgainstDeadline(
             step,
             Math.max(0, ceiling - context.ElapsedMs),
             `wall-clock ceiling (${ceiling}ms, settle included)`,
-            this.abortController.signal
+            context.AbortSignal
         );
     }
 
@@ -1156,12 +1172,13 @@ export class ComputerUseEngine {
     private async finalVerdictOnTermination(
         context: RunContext,
         stepNumber: number,
-        lastVerdict?: JudgeVerdict
+        lastVerdict?: JudgeVerdict,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict | undefined> {
         if (IsCheckpointRun(context.Params.Checkpoints)) {
             return SynthesizeCheckpointVerdict(context.Params.Checkpoints, context.CheckpointState);
         }
-        return this.forceFinalJudge(context, stepNumber, lastVerdict);
+        return this.forceFinalJudge(context, stepNumber, lastVerdict, signalOverride);
     }
 
     /**
@@ -1185,7 +1202,8 @@ export class ComputerUseEngine {
     private async forceFinalJudge(
         context: RunContext,
         stepNumber: number,
-        lastVerdict?: JudgeVerdict
+        lastVerdict?: JudgeVerdict,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict | undefined> {
         try {
             const lastStep = context.StepHistory[context.StepHistory.length - 1];
@@ -1194,7 +1212,15 @@ export class ComputerUseEngine {
             if (lastStep?.JudgeVerdict) {
                 return lastStep.JudgeVerdict;
             }
-            const verdict = await this.evaluateJudge(context, stepNumber, true, lastStep?.ScreenshotHash ?? '', context.LastDiagnosticsDigest ?? '');
+            const verdict = await this.evaluateJudge(
+                context,
+                stepNumber,
+                true,
+                lastStep?.ScreenshotHash ?? '',
+                context.LastDiagnosticsDigest ?? '',
+                undefined,
+                signalOverride
+            );
             return verdict ?? lastVerdict;
         } catch (error) {
             this.logError('Forced final judge evaluation failed', error);
@@ -1334,7 +1360,7 @@ export class ComputerUseEngine {
         const values = context.Params.VariableValues ?? {};
 
         for (let i = 0; i < trace.Steps.length; i++) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             // Bounded exactly like an LLM-tier step. Replay reaches the page through
             // the same uncancellable calls — a screenshot that never returns strands
             // Replay() forever, and Stop() has no checkpoint to land on.
@@ -1713,7 +1739,7 @@ export class ComputerUseEngine {
             this.judgeWithHistory = true;
             const first = await this.judgeCurrentFrame(context, stepNumber, checkpointName);
             const waitMs = Math.min(ComputerUseEngine.REPLAY_LATE_CHANGE_WAIT_MS, this.replayGuardTimeoutMs());
-            if (first.verdict.Done === true || !(await this.waitForFrameChange(first.screenshot, waitMs))) {
+            if (first.verdict.Done === true || !(await this.waitForFrameChange(first.screenshot, waitMs, context))) {
                 return first.verdict;
             }
             this.log('Replay — the page changed after the end-state verdict; judging one more time');
@@ -1743,12 +1769,12 @@ export class ComputerUseEngine {
     }
 
     /** Polls until the page looks different from the given frame. Returns false on timeout. */
-    private async waitForFrameChange(baseline: string, timeoutMs: number): Promise<boolean> {
+    private async waitForFrameChange(baseline: string, timeoutMs: number, context?: RunContext): Promise<boolean> {
         const baselineHash = ComputePerceptualHash(baseline);
         const start = performance.now();
         while (performance.now() - start < timeoutMs) {
-            this.ensureNotCancelled();
-            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            this.ensureNotCancelled(context);
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
             const frame = await this.browserAdapter.CaptureScreenshot();
             const hash = ComputePerceptualHash(frame);
             const changed = baselineHash && hash ? hash !== baselineHash : frame !== baseline;
@@ -1785,7 +1811,7 @@ export class ComputerUseEngine {
             return diverge('target identity — the recorded selector now points at a different element and no element matches the recorded role and name');
         }
 
-        const pre = await this.replayPrecondition(traceStep, volatile, values, index === 0);
+        const pre = await this.replayPrecondition(traceStep, volatile, values, index === 0, context);
         if (!pre.pass) {
             return diverge(`precondition — ${pre.reason}`);
         }
@@ -1793,7 +1819,7 @@ export class ComputerUseEngine {
         if (actionFailure) {
             return diverge(actionFailure);
         }
-        const post = await this.replayPostcondition(traceStep, volatile, values);
+        const post = await this.replayPostcondition(traceStep, volatile, values, context);
         if (!post.pass) {
             return diverge(`postcondition — ${post.reason}`);
         }
@@ -1825,10 +1851,10 @@ export class ComputerUseEngine {
         const settle = await this.settleBeforePerception(context);
         step.SettleMs = settle.ms;
         step.SettleReason = settle.reason;
-        this.ensureNotCancelled();
+        this.ensureNotCancelled(context);
 
         // A route change started by the previous step can still be in flight.
-        await this.waitForEntryUrl(traceStep, volatile, this.replayGuardTimeoutMs());
+        await this.waitForEntryUrl(traceStep, volatile, this.replayGuardTimeoutMs(), context);
 
         // An action on the site root before the app's redirect of it can stop that redirect.
         const redirectTarget = SiteRootRedirectTarget(traceStep, this.browserAdapter.CurrentUrl);
@@ -1837,6 +1863,7 @@ export class ComputerUseEngine {
         }
 
         const screenshot = await this.captureScreenshot(context);
+        this.ensureNotCancelled(context);
         step.Screenshot = screenshot;
         step.ScreenshotHash = ComputePerceptualHash(screenshot);
         step.UrlBefore = this.browserAdapter.CurrentUrl;
@@ -1867,12 +1894,12 @@ export class ComputerUseEngine {
             || (index === 0 && resolvedPreUrl !== undefined && IsSpaRootEntryRedirect(resolvedPreUrl, this.browserAdapter.CurrentUrl));
         const heal = context.Params.ReplayHeal ?? 'llm';
         const canHeal = onRecordedPage && heal !== 'off';
-        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off');
+        let target = await this.resolveReplayTarget(traceStep, index + 1, canHeal ? heal : 'off', context);
         let redone = false;
         if (canHeal && target.identity === 'absent' && index > 0) {
             redone = await this.redoPreviousAction(trace.Steps[index - 1], index, context, values);
             if (redone) {
-                target = await this.resolveReplayTarget(traceStep, index + 1, heal);
+                target = await this.resolveReplayTarget(traceStep, index + 1, heal, context);
                 redone = target.identity === 'confirmed' || target.identity === 'similar';
             }
         }
@@ -1897,7 +1924,7 @@ export class ComputerUseEngine {
         step.ActionResults = [];
         const actionStart = performance.now();
         for (const action of actions) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const r = await this.executeReplayAction(action, context);
             step.ActionResults.push(r);
             if (!r.Success) {
@@ -1994,7 +2021,7 @@ export class ComputerUseEngine {
 
         const volatile = context.Params.AppProfile?.Loop?.VolatileParams ?? [];
         const values = context.Params.VariableValues ?? {};
-        const post = await this.replayPostcondition(traceStep, volatile, values);
+        const post = await this.replayPostcondition(traceStep, volatile, values, context);
         if (!post.pass) {
             return false;
         }
@@ -2057,7 +2084,7 @@ export class ComputerUseEngine {
         step.ActionsRequested = actions;
         step.ActionResults = [];
         for (const action of actions) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const r = await this.executeSingleBrowserAction(action, context);
             step.ActionResults.push(r);
             if (!r.Success) {
@@ -2072,7 +2099,8 @@ export class ComputerUseEngine {
         traceStep: TraceStep,
         volatile: string[],
         values: Record<string, string> = {},
-        isEntryStep: boolean = false
+        isEntryStep: boolean = false,
+        context?: RunContext
     ): Promise<GuardResult> {
         const pre = traceStep.Precondition;
         const resolvedUrlPattern = SubstituteVariables(pre.UrlPattern, values);
@@ -2086,7 +2114,7 @@ export class ComputerUseEngine {
         const targetChecked = pre.WaitForTarget && sel !== undefined;
         let targetVisible = false;
         if (targetChecked && sel) {
-            targetVisible = await this.waitForTargetVisible(sel, this.replayGuardTimeoutMs());
+            targetVisible = await this.waitForTargetVisible(sel, this.replayGuardTimeoutMs(), context);
         }
         return EvaluatePrecondition(effectivePre, { urlMatched, targetVisible, targetChecked, url: this.browserAdapter.CurrentUrl });
     }
@@ -2095,7 +2123,8 @@ export class ComputerUseEngine {
     private async replayPostcondition(
         traceStep: TraceStep,
         volatile: string[],
-        values: Record<string, string> = {}
+        values: Record<string, string> = {},
+        context?: RunContext
     ): Promise<GuardResult> {
         const post = traceStep.Postcondition;
         if (!post) {
@@ -2108,7 +2137,7 @@ export class ComputerUseEngine {
         const effectiveStep = effectivePost === post ? traceStep : Object.assign(new TraceStep(), traceStep, { Postcondition: effectivePost });
         const urlMatched = resolvedUrlPattern
             ? ExitUrlMatches(effectiveStep, this.browserAdapter.CurrentUrl, volatile)
-                || await this.waitForUrlMatch(resolvedUrlPattern, volatile, this.replayGuardTimeoutMs())
+                || await this.waitForUrlMatch(resolvedUrlPattern, volatile, this.replayGuardTimeoutMs(), context)
             : true;
         const sel = post.ExpectVisible?.Selector;
         const expectChecked = sel !== undefined;
@@ -2144,17 +2173,17 @@ export class ComputerUseEngine {
      * The URL is always checked at least once, so a zero bound degrades to the
      * previous single-sample behavior rather than skipping the check.
      */
-    private async waitForUrlMatch(pattern: string, volatile: string[], timeoutMs: number): Promise<boolean> {
+    private async waitForUrlMatch(pattern: string, volatile: string[], timeoutMs: number, context?: RunContext): Promise<boolean> {
         const start = performance.now();
         for (;;) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             if (TraceUrlMatches(pattern, this.browserAdapter.CurrentUrl, volatile)) {
                 return true;
             }
             if (performance.now() - start >= timeoutMs) {
                 return false;
             }
-            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS, context);
         }
     }
 
@@ -2164,27 +2193,27 @@ export class ComputerUseEngine {
      */
     private async waitForSiteRootRedirect(context: RunContext, target: string, volatile: string[], mayReload: boolean): Promise<void> {
         const timeoutMs = this.replayGuardTimeoutMs();
-        if (await this.waitForUrlMatch(target, volatile, timeoutMs) || !mayReload) {
+        if (await this.waitForUrlMatch(target, volatile, timeoutMs, context) || !mayReload) {
             return;
         }
         this.log(`Replay — WARNING: the app stayed on the site root for ${timeoutMs}ms and did not go to ${target}; reloading the page`);
         await this.browserAdapter.ExecuteAction(new RefreshAction());
         await this.settleBeforePerception(context);
-        await this.waitForUrlMatch(target, volatile, timeoutMs);
+        await this.waitForUrlMatch(target, volatile, timeoutMs, context);
     }
 
     /** Poll until the live page is an acceptable entry page for the step, bounded by `timeoutMs`. */
-    private async waitForEntryUrl(traceStep: TraceStep, volatile: string[], timeoutMs: number): Promise<boolean> {
+    private async waitForEntryUrl(traceStep: TraceStep, volatile: string[], timeoutMs: number, context?: RunContext): Promise<boolean> {
         const start = performance.now();
         for (;;) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             if (EntryUrlMatches(traceStep, this.browserAdapter.CurrentUrl, volatile)) {
                 return true;
             }
             if (performance.now() - start >= timeoutMs) {
                 return false;
             }
-            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_URL_POLL_MS, context);
         }
     }
 
@@ -2229,7 +2258,7 @@ export class ComputerUseEngine {
                 ? ComputerUseEngine.REPLAY_SAME_TARGET_CLICK_GAP_MS - (performance.now() - last.at)
                 : 0;
             if (wait > 0) {
-                await this.delay(wait);
+                await this.delay(wait, context);
             }
         }
         const result = await this.executeSingleBrowserAction(action, context);
@@ -2257,7 +2286,7 @@ export class ComputerUseEngine {
         }
         this.log(`Replay step ${index + 1} — target did not appear; repeating the ${method} of step ${index} one time`);
         for (const action of PlanReplayActions(previous, values)) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const r = await this.executeReplayAction(action, context);
             if (!r.Success) {
                 return false;
@@ -2280,13 +2309,14 @@ export class ComputerUseEngine {
     private async resolveReplayTarget(
         traceStep: TraceStep,
         stepNumber: number,
-        heal: ReplayHealPolicy
+        heal: ReplayHealPolicy,
+        context?: RunContext
     ): Promise<{ elements: InteractiveElement[]; repointed: boolean; identity: TargetIdentity }> {
         const recorded = traceStep.Action.Target;
         const timeoutMs = this.replayGuardTimeoutMs();
         const start = performance.now();
         for (;;) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const elements = await this.safeExtractElements();
             const identity = recorded ? ClassifyTargetIdentity(recorded, elements) : 'unknown';
             const elapsed = performance.now() - start;
@@ -2318,7 +2348,7 @@ export class ComputerUseEngine {
                 );
                 return { elements, repointed: false, identity };
             }
-            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
         }
     }
 
@@ -2339,15 +2369,15 @@ export class ComputerUseEngine {
     }
 
     /** Poll for an element to become attached + visible, bounded by `timeoutMs`. */
-    private async waitForTargetVisible(selector: string, timeoutMs: number): Promise<boolean> {
+    private async waitForTargetVisible(selector: string, timeoutMs: number, context?: RunContext): Promise<boolean> {
         const start = performance.now();
         while (performance.now() - start < timeoutMs) {
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             const info = await this.safeQuery(selector);
             if (info.Exists && info.Visible) {
                 return true;
             }
-            await this.delay(ComputerUseEngine.REPLAY_POLL_MS);
+            await this.delay(ComputerUseEngine.REPLAY_POLL_MS, context);
         }
         return false;
     }
@@ -2410,7 +2440,7 @@ export class ComputerUseEngine {
 
             // Cancellation checkpoint: a Stop() during settle already
             // broke the poll delay — bail before paying for screenshot + LLM.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
             // The entry URL is the URL of the page the controller sees: a route change
             // that lands during the settle (a saved new record gets its ID) belongs to it.
@@ -2427,6 +2457,7 @@ export class ComputerUseEngine {
             } else {
                 const screenshotStart = performance.now();
                 const screenshot = await this.captureScreenshot(context);
+                this.ensureNotCancelled(context);
                 this.pixelFramesCaptured += 1;
                 step.Screenshot = screenshot;
                 step.ScreenshotHash = ComputePerceptualHash(screenshot);
@@ -2440,12 +2471,13 @@ export class ComputerUseEngine {
             //     traces), and serialize an indexed list for the controller so it
             //     can act by index instead of estimating coordinates.
             const elementList = await this.perceiveInteractiveElements(context, step);
+            this.ensureNotCancelled(context);
 
             // 3. Build controller request + call controller LLM (timed)
             const request = this.buildControllerRequest(context, stepNumber);
             request.InteractiveElements = elementList;
             const llmStart = performance.now();
-            const response = await this.executeControllerWithRetry(request);
+            const response = await this.executeControllerWithRetry(request, context);
             step.LlmMs = performance.now() - llmStart;
             step.ControllerReasoning = response.Reasoning;
             step.ActionsRequested = response.Actions;
@@ -2488,7 +2520,7 @@ export class ComputerUseEngine {
 
             // Cancellation checkpoint: if Stop() aborted the controller
             // call, don't execute its (now-stale, possibly empty) actions.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
             // Strict policy: reject mixed tool-call + browser-action responses before executing anything (Plan §2)
             if (context.Params.StrictControlPolicy && response.ToolCalls.length > 0 && response.Actions.length > 0) {
@@ -2571,7 +2603,7 @@ export class ComputerUseEngine {
             if (runJudge) {
                 // Cancellation checkpoint: don't start a judge LLM call
                 // for a run that's already been stopped.
-                this.ensureNotCancelled();
+                this.ensureNotCancelled(context);
                 if (controllerRequestedJudgement) {
                     this.log(`Step ${stepNumber} — evaluating judge (controller request)`);
                 }
@@ -2762,7 +2794,7 @@ export class ComputerUseEngine {
             // Cancellation checkpoint: Stop() makes the poll delay below
             // resolve instantly, so without this the loop would busy-spin until
             // MaxWaitMs. Throw to unwind straight to a Cancelled result.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
             // 1. Readiness beacon — the declared, deterministic signal.
             const beaconPresent = beacon ? (await this.safeQuery(beacon)).Exists : false;
@@ -2790,7 +2822,7 @@ export class ComputerUseEngine {
                 return { ms: performance.now() - start, reason };
             }
 
-            await this.delay(cfg.PollMs);
+            await this.delay(cfg.PollMs, context);
         }
 
         return { ms: performance.now() - start, reason: 'budget' };
@@ -2828,11 +2860,11 @@ export class ComputerUseEngine {
         return won;
     }
 
-    private delay(ms: number): Promise<void> {
+    private delay(ms: number, context?: RunContext): Promise<void> {
         // Abortable: a cancelled run's pending settle poll / retry
         // backoff resolves early instead of holding the worker slot; the caller's
         // next ensureNotCancelled() checkpoint turns that into a clean Cancelled.
-        return AbortableDelay(ms, this.abortController.signal);
+        return AbortableDelay(ms, context ? context.AbortSignal : this.abortController.signal);
     }
 
     // ─── Coordinate Scaling ────────────────────────────────
@@ -2931,7 +2963,7 @@ export class ComputerUseEngine {
         request.Plan = context.LastPlan;
         // Thread the cancellation signal so an in-flight controller call aborts
         // promptly on Stop(); consumed by Layer 2, not template data.
-        request.Signal = this.abortController.signal;
+        request.Signal = context.AbortSignal;
 
         // Include tool definitions if any tools are registered
         if (this.toolProvider.HasTools) {
@@ -3001,7 +3033,8 @@ export class ComputerUseEngine {
      *    judgement request) is returned immediately — retrying would not help.
      */
     private async executeControllerWithRetry(
-        request: ControllerPromptRequest
+        request: ControllerPromptRequest,
+        context?: RunContext
     ): Promise<ControllerPromptResponse> {
         const maxAttempts = ComputerUseEngine.CONTROLLER_MAX_ATTEMPTS;
         let lastResponse: ControllerPromptResponse | undefined;
@@ -3011,7 +3044,7 @@ export class ComputerUseEngine {
             // Cancellation checkpoint: don't retry a controller call for a
             // run that's been stopped — the aborted signal makes the call return
             // fast, and this unwinds before another (pointless) attempt.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
             try {
                 const response = await this.executeControllerPrompt(request);
 
@@ -3113,7 +3146,7 @@ export class ComputerUseEngine {
         for (const action of actions) {
             // Cancellation checkpoint: stop between actions so a Stop()
             // during a multi-action step releases the slot without running the rest.
-            this.ensureNotCancelled();
+            this.ensureNotCancelled(context);
 
             const urlBefore = this.browserAdapter.CurrentUrl;
             const result = await this.executeSingleBrowserAction(action, context);
@@ -3260,13 +3293,11 @@ export class ComputerUseEngine {
         controllerRequestedJudgement: boolean = false,
         currentScreenshotHash: string = '',
         currentDiagnosticsDigest: string = '',
-        signaledCheckpoint?: string
+        signaledCheckpoint?: string,
+        signalOverride?: AbortSignal
     ): Promise<JudgeVerdict> {
-        // Cross-attempt judge cache: an identical (goal, URL, state)
-        // returns the prior verdict — most valuably, a cached Impossible
-        // short-circuits a retry. Only when a shared cache is injected and the
-        // frame hashed (an unstable key would poison the cache).
-        const cacheKey = this.judgeCache && currentScreenshotHash
+        const isCheckpointTour = IsCheckpointRun(context.Params.Checkpoints);
+        const cacheKey = this.judgeCache && currentScreenshotHash && !isCheckpointTour && !signaledCheckpoint
             ? MakeJudgeCacheKey(
                 HashGoal(context.Params.Goal),
                 context.CurrentUrl,
@@ -3296,8 +3327,8 @@ export class ComputerUseEngine {
         judgeContext.CurrentDiagnosticsDigest = currentDiagnosticsDigest;
         judgeContext.ValidationCriteria = this.activeJudgeCriteria(context, signaledCheckpoint);   // rubric judging; tour visual criteria
         judgeContext.ApplicationContext = context.Params.ApplicationContext;   // app facts belong in metadata, not the shared prompt
-        judgeContext.IsCheckpointTour = IsCheckpointRun(context.Params.Checkpoints);   // suppress navigation-shape heuristics on a tour
-        judgeContext.Signal = this.abortController.signal;   // abort in-flight judge call on Stop()
+        judgeContext.IsCheckpointTour = isCheckpointTour;   // suppress navigation-shape heuristics on a tour
+        judgeContext.Signal = signalOverride ?? context.AbortSignal;
 
         const verdict = await this.judge.Evaluate(judgeContext);
         if (cacheKey) {
@@ -3744,7 +3775,7 @@ export class ComputerUseEngine {
         step: StepRecord,
         stepNumber: number
     ): Promise<void> {
-        this.ensureNotCancelled();
+        this.ensureNotCancelled(context);
         step.UrlAfter = this.browserAdapter.CurrentUrl;
         context.CurrentUrl = step.UrlAfter;
         if (context.Params.ObservationMode !== 'structured_only') {

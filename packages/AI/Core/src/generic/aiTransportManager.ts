@@ -139,6 +139,7 @@ interface ScopedAIFetchSlot {
     Disabled?: boolean;
     UndiciModule?: UndiciModuleLike | null;
     BaseFetch?: FetchFunction;
+    Closed?: boolean;
 }
 
 interface CachedOverrideEntry {
@@ -292,6 +293,7 @@ export function CreateLongRunningFetch(
  */
 export class AITransportManager extends BaseSingleton<AITransportManager> {
     private _slot: ScopedAIFetchSlot | undefined = undefined;
+    private _slotStack: ScopedAIFetchSlot[] = [];
     private _overrideCache: Map<string, CachedOverrideEntry> = new Map<string, CachedOverrideEntry>();
 
     protected constructor() {
@@ -348,7 +350,6 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
     ): GlobalFetchDispatcherInstallation {
         const resolved = ResolveLongRunningFetchDispatcherOptions(options);
         if (options?.disabled === true) {
-            const previousSlot = this._slot;
             const disabledSlot: ScopedAIFetchSlot = {
                 Fetch: undefined,
                 Dispatcher: null,
@@ -358,6 +359,7 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
                 UndiciModule: undiciModule,
                 BaseFetch: baseFetch,
             };
+            this._slotStack.push(disabledSlot);
             this._slot = disabledSlot;
             let restored = false;
             return {
@@ -370,9 +372,7 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
                         return;
                     }
                     restored = true;
-                    if (this._slot === disabledSlot) {
-                        this._slot = previousSlot;
-                    }
+                    this.removeSlot(disabledSlot);
                 },
             };
         }
@@ -418,7 +418,6 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
         }
 
         const scopedFetch = CreateLongRunningFetch(options, baseFetch, null, dispatcher);
-        const previousSlot = this._slot;
         const nextSlot: ScopedAIFetchSlot = {
             Fetch: scopedFetch,
             Dispatcher: dispatcher,
@@ -426,7 +425,9 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
             OwnsDispatcher: ownsDispatcher,
             UndiciModule: undiciModule,
             BaseFetch: baseFetch,
+            Closed: false,
         };
+        this._slotStack.push(nextSlot);
         this._slot = nextSlot;
 
         let restored = false;
@@ -439,12 +440,8 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
                     return;
                 }
                 restored = true;
-                if (this._slot === nextSlot) {
-                    this._slot = previousSlot;
-                }
-                if (ownsDispatcher && dispatcher?.close) {
-                    await dispatcher.close();
-                }
+                this.removeSlot(nextSlot);
+                await this.closeOwnedSlotDispatcher(nextSlot);
             },
         };
     }
@@ -539,19 +536,35 @@ export class AITransportManager extends BaseSingleton<AITransportManager> {
      * any cached per-model override dispatchers.
      */
     public async Reset(): Promise<void> {
-        const slot = this._slot;
+        const slots = this._slotStack;
+        this._slotStack = [];
         this._slot = undefined;
 
         const overrideEntries = Array.from(this._overrideCache.values());
         this._overrideCache.clear();
 
-        if (slot?.OwnsDispatcher && slot.Dispatcher?.close) {
-            await slot.Dispatcher.close();
+        for (const slot of slots) {
+            await this.closeOwnedSlotDispatcher(slot);
         }
         for (const entry of overrideEntries) {
             if (entry.Dispatcher.close) {
                 await entry.Dispatcher.close();
             }
+        }
+    }
+
+    private removeSlot(slot: ScopedAIFetchSlot): void {
+        const idx = this._slotStack.indexOf(slot);
+        if (idx >= 0) {
+            this._slotStack.splice(idx, 1);
+        }
+        this._slot = this._slotStack.length > 0 ? this._slotStack[this._slotStack.length - 1] : undefined;
+    }
+
+    private async closeOwnedSlotDispatcher(slot: ScopedAIFetchSlot): Promise<void> {
+        if (slot.OwnsDispatcher && !slot.Closed && slot.Dispatcher?.close) {
+            slot.Closed = true;
+            await slot.Dispatcher.close();
         }
     }
 

@@ -10,7 +10,7 @@
  */
 
 import type { MJAIPromptRunEntity } from '@memberjunction/core-entities';
-import type { MJLimitsBudgetsConfig } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, type MJLimitsBudgetsConfig } from '@memberjunction/core';
 import { UUIDSet } from '@memberjunction/global';
 import {
     CreateWorkflowBudget,
@@ -20,6 +20,7 @@ import {
     SynchronizeWorkflowBudget,
     type AIPromptRunResult,
     type AgentTreeBudget,
+    type BudgetExtensionGrant,
     type BudgetPausedInterval,
     type ExecuteAgentParams,
     type MJAIAgentEntityExtended,
@@ -463,32 +464,119 @@ export class AgentTreeBudgetTracker {
 
     /**
      * Synchronizes extended per-run budget ceilings onto a shared {@link AgentTreeBudget} after
-     * a human-approved checkpoint resume so prior tree ceilings or `breachedReason` do not
-     * immediately re-trip on the next step.
+     * a human-approved checkpoint resume while preserving existing defined tree/workflow caps
+     * unless explicitly raised by an extension grant or positive extended ceiling.
      */
     public UpdateTreeBudgetFromExtendedBudgets(
         budget: AgentTreeBudget | undefined,
         extendedBudgets: MJLimitsBudgetsConfig,
+        budgetExtension?: BudgetExtensionGrant | null,
+        baseBudgets?: MJLimitsBudgetsConfig,
     ): void {
         if (!budget) {
             return;
         }
         budget.breachedReason = undefined;
         budget.breachDiagnostic = undefined;
+
+        const isPositiveFinite = (value: number | null | undefined): value is number =>
+            typeof value === 'number' && Number.isFinite(value) && value > 0;
+
+        const raiseCostCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.NewPerRunMaxCostUsd)) {
+                    return Math.max(current, budgetExtension.NewPerRunMaxCostUsd);
+                }
+                if (isPositiveFinite(budgetExtension.AdditionalCostUsd)) {
+                    const granted = current + budgetExtension.AdditionalCostUsd;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxCostUsd)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxCostUsd)
+                        : granted;
+                }
+                return current;
+            }
+            const extCost = extendedBudgets.PerRun.MaxCostUsd;
+            if (!isPositiveFinite(extCost) || extCost <= current) {
+                return current;
+            }
+            if (baseBudgets && isPositiveFinite(baseBudgets.PerRun.MaxCostUsd) && extCost <= baseBudgets.PerRun.MaxCostUsd) {
+                return current;
+            }
+            return extCost;
+        };
+
+        const raiseDurationCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.NewPerRunMaxWallClockMs)) {
+                    return Math.max(current, budgetExtension.NewPerRunMaxWallClockMs);
+                }
+                if (isPositiveFinite(budgetExtension.AdditionalWallClockMs)) {
+                    const granted = current + budgetExtension.AdditionalWallClockMs;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxWallClockMs)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxWallClockMs)
+                        : granted;
+                }
+                return current;
+            }
+            const extWall = extendedBudgets.PerRun.MaxWallClockMs;
+            if (!isPositiveFinite(extWall) || extWall <= current) {
+                return current;
+            }
+            if (baseBudgets) {
+                if (isPositiveFinite(baseBudgets.PerRun.MaxWallClockMs) && extWall <= baseBudgets.PerRun.MaxWallClockMs) {
+                    return current;
+                }
+                return extWall;
+            }
+            if (extWall === CODE_FALLBACK_LIMITS.Budgets.PerRun.MaxWallClockMs) {
+                return current;
+            }
+            return extWall;
+        };
+
+        const raiseTokenCap = (current: number): number => {
+            if (budgetExtension === null) {
+                return current;
+            }
+            if (budgetExtension !== undefined) {
+                if (isPositiveFinite(budgetExtension.AdditionalTokens)) {
+                    const granted = current + budgetExtension.AdditionalTokens;
+                    return isPositiveFinite(extendedBudgets.PerRun.MaxTokens)
+                        ? Math.max(granted, extendedBudgets.PerRun.MaxTokens)
+                        : granted;
+                }
+                return current;
+            }
+            const extTokens = extendedBudgets.PerRun.MaxTokens;
+            if (!isPositiveFinite(extTokens) || extTokens <= current) {
+                return current;
+            }
+            if (baseBudgets && isPositiveFinite(baseBudgets.PerRun.MaxTokens) && extTokens <= baseBudgets.PerRun.MaxTokens) {
+                return current;
+            }
+            return extTokens;
+        };
+
         if (budget.maxTreeCost !== undefined) {
-            budget.maxTreeCost = extendedBudgets.PerRun.MaxCostUsd ?? undefined;
+            budget.maxTreeCost = raiseCostCap(budget.maxTreeCost);
         }
         if (budget.workflowMaxCostUsd !== undefined) {
-            budget.workflowMaxCostUsd = extendedBudgets.PerRun.MaxCostUsd ?? undefined;
+            budget.workflowMaxCostUsd = raiseCostCap(budget.workflowMaxCostUsd);
         }
         if (budget.maxTreeDurationMs !== undefined) {
-            budget.maxTreeDurationMs = extendedBudgets.PerRun.MaxWallClockMs ?? undefined;
+            budget.maxTreeDurationMs = raiseDurationCap(budget.maxTreeDurationMs);
         }
         if (budget.workflowMaxDurationMs !== undefined) {
-            budget.workflowMaxDurationMs = extendedBudgets.PerRun.MaxWallClockMs ?? undefined;
+            budget.workflowMaxDurationMs = raiseDurationCap(budget.workflowMaxDurationMs);
         }
         if (budget.maxTreeTokens !== undefined) {
-            budget.maxTreeTokens = extendedBudgets.PerRun.MaxTokens ?? undefined;
+            budget.maxTreeTokens = raiseTokenCap(budget.maxTreeTokens);
         }
         if (budget.abortController?.signal.aborted) {
             budget.abortController = new AbortController();

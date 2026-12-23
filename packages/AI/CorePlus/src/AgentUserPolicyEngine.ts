@@ -745,6 +745,10 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     private providerPolicyCaches = new WeakMap<object, Map<string, StampedPolicyCacheEntry>>();
     /** Monotonic per-`agent::user` invalidation stamps so `ClearCache(agentId, userId)` invalidates live provider maps in O(1). */
     private readonly invalidatedPairGeneration = new Map<string, number>();
+    /** Monotonic per-provider, per-pair mutation stamps tracking provider-scoped cache clears and writes. */
+    private providerPairGeneration = new WeakMap<object, Map<string, number>>();
+    /** Monotonic global epoch incremented on full `ClearCache()` so in-flight lookups detect full invalidations. */
+    private clearCacheEpoch = 0;
     private nextGeneration = 1;
     private executingAgentStore: ExecutingAgentContextStore | null = null;
     private entityEventSubscription: Subscription | null = null;
@@ -995,12 +999,26 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         return `${agentId.trim().toLowerCase()}::${userId.trim().toLowerCase()}`;
     }
 
+    private getProviderPairGeneration(provider: object, pair: string): number {
+        return this.providerPairGeneration.get(provider)?.get(pair) ?? 0;
+    }
+
+    private bumpProviderPairGeneration(provider: object, pair: string): void {
+        let map = this.providerPairGeneration.get(provider);
+        if (!map) {
+            map = new Map<string, number>();
+            this.providerPairGeneration.set(provider, map);
+        }
+        map.set(pair, this.nextGeneration++);
+    }
+
     private setCacheEntry(
         agentId: string,
         userId: string,
         provider: object | null | undefined,
         policy: MJAIAgentUserPolicyEntity | null,
-        noneExpiresAt = 0
+        noneExpiresAt = 0,
+        stampOverride?: number
     ): void {
         const pair = this.buildPairKey(agentId, userId);
         const entry: PolicyCacheEntry = { Policy: policy, NoneExpiresAt: noneExpiresAt };
@@ -1010,7 +1028,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 map = new Map<string, StampedPolicyCacheEntry>();
                 this.providerPolicyCaches.set(provider, map);
             }
-            const stamp = this.invalidatedPairGeneration.get(pair) ?? 0;
+            const stamp = stampOverride ?? (this.invalidatedPairGeneration.get(pair) ?? 0);
             map.set(pair, { Entry: entry, Stamp: stamp });
             return;
         }
@@ -1056,6 +1074,7 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         }
         const entityProvider = (policy as { ProviderToUse?: object | null }).ProviderToUse ?? null;
         if (provider) {
+            this.bumpProviderPairGeneration(provider, this.buildPairKey(policy.AgentID, policy.UserID));
             this.setCacheEntry(policy.AgentID, policy.UserID, provider, policy);
             return;
         }
@@ -1088,17 +1107,20 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
     /** Clear all cached policies (or a single `(agentId, userId)` pair across all or one provider). */
     public ClearCache(agentId?: string, userId?: string, provider?: IMetadataProvider | null): void {
         if (agentId && userId) {
+            const pair = this.buildPairKey(agentId, userId);
             if (provider) {
                 this.deleteCacheEntry(agentId, userId, provider);
+                this.bumpProviderPairGeneration(provider, pair);
                 return;
             }
-            const pair = this.buildPairKey(agentId, userId);
             this.defaultPolicyCache.delete(pair);
             this.invalidatedPairGeneration.set(pair, this.nextGeneration++);
             return;
         }
+        this.clearCacheEpoch++;
         this.defaultPolicyCache.clear();
         this.providerPolicyCaches = new WeakMap<object, Map<string, StampedPolicyCacheEntry>>();
+        this.providerPairGeneration = new WeakMap<object, Map<string, number>>();
         this.invalidatedPairGeneration.clear();
     }
 
@@ -1154,6 +1176,12 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
         }
 
         try {
+            const pair = this.buildPairKey(agentId, userId);
+            const preQueryClearEpoch = this.clearCacheEpoch;
+            const preQueryPairGen = this.invalidatedPairGeneration.get(pair) ?? 0;
+            const preQueryProviderGen = options?.provider
+                ? this.getProviderPairGeneration(options.provider, pair)
+                : 0;
             const rv = options?.provider ? RunView.FromMetadataProvider(options.provider) : new RunView();
             const safeAgentId = EscapeSQLString(agentId);
             const safeUserId = EscapeSQLString(userId);
@@ -1175,12 +1203,27 @@ export class AgentUserPolicyEngine extends BaseSingleton<AgentUserPolicyEngine> 
                 );
                 return { status: 'error', policy: null, errorMessage: errMessage };
             }
+            const invalidatedDuringQuery =
+                this.clearCacheEpoch !== preQueryClearEpoch ||
+                (this.invalidatedPairGeneration.get(pair) ?? 0) !== preQueryPairGen ||
+                (options?.provider ? this.getProviderPairGeneration(options.provider, pair) !== preQueryProviderGen : false);
             if (result.Results.length > 0) {
                 const policy = result.Results[0];
-                this.setCacheEntry(agentId, userId, options?.provider, policy);
+                if (!invalidatedDuringQuery) {
+                    this.setCacheEntry(agentId, userId, options?.provider, policy, 0, preQueryPairGen);
+                }
                 return this.applyActiveReadOnlyCeiling({ status: 'found', policy }, agentId, userId);
             }
-            this.setCacheEntry(agentId, userId, options?.provider, null, Date.now() + AgentUserPolicyEngine.NONE_POLICY_CACHE_TTL_MS);
+            if (!invalidatedDuringQuery) {
+                this.setCacheEntry(
+                    agentId,
+                    userId,
+                    options?.provider,
+                    null,
+                    Date.now() + AgentUserPolicyEngine.NONE_POLICY_CACHE_TTL_MS,
+                    preQueryPairGen
+                );
+            }
             return this.applyActiveReadOnlyCeiling({ status: 'none', policy: null }, agentId, userId);
         } catch (error) {
             const errMessage = error instanceof Error ? error.message : String(error);

@@ -569,10 +569,9 @@ export class AgentRunWatchdog extends BaseSingleton<AgentRunWatchdog> implements
 
     /**
      * Drop any tracked run that is no longer `Running` so the in-memory set can't grow unbounded
-     * over a long-lived process. One RunView per (provider, contextUser) of the still-running subset;
-     * the rest are pruned. Before a run that still has a controller is dropped, a second read checks
-     * whether the watchdog force-failed it; such a run is aborted rather than silently forgotten
-     * (#4883), since dropping its controller would leave the work running with no way to stop it.
+     * over a long-lived process. Before dropping runs with registered controllers, checks for both
+     * external `Cancelled` and watchdog force-`Failed` rows and aborts their controllers. Only drops
+     * entries whose tracked record and controller references have not been replaced by a newer `Track()`.
      */
     private async pruneTerminalRuns(): Promise<void> {
         const groups = this.groupRunsByProviderAndUser(this.trackedIds());
@@ -584,6 +583,16 @@ export class AgentRunWatchdog extends BaseSingleton<AgentRunWatchdog> implements
                 const ids = AgentRunWatchdog.idList(group.ids);
                 if (!ids) {
                     continue;
+                }
+                const snapshots = new Map<string, {
+                    entry: { provider: DatabaseProviderBase; contextUser: UserInfo } | undefined;
+                    controller: AbortController | undefined;
+                }>();
+                for (const id of group.ids) {
+                    snapshots.set(id, {
+                        entry: this._trackedRuns.get(id),
+                        controller: this._abortControllers.get(id),
+                    });
                 }
                 const rows = await this.readTrackedRunsForContext<{ ID: string }>(
                     group.provider,
@@ -600,10 +609,16 @@ export class AgentRunWatchdog extends BaseSingleton<AgentRunWatchdog> implements
                     }
                 }
                 const leaving = group.ids.filter((tracked) => !stillRunning.has(tracked));
-                await this.abortForceFailedAmong(group.provider, group.contextUser, leaving);
+                await this.abortForceFailedAmong(group.provider, group.contextUser, leaving, snapshots);
                 for (const tracked of leaving) {
-                    this._trackedRuns.delete(tracked);
-                    this._abortControllers.delete(tracked);
+                    const snap = snapshots.get(tracked);
+                    if (!snap) {
+                        continue;
+                    }
+                    if (this._trackedRuns.get(tracked) === snap.entry && this._abortControllers.get(tracked) === snap.controller) {
+                        this._trackedRuns.delete(tracked);
+                        this._abortControllers.delete(tracked);
+                    }
                 }
             }
             this.stopIdleTimers();
@@ -613,25 +628,50 @@ export class AgentRunWatchdog extends BaseSingleton<AgentRunWatchdog> implements
     }
 
     /**
-     * Of the runs about to leave the tracked set, aborts those that still hold a controller and whose
-     * row the watchdog force-failed. One read, only when such a run exists.
+     * Of the runs about to leave the tracked set, aborts those that still hold the snapshotted
+     * controller and whose row is `Cancelled` or watchdog force-`Failed`.
      */
-    private async abortForceFailedAmong(provider: DatabaseProviderBase, contextUser: UserInfo, leaving: string[]): Promise<void> {
-        const withController = AgentRunWatchdog.idList(leaving.filter((id) => this._abortControllers.has(id)));
+    private async abortForceFailedAmong(
+        provider: DatabaseProviderBase,
+        contextUser: UserInfo,
+        leaving: string[],
+        snapshots: Map<string, { entry: { provider: DatabaseProviderBase; contextUser: UserInfo } | undefined; controller: AbortController | undefined }>
+    ): Promise<void> {
+        const withController = AgentRunWatchdog.idList(
+            leaving.filter((id) => {
+                const snap = snapshots.get(id);
+                return snap?.controller !== undefined && this._abortControllers.get(id) === snap.controller;
+            })
+        );
         if (!withController) {
             return;
         }
-        const rows = await this.readTrackedRunsForContext<FailedRunRow>(
+        const rows = await this.readTrackedRunsForContext<CancelledRunRow>(
             provider,
             contextUser,
-            'Failed',
+            [MJAIAgentRunEntityExtended.CancelledStatus, 'Failed'],
             withController,
-            ['ID', 'ErrorMessage'],
-            'AgentRunWatchdog force-failed check'
+            ['ID', 'Status', 'CancellationReason', 'ErrorMessage'],
+            'AgentRunWatchdog terminal-run cancel check'
         );
         for (const row of rows) {
-            if (typeof row?.ID === 'string') {
+            if (typeof row?.ID !== 'string') {
+                continue;
+            }
+            const key = row.ID.toLowerCase();
+            const snap = snapshots.get(key);
+            if (!snap?.controller || this._abortControllers.get(key) !== snap.controller) {
+                continue;
+            }
+            if (row.Status === 'Failed') {
                 this.abortIfForceFailed(row);
+                continue;
+            }
+            if (row.Status === MJAIAgentRunEntityExtended.CancelledStatus) {
+                const reason = AgentRunWatchdog.abortReasonFor(row.CancellationReason);
+                if (this.RequestCancel(row.ID, reason)) {
+                    LogStatus(`[AgentRunWatchdog] Run ${row.ID} was marked Cancelled (${row.CancellationReason ?? 'no reason'}); aborting the in-flight agent`);
+                }
             }
         }
     }

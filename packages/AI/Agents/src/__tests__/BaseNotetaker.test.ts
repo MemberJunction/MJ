@@ -470,7 +470,8 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         });
         expect(sweep.Failures.length).toBe(1);
         expect(sessionObj.ShardsPurgedAt).toBeNull();
-        expect(sessionObj.Save).not.toHaveBeenCalled();
+        // Pre-purge CAS lock save ran once (with ShardsPurgedAt still null); PurgeSessionRecordingShards never saved after Delete() failed.
+        expect(sessionObj.Save).toHaveBeenCalledTimes(1);
     });
 
     it('ADV-6: CreateDefaultNotetakerEnhancementAdapter executes AIPromptRunner with redacted transcript and fails when prompt is unconfigured', async () => {
@@ -1616,5 +1617,169 @@ describe('BaseNotetaker & StandardNotetaker (Wave 7 §8)', () => {
         });
         expect(transcribeSpy).toHaveBeenCalledTimes(2);
         expect(dualRes.DiarizationMethod).toBe('DualTrack');
+    });
+
+    it('retention sweep CAS-transitions abandoned Recording/Paused sessions before deleting shards and aborts if a concurrent Transcribing lease wins', async () => {
+        // Simulate DB state that was already claimed for Transcribing after the janitor's initial query
+        const dbRow: { Status: string; ConfigurationJSON: string | null; ShardsPurgedAt: Date | null } = {
+            Status: 'Transcribing',
+            ConfigurationJSON: JSON.stringify({
+                _lease: { token: 'active-worker-token', phase: 'Transcribing', claimedAt: '2026-12-05T09:59:00Z', heartbeatAt: '2026-12-05T09:59:00Z' },
+            }),
+            ShardsPurgedAt: null,
+        };
+        const shardDeleteSpy = vi.fn().mockResolvedValue(true);
+
+        const abandonedSession = {
+            ID: SESSION_ID,
+            Status: 'Recording',
+            ConfigurationJSON: null as string | null,
+            ErrorMessage: null as string | null,
+            ShardsPurgedAt: null as Date | null,
+            LatestResult: { CompleteMessage: 'Concurrency conflict' },
+            Save: vi.fn(async (opts?: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> }) => {
+                if (opts?.ConcurrencyCheck === 'enforce' && opts.ConcurrencyBaseline) {
+                    if (
+                        dbRow.Status !== opts.ConcurrencyBaseline.Status ||
+                        dbRow.ConfigurationJSON !== opts.ConcurrencyBaseline.ConfigurationJSON
+                    ) {
+                        return false;
+                    }
+                }
+                dbRow.Status = abandonedSession.Status;
+                dbRow.ConfigurationJSON = abandonedSession.ConfigurationJSON;
+                dbRow.ShardsPurgedAt = abandonedSession.ShardsPurgedAt;
+                return true;
+            }),
+        };
+
+        const provider = {
+            GetEntityObject: vi.fn(),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string; Fields?: string[] }) => {
+                if (params.EntityName === 'MJ: Notetaker Sessions' && params.ExtraFilter?.includes('ShardsPurgedAt IS NULL')) {
+                    return { Success: true, Results: [abandonedSession] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Recording Shards' && params.Fields?.includes('RecordedAt')) {
+                    return { Success: true, Results: [{ RecordedAt: new Date('2026-12-03T00:00:00Z') }] };
+                }
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'shard-active-1', NotetakerSessionID: SESSION_ID, Delete: shardDeleteSpy }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const sweep = await RunNotetakerAudioRetentionSweep(makeUser(OWNER_ID, 'System'), {
+            Provider: provider,
+            Now: new Date('2026-12-05T10:00:00Z'),
+        });
+
+        expect(sweep.TotalShardsDeleted).toBe(0);
+        expect(shardDeleteSpy).not.toHaveBeenCalled();
+        expect(dbRow.Status).toBe('Transcribing');
+        expect(dbRow.ConfigurationJSON).toContain('active-worker-token');
+        expect(dbRow.ShardsPurgedAt).toBeNull();
+    });
+
+    it('FinalizeAndTranscribe post-commit shard purge never clobbers a concurrent Enhancing lease or Completed status', async () => {
+        const dbRow: { Status: string; ConfigurationJSON: string | null; ShardsPurgedAt: Date | null } = {
+            Status: 'Recording',
+            ConfigurationJSON: null,
+            ShardsPurgedAt: null,
+        };
+        const makeSessionProxy = (initial: { Status: string; ConfigurationJSON: string | null; ShardsPurgedAt: Date | null }) => {
+            const obj: Record<string, unknown> = {
+                ID: SESSION_ID,
+                OwnerUserID: OWNER_ID,
+                Status: initial.Status,
+                AudioRetentionPolicy: 'Delete After Transcription',
+                ConfigurationJSON: initial.ConfigurationJSON,
+                ScratchpadAnchorsJSONObject: [],
+                TranscriptID: null,
+                DurationMs: null,
+                AudioFileID: null,
+                ErrorMessage: null,
+                FailedShardRetentionUntil: null,
+                ShardsPurgedAt: initial.ShardsPurgedAt,
+                LatestResult: { CompleteMessage: 'Concurrency conflict' },
+                Load: vi.fn(async () => {
+                    obj.Status = dbRow.Status;
+                    obj.ConfigurationJSON = dbRow.ConfigurationJSON;
+                    obj.ShardsPurgedAt = dbRow.ShardsPurgedAt;
+                    return true;
+                }),
+                Save: vi.fn(async (opts?: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> }) => {
+                    if (opts?.ConcurrencyCheck === 'enforce' && opts.ConcurrencyBaseline) {
+                        if (
+                            dbRow.Status !== opts.ConcurrencyBaseline.Status ||
+                            dbRow.ConfigurationJSON !== opts.ConcurrencyBaseline.ConfigurationJSON
+                        ) {
+                            return false;
+                        }
+                    }
+                    dbRow.Status = obj.Status as string;
+                    dbRow.ConfigurationJSON = (obj.ConfigurationJSON as string | null) ?? null;
+                    dbRow.ShardsPurgedAt = (obj.ShardsPurgedAt as Date | null) ?? null;
+                    return true;
+                }),
+            };
+            return obj;
+        };
+
+        const provider = {
+            GetEntityObject: vi.fn(async (entityName: string) => {
+                if (entityName === 'MJ: Notetaker Sessions') {
+                    return makeSessionProxy({ ...dbRow });
+                }
+                return {
+                    ID: entityName === 'MJ: Transcripts' ? TRANSCRIPT_ID : RUN_ID,
+                    Load: vi.fn().mockResolvedValue(true),
+                    Save: vi.fn().mockResolvedValue(true),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Notetaker Recording Shards') {
+                    if (params.ExtraFilter?.includes("AudioChannel = 'Mic'")) {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                    if (!params.ExtraFilter?.includes('AudioChannel')) {
+                        // Simulate GenerateEnhancedNotes racing in and completing right as post-commit shard purge runs!
+                        dbRow.Status = 'Completed';
+                        dbRow.ConfigurationJSON = JSON.stringify({ enhancedNotesCompleted: true });
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'sh-mic-0', AudioChannel: 'Mic', ShardIndex: 0, Data: 'AAAA', Delete: vi.fn().mockResolvedValue(true) }],
+                        };
+                    }
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const nt = new StandardNotetaker({
+            Provider: provider,
+            Now: () => new Date('2026-12-08T10:15:00Z'),
+            DecodeChannelShards: async () => ({ Wav: makePcm16Wav(16_000, 1, 2500), DurationMs: 1_000 }),
+            SpeechToText: {
+                TranscribeAudio: async () => ({
+                    Success: true,
+                    Transcript: 'Hello world',
+                    Segments: [{ StartMs: 0, EndMs: 500, Text: 'Hello world', IsFinal: true }],
+                }),
+            },
+        });
+
+        await nt.FinalizeAndTranscribe(SESSION_ID, makeUser(OWNER_ID, 'Alice'));
+        // Concurrent Completed status and ConfigurationJSON MUST NOT be reverted back to Enhancing / null!
+        expect(dbRow.Status).toBe('Completed');
+        expect(dbRow.ConfigurationJSON).toBe(JSON.stringify({ enhancedNotesCompleted: true }));
+        expect(dbRow.ShardsPurgedAt).toBeInstanceOf(Date);
     });
 });
