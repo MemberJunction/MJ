@@ -33,6 +33,8 @@ const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
 /** Default kill/teardown grace period for compose-backed steps (`down -v`) before SIGKILL (90 seconds). */
 export const DEFAULT_COMPOSE_KILL_GRACE_MS = 90_000; // 90s compose teardown grace for docker compose down -v before SIGKILL
+/** Default max concurrent apps executed within a single topological DAG level. */
+export const DEFAULT_ESTATE_CONCURRENCY = 4; // Balanced parallel fan-out default across independent BizApps
 
 /**
  * Built-in baseline DAG containing ONLY suites shipped in core MJ metadata.
@@ -73,6 +75,20 @@ export interface BuildEstateCertPlanInput {
   GeneratedAt?: string;
   /** Optional default per-step timeout override in milliseconds. */
   StepTimeoutMs?: number;
+  /** Optional max concurrent apps executed per topological level (defaults to 4). */
+  Concurrency?: number;
+}
+
+/** Validates and normalizes `--concurrency` as a positive integer (>= 1). */
+export function ParseConcurrency(raw?: string | number): number {
+  if (raw === undefined) {
+    return DEFAULT_ESTATE_CONCURRENCY;
+  }
+  const value = typeof raw === 'number' ? raw : Number(raw.trim());
+  if (!Number.isInteger(value) || value < 1) {
+    throw new Error(`Invalid concurrency '${String(raw)}'. Expected a positive integer (>= 1).`);
+  }
+  return value;
 }
 
 /** Parses and validates `--dialects` (defaults to `['mssql', 'postgres']`). */
@@ -109,10 +125,16 @@ export function BuildBenchConfig(tier: EstateTier, benchEnabled: boolean): Estat
 }
 
 /**
- * Topologically sorts estate DAG layers deterministically by `(Layer, AppSlug)`,
- * rejecting unknown dependencies, duplicate slugs, and dependency cycles.
+ * Groups estate DAG layers into true topological execution levels using Kahn wave BFS,
+ * sorting each level deterministically by `(Layer, AppSlug)`.
+ *
+ * - Level 0 contains root layers with no dependencies (e.g. `core-mj`).
+ * - Level 1 contains layers depending only on Level 0 (e.g. `mj-bizapps-common`, `mj-bizapps-sonar`).
+ * - Level k contains layers whose upstream dependencies are ALL satisfied in levels `0..k-1`.
+ *
+ * Rejects unknown dependencies, duplicate slugs, and dependency cycles.
  */
-export function SortEstateLayers(layers: readonly EstateLayerConfig[]): EstateLayerConfig[] {
+export function GroupEstateLayersIntoLevels(layers: readonly EstateLayerConfig[]): EstateLayerConfig[][] {
   const bySlug = new Map<string, EstateLayerConfig>();
   for (const layer of layers) {
     if (bySlug.has(layer.AppSlug)) {
@@ -144,34 +166,49 @@ export function SortEstateLayers(layers: readonly EstateLayerConfig[]): EstateLa
     return la.Layer - lb.Layer || la.AppSlug.localeCompare(lb.AppSlug);
   };
 
-  const ready = [...inDegree.entries()]
+  let frontier = [...inDegree.entries()]
     .filter(([, deg]) => deg === 0)
     .map(([slug]) => slug)
     .sort(compareReady);
-  const ordered: EstateLayerConfig[] = [];
+  const levels: EstateLayerConfig[][] = [];
+  let processedCount = 0;
 
-  while (ready.length > 0) {
-    const slug = ready.shift() as string;
-    ordered.push(bySlug.get(slug) as EstateLayerConfig);
-    for (const child of dependents.get(slug) ?? []) {
-      const next = (inDegree.get(child) ?? 1) - 1;
-      inDegree.set(child, next);
-      if (next === 0) {
-        ready.push(child);
-        ready.sort(compareReady);
+  while (frontier.length > 0) {
+    const currentWave = frontier.map((slug) => bySlug.get(slug) as EstateLayerConfig);
+    levels.push(currentWave);
+    processedCount += currentWave.length;
+
+    const nextFrontier: string[] = [];
+    for (const slug of frontier) {
+      for (const child of dependents.get(slug) ?? []) {
+        const nextDeg = (inDegree.get(child) ?? 1) - 1;
+        inDegree.set(child, nextDeg);
+        if (nextDeg === 0) {
+          nextFrontier.push(child);
+        }
       }
     }
+    frontier = nextFrontier.sort(compareReady);
   }
 
-  if (ordered.length !== layers.length) {
+  if (processedCount !== layers.length) {
+    const orderedSlugs = new Set(levels.flatMap((lvl) => lvl.map((l) => l.AppSlug)));
     const cycleNodes = layers
       .map((l) => l.AppSlug)
-      .filter((slug) => !ordered.some((o) => o.AppSlug === slug))
+      .filter((slug) => !orderedSlugs.has(slug))
       .sort();
     throw new Error(`Cycle detected in estate dependency DAG involving: ${cycleNodes.join(', ')}`);
   }
 
-  return ordered;
+  return levels;
+}
+
+/**
+ * Topologically sorts estate DAG layers deterministically by `(Level, Layer, AppSlug)`,
+ * rejecting unknown dependencies, duplicate slugs, and dependency cycles.
+ */
+export function SortEstateLayers(layers: readonly EstateLayerConfig[]): EstateLayerConfig[] {
+  return GroupEstateLayersIntoLevels(layers).flat();
 }
 
 function selectWithUpstreamDependencies(
@@ -350,15 +387,27 @@ export function RedactPlanSecrets(plan: EstateCertPlan): EstateCertPlan {
     }
     return redacted;
   };
-  return {
-    ...plan,
-    Layers: plan.Layers.map((layer) => ({
+  const redactedLayers = plan.Layers.map((layer) => ({
+    ...layer,
+    Steps: layer.Steps.map((step) => ({
+      ...step,
+      Env: redactEnv(step.Env),
+    })),
+  }));
+  const bySlug = new Map(redactedLayers.map((layer) => [layer.AppSlug, layer]));
+  const redactedLevels = (plan.Levels ?? []).map((level) =>
+    level.map((layer) => bySlug.get(layer.AppSlug) ?? {
       ...layer,
       Steps: layer.Steps.map((step) => ({
         ...step,
         Env: redactEnv(step.Env),
       })),
-    })),
+    }),
+  );
+  return {
+    ...plan,
+    Layers: redactedLayers,
+    Levels: redactedLevels,
   };
 }
 
@@ -378,15 +427,17 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     );
   }
   const benchConfig = BuildBenchConfig(input.Tier, input.BenchEnabled);
+  const concurrency = ParseConcurrency(input.Concurrency);
   const generatedAt = input.GeneratedAt ?? new Date().toISOString();
+  const selectedLevels = GroupEstateLayersIntoLevels(selected);
 
-  const plannedLayers: EstatePlannedLayer[] = selected.map((layer) => {
+  const planOneLayer = (layer: EstateLayerConfig, levelIndex: number): EstatePlannedLayer => {
     const hasChanges = input.HasNewCommitsResolver
       ? input.HasNewCommitsResolver(layer)
       : (layer.HasNewCommitsSincePriorEdge ?? true);
     return {
       AppSlug: layer.AppSlug,
-      Layer: layer.Layer,
+      Layer: levelIndex,
       DependsOn: [...layer.DependsOn],
       GitSha: layer.CurrentSha ?? input.GitSha,
       HasNewCommitsSincePriorEdge: hasChanges,
@@ -407,7 +458,12 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
         input.Dag.DefaultKillGraceMs,
       ),
     };
-  });
+  };
+
+  const plannedLevels: EstatePlannedLayer[][] = selectedLevels.map((wave, levelIndex) =>
+    wave.map((layer) => planOneLayer(layer, levelIndex)),
+  );
+  const plannedLayers: EstatePlannedLayer[] = plannedLevels.flat();
 
   return {
     SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
@@ -417,8 +473,10 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     Dialects: [...input.Dialects],
     BenchEnabled: input.BenchEnabled,
     BenchRunsPerTier: benchConfig.RunsPerTier,
+    Concurrency: concurrency,
     GeneratedAt: generatedAt,
     Layers: plannedLayers,
+    Levels: plannedLevels,
   };
 }
 
@@ -451,6 +509,11 @@ export function BuildEstateCertReceipt(
   manifestError?: string,
   verificationError?: string,
 ): EstateCertReceipt {
+  const receiptBySlug = new Map(layerReceipts.map((r) => [r.AppSlug, r]));
+  const levelReceipts: EstateLayerReceipt[][] = (plan.Levels ?? [])
+    .map((wave) => wave.map((layer) => receiptBySlug.get(layer.AppSlug)).filter((r): r is EstateLayerReceipt => r !== undefined))
+    .filter((wave) => wave.length > 0);
+
   const withoutHash: Omit<EstateCertReceipt, 'ReceiptHash'> = {
     SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
     Ref: plan.Ref,
@@ -458,7 +521,9 @@ export function BuildEstateCertReceipt(
     Tier: plan.Tier,
     Dialects: [...plan.Dialects],
     OverallStatus: overallStatus,
+    Concurrency: plan.Concurrency ?? DEFAULT_ESTATE_CONCURRENCY,
     Layers: layerReceipts,
+    Levels: levelReceipts,
     BenchEnabled: plan.BenchEnabled,
     BenchRunsPerTier: plan.BenchRunsPerTier,
     UiRegressionStatus: uiRegressionStatus,

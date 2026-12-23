@@ -5,6 +5,7 @@ import {
     CORE_MJ_WORLD_MODULES,
     GetWorldModule,
     ListWorldModules,
+    ListWorldModulesWithUuidFindings,
     RegisterWorldModule,
     RunWorldModule,
     WORLD_MODULES,
@@ -62,8 +63,29 @@ describe('Core MJ world-modules registry', () => {
                 Description: 'conflict',
                 ExportedSymbols: [],
                 HasCliEntrypoint: false,
+                RequiresDeterministicUuids: true,
+                UuidAuditStatus: 'compliant',
             })
         ).toThrow(/already registered/);
+    });
+
+    it('requires deterministic RFC-4122 UUIDs on all 26 modules and flags dynamic or non-RFC-4122 fixtures', () => {
+        expect(CORE_MJ_WORLD_MODULES.every(m => m.RequiresDeterministicUuids === true)).toBe(true);
+
+        const findings = ListWorldModulesWithUuidFindings();
+        const findingMap = new Map(findings.map(m => [m.Id, m.UuidAuditStatus]));
+        expect(findingMap.get('core-mj/pages')).toBe('dynamic-ids');
+        expect(findingMap.get('core-mj/split-tests')).toBe('non-rfc4122-ids');
+        expect(findingMap.get('core-mj/data-explorer-user-views')).toBe('non-rfc4122-ids');
+        expect(findingMap.get('core-mj/meeting-collaboration')).toBe('non-rfc4122-ids');
+        expect(findingMap.get('core-mj/public-edge')).toBe('non-rfc4122-ids');
+        expect(findings).toHaveLength(5);
+        for (const flagged of findings) {
+            expect(flagged.UuidAuditNote && flagged.UuidAuditNote.trim().length > 0).toBe(true);
+        }
+
+        const compliantCount = CORE_MJ_WORLD_MODULES.filter(m => m.UuidAuditStatus === 'compliant').length;
+        expect(compliantCount).toBe(21);
     });
 
     it('runs a world module with noTeardown semantics and captures record output metadata', async () => {

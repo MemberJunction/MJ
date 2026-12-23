@@ -4,6 +4,9 @@
  * @module @memberjunction/testing-integration
  */
 
+/** Audit classification for a world module's canonical record primary-key UUIDs. */
+export type WorldModuleUuidAuditStatus = 'compliant' | 'dynamic-ids' | 'non-rfc4122-ids';
+
 /** Minimal descriptor for a registered Core MJ world seed module. */
 export interface WorldModuleDescriptor {
     /** Stable canonical module identifier (e.g. 'core-mj/brand-core'). */
@@ -20,6 +23,15 @@ export interface WorldModuleDescriptor {
     ExportedSymbols: readonly string[];
     /** True when the module exposes a direct CLI entrypoint guard. */
     HasCliEntrypoint: boolean;
+    /**
+     * When true, canonical record IDs emitted by this module into a WorldManifest
+     * MUST be deterministic, hardcoded non-nil RFC-4122 UUIDs.
+     */
+    RequiresDeterministicUuids: boolean;
+    /** Live audit status of canonical record IDs inside the underlying `.mjs` fixture. */
+    UuidAuditStatus: WorldModuleUuidAuditStatus;
+    /** Optional remediation note explaining any flagged dynamic or non-RFC-4122 UUIDs. */
+    UuidAuditNote?: string;
     /** Optional exported seed function name, if the module exposes one. */
     SeedFunctionName?: string;
     /** Optional exported cleanup/teardown function name, if the module exposes one. */

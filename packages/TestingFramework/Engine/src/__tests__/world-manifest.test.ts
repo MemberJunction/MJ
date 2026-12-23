@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     WORLD_MANIFEST_SCHEMA_VERSION,
+    IsValidRfc4122Uuid,
     ValidateWorldManifest,
     ComposeWorldManifests,
     ResolveWorldVariables,
@@ -139,6 +140,117 @@ describe('WorldManifest schema, composition, variable resolution, and IO', () =>
             expect(result.Errors.some(e => e.includes('Expect'))).toBe(true);
             expect(result.Errors.some(e => e.includes('GeneratedAt'))).toBe(true);
         });
+
+        it('enforces strict non-nil RFC-4122 UUIDs on identities and canonical (non-scratch) records', () => {
+            const validUuids = [
+                '11111111-1111-1111-8111-111111111111', // v1
+                '22222222-2222-4222-9222-222222222222', // v4
+                '33333333-3333-5333-a333-333333333333', // v5
+                '44444444-4444-4444-B444-444444444444', // uppercase v4
+            ];
+            for (const uuid of validUuids) {
+                expect(IsValidRfc4122Uuid(uuid)).toBe(true);
+            }
+
+            const invalidUuids = [
+                '',
+                '   ',
+                'NEWID()',
+                'newid()',
+                'not-a-uuid',
+                '00000000-0000-0000-0000-000000000000', // nil UUID
+                '10000000-0000-0000-0000-000000000001', // zero-version placeholder
+                '11111111-1111-4111-0111-111111111111', // invalid variant nibble
+                ` ${ID_ADMIN} `, // surrounding whitespace
+                null,
+                undefined,
+            ];
+            for (const bad of invalidUuids) {
+                expect(IsValidRfc4122Uuid(bad)).toBe(false);
+            }
+
+            const manifest = makeCoreManifest({
+                Identities: {
+                    nilUser: { UserId: '00000000-0000-0000-0000-000000000000', Email: 'nil@world.test', AppSlug: 'core-mj' },
+                    dynUser: { UserId: 'NEWID()', Email: 'dyn@world.test', AppSlug: 'core-mj' },
+                    missingUser: { UserId: '', Email: 'miss@world.test', AppSlug: 'core-mj' },
+                },
+                Records: {
+                    'world.mj.queries.nil': { Entity: 'MJ: Queries', Id: '00000000-0000-0000-0000-000000000000', AppSlug: 'core-mj' },
+                    'world.mj.queries.newid': { Entity: 'MJ: Queries', Id: 'NEWID()', AppSlug: 'core-mj' },
+                    'world.mj.queries.missing': { Entity: 'MJ: Queries', Id: '', AppSlug: 'core-mj' },
+                    'world.mj.queries.placeholder': { Entity: 'MJ: Queries', Id: '10000000-0000-0000-0000-000000000001', AppSlug: 'core-mj' },
+                    'world.mj.queries.scratch': { Entity: 'MJ: Queries', Id: 'temp-scratch-1', AppSlug: 'core-mj', Scratch: true },
+                },
+            });
+            const result = ValidateWorldManifest(manifest);
+            expect(result.Valid).toBe(false);
+            expect(result.Errors.some(e => e.includes('Identities.nilUser.UserId'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Identities.dynUser.UserId'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Identities.missingUser.UserId'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Records.world.mj.queries.nil.Id'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Records.world.mj.queries.newid.Id'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Records.world.mj.queries.missing.Id'))).toBe(true);
+            expect(result.Errors.some(e => e.includes('Records.world.mj.queries.placeholder.Id'))).toBe(true);
+            // Scratch records allow non-UUID disposable IDs
+            expect(result.Errors.some(e => e.includes('Records.world.mj.queries.scratch'))).toBe(false);
+        });
+
+        it('rejects duplicate UUIDs across distinct non-alias records of the same entity and validates AliasOf', () => {
+            const dupManifest = makeCoreManifest({
+                Records: {
+                    'world.mj.queries.one': { Entity: 'MJ: Queries', Id: ID_QUERY, AppSlug: 'core-mj' },
+                    'world.mj.queries.two': { Entity: 'MJ: Queries', Id: ID_QUERY.toUpperCase(), AppSlug: 'core-mj' },
+                    'world.mj.dashboards.okSameUuidDiffEntity': { Entity: 'MJ: Dashboards', Id: ID_QUERY, AppSlug: 'core-mj' },
+                },
+            });
+            const dupResult = ValidateWorldManifest(dupManifest);
+            expect(dupResult.Valid).toBe(false);
+            expect(dupResult.Errors).toHaveLength(1);
+            expect(dupResult.Errors[0]).toMatch(/Duplicate UUID.*MJ: Queries.*world\.mj\.queries\.one.*world\.mj\.queries\.two/i);
+
+            const validAliasManifest = makeCoreManifest({
+                Records: {
+                    'world.mj.queries.primary': { Entity: 'MJ: Queries', Id: ID_QUERY, AppSlug: 'core-mj' },
+                    'world.mj.queries.alias': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_QUERY.toUpperCase(),
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.primary',
+                    },
+                },
+            });
+            expect(ValidateWorldManifest(validAliasManifest).Valid).toBe(true);
+
+            const badAliasManifest = makeCoreManifest({
+                Records: {
+                    'world.mj.queries.primary': { Entity: 'MJ: Queries', Id: ID_QUERY, AppSlug: 'core-mj' },
+                    'world.mj.queries.self': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_PERSON,
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.self',
+                    },
+                    'world.mj.queries.dangling': {
+                        Entity: 'MJ: Queries',
+                        Id: '66666666-6666-4666-8666-666666666666',
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.nonexistent',
+                    },
+                    'world.mj.queries.mismatch': {
+                        Entity: 'MJ: Queries',
+                        Id: '77777777-7777-4777-8777-777777777777',
+                        AppSlug: 'core-mj',
+                        AliasOf: 'world.mj.queries.primary',
+                    },
+                },
+            });
+            const badAliasResult = ValidateWorldManifest(badAliasManifest);
+            expect(badAliasResult.Valid).toBe(false);
+            expect(badAliasResult.Errors.some(e => e.includes('cannot reference itself'))).toBe(true);
+            expect(badAliasResult.Errors.some(e => e.includes('missing record'))).toBe(true);
+            expect(badAliasResult.Errors.some(e => e.includes('does not match entity/ID'))).toBe(true);
+        });
     });
 
     describe('ComposeWorldManifests', () => {
@@ -204,6 +316,34 @@ describe('WorldManifest schema, composition, variable resolution, and IO', () =>
 
         it('rejects empty input array', () => {
             expect(() => ComposeWorldManifests([])).toThrow(/at least one manifest/);
+        });
+
+        it('rejects cross-layer duplicate UUID conflicts for the same entity (case-insensitive)', () => {
+            const core = makeCoreManifest();
+            const dupAcrossLayer = makeCommonManifest({
+                Records: {
+                    'world.common.queries.stolenCoreUuid': {
+                        Entity: 'MJ: Queries',
+                        Id: ID_QUERY.toUpperCase(),
+                        AppSlug: 'bizapps-common',
+                    },
+                },
+            });
+            expect(() => ComposeWorldManifests([core, dupAcrossLayer])).toThrow(
+                /Cross-layer UUID conflict for entity 'MJ: Queries'/
+            );
+
+            // Different entity sharing the same UUID across layers is permitted
+            const differentEntity = makeCommonManifest({
+                Records: {
+                    'world.common.people.sameUuidOtherEntity': {
+                        Entity: 'Common: People',
+                        Id: ID_QUERY.toUpperCase(),
+                        AppSlug: 'bizapps-common',
+                    },
+                },
+            });
+            expect(() => ComposeWorldManifests([core, differentEntity])).not.toThrow();
         });
     });
 

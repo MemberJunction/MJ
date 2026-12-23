@@ -407,9 +407,13 @@ BizApps (Layers 2..N) is planned and orchestrated with `mj test estate-certify`:
 ```bash
 # Dry-run plan + SHA-bound receipt (no database mutations)
 mj test estate-certify --ref=HEAD --tier=edge --dialects=mssql,postgres \
+  --concurrency=4 \
   --manifest-out=./world-manifest.json \
   --receipt-out=./release-cert-receipt.json \
   --dry-run
+
+# Auto-discover OpenApp/BizApp topological levels (0..N) from cloned repos' mj-app.json
+mj test estate-certify --ref=HEAD --tier=edge --repos-dir=.. --concurrency=4 --dry-run
 ```
 
 Key contracts:
@@ -417,13 +421,33 @@ Key contracts:
 - **`world-manifest.json`** (`SchemaVersion: 1`): Additive, immutable OpenApp DAG contract recording
   each layer (`AppSlug`, `Version`, `GitSha`, `HasNewCommitsSincePriorEdge`, `DependsOn`), canonical
   fixed-UUID test identities (`Identities`), keyed domain records (`Records`), security expectations
-  (`SecurityExpectations`), and UI coverage mappings (`UiCoverageMap`). Compose layers with
-  `ComposeWorldManifests(...)` (rejects duplicate layer conflicts and identity UUID mismatches across
-  layers). Substitute `{{world.*}}` placeholders via `ResolveWorldVariables(...)` in tests or
-  `docker/regression/scripts/lib/world-vars.mjs` in Docker regression runs (fails closed on unknown
-  tokens when a manifest is provided; substitutes `MJ_TEST_VAR_baseUrl`, `TEST_SUITE_NAME`,
-  `TEST_NAMES`, and temp copies of synced regression/extra metadata directories without mutating the
-  host bind mount).
+  (`SecurityExpectations`), and UI coverage mappings (`UiCoverageMap`). Every canonical (non-`Scratch`)
+  record `Id` and every identity `UserId` **must** be a hardcoded, non-nil **RFC-4122 UUID**
+  (`NEWID()`, empty strings, placeholder zero-version UUIDs, and `00000000-0000-0000-0000-000000000000`
+  are rejected by `ValidateWorldManifest`), and duplicate UUIDs across distinct non-alias records of
+  the same entity are rejected both within a single manifest and across composed layers. Compose layers
+  with `ComposeWorldManifests(...)` (rejects duplicate layer conflicts, cross-layer duplicate UUIDs,
+  and identity UUID mismatches across layers). Substitute `{{world.*}}` placeholders via
+  `ResolveWorldVariables(...)` in tests or `docker/regression/scripts/lib/world-vars.mjs` in Docker
+  regression runs (fails closed on unknown tokens when a manifest is provided; substitutes
+  `MJ_TEST_VAR_baseUrl`, `TEST_SUITE_NAME`, `TEST_NAMES`, and temp copies of synced regression/extra
+  metadata directories without mutating the host bind mount).
+- **Topological-level parallelism (`Levels`)**: `mj test estate-certify` discovers BizApp dependencies
+  from each repo's `mj-app.json` object map (`Object.keys(manifest.dependencies ?? {})`) via
+  `--repos-dir` (or reads `--dag-config`) and groups layers into strict topological levels (`Levels`
+  in both the `--dry-run` plan and `release-cert-receipt.json`): Level 0 (`core-mj`), Level 1
+  zero-BizApp-dep apps (e.g. `mj-bizapps-common`, `mj-bizapps-sonar`), and Levels 2..N whose upstream
+  dependencies are all satisfied. Independent apps within the same level execute concurrently up to
+  `--concurrency <N>` (default `4`). A strict level barrier composes and persists the upstream
+  `world-manifest.json` after every level completes so downstream levels always receive all upstream
+  hardcoded PK UUIDs before starting.
+- **Test retirement status (`CK_Test_Status`)**: The SQL Server and PostgreSQL `CK_Test_Status`
+  constraint allows only `('Pending', 'Active', 'Disabled')` — `'Deprecated'` is rejected by
+  existing databases. To retire a test without a breaking schema migration or deleting/reusing its
+  append-only test ID, set:
+  - `Status: "Disabled"`
+  - `Configuration.deprecatedReason: "<why this test was retired>"`
+  - `Configuration.supersededBy: "<replacement test ID>"` (optional)
 - **`noTeardown` throwaway DBs**: Setting `MJ_ESTATE_CERTIFICATION=1` (or `MJ_IT_NO_TEARDOWN=1`, or
   `Configuration.noTeardown: true`) enables `noTeardown` mode. Fail-safe default: `IntegrationTestDriver`
   only sets `ctx.PreserveData = true` and skips `BundleLifecycle.Teardown` (data row deletion) for

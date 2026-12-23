@@ -26,6 +26,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Deterministic multi-brand domain seed fixtures for BrandKitEngine caching, versioning, and pinning.',
         ExportedSymbols: ['BRAND_CORE_WORLD', 'countSeededBrandCoreWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededBrandCoreWorldRecords',
     },
     {
@@ -36,6 +38,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Deterministic multi-entity seed fixtures for Browser Extension cross-stack context braiding checks.',
         ExportedSymbols: ['BROWSER_EXTENSION_WORLD', 'countSeededBrowserExtensionWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededBrowserExtensionWorldRecords',
     },
     {
@@ -46,6 +50,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for co-agent AIPromptRun persistence and usage/cost rollup under RLS enforcement.',
         ExportedSymbols: ['COAGENT_PROMPT_RUN_RLS_WORLD', 'countSeededCoAgentRlsWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededCoAgentRlsWorldRecords',
     },
     {
@@ -56,6 +62,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Multi-entity fixtures for Communications V2 and BaseCommunicationConsentBridge integration verification.',
         ExportedSymbols: ['COMMS_V2_WORLD', 'countSeededCommsV2WorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededCommsV2WorldRecords',
     },
     {
@@ -66,6 +74,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Deterministic 26-record domain fixtures for Data Explorer and User Views integration tests.',
         ExportedSymbols: ['DATA_EXPLORER_WORLD', 'countSeededDataExplorerWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'non-rfc4122-ids',
+        UuidAuditNote: '45 RFC-4122 UUIDs; 1 placeholder EntityID 10000000-0000-0000-0000-000000000001 (line 255) must be replaced with a deterministic RFC-4122 UUID before emitting to WorldManifest.',
         CountFunctionName: 'countSeededDataExplorerWorldRecords',
     },
     {
@@ -76,6 +87,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for LiveKit egress audio/track primitives and canonical MJStorage registration.',
         ExportedSymbols: ['EGRESS_RECORDING_REGISTRATION_WORLD', 'countSeededEgressRecordingWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededEgressRecordingWorldRecords',
     },
     {
@@ -91,6 +104,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'createInMemoryGuestRlsDb',
         ],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countGuestWaitingRoomWorldRecords',
     },
     {
@@ -101,6 +116,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for LiveKit pre-join green room settings and 9/16/25 gallery pagination.',
         ExportedSymbols: ['LIVEKIT_GREEN_ROOM_GALLERY_WORLD', 'countLiveKitGreenRoomGalleryWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countLiveKitGreenRoomGalleryWorldRecords',
     },
     {
@@ -111,6 +128,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for LiveKit adaptive media, noise suppression fallback, device hot-swap, and diagnostics.',
         ExportedSymbols: ['LIVEKIT_MEDIA_DIAGNOSTICS_WORLD', 'countLiveKitMediaDiagnosticsWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countLiveKitMediaDiagnosticsWorldRecords',
     },
     {
@@ -121,6 +140,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Meeting world fixtures for LiveKit protocol, token security, meeting controls, and transcript sink.',
         ExportedSymbols: ['LIVEKIT_PROTOCOL_WORLD', 'countLiveKitProtocolWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countLiveKitProtocolWorldRecords',
     },
     {
@@ -131,6 +152,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for two-MJAPI multi-instance LiveKit room coordination and optimistic CAS SIP claims.',
         ExportedSymbols: ['LIVEKIT_ROOM_REGISTRY_WORLD', 'countLiveKitRoomRegistryWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countLiveKitRoomRegistryWorldRecords',
     },
     {
@@ -141,6 +164,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for screen share audio, contentHint, share policy, and normalized SVG annotations.',
         ExportedSymbols: ['LIVEKIT_SCREEN_SHARE_ANNOTATIONS_WORLD', 'countLiveKitScreenShareAnnotationsWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countLiveKitScreenShareAnnotationsWorldRecords',
     },
     {
@@ -156,6 +181,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'countSeededMarketingCoreWorldRecords',
         ],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededMarketingCoreWorldRecords',
     },
     {
@@ -170,6 +197,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'createInMemoryMeetingChatDb',
         ],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'non-rfc4122-ids',
+        UuidAuditNote: '4 RFC-4122 UUIDs; 1 mock FileStorageProvider ID 00000000-0000-0000-0000-000000000101 (line 248) is non-RFC-4122 and must be replaced before emitting to WorldManifest.',
         CountFunctionName: 'countMeetingCollaborationWorldRecords',
     },
     {
@@ -191,6 +221,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'createInMemoryMjMeetDb',
         ],
         HasCliEntrypoint: true,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
+        UuidAuditNote: 'Generates deterministic RFC-4122 v5 UUIDs via mjMeetUUID(key).',
         SeedFunctionName: 'SeedMjMeetWorld',
         CleanupFunctionName: 'CleanupMjMeetWorld',
         CountFunctionName: 'countMjMeetWorldRecords',
@@ -215,6 +248,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'CountSeededPagesWorldRecords',
         ],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'dynamic-ids',
+        UuidAuditNote: 'Uses crypto.randomUUID() in in-memory helpers (lines 172, 194, 217, 289, 329, 407) and 13 zero-version placeholder UUIDs (B7000000..B7400000); replace with deterministic RFC-4122 UUIDs before emitting to WorldManifest.',
         SeedFunctionName: 'SeedPagesWorld',
         CountFunctionName: 'CountSeededPagesWorldRecords',
     },
@@ -226,6 +262,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Multi-tenant fixtures for Public Edge and MagicLink embed security checks.',
         ExportedSymbols: ['PUBLIC_EDGE_WORLD'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'non-rfc4122-ids',
+        UuidAuditNote: '30 RFC-4122 UUIDs; references canonical SQL Server System user NEWSEQUENTIALID() ID ECAFCCEC-6A37-EF11-86D4-000D3A4E707E (version nibble E, read-only reference).',
     },
     {
         Id: 'core-mj/realtime-greeting-and-room-close',
@@ -235,6 +274,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for realtime greeting audio suppression and LiveKit room-close self-termination.',
         ExportedSymbols: ['REALTIME_GREETING_CLOSE_WORLD', 'countSeededRealtimeGreetingCloseWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededRealtimeGreetingCloseWorldRecords',
     },
     {
@@ -245,6 +286,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for IRealtimeSession and BaseRealtimeBridge WaitForReady integration checks.',
         ExportedSymbols: ['REALTIME_READY_WORLD', 'countSeededRealtimeReadyWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededRealtimeReadyWorldRecords',
     },
     {
@@ -255,6 +298,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Multi-entity fixtures for RecordArtifact unification and delegated permissions.',
         ExportedSymbols: ['RECORD_ARTIFACT_WORLD', 'countSeededWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededWorldRecords',
     },
     {
@@ -265,6 +310,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for room HandoffContext propagation, transcript array guards, and human handoff.',
         ExportedSymbols: ['ROOM_HANDOFF_CONTEXT_WORLD', 'countSeededRoomHandoffContextWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededRoomHandoffContextWorldRecords',
     },
     {
@@ -275,6 +322,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for room observation, intervention, and fail-closed observer authorization.',
         ExportedSymbols: ['ROOM_OBSERVATION_INTERVENTION_WORLD', 'countSeededRoomObservationWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededRoomObservationWorldRecords',
     },
     {
@@ -285,6 +334,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Fixtures for Wave S1-Libs host asset base resolver and SRI integrity verification.',
         ExportedSymbols: ['S1_LIBS_WORLD', 'countSeededS1LibsWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededS1LibsWorldRecords',
     },
     {
@@ -295,6 +346,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Multi-entity domain world fixture for Split Tests cross-stack integration checks.',
         ExportedSymbols: ['SPLIT_TESTS_WORLD', 'countSeededSplitTestsWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'non-rfc4122-ids',
+        UuidAuditNote: 'All 29 fixture IDs use zero-version placeholder UUIDs (10000000..92000000); must be replaced with deterministic RFC-4122 UUIDs before emitting to WorldManifest.',
         CountFunctionName: 'countSeededSplitTestsWorldRecords',
     },
     {
@@ -305,6 +359,8 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
         Description: 'Multi-organization, multi-jurisdiction fixtures for Visitor Lifecycle and engagement checks.',
         ExportedSymbols: ['VISITORS_ENGAGEMENT_WORLD', 'countSeededVisitorWorldRecords'],
         HasCliEntrypoint: false,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
         CountFunctionName: 'countSeededVisitorWorldRecords',
     },
     {
@@ -353,6 +409,9 @@ export const CORE_MJ_WORLD_MODULES: readonly WorldModuleDescriptor[] = [
             'SeedWebStudioWorld',
         ],
         HasCliEntrypoint: true,
+        RequiresDeterministicUuids: true,
+        UuidAuditStatus: 'compliant',
+        UuidAuditNote: 'Generates deterministic RFC-4122 v5 UUIDs via DeterministicUUID(name).',
         SeedFunctionName: 'SeedWebStudioWorld',
     },
 ];
@@ -406,6 +465,11 @@ export function RegisterWorldModule(descriptor: WorldModuleDescriptor): void {
 /** Return all registered world modules in sorted ID order. */
 export function ListWorldModules(): readonly WorldModuleDescriptor[] {
     return WorldModuleRegistry.Instance.List();
+}
+
+/** Return registered world modules flagged with dynamic or non-RFC-4122 UUID audit findings. */
+export function ListWorldModulesWithUuidFindings(): readonly WorldModuleDescriptor[] {
+    return ListWorldModules().filter(m => m.UuidAuditStatus !== 'compliant');
 }
 
 /** Look up a single registered world module by ID. */

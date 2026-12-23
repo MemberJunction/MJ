@@ -55,7 +55,7 @@ export interface WorldManifestIdentity {
 export interface WorldManifestRecord {
     /** MJ entity name (e.g. 'MJ: Queries', 'Common: People'). */
     Entity: string;
-    /** Record primary key value (typically UUID or compact composite URL segment). */
+    /** Record primary key value (RFC-4122 UUID required for canonical non-scratch records). */
     Id: string;
     /** Layer slug that created/owns this record. */
     AppSlug: string;
@@ -65,6 +65,11 @@ export interface WorldManifestRecord {
     CreatedByTestId?: string;
     /** True when the record is disposable scratch data rather than canonical world state. */
     Scratch?: boolean;
+    /**
+     * Optional key in `Records` that this entry aliases.
+     * When present, must reference an existing record with the same `Entity` and `Id`.
+     */
+    AliasOf?: string;
 }
 
 /** Entity/field operations asserted by security expectations. */

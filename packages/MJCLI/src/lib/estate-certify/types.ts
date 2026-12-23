@@ -117,8 +117,13 @@ export interface EstateCertPlan {
   Dialects: EstateDialect[];
   BenchEnabled: boolean;
   BenchRunsPerTier: number;
+  /** Maximum number of independent apps executed concurrently within a topological level. */
+  Concurrency: number;
   GeneratedAt: string;
+  /** Flattened layers in deterministic topological order (backward-compatible view of `Levels`). */
   Layers: EstatePlannedLayer[];
+  /** True topological execution levels (`Levels[0]` = Level 0 roots, `Levels[k]` runs concurrently after `0..k-1` complete). */
+  Levels: EstatePlannedLayer[][];
 }
 
 /** Result of executing one planned step. */
@@ -151,7 +156,12 @@ export interface EstateCertReceipt {
   Tier: EstateTier;
   Dialects: EstateDialect[];
   OverallStatus: 'passed' | 'failed' | 'planned';
+  /** Maximum number of independent apps permitted concurrently within a topological level. */
+  Concurrency: number;
+  /** Flattened layer receipts in deterministic topological order. */
   Layers: EstateLayerReceipt[];
+  /** Layer receipts grouped by true topological execution level. */
+  Levels: EstateLayerReceipt[][];
   BenchEnabled: boolean;
   BenchRunsPerTier: number;
   UiRegressionStatus: 'passed' | 'failed' | 'skipped' | 'planned';

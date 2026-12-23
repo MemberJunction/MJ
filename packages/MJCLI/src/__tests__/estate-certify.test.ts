@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { existsSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -10,15 +10,21 @@ import {
   BuildBenchConfig,
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
+  BuildOpenAppDagFromManifests,
   ComputeReceiptHash,
   CreateDefaultEstateStepRunner,
   DEFAULT_COMPOSE_KILL_GRACE_MS,
+  DEFAULT_ESTATE_CONCURRENCY,
   DEFAULT_ESTATE_DAG,
   DEFAULT_KILL_GRACE_MS,
   DEFAULT_STEP_TIMEOUT_MS,
   DialectToDbPlatform,
+  DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
+  GroupEstateLayersIntoLevels,
+  ParseConcurrency,
   ParseDialects,
+  ParseOpenAppManifestJson,
   RedactPlanSecrets,
   SortEstateLayers,
   type EstateDagConfig,
@@ -1196,6 +1202,321 @@ describe('mj test estate-certify planner and runner', () => {
     }
   });
 
+  it('exposes --concurrency and --repos-dir flags and validates concurrency', () => {
+    expect(Object.keys(TestEstateCertify.flags)).toEqual(
+      expect.arrayContaining(['concurrency', 'repos-dir']),
+    );
+    expect(ParseConcurrency()).toBe(DEFAULT_ESTATE_CONCURRENCY);
+    expect(ParseConcurrency(2)).toBe(2);
+    expect(ParseConcurrency('3')).toBe(3);
+    expect(() => ParseConcurrency(0)).toThrow(/Invalid concurrency/);
+    expect(() => ParseConcurrency(-1)).toThrow(/Invalid concurrency/);
+    expect(() => ParseConcurrency('2.5')).toThrow(/Invalid concurrency/);
+  });
+
+  it('discovers OpenApp DAG from mj-app.json object maps across levels 0..7 and fails closed on invalid input', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-discover-'));
+    tempDirs.push(dir);
+
+    const writeApp = async (slug: string, dependencies?: Record<string, { version: string; repository?: string }>) => {
+      const repoDir = join(dir, slug);
+      await mkdir(repoDir, { recursive: true });
+      const manifest: Record<string, unknown> = {
+        name: slug,
+        repository: `https://github.com/MemberJunction/${slug}`,
+      };
+      if (dependencies !== undefined) {
+        manifest.dependencies = dependencies;
+      }
+      await writeFile(join(repoDir, 'mj-app.json'), JSON.stringify(manifest, null, 2), 'utf8');
+    };
+
+    const dep = (name: string) => ({ [name]: { version: '>=7.0.0 <8.0.0', repository: `https://github.com/MemberJunction/${name}` } });
+    // Real 24-BizApp topology spanning Levels 0..7 (Level 1 omits dependencies field)
+    await writeApp('mj-bizapps-common');
+    await writeApp('mj-bizapps-sonar');
+    await writeApp('mj-bizapps-contact-center', dep('mj-bizapps-common'));
+    await writeApp('mj-bizapps-tasks', dep('mj-bizapps-common'));
+    await writeApp('mj-bizapps-voting', dep('mj-bizapps-common'));
+    await writeApp('mj-secure-messaging', dep('mj-bizapps-common'));
+    await writeApp('mj-bizapps-accounting', dep('mj-bizapps-tasks'));
+    await writeApp('mj-bizapps-collaboration', dep('mj-secure-messaging'));
+    await writeApp('mj-bizapps-forms', dep('mj-bizapps-tasks'));
+    await writeApp('mj-bizapps-issues', dep('mj-bizapps-tasks'));
+    await writeApp('mj-bizapps-planning', dep('mj-bizapps-tasks'));
+    await writeApp('mj-bizapps-referrals', dep('mj-bizapps-contact-center'));
+    await writeApp('mj-bizapps-tasks-github', dep('mj-bizapps-tasks'));
+    await writeApp('mj-bizapps-caliber', dep('mj-bizapps-issues'));
+    await writeApp('mj-bizapps-community', dep('mj-bizapps-collaboration'));
+    await writeApp('mj-bizapps-fpna', dep('mj-bizapps-accounting'));
+    await writeApp('mj-bizapps-orders', dep('mj-bizapps-accounting'));
+    await writeApp('mj-committees', dep('mj-bizapps-collaboration'));
+    await writeApp('mj-bizapps-ats', dep('mj-bizapps-orders'));
+    await writeApp('mj-bizapps-contracts', dep('mj-bizapps-orders'));
+    await writeApp('mj-bizapps-credentialing', dep('mj-bizapps-community'));
+    await writeApp('mj-bizapps-marketplace', dep('mj-bizapps-orders'));
+    await writeApp('mj-bizapps-sales', dep('mj-bizapps-contracts'));
+    await writeApp('mj-bizapps-marketing', dep('mj-bizapps-sales'));
+    // Non-app sibling directory without mj-app.json is ignored when scanning ReposDir
+    await mkdir(join(dir, 'docs-only'), { recursive: true });
+
+    const dag = await DiscoverOpenAppDagFromRepos({ ReposDir: dir });
+    const levels = GroupEstateLayersIntoLevels(dag.Layers).map((lvl) => lvl.map((l) => l.AppSlug));
+    expect(levels).toEqual([
+      ['core-mj'],
+      ['mj-bizapps-common', 'mj-bizapps-sonar'],
+      ['mj-bizapps-contact-center', 'mj-bizapps-tasks', 'mj-bizapps-voting', 'mj-secure-messaging'],
+      [
+        'mj-bizapps-accounting',
+        'mj-bizapps-collaboration',
+        'mj-bizapps-forms',
+        'mj-bizapps-issues',
+        'mj-bizapps-planning',
+        'mj-bizapps-referrals',
+        'mj-bizapps-tasks-github',
+      ],
+      ['mj-bizapps-caliber', 'mj-bizapps-community', 'mj-bizapps-fpna', 'mj-bizapps-orders', 'mj-committees'],
+      ['mj-bizapps-ats', 'mj-bizapps-contracts', 'mj-bizapps-credentialing', 'mj-bizapps-marketplace'],
+      ['mj-bizapps-sales'],
+      ['mj-bizapps-marketing'],
+    ]);
+
+    // Reject array dependencies (must be object map), missing name, unknown dep, and cycles
+    expect(() => ParseOpenAppManifestJson('{"name":"bad","dependencies":["a"]}', 'bad.json')).toThrow(/object map/);
+    expect(() => ParseOpenAppManifestJson('{"dependencies":{}}', 'noname.json')).toThrow(/non-empty string/);
+    expect(() =>
+      BuildOpenAppDagFromManifests([{ AppSlug: 'orphan', Dependencies: ['missing-app'] }]),
+    ).toThrow(/unknown app 'missing-app'/);
+    expect(() =>
+      BuildOpenAppDagFromManifests([
+        { AppSlug: 'cyc-a', Dependencies: ['cyc-b'] },
+        { AppSlug: 'cyc-b', Dependencies: ['cyc-a'] },
+      ]),
+    ).toThrow(/Cycle detected/);
+  });
+
+  it('executes same-level apps concurrently via Promise.all barrier, enforces strict level barriers, and forwards composed upstream WorldManifest UUIDs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-parallel-'));
+    tempDirs.push(dir);
+    const coreId = '11111111-1111-4111-8111-111111111111';
+    const commonId = '22222222-2222-4222-8222-222222222222';
+    const ordersId = '33333333-3333-4333-8333-333333333333';
+    const billingId = '44444444-4444-4444-8444-444444444444';
+    const salesId = '55555555-5555-4555-8555-555555555555';
+
+    const corePath = join(dir, 'core.json');
+    const commonPath = join(dir, 'common.json');
+    const ordersPath = join(dir, 'orders.json');
+    const billingPath = join(dir, 'billing.json');
+    const salesPath = join(dir, 'sales.json');
+    const manifestOutPath = join(dir, 'composed-world-manifest.json');
+    const receiptOutPath = join(dir, 'release-cert-receipt.json');
+
+    await writeFile(corePath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.mj.core', coreId)), 'utf8');
+    await writeFile(commonPath, JSON.stringify(makeLayerManifest('bizapps-common', ['core-mj'], 'world.common.base', commonId)), 'utf8');
+    await writeFile(ordersPath, JSON.stringify(makeLayerManifest('bizapps-orders', ['bizapps-common'], 'world.orders.one', ordersId)), 'utf8');
+    await writeFile(billingPath, JSON.stringify(makeLayerManifest('bizapps-billing', ['bizapps-common'], 'world.billing.one', billingId)), 'utf8');
+    await writeFile(salesPath, JSON.stringify(makeLayerManifest('bizapps-sales', ['bizapps-orders', 'bizapps-billing'], 'world.sales.one', salesId)), 'utf8');
+
+    const parallelDag: EstateDagConfig = {
+      SchemaVersion: 1,
+      Layers: [
+        { AppSlug: 'core-mj', Layer: 0, DependsOn: [], HasNewCommitsSincePriorEdge: true, SuiteNames: ['core-it'] },
+        { AppSlug: 'bizapps-common', Layer: 1, DependsOn: ['core-mj'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['common-it'] },
+        { AppSlug: 'bizapps-orders', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['orders-it'] },
+        { AppSlug: 'bizapps-billing', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['billing-it'] },
+        { AppSlug: 'bizapps-sales', Layer: 3, DependsOn: ['bizapps-orders', 'bizapps-billing'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['sales-it'] },
+      ],
+    };
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: parallelDag,
+      Concurrency: 2,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    expect(plan.Concurrency).toBe(2);
+    expect(plan.Levels.map((lvl) => lvl.map((l) => l.AppSlug))).toEqual([
+      ['core-mj'],
+      ['bizapps-common'],
+      ['bizapps-billing', 'bizapps-orders'],
+      ['bizapps-sales'],
+    ]);
+
+    // Unchanged apps still run full tests
+    const commonPlanned = plan.Layers.find((l) => l.AppSlug === 'bizapps-common')!;
+    expect(commonPlanned.ReleaseAction).toBe('skip-release');
+    expect(commonPlanned.TestAction).toBe('run-full-tests');
+    const billingPlanned = plan.Layers.find((l) => l.AppSlug === 'bizapps-billing')!;
+    expect(billingPlanned.ReleaseAction).toBe('skip-release');
+    expect(billingPlanned.TestAction).toBe('run-full-tests');
+
+    // Async barrier proving bizapps-billing and bizapps-orders overlap concurrently
+    const level2Arrived = new Set<string>();
+    let releaseLevel2!: () => void;
+    const level2Barrier = new Promise<void>((r) => {
+      releaseLevel2 = r;
+    });
+    const completedOrder: string[] = [];
+    let salesSawRecords: string[] = [];
+    let salesDiskManifestRecords: Record<string, { Id: string }> = {};
+    let level2UpstreamIds: Record<string, string> = {};
+    let maxInFlight = 0;
+    let inFlight = 0;
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      ReceiptOutPath: receiptOutPath,
+      LayerManifestPaths: {
+        'core-mj': corePath,
+        'bizapps-common': commonPath,
+        'bizapps-orders': ordersPath,
+        'bizapps-billing': billingPath,
+        'bizapps-sales': salesPath,
+      },
+      StepRunner: async (step, ctx) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        try {
+          if (step.AppSlug === 'bizapps-billing' || step.AppSlug === 'bizapps-orders') {
+            // Level 0 and Level 1 MUST already be finished and merged into UpstreamManifest
+            expect(completedOrder).toEqual(['core-mj', 'bizapps-common']);
+            expect(ctx?.LevelIndex).toBe(2);
+            level2UpstreamIds = {
+              core: ctx?.UpstreamManifest?.Records['world.mj.core']?.Id ?? '',
+              common: ctx?.UpstreamManifest?.Records['world.common.base']?.Id ?? '',
+            };
+            level2Arrived.add(step.AppSlug);
+            if (level2Arrived.size === 2) {
+              releaseLevel2();
+            }
+            // If runner were sequential instead of parallel, this await would time out / deadlock!
+            await Promise.race([
+              level2Barrier,
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error('Level 2 nodes did not run concurrently!')), 2_000),
+              ),
+            ]);
+          }
+          if (step.AppSlug === 'bizapps-sales') {
+            expect(ctx?.LevelIndex).toBe(3);
+            expect(completedOrder).toContain('core-mj');
+            expect(completedOrder).toContain('bizapps-common');
+            expect(completedOrder).toContain('bizapps-billing');
+            expect(completedOrder).toContain('bizapps-orders');
+            salesSawRecords = Object.keys(ctx?.UpstreamManifest?.Records ?? {}).sort();
+            const diskText = await readFile(step.Env.WORLD_MANIFEST_PATH, 'utf8');
+            salesDiskManifestRecords = (JSON.parse(diskText) as WorldManifest).Records;
+          }
+          completedOrder.push(step.AppSlug);
+          return { Status: 'passed', DurationMs: 5 };
+        } finally {
+          inFlight -= 1;
+        }
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(receipt.Concurrency).toBe(2);
+    expect(maxInFlight).toBe(2);
+    expect(level2UpstreamIds).toEqual({ core: coreId, common: commonId });
+    expect(salesSawRecords).toEqual([
+      'world.billing.one',
+      'world.common.base',
+      'world.mj.core',
+      'world.orders.one',
+    ]);
+    expect(salesDiskManifestRecords['world.orders.one'].Id).toBe(ordersId);
+    expect(salesDiskManifestRecords['world.billing.one'].Id).toBe(billingId);
+    expect(receipt.Levels.map((lvl) => lvl.map((l) => l.AppSlug))).toEqual([
+      ['core-mj'],
+      ['bizapps-common'],
+      ['bizapps-billing', 'bizapps-orders'],
+      ['bizapps-sales'],
+    ]);
+
+    const diskReceipt = JSON.parse(await readFile(receiptOutPath, 'utf8'));
+    expect(diskReceipt.Levels).toHaveLength(4);
+    expect(diskReceipt.ReceiptHash).toBe(receipt.ReceiptHash);
+
+    // Concurrency: 1 enforces strictly serial execution (maxInFlight === 1)
+    let serialInFlight = 0;
+    let serialMaxInFlight = 0;
+    const serialReceipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      Concurrency: 1,
+      StepRunner: async () => {
+        serialInFlight += 1;
+        serialMaxInFlight = Math.max(serialMaxInFlight, serialInFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        serialInFlight -= 1;
+        return { Status: 'passed', DurationMs: 15 };
+      },
+    });
+    expect(serialReceipt.OverallStatus).toBe('passed');
+    expect(serialMaxInFlight).toBe(1);
+  });
+
+  it('fails closed at a level barrier on cross-layer duplicate UUID conflict and skips downstream levels', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-uuid-barrier-'));
+    tempDirs.push(dir);
+    const sharedUuid = '99999999-9999-4999-8999-999999999999';
+    const corePath = join(dir, 'core.json');
+    const ordersPath = join(dir, 'orders.json');
+    const billingPath = join(dir, 'billing.json');
+    const manifestOutPath = join(dir, 'composed.json');
+
+    await writeFile(corePath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.mj.core', '11111111-1111-4111-8111-111111111111')), 'utf8');
+    await writeFile(ordersPath, JSON.stringify(makeLayerManifest('bizapps-orders', ['core-mj'], 'world.orders.a', sharedUuid)), 'utf8');
+    await writeFile(billingPath, JSON.stringify(makeLayerManifest('bizapps-billing', ['core-mj'], 'world.billing.b', sharedUuid.toUpperCase())), 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          { AppSlug: 'bizapps-orders', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['orders-it'] },
+          { AppSlug: 'bizapps-billing', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['billing-it'] },
+          { AppSlug: 'bizapps-sales', Layer: 2, DependsOn: ['bizapps-orders', 'bizapps-billing'], SuiteNames: ['sales-it'] },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const executed: string[] = [];
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      LayerManifestPaths: {
+        'core-mj': corePath,
+        'bizapps-orders': ordersPath,
+        'bizapps-billing': billingPath,
+      },
+      StepRunner: async (step) => {
+        executed.push(step.AppSlug);
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('failed');
+    expect(receipt.ManifestError).toMatch(/Cross-layer UUID conflict/);
+    expect(executed).not.toContain('bizapps-sales');
+    const salesReceipt = receipt.Layers.find((l) => l.AppSlug === 'bizapps-sales')!;
+    expect(salesReceipt.Status).toBe('skipped');
+  });
+
   it('redacts secret-looking Env values when printing plan without mutating execution plan', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-redact-'));
     tempDirs.push(dir);
@@ -1235,6 +1556,7 @@ describe('mj test estate-certify planner and runner', () => {
     expect(redactedStep.Env.ACCESS_TOKEN).toBe('[REDACTED]');
     expect(redactedStep.Env.DB_HOST).toBe('db.internal');
     expect(redactedStep.Env.DB_PLATFORM).toBe('sqlserver');
+    expect(redacted.Levels[0][0].Steps[0].Env.DB_PASSWORD).toBe('[REDACTED]');
 
     const config = await Config.load();
     const cmd = new TestEstateCertify(['--ref=HEAD', '--dry-run', '--dialects=mssql', `--dag-config=${dagPath}`], config);

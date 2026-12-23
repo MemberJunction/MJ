@@ -6,9 +6,12 @@ import {
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
   CreateDefaultEstateStepRunner,
+  DEFAULT_ESTATE_CONCURRENCY,
   DEFAULT_ESTATE_DAG,
+  DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
   LoadEstateDagConfig,
+  ParseConcurrency,
   ParseDialects,
   RedactPlanSecrets,
   type EstateCertPlan,
@@ -132,6 +135,15 @@ export default class TestEstateCertify extends Command {
     'dag-config': Flags.string({
       description: 'Path to an EstateDagConfig JSON file overriding the built-in core-mj DAG (required for external OpenApp/BizApp layers)',
     }),
+    'repos-dir': Flags.string({
+      description: 'Directory containing cloned OpenApp/BizApp repos whose mj-app.json dependencies build the topological DAG automatically',
+      exclusive: ['dag-config'],
+    }),
+    concurrency: Flags.integer({
+      description: 'Maximum number of independent apps executed concurrently within each topological DAG level',
+      default: DEFAULT_ESTATE_CONCURRENCY,
+      min: 1,
+    }),
   };
 
   /** Overridable hook returning the git runner (defaults to `execFileSync('git', ...)`). */
@@ -148,7 +160,12 @@ export default class TestEstateCertify extends Command {
     const { flags } = await this.parse(TestEstateCertify);
     const tier = flags.tier as EstateTier;
     const dialects = ParseDialects(flags.dialects);
-    const dag = flags['dag-config'] ? await LoadEstateDagConfig(flags['dag-config']) : DEFAULT_ESTATE_DAG;
+    const concurrency = ParseConcurrency(flags.concurrency);
+    const dag = flags['dag-config']
+      ? await LoadEstateDagConfig(flags['dag-config'])
+      : flags['repos-dir']
+        ? await DiscoverOpenAppDagFromRepos({ ReposDir: flags['repos-dir'] })
+        : DEFAULT_ESTATE_DAG;
     const selectedApps = flags.apps ? flags.apps.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
     const dryRun = flags['dry-run'];
     const git = this.createGitRunner();
@@ -158,7 +175,7 @@ export default class TestEstateCertify extends Command {
       verification = VerifyRefAndWorkingTree(flags.ref, dryRun, git);
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
-      const failedPlan = this.buildFailedVerificationPlan(flags.ref, flags.ref, tier, dialects, flags.bench);
+      const failedPlan = this.buildFailedVerificationPlan(flags.ref, flags.ref, tier, dialects, flags.bench, concurrency);
       const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
@@ -169,7 +186,7 @@ export default class TestEstateCertify extends Command {
     }
 
     if (verification.ErrorMessage) {
-      const failedPlan = this.buildFailedVerificationPlan(flags.ref, verification.GitSha, tier, dialects, flags.bench);
+      const failedPlan = this.buildFailedVerificationPlan(flags.ref, verification.GitSha, tier, dialects, flags.bench, concurrency);
       const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
@@ -187,6 +204,7 @@ export default class TestEstateCertify extends Command {
       BenchEnabled: flags.bench,
       Dag: dag,
       SelectedApps: selectedApps,
+      Concurrency: concurrency,
       HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref),
     });
 
@@ -196,6 +214,7 @@ export default class TestEstateCertify extends Command {
       ManifestOutPath: flags['manifest-out'],
       ReceiptOutPath: flags['receipt-out'],
       StepRunner: stepRunner,
+      Concurrency: concurrency,
     });
 
     this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: receipt }, null, 2));
@@ -210,6 +229,7 @@ export default class TestEstateCertify extends Command {
     tier: EstateTier,
     dialects: EstateCertPlan['Dialects'],
     benchEnabled: boolean,
+    concurrency: number,
   ): EstateCertPlan {
     return {
       SchemaVersion: 1,
@@ -219,8 +239,10 @@ export default class TestEstateCertify extends Command {
       Dialects: [...dialects],
       BenchEnabled: benchEnabled,
       BenchRunsPerTier: tier === 'lts' ? 3 : 2,
+      Concurrency: concurrency,
       GeneratedAt: new Date().toISOString(),
       Layers: [],
+      Levels: [],
     };
   }
 }

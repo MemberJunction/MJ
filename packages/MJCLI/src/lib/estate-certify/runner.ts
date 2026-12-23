@@ -8,7 +8,7 @@
 
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { basename, dirname, posix as posixPath, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
 import {
@@ -23,7 +23,9 @@ import {
 import {
   BuildEstateCertReceipt,
   DEFAULT_COMPOSE_KILL_GRACE_MS,
+  DEFAULT_ESTATE_CONCURRENCY,
   ESTATE_CERT_SCHEMA_VERSION,
+  ParseConcurrency,
 } from './planner.js';
 import type {
   EstateCertPlan,
@@ -35,8 +37,21 @@ import type {
   EstateStepResult,
 } from './types.js';
 
+/** Execution context supplied to {@link EstateStepRunner} alongside each planned step. */
+export interface EstateStepExecutionContext {
+  /** Zero-based topological execution level index of this step's layer. */
+  LevelIndex: number;
+  /** Maximum number of independent layers allowed concurrently at this level. */
+  Concurrency: number;
+  /** Composed WorldManifest produced by all completed upstream levels (undefined at Level 0). */
+  UpstreamManifest?: WorldManifest;
+}
+
 /** Callback invoked to execute one planned certification step without shell interpolation. */
-export type EstateStepRunner = (step: EstatePlannedStep) => Promise<{
+export type EstateStepRunner = (
+  step: EstatePlannedStep,
+  context?: EstateStepExecutionContext,
+) => Promise<{
   Status: 'passed' | 'failed' | 'skipped';
   DurationMs: number;
   ExitCode?: number;
@@ -78,6 +93,8 @@ export interface ExecuteEstateCertPlanOptions {
   StepRunner?: EstateStepRunner;
   /** Optional override map of `AppSlug -> world-manifest.json path` for manifest composition. */
   LayerManifestPaths?: Readonly<Record<string, string>>;
+  /** Optional override for max concurrent apps executed within a topological level. */
+  Concurrency?: number;
 }
 
 const DEFAULT_CLI_BIN_PATH = resolve(
@@ -483,9 +500,178 @@ function computeLayerStatus(
   return 'skipped';
 }
 
+async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      results[currentIndex] = await worker(items[currentIndex]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function attachUpstreamManifestEnv(
+  step: EstatePlannedStep,
+  upstreamManifestPath: string | undefined,
+): EstatePlannedStep {
+  if (!upstreamManifestPath) {
+    return step;
+  }
+  const resolved = resolve(upstreamManifestPath);
+  const nextEnv: Record<string, string> = {
+    ...step.Env,
+    WORLD_MANIFEST_PATH: resolved,
+    MJ_WORLD_MANIFEST_PATH: resolved,
+  };
+  if (step.Kind === 'ui-regression') {
+    nextEnv.WORLD_MANIFEST_DIR = dirname(resolved);
+    nextEnv.WORLD_MANIFEST_PATH = posixPath.join('/app/world-manifest', basename(resolved));
+  }
+  return {
+    ...step,
+    Env: nextEnv,
+  };
+}
+
+async function executeSingleLayer(
+  layer: EstatePlannedLayer,
+  levelIndex: number,
+  concurrency: number,
+  upstreamManifest: WorldManifest | undefined,
+  upstreamManifestPath: string | undefined,
+  priorFailed: boolean,
+  options: ExecuteEstateCertPlanOptions,
+): Promise<{ Receipt: EstateLayerReceipt; Passed: boolean; Failed: boolean }> {
+  const stepResults: EstateStepResult[] = [];
+  let layerFailed = false;
+  let layerPassed = layer.Steps.length > 0;
+  const context: EstateStepExecutionContext = {
+    LevelIndex: levelIndex,
+    Concurrency: concurrency,
+    UpstreamManifest: upstreamManifest,
+  };
+
+  for (const step of layer.Steps) {
+    if (options.DryRun) {
+      stepResults.push({
+        StepId: step.StepId,
+        Kind: step.Kind,
+        Dialect: step.Dialect,
+        Status: 'planned',
+        DurationMs: 0,
+      });
+      continue;
+    }
+
+    if (!options.StepRunner) {
+      layerFailed = true;
+      layerPassed = false;
+      stepResults.push({
+        StepId: step.StepId,
+        Kind: step.Kind,
+        Dialect: step.Dialect,
+        Status: 'skipped',
+        DurationMs: 0,
+        ErrorMessage: 'No StepRunner configured for non-dry-run execution',
+      });
+      continue;
+    }
+
+    if (priorFailed || layerFailed) {
+      layerPassed = false;
+      stepResults.push({
+        StepId: step.StepId,
+        Kind: step.Kind,
+        Dialect: step.Dialect,
+        Status: 'skipped',
+        DurationMs: 0,
+        ErrorMessage: 'Skipped due to earlier failure',
+      });
+      continue;
+    }
+
+    try {
+      const preparedStep = attachUpstreamManifestEnv(step, upstreamManifestPath);
+      const res = await options.StepRunner(preparedStep, context);
+      stepResults.push({
+        StepId: step.StepId,
+        Kind: step.Kind,
+        Dialect: step.Dialect,
+        Status: res.Status,
+        DurationMs: res.DurationMs,
+        ErrorMessage: res.ErrorMessage,
+      });
+      if (res.Status !== 'passed') {
+        layerPassed = false;
+        if (res.Status === 'failed') {
+          layerFailed = true;
+        }
+      }
+    } catch (error) {
+      layerFailed = true;
+      layerPassed = false;
+      stepResults.push({
+        StepId: step.StepId,
+        Kind: step.Kind,
+        Dialect: step.Dialect,
+        Status: 'failed',
+        DurationMs: 0,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  return {
+    Receipt: {
+      AppSlug: layer.AppSlug,
+      Layer: layer.Layer,
+      GitSha: layer.GitSha,
+      HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
+      ReleaseAction: layer.ReleaseAction,
+      TestAction: layer.TestAction,
+      Status: computeLayerStatus(options.DryRun, stepResults),
+      StepResults: stepResults,
+    },
+    Passed: options.DryRun ? true : layerPassed && !layerFailed,
+    Failed: layerFailed,
+  };
+}
+
+async function composeLevelManifestBarrier(
+  plan: EstateCertPlan,
+  levelLayers: readonly EstatePlannedLayer[],
+  upstreamManifest: WorldManifest | undefined,
+  layerManifestPaths: Readonly<Record<string, string>> | undefined,
+  manifestOutPath: string | undefined,
+): Promise<WorldManifest> {
+  const manifests: WorldManifest[] = upstreamManifest ? [upstreamManifest] : [];
+  for (const layer of levelLayers) {
+    const manifestPath = layerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
+    manifests.push(manifestPath ? await LoadWorldManifestFile(manifestPath) : buildEmptyLayerManifest(plan, layer));
+  }
+  const composed = ComposeWorldManifests(manifests);
+  if (manifestOutPath) {
+    await WriteWorldManifestFile(manifestOutPath, composed);
+  }
+  return composed;
+}
+
 /**
- * Executes an {@link EstateCertPlan} in topological order (or emits a dry-run plan receipt)
- * and persists the composed world manifest and SHA-bound receipt even when a step fails mid-run.
+ * Executes an {@link EstateCertPlan} by true topological level with bounded parallelism
+ * (`Promise.all` up to `Concurrency` within each level) and strict level barriers.
+ *
+ * After every live level completes, its emitted `world-manifest.json` files are validated and
+ * composed into the running upstream manifest before the next downstream level starts, so every
+ * downstream app receives all upstream hardcoded PK UUIDs via `WORLD_MANIFEST_PATH` and runner context.
  *
  * Certification invariant: `OverallStatus` is `'passed'` ONLY when every planned layer and step
  * actually executed and returned `'passed'`. A missing `StepRunner` or any `'skipped'` step in
@@ -495,103 +681,77 @@ export async function ExecuteEstateCertPlan(
   plan: EstateCertPlan,
   options: ExecuteEstateCertPlanOptions,
 ): Promise<EstateCertReceipt> {
+  const concurrency = ParseConcurrency(options.Concurrency ?? plan.Concurrency ?? DEFAULT_ESTATE_CONCURRENCY);
+  const levels: EstatePlannedLayer[][] = plan.Levels && plan.Levels.length > 0
+    ? plan.Levels
+    : (plan.Layers.length > 0 ? plan.Layers.map((layer) => [layer]) : []);
+
   const layerReceipts: EstateLayerReceipt[] = [];
   let failed = false;
   let allStepsPassed = plan.Layers.length > 0;
+  let manifestError: string | undefined;
+  let composedUpstreamManifest: WorldManifest | undefined;
+  let upstreamManifestPath: string | undefined;
 
-  for (const layer of plan.Layers) {
-    const stepResults: EstateStepResult[] = [];
-    if (layer.Steps.length === 0) {
+  for (let levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
+    const levelLayers = levels[levelIndex];
+    const outcomes = await runWithConcurrency(levelLayers, concurrency, (layer) =>
+      executeSingleLayer(
+        layer,
+        levelIndex,
+        concurrency,
+        composedUpstreamManifest,
+        upstreamManifestPath,
+        failed,
+        options,
+      ),
+    );
+
+    let levelFailed = false;
+    let levelPassed = true;
+    for (const outcome of outcomes) {
+      layerReceipts.push(outcome.Receipt);
+      if (outcome.Failed) {
+        levelFailed = true;
+      }
+      if (!outcome.Passed) {
+        levelPassed = false;
+      }
+    }
+
+    if (levelFailed) {
+      failed = true;
+    }
+    if (!levelPassed) {
       allStepsPassed = false;
     }
 
-    for (const step of layer.Steps) {
-      if (options.DryRun) {
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: 'planned',
-          DurationMs: 0,
-        });
-        continue;
-      }
-
-      if (!options.StepRunner) {
-        failed = true;
-        allStepsPassed = false;
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: 'skipped',
-          DurationMs: 0,
-          ErrorMessage: 'No StepRunner configured for non-dry-run execution',
-        });
-        continue;
-      }
-
-      if (failed) {
-        allStepsPassed = false;
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: 'skipped',
-          DurationMs: 0,
-          ErrorMessage: 'Skipped due to earlier failure',
-        });
-        continue;
-      }
-
+    // Strict level barrier: compose and persist upstream WorldManifest BEFORE starting downstream level
+    if (!options.DryRun && !failed && levelPassed) {
       try {
-        const res = await options.StepRunner(step);
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: res.Status,
-          DurationMs: res.DurationMs,
-          ErrorMessage: res.ErrorMessage,
-        });
-        if (res.Status !== 'passed') {
-          allStepsPassed = false;
-          if (res.Status === 'failed') {
-            failed = true;
-          }
+        composedUpstreamManifest = await composeLevelManifestBarrier(
+          plan,
+          levelLayers,
+          composedUpstreamManifest,
+          options.LayerManifestPaths,
+          options.ManifestOutPath,
+        );
+        if (options.ManifestOutPath) {
+          upstreamManifestPath = options.ManifestOutPath;
         }
       } catch (error) {
+        manifestError = error instanceof Error ? error.message : String(error);
         failed = true;
         allStepsPassed = false;
-        stepResults.push({
-          StepId: step.StepId,
-          Kind: step.Kind,
-          Dialect: step.Dialect,
-          Status: 'failed',
-          DurationMs: 0,
-          ErrorMessage: error instanceof Error ? error.message : String(error),
-        });
       }
     }
-
-    layerReceipts.push({
-      AppSlug: layer.AppSlug,
-      Layer: layer.Layer,
-      GitSha: layer.GitSha,
-      HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
-      ReleaseAction: layer.ReleaseAction,
-      TestAction: layer.TestAction,
-      Status: computeLayerStatus(options.DryRun, stepResults),
-      StepResults: stepResults,
-    });
   }
 
   let overallStatus: EstateCertReceipt['OverallStatus'] = options.DryRun
     ? 'planned'
     : (allStepsPassed && !failed ? 'passed' : 'failed');
-  let manifestError: string | undefined;
 
-  if (options.ManifestOutPath) {
+  if (options.DryRun && options.ManifestOutPath) {
     try {
       const manifest = await composeManifestFromPlan(plan, options.LayerManifestPaths);
       await WriteWorldManifestFile(options.ManifestOutPath, manifest);
