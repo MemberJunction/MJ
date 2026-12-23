@@ -291,16 +291,17 @@ describe('RealtimeClientSessionResolver.ExecuteRealtimeSessionTool — scoped-an
         expect(hijack.Success).toBe(false);
         expect(ClientToolRequestManager.Instance.GetSessionOwner(BROWSER_SESSION_ID)).toBe(expectedGuestKey);
 
-        // Different guest is denied when attempting to answer; same guest succeeds.
-        const denied = await clientToolResolver.RespondToClientToolRequest(
+        // Different guest is denied with FORBIDDEN when attempting to answer; same guest succeeds.
+        await expect(clientToolResolver.RespondToClientToolRequest(
             'req-rt-guest-1',
             true,
             '{"spoofed":true}',
             undefined,
             undefined,
             makeToolContext(guestB),
-        );
-        expect(denied).toBe(false);
+        )).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
 
         const accepted = await clientToolResolver.RespondToClientToolRequest(
             'req-rt-guest-1',

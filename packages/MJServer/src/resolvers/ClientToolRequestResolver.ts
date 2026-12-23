@@ -9,6 +9,7 @@
  * @module @memberjunction/server
  */
 
+import { GraphQLError } from 'graphql';
 import { Resolver, Subscription, Root, ObjectType, Field, Float, Mutation, Arg, Ctx } from 'type-graphql';
 import { AppContext } from '../types.js';
 import { LogStatus, LogError, type UserInfo } from '@memberjunction/core';
@@ -50,7 +51,7 @@ export function ResolveClientToolCallerUserID(context: ClientToolRequestContext 
  * Fails closed unless:
  *   1. the caller is authenticated with a valid owner key (named user ID or scoped anonymous guest key),
  *   2. `payload.SessionID` matches `args.sessionID` (non-empty), AND
- *   3. when a request owner (`payload.OwnerUserID`) or session owner is known, it matches the caller's owner key.
+ *   3. a request owner (`payload.OwnerUserID`) or session owner is known AND matches the caller's owner key.
  */
 export function ClientToolRequestFilter(data: {
     payload: ClientToolRequestNotificationPayload;
@@ -66,7 +67,7 @@ export function ClientToolRequestFilter(data: {
         return false;
     }
     const expectedOwner = payload.OwnerUserID || ClientToolRequestManager.Instance.GetSessionOwner?.(payload.SessionID);
-    if (expectedOwner && !ClientToolOwnersMatch(expectedOwner, callerOwnerKey)) {
+    if (!expectedOwner || !ClientToolOwnersMatch(expectedOwner, callerOwnerKey)) {
         return false;
     }
     return true;
@@ -155,7 +156,9 @@ export class ClientToolRequestResolver extends ResolverBase {
         const callerUserID = ResolveClientToolCallerUserID(context);
         if (!callerUserID) {
             LogError(`RespondToClientToolRequest: rejected unauthenticated or unscoped caller for ${requestID}`);
-            return false;
+            throw new GraphQLError('Authentication required to respond to client tool requests.', {
+                extensions: { code: 'UNAUTHENTICATED' },
+            });
         }
 
         if (!requestID || !requestID.trim()) {
@@ -164,9 +167,11 @@ export class ClientToolRequestResolver extends ResolverBase {
         }
 
         const expectedOwner = ClientToolRequestManager.Instance.GetRequestOwner?.(requestID);
-        if (expectedOwner && !ClientToolOwnersMatch(expectedOwner, callerUserID)) {
-            LogError(`RespondToClientToolRequest: rejected unauthorized caller for ${requestID}`);
-            return false;
+        if (!expectedOwner || !ClientToolOwnersMatch(expectedOwner, callerUserID)) {
+            LogError(`RespondToClientToolRequest: rejected unauthorized or unowned caller for ${requestID}`);
+            throw new GraphQLError('Not authorized to respond to this client tool request.', {
+                extensions: { code: 'FORBIDDEN' },
+            });
         }
 
         try {
@@ -215,7 +220,9 @@ export class ClientToolRequestResolver extends ResolverBase {
         const callerUserID = ResolveClientToolCallerUserID(context);
         if (!callerUserID) {
             LogError('UpdateClientToolDefinitions: rejected unauthenticated or unscoped caller');
-            return false;
+            throw new GraphQLError('Authentication required to update client tool definitions.', {
+                extensions: { code: 'UNAUTHENTICATED' },
+            });
         }
 
         if (!sessionID || !sessionID.trim()) {
@@ -231,34 +238,41 @@ export class ClientToolRequestResolver extends ResolverBase {
         const existingOwner = ClientToolRequestManager.Instance.GetSessionOwner?.(sessionID);
         if (existingOwner && !ClientToolOwnersMatch(existingOwner, callerUserID)) {
             LogError(`UpdateClientToolDefinitions: rejected unauthorized write for session ${sessionID}`);
-            return false;
+            throw new GraphQLError('Not authorized to update client tool definitions for this session.', {
+                extensions: { code: 'FORBIDDEN' },
+            });
         }
 
+        let tools: ClientToolMetadata[];
         try {
-            const tools: unknown = JSON.parse(toolsJson);
-            if (!Array.isArray(tools)) {
+            const parsed: unknown = JSON.parse(toolsJson);
+            if (!Array.isArray(parsed)) {
                 LogError('UpdateClientToolDefinitions: tools must be a JSON array');
                 return false;
             }
-            if (tools.length > ClientToolRequestManager.MAX_TOOLS_PER_SESSION) {
-                LogError(`UpdateClientToolDefinitions: tools count ${tools.length} exceeds limit ${ClientToolRequestManager.MAX_TOOLS_PER_SESSION}`);
+            if (parsed.length > ClientToolRequestManager.MAX_TOOLS_PER_SESSION) {
+                LogError(`UpdateClientToolDefinitions: tools count ${parsed.length} exceeds limit ${ClientToolRequestManager.MAX_TOOLS_PER_SESSION}`);
                 return false;
             }
-            if (!tools.every(isValidClientToolDefinition)) {
+            if (!parsed.every(isValidClientToolDefinition)) {
                 LogError('UpdateClientToolDefinitions: every tool definition must be an object with a non-empty Name');
                 return false;
             }
-            const stored = ClientToolRequestManager.Instance.SetSessionTools(sessionID, tools, callerUserID);
-            if (stored === false) {
-                LogError(`UpdateClientToolDefinitions: rejected write for session ${sessionID}`);
-                return false;
-            }
-            LogStatus(`UpdateClientToolDefinitions: stored ${tools.length} tools for session ${sessionID}`);
-            return true;
+            tools = parsed;
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`UpdateClientToolDefinitions error: ${msg}`);
             return false;
         }
+
+        const stored = ClientToolRequestManager.Instance.SetSessionTools(sessionID, tools, callerUserID);
+        if (stored === false) {
+            LogError(`UpdateClientToolDefinitions: rejected write for session ${sessionID}`);
+            throw new GraphQLError('Not authorized to update client tool definitions for this session.', {
+                extensions: { code: 'FORBIDDEN' },
+            });
+        }
+        LogStatus(`UpdateClientToolDefinitions: stored ${tools.length} tools for session ${sessionID}`);
+        return true;
     }
 }

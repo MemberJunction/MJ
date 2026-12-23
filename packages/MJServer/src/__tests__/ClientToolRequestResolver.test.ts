@@ -228,6 +228,15 @@ describe('ClientToolRequestFilter (subscription)', () => {
         })).toBe(true);
     });
 
+    it('rejects notifications when neither payload OwnerUserID nor session owner is known', () => {
+        h.getSessionOwner.mockReturnValue(undefined);
+        expect(ClientToolRequestFilter({
+            payload: notification({ OwnerUserID: undefined }),
+            args: { sessionID: SESSION_ID },
+            context: contextFor(OWNER_ID),
+        })).toBe(false);
+    });
+
     it('rejects mismatched or empty sessionID', () => {
         expect(ClientToolRequestFilter({
             payload: notification(),
@@ -250,12 +259,14 @@ describe('ClientToolRequestFilter (subscription)', () => {
 });
 
 describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
-    it('allows scoped anonymous guest A and denies guest B on RespondToClientToolRequest', async () => {
+    it('allows scoped anonymous guest A and denies guest B with FORBIDDEN on RespondToClientToolRequest', async () => {
         h.getRequestOwner.mockReturnValue(GUEST_A_KEY);
         const guestACtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorA' });
         const guestBCtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorB' });
 
-        await expect(respond(undefined, '{"ok":true}', guestBCtx)).resolves.toBe(false);
+        await expect(respond(undefined, '{"ok":true}', guestBCtx)).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
         expect(h.receiveResponse).not.toHaveBeenCalled();
 
         await expect(respond(undefined, '{"ok":true}', guestACtx)).resolves.toBe(true);
@@ -265,12 +276,28 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
         );
     });
 
-    it('rejects unauthenticated and unscoped anonymous callers without touching ReceiveResponse', async () => {
+    it('rejects unauthenticated and unscoped anonymous callers with UNAUTHENTICATED without touching ReceiveResponse', async () => {
         const resolver = new ClientToolRequestResolver();
-        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, undefined as unknown as AppContext)).resolves.toBe(false);
-        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(undefined))).resolves.toBe(false);
-        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, undefined as unknown as AppContext)).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(undefined))).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
+        await expect(resolver.RespondToClientToolRequest('req-1', true, '{"ok":true}', undefined, undefined, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
         expect(h.receiveResponse).not.toHaveBeenCalled();
+    });
+
+    it('rejects attacker attempting to claim an unowned or unknown request with FORBIDDEN', async () => {
+        h.getRequestOwner.mockReturnValue(undefined);
+
+        await expect(respond(undefined, '{"ok":true}', contextFor(OTHER_USER_ID))).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
+        expect(h.receiveResponse).not.toHaveBeenCalled();
+        expect(h.logError).toHaveBeenCalledWith(expect.stringContaining('rejected unauthorized or unowned caller'));
     });
 
     it('rejects empty requestID', async () => {
@@ -279,12 +306,14 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
         expect(h.receiveResponse).not.toHaveBeenCalled();
     });
 
-    it('rejects cross-user caller even with malformed JSON so victim request is untouched', async () => {
+    it('rejects cross-user caller with FORBIDDEN even with malformed JSON so victim request is untouched', async () => {
         h.getRequestOwner.mockReturnValue(OWNER_ID);
 
-        await expect(respond(undefined, '{not json', contextFor(OTHER_USER_ID))).resolves.toBe(false);
+        await expect(respond(undefined, '{not json', contextFor(OTHER_USER_ID))).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
         expect(h.receiveResponse).not.toHaveBeenCalled();
-        expect(h.logError).toHaveBeenCalledWith(expect.stringContaining('rejected unauthorized caller'));
+        expect(h.logError).toHaveBeenCalledWith(expect.stringContaining('rejected unauthorized or unowned caller'));
     });
 
     it('allows the owner (case-insensitive UUID) and forwards callerUserID', async () => {
@@ -298,6 +327,7 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
     });
 
     it('hands valid media to the waiting run with the result', async () => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID);
         const media = JSON.stringify([{ MimeType: 'image/jpeg', Base64: SMALL_BASE64, Width: 1280, Height: 720 }]);
 
         await expect(respond(media)).resolves.toBe(true);
@@ -312,6 +342,7 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
     });
 
     it('hands no Media to the run when the answer carries none', async () => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID);
         await respond(undefined);
 
         expect(received()).toEqual({ RequestID: 'req-1', Success: true, Result: { ok: true }, ErrorMessage: undefined, Media: undefined });
@@ -326,12 +357,14 @@ describe('ClientToolRequestResolver.RespondToClientToolRequest', () => {
             'media holds 5 items; the limit is 4',
         ],
     ])('gives the run a failed result for %s, without the result or the media', async (_case, media, reason) => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID);
         await respond(media);
 
         expect(received()).toEqual({ RequestID: 'req-1', Success: false, ErrorMessage: `Client tool media rejected: ${reason}` });
     });
 
     it('gives the run a failed result and returns false when the result is not valid JSON', async () => {
+        h.getRequestOwner.mockReturnValue(OWNER_ID);
         await expect(respond(undefined, '{not json')).resolves.toBe(false);
 
         expect(received()).toEqual({
@@ -357,7 +390,7 @@ describe('ClientToolRequestResolver.UpdateClientToolDefinitions', () => {
         );
     });
 
-    it('allows scoped anonymous guest A and denies guest B on UpdateClientToolDefinitions', async () => {
+    it('allows scoped anonymous guest A and denies guest B with FORBIDDEN on UpdateClientToolDefinitions', async () => {
         const resolver = new ClientToolRequestResolver();
         const guestACtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorA' });
         const guestBCtx = contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true, AnonymousVisitorID: 'VisitorB' });
@@ -371,22 +404,42 @@ describe('ClientToolRequestResolver.UpdateClientToolDefinitions', () => {
 
         h.setSessionTools.mockClear();
         h.getSessionOwner.mockReturnValue(GUEST_A_KEY);
-        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, guestBCtx)).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, guestBCtx)).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
         expect(h.setSessionTools).not.toHaveBeenCalled();
     });
 
-    it('rejects unauthenticated and unscoped anonymous callers', async () => {
+    it('rejects unauthenticated and unscoped anonymous callers with UNAUTHENTICATED', async () => {
         const resolver = new ClientToolRequestResolver();
-        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, undefined as unknown as AppContext)).resolves.toBe(false);
-        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).resolves.toBe(false);
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, undefined as unknown as AppContext)).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
+        await expect(resolver.UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(SHARED_ANON_ID, { IsMagicLinkAnonymous: true }))).rejects.toMatchObject({
+            extensions: { code: 'UNAUTHENTICATED' },
+        });
         expect(h.setSessionTools).not.toHaveBeenCalled();
     });
 
-    it('rejects cross-user writes to a session owned by another user', async () => {
+    it('rejects cross-user writes to a session owned by another user with FORBIDDEN', async () => {
         h.getSessionOwner.mockReturnValue(OWNER_ID);
-        const res = await new ClientToolRequestResolver().UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OTHER_USER_ID));
-        expect(res).toBe(false);
+        await expect(
+            new ClientToolRequestResolver().UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OTHER_USER_ID))
+        ).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
         expect(h.setSessionTools).not.toHaveBeenCalled();
+    });
+
+    it('propagates FORBIDDEN when SetSessionTools rejects a write (e.g., existing unowned session race)', async () => {
+        h.getSessionOwner.mockReturnValue(undefined);
+        h.setSessionTools.mockReturnValue(false);
+        await expect(
+            new ClientToolRequestResolver().UpdateClientToolDefinitions(SESSION_ID, validToolsJson, contextFor(OTHER_USER_ID))
+        ).rejects.toMatchObject({
+            extensions: { code: 'FORBIDDEN' },
+        });
+        expect(h.setSessionTools).toHaveBeenCalledTimes(1);
     });
 
     it('rejects non-array JSON, malformed JSON, empty sessionID, invalid tool entries, and oversized payloads', async () => {
