@@ -97,7 +97,10 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
       this.UniversalSettings?.conditionalFormatRules,
       this.Config.conditionalFormatRules,
     );
-    this.UniversalSort = [...(this.UniversalSettings?.sort ?? [])];
+    const nextSort = this.UniversalSettings?.sort ?? [];
+    if (!this.areSortStatesEqual(this.UniversalSort, nextSort)) {
+      this.UniversalSort = [...nextSort];
+    }
   }
 
   private buildColumnDefs(): DataGridColumnDef[] {
@@ -231,7 +234,19 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
   }
 
   public OnAfterSortChange(args: AfterDataGridSortChangeEventArgs): void {
+    if (this.areSortStatesEqual(this.UniversalSort, args.SortState)) {
+      return;
+    }
+    this.UniversalSort = [...args.SortState];
     this.DataRequest.emit({ Sort: args.SortState });
+  }
+
+  private areSortStatesEqual(a: readonly SortState[], b: readonly SortState[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i]?.field !== b[i]?.field || a[i]?.direction !== b[i]?.direction) return false;
+    }
+    return true;
   }
 
   public override Refresh(): void {

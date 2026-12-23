@@ -488,6 +488,9 @@ export abstract class BaseDisplayController<
     if (this.destroyed) return false;
     const previous = Array.from(this.selectedKeys);
     const deduped = Array.from(new Set(keys.filter((k) => k.trim().length > 0)));
+    if (previous.length === deduped.length && previous.every((k, i) => k === deduped[i])) {
+      return true;
+    }
     const before = new BeforeSelectionChangeEventArgs(this, previous, deduped);
     if (!this.EmitBefore('BeforeSelectionChange', before as TEventMap['BeforeSelectionChange'])) {
       return false;

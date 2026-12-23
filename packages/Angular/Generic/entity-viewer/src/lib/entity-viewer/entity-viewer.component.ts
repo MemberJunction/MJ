@@ -923,6 +923,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * not modeled by `ViewingDataLoadRequest`.
    */
   public EntitySchema: IMJDatasetSchema | null = null;
+  private cachedEntitySchemaKey = '';
+  private lastCanonicalDisplayConfigSignature = '';
   /** Canonical `IDisplayConfiguration` synced with `MJ: User Views.DisplayState`. */
   public CanonicalDisplayConfig: IDisplayConfiguration | null = null;
   /** True when the active view type renders inside `<mj-data-viewer>` rather than `#dynamicViewHost`. */
@@ -3232,8 +3234,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       const newSort: SortState | null = first ? { field: first.field, direction: first.direction } : null;
       const oldSort = this.InternalSortState;
       this.InternalSortState = newSort;
-      const sortChanged = !oldSort || !newSort ||
-        oldSort.field !== newSort.field || oldSort.direction !== newSort.direction;
+      const sortChanged =
+        (oldSort?.field ?? null) !== (newSort?.field ?? null) ||
+        (oldSort?.direction ?? null) !== (newSort?.direction ?? null);
       if (this.EffectiveConfig.serverSideSorting && sortChanged) {
         this.resetPaginationState(false);
         this.LoadData();
@@ -3280,7 +3283,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const entity = this.EffectiveEntity;
     if (!entity) {
       this.EntitySchema = null;
+      this.cachedEntitySchemaKey = '';
       this.CanonicalDisplayConfig = null;
+      this.lastCanonicalDisplayConfigSignature = '';
       this.UseDataViewerHost = false;
       return;
     }
@@ -3301,13 +3306,22 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
     // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
     // the rows before passing them to <mj-data-viewer>, so forwarding searchText double-filters them.
-    this.CanonicalDisplayConfig = BuildCanonicalDisplayConfiguration({
+    const nextCanonical = BuildCanonicalDisplayConfiguration({
       ViewTypeConfigs: serializedConfigs,
       EnabledViewTypeIds: sanitizedExisting?.enabledViewTypeIds,
       SortState: this.InternalSortState,
       ExistingUniversal: sanitizedExisting?.universalSettings ?? null,
     });
-    this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
+    const nextConfigSig = JSON.stringify(nextCanonical);
+    if (nextConfigSig !== this.lastCanonicalDisplayConfigSignature) {
+      this.CanonicalDisplayConfig = nextCanonical;
+      this.lastCanonicalDisplayConfigSignature = nextConfigSig;
+    }
+    const nextSchemaKey = `${entity.ID}::${provider?.CurrentUser?.ID ?? ''}`;
+    if (!this.EntitySchema || nextSchemaKey !== this.cachedEntitySchemaKey) {
+      this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
+      this.cachedEntitySchemaKey = nextSchemaKey;
+    }
 
     this.UseDataViewerHost = ShouldMountInDataViewer(option, storedConfig, this.DataViewerMode);
     if (this.UseDataViewerHost) {
@@ -3326,6 +3340,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
     const sanitized = StripUniversalSearchText(config) ?? { viewTypeConfigs: [] };
     this.CanonicalDisplayConfig = sanitized;
+    this.lastCanonicalDisplayConfigSignature = JSON.stringify(sanitized);
     for (const entry of sanitized.viewTypeConfigs ?? []) {
       this.viewTypeConfigById.Set(entry.viewTypeId, {
         viewTypeId: entry.viewTypeId,
@@ -3359,6 +3374,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /** Handles canonical `IDisplayConfiguration` updates emitted by `<mj-data-viewer>`. */
   public OnDataViewerDisplayConfigChange(config: IDisplayConfiguration): void {
     const sanitized = StripUniversalSearchText(config) ?? config;
+    const nextSig = JSON.stringify(sanitized);
+    if (nextSig === this.lastCanonicalDisplayConfigSignature) {
+      return;
+    }
     const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
     const before: ViewTypeConfigChangeEventArgs = {
       ViewTypeID: activeViewTypeId,
@@ -3370,6 +3389,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return;
     }
     this.CanonicalDisplayConfig = sanitized;
+    this.lastCanonicalDisplayConfigSignature = nextSig;
     for (const entry of sanitized.viewTypeConfigs ?? []) {
       this.viewTypeConfigById.Set(entry.viewTypeId, {
         viewTypeId: entry.viewTypeId,

@@ -469,4 +469,35 @@ describe('L1 Vanilla DOM Display Controllers — All 13 Modalities (+ Tree)', ()
     tCtrl.Destroy();
     expect(tCtrl.ActiveDomListenerCount).toBe(0);
   });
+
+  it("MJGridController never fires AfterSortChange during programmatic SyncSortState or redundant SetSort", () => {
+    const host = makeContainer();
+    const afterSortSpy = vi.fn();
+    const ctrl = new MJGridController({
+      Container: host,
+      Records: [
+        { ID: "1", Name: "Zeta" },
+        { ID: "2", Name: "Alpha" },
+      ],
+      SortField: "Name",
+      SortDirection: "asc",
+    });
+    ctrl.On("AfterSortChange", afterSortSpy);
+
+    // SyncSortState with same or new sort must NEVER emit AfterSortChange
+    ctrl.SyncSortState("Name", "asc");
+    ctrl.SyncSortState("Name", "desc");
+    ctrl.SyncSortState("Name", "asc");
+    expect(afterSortSpy).toHaveBeenCalledTimes(0);
+
+    // Imperative SetSort with unchanged sort must also no-op (0 emissions)
+    expect(ctrl.SetSort("Name", "asc")).toBe(true);
+    expect(afterSortSpy).toHaveBeenCalledTimes(0);
+
+    // Imperative SetSort with a genuinely new sort emits exactly once
+    expect(ctrl.SetSort("Name", "desc")).toBe(true);
+    expect(afterSortSpy).toHaveBeenCalledTimes(1);
+
+    ctrl.Destroy();
+  });
 });

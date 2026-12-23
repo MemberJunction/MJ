@@ -276,10 +276,17 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
 
   @Input()
   public set SortState(value: SortState[] | null | undefined) {
-    this.sortState = value ? [...value] : [];
-    const primary = this.sortState[0];
+    const nextList = value ? [...value] : [];
+    const prevPrimary = this.sortState[0];
+    const nextPrimary = nextList[0];
+    const unchanged =
+      this.sortState.length === nextList.length &&
+      (prevPrimary?.field ?? null) === (nextPrimary?.field ?? null) &&
+      (prevPrimary?.direction ?? null) === (nextPrimary?.direction ?? null);
+    this.sortState = nextList;
+    if (unchanged) return;
     if (this.controller) {
-      this.controller.SetSort(primary?.field ?? null, (primary?.direction ?? null) as SortDirection);
+      this.controller.SyncSortState(nextPrimary?.field ?? null, (nextPrimary?.direction ?? null) as SortDirection);
     }
   }
   public get SortState(): SortState[] {

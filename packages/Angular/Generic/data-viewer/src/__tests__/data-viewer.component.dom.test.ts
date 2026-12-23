@@ -594,4 +594,35 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(text()).toContain('Beta');
     expect(text()).not.toContain('Alpha');
   });
+
+  it("loading a saved view with SortState and re-syncing Schema/DisplayConfiguration never recurses or emits duplicate DataRequest", () => {
+    const fixture = TestBed.createComponent(MJDataViewerComponent);
+    const component = fixture.componentInstance;
+    const dataReqSpy = vi.fn();
+    component.DataRequest.subscribe(dataReqSpy);
+
+    const sampleSchema = makeSchema();
+    component.Schema = sampleSchema;
+    component.Data = makeRows();
+    component.ActiveViewType = "Grid";
+    component.DisplayConfiguration = {
+      universalSettings: {
+        sort: [{ field: "Name", direction: "asc" as const }],
+      },
+      viewTypeConfigs: [],
+    };
+    fixture.detectChanges();
+
+    // Simulate parent <mj-entity-viewer> repeatedly syncing equivalent Schema & DisplayConfiguration
+    for (let i = 0; i < 5; i++) {
+      component.Schema = { ...sampleSchema, Fields: [...sampleSchema.Fields] };
+      component.DisplayConfiguration = {
+        universalSettings: { sort: [{ field: "Name", direction: "asc" }] },
+        viewTypeConfigs: [],
+      };
+      fixture.detectChanges();
+    }
+
+    expect(dataReqSpy).toHaveBeenCalledTimes(0);
+  });
 });

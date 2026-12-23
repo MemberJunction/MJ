@@ -734,18 +734,39 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return true;
   }
 
-  /** Updates sort field/direction; cancelable via `BeforeSortChange`. */
+  /** Updates sort field/direction; cancelable via `BeforeSortChange`. No-ops if unchanged. */
   public SetSort(field: string | null, direction: SortDirection): boolean {
     if (this.destroyed) return false;
-    const targetField = field ?? '';
-    const before = new BeforeSortChangeEventArgs(this, targetField, direction);
+    const normalizedField = direction ? (field && field.trim().length > 0 ? field : null) : null;
+    const normalizedDir: SortDirection = normalizedField ? direction : null;
+    if (this.sortField === normalizedField && this.sortDirection === normalizedDir) {
+      return true;
+    }
+    const targetField = normalizedField ?? '';
+    const before = new BeforeSortChangeEventArgs(this, targetField, normalizedDir);
     if (!this.EmitBefore('BeforeSortChange', before)) return false;
-    this.sortField = direction ? field : null;
-    this.sortDirection = direction;
+    this.sortField = normalizedField;
+    this.sortDirection = normalizedDir;
     if (this.IsMounted) this.Refresh();
-    this.EmitAfter('AfterSortChange', new AfterSortChangeEventArgs(this, targetField, direction));
-    this.Announce(direction ? `Sorted by ${targetField} ${direction === 'asc' ? 'ascending' : 'descending'}.` : 'Sort cleared.');
+    this.EmitAfter('AfterSortChange', new AfterSortChangeEventArgs(this, targetField, normalizedDir));
+    this.Announce(normalizedDir ? `Sorted by ${targetField} ${normalizedDir === 'asc' ? 'ascending' : 'descending'}.` : 'Sort cleared.');
     return true;
+  }
+
+  /**
+   * Programmatically synchronizes sort state from an external host binding (e.g. Angular `@Input()`
+   * or React prop) without emitting `BeforeSortChange` or `AfterSortChange`, preventing feedback loops.
+   */
+  public SyncSortState(field: string | null, direction: SortDirection): void {
+    if (this.destroyed) return;
+    const normalizedField = direction ? (field && field.trim().length > 0 ? field : null) : null;
+    const normalizedDir: SortDirection = normalizedField ? direction : null;
+    if (this.sortField === normalizedField && this.sortDirection === normalizedDir) {
+      return;
+    }
+    this.sortField = normalizedField;
+    this.sortDirection = normalizedDir;
+    if (this.IsMounted) this.Refresh();
   }
 
   /** Edits a single cell value; cancelable via `BeforeCellEdit`. */
@@ -914,22 +935,42 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         onCellContextMenu: (ev: CellContextMenuEvent<GridRowEnvelope>) => this.handleAgCellContextMenu(ev),
       };
 
-      this.gridApi = createGrid(this.agHostEl!, gridOptions);
-      this.lastColumnSignature = colSignature;
-      this.syncAgSelectionFromController();
+      this.syncingAgSort = true;
+      this.syncingAgSelection = true;
+      try {
+        this.gridApi = createGrid(this.agHostEl!, gridOptions);
+        this.lastColumnSignature = colSignature;
+        this.syncAgSelectionFromController();
+      } finally {
+        this.syncingAgSort = false;
+        this.syncingAgSelection = false;
+      }
       return;
     }
 
-    if (colSignature !== this.lastColumnSignature) {
-      this.gridApi.setGridOption('columnDefs', this.buildAgColumnDefs(fields));
-      this.lastColumnSignature = colSignature;
+    this.syncingAgSort = true;
+    this.syncingAgSelection = true;
+    try {
+      if (colSignature !== this.lastColumnSignature) {
+        this.gridApi.setGridOption('columnDefs', this.buildAgColumnDefs(fields));
+        this.lastColumnSignature = colSignature;
+      }
+      this.gridApi.applyColumnState({
+        state: this.sortField && this.sortDirection
+          ? [{ colId: this.sortField, sort: this.sortDirection }]
+          : [],
+        defaultState: { sort: null },
+      });
+      this.gridApi.setGridOption('rowHeight', baseRowHeight);
+      this.gridApi.setGridOption('rowData', rowData);
+      this.gridApi.setGridOption('pinnedBottomRowData', pinnedBottomRowData);
+      this.gridApi.setGridOption('quickFilterText', this.quickFilterText);
+      this.gridApi.resetRowHeights();
+      this.syncAgSelectionFromController();
+    } finally {
+      this.syncingAgSort = false;
+      this.syncingAgSelection = false;
     }
-    this.gridApi.setGridOption('rowHeight', baseRowHeight);
-    this.gridApi.setGridOption('rowData', rowData);
-    this.gridApi.setGridOption('pinnedBottomRowData', pinnedBottomRowData);
-    this.gridApi.setGridOption('quickFilterText', this.quickFilterText);
-    this.gridApi.resetRowHeights();
-    this.syncAgSelectionFromController();
   }
 
   private buildAgShellDom(doc: Document, content: HTMLElement, density: GridDensity): void {

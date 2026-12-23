@@ -48,7 +48,7 @@ const render = (inputs: Record<string, unknown> = {}) =>
   });
 
 type Fx = ReturnType<typeof render>;
-const cardEls = (f: Fx) => queryAll(f, '[role="option"]') as HTMLElement[];
+const cardEls = (f: Fx) => queryAll(f, '[data-testid="cg-card"]') as HTMLElement[];
 
 describe('EntityCardsComponent (DOM — thin wrapper over <mj-card-gallery>)', () => {
   it('mounts <mj-card-gallery> and renders one card per provided record', () => {
@@ -73,8 +73,8 @@ describe('EntityCardsComponent (DOM — thin wrapper over <mj-card-gallery>)', (
   it('marks only the card matching selectedRecordId as selected', () => {
     const key2 = BuildPkString(RECORDS[1], ENTITY);
     const cards = cardEls(render({ selectedRecordId: key2 }));
-    expect(cards[0].getAttribute('aria-selected')).toBe('false');
-    expect(cards[1].getAttribute('aria-selected')).toBe('true');
+    expect(cards[0].getAttribute('data-selected')).toBe('false');
+    expect(cards[1].getAttribute('data-selected')).toBe('true');
   });
 
   it('emits recordSelected with the clicked record and CompositeKey when a card is clicked', () => {
