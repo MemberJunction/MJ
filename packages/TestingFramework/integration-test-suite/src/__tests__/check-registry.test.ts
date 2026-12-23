@@ -287,7 +287,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['chief-of-staff', ChiefOfStaffChecks, 14], // COS1-COS14 ownership guards, run-now, policy cache, email approval-before-transport, extensible skills, rhythms, agent channels, two-user inter-agent round-trip, sub-agent policy ceiling (IT157)
         ['chief-of-staff-world', ChiefOfStaffWorldChecks, 3], // COSW1-COSW3 idempotent persistent Chief of Staff world seed: Jordan & Elena personas, active Coordinator policies, routines, suggestions, notes, Agent Channel (IT183)
         ['chief-of-staff-live', ChiefOfStaffLiveChecks, 4], // COSL1-COSL4 live-model heuristic verification of shipped Chief of Staff via AgentRunner: typed actions, DraftOnly refusal, Agent Channel reply, zero raw SQL/CRUD (IT184)
-        ['work-queue-runtime', WorkQueueRuntimeChecks, 19], // WR1-WR19 host, RunOnce, partitions, cancel, operators, sweeper, REST (IT105)
+        ['work-queue-runtime', WorkQueueRuntimeChecks, 24], // WR1-WR24 host, RunOnce, partitions, publish lock order, cancel, operators, sweeper, REST (IT105)
         ['conversation-compaction', ConversationCompactionChecks, 23], // CC1-CC23
         ['trailing-runtime-state', TrailingRuntimeStateChecks, 6], // TRS1-TRS6
         ['agent-decisions-switch', AgentDecisionsSwitchChecks, 9], // DS1-DS9 the decisionsEnabled master switch, scripted chat and decision drivers (IT97)
@@ -396,7 +396,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['metadata-payload-client', MetadataPayloadClientChecks, 3], // MP1-MP3 entity, field and application rows reach a client without nested child collections (IT176)
         ['transaction-group-concurrency-client', TransactionGroupConcurrencyClientChecks, 4], // TGC1-TGC4 optimistic concurrency for transaction groups across two GraphQL sessions: a stale overlapping update refuses the group, non-overlapping and converging updates commit, SkipOldValuesCheck is honored (IT173)
         ['integration-schema-pipeline', IntegrationSchemaPipelineChecks, 5], // ISP1-ISP5 live SQL native typing, key capping, Soft PK/FK/Organic Key auto-indexing, and ADD COLUMN descriptions (IT165)
-        ['gemini-decisions', GeminiDecisionsChecks, 8], // GD1-GD8 Gemini Decision 1 catalog, ClassFactory, guarded Google & OpenRouter runner calls, bound credentials, block_reason & 400/403 failover, and Default Decision ordering (IT175)
+        ['gemini-decisions', GeminiDecisionsChecks, 9], // GD1-GD9 Gemini Decision 1 catalog, ClassFactory, guarded Google & OpenRouter runner calls, bound credentials, block_reason & 400/403 failover, Default Decision ordering, and the Default/Calibrated Decision bindings (IT172)
         ['user-impersonation', UserImpersonationChecks, 5], // UI1-UI5 end-to-end grant/enable/mint/read/refused-write/end, all 8 refusals, HTTP/WS expiry, Started/Ended/Denied audit + failed-audit rollback, normal session/API-key regression (IT194)
         ['agent-extensions-and-config-cascade', AgentExtensionsAndConfigCascadeChecks, 5], // AEC1-AEC5 MJ: AI Agent Step Types + StepTypeID FK + custom BaseAgentStepHandler, 3-table IAgentConfiguration cascade & narrow-only clamping, bidirectional Save() sync, admin-only helperPlugins / code-only seam rejection, #6852 UI-role RLS & sandbox (IT195)
         ['canon-wave1b-extraction-replay', CanonWave1bExtractionReplayChecks, 6], // W1B_R1-W1B_R5 + W1B_D69_AUDIT_DB tier metadata resolution, config indirection, STRONG/DRAFT replay parity, >=5 DRAFT variance & D49 judge validation, labeled SG5 replay, and real-DB D69 human spot-audit lifecycle (IT203)
@@ -612,7 +612,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-gate-c2-3': 3,
         'fp-gate-c2-5': 3,
         'fp-live-jobtitle': 1,
-        'gemini-decisions': 8,
+        'gemini-decisions': 9,
         'graph-runtime': 9,
         'guided-tours': 6,
         'integration-schema-pipeline': 5,
@@ -838,7 +838,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'view-security': 4,
         'widget-guest-isolation': 6,
         'work-bus-core': 10,
-        'work-queue-runtime': 19,
+        'work-queue-runtime': 24,
         'workflow-demo-agents': 5,
     };
 

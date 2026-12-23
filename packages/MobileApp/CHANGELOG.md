@@ -1,5 +1,101 @@
 # @memberjunction/mobile-app
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- 1f65d38: Add the `@memberjunction/native-brand-builder` (`mj-native-brand`) white-label build factory CLI and wire dynamic `MJ_BRAND_CONFIG` stamping into `MobileApp` and `DesktopApp` with zero edits to MJ Core:
+  - **`@memberjunction/native-brand-builder`**: Ship `schemas/native-brand-app.v1.schema.json`, strict Zod/TypeScript types (`BrandAppSchema`), deterministic cross-platform PNG/ICO/ICNS/adaptive/splash/tray asset generation (`AssetGenerator`), live `GET /auth/login-screen` + optional `MJ: Brand Kits` GraphQL sync (`BrandKitSync`), desktop OpenApp L3 manifest & registration codegen (`NativeBrandStamper`), the `mj-native-brand` CLI (`validate`, `sync-brand-kit`, `stamp`), and a brand-neutral `examples/acme-member-hub/` reference config.
+  - **`@memberjunction/mobile-app`**: Add dynamic `app.config.ts` wrapping static `app.json` defaults (`MemberJunction` / `org.memberjunction.mobile`), stamping display name, bundle ID, package, URL scheme, Universal/App Links, icons, splash, `runtimeVersion: { policy: 'fingerprint' }`, and swappable Expo Updates `updates.url` / `expo-channel-name` header from `MJ_BRAND_CONFIG` (ADR-4).
+  - **`@memberjunction/desktop-app`**: Update `electron-builder.config.mjs` and `scripts/prepare-package.mjs` to consume `MJ_BRAND_CONFIG` for `appId`, `productName`, protocol scheme, update feed URL, and stamped `.icns`/`.ico`/Linux/tray icons; expose a strictly sanitized zero-secret runtime fallback at `app://mj-shell/brand-config.json` and `app://mj-shell/open-apps-manifest.json` with SHA-384 SRI and strict CSP; hydrate the desktop connect screen and titlebar fallback theme from `app://mj-shell/brand-config.json`.
+
+- 5746490: Add public unauthenticated `GET /client-version-policy` endpoint (registered via `ApiRoute()`) with SemVer 2.0.0 minimum/recommended version evaluation, wire runtime `GET /auth/login-screen?appSlug=` + `GET /client-version-policy` hydration and non-dismissible hard-update modals into both `MobileApp` and `DesktopApp` with offline `brand-stamped.json` `themeFallback`, honor `desktopControlEnabled` in DesktopApp's renderer, and apply desktop visual polish (official MJ bowtie SVG fallback logo, non-truncating local dev email placeholder, and high-contrast light text on red opt-in control CTAs).
+- 7b1a4d9: Keep the Data Explorer next-page control clear of the floating chat bubble, and trim two duplicated graphs out of the mobile Hermes bundle.
+
+  `mj-pagination` reads `--mj-pagination-padding-right`, which defaults to `--mj-space-3`, so grids and modals that do not set it stay compact. Data Explorer sets the variable on the entity canvas: the desktop inset is the bubble's right margin plus its diameter plus a small gap, and only while the record drawer is closed (the drawer already covers that corner). At 768px and below the split pane stacks, so the smaller phone bubble's inset applies whether or not the drawer is open. The sticky grid totals bar uses the same variable. The pager wraps instead of clipping when the inset and the controls no longer fit on one line.
+
+  The iOS Hermes entry already includes the ADR-3 entity trim. Two further cuts stay on the existing diet: `rxjs` and `rxjs/operators` both resolve to the esm5 entry (the cjs operator graph was a second copy of the same Observable), and `@memberjunction/viewing-core` modules that MobileApp does not call — pulled in only by the package barrel's `export *` — resolve to an empty ESM module. `FieldFormatterCore`, `ViewerQueryPlanner`, and the two modules they import stay intact. The package specifier itself is not stubbed.
+
+- c25153b: Reduce `@memberjunction/mobile-app` Hermes `.hbc` bundles from 30.2 MB to 11.4 MB per platform (ADR-3) by moving `@babel/standalone` and heavy visualization/spreadsheet/date libraries out of the main Hermes entry into lazy `DomComponentHost` WebView assets, replacing `prismjs` with a zero-dependency syntax tokenizer, and trimming server/desktop-only transitive modules and unreferenced generated entity boilerplate via Metro configuration. Remove hardcoded development Auth0/MSAL IDs and `:4001` API URLs from `src/config/env.ts` in favor of `EXPO_PUBLIC_*` variables (with `.env.example`), add a root `RootErrorBoundary` with a pluggable no-op-by-default `CrashTelemetry` adapter, add `.hbc` bundle-size verification to `scripts/verify-mobile-preview.mjs`, and refresh documentation and dynamic app version display.
+- 418ebaf: Converge MobileApp onto the shared L0 stack (`@memberjunction/theme-engine`, `@memberjunction/dashboards-core`, `@memberjunction/viewing-core`, and full `@memberjunction/conversations-runtime`), wire reactive dark mode and dynamic StatusBar, persist push devices to `MJ: User Push Devices` with warm/cold notification tap deep-link routing, sync user preferences via `UserInfoEngine`, bind `MMKVStorageProvider` to `LocalCacheManager`, mount global offline queue replay, and enable tablet & universal link configuration.
+- 9316c97: Add Mobile CI GitHub Actions workflow (`.github/workflows/mobile-ci.yml`) enforcing typecheck, Vitest unit tests, iOS/Android Hermes bundle export (< 15 MB budget), and optional macOS iOS Simulator native build & boot smoke; update all 9 Maestro E2E flows to `memberjunction://` with brand-neutral 4-tab, dark-mode, and LiveKit/voice assertions; fix pnpm strict `babel-preset-expo` resolution for native Xcode/Gradle builds, handle missing Keychain entitlements gracefully during unsigned simulator boot, and add static barrel/stub safety guards.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [c514159]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [6483f0b]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [e87e567]
+- Updated dependencies
+- Updated dependencies [3c97651]
+- Updated dependencies [aaa781e]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/dashboards-core@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ai-realtime-client@6.3.0-edge.7
+  - @memberjunction/realtime-runtime@6.3.0-edge.7
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.7
+  - @memberjunction/ui-primitives-core@6.3.0-edge.7
+  - @memberjunction/react-runtime@6.3.0-edge.7
+  - @memberjunction/conversations-runtime@6.3.0-edge.7
+  - @memberjunction/viewing-core@6.3.0-edge.7
+  - @memberjunction/markdown-core@6.3.0-edge.7
+  - @memberjunction/theme-engine@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes

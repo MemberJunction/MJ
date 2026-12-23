@@ -1241,6 +1241,7 @@ export class GeminiLLM extends BaseLLM {
         if (systemInstructionText) {
             requestConfig.systemInstruction = systemInstructionText;
         }
+        this.applyToolParams(requestConfig, params);
         this.applyThinkingConfig(requestConfig, modelName, params.effortLevel);
         this.applyCancellationToken(requestConfig, params.cancellationToken);
 

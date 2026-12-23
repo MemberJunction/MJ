@@ -567,4 +567,68 @@ describe('AzureLLM', () => {
             expect(result.data.usage.thinkingTokens).toBe(45);
         });
     });
+
+    describe('effortLevel / reasoning_effort (#5530)', () => {
+        it('sends reasoning_effort with extra-parameters: pass-through header on both non-streaming and streaming GPT-5 requests', async () => {
+            const mockPost = vi.fn().mockResolvedValue({
+                body: {
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+                },
+            });
+            mockModelClientFn.mockReturnValue({
+                path: vi.fn().mockReturnValue({ post: mockPost }),
+            });
+
+            instance = new AzureLLM(testApiKey);
+            instance.SetAdditionalSettings({ endpoint: 'https://my-endpoint.azure.com' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'gpt-5-mini',
+                messages: [{ role: 'user' as const, content: 'Think' }],
+                effortLevel: '90',
+            });
+            expect(mockPost.mock.calls[0][0].body.reasoning_effort).toBe('high');
+            expect(mockPost.mock.calls[0][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+
+            mockPost.mockResolvedValueOnce({ body: {} });
+            await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({
+                model: 'gpt-5',
+                messages: [{ role: 'user' as const, content: 'Think' }],
+                effortLevel: 'max',
+            });
+            expect(mockPost.mock.calls[1][0].body.reasoning_effort).toBe('xhigh');
+            expect(mockPost.mock.calls[1][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+        });
+
+        it('maps mercury-2 effortLevel using the 4-tier Inception scale and omits reasoning_effort when unset', async () => {
+            const mockPost = vi.fn().mockResolvedValue({
+                body: {
+                    choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+                    usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+                },
+            });
+            mockModelClientFn.mockReturnValue({
+                path: vi.fn().mockReturnValue({ post: mockPost }),
+            });
+
+            instance = new AzureLLM(testApiKey);
+            instance.SetAdditionalSettings({ endpoint: 'https://my-endpoint.azure.com' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'mercury-2',
+                messages: [{ role: 'user' as const, content: 'Fast' }],
+                effortLevel: '20',
+            });
+            expect(mockPost.mock.calls[0][0].body.reasoning_effort).toBe('instant');
+            expect(mockPost.mock.calls[0][0].headers).toEqual({ 'extra-parameters': 'pass-through' });
+
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({
+                model: 'gpt-5',
+                messages: [{ role: 'user' as const, content: 'Plain' }],
+            });
+            expect(mockPost.mock.calls[1][0].body.reasoning_effort).toBeUndefined();
+            expect(mockPost.mock.calls[1][0].headers).toBeUndefined();
+        });
+    });
 });

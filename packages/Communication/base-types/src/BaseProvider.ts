@@ -247,6 +247,11 @@ export class MessageResult {
      * Optional standardized structured error details for permission, auth, policy, or provider failures.
      */
     public StructuredError?: CommunicationStructuredError;
+    /**
+     * Error details when writing or updating the `MJ: Communication Logs` audit row failed.
+     * Populated without turning an accepted provider send into a failure or thrown error.
+     */
+    public AuditError?: string;
 };
 
 export type BaseMessageResult = {

@@ -305,7 +305,7 @@ if (result.Success) {
 
 ### Decisions
 
-`AIDecisionRunner` runs typed decisions (Likelihood, Choice and Score questions) on `Decision`-type models. It does for a decision what `AIPromptRunner` does for a chat call: it picks a model from the decision prompt's bindings (`Default Decision` binds Jev, then LLM Decision), resolves credentials, fails over, and writes an `MJ: AI Prompt Runs` row with tokens and cost.
+`AIDecisionRunner` runs typed decisions (Likelihood, Choice and Score questions) on `Decision`-type models. It does for a decision what `AIPromptRunner` does for a chat call: it picks a model from the decision prompt's bindings (`Default Decision` binds Gemini Decision 2, then Jev, then LLM Decision), resolves credentials, fails over, and writes an `MJ: AI Prompt Runs` row with tokens and cost.
 
 - **Model limits.** Each request is fitted to the candidate model's declared `ModelConfiguration.Decision` limits:
   - more questions than `MaxQuestionsPerCall`: the request is split into several calls to the same model, at most four at once (`MAX_CONCURRENT_CHUNK_CALLS`), and the answers are merged;
@@ -314,7 +314,14 @@ if (result.Success) {
 - **Media.** `AIDecisionParams.Media` carries images, audio, video or PDFs alongside the text state. Only drivers whose `SupportedMediaTypes` include every item's type are tried; the others are skipped with failover. `GeminiDecision` reads all four. The run row records each item's type, MIME type and URI or size, never its data.
 - **The answering model.** `LLMDecision` reports the chat model that actually answered as the `ResolvedModel`, even after a failover inside its chat prompt, so the right calibration is applied.
 
-**Calibration.** A decision model's raw probabilities are not calibrated. Fits are model metadata: `ModelConfiguration.Decision.Calibrations` on the answering AI model, one entry per decision use, question and exact resolved model. A consumer looks one up with `AIEngine.Instance.FindDecisionCalibration({ Use, Question }, answeredBy)` or `CalibrateDecisionProbability({ Use, Question }, probability, answeredBy)` (`AIEngineBase.Instance` in the browser); an answer from a model with no fit is treated as unsure. The `fit-decision-calibration` rig in the integration test suite fits new entries from labelled runs.
+**Two prompts.** MJ ships two decision prompts:
+
+| Prompt | Bound to, in order | Asked by |
+|---|---|---|
+| `Default Decision` | Gemini Decision 2 (Google), Jev (OpenRouter), LLM Decision | everything that does not act on a fitted calibration |
+| `Calibrated Decision` | Jev (OpenRouter), LLM Decision | conversation routing, agent discovery, the Memory Manager note gate, duplicate detection |
+
+**Calibration.** A decision model's raw probabilities are not calibrated. Fits are model metadata: `ModelConfiguration.Decision.Calibrations` on the answering AI model, one entry per decision use, question and exact resolved model. A consumer looks one up with `AIEngine.Instance.FindDecisionCalibration({ Use, Question }, answeredBy)` or `CalibrateDecisionProbability({ Use, Question }, probability, answeredBy)` (`AIEngineBase.Instance` in the browser); an answer from a model with no fit is treated as unsure. The `fit-decision-calibration` rig in the integration test suite fits new entries from labelled runs. Gemini Decision 2 has no fits yet, so the consumers that need one ask `Calibrated Decision` (`CALIBRATED_DECISION_PROMPT_NAME` in `@memberjunction/ai-core-plus`), which binds only models that have them.
 
 **Shadow decisions.** `StartShadowDecision` runs a decision beside the path that decides today, never lets it change the outcome, and records whether the two agreed. The decision's run is tagged `RunName = 'Shadow: <use>'` and its `Comments` hold the comparison as JSON. That is how a closed-set LLM call moves to a decision model: shadow first, then calibrate on the recorded runs, then switch.
 

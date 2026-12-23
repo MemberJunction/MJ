@@ -18,7 +18,8 @@ import {
     DescribeAnsweringModel,
     type DecisionAnsweringModel,
     type DecisionCalibrationKey,
-    type MJAIPromptEntityExtended
+    type MJAIPromptEntityExtended,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { MJAIModelVendorEntity, MJAIPromptModelEntity } from '@memberjunction/core-entities';
@@ -412,11 +413,11 @@ export function JudgeMemoryNotes<T extends MemoryNoteCandidate = MemoryNoteCandi
  * Looks up the prompt's configured MaxQuestionsPerCall limit from active PromptModels.
  *
  * @param engine AIEngine metadata source.
- * @param promptName Name of the decision prompt (default: 'Default Decision').
+ * @param promptName Name of the decision prompt (default: 'Calibrated Decision').
  */
 export function MemoryNotePromptQuestionCap(
     engine: MemoryNoteEngineSource,
-    promptName: string = 'Default Decision'
+    promptName: string = CALIBRATED_DECISION_PROMPT_NAME
 ): number | undefined {
     const target = promptName.trim().toLowerCase();
     const prompt = engine.Prompts?.find(p => (p.Name ?? '').trim().toLowerCase() === target);

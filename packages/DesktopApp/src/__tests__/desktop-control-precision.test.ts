@@ -8,7 +8,11 @@ import type {
     INativeDesktopInputBackend,
 } from '../control/desktop-control-contracts.js';
 import { DesktopControlHostManager } from '../control/desktop-control-host-manager.js';
-import { ParseAccessibilityNodeJson } from '../control/command-runner.js';
+import {
+    ComputeWindowRelocationPoint,
+    ParseAccessibilityNodeJson,
+    ShouldRelocateWindowToDisplay,
+} from '../control/command-runner.js';
 import {
     SerializeDesktopControlActionResult,
     SerializeDesktopControlState,
@@ -613,5 +617,236 @@ describe('Part 1: Cross-platform scroll sign parity (negative deltaY scrolls DOW
         await wayland.Scroll(0, 200);
         expect(waylandCalls[0]?.Args).toEqual(['mousemove', '--wheel', '-y', '-2']);
         expect(waylandCalls[1]?.Args).toEqual(['mousemove', '--wheel', '-y', '2']);
+    });
+});
+
+describe('Round 2: Multi-monitor window relocation & native AX slider value setting', () => {
+    it('ShouldRelocateWindowToDisplay and ComputeWindowRelocationPoint honor center, 50% overlap, and menu-bar/side insets', () => {
+        const shared: DisplayBounds = { X: 1440, Y: 0, Width: 1920, Height: 1080 };
+        // Window completely on laptop display (X=0..900) -> relocate
+        expect(ShouldRelocateWindowToDisplay({ X: 100, Y: 100, Width: 800, Height: 600 }, shared)).toBe(true);
+        // Window straddling boundary with center still inside laptop display -> relocate
+        expect(ShouldRelocateWindowToDisplay({ X: 900, Y: 100, Width: 800, Height: 600 }, shared)).toBe(true);
+        // Window cleanly inside shared display -> stay put
+        expect(ShouldRelocateWindowToDisplay({ X: 1600, Y: 120, Width: 800, Height: 600 }, shared)).toBe(false);
+        // Window centered at (1440 + 560, 0 + 240) with >=40px side / >=48px top inset
+        expect(ComputeWindowRelocationPoint({ X: 0, Y: 0, Width: 800, Height: 600 }, shared)).toEqual({
+            X: 1440 + 560,
+            Y: 240,
+        });
+        // Tall/wide window clamped cleanly inside shared display
+        expect(ComputeWindowRelocationPoint({ X: -500, Y: -200, Width: 2200, Height: 1200 }, shared)).toEqual({
+            X: 1440,
+            Y: 0,
+        });
+    });
+
+    it('DesktopControlHostManager relocates off-display windows, skips on-display/own HUD windows, and blocks sensitive apps', async () => {
+        const sharedDisplay: ElectronDisplay = {
+            Id: 'ext',
+            Bounds: { X: 1440, Y: 0, Width: 1920, Height: 1080, DisplayId: 'ext', ScaleFactor: 2 },
+            WorkArea: { X: 1440, Y: 25, Width: 1920, Height: 1055, DisplayId: 'ext', ScaleFactor: 2 },
+            ScaleFactor: 2,
+        };
+        let activeWin: DesktopActiveWindowInfo = {
+            AppName: 'System Settings',
+            BundleId: 'com.apple.systempreferences',
+            ProcessName: 'System Settings',
+            ProcessId: 4242,
+            WindowTitle: 'Desktop & Dock',
+            IsSecureDesktop: false,
+            Bounds: { X: 100, Y: 100, Width: 700, Height: 600 },
+        };
+        const moveCalls: Array<{ Bounds: DisplayBounds; ExcludePid?: number }> = [];
+        const { Backend } = createActiveBackend({
+            GetActiveWindowInfo: vi.fn(async () => activeWin),
+            MoveActiveWindowToDisplay: vi.fn(async (bounds, excludePid) => {
+                moveCalls.push({ Bounds: bounds, ExcludePid: excludePid });
+                activeWin = { ...activeWin, Bounds: { X: 2050, Y: 240, Width: 700, Height: 600 } };
+                return true;
+            }),
+        });
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost([sharedDisplay]),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            OwnProcessId: 9999,
+            TakeoverPollIntervalMs: 60_000,
+        });
+        try {
+            manager.SetSharedDisplayBounds(sharedDisplay.Bounds);
+            await grantActiveSupervisedLease(manager);
+
+            // Off-display active window -> relocated and refreshed bounds returned
+            const moved = await manager.ExecuteAction({ Kind: 'moveActiveWindowToDisplay' });
+            expect(moved.Allowed).toBe(true);
+            expect(moved.Executed).toBe(true);
+            expect(moved.WindowMoved).toBe(true);
+            expect(moved.ActiveWindow?.Bounds).toEqual({ X: 2050, Y: 240, Width: 700, Height: 600 });
+            expect(moveCalls).toHaveLength(1);
+            expect(moveCalls[0].ExcludePid).toBe(9999);
+
+            // Already on shared display -> no-op without calling backend
+            const skippedOnDisplay = await manager.ExecuteAction({ Kind: 'moveActiveWindowToDisplay' });
+            expect(skippedOnDisplay.WindowMoved).toBe(false);
+            expect(moveCalls).toHaveLength(1);
+
+            // Own Electron process -> skipped
+            activeWin = { ...activeWin, ProcessId: 9999, Bounds: { X: 50, Y: 50, Width: 460, Height: 68 } };
+            const skippedOwn = await manager.ExecuteAction({ Kind: 'moveActiveWindowToDisplay' });
+            expect(skippedOwn.WindowMoved).toBe(false);
+            expect(moveCalls).toHaveLength(1);
+
+            // Sensitive app (1Password) -> blocked by Sensitive-App Guard
+            activeWin = {
+                AppName: '1Password',
+                BundleId: 'com.1password.1password',
+                ProcessName: '1Password',
+                ProcessId: 7777,
+                WindowTitle: 'Vault',
+                IsSecureDesktop: false,
+                Bounds: { X: 100, Y: 100, Width: 700, Height: 500 },
+            };
+            const blockedSensitive = await manager.ExecuteAction({ Kind: 'moveActiveWindowToDisplay' });
+            expect(blockedSensitive.Allowed).toBe(false);
+            expect(blockedSensitive.Executed).toBe(false);
+            expect(moveCalls).toHaveLength(1);
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('DesktopControlHostManager guards and audits setElementValue, and serializes AXSlider MinValue/MaxValue', async () => {
+        const display: ElectronDisplay = {
+            Id: 'main',
+            Bounds: { X: 1000, Y: 0, Width: 1440, Height: 900, DisplayId: 'main', ScaleFactor: 2 },
+            WorkArea: { X: 1000, Y: 25, Width: 1440, Height: 875, DisplayId: 'main', ScaleFactor: 2 },
+            ScaleFactor: 2,
+        };
+        const receivedRequests: Array<Record<string, unknown>> = [];
+        const { Backend } = createActiveBackend({
+            SetElementValue: vi.fn(async (req) => {
+                receivedRequests.push({ ...req });
+                return { Updated: true, AppliedValue: 0.35, MinValue: 0, MaxValue: 1 };
+            }),
+        });
+        const manager = new DesktopControlHostManager({
+            Platform: 'darwin',
+            InputBackend: Backend,
+            WindowFactory: new FakeBrowserWindowFactory(),
+            ScreenHost: new FakeScreenHost([display]),
+            GlobalShortcutHost: new FakeGlobalShortcutHost(),
+            TakeoverPollIntervalMs: 60_000,
+        });
+        try {
+            manager.SetSharedDisplayBounds(display.Bounds);
+            await grantActiveSupervisedLease(manager);
+
+            // Non-password AXSlider succeeds and translates shared-display Bounds to global coords
+            const okRes = await manager.ExecuteAction({
+                Kind: 'setElementValue',
+                Role: 'AXSlider',
+                Name: 'Size',
+                Value: 0.35,
+                Normalized: true,
+                CoordinateSpace: 'shared-display',
+                Bounds: { X: 400, Y: 250, Width: 200, Height: 20 },
+            });
+            expect(okRes.Allowed).toBe(true);
+            expect(okRes.Executed).toBe(true);
+            expect(okRes.ValueUpdated).toBe(true);
+            expect(okRes.AppliedValue).toBe(0.35);
+            expect(receivedRequests[0]).toMatchObject({
+                Role: 'AXSlider',
+                Name: 'Size',
+                Value: 0.35,
+                Normalized: true,
+                Bounds: { X: 1400, Y: 250, Width: 200, Height: 20 },
+                CoordinateSpace: 'global',
+            });
+            expect(SerializeDesktopControlActionResult(okRes)).toMatchObject({
+                ValueUpdated: true,
+                AppliedValue: 0.35,
+            });
+
+            // Password / secure text field refused
+            const blockedPwd = await manager.ExecuteAction({
+                Kind: 'setElementValue',
+                Role: 'AXSecureTextField',
+                Name: 'Password',
+                Value: 1,
+            });
+            expect(blockedPwd.Allowed).toBe(false);
+            expect(blockedPwd.ErrorCode).toBe('sensitive_app_password-field');
+
+            // Non-finite value refused
+            const blockedNan = await manager.ExecuteAction({
+                Kind: 'setElementValue',
+                Role: 'AXSlider',
+                Name: 'Size',
+                Value: Number.NaN,
+            });
+            expect(blockedNan.Allowed).toBe(false);
+            expect(blockedNan.ErrorCode).toBe('invalid_element_value_request');
+
+            // MinValue / MaxValue round-trip through JSON parser and serializer
+            const parsed = ParseAccessibilityNodeJson(
+                JSON.stringify({ Role: 'AXSlider', Name: 'Size', Value: '0.5', MinValue: 0, MaxValue: 1 })
+            );
+            expect(parsed).toMatchObject({ Role: 'AXSlider', MinValue: 0, MaxValue: 1 });
+            const serialized = SerializeDesktopControlActionResult({
+                Allowed: true,
+                Executed: true,
+                AuditId: 'a1',
+                AccessibilityTree: parsed,
+                WindowMoved: true,
+            });
+            expect(serialized['WindowMoved']).toBe(true);
+            expect((serialized['AccessibilityTree'] as Record<string, unknown>)['MinValue']).toBe(0);
+            expect((serialized['AccessibilityTree'] as Record<string, unknown>)['MaxValue']).toBe(1);
+        } finally {
+            manager.Dispose();
+        }
+    });
+
+    it('MacOSDesktopInputBackend uses native Swift action helper (stdin for set-value), and Windows/Linux return safe no-ops', async () => {
+        const sysPrefs = new FakeSystemPreferencesHost();
+        sysPrefs.AccessibilityTrusted = true;
+        const invocations: Array<{ Cmd: string; Args: readonly string[]; Input?: string }> = [];
+        const mac = new MacOSDesktopInputBackend({
+            SystemPreferencesHost: sysPrefs,
+            FileExists: async (p) => p.includes('ax-action-'),
+            CommandRunner: {
+                Run: async (cmd, args, opts) => {
+                    invocations.push({ Cmd: cmd, Args: args, Input: opts?.Input });
+                    if (args[0] === 'move-window') {
+                        return { ExitCode: 0, Stdout: '{"Moved":true}', Stderr: '' };
+                    }
+                    return { ExitCode: 0, Stdout: '{"Updated":true,"AppliedValue":0.4,"MinValue":0,"MaxValue":1}', Stderr: '' };
+                },
+            },
+        });
+
+        expect(await mac.MoveActiveWindowToDisplay({ X: 1440, Y: 0, Width: 1920, Height: 1080 }, 1234)).toBe(true);
+        expect(invocations[0].Args).toEqual(['move-window', '1440', '0', '1920', '1080', '1234']);
+
+        const setRes = await mac.SetElementValue({ Role: 'AXSlider', Name: 'Size', Value: 0.4, Normalized: true });
+        expect(setRes).toEqual({ Updated: true, AppliedValue: 0.4, MinValue: 0, MaxValue: 1 });
+        expect(invocations[1].Args).toEqual(['set-value']);
+        expect(JSON.parse(invocations[1].Input ?? '{}')).toEqual({
+            Role: 'AXSlider',
+            Name: 'Size',
+            Value: 0.4,
+            Normalized: true,
+        });
+
+        const win = new WindowsDesktopInputBackend();
+        const linux = new LinuxDesktopInputBackend();
+        expect(await win.MoveActiveWindowToDisplay({ X: 0, Y: 0, Width: 1920, Height: 1080 })).toBe(false);
+        expect(await win.SetElementValue({ Role: 'Slider', Value: 0.5 })).toEqual({ Updated: false });
+        expect(await linux.MoveActiveWindowToDisplay({ X: 0, Y: 0, Width: 1920, Height: 1080 })).toBe(false);
+        expect(await linux.SetElementValue({ Role: 'slider', Value: 0.5 })).toEqual({ Updated: false });
     });
 });
