@@ -1,5 +1,306 @@
 # @memberjunction/server-bootstrap
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 567e89a: Add the metadata-driven `OpenAICompatibleLLM` driver inside `@memberjunction/ai-openai` (with `LLM.OpenAICompatible` configuration schema in `@memberjunction/ai`, `MJ: Credentials` + per-vendor `APIKeyEnvSuffix` resolution in `@memberjunction/ai-prompts` and `@memberjunction/aiengine`), and onboard **SubQ Savant 1.5** (`subq-savant-1.5`, 4M-token context window) under the `Subquadratic` vendor as its first metadata-driven user.
+- 22fe5de: Upgraded the Communications workspace and supporting backend capabilities to the unified Communications compliance infrastructure:
+  - **Communication Types, Engine & SendGrid**: Extended `CreateDomainAuthParams` with `AutomaticSecurity`, `CustomDkimSelector`, `CustomSpf`, and `Default`, updated `SendGridProvider` to forward all DNS provisioning options and map manual-security records (`mail_server`, `dkim`, `subdomain_spf`), and exposed `CommunicationLogID` on `MessageResult`.
+  - **CoreActions (`Send To Audience`)**: Extended `SendToAudienceAction` and its metadata parameters to support `SendingEnvelope` + `MessagePayload` dispatch (`SenderID`, `PreferenceID`, `MessageClass`, `ChannelID`, `ProviderID`, `TemplateID`, `ExcludeSources`, `ScheduledAt`, `IsDryRun`, `DeliveryGuarantee`, `HTMLBody`) alongside redacted `PreviewRecipients` and compliance outcome outputs.
+  - **MJCoreEntitiesServer (`MJJurisdictionMemberEntityServer`)**: Added server-side DAG integrity validation on `MJ: Jurisdiction Members` saves to prevent self-membership, duplicate edges, and multi-hop cycles.
+  - **MJServer (`Communications.EraseEndpointPII`, `Communications.SendTestMessage`, `Communications.InspectJurisdiction`, `Communications.GetLogAggregates`, `Communications.TransitionPrincipalPreference`, Sending Domain DNS, Sandboxed Test Preview Routes)**: Exposed `Communications.EraseEndpointPII` (dry-run preview + live GDPR PII erasure), `Communications.SendTestMessage` (Preview, DryRun, and live single-recipient test sends with template rendering, optional FLS-projected Preview-as-Person hydration, automatic sandboxed preview unsubscribe/preference URLs, and optional compliance gate), `Communications.InspectJurisdiction` (authoritative transitive rollup, effective regimes, active rule counts, and quiet-hours IANA timezones), `Communications.GetLogAggregates` (server-side `count_only` aggregations for Monitor, Providers, and Bulk Runs), `Communications.TransitionPrincipalPreference` (atomic preference state transition + consent audit log write inside `RunInEntityTransaction`), non-mutating `preview` / `preview-<senderId>` token support on `/comms/unsubscribe/:token` and `/comms/preferences/:token` (returning allowlisted sender branding and static sample preferences without querying `MJ: Communication Preferences`), forwarded full DNS provisioning options in `Communications.CreateSendingDomain`, and added live DNS verification fallback (`VerifyDnsRecordsLive`) for custom/manual DNS records in `Communications.VerifySendingDomain`.
+  - **Generic Communications (`@memberjunction/ng-communications`)**: Added `PreviewMode` test-send banner and simulated save/unsubscribe messaging to `CommsPreferenceCenterComponent` so test-send links render the real hosted preference center without mutating consent records.
+  - **Explorer Dashboards (`Communication`)**: Upgraded New Message (with Audience vs. Single/Test Email mode and HTML body support), Monitor, Logs & Threads, Providers & Ingress (with Test Send modal), Templates (with Send Test Email modal), Bulk Runs, and Compliance & Admin (with full Sending Domains & DNS inline editor, provisioning options, custom DNS record CRUD, DMARC helper, copy buttons, validation error diagnostics, revoke confirmation modal, and Hybrid Jurisdictions & Hierarchy inspector with vanilla-form New/Edit links, parent/child membership management, transitive effective regimes/timezones rollup, and Gate Simulator handoff).
+  - **Sending domain, erasure and audience-send hardening**: `MJCommunicationSendingDomainEntityServer` puts a saved sending domain back to `Pending` (clearing `VerifiedAt` and DNS record validation) when its domain name, provider, credential or provider domain ID changes; `Communications.VerifySendingDomain` and `Communications.CreateSendingDomain` refuse a `Revoked` domain, and live-DNS verification of hand-entered records is refused for a provider that issues its own domain-authentication records; `BaseEngine.StartLog` records `RecipientAddress`, and erasure also finds older classic-send logs by the `To` value in `MessageContent`; a templated `SendToAudience` loads and stores only the record fields its template references; Communication tabs embedded in the shell ignore other tabs' query-param changes.
+  - **Sending domain status rules and reinstate**: `MJCommunicationSendingDomainEntityServer` now refuses a save that creates or changes a row to `Verified` outside `Communications.VerifySendingDomain`, refuses any change to a `Revoked` row, resets a row to `Pending` when its DNS records change, and clears a provider domain ID left over from a changed domain name, provider or credential. Added `Communications.ReinstateSendingDomain` (Communications admins only), which moves a `Revoked` domain back to `Pending` with its earlier verification and provider domain ID cleared, and a Reinstate action in the Sending Domains tab; settings and DNS records of a revoked domain are locked there. `Communications.DeleteSendingDomain` reports success for a domain that is already revoked.
+
+- ab2d896: Add unified OS notification L0 contract (`IOSNotificationHostAdapter`), `MJ: User Push Devices` schema and `Push` notification channel columns (SQL Server + PostgreSQL parity), and `NotificationEngine` push/desktopOS dispatch:
+  - **`@memberjunction/interactive-component-types`**: Publish framework-free L0 `IOSNotificationHostAdapter` contract (`GetPermissionState`, `RequestPermission`, `Show`, `Dismiss`, `SetBadgeCount`, `OnClick`), payload/deep-link/action types, badge normalization, and runtime type guards.
+  - **Schema & Metadata (SQL Server + PostgreSQL parity)**: Add `MJ: User Push Devices` entity (`UserID`, `Platform`, `Provider`, `DeviceToken`, `SubscriptionData`, `InstallationID`, `DeviceName`, `AppSlug`, `IsActive`, `LastSeenAt`, `LastError`, `LastErrorAt`), `UserNotificationType.DefaultPush`, `UserNotificationPreference.PushEnabled`, and `ScopedNotificationConfig.Push` (with `pg-migrate-v2` baked CodeGen PG counterpart). Seed declarative metadata for `Push` base message type, `Expo Push` communication provider, self-only RLS permissions and `AllowCaching: false` / `NotCloneable` protection on `MJ: User Push Devices`, and generated ORM/GraphQL/Angular form artifacts.
+  - **`@memberjunction/notifications` & `@memberjunction/communication-expo-push` & `@memberjunction/server`**: Extend `NotificationEngine` and `ScopedNotificationConfigResolver` with the `push` channel and a `desktopOS` dispatcher hook; load active `MJ: User Push Devices` scoped to the recipient (with graceful fallback to legacy `MJ: User Settings` `mobile.pushDeviceToken`), dispatch via `Expo Push`, and automatically deactivate devices (`IsActive = false`) and record `LastError` on `DeviceNotRegistered` receipts.
+
+- 44f9588: Add Contract 1 (`B/S-1`) up-front additive schema and `JSONType` sweep for Unified MJ Testing, Replay, Live AI Canaries, and Harbor Interoperability:
+  - Add `SplitTestRunObservation` and `SplitTestRunScore` tables with `ServerOperationOnly` write authority, fenced `ClaimToken`/`ClaimedAt` lease columns, `CHECK (IsPrimarySubjectObservation = 0 OR ExposedAt IS NOT NULL)`, filtered unique and composite query indexes, and dual-dialect RLS filters bound via `MJ: Entity Permissions`.
+  - Add nullable `EvaluatedDenominator` to `SplitTestSnapshot` and nullable `Configuration` columns to `SplitTestSnapshot`, `SplitTestAssignment`, `TestRun`, `TestRunFeedback`, and `TestRunOutput`, with a matching `pg-migrate-v2` PostgreSQL migration (`migrations-pg/v6/`).
+  - Extend existing `JSONType` definitions (`ITestConfiguration`, `ISplitTestConfiguration`, `ISplitTestVariantConfiguration`, `ISplitTestGoalConfiguration`) and add the 10 new `JSONType` definitions covering all 14 evaluation and canary entities.
+  - Add a minimal read-only Run Observations grid section to the custom `MJ: Split Tests` Explorer form.
+
+- 6365e92: Add Contract A Slice A/S-1 of the Unified MJ Testing & Evaluation Epic: deterministic Run Tape types and builder with SHA-256 digest provenance, keyset-paginated agent step loading, configurable PII scrubber (including object keys and stringified JSON) with post-scrub verification, zero-side-effect `ReplayInterpreter` and `RecordedReplayDriver` (strict pure-oracle allowlist, `Data` output type with `artifactKind: 'Tape'`, and declarative `Recorded Replay` test type metadata), `Testing.InspectEvidence` `BaseRemotableOperation` (magic-link disallowed, explicit entity read authorization, fail-closed `GetScopeResourceIds()`, and FLS projection) registered in both `ServerBootstrap` and `ServerBootstrapLite`, and the standalone L1/L2 `<mj-run-tape-viewer>` Angular widget using semantic `--mj-*` tokens, `mjButton`, and `UserInfoEngine.Instance` preference persistence.
+- bdedecb: Add the Guided Tours framework primitive (Phases 0–3) and extract `@memberjunction/graph` as a standalone zero-dependency graph engine.
+  - **`@memberjunction/graph`**: Extract generic DAG/state-machine traversal (`IGraphRepository`, `FindEligibleNodes`, `EvaluateOutgoingEdges`, `IsJoinSatisfied`, `DetectCycle`), topological/reachability/dominator algorithms, and pure Sugiyama layered layout (`LayoutGraphNodes`, `RankGraphNodes`, `GraphLayoutBounds`) from `@memberjunction/ai-core-plus` into a standalone L0 package shared by Flow agents, TaskGraph, and Guided Tours.
+  - **Guided Tours schema, JSONTypes & Remote Operations**: Add the 14-table Guided Tours schema (`Tour`, `TourVersion`, `TourStep`, `TourStepPath`, `TourStepType`, `TourTrigger`, `TourPrerequisite`, `TourSurface`, `TourSurfaceTour`, `LearningPath`, `LearningPathTour`, `TourRun`, `TourRunStep`, `TourOverride`), strongly typed `Configuration` / `Anchor` / `Completion` / `Goal` / `Prepare` / `LaunchPolicy` / `Definition` `JSONType` interfaces, and 5 `Tours.*` Remote Operations (`RecordEvents`, `EvaluatePredicates`, `GetSurfaceTours`, `ClaimGuestRuns`, `PublishTour`).
+  - **`@memberjunction/tours-runtime` & `TourEngine`**: Add the pure TypeScript `TourSession` runtime with pluggable step logic (`Spotlight`, `Action`, `Modal`, `Banner`, `Beacon`, `Choice`, `Media`, `AskAgent`, `EmbeddedComponent`), 13 anchor strategies, 10 completion checks, 7 smart triggers, eligibility & interruption-budget chain, `Visual` / `Verify` / `Recorder` directors, `TourAgentToolkit`, and `TourEngine` client metadata/progress cache with optimistic run overlays.
+  - **`@memberjunction/ng-tours` & `<mj-tour-host>` web element**: Add Light DOM tour overlays isolated via `@layer mj-tours-defaults` + `mjt-` classes + `--mj-z-tour-*` tokens, SVG `evenodd` spotlight cutout, `SiblingInertManager` / `TourFocusManager` (including `ArrowLeft`/`ArrowRight` navigation), runtime `ComponentSpec` interactive steps (`<mj-react-component>`), and a two-stage standalone `<mj-tour-host>` custom element (`mj-tours.js` shell + lazy `mj-tours-session.js` + split step chunks).
+  - **`@memberjunction/tours-server` & shared embed sessions**: Add `MJTourEntityServer` / `MJTourStepEntityServer` / `MJTourVersionEntityServer` immutability & canonical SHA-256 snapshotting, server predicates, Remote Operations (with automatic initial v1 snapshotting on first run and `UI`-role ownership enforcement), Actions, `TourSurface` (`ts_*`) guest session support in `WidgetSessionService` with RV4 guest-to-user claim and RV5 erasure, 36 core shipped tours (155 steps), 2 interactive `ComponentSpec` tour widgets, 11 learning paths, and deterministic server integration bundle `IT244` (`guided-tours`).
+  - **MJ Explorer, Tour Studio, Embedded Sage (`Chrome="bar"`) & `tour-anchors` check**: Integrate `ExplorerTourHost`, shell User Menu Tours & Learning Paths launcher, Omnibar tour search & `"how do I"` signal, 4-tab `TourStudioDashboard`, compact `Chrome="bar"` mode on `<mj-realtime-session-overlay>` & `<mj-realtime-widget>` gated behind `Tours.SageVoiceGuide.Enabled` (default `false`), headless `TourChannel` driving verbs (`highlight`, `selectChoice`, `advanceStep`, `goBack`, `demonstrateStep`) with a 3-tier safety gate, `FormAnchorNavigator`, and the `tour-anchors` static standards check.
+
+- 786c6fe: Add the Postmark communication provider (`@memberjunction/communication-postmark`) as a peer of SendGrid, including outbound email sending (`POST /email`), DryRun support, inbound webhook subscription management and inline JSON parsing, outbound event webhook authentication and normalization, sending domain authentication (DKIM, Return-Path, and DMARC verification), suppression removal, MJServer inbound routing, ServerBootstrap registration, dashboard icon/color mappings, and declarative Postmark provider and credential-type metadata.
+
+  Postmark inbound email is always treated as sender-unverified (`SenderAuthVerified = false`): Postmark supplies no tamper-proof `Authentication-Results` header, so none is trusted.
+
+  Cross-provider changes in `@memberjunction/server` that apply to every communication provider, not only Postmark:
+  - The inbound (`/comms/inbound/...`) and event-webhook (`/comms/webhooks/...`) routes now answer with the provider's `SuggestedResponseStatus` when it is 2xx instead of a fixed `202` (for example `200` for SendGrid/Twilio inbound, `204` for Gmail push).
+  - Sending-domain operations for a domain linked to a credential set `disableEnvironmentFallback: true`, so a credential missing its key fails instead of silently using the deployment-wide environment key.
+  - Webhook request headers are no longer stored in `comms.activity` work-queue payloads for dynamically resolved providers.
+  - The event-webhook route loads `CommunicationEngine` on first use instead of answering 404 while the engine is cold.
+
+  `@memberjunction/communication-types` adds the optional `CreateDomainAuthParams.ExistingProviderDomainID`.
+
+### Patch Changes
+
+- bc3a0b8: Adopt synchronous `defuddle` (`^0.19.13`) backed by `linkedom` (`^0.18.15`) for selector-free HTML main-content extraction (#7825, #7826):
+  - **`@memberjunction/core-actions`**: Update `TransformHtml` to run synchronous `new Defuddle(document, { url, useAsync: false }).parse()` on `linkedom` when `ExtractMainContent: true`, falling back to the legacy selector cascade when output is empty or under 100 trimmed characters on a non-trivial body; preserve all raw `<title>`/`<meta>`/`canonical` metadata keys and layer normalized `author`, `published`, `siteName`, and `description` (preferring structured `<meta>`/OpenGraph/JSON-LD) while keeping `ExtractMainContent: false` output unchanged; pass `Url` from `WebPageContentAction.processHtml()`; opt `SummarizeContentAction` into `ExtractMainContent: true`.
+  - **`@memberjunction/ai-segmentation`**: Add optional `URL?: string` to `ContentCleaningParams` (keeping `BaseContentCleaner.CleanCore()` 100% synchronous) and register opt-in `AutoHtmlContentCleaner` (`'AutoHtml'`) using synchronous `defuddle` + `linkedom` with fallback to `HtmlContentCleaner`.
+  - **`@memberjunction/content-pipeline`**: Forward the item's HTTP(S) `record.Identity.EphemeralID` into `ContentCleaningParams.URL` in `SegmentStage.clean()`.
+  - **`@memberjunction/server-bootstrap`**: Regenerate `mj-class-registrations.ts` so `AutoHtmlContentCleaner` is registered for `ClassFactory` resolution.
+
+- c4d4cf1: Implement Contract B Slice B/S-2 for live production AI canary experiments:
+  - Add browser-safe `IAIExperimentInterceptor` contract, `AIExperimentContextManager`, `AIExperimentInterceptorRegistry`, origin-exclusion helpers, and error-code sanitization to `@memberjunction/ai-core-plus` (100% model-agnostic, zero hardcoded models).
+  - Instrument root `AgentRunner.RunAgent()` and `AIPromptRunner.ExecutePrompt()` to invoke the optional interceptor cleanly (preserving normal behavior when absent, excluding nested/child/test executions, and swallowing telemetry failures without blocking production AI runs).
+  - Install `NodeAsyncAIExperimentContextTracker` (`AsyncLocalStorage`) and `ServerAIExperimentInterceptor` in `@memberjunction/server` with authoritative `BypassCache: true` kill-switch checks and `ServerOperationScopeManager.Instance.RunWithAuthority(...)` for all `MJ: Split Test Run Observations` writes.
+  - Register `Testing.CreateCanaryDraft` and `Testing.ControlCanary` as `BaseRemotableOperation` classes in `@memberjunction/server` (`DisallowMagicLinkScope: true`, explicit `Authorize()`, fail-closed `GetScopeResourceIds()`, zero custom GraphQL resolvers).
+
+- 40f3897: Fall back from `NULL` or `0` `TotalCostRollup` to `TotalCost` in `RecordProcessExecutor.buildSpendCeilingGate` (`SUM(COALESCE(NULLIF(TotalCostRollup, 0), TotalCost, 0))`) so standalone `AgentRunner` runs (which leave `TotalCostRollup` null outside `TaskGraph`) are counted toward the per-UTC-day spend ceiling on both SQL Server and PostgreSQL, add live integration check `record-process.AP12`, and regenerate `@memberjunction/server-bootstrap`'s class-registration manifest to align chunk boundaries after PR #7981.
+- 93be090: Regenerate the class-registration manifests after #8062. Only the order and grouping of the registrations change; every manifest registers the same classes as before.
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [d489c8b]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [5e2c67a]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [5746490]
+- Updated dependencies [931edf2]
+- Updated dependencies [bc3a0b8]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [38d7d9e]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [36b6066]
+- Updated dependencies [f3daadc]
+- Updated dependencies [6866395]
+- Updated dependencies [a2621b5]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [300cb66]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [20453db]
+- Updated dependencies [7702655]
+- Updated dependencies [e87e567]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [0205a1a]
+- Updated dependencies [786c6fe]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [838602d]
+- Updated dependencies [5d0e278]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [40f3897]
+- Updated dependencies [c4c466c]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [52d9ee3]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [c7a508c]
+- Updated dependencies [29987c6]
+- Updated dependencies [d374cd5]
+- Updated dependencies [87740c8]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [b50a69f]
+- Updated dependencies [37c0a91]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai-gemini@6.3.0-edge.7
+  - @memberjunction/ai-openai@6.3.0-edge.7
+  - @memberjunction/ai-provider-bundle@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-agent-harness@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/task-graph@6.3.0-edge.7
+  - @memberjunction/server@6.3.0-edge.7
+  - @memberjunction/ai-vector-dupe@6.3.0-edge.7
+  - @memberjunction/clustering-engine@6.3.0-edge.7
+  - @memberjunction/core-entities-server@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/core-actions@6.3.0-edge.7
+  - @memberjunction/content-pipeline@6.3.0-edge.7
+  - @memberjunction/search-engine@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/communication-types@6.3.0-edge.7
+  - @memberjunction/communication-engine@6.3.0-edge.7
+  - @memberjunction/communication-sendgrid@6.3.0-edge.7
+  - @memberjunction/computer-use-engine@6.3.0-edge.7
+  - @memberjunction/communication-expo-push@6.3.0-edge.7
+  - @memberjunction/feature-pipelines@6.3.0-edge.7
+  - @memberjunction/ai-segmentation@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/ai-agent-manager@6.3.0-edge.7
+  - @memberjunction/split-tests@6.3.0-edge.7
+  - @memberjunction/testing-engine@6.3.0-edge.7
+  - @memberjunction/database-designer-core@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/predictive-studio@6.3.0-edge.7
+  - @memberjunction/codegen-lib@6.3.0-edge.7
+  - @memberjunction/postgresql-dataprovider@6.3.0-edge.7
+  - @memberjunction/ai-cloudflare@6.3.0-edge.7
+  - @memberjunction/ai-inception@6.3.0-edge.7
+  - @memberjunction/ai-openrouter@6.3.0-edge.7
+  - @memberjunction/ai-systemone@6.3.0-edge.7
+  - @memberjunction/rubrics@6.3.0-edge.7
+  - @memberjunction/integration-engine@6.3.0-edge.7
+  - @memberjunction/tours-runtime@6.3.0-edge.7
+  - @memberjunction/tours-server@6.3.0-edge.7
+  - @memberjunction/work-queue-engine@6.3.0-edge.7
+  - @memberjunction/testing-integration@6.3.0-edge.7
+  - @memberjunction/communication-postmark@6.3.0-edge.7
+  - @memberjunction/record-set-processor@6.3.0-edge.7
+  - @memberjunction/scheduling-engine@6.3.0-edge.7
+  - @memberjunction/scheduling-actions@6.3.0-edge.7
+  - @memberjunction/encryption@6.3.0-edge.7
+  - @memberjunction/ai-vertex@6.3.0-edge.7
+  - @memberjunction/ai-azure@6.3.0-edge.7
+  - @memberjunction/ai-groq@6.3.0-edge.7
+  - @memberjunction/ai-cerebras@6.3.0-edge.7
+  - @memberjunction/ai-anthropic@6.3.0-edge.7
+  - @memberjunction/ai-bedrock@6.3.0-edge.7
+  - @memberjunction/ai-reranker@6.3.0-edge.7
+  - @memberjunction/remote-browser-selfhost@6.3.0-edge.7
+  - @memberjunction/database-designer-actions@6.3.0-edge.7
+  - @memberjunction/ai-form-builder@6.3.0-edge.7
+  - @memberjunction/feature-pipelines-engine@6.3.0-edge.7
+  - @memberjunction/tag-engine-base@6.3.0-edge.7
+  - @memberjunction/ai-recommendations-rex@6.3.0-edge.7
+  - @memberjunction/ai-bridge-livekit@6.3.0-edge.7
+  - @memberjunction/ai-bridge-ringcentral@6.3.0-edge.7
+  - @memberjunction/ai-bridge-teams@6.3.0-edge.7
+  - @memberjunction/ai-bridge-twilio@6.3.0-edge.7
+  - @memberjunction/ai-bridge-vonage@6.3.0-edge.7
+  - @memberjunction/ai-bridge-server@6.3.0-edge.7
+  - @memberjunction/remote-browser-server@6.3.0-edge.7
+  - @memberjunction/ai-vectors-memory@6.3.0-edge.7
+  - @memberjunction/ai-vectors-memory-server@6.3.0-edge.7
+  - @memberjunction/ai-vectors-pinecone@6.3.0-edge.7
+  - @memberjunction/ai-vectors-qdrant@6.3.0-edge.7
+  - @memberjunction/ai-vectors-sqlserver@6.3.0-edge.7
+  - @memberjunction/ai-vectors-pgvector@6.3.0-edge.7
+  - @memberjunction/video-studio@6.3.0-edge.7
+  - @memberjunction/actions-apollo@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/actions-bizapps-accounting@6.3.0-edge.7
+  - @memberjunction/actions-bizapps-crm@6.3.0-edge.7
+  - @memberjunction/actions-bizapps-formbuilders@6.3.0-edge.7
+  - @memberjunction/actions-bizapps-lms@6.3.0-edge.7
+  - @memberjunction/actions-bizapps-social@6.3.0-edge.7
+  - @memberjunction/actions-content-autotag@6.3.0-edge.7
+  - @memberjunction/actions-peopledatalabs@6.3.0-edge.7
+  - @memberjunction/action-runtime-host@6.3.0-edge.7
+  - @memberjunction/archiving-action@6.3.0-edge.7
+  - @memberjunction/archiving-engine@6.3.0-edge.7
+  - @memberjunction/auth-providers@6.3.0-edge.7
+  - @memberjunction/entity-communications-base@6.3.0-edge.7
+  - @memberjunction/communication-ms-graph@6.3.0-edge.7
+  - @memberjunction/content-autotagging@6.3.0-edge.7
+  - @memberjunction/diagnostics-server@6.3.0-edge.7
+  - @memberjunction/doc-utils@6.3.0-edge.7
+  - @memberjunction/external-data-sources@6.3.0-edge.7
+  - @memberjunction/external-data-source-databricks@6.3.0-edge.7
+  - @memberjunction/external-data-source-mongodb@6.3.0-edge.7
+  - @memberjunction/external-data-source-mysql@6.3.0-edge.7
+  - @memberjunction/external-data-source-oracle@6.3.0-edge.7
+  - @memberjunction/external-data-source-postgres@6.3.0-edge.7
+  - @memberjunction/external-data-source-sqlserver@6.3.0-edge.7
+  - @memberjunction/external-data-source-snowflake@6.3.0-edge.7
+  - @memberjunction/health@6.3.0-edge.7
+  - @memberjunction/integration-actions@6.3.0-edge.7
+  - @memberjunction/data-context-server@6.3.0-edge.7
+  - @memberjunction/queue@6.3.0-edge.7
+  - @memberjunction/storage@6.3.0-edge.7
+  - @memberjunction/meeting-providers@6.3.0-edge.7
+  - @memberjunction/messaging-adapters@6.3.0-edge.7
+  - @memberjunction/excel-addin-server@6.3.0-edge.7
+  - @memberjunction/react-linter@6.3.0-edge.7
+  - @memberjunction/record-cloning-base@6.3.0-edge.7
+  - @memberjunction/record-cloning@6.3.0-edge.7
+  - @memberjunction/record-comparison@6.3.0-edge.7
+  - @memberjunction/rubrics-base@6.3.0-edge.7
+  - @memberjunction/scheduling-engine-base@6.3.0-edge.7
+  - @memberjunction/server-extensions-core@6.3.0-edge.7
+  - @memberjunction/web-search-engine@6.3.0-edge.7
+  - @memberjunction/work-queue-samples@6.3.0-edge.7
+  - @memberjunction/work-queue-server@6.3.0-edge.7
+  - @memberjunction/esignature@6.3.0-edge.7
+  - @memberjunction/geo-core@6.3.0-edge.7
+  - @memberjunction/ai-assemblyai@6.3.0-edge.7
+  - @memberjunction/ai-betty@6.3.0-edge.7
+  - @memberjunction/ai-betty-bot@6.3.0-edge.7
+  - @memberjunction/ai-blackforestlabs@6.3.0-edge.7
+  - @memberjunction/ai-cli-harnesses@6.3.0-edge.7
+  - @memberjunction/ai-cohere@6.3.0-edge.7
+  - @memberjunction/ai-deepinfra@6.3.0-edge.7
+  - @memberjunction/ai-elevenlabs@6.3.0-edge.7
+  - @memberjunction/ai-fireworks@6.3.0-edge.7
+  - @memberjunction/ai-heygen@6.3.0-edge.7
+  - @memberjunction/ai-huggingface@6.3.0-edge.7
+  - @memberjunction/ai-inworld@6.3.0-edge.7
+  - @memberjunction/ai-lmstudio@6.3.0-edge.7
+  - @memberjunction/ai-llamacpp@6.3.0-edge.7
+  - @memberjunction/ai-local-embeddings@6.3.0-edge.7
+  - @memberjunction/ai-minimax@6.3.0-edge.7
+  - @memberjunction/ai-mistral@6.3.0-edge.7
+  - @memberjunction/ai-ollama@6.3.0-edge.7
+  - @memberjunction/ai-siliconflow@6.3.0-edge.7
+  - @memberjunction/ai-zhipu@6.3.0-edge.7
+  - @memberjunction/ai-xai@6.3.0-edge.7
+  - @memberjunction/diagnostics@6.3.0-edge.7
+  - @memberjunction/esignature-docusign@6.3.0-edge.7
+  - @memberjunction/esignature-dropboxsign@6.3.0-edge.7
+  - @memberjunction/esignature-pandadoc@6.3.0-edge.7
+  - @memberjunction/dynamic-packages@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

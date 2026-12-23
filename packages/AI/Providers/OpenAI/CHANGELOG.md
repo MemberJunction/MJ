@@ -1,5 +1,38 @@
 # Change Log - @memberjunction/ai-openai
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 26782a4: Add OpenAI's GPT-Live 1.2 realtime model (`gpt-live-1.2`, released December 18, 2026) and wire OpenAI Live's `session.speech_eagerness` turn-timing parameter.
+  - Adds `GPT-Live 1.2` (`PowerRank` 16, `SpeedRank` 10, `CostRank` 5, `PriorVersionID` referencing `GPT-Live 1.1`) to `metadata/ai-models/.ai-models.json` with OpenAI `Model Developer` and `Inference Provider` (`OpenAILiveRealtime`, `APIName: "gpt-live-1.2"`) bindings, explicit Audio In/Out, Text In/Out, and Video In modalities (`InheritTypeModalities: false`), and per-minute active audio pricing ($0.05/min active audio; documents $0.07/min active with video and $0.02/min standby).
+  - Links the 10 existing OpenAI voice personas (`Cedar`, `Marin`, `Alloy`, `Echo`, `Ash`, `Ballad`, `Coral`, `Sage`, `Shimmer`, `Verse`) to `GPT-Live 1.2` in `metadata/ai-model-personas/.ai-model-personas.json`.
+  - Wires `session.speech_eagerness` (`'low' | 'medium' | 'high'`) in `OpenAILiveRealtime` for both WebSocket `session.start` and WebRTC `CreateClientSession`, mapping MJ's normalized `turnDetection.Eagerness` (`'low'` -> `'low'`, `'auto'` -> `'medium'`, `'high'` -> `'high'`) or explicit `speechEagerness`/`speech_eagerness`. Declares `SupportedTurnSettings: { Eagerness: 'exact' }` in `OpenAILiveRealtime.DriverFacts` and removes `Eagerness` from `DescribeOpenAILiveTurnDetection`'s unapplied warning list.
+
+- 567e89a: Add the metadata-driven `OpenAICompatibleLLM` driver inside `@memberjunction/ai-openai` (with `LLM.OpenAICompatible` configuration schema in `@memberjunction/ai`, `MJ: Credentials` + per-vendor `APIKeyEnvSuffix` resolution in `@memberjunction/ai-prompts` and `@memberjunction/aiengine`), and onboard **SubQ Savant 1.5** (`subq-savant-1.5`, 4M-token context window) under the `Subquadratic` vendor as its first metadata-driven user.
+- 15b8d88: Implement the remaining GPT-Live 1.2 WebRTC follow-ups:
+  - **WebRTC H.264 inbound video / screen sharing (`@memberjunction/ai-realtime-client`):** `OpenAILiveClient` negotiates a `sendonly` video transceiver before `createOffer()` for `gpt-live-1.2` (preferring H.264 via `setCodecPreferences` when available), supports mid-call `SetVideoTrack` / `ReplaceVideoStream` / `StopVideoSharing` via `sender.replaceTrack` with automatic `ended` cleanup, preserves video across reconnects, and emits `session.thinking.append` / `session.instructions.append` context-sync events (deferring sync during standby until `session.resumed`).
+  - **Instant Connect pre-negotiated WebRTC tickets (`@memberjunction/ai`, `@memberjunction/ai-openai`, `@memberjunction/ai-realtime-client`, `@memberjunction/server`):** Adds `CreateInstantConnectTicket` (`POST /v1/live/connections`) and `RefreshInstantConnectTicket` (`POST /v1/live/connections/{id}`, handling `200 OK` kept and `201 Created` replaced), opt-in `PrepareInstantConnect` / `RefreshInstantConnect` / `ActivateInstantConnect` on `OpenAILiveClient` (with optional fallback to `POST /v1/live/sessions`), and broker routing with `Cache-Control: private, no-store` while leaving the standard `/v1/live/sessions` flow as the default.
+  - **Video surcharge & standby duration pricing (`@memberjunction/ai`, `@memberjunction/ai-engine-base`, `@memberjunction/ai-openai-live-protocol`, `@memberjunction/core-entities-server`, `metadata/`):** Tracks `ActiveVideoSeconds` and `StandbySeconds` (handling `session.paused` / `session.resumed` and nested `event.session.id` on `session.started`), adds `Realtime.Pricing.VideoInput` (`+$0.02/min` video surcharge) and `Realtime.Pricing.Standby` (`$0.02/min` standby rate) to `RealtimePricingSettings` / `IAIConfiguration.ts` and `gpt-live-1.2` metadata, and prices mixed active audio-only (`$0.05/min`), active audio+video (`$0.07/min`), and standby (`$0.02/min`) segments via `PriceLiveDurationBreakdown` and `CalculateOpenAILiveCost`.
+
+- f122ec3: Record model thinking/reasoning tokens separately across AI prompt runs and agent runs (`TokensThinking`, `TokensThinkingRollup`, and `TotalThinkingTokensUsed`).
+  - Adds optional `ModelUsage.thinkingTokens?: number` (left `undefined` when unreported so unreported stays distinguishable from an explicit `0`), documented as a **subset** of `completionTokens` (not added to `totalTokens` or `cost`).
+  - Extracts reported thinking/reasoning token counts in both non-streaming and streaming paths across Gemini, Vertex (inherited), OpenAI (and inheriting gateways including OpenRouter), Inception, Azure, Groq, Cerebras, Anthropic (`usage.output_tokens_details.thinking_tokens`), and Bedrock (`usage.output_tokens_details.thinking_tokens`).
+  - Persists `TokensThinking` / `TokensThinkingRollup` on `MJ: AI Prompt Runs` (including validation retries, consolidated parallel parents, parallel child leaves, decision/media runners, reranker rollups, and harness turns) and rolls up `TotalThinkingTokensUsed` on `MJ: AI Agent Runs`, preserving `null` when no child run reported thinking tokens separately. Related to #6807.
+
+### Patch Changes
+
+- 6866395: Parse both Chat Completions (`prompt_tokens` / `completion_tokens`) and Responses API (`input_tokens` / `output_tokens`, including nested `response.usage`) usage payloads in `OpenAILLM` for both non-streaming and streaming calls, ignore empty `{}` usage objects that would overwrite valid streamed totals, and fall back to character-based token estimation (~4 chars/token) flagged with `usage_estimated: true` in `modelSpecificResponseDetails` when a successful response omits usage or reports all zeros on a non-empty exchange (#6398).
+- Updated dependencies [ca889af]
+- Updated dependencies [567e89a]
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ai-openai-live-protocol@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes
