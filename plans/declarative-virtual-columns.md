@@ -5,7 +5,7 @@
 
 **In short:** an entity can declare extra view columns, each defined by an SQL expression, in its own metadata. CodeGen adds them to the base view and creates their `EntityField` rows. Naming a record that has no name column becomes one such declaration with `IsNameField: true`, so `Entity` gets no new column and the framework gets nothing specific to record names.
 
-All of it ships as one PR. We need decisions on the four questions in [§10](#10-questions-for-an-bc-and-rk). Question 2 matters most.
+All of it ships as one PR. [§10](#10-choices-the-review-left-open) lists the choices the review left open, what we chose and why.
 
 | Point from the review | Answered in |
 |---|---|
@@ -60,7 +60,7 @@ The row is then named "Data Explorer · Developer". If one part is blank, its se
 
 `Configuration` fits because it is already typed, and CodeGen already reads it to shape the database (`TrackUserAuditColumns`, `manage-metadata.ts:6829`).
 
-**One cost.** `mj sync push` writes the whole `Configuration` field, so only one metadata file may set it for a given entity (`metadata/CLAUDE.md:436`, enforced by `ShippedCloneConfigurations.test.ts:174`). `MJ: User Roles` and `MJ: Task Dependencies` are already owned by `.clone-configurations.json`, so their declarations go there, beside `Clone`. Question 4 asks whether that is acceptable.
+**One cost.** `mj sync push` writes the whole `Configuration` field, so only one metadata file may set it for a given entity (`metadata/CLAUDE.md:436`, enforced by `ShippedCloneConfigurations.test.ts:174`). `MJ: User Roles` and `MJ: Task Dependencies` are already owned by `.clone-configurations.json`, so their declarations go there, beside `Clone`, as that rule says to.
 
 ## 3. Metadata shape
 
@@ -158,12 +158,13 @@ An expression may use a foreign-key name that is itself a declared column on the
 
 **Where the expression goes.** An expression cannot use an alias defined in its own SELECT list, and `Application` is such an alias. There are two ways around that:
 
-| | How | Trade-off |
-|---|---|---|
-| **Wrapped** (recommended) | `SELECT g.*, <expr> AS RecordName FROM (<today's view body>) g` | Column names stay as they are. One extra level in the view |
-| **Inlined** | Replace `Application` with its source, `MJApplication_ApplicationID.[Name]` | No nesting, but CodeGen must map each name to its joined table |
+- **Wrap the view (chosen):** `SELECT g.*, <expr> AS RecordName FROM (<today's view body>) g`. Column names stay as they are.
+- **Inline (rejected):** replace `Application` with its source, `MJApplication_ApplicationID.[Name]`. This avoids the extra level, but CodeGen would have to map every name to its joined table.
 
-The first step of the build compares the two on both engines: the query plans, and on PostgreSQL that `security_invoker` and `security_barrier` still apply (`PostgreSQLCodeGenProvider.ts:388`). If wrapping costs anything there, we inline.
+Wrapping is the shape layered base views already use: `SELECT g.*, <computed>` over the generated view (`guides/ALTERNATE_BASE_VIEWS_GUIDE.md:158`). It costs nothing we could measure:
+
+- **SQL Server**, on `vwApplicationRoles`: a query that does not ask for the name makes the same reads with and without the wrapper, for one row and for all rows, and touches neither joined table. Asking for the name makes the same reads as asking for `Application` and `Role`.
+- **PostgreSQL**, on tables of the same shape: the plans match, and unused joins are removed. With `security_invoker` and `security_barrier` on, which CodeGen sets on views over row-secured tables (`PostgreSQLCodeGenProvider.ts:388`), a primary-key lookup still uses the index, and row security on a joined table still hides its names.
 
 **View order [Added].** When an entity gains a name, every foreign key that points at it and has `IncludeRelatedEntityNameFieldInBaseView` on gains a name column too, so its view must be written after the target's. PostgreSQL orders by foreign key by default, though not with a batch size of 1 (`sql_codegen.ts:897`). SQL Server goes alphabetically (`:802`). CodeGen also looks for the name field only in rows that already exist (`:4387`), so it would miss a name declared in the same run. We use one order on both engines, built from the joins the views contain and the sources of their declared columns, and take the name field from the declaration as well. One run is then enough, and a second run changes nothing. If two views each need the other first, CodeGen stops and names both. In core, the four `EntityAction` columns in §9 need this.
 
@@ -183,17 +184,17 @@ As RK noted, all 11 names read linked records, so they are calculated in the vie
 
 - a field on the entity itself that they are denied;
 - a related entity they have no permission to read;
+- a related entity where they can read only some records, because of a row filter or a server-side record check;
 - a field on a related entity that they are denied.
+
+The third case hides the whole column from that user, not just the rows they cannot see. Blanking single rows would still leak: a filter, a sort or a search on the column could reveal the hidden text. #8224 made the same choice for its view column, and `UserReadsEveryRecord` (`recordReadability.ts:66`) already answers the question on `next`. The cost is that a user with a row filter on `MJ: AI Agents` sees no declared names built from agents. The record-name API follows the same rule and returns no name, so the record is shown the way a nameless one is today. #8224's API could still show the permitted parts; that needed its template grammar, because an arbitrary expression cannot be split into parts.
 
 **What has to change.** `GetDeniedReadFields` looks only at the entity and its IS-A ancestors (`entityInfo.ts:4693`). A rule that hides `Name` on `MJ: AI Agents` therefore does not reach the `Agent` column on `MJ: AI Agent Skills`, and extending that method alone is not enough:
 
-- **The gate.** `FieldLevelSecurityApplies` (`entityInfo.ts:4607`) is false when the entity has no field security of its own, and most callers then skip the check. We add a second gate that is also true when a declared column has a source with field security or restricted read access, and move the callers that filter output to it. #8224 took this approach. The existing gate keeps its meaning, so no other field on the entity starts being denied.
-- **The caches.** The stored denied-field set (`entityInfo.ts:4826`) and the RunView cache key (`providerBase.ts:4330`) must change when a source's rules or permissions change. Otherwise a restricted user could be served a result cached for someone else.
+- **The gate.** `FieldLevelSecurityApplies` (`entityInfo.ts:4607`) is false when the entity has no field security of its own, and most callers then skip the check. We add a second gate that is also true when a declared column has a source with field security, a row filter or restricted read access, and move the callers that filter output to it. #8224 took this approach. The existing gate keeps its meaning, so no other field on the entity starts being denied.
+- **The caches.** The stored denied-field set (`entityInfo.ts:4826`) and the RunView cache key (`providerBase.ts:4330`) must change when a source's field rules, row filters or permissions change. Otherwise a restricted user could be served a result cached for someone else.
 
-**What the rule does not do:**
-
-- **Ordinary foreign-key names stay visible.** In the same row, `Agent` and `Skill` are still shown to a user who is denied the source, as they are today. So the rule protects the name wherever it appears alone (tabs, links, the record-name API), but in a grid the same text can sit in the next column. Closing that means applying the rule to every foreign-key name in MJ. Question 2 asks whether to. The exception is a foreign-key name that copies a declared column, such as `EntityAction` (§9): it is new, so it follows the rule from the start, using the declared column's sources.
-- **Row filters on the related entity are not applied.** If a user may read `MJ: AI Agents` but a row filter hides one agent, they still see that agent's name. This too matches foreign-key names today, but it is narrower than RK's wording, and #8224 did withhold the name. Question 2 asks for a decision.
+**Ordinary foreign-key names keep their own rules.** `Agent` and `Skill` on `MJ: AI Agent Skills` are fields that an admin can already restrict directly. The field-security guide calls that "one of the main things field security is for" (`guides/FIELD_LEVEL_SECURITY_GUIDE.md:182`). So in a grid, a user may see `Agent` in one column while the declared name is hidden, until the admin restricts `Agent` too. Changing the default for every foreign-key name in MJ is a separate behavior change that nobody asked for here. The exception is a foreign-key name that copies a declared column, such as `EntityAction` (§9): it follows the rule from the start, using the declared column's sources.
 
 **Keeping the source list true.** CodeGen writes views before field rows (`sql_codegen.ts:967`, `:1037`). When an expression changes, CodeGen first saves the old and new sources together, then writes the view, and removes the old sources only if that worked. If the view fails, the old declaration and the combined list stay. For a new column, the record is part of the `EntityField` insert.
 
@@ -221,7 +222,7 @@ As RK noted, all 11 names read linked records, so they are calculated in the vie
 
 This costs almost nothing, because the record has to exist anyway to hold the source list.
 
-- **What it does not cover.** If an entity already has a released declaration and a second change to it merges before the next release, a new `next` database follows the older one until the push. A column added by that second change is dropped, along with any permission rules on it, and comes back with a new field ID when CodeGen's database step runs after the push. Released databases are not affected. A version number on each declaration would close this (question 3).
+- **What it does not cover.** If an entity already has a released declaration and a second change to it merges before the next release, a new `next` database follows the older one until the push. A column added by that second change is dropped, along with any permission rules on it, and comes back with a new field ID when CodeGen's database step runs after the push. Released databases are not affected. We accept this rather than add a version number that every author must remember to raise: until a push, any unreleased database holds older metadata, and the push that fixes the rest fixes this too.
 - **Removing a column** means leaving it out of a list that is present. By default, CodeGen only reports what has gone from the external file, and removes it if `retractRemovedSoftKeys` is on (`config.ts:848`). That file is often written by tools and can be partial. A metadata file is reviewed in a pull request, so following it directly is safe.
 - **Changing or removing a shipped column is a breaking change.** The [no-break policy](../packages/OpenApp/PUBLISH_NO_BREAK_POLICY.md) covers Open Apps. We propose the same rule for core declared columns.
 
@@ -253,7 +254,7 @@ The sections of today's file become properties of `AdditionalSchemaInfo` (§3) *
 | One query per batch in `GetEntityRecordNames`, instead of one per record (`databaseProviderBase.ts:2512`) | Keep |
 | A failed name lookup is reported as failed, not as "no name", with Retry in forms and links | Keep |
 | Predictive Studio's grid shows record names instead of guessing from a list of column names | Keep |
-| Hiding a name from users who may not read its parts, in views, REST, GraphQL, search, templates and exports | Keep what §5 needs, reduced to one lookup of the recorded sources |
+| Hiding a name from users who may not read its parts, in views, REST, GraphQL, search, templates and exports | Keep, reduced to one lookup of the recorded sources. The record-name API no longer shows partial names (§5) |
 | Protection against failed views (§4) | Keep |
 | Fixes unrelated to names: stale titles on record tabs, a metadata refresh that ran after its provider was closed, one integration test's prompt (IT17), a flaky workbook test | Keep |
 
@@ -278,13 +279,16 @@ It must have these tests:
 - Each section in §7 gives the same result from `Configuration` as from the external file, and `Configuration` wins when both are set.
 - Leaving a column out of a present list drops it. A missing `NewColumns` does not.
 - Names in mixed case and text with `·` and `→` come out right on both engines.
-- Each closed source in §5, through RunView and the record-name API, with field security off on the declaring entity, and with an allowed user reading first so the cache is warm. The same for a foreign-key name that copies a declared column. A missing or unreadable record hides the column.
+- Each closed source in §5, including a row filter on a related entity, through RunView (reading, filtering, sorting and searching) and the record-name API, with field security off on the declaring entity, and with an allowed user reading first so the cache is warm. The same for a foreign-key name that copies a declared column. A missing or unreadable record hides the column.
 - For an existing column: a crash between the view and the record, and a failed view whose new expression stops reading a restricted field. Neither shows a denied value.
 - A save outside a push that changes or drops `NewColumns` is refused. One that changes another setting succeeds.
 
-## 10. Questions for AN-BC and RK
+## 10. Choices the review left open
 
-1. **Is one level of nesting in the base view acceptable (§4)?** We recommend yes, if the comparison shows no cost.
-2. **How far should the security rule in §5 go now?** It covers field rules and entity permissions, but leaves out row filters on related records and ordinary foreign-key names. We recommend that. Going further would change what users see for every foreign-key name in MJ, not just declared columns.
-3. **Is keeping the column from CodeGen's own record enough on unreleased `next` (§6)?** We recommend yes. It covers every released database and nearly every unreleased one. A version number on each declaration would also cover a second change before a release, but is one more thing to maintain.
-4. **Is one metadata file per entity acceptable for `Configuration` (§2)?** We recommend yes. The alternative is for `mj sync push` to merge it by top-level key, which is a change to the sync tool itself.
+| Choice | Decision | Why |
+|---|---|---|
+| Wrap the view or inline the expression (§4) | Wrap | It is the shape layered base views already use, and it added no reads on SQL Server and no plan cost on PostgreSQL |
+| Row filters on related records (§5) | A filtered source hides the column | RK asked that MJ withhold the name from anyone who cannot read its sources. AN-BC blocked [#7319](https://github.com/MemberJunction/MJ/pull/7319#issuecomment-7493704375) for a similar gap, where a linked record's own row filters were skipped |
+| Ordinary foreign-key names (§5) | Unchanged | Admins can already restrict them field by field |
+| Keeping columns on unreleased `next` (§6) | CodeGen's own record, with no version number | It covers every released database, and a push repairs the one remaining case |
+| Several settings in one `Configuration` (§2) | One metadata file per entity | It is the existing rule in `metadata/CLAUDE.md`, and a test enforces it for `metadata/entities` |
