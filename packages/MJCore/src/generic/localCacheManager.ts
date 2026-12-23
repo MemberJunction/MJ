@@ -1,4 +1,4 @@
-import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
+import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL, UUIDSet } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
 import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
@@ -12,6 +12,7 @@ import { Metadata } from "./metadata";
 import { CompositeKey, KeyValuePair } from "./compositeKey";
 import { BufferedEntityChange, EntityEventBatch, EntityEventBatchSet } from "./entityEventBatch";
 import type { EntityInfo } from "./entityInfo";
+import { MetadataProviderFor } from "./infoProviderResolution";
 
 /** Verbose-only status logging — hidden unless verbose logging is enabled */
 function LogStatusVerbose(message: string): void {
@@ -1679,6 +1680,9 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (entityEvent.type === 'delete') {
             await this.invalidateCascadeDeletedRelatedEntities(baseEntity.EntityInfo);
         }
+        if (entityEvent.type === 'save' || entityEvent.type === 'delete') {
+            await this.invalidateRecordNameTemplateDependents(baseEntity.EntityInfo);
+        }
         if ((entityEvent.type === 'save' || entityEvent.type === 'delete') && baseEntity.EntityInfo.IsParentType) {
             const activeChainLower = new Set<string>();
             let currChild: BaseEntity | null = baseEntity.ISAChild;
@@ -2029,6 +2033,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 await this.invalidateCascadeDeletedRelatedEntities(cascadeDelete.EntityInfo);
             }
             const parentInfo = changes[0]?.EntityInfo;
+            await this.invalidateRecordNameTemplateDependents(parentInfo);
             if (parentInfo?.IsParentType) {
                 await this.invalidateISADescendantEntities(parentInfo, touchedLower);
             }
@@ -2040,6 +2045,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         for (const [entityName, entityInfo] of batch.TouchedEntities.entries()) {
             await this.InvalidateEntityCaches(entityName);
             await this.invalidateCascadeDeletedRelatedEntities(entityInfo);
+            await this.invalidateRecordNameTemplateDependents(entityInfo);
             await this.invalidateISADescendantEntities(entityInfo);
         }
     }
@@ -2094,6 +2100,58 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                 queue.push(...child.ChildEntities);
             }
         }
+    }
+
+    /**
+     * Invalidates the cached RunView slots whose rows carry a record name built from
+     * `entityInfo`'s rows, which a change to `entityInfo` makes stale:
+     * - every entity whose `RecordNameTemplate` reads `entityInfo`, directly or through other
+     *   templates ({@link EntityInfo.RecordNameTemplateDependents}), since its view computes the
+     *   template column from those rows; and
+     * - every entity with an FK name column pointing at one of those entities, or at `entityInfo`
+     *   itself when it has a template, since its view inlines (or, across schemas, reads) that
+     *   template.
+     *
+     * Called for local saves and deletes, batched changes, and `remote-invalidate` events, so each
+     * instance and each persisted slot is covered on its own. A template that fails to parse or
+     * resolve adds no edges (its dependents list is empty).
+     */
+    private async invalidateRecordNameTemplateDependents(entityInfo: EntityInfo | null | undefined): Promise<void> {
+        if (!entityInfo) {
+            return;
+        }
+        for (const entityName of LocalCacheManager.recordNameDerivedEntityNames(entityInfo)) {
+            await this.InvalidateEntityCaches(entityName, MetadataProviderFor(entityInfo));
+        }
+    }
+
+    /**
+     * Names of the entities whose views show a record name derived from `entityInfo`'s rows: its
+     * template dependents, and every entity with an FK name column targeting a dependent (or
+     * `entityInfo` itself, when it has a template). Empty when no template reads `entityInfo`
+     * and it has none of its own.
+     */
+    private static recordNameDerivedEntityNames(entityInfo: EntityInfo): string[] {
+        const dependents = entityInfo.RecordNameTemplateDependents;
+        // Same guard as the other cascades: an event's EntityInfo may be a plain object without the template graph.
+        if (!Array.isArray(dependents)) {
+            return [];
+        }
+        const nameSources = entityInfo.HasRecordNameTemplate ? [entityInfo, ...dependents] : dependents;
+        if (nameSources.length === 0) {
+            return [];
+        }
+        const names = new Map<string, string>(dependents.map((d) => [d.Name.trim().toLowerCase(), d.Name]));
+        const sourceIDs = new UUIDSet(nameSources.map((e) => e.ID));
+        for (const candidate of MetadataProviderFor(entityInfo)?.Entities ?? []) {
+            const inlines = candidate.ForeignKeys.some(
+                (fk) => !!fk.RelatedEntityNameFieldMap?.trim() && sourceIDs.Has(fk.RelatedEntityID)
+            );
+            if (inlines) {
+                names.set(candidate.Name.trim().toLowerCase(), candidate.Name);
+            }
+        }
+        return Array.from(names.values());
     }
 
     /**
@@ -2209,6 +2267,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (payload?.action === 'delete' && entityInfo) {
             await this.invalidateCascadeDeletedRelatedEntities(entityInfo);
         }
+        // Every remote-invalidate means the entity's rows changed on another instance or session.
+        await this.invalidateRecordNameTemplateDependents(entityInfo);
         if ((payload?.action === 'save' || payload?.action === 'delete') && entityInfo?.IsParentType) {
             await this.invalidateISADescendantEntities(entityInfo);
         }

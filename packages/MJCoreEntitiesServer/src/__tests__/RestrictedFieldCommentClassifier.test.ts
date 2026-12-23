@@ -63,6 +63,10 @@ function makeEntityWithFLS(deniedByUserId: Record<string, string[]>): EntityInfo
         }
     ] as unknown as EntityFieldInfo[];
 
+    const deniedRead = vi.fn((user: UserInfo) => {
+        const list = deniedByUserId[user.ID] ?? [];
+        return new Set(list.map((f) => f.toLowerCase()));
+    });
     return {
         ID: 'entity-emp',
         Name: 'Employees',
@@ -72,10 +76,10 @@ function makeEntityWithFLS(deniedByUserId: Record<string, string[]>): EntityInfo
         Fields: fields,
         FieldLevelSecurityApplies: true,
         GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
-        GetDeniedReadFields: vi.fn((user: UserInfo) => {
-            const list = deniedByUserId[user.ID] ?? [];
-            return new Set(list.map((f) => f.toLowerCase()));
-        })
+        GetDeniedReadFields: deniedRead,
+        // No record-name template here, so the effective read set is the FLS set, as on EntityInfo.
+        EffectiveReadFieldSecurityApplies: true,
+        GetEffectiveDeniedReadFields: deniedRead
     } as unknown as EntityInfo;
 }
 

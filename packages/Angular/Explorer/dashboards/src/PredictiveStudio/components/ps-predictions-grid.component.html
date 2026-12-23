@@ -337,9 +337,10 @@
                 mjButton
                 variant="secondary"
                 size="sm"
+                data-testid="ps-open-subject-btn"
                 (click)="OpenSubjectRecord()"
-                title="Open subject record (e.g. Person, Account) in Explorer">
-                <i class="fa-solid fa-user"></i> Open {{ SubjectEntityName.replace('MJ_BizApps_Common: ', '').replace('MJ_BizApps_', '') }} ({{ SubjectRecordName || 'Profile' }})
+                [title]="'Open ' + SubjectEntityDisplayName + ' in Explorer'">
+                <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Open {{ SubjectEntityDisplayName }} ({{ SubjectRecordName || SubjectRecordId }})
               </button>
             }
           </div>

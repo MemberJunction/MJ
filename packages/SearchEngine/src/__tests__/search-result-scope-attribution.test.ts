@@ -76,7 +76,7 @@ const DOCS_ENTITY = {
     FirstPrimaryKey: { Name: 'ID', IsUnique: true, NeedsQuotes: true },
     PrimaryKeys: [{ Name: 'ID', IsUnique: true, NeedsQuotes: true }],
     Fields: [{ Name: 'ID', IsPrimaryKey: true }],
-    GetDeniedReadFields: () => new Set<string>(),
+    GetEffectiveDeniedReadFields: () => new Set<string>(),
 };
 
 function makeItem(

@@ -1,0 +1,20 @@
+[
+  {
+    "fields": {
+      "Name": "Integration Test: Record Name No Roles",
+      "Description": "Integration-test-only role for IT245 Record Name Templates. Grants Read ONLY on MJ: Application Roles and MJ: Applications (omitting MJ: Roles), so RunView must withhold RecordName while GetEntityRecordNames returns only the application part. Safe to delete; assign only to it-rnt-no-roles@integration.test."
+    },
+    "primaryKey": {
+      "ID": "CD6F99B3-08FD-4BEA-8168-7B8662F4DED5"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Integration Test: Record Name No Actions",
+      "Description": "Integration-test-only role for IT245 Record Name Templates. Grants Read ONLY on MJ: Entity Action Params, MJ: Entity Actions, and MJ: Entities (omitting MJ: Actions), so RunView on MJ: Entity Action Params must withhold the inlined EntityAction column. Safe to delete; assign only to it-rnt-no-actions@integration.test."
+    },
+    "primaryKey": {
+      "ID": "F84E4E8D-AAB5-46FA-9264-938664BF90C1"
+    }
+  }
+]

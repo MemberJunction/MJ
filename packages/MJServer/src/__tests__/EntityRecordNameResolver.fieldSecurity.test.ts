@@ -2,7 +2,7 @@
 // Reflect.metadata polyfill at import time.
 import 'reflect-metadata';
 import { describe, it, expect, vi } from 'vitest';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, EntityRecordNameResult as CoreEntityRecordNameResult } from '@memberjunction/core';
 import type { DatabaseProviderBase, EntityInfo, UserInfo } from '@memberjunction/core';
 import { EntityRecordNameResolver } from '../resolvers/EntityRecordNameResolver.js';
 
@@ -16,12 +16,24 @@ const ACTING_USER = { ID: 'u-1', Email: 'restricted@test' } as unknown as UserIn
 
 const ENTITY = { Name: 'Clients' } as unknown as EntityInfo;
 
-/** A provider whose lookup answers with `name` ('' when it withholds or finds nothing). */
+/** A provider whose set-based lookup answers each item with `name` ('' when it withholds or finds nothing). */
 function providerAnswering(name: string) {
-    const getName = vi.fn().mockResolvedValue(name);
+    const getNames = vi.fn().mockImplementation(async (inputs: Array<{ EntityName: string; CompositeKey: CompositeKey }>) =>
+        inputs.map((i) => ({
+            Success: name.length > 0,
+            Status: name.length > 0 ? 'OK' : 'NotFound',
+            EntityName: i.EntityName,
+            CompositeKey: i.CompositeKey,
+            RecordName: name.length > 0 ? name : undefined,
+        }))
+    );
     return {
-        md: { Entities: [ENTITY], GetEntityRecordName: getName } as unknown as DatabaseProviderBase,
-        getName,
+        md: {
+            Entities: [ENTITY],
+            EntityByName: (n: string) => (n.trim().toLowerCase() === ENTITY.Name.toLowerCase() ? ENTITY : undefined),
+            GetEntityRecordNames: getNames,
+        } as unknown as DatabaseProviderBase,
+        getNames,
     };
 }
 
@@ -38,11 +50,11 @@ const KEY = new CompositeKey([{ FieldName: 'ID', Value: 'c-1' }]);
 
 describe('GetEntityRecordName — security is applied for the acting user', () => {
     it('passes the acting user to the provider lookup', async () => {
-        const { md, getName } = providerAnswering('Acme Manufacturing');
+        const { md, getNames } = providerAnswering('Acme Manufacturing');
 
         await new Probe().Inner(md, 'Clients', KEY, ACTING_USER);
 
-        expect(getName).toHaveBeenCalledWith('Clients', expect.anything(), ACTING_USER);
+        expect(getNames).toHaveBeenCalledWith([{ EntityName: 'Clients', CompositeKey: expect.anything() }], ACTING_USER);
     });
 
     it('returns the name the provider allows', async () => {
@@ -69,5 +81,20 @@ describe('GetEntityRecordName — security is applied for the acting user', () =
         const result = await new Probe().Inner(md, 'Clients', KEY, ACTING_USER);
 
         expect(result.Status).not.toMatch(/denied|permission|restricted|field.security|RLS/i);
+    });
+
+    it('keeps a failed lookup as an Error, so a client keeps its cached name', async () => {
+        const md = {
+            Entities: [ENTITY],
+            EntityByName: () => ENTITY,
+            GetEntityRecordNames: vi.fn().mockImplementation(async (inputs: Array<{ EntityName: string; CompositeKey: CompositeKey }>) =>
+                inputs.map((i) => ({ Success: false, Status: CoreEntityRecordNameResult.ErrorStatus, EntityName: i.EntityName, CompositeKey: i.CompositeKey }))
+            ),
+        } as unknown as DatabaseProviderBase;
+
+        const result = await new Probe().Inner(md, 'Clients', KEY, ACTING_USER);
+
+        expect(result.Success).toBe(false);
+        expect(result.Status).toBe(CoreEntityRecordNameResult.ErrorStatus);
     });
 });

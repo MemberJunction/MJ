@@ -1,0 +1,67 @@
+[
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Application Roles",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Roles",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "3DF415EE-9FEB-4114-B2E1-5C7A685CED01"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Applications",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Roles",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "ACB27590-2260-4968-84E8-8DD82C249B20"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Action Params",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Actions",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "932DE0AE-8B38-447C-BE9C-AC1ECF82796A"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entity Actions",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Actions",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "2A8AD877-364A-417E-A8B5-C6DF1B85642C"
+    }
+  },
+  {
+    "fields": {
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entities",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Actions",
+      "CanRead": true,
+      "CanCreate": false,
+      "CanUpdate": false,
+      "CanDelete": false
+    },
+    "primaryKey": {
+      "ID": "39BB7415-4353-4A27-8414-652D7E75E930"
+    }
+  }
+]

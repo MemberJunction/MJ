@@ -761,11 +761,12 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   /**
-   * Field names field-level security denies the current user READ on, lowercased. Empty when
-   * there is no entity or resolved user, when the entity has field security off, or when nothing
-   * is denied — so callers can treat it as "nothing to filter".
+   * Field names field-level security denies the current user READ on, lowercased, together with
+   * any record-name template column withheld from them. Empty when
+   * there is no entity or resolved user, when neither field security nor a record-name template
+   * applies to the entity, or when nothing is denied — so callers can treat it as "nothing to filter".
    *
-   * Uses the BULK primitive rather than the per-field form: `GetDeniedReadFields` aggregates the
+   * Uses the BULK primitive rather than the per-field form: `GetEffectiveDeniedReadFields` aggregates the
    * user's roles once, where the per-field call would repeat that for every field.
    */
   private deniedReadFields(): Set<string> {
@@ -773,7 +774,7 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     if (!this.Entity || !user) {
       return new Set<string>();
     }
-    return this.Entity.GetDeniedReadFields(user);
+    return this.Entity.GetEffectiveDeniedReadFields(user);
   }
 
   /**

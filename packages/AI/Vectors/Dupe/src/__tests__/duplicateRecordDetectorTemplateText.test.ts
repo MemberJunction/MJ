@@ -126,6 +126,9 @@ const INDIVIDUALS = {
     PrimaryKeys: [{ Name: 'individual_id', NeedsQuotes: false }],
     FirstPrimaryKey: { Name: 'individual_id', NeedsQuotes: false },
     Fields: [],
+    // The real EntityInfo for an entity with no field security and no record-name template.
+    FieldLevelSecurityApplies: false,
+    GetRecordNameDerivedFieldNames: () => new Set<string>(),
 } as unknown as EntityInfo;
 
 /** The PLUS shape: the person's own fields, plus their phones as a related-entity param. */

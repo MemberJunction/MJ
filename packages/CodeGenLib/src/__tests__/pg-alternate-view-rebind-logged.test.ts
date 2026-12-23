@@ -16,7 +16,7 @@ import * as path from 'path';
 vi.mock('mssql', () => ({}));
 
 import { EntityInfo } from '@memberjunction/core';
-import { SQLCodeGenBase } from '../Database/sql_codegen';
+import { SQLCodeGenBase, type BaseViewPieces } from '../Database/sql_codegen';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLLogging } from '../Misc/sql_logging';
 import { TempBatchFile } from '../Misc/temp_batch_file';
@@ -27,8 +27,8 @@ import type { CodeGenConnection } from '../Database/codeGenDatabaseProvider';
 const VIEW_DDL = 'CREATE OR REPLACE VIEW app."vwMembers" AS SELECT m.* FROM app."Member" m;';
 
 class StubbedSQLCodeGen extends SQLCodeGenBase {
-    public override async GenerateBaseViewPieces(): Promise<{ viewSQL: string; viewPermSQL: string }> {
-        return { viewSQL: VIEW_DDL, viewPermSQL: '' };
+    public override async GenerateBaseViewPieces(): Promise<BaseViewPieces> {
+        return { viewSQL: VIEW_DDL, viewPermSQL: '', recordNameProbeSQL: null };
     }
     protected override generateViewPermissions(): string {
         return '';

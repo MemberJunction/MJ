@@ -210,7 +210,33 @@ const name = await md.GetEntityRecordName('Users', compositeKey);
 const names = await md.GetEntityRecordNames(infoArray);
 const isFavorite = await md.GetRecordFavoriteStatus(userId, 'Orders', key);
 await md.SetRecordFavoriteStatus(userId, 'Orders', key, true);
+```
 
+#### Record Names and Record-Name Templates
+
+- **Set-based lookup**: `GetEntityRecordNames(info, contextUser?, forceRefresh?)` delegates on server providers to `EntityRecordNameLookup`, which validates and normalizes keys (`NormalizeUUID` for UUIDs, numeric canonicalization, case-folded text when `RecordNameKeysCaseInsensitive` is true), deduplicates inputs, groups by entity, and executes one parameterized query per chunk of up to `DatabaseProviderBase.MaxRecordNameLookupParameters` (`1000`) parameters, returning results in input order.
+- **Failure classification vs. anti-probe misses**: `Success === false` covers missing, withheld, and invalid-key lookups (`Status: 'NotFound'` on the database provider, `'Name for record, or record ... itself not found, could be an access issue'` on GraphQL/REST) so lookups cannot probe restricted records. A failed lookup (thrown query or transport error) sets `Status === EntityRecordNameResult.ErrorStatus` (`'Error'`). The single-record `GetEntityRecordName` has no status to carry that, so it throws when the lookup failed and answers empty when there is no name to show. Always classify batch failures with `EntityRecordNameResult.IsLookupFailure(result)` rather than inspecting message text:
+
+```typescript
+import { CompositeKey, EntityRecordNameInput, EntityRecordNameResult, Metadata } from '@memberjunction/core';
+
+const md = new Metadata();
+const inputs: EntityRecordNameInput[] = [
+    { EntityName: 'Users', CompositeKey: CompositeKey.FromID(userId) }
+];
+const results = await md.GetEntityRecordNames(inputs);
+for (const res of results) {
+    if (res.Success && res.RecordName) {
+        console.log(res.RecordName);
+    } else if (EntityRecordNameResult.IsLookupFailure(res)) {
+        console.warn('Lookup failed; safe to retry:', res.EntityName);
+    }
+}
+```
+
+- **Field security and row filters**: On view-backed reads, `EntityInfo.GetEffectiveDeniedReadFields(user)` combines `GetDeniedReadFields(user)` with `GetRecordNameWithheldFields(user)` — withholding a template column (and any FK name column targeting a template entity) whenever any source field is denied or any hop target fails `UserReadsEveryRecord`. By contrast, `GetEntityRecordNames` compiles templates at query time against derived tables wrapping each relation's read row filter (`(SELECT * FROM <view> WHERE <rowFilter>)`), returning `NULL` only for parts withheld by `RecordNameTemplate.IsPartWithheldForLookup` so permitted parts still resolve.
+
+```typescript
 // Dependencies and duplicates
 const deps = await md.GetRecordDependencies('Orders', primaryKey);
 const entityDeps = await md.GetEntityDependencies('Orders');

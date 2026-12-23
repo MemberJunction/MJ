@@ -56,8 +56,10 @@ type SavedRow = { EntityFieldID: string; RoleID: string; ReadAccess: string };
 function buildEntity(runViewResult: { Success: boolean; Results: Array<Record<string, unknown>>; ErrorMessage?: string }) {
     const saved: SavedRow[] = [];
     const runView = vi.fn().mockResolvedValue(runViewResult);
+    const entities = [staleEntityInfo()];
     const provider = {
-        Entities: [staleEntityInfo()],
+        Entities: entities,
+        EntityByID: (id: string) => entities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
         GetEntityObject: vi.fn().mockImplementation(async () => {
             const row = {
                 EntityFieldID: '', RoleID: '', ReadAccess: '', UpdateAccess: '', CreateAccess: '',
@@ -75,6 +77,7 @@ function buildEntity(runViewResult: { Success: boolean; Results: Array<Record<st
     Object.defineProperty(entity, 'ID', { value: ENTITY_ID, configurable: true });
     Object.defineProperty(entity, 'Name', { value: 'Employees', configurable: true });
     Object.defineProperty(entity, 'EnableFieldLevelSecurity', { value: true, configurable: true });
+    Object.defineProperty(entity, 'RecordNameTemplate', { value: null, configurable: true });
     Object.defineProperty(entity, 'IsSaved', { value: true, configurable: true });
     Object.defineProperty(entity, 'ProviderToUse', { value: provider, configurable: true });
     Object.defineProperty(entity, 'RunViewProviderToUse', { value: { RunView: runView }, configurable: true });

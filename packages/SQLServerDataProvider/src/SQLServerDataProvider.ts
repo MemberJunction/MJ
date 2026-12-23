@@ -1928,6 +1928,8 @@ export class SQLServerDataProvider
    * This should be called when the provider is no longer needed.
    */
   public async Dispose(): Promise<void> {
+    // Before the caller closes the pool: a refresh armed by a recent metadata write must not run against it.
+    await this.StopBackgroundMetadataRefreshes();
     await this.DisposeAllSqlLoggingSessions();
 
     // Unsubscribe from the SQL queue

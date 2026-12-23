@@ -156,6 +156,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 parentJoins: '',
                 rootFieldsSelect: '',
                 rootJoins: '',
+                EmbedsRecordNameSQL: false,
             };
 
             const sql = provider.generateBaseView(context);
@@ -175,6 +176,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 parentJoins: '',
                 rootFieldsSelect: '',
                 rootJoins: '',
+                EmbedsRecordNameSQL: false,
             };
 
             const sql = provider.generateBaseView(context);
@@ -192,6 +194,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 parentJoins: '',
                 rootFieldsSelect: '',
                 rootJoins: '',
+                EmbedsRecordNameSQL: false,
             };
 
             const sql = provider.generateBaseView(context);
@@ -215,6 +218,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 parentJoins: '',
                 rootFieldsSelect: '',
                 rootJoins: '',
+                EmbedsRecordNameSQL: false,
             };
 
             const sql = provider.generateBaseView(context);
@@ -1282,6 +1286,7 @@ describe('PostgreSQLCodeGenProvider layered base views', () => {
             parentJoins: '',
             rootFieldsSelect: '',
             rootJoins: '',
+            EmbedsRecordNameSQL: false,
         };
     }
 

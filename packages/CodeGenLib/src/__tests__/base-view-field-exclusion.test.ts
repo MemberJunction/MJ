@@ -62,7 +62,7 @@ function invoices(): EntityInfo {
 
 const emptyContext = (entity: EntityInfo): BaseViewGenerationContext => ({
     entity, relatedFieldsSelect: '', relatedFieldsJoins: '',
-    parentFieldsSelect: '', parentJoins: '', rootFieldsSelect: '', rootJoins: '',
+    parentFieldsSelect: '', parentJoins: '', rootFieldsSelect: '', rootJoins: '', EmbedsRecordNameSQL: false,
 });
 
 // configInfo is a module singleton; restore what we change.

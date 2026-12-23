@@ -7,7 +7,7 @@
  * own lookup, which only runs when nothing is registered.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { Component, Input, Output, EventEmitter, Pipe, PipeTransform } from '@angular/core';
+import { Component, Directive, Input, Output, EventEmitter, Pipe, PipeTransform } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, text, createFakeProvider } from '@memberjunction/ng-test-utils';
@@ -50,6 +50,18 @@ class StubSafeRichHtmlPipe implements PipeTransform {
 class StubFieldOverrideBadgeComponent {
   @Input() FieldName = '';
   @Input() Record: BaseEntity | null = null;
+}
+
+/** The real directive's import chain needs all of core-entities, which this file mocks. */
+@Directive({ standalone: false, selector: '[mjRecordLink]' })
+class StubRecordLinkDirective {
+  @Input() mjRecordLink: BaseEntity | null = null;
+  @Input() FieldName: string | null = null;
+  @Input() DisplayName: string | null = null;
+  @Input() RecordLinksEnabled = true;
+  @Input() Provider: IMetadataProvider | null = null;
+  @Output() Navigate = new EventEmitter<unknown>();
+  @Output() RecordUpdated = new EventEmitter<unknown>();
 }
 
 // ---- Fixtures (placeholder data) ----
@@ -123,7 +135,7 @@ const neverAnswers: RunViewFn = () => new Promise<RunViewResult>(() => undefined
 
 function renderField(provider: IMetadataProvider, inputs: Record<string, unknown> = {}): ComponentFixture<MjFormFieldComponent> {
   return renderComponentFixture(MjFormFieldComponent, {
-    declarations: [MjFormFieldComponent],
+    declarations: [MjFormFieldComponent, StubRecordLinkDirective],
     imports: [CommonModule, StubMarkdownComponent, StubCodeEditorComponent, StubSafeRichHtmlPipe, StubFieldOverrideBadgeComponent],
     inputs: { Record: makeDeal(), FieldName: 'ContactID', EditMode: true, Provider: provider, ...inputs },
   });
@@ -221,5 +233,50 @@ describe('mj-form-field FK lookup failure', () => {
 
     expect(f.componentInstance.FKSearchError).toBeNull();
     expect(f.componentInstance.ShowFKDropdown).toBe(false);
+  });
+});
+
+describe('mj-form-field linked record name lookup failure', () => {
+  function dealLinkedTo(contactID: string): BaseEntity {
+    const record = makeDeal();
+    record.SetMany({ ContactID: contactID }, true, true);
+    return record;
+  }
+
+  function nameProvider(lookup: () => Promise<string>): IMetadataProvider {
+    const provider = providerWith(succeeded);
+    provider.GetEntityRecordName = lookup;
+    return provider;
+  }
+
+  /** Lets the lookup's promise chain finish (a rejection takes more turns than an answer), then renders. */
+  async function afterLookup(fixture: ComponentFixture<MjFormFieldComponent>): Promise<void> {
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+  }
+
+  for (const EditMode of [false, true]) {
+    it(`says the name could not be loaded and retries it (${EditMode ? 'edit' : 'read'} mode)`, async () => {
+      const lookup = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('Pat Example');
+      const f = renderField(nameProvider(lookup), { Record: dealLinkedTo(CONTACT_ROW.ID), EditMode });
+      await afterLookup(f);
+
+      expect(text(f, '.mj-fk-name-error')).toContain('name could not be loaded');
+      const retry = query(f, '.mj-fk-name-error button') as HTMLButtonElement;
+      expect(retry.getAttribute('aria-label')).toBe('Retry loading the name of Primary Contact');
+      retry.click();
+      await afterLookup(f);
+
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(query(f, '.mj-fk-name-error')).toBeNull();
+      expect(f.componentInstance.FKDisplayName).toBe('Pat Example');
+    });
+  }
+
+  it('does not call a record with no name a failure', async () => {
+    const f = renderField(nameProvider(async () => ''), { Record: dealLinkedTo(CONTACT_ROW.ID), EditMode: false });
+    await afterLookup(f);
+
+    expect(query(f, '.mj-fk-name-error')).toBeNull();
   });
 });

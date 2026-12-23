@@ -115,7 +115,7 @@ function makeEntity(): EntityInfo {
       },
     ] as unknown as EntityFieldInfo[],
   });
-  Object.defineProperty(entity, 'GetDeniedReadFields', {
+  Object.defineProperty(entity, 'GetEffectiveDeniedReadFields', {
     value: () => new Set<string>(),
     configurable: true,
   });

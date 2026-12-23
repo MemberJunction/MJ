@@ -182,6 +182,7 @@ import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.ch
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 import { DocumentStructureChecks } from '../checks/document-structure.checks';
 import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.checks';
+import { RecordNameTemplatesChecks } from '../checks/record-name-templates.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -430,6 +431,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
         ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
         ['credential-usage-stamps', CredentialUsageStampChecks, 5], // CUS1-CUS5 a UI-only caller advances LastUsedAt/LastValidatedAt with no logged refusal, a stamp never reverts a rotated key, the caller still cannot edit credentials, the audit row names the caller (IT243)
+        ['record-name-templates', RecordNameTemplatesChecks, 6], // RNT1-RNT6 RunView RecordName on MJ: Application Roles, inlined EntityAction on MJ: Entity Action Params, nested RecordName on MJ: Entity Action Invocations, server GetEntityRecordNames batch, restricted principals, and GraphQL transport (IT245)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -773,6 +775,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'realtime-session-verification': 6,
         'record-change-snapshot': 4,
         'record-cloning': 13,
+        'record-name-templates': 6,
         'record-process': 13,
         'record-process-facade': 2,
         'remote-op-ai-authoring': 3,
@@ -863,7 +866,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(355);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(356);
     });
 });
 

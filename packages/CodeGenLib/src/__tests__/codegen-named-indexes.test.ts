@@ -197,6 +197,7 @@ describe('CodeGen DDL generators — explicit deterministic names for every inde
                parentJoins: '',
                rootFieldsSelect: '',
                rootJoins: '',
+               EmbedsRecordNameSQL: false,
             };
 
             const allEmittedDDL: string[] = [

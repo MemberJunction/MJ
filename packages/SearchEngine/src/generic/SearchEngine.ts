@@ -3845,7 +3845,7 @@ export class SearchEngine extends BaseSingleton<SearchEngine> {
      * `EntityName` and `RecordID` are never changed (see {@link FilterForAudience}'s identity contract).
      */
     private projectEntityResultsForReader(entity: EntityInfo, results: SearchResultItem[], contextUser: UserInfo): SearchResultItem[] {
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = entity.GetEffectiveDeniedReadFields(contextUser);
         if (denied.size === 0) return results;
         return results.map(item => ProjectSearchResultForReader(item, denied, { TextAlreadyProjected: this.isSelfEvidentRow(item) }));
     }

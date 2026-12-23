@@ -1,0 +1,56 @@
+[
+  {
+    "fields": {
+      "Name": "Integration Test Record Name No Roles",
+      "FirstName": "Integration Test",
+      "LastName": "Record Name No Roles",
+      "Email": "it-rnt-no-roles@integration.test",
+      "Type": "User",
+      "IsActive": true,
+      "LinkedRecordType": "None"
+    },
+    "relatedEntities": {
+      "MJ: User Roles": [
+        {
+          "fields": {
+            "UserID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Roles"
+          },
+          "primaryKey": {
+            "ID": "B7BDE6FC-A686-4CFF-802F-FCC8726D5726"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "136FB71A-5382-4DE2-8E2C-EF528EFB1B8B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Integration Test Record Name No Actions",
+      "FirstName": "Integration Test",
+      "LastName": "Record Name No Actions",
+      "Email": "it-rnt-no-actions@integration.test",
+      "Type": "User",
+      "IsActive": true,
+      "LinkedRecordType": "None"
+    },
+    "relatedEntities": {
+      "MJ: User Roles": [
+        {
+          "fields": {
+            "UserID": "@parent:ID",
+            "RoleID": "@lookup:MJ: Roles.Name=Integration Test: Record Name No Actions"
+          },
+          "primaryKey": {
+            "ID": "1CD047D5-6889-4F23-B938-0E2588D51127"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "145BCA0B-5A94-480B-AF73-DB73B516B7DB"
+    }
+  }
+]

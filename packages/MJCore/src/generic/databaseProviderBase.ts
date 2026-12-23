@@ -20,9 +20,9 @@ import { GetDialect, SQLDialect } from "@memberjunction/sql-dialect";
 import { EntityLifecyclePolicyEngine } from "./entityLifecyclePolicy";
 import { DocumentNumberingEngine } from "./documentNumberingEngine";
 import { CrossEntityPolicyEngine } from "./crossEntityPolicyEngine";
-import { GetDataHooks, IsPostRunViewProtectedEntity, PostRunViewHook } from "./dataHooks";
-import { WellKnownUserSource } from "./wellKnownUserSource";
+import { GetDataHooks, PostRunViewHook } from "./dataHooks";
 import { RLSSessionContext } from "./rlsSessionIdentity";
+import { EntityRecordNameLookup } from "./entityRecordNameLookup";
 
 // Re-export PlatformSQL types from their canonical location for backward compatibility
 export { DatabasePlatform, PlatformSQL, IsPlatformSQL } from "./platformSQL";
@@ -2332,52 +2332,6 @@ export abstract class DatabaseProviderBase extends ProviderBase {
     }
 
     /**
-     * Builds the query that reads a record's name fields by its primary key.
-     *
-     * Key columns are written from the entity's metadata and key values are bound as parameters,
-     * so nothing the caller supplies reaches the SQL text. When a user is given, their effective
-     * read row filter (role RLS and API-key row filters) is ANDed in. A caller that gives no user
-     * is trusted server code, as for a single-record Load.
-     *
-     * @param entityName The entity name
-     * @param compositeKey The record's primary key
-     * @param contextUser The acting user, whose read row filter applies
-     * @returns The SQL and its parameter values, or null if the entity has no name field or the
-     * key does not name the entity's primary key fields
-     */
-    protected BuildEntityRecordNameSQL(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): { SQL: string; Parameters: unknown[] } | null {
-        const e = this.EntityByName(entityName);
-        if (!e) throw new Error('Entity ' + entityName + ' not found');
-
-        const nameFields = this.RecordNameFieldsOf(e);
-        if (nameFields.length === 0) {
-            LogError('Entity ' + entityName + ' does not have a NameField, returning null');
-            return null;
-        }
-
-        const keyFields = this.RecordNameKeyFieldsOf(e, compositeKey);
-        if (!keyFields) {
-            return null;
-        }
-
-        const conditions = keyFields.map((f, i) => this.QuoteIdentifier(f.Name) + '=' + this.BuildParameterPlaceholder(i));
-        const rawRowFilter = contextUser ? e.GetEffectiveRowFilterWhereClause(contextUser, EntityPermissionType.Read, '') : '';
-        const rowFilter = rawRowFilter
-            ? this.RewriteRowFilterForTargetRelation(rawRowFilter, e, e.BaseView, e.SchemaName, contextUser)
-            : '';
-        if (rowFilter) {
-            conditions.push('(' + rowFilter + ')');
-        }
-
-        // SELECT all name fields so InternalGetEntityRecordName can concatenate them
-        const selectFields = nameFields.map(f => this.QuoteIdentifier(f.Name)).join(', ');
-        return {
-            SQL: 'SELECT ' + selectFields + ' FROM ' + this.QuoteSchemaAndView(e.SchemaName, e.BaseView) + ' WHERE ' + conditions.join(' AND '),
-            Parameters: compositeKey.KeyValuePairs.map(kv => kv.Value),
-        };
-    }
-
-    /**
      * The primary key field each pair of a record-name key names, in key order. Names match
      * case-insensitively. Null, after logging, when the key is empty or names a field that is not
      * one of the entity's primary keys.
@@ -2406,7 +2360,7 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      * `Sequence` (so FirstName + LastName gives "Elizabeth Rodriguez"), else the entity's single
      * `NameField`. Empty when the entity has neither.
      */
-    protected RecordNameFieldsOf(entity: EntityInfo): EntityFieldInfo[] {
+    public RecordNameFieldsOf(entity: EntityInfo): EntityFieldInfo[] {
         const nameFields = entity.Fields
             .filter(f => f.IsNameField)
             .sort((a, b) => (a.Sequence ?? 9999) - (b.Sequence ?? 9999));
@@ -2418,108 +2372,73 @@ export abstract class DatabaseProviderBase extends ProviderBase {
 
     /**
      * Whether a user may see this entity's record names: every field the name is built from must
-     * be readable to them. On an entity with field-level security on, a missing user may not,
-     * because there is nobody to check against.
+     * be readable to them, under field-level security or because the field is a withheld
+     * record-name template column (`GetEffectiveDeniedReadFields`). On an entity where either
+     * applies, a missing user may not, because there is nobody to check against.
      */
-    protected CanUserReadRecordName(entity: EntityInfo, contextUser?: UserInfo): boolean {
-        if (!entity.FieldLevelSecurityApplies) {
+    public CanUserReadRecordName(entity: EntityInfo, contextUser?: UserInfo): boolean {
+        if (!entity.EffectiveReadFieldSecurityApplies) {
             return true;
         }
         if (!contextUser) {
             return false;
         }
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = this.GetEffectiveDeniedReadFields(entity, contextUser);
         return this.RecordNameFieldsOf(entity).every(f => !denied.has(f.Name.trim().toLowerCase()));
     }
 
     /**
-     * Retrieves the display name for a single entity record.
-     * Uses BuildEntityRecordNameSQL for dialect-neutral SQL generation, which limits the lookup to
-     * rows the acting user's read row filter allows.
-     *
-     * Answers with an empty string, without querying, when field-level security withholds any of
-     * the name fields from the acting user — the same answer as a record that does not exist, so
-     * the lookup cannot be used to tell the two apart.
+     * Largest number of key values bound into one record-name query. SQL Server refuses a
+     * statement with more than 2100 parameters; 1000 stays well clear of that on every engine and
+     * still answers a typical grid page in one query. A composite key binds one value per column,
+     * so a chunk holds `floor(1000 / key columns)` records.
+     */
+    public static readonly MaxRecordNameLookupParameters = 1000;
+
+    /**
+     * Whether this database compares text keys case-insensitively, ignoring trailing spaces, so
+     * record-name rows are matched back to their inputs the same way. True for SQL Server's default
+     * collation; false elsewhere (PostgreSQL compares text exactly). Override for a different collation.
+     */
+    public get RecordNameKeysCaseInsensitive(): boolean {
+        return this.PlatformKey === 'sqlserver';
+    }
+
+    /**
+     * Retrieves the display name for a single entity record, through the set-based
+     * {@link InternalGetEntityRecordNames}. An empty string when there is no name to show: a
+     * missing record, one the user may not see, a withheld name, or an invalid key.
+     * @throws When the lookup failed.
      */
     protected async InternalGetEntityRecordName(
         entityName: string,
         compositeKey: CompositeKey,
         contextUser?: UserInfo,
     ): Promise<string> {
-        try {
-            const entity = this.EntityByName(entityName);
-            if (entity && !this.CanUserReadRecordName(entity, contextUser)) {
-                return '';
-            }
-            if (entity && IsPostRunViewProtectedEntity(entity.Name)) {
-                if (!contextUser) {
-                    return '';
-                }
-                if (!WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
-                    const keyFields = this.RecordNameKeyFieldsOf(entity, compositeKey);
-                    if (!keyFields) {
-                        return '';
-                    }
-                    const pkFilter = compositeKey.KeyValuePairs.map((kv, idx) => {
-                        const col = this.QuoteIdentifier(keyFields[idx].Name);
-                        return `${col} = '${EscapeSQLString(String(kv.Value ?? ''))}'`;
-                    }).join(' AND ');
-                    const visRes = await this.RunView<Record<string, unknown>>(
-                        {
-                            EntityName: entity.Name,
-                            ExtraFilter: pkFilter,
-                            Fields: keyFields.map(f => f.Name),
-                            MaxRows: 1,
-                            SkipTotalRowCount: true,
-                            ResultType: 'simple',
-                        },
-                        contextUser,
-                    );
-                    if (!visRes.Success || !visRes.Results || visRes.Results.length === 0) {
-                        return '';
-                    }
-                }
-            }
-            const query = this.BuildEntityRecordNameSQL(entityName, compositeKey, contextUser);
-            if (query) {
-                const data = await this.ExecuteSQL<Record<string, unknown>>(query.SQL, query.Parameters, undefined, contextUser);
-                if (data && data.length === 1) {
-                    // Concatenate all returned fields with spaces (supports multi-name entities)
-                    const values = Object.values(data[0])
-                        .filter(v => v != null && String(v).trim() !== '')
-                        .map(v => String(v));
-                    return values.join(' ');
-                } else {
-                    LogError('Entity ' + entityName + ' record ' + compositeKey.ToString() + ' not found');
-                    return '';
-                }
-            }
-            return '';
-        } catch (e) {
-            LogError(e);
-            return '';
+        const [result] = await this.InternalGetEntityRecordNames([{ EntityName: entityName, CompositeKey: compositeKey }], contextUser);
+        if (EntityRecordNameResult.IsLookupFailure(result)) {
+            throw EntityRecordNameResult.LookupFailureError(entityName);
         }
+        return result?.Success ? result.RecordName ?? '' : '';
     }
 
     /**
-     * Retrieves display names for multiple entity records.
+     * Retrieves display names for many records with one query per entity per chunk of
+     * {@link MaxRecordNameLookupParameters} key values (see {@link EntityRecordNameLookup}).
+     *
+     * `Success` is true only when the record has a name. A missing record, one the user's row
+     * filter or read hooks hide, a name withheld by field security, an invalid key and an unknown
+     * entity all answer `Success: false` with the same not-found status, so the lookup cannot be
+     * used to probe for records. A lookup that failed (its query threw) answers
+     * `Status === EntityRecordNameResult.ErrorStatus` for exactly the inputs of that entity.
+     * Results are in input order.
      */
     protected async InternalGetEntityRecordNames(
         info: EntityRecordNameInput[],
         contextUser?: UserInfo,
     ): Promise<EntityRecordNameResult[]> {
-        const results: EntityRecordNameResult[] = [];
-        for (const item of info) {
-            const name = await this.InternalGetEntityRecordName(item.EntityName, item.CompositeKey, contextUser);
-            results.push({
-                EntityName: item.EntityName,
-                CompositeKey: item.CompositeKey,
-                RecordName: name,
-                Success: name ? true : false,
-                Status: name ? 'Success' : 'Error',
-            });
-        }
-        return results;
+        const lookup = new EntityRecordNameLookup(this, contextUser, DatabaseProviderBase.MaxRecordNameLookupParameters, this.RecordNameKeysCaseInsensitive);
+        return lookup.Run(info ?? []);
     }
 
     /**************************************************************************/

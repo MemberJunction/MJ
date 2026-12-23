@@ -149,6 +149,8 @@ describe('EntityDocumentTemplateParser — Relationship & Nested Rendering (C1 f
             Name: 'Activities',
             PrimaryKeys: [{ Name: 'ID' }],
             RelatedEntities: [],
+            FieldLevelSecurityApplies: false,
+            GetRecordNameDerivedFieldNames: () => new Set<string>(),
           },
         ],
         GetEntityObject: async (_entityName: string) => {

@@ -3,12 +3,13 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import type { ComponentFixture } from '@angular/core/testing';
 import { getTestBed } from '@angular/core/testing';
 import { BrowserTestingModule, platformBrowserTesting } from '@angular/platform-browser/testing';
-import { BaseEntityResult, CompositeKey, RunView, TransactionGroupBase, type IMetadataProvider, type RunViewParams, type TransactionResult, type UserInfo } from '@memberjunction/core';
+import { BaseEntityResult, CompositeKey, EntityInfo, EntityRecordNameResult, RunView, TransactionGroupBase, type EntityRecordNameInput, type IMetadataProvider, type RunViewParams, type TransactionResult, type UserInfo } from '@memberjunction/core';
 import { MJListDetailEntity, MJListEntity, MJMLModelScoringBindingEntity, type MJMLModelEntity, type MJMLOutputBindingEntity } from '@memberjunction/core-entities';
 import type { SemanticsCheckBinding } from '@memberjunction/predictive-studio-core';
 import { NavigationService } from '@memberjunction/ng-shared';
 import { renderComponentFixture, query, queryAll, capture, createFakeProvider } from '@memberjunction/ng-test-utils';
 import { PredictiveStudioEngine, type PSRunDetailRow } from '../engine/predictive-studio.engine';
+import { PredictiveStudioScoreHistoryService } from '../predictive-studio-score-history.service';
 import { PSPredictionsGridComponent, type PredictionGridRowsLoadedEvent } from './ps-predictions-grid.component';
 import type { LatestPredictionRow } from '../latest-prediction-rows';
 import { TestEntityRows } from '../../__tests__/fixtures/test-entity-rows';
@@ -494,5 +495,130 @@ describe('PSPredictionsGridComponent (DOM) — the selection becomes a List the 
     const s = await SaveHighTier(true, false);
     expect([s.Group.Submits, s.Opened]).toEqual([0, []]);
     expect(s.Grid.ListMessage).toBe('Could not save the list: detail refused');
+  });
+});
+
+describe('PSPredictionsGridComponent (DOM) — RecordNameTemplate subject, no ID seeding, and provider cache', () => {
+  const model: ModelRow = { ID: 'm-subj', ProblemType: 'classification', TargetVariable: 'Churned', Lineage: null, OutputSemantics: null };
+
+  function buildProviderForEntity(options: {
+    recordNameTemplate: string | null;
+    scoredRowFields: Record<string, string>;
+    subjectNames?: Record<string, string>;
+    opened?: string[];
+  }): IMetadataProvider {
+    const entities: EntityInfo[] = [];
+    const provider = createFakeProvider<ModelRow | Record<string, string>>({
+      entities,
+      entityByName: (name: string) => entities.find((e) => e.Name === name),
+      runViewResults: (p: RunViewParams) => {
+        if (p.EntityName === 'MJ: ML Models') return [model];
+        if (p.EntityName === 'MJ: Application Roles') return [options.scoredRowFields];
+        return [];
+      },
+    });
+    const rolesEntity = new EntityInfo({
+      ID: 'e-roles',
+      Name: 'MJ: Roles',
+      EntityFields: [
+        { ID: 'f-r-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-r-name', Name: 'Name', Sequence: 2, IsNameField: true },
+      ],
+    }, provider);
+    const peopleEntity = new EntityInfo({
+      ID: 'e-people',
+      Name: 'MJ_BizApps_Common: People',
+      EntityFields: [
+        { ID: 'f-p-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-p-name', Name: 'Name', Sequence: 2, IsNameField: true },
+      ],
+    }, provider);
+    const scoredEntity = new EntityInfo({
+      ID: 'e-app-roles',
+      Name: 'MJ: Application Roles',
+      RecordNameTemplate: options.recordNameTemplate,
+      EntityFields: [
+        { ID: 'f-ar-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-ar-code', Name: 'Code', Sequence: 2 },
+        { ID: 'f-ar-role', Name: 'RoleID', Sequence: 3, RelatedEntityID: 'e-roles', RelatedEntity: 'MJ: Roles' },
+        // Distractor field matching the removed hardcoded PersonID / "people" guess
+        { ID: 'f-ar-person', Name: 'PersonID', Sequence: 4, RelatedEntityID: 'e-people', RelatedEntity: 'MJ_BizApps_Common: People' },
+      ],
+    }, provider);
+    entities.push(rolesEntity, peopleEntity, scoredEntity);
+
+    const names = options.subjectNames ?? {};
+    return Object.assign(provider, {
+      GetCachedRecordNameOnlyIfCached: (_entityName: string, ck: CompositeKey) => names[ck.GetValueByIndex(0)],
+      GetEntityRecordNames: async (inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> =>
+        inputs.map((inp) => {
+          const id = inp.CompositeKey.GetValueByIndex(0);
+          const name = names[id];
+          return name
+            ? { EntityName: inp.EntityName, CompositeKey: inp.CompositeKey, Success: true, Status: 'Success', RecordName: name }
+            : { EntityName: inp.EntityName, CompositeKey: inp.CompositeKey, Success: false, Status: 'NotFound' };
+        }),
+    });
+  }
+
+  async function openDetailForTemplate(recordNameTemplate: string | null): Promise<{ fixture: ComponentFixture<PSPredictionsGridComponent>; opened: string[] }> {
+    vi.spyOn(PredictiveStudioEngine.Instance, 'LoadRunDetails').mockResolvedValue({ Rows: [detail('ar-1', 0.85)], Capped: false });
+    const opened: string[] = [];
+    const provider = buildProviderForEntity({
+      recordNameTemplate,
+      scoredRowFields: { ID: 'ar-1', RoleID: 'role-1', PersonID: 'person-1' },
+      subjectNames: { 'role-1': 'Admin', 'person-1': 'Ada Lovelace' },
+      opened,
+    });
+    const fixture = renderComponentFixture(PSPredictionsGridComponent, {
+      inputs: { ModelId: model.ID, RunId: 'run-1', EntityName: 'MJ: Application Roles', Provider: provider },
+      providers: [
+        { provide: NavigationService, useValue: { OpenEntityRecord: (entity: string, key: CompositeKey) => { opened.push(`${entity}:${key.ToURLSegment()}`); return 'tab'; } } },
+        { provide: PredictiveStudioScoreHistoryService, useValue: { LoadRecordScoreHistory: vi.fn().mockResolvedValue([]) } },
+      ],
+    });
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+
+    fixture.componentInstance.OpenDetail(fixture.componentInstance.AllRows[0]);
+    for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    return { fixture, opened };
+  }
+
+  it('uses RecordNameTemplateSubjectField as the drawer subject and navigates on click', async () => {
+    const { fixture, opened } = await openDetailForTemplate('{RoleID}');
+    const grid = fixture.componentInstance;
+
+    // No ID seeding on the loaded grid row
+    expect(grid.AllRows[0].recordId).toBe('ar-1');
+    expect(grid.AllRows[0].recordName).toBe('');
+
+    expect(grid.SubjectEntityName).toBe('MJ: Roles');
+    expect(grid.SubjectRecordId).toBe('role-1');
+    expect(grid.SubjectRecordName).toBe('Admin');
+
+    const btn = query(fixture, '[data-testid="ps-open-subject-btn"]') as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    expect(btn?.textContent).toContain('Open Roles (Admin)');
+
+    btn?.click();
+    expect(opened).toEqual(['MJ: Roles:ID|role-1']);
+  });
+
+  it('leaves the drawer subject null and renders no extra open button when the entity has no template', async () => {
+    const { fixture } = await openDetailForTemplate(null);
+    const grid = fixture.componentInstance;
+    expect(grid.SubjectEntityName).toBeNull();
+    expect(grid.SubjectRecordId).toBeNull();
+    expect(query(fixture, '[data-testid="ps-open-subject-btn"]')).toBeNull();
+  });
+
+  it('leaves the drawer subject null when the template has only plain column parts and no FK part', async () => {
+    const { fixture } = await openDetailForTemplate('{Code}');
+    const grid = fixture.componentInstance;
+    expect(grid.SubjectEntityName).toBeNull();
+    expect(grid.SubjectRecordId).toBeNull();
+    expect(query(fixture, '[data-testid="ps-open-subject-btn"]')).toBeNull();
   });
 });

@@ -119,7 +119,7 @@ function makeEntity(id: string, name: string, nameField = 'Name', pkNames: strin
             { Name: 'Description' },
         ],
         GetUserPermisions: () => ({ CanRead: true, CanUpdate: false, CanDelete: false }),
-        GetDeniedReadFields: () => new Set<string>(),
+        GetEffectiveDeniedReadFields: () => new Set<string>(),
         GetEffectiveRowFilterWhereClause: () => '',
         IsFieldReadableByUser: () => true,
     } as unknown as EntityInfo;

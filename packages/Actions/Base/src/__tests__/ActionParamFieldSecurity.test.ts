@@ -206,3 +206,38 @@ describe('IsEntityShapedRow', () => {
         expect(IsEntityShapedRow({ ID: 'x', A: 1, B: 2 }, info)).toBe(false);
     });
 });
+
+/**
+ * A record-name template column (D-11) is withheld from a user who may not read a value the
+ * template reaches. The entity has no field security of its own, so only its effective denied
+ * set names the column; this mirrors what a real template entity reports for such a user.
+ */
+function entityActions(withhold: boolean): EntityInfo {
+    const info = entity('ent-tpl', 'Entity Actions', [
+        { name: 'ID', type: 'uniqueidentifier', pk: true },
+        { name: 'Label' },
+        { name: 'RecordName' },
+    ], false);
+    if (withhold) {
+        Object.defineProperty(info, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+        info.GetRecordNameWithheldFields = () => new Set(['recordname']);
+    }
+    return info;
+}
+
+describe('ProjectActionParamValuesForUser: withheld record-name template columns', () => {
+    const row = (): Record<string, unknown> => ({ ID: 'ea-1', Label: 'shown', RecordName: 'Secret Action Name' });
+
+    it('removes a withheld template column from a plain row', () => {
+        const info = entityActions(true);
+        expect(info.FieldLevelSecurityApplies).toBe(false);
+        const result = ProjectActionParamValuesForUser(output(row()), intern(), metadata(info));
+        expect(valueOf(result)).toEqual({ ID: 'ea-1', Label: 'shown' });
+        expect(JSON.stringify(result)).not.toContain('Secret Action Name');
+    });
+
+    it('keeps the column when nothing withholds it', () => {
+        const params = output(row());
+        expect(ProjectActionParamValuesForUser(params, intern(), metadata(entityActions(false)))).toBe(params);
+    });
+});

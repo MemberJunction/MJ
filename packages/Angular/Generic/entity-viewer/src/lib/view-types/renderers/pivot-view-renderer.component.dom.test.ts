@@ -26,6 +26,7 @@ function buildSalesEntity(hideSecretField = false): EntityInfo {
   });
 
   if (hideSecretField) {
+    entity.EnableFieldLevelSecurity = true;
     vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['revenue']));
   }
 

@@ -2676,6 +2676,11 @@ export const MJAIAgentPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona Name
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the agent's name, then the persona's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -4879,6 +4884,11 @@ export const MJAIAgentSkillSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Skill
         * * Display Name: Skill Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the agent's name, then the skill's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -7559,6 +7569,11 @@ export const MJAIModelPersonaSchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: Persona
         * * Display Name: Persona
         * * SQL Data Type: nvarchar(100)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the model's name, then the persona's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -9797,6 +9812,11 @@ export const MJAISkillActionSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Action
         * * Display Name: Action
         * * SQL Data Type: nvarchar(425)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the skill's name, then the action's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -11256,6 +11276,10 @@ export const MJActionExecutionLogSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Field Name: User
         * * Display Name: User Name
         * * SQL Data Type: nvarchar(100)`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(450)`),
     EntityActionInvocationType: z.string().nullable().describe(`
         * * Field Name: EntityActionInvocationType
         * * Display Name: Invocation Type
@@ -12279,6 +12303,11 @@ export const MJApplicationRoleSchema = /* @__PURE__ */ deferredEntitySchema(() =
         * * Field Name: Role
         * * Display Name: Role Name
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the application's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -25806,6 +25835,11 @@ export const MJEntitySchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: When 1, this entity maintains InheritanceScope=Containment edges in __mj.RecordHierarchyClosure for query-time ancestor inheritance.`),
+    RecordNameTemplate: z.string().nullable().describe(`
+        * * Field Name: RecordNameTemplate
+        * * Display Name: Record Name Template
+        * * SQL Data Type: nvarchar(1000)
+        * * Description: Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record's name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity's name field. NULL means the entity has no template.`),
     ParentEntity: z.string().nullable().describe(`
         * * Field Name: ParentEntity
         * * Display Name: Parent Entity
@@ -26160,6 +26194,10 @@ export const MJEntityActionFilterSchema = /* @__PURE__ */ deferredEntitySchema((
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(450)`),
     ActionFilter: z.string().nullable().describe(`
         * * Field Name: ActionFilter
         * * Display Name: Action Filter Name
@@ -26256,10 +26294,19 @@ export const MJEntityActionInvocationSchema = /* @__PURE__ */ deferredEntitySche
         * * Display Name: Runtime UX Driver Class
         * * SQL Data Type: nvarchar(255)
         * * Description: Optional class name of a registered runtime-UX driver component (a BaseEntityActionRuntimeUX subclass resolved via MJGlobal.ClassFactory) that owns this invocation's interaction — parameter collection, dry-run preview, confirmation, and progress. NULL invokes the action directly with no custom UX. This lets any action opt into a richer, reusable runtime experience while the grid/toolbar stays operation-agnostic.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(450)`),
     InvocationType: z.string().nullable().describe(`
         * * Field Name: InvocationType
         * * Display Name: Invocation Type Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the entity action's name, then the invocation type's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -26322,6 +26369,10 @@ export const MJEntityActionParamSchema = /* @__PURE__ */ deferredEntitySchema(()
         * * Display Name: Log Value
         * * SQL Data Type: bit
         * * Description: Optional per-binding override of ActionParam.LogValue. NULL (the default) inherits the parameter definition. Set to 0 when this particular binding passes something sensitive through a parameter that is ordinarily safe to log - a message body through a generic Text parameter, for instance. Cannot re-enable logging for a value type the hard rule suppresses.`),
+    EntityAction: z.string().nullable().describe(`
+        * * Field Name: EntityAction
+        * * Display Name: Entity Action
+        * * SQL Data Type: nvarchar(450)`),
     ActionParam: z.string().nullable().describe(`
         * * Field Name: ActionParam
         * * Display Name: Action Parameter Name
@@ -26422,6 +26473,11 @@ export const MJEntityActionSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ScopeEntity
         * * Display Name: Scope Entity Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the entity's name, then the action's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -26995,6 +27051,11 @@ export const MJEntityFieldPermissionSchema = /* @__PURE__ */ deferredEntitySchem
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the entity field's entity, then the entity field's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -51178,6 +51239,11 @@ export const MJTaskDependencySchema = /* @__PURE__ */ deferredEntitySchema(() =>
         * * Field Name: DependsOnTask
         * * Display Name: Depends On Task Name
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the task's name, then the depends on task's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -52865,6 +52931,11 @@ export const MJTestSuiteTestSchema = /* @__PURE__ */ deferredEntitySchema(() => 
         * * Field Name: Test
         * * Display Name: Test
         * * SQL Data Type: nvarchar(255)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the suite's name, then the test's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 
@@ -56083,6 +56154,11 @@ export const MJUserRoleSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: Role
         * * Display Name: Role
         * * SQL Data Type: nvarchar(50)`),
+    RecordName: z.string().nullable().describe(`
+        * * Field Name: RecordName
+        * * Display Name: Record Name
+        * * SQL Data Type: nvarchar(450)
+        * * Description: Record name: the user's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.`),
   });
 });
 

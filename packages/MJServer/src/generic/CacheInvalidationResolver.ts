@@ -64,10 +64,13 @@ export function MayBroadcastRecordData(entityName: string, entityInfo?: EntityIn
   return allowedRecordDataEntities.includes(entityName.trim().toLowerCase());
 }
 
-/** Whether field-level security applies to the entity, resolving it by name when not supplied. */
+/**
+ * Whether field-level security applies to the entity, or one of its record-name template columns
+ * can be withheld from some reader, resolving it by name when not supplied.
+ */
 function fieldSecurityApplies(entityName: string, entityInfo: EntityInfo | null | undefined): boolean {
   const info = entityInfo ?? lookUpEntity(entityName);
-  return Boolean(info?.FieldLevelSecurityApplies);
+  return Boolean(info?.EffectiveReadFieldSecurityApplies);
 }
 
 /**

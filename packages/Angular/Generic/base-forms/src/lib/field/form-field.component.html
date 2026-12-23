@@ -182,6 +182,9 @@
             }
           }
         }
+        @if (FKNameLookupFailed) {
+          <ng-container *ngTemplateOutlet="fkNameErrorTpl"></ng-container>
+        }
         @if (HasTimeTravelDiff) {
           <div class="mj-forms-time-travel-bar" role="status">
             <span class="mj-forms-time-travel-current" [title]="'Current live value: ' + FormattedCurrentLiveValue">
@@ -453,6 +456,9 @@
               </div>
             }
           </div>
+          @if (FKNameLookupFailed) {
+            <ng-container *ngTemplateOutlet="fkNameErrorTpl"></ng-container>
+          }
         }
         @else if (ExtendedDisplay === 'image') {
           <div class="mj-forms-image mj-forms-image--edit">
@@ -841,4 +847,16 @@
       </span>
     </div>
   }
+</ng-template>
+
+<!-- The linked record's name could not be loaded (not: the record has none). -->
+<ng-template #fkNameErrorTpl>
+  <div class="mj-fk-name-error" role="status">
+    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+    <span>The name could not be loaded.</span>
+    <button type="button" class="mj-fk-retry" [attr.aria-label]="'Retry loading the name of ' + DisplayName" (click)="OnFKNameRetryClick($event)">
+      <i class="fa-solid fa-rotate-right" aria-hidden="true"></i>
+      Retry
+    </button>
+  </div>
 </ng-template>

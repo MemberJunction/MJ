@@ -341,10 +341,10 @@ export class CompositeFilterSQLCompiler {
     }
 
     private static resolveDeniedFields(entityInfo: EntityInfo, user?: UserInfo): ReadonlySet<string> {
-        if (!user || !entityInfo?.FieldLevelSecurityApplies || typeof entityInfo.GetDeniedReadFields !== 'function') {
+        if (!user || !entityInfo?.EffectiveReadFieldSecurityApplies || typeof entityInfo.GetEffectiveDeniedReadFields !== 'function') {
             return new Set<string>();
         }
-        return entityInfo.GetDeniedReadFields(user);
+        return entityInfo.GetEffectiveDeniedReadFields(user);
     }
 
     private static unwrapDescriptor(

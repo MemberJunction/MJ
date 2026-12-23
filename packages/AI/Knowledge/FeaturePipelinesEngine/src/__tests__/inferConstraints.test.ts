@@ -84,6 +84,10 @@ describe('InferProcessor constraint enforcement', () => {
                     { Name: 'Compensation', TSType: 'number' },
                     { Name: 'Notes', TSType: 'string' },
                 ],
+                // The real EntityInfo for an entity with no field security and no record-name template.
+                FieldLevelSecurityApplies: false,
+                EffectiveReadFieldSecurityApplies: false,
+                GetRecordNameDerivedFieldNames: () => new Set<string>(),
             }),
         } as unknown as IMetadataProvider,
         ProcessRunID: 'RUN-PROC-1',

@@ -16,6 +16,7 @@ import {
     AuthorizationRoleInfo,
     AuthorizationRoleType,
     BaseEntity,
+    ImpersonationEntityPolicy,
     IsPlatformSQL,
     Metadata,
     RegisterDataHook,
@@ -2489,9 +2490,16 @@ export const ImpersonationPreDeleteHook: PreDeleteHook = async (
 
 /**
  * Registers the impersonation `PreRunView`, `PostRunView`, `PreSave`, and `PreDelete` data hooks
- * once per process (and protects `MJ: Conversations` / `MJ: Conversation Details` in `ClientClauseScreen`).
+ * once per process (and protects `MJ: Conversations` / `MJ: Conversation Details` in `ClientClauseScreen`),
+ * and registers the forbidden-entity rules with {@link ImpersonationEntityPolicy}, which record-name
+ * templates check. The entity rule takes no user, so the self-bootstrap exception for
+ * `MJ: Users` never applies there: core memoizes the answer beyond the bootstrap read.
  */
 export function EnsureImpersonationDataHooksRegistered(): void {
+    ImpersonationEntityPolicy.Instance.Register({
+        IsImpersonated: (user) => GetImpersonationSession(user) !== null,
+        IsForbiddenEntity: (entity) => IsEntityForbiddenDuringImpersonation(entity.Name, null, entity),
+    });
     const store = GetGlobalObjectStore();
     if (store?.[IMPERSONATION_HOOKS_REGISTERED_KEY]) {
         return;

@@ -124,6 +124,7 @@ function buildTaskEntity(
     });
 
     if (!statusReadable) {
+        entity.EnableFieldLevelSecurity = true;
         vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set(['Status']));
     }
     const deniedUpdate = new Set<string>();
@@ -149,7 +150,7 @@ const SAMPLE_RECORDS = [
 function renderKanban(
     config: KanbanViewConfig = { groupByField: 'Status', titleField: 'Name', badgeField: 'Priority' },
     entity = buildTaskEntity(),
-    records = SAMPLE_RECORDS.map((r) => ({ ...r })),
+    records: ViewingRecord[] = SAMPLE_RECORDS.map((r) => ({ ...r })),
     provider?: IMetadataProvider,
 ): ComponentFixture<KanbanViewRendererComponent> {
     return RenderComponentFixture(KanbanViewRendererComponent, {
@@ -234,6 +235,7 @@ describe('KanbanViewRendererComponent (DOM)', () => {
         const provider = CreateFakeProvider({ entities: [entity] });
         const user = makeFakeUser();
         (provider as { CurrentUser: UserInfo }).CurrentUser = user;
+        entity.EnableFieldLevelSecurity = true;
         const denied = vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(new Set<string>());
         const fixture = renderKanban({ groupByField: 'Status' }, entity, SAMPLE_RECORDS, provider);
         const component = fixture.componentInstance;
@@ -255,6 +257,49 @@ describe('KanbanViewRendererComponent (DOM)', () => {
             denied.mockRestore();
         }
     });
+
+    it.each<'field-security' | 'record-name-template'>(['field-security', 'record-name-template'])(
+        'never picks a %s-withheld column as a smart subtitle, badge, due date or avatar field',
+        (kind) => {
+            const entityId = 'E0000098-0000-0000-0000-000000000098';
+            const entity = new EntityInfo({
+                ID: entityId,
+                Name: 'Field Visits',
+                Status: 'Active',
+                BaseTable: 'FieldVisit',
+                BaseView: 'vwFieldVisits',
+                EnableFieldLevelSecurity: kind === 'field-security',
+                Fields: [
+                    { ID: 'V1', EntityID: entityId, Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true },
+                    { ID: 'V2', EntityID: entityId, Name: 'Name', Type: 'nvarchar', Length: 200, AllowsNull: false, IsNameField: true, Sequence: 1 },
+                    { ID: 'V3', EntityID: entityId, Name: 'Status', Type: 'nvarchar', Length: 50, AllowsNull: false, Sequence: 2 },
+                    { ID: 'V4', EntityID: entityId, Name: 'CustomerName', Type: 'nvarchar', Length: 100, AllowsNull: true, DefaultInView: true, Sequence: 3 },
+                    { ID: 'V5', EntityID: entityId, Name: 'Priority', Type: 'nvarchar', Length: 20, AllowsNull: true, Sequence: 4 },
+                    { ID: 'V6', EntityID: entityId, Name: 'DueDate', Type: 'datetime', AllowsNull: true, Sequence: 5 },
+                    { ID: 'V7', EntityID: entityId, Name: 'OwnerName', Type: 'nvarchar', Length: 100, AllowsNull: true, Sequence: 6 },
+                ],
+            });
+            const withheld = new Set(['customername', 'priority', 'duedate', 'ownername']);
+            if (kind === 'field-security') {
+                vi.spyOn(entity, 'GetDeniedReadFields').mockReturnValue(withheld);
+            } else {
+                Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+                vi.spyOn(entity, 'GetRecordNameWithheldFields').mockReturnValue(withheld);
+            }
+            const provider = CreateFakeProvider({ entities: [entity] });
+            (provider as { CurrentUser: UserInfo }).CurrentUser = makeFakeUser();
+            const records = [{ ID: 'v1', Name: 'Site survey', Status: 'Open', CustomerName: 'Acme', Priority: 'High', DueDate: '2026-12-01', OwnerName: 'Maya Chen' }];
+            const component = renderKanban({ groupByField: 'Status' }, entity, records, provider).componentInstance;
+
+            const display = (component as unknown as { resolveCardDisplay(e: EntityInfo): { Subtitle?: string; Badge?: string; DueDate?: string; Avatar?: string } })
+                .resolveCardDisplay(entity);
+
+            expect(display.Subtitle).toBeUndefined();
+            expect(display.Badge).toBeUndefined();
+            expect(display.DueDate).toBeUndefined();
+            expect(display.Avatar).toBeUndefined();
+        },
+    );
 
     it('keeps both currency precisions and local calendar dates across configuration changes', () => {
         const config = {

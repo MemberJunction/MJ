@@ -395,6 +395,12 @@ export interface BaseViewGenerationContext {
     rootFieldsSelect: string;
     /** Root ID JOIN clauses (for recursive FKs) */
     rootJoins: string;
+    /**
+     * True when the SELECT embeds record-name template SQL: the entity's own template column, or an
+     * FK name join that inlines a target's template (D-24). SQL Server then emits `CREATE OR ALTER
+     * VIEW` so a failed statement keeps the previous view; PostgreSQL probes the body first (D-23).
+     */
+    EmbedsRecordNameSQL: boolean;
 }
 
 /**
@@ -587,6 +593,17 @@ export abstract class CodeGenDatabaseProvider {
      * so the provider only needs to assemble the platform-specific SQL.
      */
     abstract generateBaseView(context: BaseViewGenerationContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * A zero-row probe of the base view body in `context`, run right before the view DDL when the
+     * body embeds record-name template SQL (D-23), or null when this provider does not probe.
+     * A provider that executes each view during generation against the live schema (PostgreSQL)
+     * probes; SQL Server executes its batch files later, against a schema the same run may still
+     * change, so a probe there would fail falsely and it relies on `CREATE OR ALTER VIEW` instead.
+     */
+    public GenerateRecordNameProbeSQL(_context: BaseViewGenerationContext): string | null {
+        return null;
+    }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
 
@@ -2325,6 +2342,10 @@ export abstract class CodeGenDatabaseProvider {
          *  so it cannot be created against a missing or stale view. */
         ftsSQL: string;
         viewPermSQL: string;
+        /** Zero-row probe of a view body that embeds record-name template SQL, run after the TVF
+         *  phase and before the view phase (D-23); null when the view embeds none. A failed probe
+         *  ends the entity in phase `record-name-probe` with its existing view untouched. */
+        recordNameProbeSQL: string | null;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult>;
@@ -2611,7 +2632,7 @@ export interface PhasedExecutionResult {
     /** Which phase failed. Null when `success` is true. `fulltext-generate`
      *  is the caller-side failure to GENERATE the full-text DDL, as distinct
      *  from `fulltext`, the provider's failure to EXECUTE it. */
-    phase: 'tvf' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
+    phase: 'tvf' | 'record-name-probe' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
     /** Underlying error when `success` is false. */
     error?: Error;
 }

@@ -227,6 +227,20 @@ WHERE (${tableFilter})
             ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
         );
 
+        // A body that embeds record-name template SQL is written as CREATE OR ALTER (D-23): if the
+        // statement fails, the previous view, its columns and its permissions stay in place. The GO
+        // makes it the first statement of its batch, as the DROP's GO does for CREATE VIEW, so it does
+        // not join the previous entity's permission batch in the combined `_all_entities.sql`.
+        const createStatement = context.EmbedsRecordNameSQL
+            ? `GO
+
+CREATE OR ALTER VIEW [${entity.SchemaName}].[${viewName}]`
+            : `IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
+    DROP VIEW [${entity.SchemaName}].[${viewName}];
+GO
+
+CREATE VIEW [${entity.SchemaName}].[${viewName}]`;
+
         return `
 ------------------------------------------------------------
 ----- BASE VIEW FOR ENTITY:      ${entity.Name}
@@ -234,11 +248,7 @@ WHERE (${tableFilter})
 -----               BASE TABLE:  ${entity.BaseTable}
 -----               PRIMARY KEY: ${entity.PrimaryKeys.map(pk => pk.Name).join(', ')}
 ------------------------------------------------------------
-IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
-    DROP VIEW [${entity.SchemaName}].[${viewName}];
-GO
-
-CREATE VIEW [${entity.SchemaName}].[${viewName}]
+${createStatement}
 AS
 SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}
@@ -2490,7 +2500,8 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
      * batch at a time. Every batch runs even after one fails, so a single run reports the
      * complete set of broken objects; each failure is logged as an error naming the object the
      * batch acts on (`CREATE PROCEDURE [s].[spX]`, `GRANT ON [s].[vwX]`) and recorded in
-     * {@link SQLObjectFailures}. Returns `false` when
+     * {@link SQLObjectFailures}; a file that could not be read or executed is recorded there too
+     * (`READ FILE <name>` / `EXECUTE FILE <name>`). Returns `false` when
      * any batch failed or the file could not be read, `true` otherwise. A failed batch used to be
      * logged as a warning with the file still reported as successful, which hid procedures that
      * had been dropped and never recreated (#4000).
@@ -2501,6 +2512,7 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
             sql = fs.readFileSync(filePath, 'utf-8');
         } catch (e) {
             logError(`[CodeGen] Failed to read SQL file ${filePath}: ${e instanceof Error ? e.message : e}`);
+            this.sqlObjectFailures.push({ File: filePath, Object: `READ FILE ${path.basename(filePath)}`, Message: e instanceof Error ? e.message : String(e) });
             return false;
         }
         if (!sql.trim()) return true;
@@ -2528,6 +2540,7 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
             return true;
         } catch (e) {
             logError(`[CodeGen] Failed to execute SQL file ${filePath}: ${e instanceof Error ? e.message : e}`);
+            this.sqlObjectFailures.push({ File: filePath, Object: `EXECUTE FILE ${path.basename(filePath)}`, Message: e instanceof Error ? e.message : String(e) });
             return false;
         }
     }

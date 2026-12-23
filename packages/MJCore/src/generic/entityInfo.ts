@@ -10,7 +10,7 @@ import { TypeScriptTypeFromSQLType, SQLFullType, SQLMaxLength, SQLMaxByteLength,
 import { IsFixedWidthStringSQLType } from "@memberjunction/sql-dialect"
 import { LogError } from "./logging"
 import { CompositeKey } from "./compositeKey"
-import { WarningManager, SafeJSONParse, UUIDsEqual, NormalizeUUID, ordinalCompare, GeneratePluralName } from "@memberjunction/global"
+import { WarningManager, SafeJSONParse, UUIDsEqual, NormalizeUUID, UUIDSet, ordinalCompare, GeneratePluralName } from "@memberjunction/global"
 import {
     ParseEntityConfiguration,
     ParseEntityRelationshipConfiguration,
@@ -35,6 +35,15 @@ import { EntityLifecyclePolicyEngine, type IEntityLifecyclePolicy } from "./enti
 import { DocumentNumberingEngine, type IDocumentNumberPolicy } from "./documentNumberingEngine"
 import { CrossEntityPolicyEngine, type IDeclarativeParentStateLockPolicy } from "./crossEntityPolicyEngine"
 import { IsUnscopedAnonymousMagicLinkUser } from "./rlsSessionIdentity"
+import { ImpersonationEntityPolicy } from "./impersonationEntityPolicy"
+import { RecordNameViewSources } from "./recordNameViewSources"
+import {
+    RecordNameTemplate,
+    RecordNameTemplateParseError,
+    RecordNameTemplateValidationError,
+    type RecordNameEntityLookup,
+    type ResolvedRecordNameTemplate,
+} from "./recordNameTemplate"
 
 /**
  * Runtime domain for {@link EntityFieldInfo.ExtendedType}. This array is the single source of
@@ -3331,6 +3340,63 @@ const _entityChildEntitiesCache = new WeakMap<EntityInfo, {
     children: EntityInfo[];
 }>();
 
+type RecordNameTemplateErrorType = RecordNameTemplateParseError | RecordNameTemplateValidationError;
+
+type RecordNameTemplateMemoEntry = {
+    generation: number;
+    provider: IMetadataProvider | undefined;
+    entitiesRef: EntityInfo[] | undefined;
+    entitiesLen: number;
+    fieldsRef: EntityFieldInfo[];
+    templateText: string | null;
+    parsed: RecordNameTemplate | null;
+    resolved: ResolvedRecordNameTemplate | null;
+    error: RecordNameTemplateErrorType | null;
+    sourceEntities: EntityInfo[];
+    subjectField: EntityFieldInfo | null;
+};
+
+type RecordNameDependentsMemoEntry = {
+    generation: number;
+    provider: IMetadataProvider | undefined;
+    entitiesRef: EntityInfo[] | undefined;
+    entitiesLen: number;
+    dependents: EntityInfo[];
+};
+
+type RecordNameWithheldSurfaceMemoEntry = {
+    generation: number;
+    provider: IMetadataProvider | undefined;
+    entitiesRef: EntityInfo[] | undefined;
+    entitiesLen: number;
+    fieldsRef: EntityFieldInfo[];
+    templateText: string | null;
+    viewSources: string | null;
+    hasSurface: boolean;
+};
+
+type RecordNameWithheldMemoEntry = {
+    generation: number;
+    provider: IMetadataProvider | undefined;
+    entitiesRef: EntityInfo[] | undefined;
+    entitiesLen: number;
+    fieldsRef: EntityFieldInfo[];
+    templateText: string | null;
+    viewSources: string | null;
+    apiKeyRowFilters: UserInfo['APIKeyRowFilters'];
+    impersonated: boolean;
+    rolesKey: string;
+    withheld: Set<string>;
+};
+
+const _entityRecordNameTemplateCache = new WeakMap<EntityInfo, RecordNameTemplateMemoEntry>();
+const _entityRecordNameDependentsCache = new WeakMap<EntityInfo, RecordNameDependentsMemoEntry>();
+const _entityRecordNameWithheldSurfaceCache = new WeakMap<EntityInfo, RecordNameWithheldSurfaceMemoEntry>();
+const _entityRecordNameWithheldCache = new WeakMap<EntityInfo, WeakMap<UserInfo, RecordNameWithheldMemoEntry>>();
+const _entityRecordNameErrorLogged = new WeakMap<EntityInfo, { generation: number; templateText: string | null }>();
+/** Memo for {@link EntityInfo.GetEffectiveDeniedReadFields}: valid while both underlying sets are the same objects. */
+const _entityEffectiveDeniedReadCache = new WeakMap<EntityInfo, WeakMap<UserInfo, { denied: Set<string>; withheld: Set<string>; union: Set<string> }>>();
+
 
 
 /**
@@ -4355,6 +4421,19 @@ export class EntityInfo extends BaseInfo {
      */
     HasContainmentClosure: boolean = false;
 
+    /**
+     * Optional display-name template for records of this entity, composed of literal text and
+     * `{FieldPath}` placeholders (for example `{PersonID.FirstLast} · {RoleID}`; `{{` and `}}`
+     * escape literal braces). `{FkField}` resolves the related record's name and `{FkField.Column}`
+     * resolves a specific column on the related entity.
+     *
+     * CodeGen compiles non-null templates into a virtual `RecordName` column pinned as the
+     * entity's name field, and the record-name API (`GetEntityRecordName` / `GetEntityRecordNames`)
+     * evaluates the same template at query time under the acting user's permissions. `null` means
+     * the entity has no record-name template.
+     */
+    public RecordNameTemplate: string | null = null;
+
 
 
     // virtual fields - returned by the database VIEW
@@ -4713,7 +4792,10 @@ export class EntityInfo extends BaseInfo {
      * `MjFormFieldComponent`. The server is the real boundary; a UI that blanked out fields
      * because no user had resolved yet would be worse than one that shows them.
      *
-     * PERFORMANCE: this delegates to {@link GetDeniedReadFields}, which walks every field on the
+     * Answers from {@link GetEffectiveDeniedReadFields}, so a withheld record-name template column
+     * reads as unreadable here exactly as `BaseEntity.Get()` refuses it.
+     *
+     * PERFORMANCE: this delegates to {@link GetEffectiveDeniedReadFields}, which walks every field on the
      * entity. Fine for the handful of chrome reads it exists for; do NOT call it per row in a
      * grid loop — compute the denied set once and test against it.
      *
@@ -4721,10 +4803,10 @@ export class EntityInfo extends BaseInfo {
      * @param user the acting user
      */
     public IsFieldReadableByUser(fieldName: string | null | undefined, user: UserInfo | null | undefined): boolean {
-        if (!this.FieldLevelSecurityApplies || !fieldName || !user) {
+        if (!this.EffectiveReadFieldSecurityApplies || !fieldName || !user) {
             return true;
         }
-        return !this.GetDeniedReadFields(user).has(fieldName.trim().toLowerCase());
+        return !this.GetEffectiveDeniedReadFields(user).has(fieldName.trim().toLowerCase());
     }
 
     /**
@@ -6444,12 +6526,26 @@ export class EntityInfo extends BaseInfo {
         };
     }
 
+    /** The column that says which integration instance a row of a shared multi-instance table came from. */
+    public static readonly IntegrationInstanceCodeColumn = '__mj_integration_InstanceCode';
+
+    /**
+     * Whether a join from this entity to `target` must also match on
+     * {@link IntegrationInstanceCodeColumn}: this entity stores the column, and `target`'s primary
+     * key includes it, so the foreign key alone can match a row of another instance.
+     */
+    public IsJoinScopedByIntegrationInstance(target: EntityInfo): boolean {
+        const column = EntityInfo.IntegrationInstanceCodeColumn.toLowerCase();
+        const stores = (f: EntityFieldInfo) => !f.IsVirtual && f.Name.trim().toLowerCase() === column;
+        return this.Fields.some(stores) && target.PrimaryKeys.some(stores);
+    }
+
     private static buildInstanceCodeRelationshipClause(
         record: BaseEntity,
         relatedEntityID: string | null | undefined,
         relatedEntityName: string | null | undefined,
     ): string | null {
-        const INSTANCE_COL = '__mj_integration_InstanceCode';
+        const INSTANCE_COL = EntityInfo.IntegrationInstanceCodeColumn;
         const parentField = record.EntityInfo?.FieldByName?.(INSTANCE_COL);
         if (!parentField || parentField.IsVirtual) return null;
 
@@ -6968,6 +7064,443 @@ export class EntityInfo extends BaseInfo {
         }
 
         return null;
+    }
+
+    /**
+     * True when this entity declares a non-blank {@link RecordNameTemplate}. Never throws.
+     */
+    public get HasRecordNameTemplate(): boolean {
+        return typeof this.RecordNameTemplate === 'string' && this.RecordNameTemplate.trim().length > 0;
+    }
+
+    /**
+     * Parsed {@link RecordNameTemplate} for this entity, or `null` when blank or syntactically invalid.
+     * Never throws; logs a syntax or resolution failure once per entity per field-security generation.
+     */
+    public get RecordNameTemplateParsed(): RecordNameTemplate | null {
+        return this.getRecordNameTemplateMemo().parsed;
+    }
+
+    /**
+     * Parse or validation error for this entity's {@link RecordNameTemplate}, or `null` when blank
+     * or valid. Never throws; logs once per entity per field-security generation.
+     */
+    public get RecordNameTemplateError(): RecordNameTemplateErrorType | null {
+        return this.getRecordNameTemplateMemo().error;
+    }
+
+    /**
+     * Name of the CodeGen-emitted virtual column for this entity's template (`'RecordName'` or
+     * `'RecordName_Virtual'`), or `null` when the entity has no template or its view is not
+     * generated by CodeGen (`VirtualEntity` or `BaseViewGenerated === false`). Never throws.
+     */
+    public get RecordNameTemplateColumnName(): 'RecordName' | 'RecordName_Virtual' | null {
+        if (!this.HasRecordNameTemplate || this.VirtualEntity === true || this.BaseViewGenerated === false) {
+            return null;
+        }
+        return RecordNameTemplate.ColumnNameFor(this);
+    }
+
+    /**
+     * Transitive entities referenced by this entity's {@link RecordNameTemplate} (including
+     * virtual-column provenance edges via `RelatedEntityNameFieldMap`). Empty when blank or
+     * invalid. Never throws.
+     */
+    public get RecordNameTemplateSourceEntities(): EntityInfo[] {
+        return this.getRecordNameTemplateMemo().sourceEntities;
+    }
+
+    /**
+     * Transitive entities whose {@link RecordNameTemplate} depends on this entity. Empty when no
+     * owning provider is attached or no templates depend on this entity. Never throws.
+     */
+    public get RecordNameTemplateDependents(): EntityInfo[] {
+        const provider = MetadataProviderFor(this);
+        const entities = provider?.Entities;
+        const entitiesLen = entities?.length ?? 0;
+        const cached = _entityRecordNameDependentsCache.get(this);
+        if (
+            cached &&
+            cached.generation === _fieldSecurityGeneration &&
+            cached.provider === provider &&
+            cached.entitiesRef === entities &&
+            cached.entitiesLen === entitiesLen
+        ) {
+            return cached.dependents;
+        }
+
+        const dependents: EntityInfo[] = [];
+        if (entities && entities.length > 0) {
+            const targetIDSet = new UUIDSet([this.ID]);
+            for (const candidate of entities) {
+                if (targetIDSet.Has(candidate.ID) || !candidate.HasRecordNameTemplate) {
+                    continue;
+                }
+                if (candidate.RecordNameTemplateSourceEntities.some(src => targetIDSet.Has(src.ID))) {
+                    dependents.push(candidate);
+                }
+            }
+        }
+
+        _entityRecordNameDependentsCache.set(this, {
+            generation: _fieldSecurityGeneration,
+            provider,
+            entitiesRef: entities,
+            entitiesLen,
+            dependents,
+        });
+        return dependents;
+    }
+
+    /**
+     * First foreign-key field referenced in this entity's {@link RecordNameTemplate} (drawer subject
+     * per D-20), or `null` when blank, invalid, or the template has no FK part. Never throws.
+     */
+    public get RecordNameTemplateSubjectField(): EntityFieldInfo | null {
+        return this.getRecordNameTemplateMemo().subjectField;
+    }
+
+    /**
+     * True when any template-derived column on this entity can be withheld from a user (either
+     * its own generated template column or an FK name column targeting a template entity). Never throws.
+     */
+    public get HasRecordNameWithheldFieldsSurface(): boolean {
+        const provider = MetadataProviderFor(this);
+        const entities = provider?.Entities;
+        const entitiesLen = entities?.length ?? 0;
+        const fields = this.Fields;
+        const templateText = this.RecordNameTemplate;
+        const viewSources = RecordNameViewSources.ValueFor(this);
+        const cached = _entityRecordNameWithheldSurfaceCache.get(this);
+        if (
+            cached &&
+            cached.generation === _fieldSecurityGeneration &&
+            cached.provider === provider &&
+            cached.entitiesRef === entities &&
+            cached.entitiesLen === entitiesLen &&
+            cached.fieldsRef === fields &&
+            cached.templateText === templateText &&
+            cached.viewSources === viewSources
+        ) {
+            return cached.hasSurface;
+        }
+
+        let hasSurface = this.RecordNameTemplateColumnName !== null || RecordNameViewSources.For(this)?.length !== 0;
+        if (!hasSurface) {
+            const lookup = this.buildRecordNameLookup(provider);
+            for (const fk of this.ForeignKeys) {
+                if (!fk.RelatedEntityNameFieldMap || fk.RelatedEntityNameFieldMap.trim().length === 0) {
+                    continue;
+                }
+                const target = this.lookupEntityForRecordName(lookup, fk.RelatedEntityID);
+                if (target?.HasRecordNameTemplate) {
+                    hasSurface = true;
+                    break;
+                }
+            }
+        }
+
+        _entityRecordNameWithheldSurfaceCache.set(this, {
+            generation: _fieldSecurityGeneration,
+            provider,
+            entitiesRef: entities,
+            entitiesLen,
+            fieldsRef: fields,
+            templateText,
+            viewSources,
+            hasSurface,
+        });
+        return hasSurface;
+    }
+
+    /**
+     * The gate every server read-enforcement point checks before it narrows what `user` may see:
+     * field-level security applies ({@link FieldLevelSecurityApplies}), or a record-name-template
+     * column on this entity can be withheld from some user ({@link HasRecordNameWithheldFieldsSurface}).
+     * When false, {@link GetEffectiveDeniedReadFields} is empty for every user. Never throws.
+     */
+    public get EffectiveReadFieldSecurityApplies(): boolean {
+        return this.FieldLevelSecurityApplies || this.HasRecordNameWithheldFieldsSurface;
+    }
+
+    /**
+     * Every field `user` may not read on this entity: {@link GetDeniedReadFields} together with
+     * {@link GetRecordNameWithheldFields}. Lowercased (Name and CodeName), as both sets are.
+     *
+     * Enforcement points read this set, never one half alone, so a record-name template column
+     * is left out of SELECT lists, refused in filters, sorts and searches, and kept out of
+     * hydrated objects exactly as a field-security denial is. Returns one of the two underlying
+     * sets by reference when the other is empty, and otherwise a union memoized per user while
+     * both underlying sets are unchanged. Never throws.
+     */
+    public GetEffectiveDeniedReadFields(user: UserInfo): Set<string> {
+        const denied = this.FieldLevelSecurityApplies ? this.GetDeniedReadFields(user) : new Set<string>();
+        if (!this.HasRecordNameWithheldFieldsSurface) {
+            return denied;
+        }
+        const withheld = this.GetRecordNameWithheldFields(user);
+        if (withheld.size === 0) {
+            return denied;
+        }
+        if (denied.size === 0) {
+            return withheld;
+        }
+        return this.unionDeniedAndWithheld(user, denied, withheld);
+    }
+
+    /** The memoized union behind {@link GetEffectiveDeniedReadFields}. */
+    private unionDeniedAndWithheld(user: UserInfo, denied: Set<string>, withheld: Set<string>): Set<string> {
+        let byUser = _entityEffectiveDeniedReadCache.get(this);
+        if (!byUser) {
+            byUser = new WeakMap();
+            _entityEffectiveDeniedReadCache.set(this, byUser);
+        }
+        const cached = byUser.get(user);
+        if (cached && cached.denied === denied && cached.withheld === withheld) {
+            return cached.union;
+        }
+        const union = new Set<string>([...denied, ...withheld]);
+        byUser.set(user, { denied, withheld, union });
+        return union;
+    }
+
+    /**
+     * Lowercased field names (including `CodeName` when it differs) of template-derived columns
+     * on this entity that must be withheld from `user`:
+     * (a) own template column when {@link RecordNameTemplate.IsWithheldFor} is true;
+     * (b) every FK name field whose target has a template and is withheld or unreadable to `user`.
+     * Memoized per `(entity, user)` and field-security generation. Never throws.
+     */
+    public GetRecordNameWithheldFields(user: UserInfo): Set<string> {
+        if (!this.HasRecordNameWithheldFieldsSurface) {
+            return new Set<string>();
+        }
+        const provider = MetadataProviderFor(this);
+        if (!user || typeof user !== 'object') {
+            return this.computeRecordNameWithheldFields(user, provider);
+        }
+
+        const entities = provider?.Entities;
+        const entitiesLen = entities?.length ?? 0;
+        const fields = this.Fields;
+        const templateText = this.RecordNameTemplate;
+        const viewSources = RecordNameViewSources.ValueFor(this);
+        const rolesKey = userRolesKey(user);
+        const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
+        let byUser = _entityRecordNameWithheldCache.get(this);
+        if (!byUser) {
+            byUser = new WeakMap<UserInfo, RecordNameWithheldMemoEntry>();
+            _entityRecordNameWithheldCache.set(this, byUser);
+        }
+        const cached = byUser.get(user);
+        if (
+            cached &&
+            cached.generation === _fieldSecurityGeneration &&
+            cached.provider === provider &&
+            cached.entitiesRef === entities &&
+            cached.entitiesLen === entitiesLen &&
+            cached.fieldsRef === fields &&
+            cached.templateText === templateText &&
+            cached.viewSources === viewSources &&
+            cached.apiKeyRowFilters === user.APIKeyRowFilters &&
+            cached.impersonated === impersonated &&
+            cached.rolesKey === rolesKey
+        ) {
+            return cached.withheld;
+        }
+
+        const withheld = this.computeRecordNameWithheldFields(user, provider);
+        byUser.set(user, {
+            generation: _fieldSecurityGeneration,
+            provider,
+            entitiesRef: entities,
+            entitiesLen,
+            fieldsRef: fields,
+            templateText,
+            viewSources,
+            apiKeyRowFilters: user.APIKeyRowFilters,
+            impersonated,
+            rolesKey,
+            withheld,
+        });
+        return withheld;
+    }
+
+    /**
+     * Lowercased names (and `CodeName`s) of every template-derived column on this entity, whoever
+     * reads it: the own template column plus each FK name column whose target has a template.
+     * The user-independent superset of {@link GetRecordNameWithheldFields}, for artifacts built
+     * once and served to many readers (derived indexes). Empty when there is no such column.
+     */
+    public GetRecordNameDerivedFieldNames(): Set<string> {
+        const derived = new Set<string>();
+        if (!this.HasRecordNameWithheldFieldsSurface) {
+            return derived;
+        }
+        const recorded = RecordNameViewSources.For(this);
+        const names = recorded === null ? RecordNameViewSources.PossibleColumnNames(this) : recorded.map((c) => c.Name);
+        if (this.RecordNameTemplateColumnName) {
+            names.push(this.RecordNameTemplateColumnName);
+        }
+        const lookup = this.buildRecordNameLookup(MetadataProviderFor(this));
+        names.push(...this.templatedForeignKeyNames(lookup).map((t) => t.Alias));
+        names.forEach((n) => this.addFieldNames(derived, n));
+        return derived;
+    }
+
+    /** The name column of every foreign key whose target has a template, with that target. */
+    private templatedForeignKeyNames(lookup: RecordNameEntityLookup): Array<{ Alias: string; Target: EntityInfo }> {
+        return this.ForeignKeys.flatMap((fk) => {
+            const alias = fk.RelatedEntityNameFieldMap?.trim();
+            const target = alias ? this.lookupEntityForRecordName(lookup, fk.RelatedEntityID) : undefined;
+            return alias && target?.HasRecordNameTemplate ? [{ Alias: alias, Target: target }] : [];
+        });
+    }
+
+    /** Adds a field's lowercased `Name`, and its `CodeName` when the field exists. */
+    private addFieldNames(names: Set<string>, fieldName: string): void {
+        names.add(fieldName.trim().toLowerCase());
+        const codeName = this.FieldByName(fieldName)?.CodeName;
+        if (codeName) {
+            names.add(codeName.trim().toLowerCase());
+        }
+    }
+
+    private computeRecordNameWithheldFields(
+        user: UserInfo | null | undefined,
+        provider: IMetadataProvider | undefined
+    ): Set<string> {
+        const lookup = this.buildRecordNameLookup(provider);
+        const recorded = RecordNameViewSources.For(this);
+        if (recorded === null) {
+            this.logRecordNameTemplateErrorOnce(new Error(`the "${RecordNameViewSources.SettingName}" setting cannot be read; run CodeGen to write it again. Its record-name columns are withheld until then`));
+            return this.GetRecordNameDerivedFieldNames();
+        }
+
+        const withheld = new Set<string>();
+        try {
+            const ownCol = this.RecordNameTemplateColumnName;
+            if (ownCol && RecordNameTemplate.IsWithheldFor(this, user, lookup)) {
+                this.addFieldNames(withheld, ownCol);
+            }
+            for (const { Alias, Target } of this.templatedForeignKeyNames(lookup)) {
+                if (!user || !RecordNameTemplate.UserMayJoinUnfiltered(Target, user) || RecordNameTemplate.IsWithheldFor(Target, user, lookup)) {
+                    this.addFieldNames(withheld, Alias);
+                }
+            }
+            for (const column of recorded) {
+                if (RecordNameTemplate.IsViewColumnWithheldFor(column, user, lookup)) {
+                    this.addFieldNames(withheld, column.Name);
+                }
+            }
+        } catch (err) {
+            this.logRecordNameTemplateErrorOnce(err);
+            return this.GetRecordNameDerivedFieldNames();
+        }
+        return withheld;
+    }
+
+    private getRecordNameTemplateMemo(): RecordNameTemplateMemoEntry {
+        const provider = MetadataProviderFor(this);
+        const entities = provider?.Entities;
+        const entitiesLen = entities?.length ?? 0;
+        const fields = this.Fields;
+        const templateText = this.RecordNameTemplate;
+        const cached = _entityRecordNameTemplateCache.get(this);
+        if (
+            cached &&
+            cached.generation === _fieldSecurityGeneration &&
+            cached.provider === provider &&
+            cached.entitiesRef === entities &&
+            cached.entitiesLen === entitiesLen &&
+            cached.fieldsRef === fields &&
+            cached.templateText === templateText
+        ) {
+            return cached;
+        }
+
+        const entry = this.buildRecordNameTemplateMemo(provider, entities, entitiesLen, fields, templateText);
+        _entityRecordNameTemplateCache.set(this, entry);
+        return entry;
+    }
+
+    private buildRecordNameTemplateMemo(
+        provider: IMetadataProvider | undefined,
+        entities: EntityInfo[] | undefined,
+        entitiesLen: number,
+        fields: EntityFieldInfo[],
+        templateText: string | null
+    ): RecordNameTemplateMemoEntry {
+        const empty: RecordNameTemplateMemoEntry = {
+            generation: _fieldSecurityGeneration,
+            provider,
+            entitiesRef: entities,
+            entitiesLen,
+            fieldsRef: fields,
+            templateText,
+            parsed: null,
+            resolved: null,
+            error: null,
+            sourceEntities: [],
+            subjectField: null,
+        };
+        if (!this.HasRecordNameTemplate || !templateText) {
+            return empty;
+        }
+
+        let parsed: RecordNameTemplate;
+        try {
+            parsed = RecordNameTemplate.Parse(templateText);
+        } catch (err) {
+            this.logRecordNameTemplateErrorOnce(err);
+            empty.error = err instanceof RecordNameTemplateParseError
+                ? err
+                : new RecordNameTemplateParseError(String(err), 0);
+            return empty;
+        }
+
+        empty.parsed = parsed;
+        const lookup = this.buildRecordNameLookup(provider);
+        try {
+            const resolved = parsed.ResolveTemplate(this, lookup);
+            empty.resolved = resolved;
+            empty.sourceEntities = RecordNameTemplate.CollectSourceEntities(this, lookup);
+            empty.subjectField = RecordNameTemplate.GetSubjectField(this, lookup);
+        } catch (err) {
+            this.logRecordNameTemplateErrorOnce(err);
+            empty.error = err instanceof RecordNameTemplateValidationError || err instanceof RecordNameTemplateParseError
+                ? err
+                : new RecordNameTemplateValidationError(this.Name, '', 'UnknownField', String(err));
+        }
+        return empty;
+    }
+
+    private buildRecordNameLookup(provider: IMetadataProvider | undefined): RecordNameEntityLookup {
+        const entities = provider?.Entities ?? [];
+        const hasEntityByID = typeof provider?.EntityByID === 'function';
+        const fallbackLookup = hasEntityByID ? undefined : RecordNameTemplate.CreateLookup(entities);
+        return {
+            Entities: entities,
+            EntityByID: (id: string) => (hasEntityByID ? provider.EntityByID(id) : fallbackLookup?.EntityByID(id)),
+            EntityByName: (name: string) => provider?.EntityByName?.(name) ?? fallbackLookup?.EntityByName?.(name),
+        };
+    }
+
+    private lookupEntityForRecordName(lookup: RecordNameEntityLookup, entityID: string): EntityInfo | undefined {
+        return lookup.EntityByID(entityID);
+    }
+
+    private logRecordNameTemplateErrorOnce(err: unknown): void {
+        const prev = _entityRecordNameErrorLogged.get(this);
+        if (prev && prev.generation === _fieldSecurityGeneration && prev.templateText === this.RecordNameTemplate) {
+            return;
+        }
+        _entityRecordNameErrorLogged.set(this, {
+            generation: _fieldSecurityGeneration,
+            templateText: this.RecordNameTemplate,
+        });
+        const detail = err instanceof Error ? err.message : String(err);
+        LogError(`RecordNameTemplate error on entity "${this.Name}": ${detail}`);
     }
 }
 

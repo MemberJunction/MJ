@@ -438,4 +438,24 @@ describe('LoadEntityRecords — ViewerQueryPlanner pagination & FieldFormatterCo
         expect(captured[1]).toMatchObject({ StartRow: 2, MaxRows: 2 });
         expect(page2?.TotalRowCount).toBe(3);
     });
+
+    it('does not request a record-name template column withheld from the current user', async () => {
+        // The template column (D-11) is withheld through the effective denied set only, as a real
+        // template entity reports it for a user who may not read a value the template reaches.
+        state.entities = [{
+            ...dealEntity,
+            Fields: [...dealEntity.Fields, { Name: 'RecordName', IsPrimaryKey: false, DefaultInView: true, Type: 'nvarchar' }],
+            GetEffectiveDeniedReadFields: () => new Set(['recordname']),
+        } as unknown as Record<string, unknown>];
+        const captured: Array<{ Fields?: string[] }> = [];
+        state.runView = (p) => {
+            captured.push(p as unknown as { Fields?: string[] });
+            return { Success: true, Results: [] };
+        };
+
+        await LoadEntityRecords('Test Deals', { PageSize: 2, StartRow: 0 });
+
+        expect(captured[0].Fields).toContain('ID');
+        expect(captured[0].Fields).not.toContain('RecordName');
+    });
 });

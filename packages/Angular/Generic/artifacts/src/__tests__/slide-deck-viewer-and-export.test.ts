@@ -54,6 +54,7 @@ interface MockEntityDescriptor {
   Name: string;
   DisplayNameOrName: string;
   FieldLevelSecurityApplies: boolean;
+  EffectiveReadFieldSecurityApplies: boolean;
   GetUserPermisions: (user: UserInfo) => MockEntityPermission;
   Fields: Array<{
     Name: string;
@@ -316,6 +317,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Artifacts',
           DisplayNameOrName: 'MJ: Artifacts',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: true }),
           Fields: [{ Name: 'ID', IsPrimaryKey: true, DefaultInView: true, IsBinaryFieldType: false, TSType: 'string' }],
         },
@@ -464,6 +466,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Artifacts',
           DisplayNameOrName: 'MJ: Artifacts',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: true }),
           Fields: [{ Name: 'ID', IsPrimaryKey: true, DefaultInView: true, IsBinaryFieldType: false, TSType: 'string' }],
         },
@@ -472,6 +475,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Confidential Financials',
           DisplayNameOrName: 'MJ: Confidential Financials',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: false }),
           Fields: [],
         },
@@ -983,6 +987,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Artifacts',
           DisplayNameOrName: 'MJ: Artifacts',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: true }),
           Fields: [],
         },
@@ -991,6 +996,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Conversations',
           DisplayNameOrName: 'MJ: Conversations',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: true }),
           Fields: [],
         },
@@ -999,6 +1005,7 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
           Name: 'MJ: Entity',
           DisplayNameOrName: 'MJ: Entity',
           FieldLevelSecurityApplies: false,
+          EffectiveReadFieldSecurityApplies: false,
           GetUserPermisions: () => ({ CanRead: true }),
           Fields: [
             { Name: 'ID', IsPrimaryKey: true, DefaultInView: true, IsBinaryFieldType: false, TSType: 'string' },
@@ -1721,8 +1728,11 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+      GetEffectiveDeniedReadFields: (u: UserInfo) =>
         u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
     } as unknown as EntityInfo;
 
@@ -1822,8 +1832,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Name: 'Orders',
       DisplayNameOrName: 'Orders',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: () => new Set(['internalmargin']),
+      GetEffectiveDeniedReadFields: () => new Set(['internalmargin']),
     } as unknown as EntityInfo;
     const provider = {
       Entities: [ordersEntity],
@@ -1904,8 +1916,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Name: 'Orders',
       DisplayNameOrName: 'Orders',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: () => new Set<string>(),
+      GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
 
     let resolveDeferredGql!: (val: { VerifyFrozenBlockSnapshot: { SnapshotVerified: boolean } }) => void;
@@ -2112,8 +2126,11 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Name: 'Employees',
       DisplayNameOrName: 'Employees',
       FieldLevelSecurityApplies: true,
+      EffectiveReadFieldSecurityApplies: true,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: (u: UserInfo) =>
+        u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
+      GetEffectiveDeniedReadFields: (u: UserInfo) =>
         u.ID === restrictedUser.ID ? new Set(['salary']) : new Set<string>(),
     } as unknown as EntityInfo;
 
@@ -2259,8 +2276,10 @@ describe('Wave 2 Slides: SlideDeckExportService, Per-Slide Yjs Session Sync & Sl
       Name: 'Orders',
       DisplayNameOrName: 'Orders',
       FieldLevelSecurityApplies: false,
+      EffectiveReadFieldSecurityApplies: false,
       GetUserPermisions: () => ({ CanRead: true }),
       GetDeniedReadFields: () => new Set<string>(),
+      GetEffectiveDeniedReadFields: () => new Set<string>(),
     } as unknown as EntityInfo;
     const provider = {
       Entities: [ordersEntity],

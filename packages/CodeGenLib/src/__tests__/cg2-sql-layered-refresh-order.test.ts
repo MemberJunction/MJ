@@ -16,7 +16,7 @@ import * as path from 'path';
 vi.mock('mssql', () => ({}));
 
 import { EntityInfo } from '@memberjunction/core';
-import { SQLCodeGenBase } from '../Database/sql_codegen';
+import { SQLCodeGenBase, type BaseViewPieces } from '../Database/sql_codegen';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLLogging } from '../Misc/sql_logging';
 import { TempBatchFile } from '../Misc/temp_batch_file';
@@ -29,8 +29,8 @@ const SP_CREATE = 'CREATE PROCEDURE [app].[spCreateOrderHeader] AS SELECT * FROM
 
 /** Stubs the parts of generation that read the database or metadata; everything else is real. */
 class StubbedSQLCodeGen extends SQLCodeGenBase {
-    public override async GenerateBaseViewPieces(): Promise<{ viewSQL: string; viewPermSQL: string }> {
-        return { viewSQL: INNER_VIEW_DDL, viewPermSQL: '' };
+    public override async GenerateBaseViewPieces(): Promise<BaseViewPieces> {
+        return { viewSQL: INNER_VIEW_DDL, viewPermSQL: '', recordNameProbeSQL: null };
     }
     protected override generateViewPermissions(): string {
         return '';

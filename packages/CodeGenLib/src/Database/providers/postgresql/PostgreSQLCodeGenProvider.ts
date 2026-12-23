@@ -310,6 +310,28 @@ WHERE con.contype = 'f'
      *
      * Permissions are handled separately by sql_codegen.ts via generateViewPermissions().
      */
+    /**
+     * `SELECT * FROM (<view body>) AS probe LIMIT 0` over the same SELECT the view DDL writes, so a
+     * template expression that does not compile against the live schema fails here and the existing
+     * view is left in place (D-23).
+     */
+    override GenerateRecordNameProbeSQL(context: BaseViewGenerationContext): string | null {
+        const { entity } = context;
+        const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
+        const limit = pgDialect.LimitClause(0);
+        return `SELECT ${limit.prefix}* FROM (${this.buildBaseViewSelectSQL(context, alias)}) AS probe ${limit.suffix}`;
+    }
+
+    /** The SELECT body of the base view: select list, FROM with joins, and the soft-delete filter. */
+    private buildBaseViewSelectSQL(context: BaseViewGenerationContext, alias: string): string {
+        const { entity } = context;
+        return `SELECT
+    ${this.buildBaseViewSelectParts(context, alias)}
+FROM
+    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${this.buildBaseViewFromParts(context, entity, alias)}
+${this.buildSoftDeleteWhereClause(entity, alias)}`;
+    }
+
     generateBaseView(context: BaseViewGenerationContext): string {
         const { entity } = context;
         // The GENERATED view — `GeneratedViewName` is BaseView unless the entity layers a custom view
@@ -318,10 +340,6 @@ WHERE con.contype = 'f'
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
-
-        const selectParts = this.buildBaseViewSelectParts(context, alias);
-        const fromParts = this.buildBaseViewFromParts(context, entity, alias);
         const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
         const schemaLit = entity.SchemaName.replace(/'/g, "''");
         const viewNameLit = viewName.replace(/'/g, "''");
@@ -331,11 +349,7 @@ WHERE con.contype = 'f'
         // the DO block via dollar-quoted literal).
         const createOrReplaceSQL = `CREATE OR REPLACE VIEW ${quotedView}
 AS
-SELECT
-    ${selectParts}
-FROM
-    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts}
-${whereClause}`;
+${this.buildBaseViewSelectSQL(context, alias)}`;
 
         // Helper SQL fragment to restore captured reloptions and enforce
         // (security_invoker = true, security_barrier = true) whenever the view
@@ -3344,6 +3358,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         crudDeleteSQL: string;
         ftsSQL: string;
         viewPermSQL: string;
+        recordNameProbeSQL: string | null;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult> {
@@ -3363,6 +3378,21 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                     return {
                         success: false,
                         phase: 'tvf',
+                        error: e instanceof Error ? e : new Error(String(e)),
+                    };
+                }
+            }
+
+            // ── Record-name probe (D-23) ─────────────────────────────────
+            // A view body that embeds record-name template SQL is first run as a zero-row
+            // probe; when it fails, the view is not regenerated and the existing one stays.
+            if (opts.recordNameProbeSQL) {
+                try {
+                    await client.query(opts.recordNameProbeSQL);
+                } catch (e) {
+                    return {
+                        success: false,
+                        phase: 'record-name-probe',
                         error: e instanceof Error ? e : new Error(String(e)),
                     };
                 }

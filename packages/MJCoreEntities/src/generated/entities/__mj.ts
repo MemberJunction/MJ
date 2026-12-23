@@ -8609,6 +8609,16 @@ export class MJAIAgentPersonaEntity extends BaseEntity<MJAIAgentPersonaEntityTyp
     get Persona(): string | null {
         return this.Get('Persona');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the agent's name, then the persona's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -14558,6 +14568,16 @@ export class MJAIAgentSkillEntity extends BaseEntity<MJAIAgentSkillEntityType> {
     */
     get Skill(): string | null {
         return this.Get('Skill');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the agent's name, then the skill's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -23553,6 +23573,16 @@ export class MJAIModelPersonaEntity extends BaseEntity<MJAIModelPersonaEntityTyp
     */
     get Persona(): string | null {
         return this.Get('Persona');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the model's name, then the persona's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -33193,6 +33223,16 @@ export class MJAISkillActionEntity extends BaseEntity<MJAISkillActionEntityType>
     get Action(): string | null {
         return this.Get('Action');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the skill's name, then the action's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -37501,6 +37541,15 @@ export class MJActionExecutionLogEntity extends BaseEntity<MJActionExecutionLogE
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(450)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: EntityActionInvocationType
     * * Display Name: Invocation Type
     * * SQL Data Type: nvarchar(255)
@@ -40485,6 +40534,16 @@ export class MJApplicationRoleEntity extends BaseEntity<MJApplicationRoleEntityT
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the application's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -77517,6 +77576,19 @@ export class MJEntityEntity extends BaseEntity<MJEntityEntityType> {
     }
 
     /**
+    * * Field Name: RecordNameTemplate
+    * * Display Name: Record Name Template
+    * * SQL Data Type: nvarchar(1000)
+    * * Description: Optional display-name template for records of the entity, made of literal text and {FieldPath} placeholders (e.g. {PersonID.FirstLast} · {RoleID}). {FkField} reads the related record's name and {FkField.Column} reads one of its columns; CodeGen compiles the template into a virtual RecordName column pinned as the entity's name field. NULL means the entity has no template.
+    */
+    get RecordNameTemplate(): string | null {
+        return this.Get('RecordNameTemplate');
+    }
+    set RecordNameTemplate(value: string | null) {
+        this.Set('RecordNameTemplate', value);
+    }
+
+    /**
     * * Field Name: ParentEntity
     * * Display Name: Parent Entity
     * * SQL Data Type: nvarchar(255)
@@ -78369,6 +78441,15 @@ export class MJEntityActionFilterEntity extends BaseEntity<MJEntityActionFilterE
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(450)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: ActionFilter
     * * Display Name: Action Filter Name
     * * SQL Data Type: nvarchar(MAX)
@@ -78606,12 +78687,31 @@ export class MJEntityActionInvocationEntity extends BaseEntity<MJEntityActionInv
     }
 
     /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(450)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
+    }
+
+    /**
     * * Field Name: InvocationType
     * * Display Name: Invocation Type Name
     * * SQL Data Type: nvarchar(255)
     */
     get InvocationType(): string | null {
         return this.Get('InvocationType');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the entity action's name, then the invocation type's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -78762,6 +78862,15 @@ export class MJEntityActionParamEntity extends BaseEntity<MJEntityActionParamEnt
     }
     set LogValue(value: boolean | null) {
         this.Set('LogValue', value);
+    }
+
+    /**
+    * * Field Name: EntityAction
+    * * Display Name: Entity Action
+    * * SQL Data Type: nvarchar(450)
+    */
+    get EntityAction(): string | null {
+        return this.Get('EntityAction');
     }
 
     /**
@@ -79018,6 +79127,16 @@ export class MJEntityActionEntity extends BaseEntity<MJEntityActionEntityType> {
     */
     get ScopeEntity(): string | null {
         return this.Get('ScopeEntity');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the entity's name, then the action's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -80462,6 +80581,16 @@ export class MJEntityFieldPermissionEntity extends BaseEntity<MJEntityFieldPermi
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the entity field's entity, then the entity field's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -146003,6 +146132,16 @@ export class MJTaskDependencyEntity extends BaseEntity<MJTaskDependencyEntityTyp
     get DependsOnTask(): string | null {
         return this.Get('DependsOnTask');
     }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the task's name, then the depends on task's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
+    }
 }
 
 
@@ -151954,6 +152093,16 @@ export class MJTestSuiteTestEntity extends BaseEntity<MJTestSuiteTestEntityType>
     */
     get Test(): string | null {
         return this.Get('Test');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the suite's name, then the test's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 
@@ -161747,6 +161896,16 @@ export class MJUserRoleEntity extends BaseEntity<MJUserRoleEntityType> {
     */
     get Role(): string | null {
         return this.Get('Role');
+    }
+
+    /**
+    * * Field Name: RecordName
+    * * Display Name: Record Name
+    * * SQL Data Type: nvarchar(450)
+    * * Description: Record name: the user's name, then the role's name. Built by CodeGen from this entity's RecordNameTemplate.
+    */
+    get RecordName(): string | null {
+        return this.Get('RecordName');
     }
 }
 

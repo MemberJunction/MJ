@@ -21,6 +21,7 @@ function mockProvider(
                 Name: name,
                 ID: `id-${name}`,
                 FieldLevelSecurityApplies: fieldSecurityApplies,
+                EffectiveReadFieldSecurityApplies: fieldSecurityApplies,
                 EnableFieldLevelSecurity: fieldSecurityApplies,
                 EncryptedFields: [],
                 ParentChain: [],
@@ -32,6 +33,7 @@ function mockProvider(
                     IsPrimaryKey: false,
                 })),
                 GetDeniedReadFields: (u: UserInfo) => (u.ID === 'restricted-user' ? deniedSet : new Set<string>()),
+                GetEffectiveDeniedReadFields: (u: UserInfo) => (u.ID === 'restricted-user' ? deniedSet : new Set<string>()),
                 GetUserPermisions: () => ({
                     CanRead: permissions[name],
                     CanCreate: false,

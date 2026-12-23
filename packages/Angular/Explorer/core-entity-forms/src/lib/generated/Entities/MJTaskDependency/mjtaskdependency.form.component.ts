@@ -18,6 +18,7 @@ export class MJTaskDependencyFormComponent extends BaseFormComponent {
             { sectionKey: 'taskReference', sectionName: 'Task Reference', isExpanded: true },
             { sectionKey: 'dependencyLink', sectionName: 'Dependency Link', isExpanded: true },
             { sectionKey: 'dependencyLogic', sectionName: 'Dependency Logic', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

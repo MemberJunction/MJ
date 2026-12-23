@@ -489,10 +489,16 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       expect(runAIPromptSpy).toHaveBeenCalledTimes(2);
     });
 
-    it('P1 #1 (FLS fail-closed): ignores shared ActiveConfig.cachedLabels, scrubs denied fields from LLM prompt, skips shared configChanged emit, and keys Tier-2 cache by user + FLS policy hash', async () => {
+    it.each<'field-security' | 'record-name-template'>(['field-security', 'record-name-template'])('P1 #1 (%s fail-closed): ignores shared ActiveConfig.cachedLabels, scrubs denied fields from LLM prompt, skips shared configChanged emit, and keys Tier-2 cache by user + FLS policy hash', async (kind) => {
       const entity = makeClusterEntity();
-      Object.defineProperty(entity, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
-      entity.GetDeniedReadFields = () => new Set(['description']);
+      if (kind === 'field-security') {
+        Object.defineProperty(entity, 'FieldLevelSecurityApplies', { get: () => true, configurable: true });
+        entity.GetDeniedReadFields = () => new Set(['description']);
+      } else {
+        // A record-name template column withheld from the user (D-11): field security stays off.
+        Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+        entity.GetRecordNameWithheldFields = () => new Set(['description']);
+      }
 
       const pointsWithSecret: ClusterPoint[] = SAMPLE_POINTS.map((p, i) => ({
         ...p,
@@ -554,6 +560,47 @@ describe('ClusterViewRendererComponent (DOM)', () => {
       const savedKey = setSettingSpy.mock.calls[0][0];
       expect(savedKey).toContain('u-1');
       expect(savedKey).toContain(fingerprint);
+    });
+
+    it('fails closed on shared cachedLabels for an entity with a record-name template surface even when nothing is withheld from this user (D-11)', async () => {
+      const entity = makeClusterEntity();
+      Object.defineProperty(entity, 'HasRecordNameWithheldFieldsSurface', { get: () => true, configurable: true });
+      entity.GetRecordNameWithheldFields = () => new Set<string>();
+
+      const { gqlProvider, runAIPromptSpy } = stubPipeline();
+      vi.spyOn(ClusteringService.prototype, 'RunClustering').mockResolvedValue({
+        Points: SAMPLE_POINTS,
+        Clusters: [
+          { Id: 0, Label: 'Cluster 1', Color: '#5b8def', MemberCount: 3 },
+          { Id: 1, Label: 'Cluster 2', Color: '#34d399', MemberCount: 3 },
+        ],
+        Metrics: { SilhouetteScore: 0.72, ClusterCount: 2, ComputationTimeMs: 10, RecordCount: 6, OutlierCount: 0 },
+        Config: { ...DefaultClusterConfig(), EntityName: 'Accounts', EntityDocumentID: SAMPLE_DOC_ID, K: 2 },
+      });
+      const sharedCache: ClusterLabelCache = {
+        fingerprint: ComputeClusterMembershipFingerprint('kmeans', 2, SAMPLE_DOC_ID, SAMPLE_POINTS),
+        updatedAt: '2026-12-12T20:00:00.000Z',
+        labels: [
+          { clusterId: 0, label: 'Labels Computed By Another Reader', isUserEdited: false },
+          { clusterId: 1, label: 'More Labels From Another Reader', isUserEdited: false },
+        ],
+      };
+
+      const fixture = renderComponentFixture(ClusterViewRendererComponent, {
+        imports: [ClusteringModule],
+        setup: (c) => {
+          c.Provider = gqlProvider;
+          c.entity = entity;
+          c.config = { algorithm: 'kmeans', k: 2, nameClusters: true, cachedLabels: sharedCache };
+        },
+      });
+      const emittedConfigs = capture<Record<string, unknown>>(fixture.componentInstance.configChanged);
+
+      await flushClustering();
+      fixture.detectChanges();
+
+      expect(runAIPromptSpy).toHaveBeenCalledTimes(1);
+      expect(emittedConfigs).toHaveLength(0);
     });
 
     it('P1 #3a: destroying component mid-LLM-request cancels stale persist (0 configChanged emits and 0 UserInfoEngine writes)', async () => {

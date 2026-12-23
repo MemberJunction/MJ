@@ -149,6 +149,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         Reason: 'Connects a UI reader over the wire: needs MJ_API_KEY for a running MJAPI.'
     },
     {
+        CheckId: 'record-name-templates.RNT6',
+        Gate: 'credentials',
+        Reason: 'Exercises GetEntityRecordNames and restricted principals over GraphQL: needs MJ_API_KEY for a running MJAPI.'
+    },
+    {
         CheckId: 'storage.ST8',
         Gate: 'credentials',
         Reason: 'Creates a fixture storage account whose MJ: Credentials row is field-encrypted: needs a field-encryption key, which the deterministic lane does not configure.'

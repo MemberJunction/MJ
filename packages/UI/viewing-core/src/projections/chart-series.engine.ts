@@ -396,7 +396,7 @@ export class ChartSeriesEngine {
     entityInfo?: EntityInfo | null,
     user?: UserInfo | null
   ): ChartProjection {
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>();
     const fieldsToCheck = [
       config.CategoryField,
       config.ValueField,

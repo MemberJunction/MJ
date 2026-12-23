@@ -84,11 +84,11 @@ export function ParseConversationAnchorMetadata(
  * Deterministic Field-Level Security (FLS) gate for anchored conversations.
  *
  * Returns `true` when the conversation must be hidden from `user` because:
- * 1. `entityInfo.FieldLevelSecurityApplies` is `true`, AND
- * 2. Either:
- *    - `anchorType === 'Field'` and `anchorKey` is in `entityInfo.GetDeniedReadFields(user)`, OR
- *    - `anchorMetadata.fieldName` is in `entityInfo.GetDeniedReadFields(user)`, OR
- *    - Any field listed in `anchorMetadata.restrictedFields` is in `entityInfo.GetDeniedReadFields(user)`.
+ * 1. `entityInfo.EffectiveReadFieldSecurityApplies` is `true`, AND
+ * 2. Either (the denied set includes record-name template columns withheld from `user`):
+ *    - `anchorType === 'Field'` and `anchorKey` is in `entityInfo.GetEffectiveDeniedReadFields(user)`, OR
+ *    - `anchorMetadata.fieldName` is in `entityInfo.GetEffectiveDeniedReadFields(user)`, OR
+ *    - Any field listed in `anchorMetadata.restrictedFields` is in `entityInfo.GetEffectiveDeniedReadFields(user)`.
  *
  * Runs in O(1) memory with zero database or LLM calls on the read path.
  */
@@ -103,10 +103,10 @@ export function IsConversationHiddenByFieldSecurity(
         return false;
     }
     // fls-guard: filter anchored conversations referencing restricted fields
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return false;
     }
-    const denied = entityInfo.GetDeniedReadFields(user);
+    const denied = entityInfo.GetEffectiveDeniedReadFields(user);
     if (denied.size === 0) {
         return false;
     }

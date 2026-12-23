@@ -45,6 +45,8 @@ function createReadOnlyProvider(entities: EntityFixture[]): DatabaseProviderBase
             GetUserPermisions: () => ({ CanRead: e.canRead ?? true }),
             GetEffectiveRowFilterWhereClause: () => e.rowFilter ?? '',
             GetDeniedReadFields: () => new Set<string>(e.deniedFields ?? []),
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: () => new Set<string>(e.deniedFields ?? []),
         })),
     } as unknown as DatabaseProviderBase;
 }

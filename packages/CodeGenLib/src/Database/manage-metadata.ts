@@ -12,7 +12,7 @@ import { QueryParameterProcessor, type QueryTemplateInput } from '@memberjunctio
 // and the SS code path silently fails.
 import './providers/sqlserver/SQLServerCodeGenProvider';
 import { configInfo, DbPlatform, EntityPermission, GetSettingValue, MjCoreSchema, OutputDir, ResolveAdditionalSchemaInfoPath } from '../Config/config';
-import { ApplicationInfo, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
+import { ApplicationInfo, RecordNameTemplate, type RecordNameViewColumn, RecordNameViewSources, CodeNameFromString, EntityFieldExtendedType, EntityFieldInfo, EntityInfo, type EntityConfigurableAtCreationAttribute, ExternalDataSourceReadRouter, ExternalSchemaObject, ExtractActualDefaultValue, FieldCategoryInfo, LogError, LogStatus, Metadata, ParseEntityConfiguration, ResolveTrackUserAuditColumns, ResolveUserAuditColumnsNullable, RunQuerySQLFilterManager, SeverityType, UserInfo, type IEntityConfiguration } from "@memberjunction/core";
 import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from "@memberjunction/core-entities";
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
@@ -36,7 +36,8 @@ import {
 } from "./search-guardrails";
 import { MapExternalNativeTypeToMJ } from "../Misc/externalTypeMapping";
 import { SQLParser } from "@memberjunction/sql-parser";
-import { createDisplayName, EscapeSQLString, generatePluralName, IndexByUUID, MJGlobal, NormalizeUUID, RegisterClass, ResolveSingleEntityResourceTarget, SafeJSONParse, stripTrailingChars, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { createDisplayName, EscapeSQLString, generatePluralName, IndexByUUID, MJGlobal, NormalizeUUID, RegisterClass, ResolveSingleEntityResourceTarget, SafeJSONParse, stripTrailingChars, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
+import { RecordNameTemplateCodeGen, type RecordNameFieldRow, type RecordNameFieldSyncInput, type RecordNameFieldSyncPlan, type RecordNameTemplateFailure, type RecordNameTemplateProblem } from "./recordNameTemplateCodeGen";
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 
 import * as fs from 'fs';
@@ -334,6 +335,12 @@ export interface VirtualEntityConfig {
    PrimaryKey?: string[];
    /** Optional soft foreign key definitions for the virtual entity */
    ForeignKeys?: SoftFKFieldConfig[];
+   /**
+    * The virtual entity's record-name template, synced compare-first on every run (D-25). Absent
+    * leaves the stored value alone; `null` or blank clears it. Only a virtual entity the config
+    * declares may get a template from config (D-3).
+    */
+   RecordNameTemplate?: string | null;
 }
 
 /**
@@ -370,6 +377,9 @@ export interface ISARelationshipConfig {
    /** Optional schema name for table-name lookups (defaults to MJ core schema if not provided) */
    SchemaName?: string;
 }
+
+/** Namespace of the deterministic `EntitySetting` IDs CodeGen writes. */
+const ENTITY_SETTING_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
 /**
  * Configuration for setting arbitrary Entity-table attributes on a specific entity,
@@ -729,6 +739,20 @@ export class ManageMetadataBase {
     * Used by getNewEntityNameRule() to resolve prefix/suffix from DB metadata.
     */
    private static _schemaInfoRecords: SchemaInfoRecord[] = [];
+
+   /**
+    * Misplaced record-name template configuration found by this run's metadata pass (D-3), handed
+    * to the record-name pre-flight (D-23), which fails the run on any entry. Reset by
+    * {@link ManageMetadata}.
+    */
+   public static RecordNameTemplatePlacementProblems: RecordNameTemplateProblem[] = [];
+
+   /**
+    * Names of entities the orphan-field prune must skip, because their view failed to execute in
+    * the current SQL pass and still has its previous columns (D-23). Set by the SQL pass around its
+    * field sync and cleared after it; empty otherwise.
+    */
+   public static FieldPruneExcludedEntityNames: string[] = [];
 
    private static _newEntityList: string[] = [];
    /**
@@ -1146,7 +1170,20 @@ export class ManageMetadataBase {
          Description: (ve.Description as string) || undefined,
          PrimaryKey: Array.isArray(ve.PrimaryKey) ? (ve.PrimaryKey as string[]) : undefined,
          ForeignKeys: Array.isArray(ve.ForeignKeys) ? (ve.ForeignKeys as SoftFKFieldConfig[]) : undefined,
+         ...ManageMetadataBase.recordNameTemplateConfigValue(ve),
       }));
+   }
+
+   /**
+    * `{ RecordNameTemplate }` when the VirtualEntities entry sets the key (a string, or `null` to
+    * clear), `{}` when it is absent so the stored value is left alone.
+    */
+   private static recordNameTemplateConfigValue(ve: Record<string, unknown>): Pick<VirtualEntityConfig, 'RecordNameTemplate'> {
+      if (!Object.prototype.hasOwnProperty.call(ve, 'RecordNameTemplate')) {
+         return {};
+      }
+      const value = ve.RecordNameTemplate;
+      return { RecordNameTemplate: typeof value === 'string' ? value : null };
    }
 
    /**
@@ -2314,6 +2351,30 @@ export class ManageMetadataBase {
    }
 
    /**
+    * The `RecordNameTemplate` an `Entities[]` entry sets: the text, or null to clear it (blank counts
+    * as null). `undefined` when the entry has no such key, or when it is refused: templates of core
+    * entities come only from core metadata (D-3), and the value must be text. A refusal is a placement
+    * problem that fails the record-name pre-flight; the entry's other attributes still apply.
+    */
+   protected configuredRecordNameTemplate(ec: EntityConfig): string | null | undefined {
+      const value = ec.RecordNameTemplate;
+      if (value === undefined) {
+         return undefined;
+      }
+      const isCore = ec.SchemaName.trim().toLowerCase() === MjCoreSchema().trim().toLowerCase();
+      if (!isCore && (value === null || typeof value === 'string')) {
+         return value?.trim() ? value : null;
+      }
+      const reason = isCore
+         ? `which is not allowed for a core entity. Set it in the entity's own metadata.`
+         : `which must be text, or null to clear it.`;
+      const message = `additionalSchemaInfo Entities[] entry "${ec.SchemaName}.${ec.BaseTable}" sets RecordNameTemplate, ${reason}`;
+      logError(`    > Entities config: ${message}`);
+      ManageMetadataBase.RecordNameTemplatePlacementProblems.push({ EntityName: `${ec.SchemaName}.${ec.BaseTable}`, Path: '', Reason: 'Placement', Message: message });
+      return undefined;
+   }
+
+   /**
     * Processes Entity attribute configurations from the additionalSchemaInfo config.
     * For each entry in the top-level "Entities" array, looks up the entity by
     * BaseTable + SchemaName and applies any declared attribute updates to the Entity table.
@@ -2330,15 +2391,20 @@ export class ManageMetadataBase {
       let updatedCount = 0;
       const schema = MjCoreSchema();
       // AutoAddPermissions is a creation-time option, not an Entity column (see resolveCreationTimeAutoAddPermissions).
-      const reservedKeys = new Set(['BaseTable', 'SchemaName', 'AutoAddPermissions']);
+      // RecordNameTemplate has its own rules (see configuredRecordNameTemplate).
+      const reservedKeys = new Set(['BaseTable', 'SchemaName', 'AutoAddPermissions', 'RecordNameTemplate']);
 
       for (const ec of entityConfigs) {
+         const template = this.configuredRecordNameTemplate(ec);
          if (!this.isSchemaInScope(ec.SchemaName, excludeSchemas)) {
             continue;
          }
          try {
             // Collect the attribute columns to update (everything except BaseTable/SchemaName)
             const attrs = Object.entries(ec).filter(([key]) => !reservedKeys.has(key));
+            if (template !== undefined) {
+               attrs.push(['RecordNameTemplate', template]);
+            }
             if (attrs.length === 0) {
                logStatus(`    > Entities config: "${ec.SchemaName}.${ec.BaseTable}" has no attributes to set — skipping`);
                continue;
@@ -2381,7 +2447,7 @@ export class ManageMetadataBase {
                } else if (typeof value === 'string') {
                   const curStr = curVal === null || curVal === undefined ? '' : String(curVal);
                   differs = curStr !== value;
-                  litVal = `'${value.replace(/'/g, "''")}'`;
+                  litVal = this.textLit(value);
                } else if (value === null) {
                   differs = curVal !== null && curVal !== undefined;
                   litVal = 'NULL';
@@ -3333,6 +3399,7 @@ export class ManageMetadataBase {
     */
    public async ManageMetadata(pool: CodeGenConnection, currentUser: UserInfo): Promise<boolean> {
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      ManageMetadataBase.RecordNameTemplatePlacementProblems = [];
       // Auto-exclude platform-specific system schemas.
       // We mutate configInfo.excludeSchemas directly so that all downstream code
       // (including createExcludeTablesAndSchemasFilter) picks up the exclusions.
@@ -6189,17 +6256,243 @@ export class ManageMetadataBase {
    }
 
    /**
+    * Syncs `VirtualEntities[].RecordNameTemplate` to each declared virtual entity, compare-first:
+    * an entry without the key is left alone, and an UPDATE is written only when the stored value
+    * differs (D-25). Blank or `null` clears the template.
+    */
+   protected async applyVirtualEntityRecordNameTemplates(pool: CodeGenConnection, excludeSchemas: string[]): Promise<{ success: boolean; writeCount: number }> {
+      const config = ManageMetadataBase.GetSoftPKFKConfig();
+      const entries = (config ? this.extractVirtualEntitiesFromConfig(config) : [])
+         .filter(ve => ve.RecordNameTemplate !== undefined && this.isSchemaInScope(this.resolveVirtualEntitySchema(ve), excludeSchemas));
+      let writeCount = 0;
+      let success = true;
+      for (const ve of entries) {
+         try {
+            if (await this.syncVirtualEntityRecordNameTemplate(pool, ve)) {
+               writeCount++;
+            }
+         } catch (e) {
+            logError(`   Error syncing RecordNameTemplate for virtual entity "${this.resolveVirtualEntitySchema(ve)}.${ve.ViewName}": ${e instanceof Error ? e.message : String(e)}`);
+            success = false;
+         }
+      }
+      return { success, writeCount };
+   }
+
+   /** Writes one virtual entity's configured template when it differs from the stored one. Returns whether it wrote. */
+   protected async syncVirtualEntityRecordNameTemplate(pool: CodeGenConnection, ve: VirtualEntityConfig): Promise<boolean> {
+      const schema = this.resolveVirtualEntitySchema(ve);
+      const result = await this.runQueryWithParams(pool, `
+            ${this.selectTop(1, `${this.qi('ID')}, ${this.qi('Name')}, ${this.qi('RecordNameTemplate')}`,
+               `FROM ${this.qs(MjCoreSchema(), 'Entity')}
+            WHERE ${this.qi('BaseTable')} = @BaseTable AND ${this.qi('SchemaName')} = @SchemaName AND ${this.qi('VirtualEntity')} = ${this.boolLit(true)}`)}
+         `,
+         { 'BaseTable': ve.ViewName, 'SchemaName': schema });
+      if (result.recordset.length === 0) {
+         logError(`   VirtualEntities config: virtual entity for "${schema}.${ve.ViewName}" not found; its RecordNameTemplate was not applied`);
+         return false;
+      }
+      const row = result.recordset[0] as { ID: string; Name: string; RecordNameTemplate: string | null };
+      const wanted = ve.RecordNameTemplate && ve.RecordNameTemplate.trim().length > 0 ? ve.RecordNameTemplate : null;
+      const current = row.RecordNameTemplate && row.RecordNameTemplate.trim().length > 0 ? row.RecordNameTemplate : null;
+      if (wanted === current) {
+         return false;
+      }
+      const sql = `UPDATE ${this.qs(MjCoreSchema(), 'Entity')}
+                   SET ${this.qi(EntityInfo.UpdatedAtFieldName)} = ${this.utcNow()}, ${this.qi('RecordNameTemplate')} = ${wanted === null ? 'NULL' : this.textLit(wanted)}
+                   WHERE ${this.qi('ID')} = '${row.ID}'`;
+      await this.logSQLAndExecute(pool, sql, `Set RecordNameTemplate on virtual entity "${row.Name}" from additionalSchemaInfo`);
+      logStatus(`   VirtualEntities config: ${wanted === null ? 'cleared' : 'set'} RecordNameTemplate on "${row.Name}"`);
+      return true;
+   }
+
+   /**
+    * The D-25 RecordName field sync, compare-first, over the entities of `entities` whose base view
+    * CodeGen writes and that have a template or a leftover template field. Where the view emits the
+    * template column, its field is created when missing and pinned as the name field, read-only,
+    * out of user search, with a generated description while CodeGen owns it; other
+    * auto-managed name fields are cleared. The field of a cleared template is deleted once its
+    * column is gone. Entities in `viewFailedEntityNames` are skipped. A template entity whose view
+    * lacks the column is returned as a failure and nothing of it is deleted.
+    */
+   public async SyncRecordNameTemplateFields(
+      pool: CodeGenConnection,
+      entities: EntityInfo[],
+      viewFailedEntityNames: ReadonlySet<string>,
+      excludeSchemas: string[],
+      currentUser: UserInfo
+   ): Promise<{ Success: boolean; Failures: RecordNameTemplateFailure[] }> {
+      const candidates = entities.filter(e => this.isSchemaInScope(e.SchemaName, excludeSchemas) && RecordNameTemplateCodeGen.IsViewOwnedByCodeGen(e) &&
+         (e.HasRecordNameTemplate || e.Fields.some(f => RecordNameTemplateCodeGen.IsLeftoverTemplateField(e, f))));
+      if (candidates.length === 0) {
+         return { Success: true, Failures: [] };
+      }
+      try {
+         const lookup = RecordNameTemplateCodeGen.CreateLookup(new Metadata().Entities); // global-provider-ok: codegen runs offline against a single provider
+         let plan = RecordNameTemplateCodeGen.PlanFieldSync(await this.loadRecordNameFieldSyncInputs(pool, candidates, viewFailedEntityNames), lookup);
+         if (plan.MissingFieldEntityNames.length > 0) {
+            // The view gained the column this run but pass 2 did not create its field (the entity was
+            // outside its filter): create it now, scoped, then plan again.
+            await this.ManageEntityFields(pool, excludeSchemas, true, true, currentUser, true, true, [...plan.MissingFieldEntityNames]);
+            plan = RecordNameTemplateCodeGen.PlanFieldSync(await this.loadRecordNameFieldSyncInputs(pool, candidates, viewFailedEntityNames), lookup);
+         }
+         const failures: RecordNameTemplateFailure[] = [...plan.Failures, ...plan.MissingFieldEntityNames.map(name => ({
+            EntityName: name,
+            Cause: 'the generated view has the template column but no EntityField row could be created for it',
+         }))];
+         return { Success: await this.applyRecordNameFieldSyncPlan(pool, plan, excludeSchemas), Failures: failures };
+      } catch (e) {
+         logError(`Error syncing RecordName template fields: ${e instanceof Error ? e.message : String(e)}`);
+         return { Success: false, Failures: [] };
+      }
+   }
+
+   /**
+    * Stores, for each of `entities` whose base view CodeGen just wrote, what the view's record-name
+    * columns read ({@link RecordNameViewSources}), compare-first: a new or changed record is written,
+    * and one whose view no longer has such a column is deleted. Read security withholds the columns by
+    * this record until the next run, so an entity in `viewFailedEntityNames`, which still has its old
+    * view, keeps its old record.
+    */
+   public async SyncRecordNameViewSources(
+      pool: CodeGenConnection,
+      entities: EntityInfo[],
+      viewFailedEntityNames: ReadonlySet<string>,
+      excludeSchemas: string[]
+   ): Promise<{ Success: boolean; Failures: RecordNameTemplateFailure[] }> {
+      const built = entities.filter(e => this.isSchemaInScope(e.SchemaName, excludeSchemas) && RecordNameTemplateCodeGen.IsViewOwnedByCodeGen(e) && !viewFailedEntityNames.has(e.Name));
+      const failures: RecordNameTemplateFailure[] = [];
+      if (built.length === 0) {
+         return { Success: true, Failures: failures };
+      }
+      try {
+         const stored = await this.loadRecordNameViewSources(pool);
+         const lookup = RecordNameTemplateCodeGen.CreateLookup(new Metadata().Entities); // global-provider-ok: codegen runs offline against a single provider
+         for (const entity of built) {
+            let columns: RecordNameViewColumn[];
+            try {
+               columns = RecordNameTemplateCodeGen.ViewSourceColumns(entity, lookup);
+            } catch (e) {
+               failures.push({ EntityName: entity.Name, Cause: `what its record-name columns read could not be recorded: ${e instanceof Error ? e.message : String(e)}` });
+               continue;
+            }
+            const sql = this.recordNameViewSourcesSQL(entity.ID, columns.length > 0 ? RecordNameViewSources.Serialize(columns) : null, stored.Get(entity.ID) ?? null);
+            if (sql) {
+               await this.logSQLAndExecute(pool, sql, `Record what the record-name columns of "${entity.Name}" read`);
+            }
+         }
+         return { Success: true, Failures: failures };
+      } catch (e) {
+         logError(`Error recording what record-name columns read: ${e instanceof Error ? e.message : String(e)}`);
+         return { Success: false, Failures: failures };
+      }
+   }
+
+   private async loadRecordNameViewSources(pool: CodeGenConnection): Promise<UUIDMap<string>> {
+      const result = await this.runQuery(pool, `SELECT ${this.qi('EntityID')}, ${this.qi('Value')} FROM ${this.qs(MjCoreSchema(), 'EntitySetting')} WHERE ${this.qi('Name')} = '${RecordNameViewSources.SettingName}'`);
+      return new UUIDMap<string>((result.recordset as CodeGenQueryRow[]).map((r): [string, string] => [String(r.EntityID), String(r.Value ?? '')]));
+   }
+
+   /** The statement that takes an entity's record from `stored` to `wanted`, or null when they match. */
+   private recordNameViewSourcesSQL(entityID: string, wanted: string | null, stored: string | null): string | null {
+      if (wanted === stored) {
+         return null;
+      }
+      const table = this.qs(MjCoreSchema(), 'EntitySetting');
+      const where = `${this.qi('EntityID')} = '${entityID}' AND ${this.qi('Name')} = '${RecordNameViewSources.SettingName}'`;
+      if (wanted === null) {
+         return `DELETE FROM ${table} WHERE ${where}`;
+      }
+      if (stored !== null) {
+         return `UPDATE ${table} SET ${this.qi('Value')} = ${this.textLit(wanted)}, ${this.qi(EntityInfo.UpdatedAtFieldName)} = ${this.utcNow()} WHERE ${where}`;
+      }
+      const id = uuidv5(`${entityID.toLowerCase()}|${RecordNameViewSources.SettingName}`, ENTITY_SETTING_NAMESPACE);
+      return this.conditionalInsert(`SELECT 1 FROM ${table} WHERE ${where}`,
+         `INSERT INTO ${table} (${['ID', 'EntityID', 'Name', 'Value', EntityInfo.CreatedAtFieldName, EntityInfo.UpdatedAtFieldName].map(c => this.qi(c)).join(', ')})
+          VALUES ('${id}', '${entityID}', '${RecordNameViewSources.SettingName}', ${this.textLit(wanted)}, ${this.utcNow()}, ${this.utcNow()})`);
+   }
+
+   /** Reads the current EntityField rows and view columns of `entities` for the D-25 plan. */
+   protected async loadRecordNameFieldSyncInputs(pool: CodeGenConnection, entities: EntityInfo[], viewFailedEntityNames: ReadonlySet<string>): Promise<RecordNameFieldSyncInput[]> {
+      const idList = entities.map(e => `'${e.ID}'`).join(', ');
+      const fieldResult = await this.runQuery(pool, `SELECT ${['ID', 'EntityID', 'Name', 'IsVirtual', 'IsNameField', 'AutoUpdateIsNameField', 'AllowUpdateAPI', 'IncludeInUserSearchAPI', 'AutoUpdateDescription', 'Description'].map(c => this.qi(c)).join(', ')}
+         FROM ${this.qs(MjCoreSchema(), 'EntityField')} WHERE ${this.qi('EntityID')} IN (${idList})`);
+      const viewFilter = entities.map(e => `(LOWER(c.table_schema) = ${this.dialect.QuoteStringLiteral(e.SchemaName.toLowerCase())} AND LOWER(c.table_name) = ${this.dialect.QuoteStringLiteral(e.GeneratedViewName.toLowerCase())})`).join(' OR ');
+      const columnResult = await this.runQuery(pool, `SELECT c.table_schema AS schema_name, c.table_name AS view_name, c.column_name AS column_name FROM information_schema.columns c WHERE ${viewFilter}`);
+      const fieldsByEntity = new UUIDMap<RecordNameFieldRow[]>();
+      for (const row of fieldResult.recordset as CodeGenQueryRow[]) {
+         const entityID = String(row.EntityID);
+         const list = fieldsByEntity.Get(entityID) ?? [];
+         list.push(ManageMetadataBase.recordNameFieldRowFrom(row));
+         fieldsByEntity.Set(entityID, list);
+      }
+      const columnsByView = new Map<string, Set<string>>();
+      for (const row of columnResult.recordset as CodeGenQueryRow[]) {
+         const key = `${String(row.schema_name)}.${String(row.view_name)}`.toLowerCase();
+         const set = columnsByView.get(key) ?? new Set<string>();
+         set.add(String(row.column_name).toLowerCase());
+         columnsByView.set(key, set);
+      }
+      return entities.map(e => ({
+         Entity: e,
+         Fields: fieldsByEntity.Get(e.ID) ?? [],
+         ViewColumns: columnsByView.get(`${e.SchemaName}.${e.GeneratedViewName}`.toLowerCase()) ?? new Set<string>(),
+         ViewFailed: viewFailedEntityNames.has(e.Name),
+      }));
+   }
+
+   private static recordNameFieldRowFrom(row: CodeGenQueryRow): RecordNameFieldRow {
+      const bool = (v: unknown): boolean => v === true || v === 1 || v === '1' || v === 'true';
+      return {
+         ID: String(row.ID),
+         Name: String(row.Name),
+         IsVirtual: bool(row.IsVirtual),
+         IsNameField: bool(row.IsNameField),
+         AutoUpdateIsNameField: bool(row.AutoUpdateIsNameField),
+         AllowUpdateAPI: bool(row.AllowUpdateAPI),
+         IncludeInUserSearchAPI: bool(row.IncludeInUserSearchAPI),
+         AutoUpdateDescription: bool(row.AutoUpdateDescription),
+         Description: row.Description === null || row.Description === undefined ? null : String(row.Description),
+      };
+   }
+
+   /** Writes the plan's field updates and deletes the leftover fields, through the logged path. */
+   protected async applyRecordNameFieldSyncPlan(pool: CodeGenConnection, plan: RecordNameFieldSyncPlan, excludeSchemas: string[]): Promise<boolean> {
+      for (const update of plan.Updates) {
+         const sets = update.Assignments.map(a => `${this.qi(a.Column)} = ${typeof a.Value === 'boolean' ? this.boolLit(a.Value) : this.textLit(a.Value)}`);
+         sets.unshift(`${this.qi(EntityInfo.UpdatedAtFieldName)} = ${this.utcNow()}`);
+         const sql = `UPDATE ${this.qs(MjCoreSchema(), 'EntityField')} SET ${sets.join(', ')} WHERE ${this.qi('ID')} = '${update.FieldID}'`;
+         await this.logSQLAndExecute(pool, sql, `RecordName field sync: ${update.EntityName}.${update.FieldName}`);
+         logStatus(`   RecordName field sync: ${update.EntityName}.${update.FieldName} → ${update.Assignments.map(a => a.Column).join(', ')}`);
+      }
+      if (plan.DeleteLeftoverFieldEntityIDs.length === 0) {
+         return true;
+      }
+      const prune = await this.deleteUnneededEntityFields(pool, excludeSchemas, [...plan.DeleteLeftoverFieldEntityIDs]);
+      return prune.success;
+   }
+
+   /** A string literal for the platform, `N`-prefixed on SQL Server when it holds non-ASCII text. */
+   protected textLit(value: string): string {
+      return `${this.dialect.StringLiteralPrefix(value)}${this.dialect.QuoteStringLiteral(value)}`;
+   }
+
+   /**
     * Applies the VirtualEntities keys, then refreshes metadata and rebuilds relationships when a key
     * changed. Runs on every CodeGen run, right after the view-column sync.
     */
    protected async applyConfiguredVirtualEntityKeys(pool: CodeGenConnection, excludeSchemas: string[], md: Metadata): Promise<boolean> {
+      const templates = await this.applyVirtualEntityRecordNameTemplates(pool, excludeSchemas);
       const { success, writeCount } = await this.applyVirtualEntitySoftKeys(pool, excludeSchemas);
       if (!success) {
          logError('   Error applying soft PK/FK configuration for virtual entities');
          return false;
       }
       if (writeCount === 0) {
-         return true;
+         if (templates.writeCount > 0) {
+            await md.Refresh();
+         }
+         return templates.success;
       }
       await md.Refresh();
       logStatus('   Managing virtual-entity relationships...');
@@ -6207,7 +6500,7 @@ export class ManageMetadataBase {
          logError('   Error managing virtual-entity relationships');
          return false;
       }
-      return true;
+      return templates.success;
    }
 
    /**
@@ -8324,6 +8617,12 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
     */
    protected async deleteUnneededEntityFields(pool: CodeGenConnection, excludeSchemas: string[], entityIDs?: string[]): Promise<{ success: boolean; prunedEntityNames: string[] }> {
       try   {
+         const requestedScope = entityIDs;
+         entityIDs = this.applyFieldPruneExclusions(entityIDs);
+         if (requestedScope !== entityIDs && entityIDs !== undefined && entityIDs.length === 0) {
+            // Every entity in scope is excluded; an empty list would make the routine prune unscoped.
+            return { success: true, prunedEntityNames: [] };
+         }
          // One SP call regardless of scope: pass the entire entity ID list as a comma-delimited
          // string (mirrors the @ExcludedSchemaNames pattern). The SP fans the list out into
          // a table variable via STRING_SPLIT and filters once. Avoids both per-entity
@@ -8359,6 +8658,21 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
          logError(`Error deleting unneeded entity fields: ${e instanceof Error ? e.message : String(e)}`);
          return { success: false, prunedEntityNames: [] };
       }
+   }
+
+   /**
+    * Removes {@link FieldPruneExcludedEntityNames} from a prune scope. An unscoped prune with
+    * exclusions becomes a prune scoped to every other entity in metadata.
+    */
+   protected applyFieldPruneExclusions(entityIDs: string[] | undefined): string[] | undefined {
+      const excludedNames = ManageMetadataBase.FieldPruneExcludedEntityNames;
+      if (excludedNames.length === 0) {
+         return entityIDs;
+      }
+      const excludedIDs = new UUIDSet(this.resolveEntityNamesToIDs(excludedNames));
+      const scope = entityIDs ?? new Metadata().Entities.map(e => e.ID); // global-provider-ok: codegen runs offline against a single provider
+      logStatus(`      Orphan-field prune skips ${excludedNames.length} entit${excludedNames.length === 1 ? 'y' : 'ies'} whose view failed this run: ${excludedNames.join(', ')}`);
+      return scope.filter(id => !excludedIDs.Has(id));
    }
 
    /**
@@ -12283,8 +12597,6 @@ WHERE
       _entityName?: string
    ): Promise<void> {
       if (!categoryInfo || Object.keys(categoryInfo).length === 0) return;
-
-      const ENTITY_SETTING_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
 
       // Upsert FieldCategoryInfo (new format)
       const checkNewSQL = `SELECT ${this.qi('ID')}, ${this.qi('Value')} FROM ${this.qs(MjCoreSchema(), 'EntitySetting')} WHERE ${this.qi('EntityID')} = '${entityId}' AND ${this.qi('Name')} = 'FieldCategoryInfo'`;
