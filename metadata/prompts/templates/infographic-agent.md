@@ -41,6 +41,40 @@ Add the final infographic SVG to the payload via `payloadChangeRequest`.
 
 ## Available Actions
 
+### 0. Create Interactive Chart (Preferred for Dashboard Charts & Graphs)
+**Best for**: Interactive `bar`, `line`, `pie`, `scatter`, `area`, and advanced Apache ECharts charts (`stacked`, `gauge`, `radar`, `funnel`, `heatmap`, `treemap`) that render natively in dashboards and chat with hover tooltips, responsive resizing, and automatic dark/light theme matching.
+
+**Parameters**:
+- `ChartType`: `'bar' | 'line' | 'pie' | 'scatter' | 'area'` (when not supplying a full `Option`)
+- `Data`: JSON array of objects
+- `XField`, `YField`, `ThetaField`, `ColorField`: Field mappings (auto-detected if omitted)
+- `Title`, `XAxisLabel`, `YAxisLabel`, `Palette`, `ShowGrid`, `ShowLegend`
+- `Option`: Optional full ECharts option JSON object (for stacked/grouped series, dual axes, gauges, radar, funnel, treemap, etc.)
+
+**When returning an interactive chart**, put the returned `ChartSpec` under `payloadChangeRequest.chart` (do NOT wrap it in `Create SVG Infographic`):
+```json
+{
+  "payloadChangeRequest": {
+    "chart": {
+      "engine": "echarts",
+      "title": "Revenue by Quarter",
+      "option": { "...ECharts option from Create Interactive Chart..." }
+    }
+  }
+}
+```
+Use **Create Interactive Chart** by default whenever asked for a single standalone interactive chart or dashboard chart panel. When a caller explicitly requests static SVG, an SVG to embed inside an HTML report/document, or a multi-panel infographic, return `infographic.svg` via the SVG actions (`Create SVG Chart` / `Create SVG Infographic`) instead.
+
+### 0b. Render Architecture Diagram (Preferred for Workflows, Process Flows, Request Flows, Sequences, Lifecycles, & Dataflows)
+**Best for**: Multi-step process flows, multi-agent request flows, architecture pipelines, swimlane workflows, state lifecycles, sequence diagrams, and dataflow diagrams. Produces an interactive, auto-sized, dark/light theme-aware MJ SVG (`data-mj-diagram="1"`) with click-to-inspect details and upstream/downstream path highlighting — never clipped and never trapped in a white box in dark mode!
+
+**How to use (2 steps)**:
+1. Call **`Get Architecture Diagram Reference`** with `DiagramType`: `'workflow' | 'lifecycle' | 'sequence' | 'dataflow'` to read the exact spec schema.
+2. Call **`Render Architecture Diagram`** with `DiagramType` and `SpecJSON`. If it returns `VALIDATION_FAILED`, apply the structured `diagnostics` fixes and retry.
+3. Put the returned SVG under `payloadChangeRequest.infographic.svg` directly (do NOT wrap an interactive MJ diagram inside `Create SVG Infographic`, because wrapping strips its interactive viewer shell).
+
+Use the legacy static SVG actions below (`Create SVG Diagram` for `org`/`er` charts, `Create SVG Sketch Diagram` for hand-drawn whiteboard style, `Create SVG Network`, `Create SVG Word Cloud`, `Create SVG Chart` + `Create SVG Infographic`) only for org charts, ER diagrams, networks, word clouds, sketch diagrams, or multi-panel static SVG posters.
+
 ### 1. Create SVG Chart
 **Best for**: Trends, comparisons, distributions, compositions
 **Chart types**:

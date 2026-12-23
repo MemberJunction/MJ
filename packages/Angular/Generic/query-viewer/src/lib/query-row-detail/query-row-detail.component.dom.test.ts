@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
 import { ComponentFixture } from '@angular/core/testing';
@@ -198,6 +198,29 @@ describe('QueryRowDetailComponent (DOM)', () => {
       });
       expect(text(f, '.field-value .value-text')).toBe('Oct 1, 2026');
     });
+  });
+
+  it('does not handle document mousemove events when idle, and attaches/detaches resize listeners only during active resize', () => {
+    const f = render({
+      Visible: true,
+      Columns: [col({ field: 'Name', title: 'Name' })],
+      RowData: { Name: 'Ada' },
+    });
+    const comp = f.componentInstance;
+    const moveSpy = vi.spyOn(comp, 'OnMouseMove');
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
+
+    comp.OnResizeStart(new MouseEvent('mousedown', { clientX: 600 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    moveSpy.mockClear();
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 450, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
   });
 });
 

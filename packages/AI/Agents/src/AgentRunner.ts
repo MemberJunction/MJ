@@ -25,6 +25,7 @@ import { FormatUserFacingPauseMessage } from './helpers/limits/PauseMessageForma
 import { ResolveConversationAgentPreset, AgentPresetSource } from '@memberjunction/ai-engine-base';
 import { PlanArtifactTarget, IsKnownArtifactBehavior, ArtifactTargetPlan } from './artifact-target-plan';
 import { CheckExistingOutputLinksOnConversationPath, SerializeCanonicalJson } from './artifact-reuse-path';
+import { ResolvePayloadArtifactTypeID, SerializePayloadForArtifactType } from './payload-artifact-extractors';
 import { PersistArtifactWithVersionResilient, RecordArtifactFailureOnDetail, SaveEntityWithTransientRetry } from './artifact-save-retry';
 import { GetArtifactLiveContentReaderHook } from './artifact-presence-locator';
 import { CreateAgentInstance } from './agent-instance';
@@ -2232,8 +2233,10 @@ export class AgentRunner {
                 }
             }
 
-            // Serialize the payload canonically once — used for both dedup check and version creation
-            const serializedContent = SerializeCanonicalJson(payload);
+            const resolvedArtifactTypeId =
+                artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider);
+            const { SerializedContent: serializedContent, ChartTitle: chartTitle } =
+                SerializePayloadForArtifactType(payload, resolvedArtifactTypeId);
 
             // Identical content creates no new version. Inside a conversation the existing version
             // is linked to this reply instead; outside one there is nothing to link.
@@ -2265,7 +2268,7 @@ export class AgentRunner {
             // Preview plugins match on the version's MIME type; without it their contentType arm never
             // fires for payload artifacts (#4597).
             version.MimeType = await this.ResolvePayloadVersionMimeType(
-                artifactTypeId ?? await this.GetArtifactTypeIDForArtifact(artifactId, contextUser, provider),
+                resolvedArtifactTypeId,
                 contextUser
             );
 
@@ -2281,7 +2284,7 @@ export class AgentRunner {
                 ? (payloadRecord.synthesis as AgentRunnerJsonObject)
                 : undefined;
             const payloadName = AgentRunner.safeDirectiveText(
-                payloadRecord?.title ?? payloadRecord?.name ?? payloadRecord?.savedQueryName ?? reportRecord?.name,
+                payloadRecord?.title ?? payloadRecord?.name ?? payloadRecord?.savedQueryName ?? reportRecord?.name ?? chartTitle,
                 AgentRunner.ARTIFACT_NAME_MAX_LENGTH
             );
             const payloadDescription = AgentRunner.safeDirectiveText(
@@ -2876,9 +2879,17 @@ export class AgentRunner {
             ? (payloadObj.report as AgentRunnerJsonObject)
             : undefined;
         const hasReportHtml = typeof reportObj?.html === 'string' && reportObj.html.trim().length > 0;
-        artifact.TypeID = payloadArtifactTypeID
-            || (agent ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID) : undefined)
-            || (hasReportHtml ? AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID : AgentRunner.JSON_ARTIFACT_TYPE_ID);
+        const agentDefaultTypeId = agent
+            ? (SafeResolveEffectiveAgentProperties(agent)?.DefaultArtifactTypeID ?? agent.DefaultArtifactTypeID)
+            : undefined;
+        artifact.TypeID = ResolvePayloadArtifactTypeID(
+            payloadObj,
+            payloadArtifactTypeID,
+            agentDefaultTypeId,
+            hasReportHtml,
+            AgentRunner.RESEARCH_CONTENT_ARTIFACT_TYPE_ID,
+            AgentRunner.JSON_ARTIFACT_TYPE_ID
+        );
 
         artifact.UserID = contextUser.ID;
         artifact.EnvironmentID = (contextUser as UserInfoWithEnvironment).EnvironmentID || MJEnvironmentEntityExtended.DefaultEnvironmentID;

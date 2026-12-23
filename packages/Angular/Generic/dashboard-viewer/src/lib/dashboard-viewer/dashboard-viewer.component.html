@@ -151,10 +151,7 @@
                [style.grid-column]="EffectiveCardGridColumn(placement)"
                [style.grid-row]="EffectiveCardGridRow(placement)"
                [style.height.px]="EffectiveCardHeightPx(placement)"
-               (pointerdown)="OnCardDragPointerDown($event, placement)"
-               (pointermove)="OnCardDragPointerMove($event)"
-               (pointerup)="OnCardDragPointerUp($event)"
-               (pointercancel)="OnCardDragPointerCancel($event)">
+               (pointerdown)="OnCardDragPointerDown($event, placement)">
 
           <!-- Direct-manipulation tactile Customize overlay chrome (lifts card gently on canvas) -->
           @if (IsEditing) {

@@ -1,7 +1,7 @@
 <!-- Query Viewer Component -->
 <div class="query-viewer-container">
   <!-- Header bar when query is loaded -->
-  @if (QueryInfo) {
+  @if (QueryInfo && ShowHeader) {
     <div class="query-header">
       <div class="query-info">
         <h3 class="query-name">{{ QueryInfo.Name }}</h3>
@@ -33,13 +33,32 @@
           </button>
         }
         <!-- Execution stats -->
-        @if (ExecutionTimeMs !== null) {
+        @if (ShowExecutionMetadata && ExecutionTimeMs !== null) {
           <span class="execution-stats">
             <i class="fa-solid fa-clock"></i>
             {{ ExecutionTimeMs }}ms
           </span>
         }
       </div>
+    </div>
+  } @else if (QueryInfo && !ShowHeader && ((HasParameters && ShowToolbar) || (ShowExecutionMetadata && ExecutionTimeMs !== null))) {
+    <div class="query-header-compact-params">
+      @if (HasParameters && ShowToolbar) {
+        <button
+          (click)="OpenParametersPanel()"
+          [disabled]="IsLoading"
+          class="btn btn-secondary btn-compact-params"
+          title="Edit parameters">
+          <i class="fa-solid fa-sliders"></i>
+          Parameters
+        </button>
+      }
+      @if (ShowExecutionMetadata && ExecutionTimeMs !== null) {
+        <span class="execution-stats">
+          <i class="fa-solid fa-clock"></i>
+          {{ ExecutionTimeMs }}ms
+        </span>
+      }
     </div>
   }
 

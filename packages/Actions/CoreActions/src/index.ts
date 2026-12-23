@@ -184,6 +184,7 @@ export * from './custom/lists';
 
 // Visualization Actions
 export * from './custom/visualization/create-svg-chart.action';
+export * from './custom/visualization/create-interactive-chart.action';
 export * from './custom/visualization/create-svg-diagram.action';
 export * from './custom/visualization/create-svg-word-cloud.action';
 export * from './custom/visualization/create-svg-network.action';
@@ -222,6 +223,9 @@ export * from './custom/meetings';
 
 // User View Actions
 export * from './custom/views';
+
+// Dashboard Actions
+export * from './custom/dashboards';
 
 
 

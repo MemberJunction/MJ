@@ -153,6 +153,36 @@ export function MovePanel(
 }
 
 /**
+ * Exchanges two panels in place without altering container topology, parent rows/columns,
+ * tab order, or percentage split sizes.
+ */
+export function SwapPanels(
+    layout: GoldenLayoutConfigLike | null | undefined,
+    panelIdA: string,
+    panelIdB: string,
+): GoldenLayoutConfigLike {
+    if (!panelIdA?.trim() || !panelIdB?.trim()) {
+        throw new LayoutEditError('Both panelIdA and panelIdB are required.');
+    }
+    if (panelIdA === panelIdB) {
+        throw new LayoutEditError('Cannot swap a panel with itself.');
+    }
+    const copy = cloneLayout(layout);
+    const nodeA = findComponent(copy.root, panelIdA);
+    if (!nodeA?.componentState) throw new LayoutEditError(`Panel "${panelIdA}" is not in the layout.`);
+    const nodeB = findComponent(copy.root, panelIdB);
+    if (!nodeB?.componentState) throw new LayoutEditError(`Panel "${panelIdB}" is not in the layout.`);
+
+    const stateA = nodeA.componentState;
+    const titleA = nodeA.title;
+    nodeA.componentState = nodeB.componentState;
+    nodeA.title = nodeB.title;
+    nodeB.componentState = stateA;
+    nodeB.title = titleA;
+    return copy;
+}
+
+/**
  * The layout with the panel resized along its nearest shared row/column container.
  */
 export function ResizePanel(

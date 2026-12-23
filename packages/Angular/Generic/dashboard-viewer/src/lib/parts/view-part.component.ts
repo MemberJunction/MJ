@@ -4,7 +4,7 @@ import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
 import { EntityInfo, IMetadataProvider, PropertyValue } from '@memberjunction/core';
 import { MJUserViewEntityExtended, UserViewEngine } from '@memberjunction/core-entities';
-import { RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
+import { EntityViewerConfig, RecordSelectedEvent, RecordOpenedEvent, ViewRelatedRecordNavigation } from '@memberjunction/ng-entity-viewer';
 import { PartInputProblemMessage, PartInputResolution, RECORD_SELECTED_EVENT } from '../models/dashboard-properties';
 import { ViewPartInterface } from '../models/dashboard-part-interfaces';
 
@@ -60,6 +60,7 @@ import { ViewPartInterface } from '../models/dashboard-part-interfaces';
               [Provider]="Provider"
               [Entity]="entityInfo"
               [ViewEntity]="viewEntity"
+              [Config]="ViewerConfig"
               [Properties]="ViewPropertyValues"
               (RecordSelected)="onRecordSelected($event)"
               (RecordOpened)="onRecordOpened($event)"
@@ -167,6 +168,9 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
      */
     public ViewPropertyValues: Record<string, PropertyValue> | null = null;
 
+    /** Viewer chrome configuration passed to `<mj-entity-viewer>`. Uses embedded compact chrome when `config.compact === true`. */
+    public ViewerConfig: Partial<EntityViewerConfig> = {};
+
     /** True while the part shows a problem with its mappings rather than a load error. */
     private showingInputProblem = false;
 
@@ -237,6 +241,17 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
             }
 
             if (!this.applyViewInputs()) return;
+            this.ViewerConfig = config?.['compact'] === true
+                ? {
+                    chrome: 'embedded',
+                    gridShowToolbar: false,
+                    showFilter: false,
+                    showViewModeToggle: false,
+                    showRecordCount: false,
+                    showPagination: false,
+                    pageSize: 50,
+                }
+                : {};
             this.HasView = true;
             this.setLoading(false);
         } catch (error) {

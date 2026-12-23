@@ -834,13 +834,14 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (18 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -2004,6 +2005,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -2039,11 +2041,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AIAgentFormPolicy,
     AIPromptCategoryHierarchyPanel,
     ActionCategoryHierarchyPanel,
-    AgentCapabilitiesPanel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    AgentCapabilitiesPanel,
     AgentGovernancePanel,
     AgentGuardrailsPayloadPanel,
     AgentKnowledgeMemoryPanel,
@@ -2243,11 +2245,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HealthObservatoryComponent,
     HomeApplication,
     HomeDashboardComponent,
-    HomeNotificationsSummaryWidgetComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HomeNotificationsSummaryWidgetComponent,
     HomePinnedShortcutsWidgetComponent,
     HomeQuickAccessWidgetComponent,
     IntegrationActiveOpsWidgetComponent,
@@ -2364,7 +2366,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1100;
+export const CLASS_REGISTRATIONS_COUNT = 1101;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

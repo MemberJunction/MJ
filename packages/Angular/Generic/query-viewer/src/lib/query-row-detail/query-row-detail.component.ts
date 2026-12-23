@@ -130,6 +130,9 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
     public IsResizing: boolean = false;
     public HideEmptyFields: boolean = true;
 
+    private resizeListenersAttached = false;
+    private readonly boundMouseMove = (event: MouseEvent): void => this.OnMouseMove(event);
+    private readonly boundMouseUp = (): void => this.OnMouseUp();
     private destroy$ = new Subject<void>();
     private widthPersistSubject = new Subject<number>();
     private minWidth = 300;
@@ -154,6 +157,7 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
     }
 
     ngOnDestroy(): void {
+        this.detachResizeListeners();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -403,6 +407,7 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
         this.IsResizing = true;
         document.body.style.cursor = 'ew-resize';
         document.body.style.userSelect = 'none';
+        this.attachResizeListeners();
     }
 
     /** @deprecated Use {@link OnResizeStart}. */
@@ -410,8 +415,7 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
       return this.OnResizeStart(event);
     }
 
-    @HostListener('document:mousemove', ['$event'])
-    onMouseMove(event: MouseEvent): void {
+    public OnMouseMove(event: MouseEvent): void {
         if (!this.IsResizing) return;
 
         const containerRect = this.elementRef.nativeElement.parentElement?.getBoundingClientRect();
@@ -422,14 +426,42 @@ export class QueryRowDetailComponent implements OnInit, OnDestroy {
         this.cdr.markForCheck();
     }
 
-    @HostListener('document:mouseup')
-    onMouseUp(): void {
+    /** @deprecated Use {@link OnMouseMove}. */
+    public onMouseMove(event: MouseEvent): void {
+        return this.OnMouseMove(event);
+    }
+
+    public OnMouseUp(): void {
         if (this.IsResizing) {
             this.IsResizing = false;
             document.body.style.cursor = '';
             document.body.style.userSelect = '';
             this.widthPersistSubject.next(this.PanelWidth);
         }
+        this.detachResizeListeners();
+    }
+
+    /** @deprecated Use {@link OnMouseUp}. */
+    public onMouseUp(): void {
+        return this.OnMouseUp();
+    }
+
+    private attachResizeListeners(): void {
+        if (this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.addEventListener('mousemove', this.boundMouseMove);
+        document.addEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = true;
+    }
+
+    private detachResizeListeners(): void {
+        if (!this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.removeEventListener('mousemove', this.boundMouseMove);
+        document.removeEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = false;
     }
 
     // ========================================

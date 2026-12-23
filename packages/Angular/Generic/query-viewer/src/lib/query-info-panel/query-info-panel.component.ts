@@ -6,8 +6,7 @@ import {
     ChangeDetectorRef,
     ChangeDetectionStrategy,
     OnInit,
-    OnDestroy,
-    HostListener
+    OnDestroy
 } from '@angular/core';
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
@@ -90,6 +89,9 @@ export class QueryInfoPanelComponent extends BaseAngularComponent implements OnI
     public ExpandedSections: Set<string> = new Set(['overview', 'fields']);
 
     private isResizing: boolean = false;
+    private resizeListenersAttached: boolean = false;
+    private readonly boundMouseMove = (event: MouseEvent): void => this.OnMouseMove(event);
+    private readonly boundMouseUp = (): void => this.OnMouseUp();
     private destroy$ = new Subject<void>();
     private widthPersistSubject = new Subject<number>();
 
@@ -109,6 +111,7 @@ export class QueryInfoPanelComponent extends BaseAngularComponent implements OnI
     }
 
     ngOnDestroy(): void {
+        this.detachResizeListeners();
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -182,9 +185,9 @@ export class QueryInfoPanelComponent extends BaseAngularComponent implements OnI
     public OnResizeStart(event: MouseEvent): void {
         event.preventDefault();
         this.isResizing = true;
+        this.attachResizeListeners();
     }
 
-    @HostListener('document:mousemove', ['$event'])
     OnMouseMove(event: MouseEvent): void {
         if (!this.isResizing) return;
 
@@ -194,9 +197,27 @@ export class QueryInfoPanelComponent extends BaseAngularComponent implements OnI
         this.cdr.markForCheck();
     }
 
-    @HostListener('document:mouseup')
     OnMouseUp(): void {
         this.isResizing = false;
+        this.detachResizeListeners();
+    }
+
+    private attachResizeListeners(): void {
+        if (this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.addEventListener('mousemove', this.boundMouseMove);
+        document.addEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = true;
+    }
+
+    private detachResizeListeners(): void {
+        if (!this.resizeListenersAttached || typeof document === 'undefined') {
+            return;
+        }
+        document.removeEventListener('mousemove', this.boundMouseMove);
+        document.removeEventListener('mouseup', this.boundMouseUp);
+        this.resizeListenersAttached = false;
     }
 
     // ========================================

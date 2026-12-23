@@ -127,6 +127,7 @@ vi.mock('../guards/dashboard-authorization', () => ({
 vi.mock('@memberjunction/ng-conversations', () => ({
   RealtimeSessionService: class { static double = doubles.realtime; },
   ArtifactPermissionService: class { static double = doubles.artifactPermissions; },
+  UICommandHandlerService: class { static double = { ActionableCommandRequested: new Subject() }; },
 }));
 
 /**
@@ -138,6 +139,7 @@ vi.mock('@memberjunction/conversations-runtime', () => ({
     static FALLBACK_AGENT_NAME = 'Sage';
     Resolve = doubles.resolveAgent;
   },
+  ConversationsRuntime: { Instance: { Streaming: { Initialize: () => undefined, CompletionEvents$: new Subject() } } },
 }));
 
 vi.mock('@memberjunction/core-entities', () => ({
@@ -885,6 +887,7 @@ describe('DashboardResource agent awareness', () => {
       'AddPanel',
       'RemovePanel',
       'MovePanel',
+      'SwapPanels',
       'ResizePanel',
       'UpdatePanelSettings',
       'GetDashboardScreenshot',

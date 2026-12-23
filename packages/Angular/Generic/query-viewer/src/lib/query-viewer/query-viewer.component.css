@@ -25,6 +25,25 @@
     flex-shrink: 0;
 }
 
+.query-header-compact-params {
+    display: flex;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 6px 10px;
+    background: var(--mj-bg-surface);
+    border-bottom: 1px solid var(--mj-border-subtle);
+    flex-shrink: 0;
+}
+
+.btn-compact-params {
+    font-size: 12px;
+    padding: 3px 10px;
+}
+
+.btn-compact-params i {
+    margin-right: 6px;
+}
+
 .query-info {
     display: flex;
     flex-direction: column;

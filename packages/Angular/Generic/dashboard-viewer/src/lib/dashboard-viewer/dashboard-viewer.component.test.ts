@@ -1585,4 +1585,62 @@ describe('DashboardViewerComponent properties, mappings and wires', () => {
     expect(config && 'Wires' in config).toBe(false);
     expect(viewer.HasUnsavedChanges).toBe(true);
   });
+
+  it('attaches window/document interaction listeners only while dragging or resizing and removes them on end', async () => {
+    const addedWin = new Set<string>();
+    const addedDoc = new Set<string>();
+    const fakeWindow = {
+      addEventListener: vi.fn((type: string) => addedWin.add(type)),
+      removeEventListener: vi.fn((type: string) => addedWin.delete(type)),
+    };
+    const fakeDocument = {
+      addEventListener: vi.fn((type: string) => addedDoc.add(type)),
+      removeEventListener: vi.fn((type: string) => addedDoc.delete(type)),
+    };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    try {
+      const { DashboardViewerComponent } = await import('./dashboard-viewer.component');
+      const viewer = new DashboardViewerComponent(
+        { detectChanges: vi.fn(), markForCheck: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      const priv = viewer as unknown as {
+        DraggingPlacementId: string | null;
+        ResizingPlacementId: string | null;
+        syncActiveInteractionListeners: () => void;
+      };
+
+      // Idle: no global window/document listeners attached
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Drag starts: global listeners attach
+      priv.DraggingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      expect(addedWin.has('pointerup')).toBe(true);
+      expect(addedWin.has('pointercancel')).toBe(true);
+      expect(addedWin.has('blur')).toBe(true);
+      expect(addedDoc.has('keydown')).toBe(true);
+
+      // Drag ends via window blur: all global listeners detach
+      viewer.OnWindowBlur();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Resize starts and component destroys: all global listeners detach
+      priv.ResizingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      viewer.ngOnDestroy();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

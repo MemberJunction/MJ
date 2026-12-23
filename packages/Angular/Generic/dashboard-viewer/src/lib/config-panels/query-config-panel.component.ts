@@ -86,7 +86,8 @@ export class QueryConfigPanelComponent extends BaseConfigPanel {
     public set autoRefreshSeconds(value) {
       this.AutoRefreshSeconds = value;
     }
-    public ShowExecutionMetadata = true;
+    public ShowExecutionMetadata = false;
+    private preservedShowHeader: boolean | undefined = undefined;
 
     /** @deprecated Use {@link ShowExecutionMetadata}. */
     public get showExecutionMetadata() {
@@ -163,7 +164,8 @@ export class QueryConfigPanelComponent extends BaseConfigPanel {
             this.ShowParameterControls = (config['showParameterControls'] as boolean) ?? true;
             this.ParameterLayout = (config['parameterLayout'] as 'header' | 'sidebar' | 'dialog') || 'header';
             this.AutoRefreshSeconds = (config['autoRefreshSeconds'] as number) || 0;
-            this.ShowExecutionMetadata = (config['showExecutionMetadata'] as boolean) ?? true;
+            this.ShowExecutionMetadata = (config['showExecutionMetadata'] as boolean) ?? false;
+            this.preservedShowHeader = typeof config['showHeader'] === 'boolean' ? config['showHeader'] : undefined;
         } else {
             // Defaults for new Query panel
             this.QueryId = '';
@@ -171,7 +173,8 @@ export class QueryConfigPanelComponent extends BaseConfigPanel {
             this.ShowParameterControls = true;
             this.ParameterLayout = 'header';
             this.AutoRefreshSeconds = 0;
-            this.ShowExecutionMetadata = true;
+            this.ShowExecutionMetadata = false;
+            this.preservedShowHeader = undefined;
         }
 
         this.title = this.panel?.title || '';
@@ -188,7 +191,8 @@ export class QueryConfigPanelComponent extends BaseConfigPanel {
             showParameterControls: this.ShowParameterControls,
             parameterLayout: this.ParameterLayout,
             autoRefreshSeconds: this.AutoRefreshSeconds,
-            showExecutionMetadata: this.ShowExecutionMetadata
+            showExecutionMetadata: this.ShowExecutionMetadata,
+            ...(this.preservedShowHeader !== undefined ? { showHeader: this.preservedShowHeader } : {})
         };
     }
 

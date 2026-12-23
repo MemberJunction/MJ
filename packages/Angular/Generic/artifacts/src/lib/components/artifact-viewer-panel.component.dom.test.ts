@@ -32,6 +32,7 @@ class PluginViewerStub {
   @Input() IsHistoricalVersion = false;
   @Input() contentType = '';
   @Input() readonly = false;
+  @Input() ShowToolbar = true;
   @Input() VisibleVersionNumbers: ReadonlyArray<number> | null = null;
   @Input() PreVerifiedFrozenSnapshots: Record<string, PreVerifiedFrozenSnapshotEntry> | null = null;
   @Input('ViewMode') SyncViewMode: ArtifactViewerViewMode | null = null;

@@ -225,6 +225,7 @@ export class CreateSVGInfographicAction extends BaseAction {
             // Render panels
             currentY = gutterSize + headerHeight;
 
+            let panelIndex = 0;
             for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
                 const row = rows[rowIndex];
                 const rowHeight = rowHeights[rowIndex];
@@ -258,7 +259,7 @@ export class CreateSVGInfographicAction extends BaseAction {
 
                     // Parse and embed the panel SVG
                     try {
-                        const panelContent = this.embedSVG(panel.svg, panelActualWidth, rowHeight - panelTitleHeight, doc);
+                        const panelContent = this.embedSVG(panel.svg, panelActualWidth, rowHeight - panelTitleHeight, doc, `p${panelIndex++}`);
                         panelSVGGroup.appendChild(panelContent);
                     } catch (error) {
                         // If embedding fails, show error placeholder
@@ -320,18 +321,31 @@ export class CreateSVGInfographicAction extends BaseAction {
     }
 
     /**
-     * Extracts height from SVG string
+     * Extracts height from SVG string (supports viewBox-only SVGs and decimal dimensions)
      */
     private extractSVGHeight(svgString: string): number | null {
-        const heightMatch = svgString.match(/height="(\d+)"/);
-        return heightMatch ? parseInt(heightMatch[1]) : null;
+        const vbMatch = svgString.match(/viewBox="([^"]+)"/i);
+        if (vbMatch) {
+            const parts = vbMatch[1].trim().split(/[\s,]+/).map(Number);
+            if (parts.length === 4 && Number.isFinite(parts[3]) && parts[3] > 0) {
+                return Math.min(Math.ceil(parts[3]), 600);
+            }
+        }
+        const heightMatch = svgString.match(/height="([\d.]+)"/i);
+        if (heightMatch) {
+            const parsed = parseFloat(heightMatch[1]);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return Math.min(Math.ceil(parsed), 600);
+            }
+        }
+        return null;
     }
 
     /**
-     * Embeds an SVG string into the master document
+     * Embeds an SVG string into the master document as a nested `<svg>` preserving its exact `viewBox`
+     * and scoping internal element IDs so markers/gradients never collide across panels.
      */
-    private embedSVG(svgString: string, maxWidth: number, maxHeight: number, doc: Document): Element {
-        // Parse the SVG
+    private embedSVG(svgString: string, maxWidth: number, maxHeight: number, doc: Document, idPrefix: string): Element {
         const tempDOM = new JSDOM(svgString);
         const tempSVG = tempDOM.window.document.querySelector('svg');
 
@@ -339,35 +353,61 @@ export class CreateSVGInfographicAction extends BaseAction {
             throw new Error('Invalid SVG content');
         }
 
-        // Extract width and height
-        const width = parseFloat(tempSVG.getAttribute('width') || '400');
-        const height = parseFloat(tempSVG.getAttribute('height') || '300');
-
-        // Calculate scale to fit
-        const scaleX = maxWidth / width;
-        const scaleY = maxHeight / height;
-        const scale = Math.min(scaleX, scaleY, 1); // Don't scale up
-
-        const scaledWidth = width * scale;
-        const scaledHeight = height * scale;
-
-        // Create group to hold the embedded SVG
-        const ns = 'http://www.w3.org/2000/svg';
-        const group = doc.createElementNS(ns, 'g');
-
-        // Center the SVG if it's smaller than the available space
-        const offsetX = (maxWidth - scaledWidth) / 2;
-        const offsetY = (maxHeight - scaledHeight) / 2;
-
-        group.setAttribute('transform', `translate(${offsetX}, ${offsetY}) scale(${scale})`);
-
-        // Import all children from the temp SVG
-        for (const child of Array.from(tempSVG.children)) {
-            const importedNode = doc.importNode(child as Node, true);
-            group.appendChild(importedNode);
+        const rawViewBox = tempSVG.getAttribute('viewBox')?.trim();
+        let vbStr: string;
+        if (rawViewBox && rawViewBox.split(/[\s,]+/).length === 4) {
+            vbStr = rawViewBox;
+        } else {
+            const w = parseFloat(tempSVG.getAttribute('width') || '400') || 400;
+            const h = parseFloat(tempSVG.getAttribute('height') || '300') || 300;
+            vbStr = `0 0 ${w} ${h}`;
         }
 
-        return group;
+        // Prefix IDs inside this panel so multiple panels never collide on #arrow-end, clipPaths, etc.
+        const idMap = new Map<string, string>();
+        const idElements = Array.from(tempSVG.querySelectorAll('[id]')) as Element[];
+        for (const el of idElements) {
+            const oldId = el.getAttribute('id');
+            if (oldId) {
+                const newId = `${idPrefix}-${oldId}`;
+                idMap.set(oldId, newId);
+                el.setAttribute('id', newId);
+            }
+        }
+        if (idMap.size > 0) {
+            const allElements = Array.from(tempSVG.querySelectorAll('*')) as Element[];
+            for (const el of allElements) {
+                const attrs = Array.from(el.attributes) as Attr[];
+                for (const attr of attrs) {
+                    let val = attr.value;
+                    if (val.includes('url(#')) {
+                        val = val.replace(/url\(#([^)]+)\)/g, (m, ref) => (idMap.has(ref) ? `url(#${idMap.get(ref)})` : m));
+                        el.setAttribute(attr.name, val);
+                    } else if ((attr.name === 'href' || attr.name === 'xlink:href') && val.startsWith('#')) {
+                        const ref = val.slice(1);
+                        if (idMap.has(ref)) {
+                            el.setAttribute(attr.name, `#${idMap.get(ref)}`);
+                        }
+                    }
+                }
+            }
+        }
+
+        const ns = 'http://www.w3.org/2000/svg';
+        const nested = doc.createElementNS(ns, 'svg');
+        nested.setAttribute('x', '0');
+        nested.setAttribute('y', '0');
+        nested.setAttribute('width', String(maxWidth));
+        nested.setAttribute('height', String(maxHeight));
+        nested.setAttribute('viewBox', vbStr);
+        nested.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
+        for (const child of Array.from(tempSVG.children)) {
+            const importedNode = doc.importNode(child as Node, true);
+            nested.appendChild(importedNode);
+        }
+
+        return nested;
     }
 
     /**

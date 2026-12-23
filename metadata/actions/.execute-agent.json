@@ -21,7 +21,7 @@
     ],
     "fields": {
       "Name": "Execute Agent",
-      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns the AgentRunID, final payload, and full AgentResult. Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
+      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns AgentRunID, final payload, and full AgentResult; when PersistArtifacts is true (default false), also persists and returns created artifacts (ArtifactID, ArtifactVersionNumber, CreatedArtifacts). Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
       "DriverClass": "Execute Agent",
       "Type": "Custom",
       "Status": "Active",
@@ -215,6 +215,62 @@
           "sync": {
             "lastModified": "2026-08-05T18:34:35.617Z",
             "checksum": "4ac37cad6c4945d1f6d084cda8dbf4d057af0c1992e04c091983b254661a3469"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PersistArtifacts",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, saves the payload and file artifacts that the invoked agent produced and returns ArtifactID, ArtifactVersionNumber, and CreatedArtifacts. Default false: nothing is saved.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "39909077-26CF-44FE-9A1B-BAD564F8777C"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary MJ: Artifacts UUID created or updated by the executed agent, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAC49896-F67D-448F-9FA0-0424A294F741"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ArtifactVersionNumber",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Version number of the primary created artifact, if any.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8BA09FB7-C855-4E2B-87F6-D6FF3CAA4ADE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CreatedArtifacts",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Array of artifacts created or updated during the agent run ({ artifactId, versionId, versionNumber, name, typeName }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "DAF0F7E8-B05B-4723-AB51-56CD0305FAB5"
           }
         }
       ],

@@ -2231,4 +2231,72 @@ describe('DashboardViewerComponent Card Grid Mode (DOM)', () => {
             window.dispatchEvent(new Event('resize'));
         }
     });
+
+    it('does not invoke pointermove or keydown handlers while viewing a dashboard idle', async () => {
+        vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(DashboardEngine.Instance, 'DashboardPartTypes', 'get').mockReturnValue([]);
+
+        const dashboard = createDashboardEntity(
+            'dash-idle-perf',
+            'Idle Perf Board',
+            JSON.stringify({
+                layout: null,
+                layoutMode: 'card-grid',
+                settings: {
+                    theme: 'light',
+                    showHeaders: true,
+                    enablePopout: false,
+                    enableMaximize: false,
+                    enableDragDrop: true,
+                    enableResize: true,
+                },
+                cardGrid: {
+                    columns: 12,
+                    gapPx: 16,
+                    globalLayout: {
+                        placements: [
+                            {
+                                placementId: 'p-1',
+                                widgetRef: { compiledWidgetClassName: 'CardGridCompiledWidget' },
+                                title: 'Widget One',
+                                colSpan: 6,
+                                rowSpan: 1,
+                                order: 1,
+                            },
+                        ],
+                    },
+                },
+            }),
+        );
+
+        const fixture = RenderComponentFixture(DashboardViewerComponent, {
+            imports: [MJEmptyStateComponent, StubLoadingComponent, CardGridCompiledWidget],
+            declarations: [DashboardViewerComponent, DashboardBreadcrumbComponent, ComponentPartComponent],
+            inputs: {
+                ShowToolbar: false,
+                ShowBreadcrumb: false,
+                IsEditing: false,
+                Dashboard: dashboard,
+            },
+        });
+
+        await settle();
+        fixture.detectChanges();
+
+        const viewer = fixture.componentInstance;
+        const windowMoveSpy = vi.spyOn(viewer, 'OnWindowPointerMove');
+        const cardMoveSpy = vi.spyOn(viewer, 'OnCardDragPointerMove');
+        const keydownSpy = vi.spyOn(viewer, 'OnDocumentKeydown');
+
+        const card = fixture.nativeElement.querySelector('.card-grid-item[data-placement-id="p-1"]') as HTMLElement;
+        expect(card).not.toBeNull();
+
+        card.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, clientX: 120, clientY: 80, buttons: 0 }));
+        window.dispatchEvent(createPointerEvent('pointermove', { pointerId: 1, clientX: 130, clientY: 90, buttons: 0 }));
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+
+        expect(windowMoveSpy).not.toHaveBeenCalled();
+        expect(cardMoveSpy).not.toHaveBeenCalled();
+        expect(keydownSpy).not.toHaveBeenCalled();
+    });
 });

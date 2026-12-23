@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Dashboards Expert",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Assistant",
-      "Description": "Builds and changes the Config dashboard open in the user's tab through browser tools: reads the layout, finds artifacts, views and queries, adds, removes, moves, resizes and configures panels, and asks the user to confirm saves and pins. Works in text chat and voice. Layout and composition only; it does not edit what is inside a component.",
+      "Description": "Builds, updates, and composes Config dashboards in both Golden Layout and Card Grid modes. Works inside the AI pane of an open Config dashboard (live in-memory edits with user-confirmed save/pin, in text and voice) and directly from conversations or Sage handoffs (creating and updating dashboards on the server, discovering views, queries, artifacts, entities and components, and delegating to specialist agents to produce missing artifacts, queries, views or infographics).",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ExecutionOrder": 0,
@@ -12,6 +12,14 @@
       "ExposeAsAction": false,
       "InvocationMode": "Any",
       "IconClass": "fa-solid fa-table-cells-large",
+      "AgentTypePromptParams": {
+        "includeForEachDocs": false,
+        "includeWhileDocs": false,
+        "includeVariableRefsDocs": false,
+        "includeScratchpadDocs": true,
+        "includeMessageExpansionDocs": false,
+        "enableTaskGraphs": true
+      },
       "TypeConfiguration": {
         "realtime": {
           "modelPreference": "Gemini 3.8 Live"
@@ -33,6 +41,106 @@
           "sync": {
             "lastModified": "2026-10-13T19:00:05.650Z",
             "checksum": "ae22770f080850b647c8b44e1c97f2d74d582af35bc205f3f99024f2dd0f7bdb"
+          }
+        }
+      ],
+      "MJ: AI Agent Actions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Dashboard",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "91A4783B-1345-4B31-9D37-1D667F81DE7D"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update Dashboard",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "493BD75A-9CD8-4E18-913C-B7C7C3220A75"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Dashboard",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "99D8C69A-9D61-430A-AC6A-F80488870C45"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List Dashboards",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "0C79B0C1-54DA-466C-BB29-6E2C99AE97C0"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Search Dashboard Sources",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "8D2CBD0B-37BE-4B69-BE08-D47B79B4183F"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Find Candidate Agents",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "1A4229A4-A341-4C32-8B0C-43EA0FA624FC"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Execute Agent",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "FD799624-FC5F-4066-8646-A315C09F2E1C"
+          }
+        },
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List Workspace Artifacts",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "84B50CBF-3B4F-4915-A9A9-1544C931AB8D"
+          }
+        }
+      ],
+      "MJ: AI Agent Relationships": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "SubAgentID": "@lookup:MJ: AI Agents.Name=Infographic Agent",
+            "Status": "Active",
+            "SubAgentOutputMapping": {
+              "*": "visualizations"
+            },
+            "SubAgentContextPaths": [
+              "*"
+            ]
+          },
+          "primaryKey": {
+            "ID": "BB3055C9-4552-47A3-B2B8-DB258A454DFB"
           }
         }
       ]

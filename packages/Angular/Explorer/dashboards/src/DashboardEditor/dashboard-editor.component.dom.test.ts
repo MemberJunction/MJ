@@ -2434,4 +2434,28 @@ describe('DashboardEditorComponent properties and wires (DOM)', () => {
     expect(notify).toHaveBeenCalledWith(expect.stringContaining('"Gone"'), 'error', 5000);
     expect(editor.IsEditing).toBe(true);
   });
+
+  it('force-refreshes DashboardEngine when DashboardId is not yet in the client cache', async () => {
+    const serverCreated = createDashboard('dash-server-new', 'Server Created Board');
+    const engine = createEngine([], true);
+    engine.Config.mockImplementation(async (forceRefresh?: boolean) => {
+      if (forceRefresh && !engine.Dashboards.includes(serverCreated)) {
+        engine.Dashboards.push(serverCreated);
+      }
+    });
+    vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue(engine as unknown as DashboardEngine);
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: vi.fn() } as unknown as MJNotificationService);
+    const { viewer } = createViewer([revenuePanel()]);
+    const { module } = editorModule([viewer]);
+    const fixture = RenderComponentFixture(DashboardEditorComponent, {
+      ...module,
+      inputs: { Provider: CreateFakeProvider({ currentUser: { ID: USER_ID } }), DashboardId: 'dash-server-new' },
+    });
+    const loaded = Capture(fixture.componentInstance.Loaded);
+    await settle(fixture);
+
+    expect(engine.Config).toHaveBeenCalledWith(true, expect.anything(), expect.anything());
+    expect(loaded).toHaveLength(1);
+    expect(fixture.componentInstance.Dashboard?.ID).toBe('dash-server-new');
+  });
 });
