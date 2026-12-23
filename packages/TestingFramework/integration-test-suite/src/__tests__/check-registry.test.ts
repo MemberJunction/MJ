@@ -338,7 +338,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['task-graph-durable-retry', TaskGraphDurableRetryChecks, 3], // DR1-DR3 durable step retry across dispatcher instances (IT181)
         ['entity-actions', EntityActionChecks, 8], // EA1-EA8 the entity-action substrate end to end (IT75)
         ['fls-enforcement', FlsEnforcementChecks, 27], // FLS1-FLS27 field-level security against a live DB (IT90); FLS22/FLS23 cover the Record Changes payload projection, FLS24 record names, FLS25-FLS27 related rows, constraint errors and re-enable, FLS21 measures metadata-refresh cost
-        ['fls-lifecycle', FlsLifecycleChecks, 9], // LC1-LC9 FLS lifecycle + system-user guards, mutation tier (IT91)
+        ['fls-lifecycle', FlsLifecycleChecks, 10], // LC1-LC10 FLS lifecycle + system-user guards, mutation tier (IT91)
         ['fls-enforcement-client', FlsClientChecks, 6], // FC1-FC6 FLS over the wire via per-user API keys (IT92)
         ['fls-closeout', FlsCloseoutChecks, 20], // CO1-CO20 FLS close-out, server tier: object width, the clause gate, datasets, Record Changes by ViewID and full-width snapshots of restricted saves, config guards (CO14-CO16 mutation-gated), agent data sources, search projection, anchored record comments (IT133)
         ['fls-closeout-client', FlsCloseoutClientChecks, 9], // CW1-CW9 FLS close-out over the wire: client-input rejection (GraphQL, transaction groups, REST), transport projection, wire filter gate (IT134)
@@ -605,7 +605,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fls-closeout': 20,
         'fls-enforcement': 27,
         'fls-enforcement-client': 6,
-        'fls-lifecycle': 9,
+        'fls-lifecycle': 10,
         'form-contributions': 17,
         'fp-gate-c2-1': 6,
         'fp-gate-c2-2': 3,
@@ -1102,6 +1102,7 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'fls-closeout.CO15',
         'fls-closeout.CO16',
         'fls-lifecycle.LC1',
+        'fls-lifecycle.LC10',
         'fls-lifecycle.LC2',
         'fls-lifecycle.LC3',
         'fls-lifecycle.LC4',
