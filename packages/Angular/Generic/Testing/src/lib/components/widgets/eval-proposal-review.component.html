@@ -1,0 +1,239 @@
+@if (!Proposal) {
+  <mj-empty-state
+    Icon="fa-solid fa-code-compare"
+    Title="No Proposal Selected"
+    Message="Select an Eval Architect proposal from the queue to review its diff, PII-scrub proof, held-out safety status, and bound approval digest." />
+} @else {
+  <div class="epr-shell" [attr.data-proposal-id]="Proposal.Id">
+    <!-- Header -->
+    <div class="epr-header">
+      <div class="epr-title-block">
+        <div class="epr-title-row">
+          <h3 class="epr-title">
+            <i class="fa-solid fa-wand-magic-sparkles epr-title-icon"></i>
+            <span>{{ Proposal.Title }}</span>
+          </h3>
+          <span [class]="SeverityBadgeClass">{{ Proposal.Severity }}</span>
+          <span class="epr-badge epr-badge-muted">{{ Proposal.Kind }}</span>
+          <span class="epr-badge epr-badge-info">Cohort: {{ Proposal.TargetScope.TargetCohort }}</span>
+          @if (Proposal.TargetScope.TestId) {
+            <span class="epr-badge epr-badge-muted epr-mono">Test: {{ Proposal.TargetScope.TestId }}</span>
+          }
+          @if (Proposal.TargetScope.RubricId) {
+            <span class="epr-badge epr-badge-muted epr-mono">Rubric: {{ Proposal.TargetScope.RubricId }}</span>
+          }
+        </div>
+        <p class="epr-summary">{{ Proposal.Summary }}</p>
+      </div>
+
+      <div class="epr-view-controls">
+        <button
+          mjButton
+          [variant]="DiffLayout === 'side-by-side' ? 'secondary' : 'outline'"
+          size="sm"
+          (click)="SetDiffLayout('side-by-side')">
+          Side-by-Side
+        </button>
+        <button
+          mjButton
+          [variant]="DiffLayout === 'stacked' ? 'secondary' : 'outline'"
+          size="sm"
+          (click)="SetDiffLayout('stacked')">
+          Stacked
+        </button>
+        <button
+          mjButton
+          [variant]="WrapLines ? 'secondary' : 'outline'"
+          size="sm"
+          (click)="ToggleWrapLines()">
+          Wrap
+        </button>
+        <button
+          mjButton
+          [variant]="ShowEvidence ? 'secondary' : 'outline'"
+          size="sm"
+          (click)="ToggleShowEvidence()">
+          Evidence ({{ Proposal.Evidence.length }})
+        </button>
+      </div>
+    </div>
+
+    <!-- Safety, PII Scrub, Expiry & Digest Strip -->
+    <div class="epr-safety-strip" role="status" aria-label="Proposal safety and binding verification">
+      <div class="epr-pill" [class.epr-pill-pass]="IsHeldOutSafe" [class.epr-pill-fail]="!IsHeldOutSafe">
+        <i [class]="IsHeldOutSafe ? 'fa-solid fa-shield-halved' : 'fa-solid fa-triangle-exclamation'"></i>
+        <span>
+          @if (IsHeldOutSafe) {
+            HeldOut Safe (A:{{ Proposal.HeldOutSafety.CheckedCohortCounts.Active }}
+            / H:{{ Proposal.HeldOutSafety.CheckedCohortCounts.HeldOut }}
+            / C:{{ Proposal.HeldOutSafety.CheckedCohortCounts.Calibration }})
+          } @else {
+            HeldOut Risk Detected
+          }
+        </span>
+      </div>
+
+      <div class="epr-pill" [class.epr-pill-pass]="IsPiiVerifiedClean" [class.epr-pill-fail]="!IsPiiVerifiedClean">
+        <i [class]="IsPiiVerifiedClean ? 'fa-solid fa-user-shield' : 'fa-solid fa-ban'"></i>
+        <span>
+          @if (IsPiiVerifiedClean) {
+            PII Verified Clean ({{ Proposal.RedactionProof.RedactedCount }} redacted · {{ Proposal.RedactionProof.ProfileId }})
+          } @else {
+            PII Verification Failed
+          }
+        </span>
+      </div>
+
+      <div
+        class="epr-pill"
+        [class.epr-pill-pass]="!IsExpired && !IsClaimed"
+        [class.epr-pill-warn]="IsExpired"
+        [class.epr-pill-info]="IsClaimed">
+        <i [class]="IsClaimed ? 'fa-solid fa-lock' : (IsExpired ? 'fa-solid fa-clock' : 'fa-solid fa-hourglass-half')"></i>
+        <span>
+          @if (IsClaimed) {
+            Claimed (single-use consumed)
+          } @else if (IsExpired) {
+            Expired
+          } @else if (Proposal.ApprovalRequest) {
+            Expires {{ Proposal.ApprovalRequest.ExpiresAt | date:'short' }}
+          } @else {
+            Unbound Draft
+          }
+        </span>
+      </div>
+
+      <button
+        type="button"
+        class="epr-digest-btn"
+        [title]="'SHA-256: ' + Proposal.PayloadDigestSha256"
+        (click)="RequestCopyDigest()">
+        <i class="fa-solid fa-fingerprint"></i>
+        <span class="epr-mono">sha256:{{ DigestPreview }}</span>
+      </button>
+    </div>
+
+    @if (!IsHeldOutSafe && Proposal.HeldOutSafety.Reasons.length > 0) {
+      <div class="epr-alert epr-alert-error" role="alert">
+        <i class="fa-solid fa-triangle-exclamation"></i>
+        <div>
+          <strong>Approval Blocked — Held-Out Boundary Violation:</strong>
+          <ul class="epr-reason-list">
+            @for (reason of Proposal.HeldOutSafety.Reasons; track reason) {
+              <li>{{ reason }}</li>
+            }
+          </ul>
+        </div>
+      </div>
+    }
+
+    <!-- Side-by-Side / Stacked Diff -->
+    <div class="epr-diff-grid" [class.epr-diff-stacked]="DiffLayout === 'stacked'">
+      <section class="epr-diff-pane" aria-label="Current baseline">
+        <header class="epr-diff-header">
+          <span>Before</span>
+          <span class="epr-mono epr-muted">Baseline</span>
+        </header>
+        <pre class="epr-code" [class.epr-wrap]="WrapLines">{{ Proposal.Payload.BeforeJson }}</pre>
+      </section>
+
+      <section class="epr-diff-pane epr-diff-after" aria-label="Proposed change">
+        <header class="epr-diff-header">
+          <span>After</span>
+          <span class="epr-mono epr-muted">{{ Proposal.SourceAttribution.Origin }}</span>
+        </header>
+        <pre class="epr-code" [class.epr-wrap]="WrapLines">{{ Proposal.Payload.AfterJson }}</pre>
+      </section>
+    </div>
+
+    <!-- Provenance Evidence -->
+    @if (ShowEvidence && Proposal.Evidence.length > 0) {
+      <section class="epr-evidence" aria-label="Source provenance evidence">
+        <h4 class="epr-section-title">Provenance &amp; Rationale</h4>
+        <p class="epr-rationale">{{ Proposal.Rationale }}</p>
+        <ul class="epr-evidence-list">
+          @for (item of Proposal.Evidence; track item.SourceId) {
+            <li class="epr-evidence-row">
+              <span class="epr-badge epr-badge-muted">{{ item.SourceKind }}</span>
+              <span class="epr-mono epr-evidence-id">{{ item.SourceId }}</span>
+              <span class="epr-evidence-summary">{{ item.Summary }}</span>
+            </li>
+          }
+        </ul>
+      </section>
+    }
+
+    <!-- Explicit Human Confirmation Banner (MJ Convention: Confirm LEFT, Cancel RIGHT) -->
+    @if (PendingDecision) {
+      <div class="epr-confirm-bar" role="region" aria-label="Human confirmation">
+        <div class="epr-confirm-head">
+          <i class="fa-solid fa-user-check"></i>
+          <strong>{{ ConfirmationLabel }}</strong>
+        </div>
+        <label class="epr-notes-label">
+          <span>Review notes (optional)</span>
+          <textarea
+            class="epr-notes-input"
+            rows="2"
+            placeholder="Record rationale for audit history..."
+            [(ngModel)]="ReviewNotes"></textarea>
+        </label>
+        <div class="epr-confirm-actions">
+          <button
+            mjButton
+            [variant]="PendingDecision === 'Approve' ? 'success' : (PendingDecision === 'Reject' ? 'danger' : 'warning')"
+            size="sm"
+            (click)="ConfirmDecision()">
+            Confirm {{ PendingDecision }}
+          </button>
+          <button
+            mjButton
+            variant="outline"
+            size="sm"
+            (click)="CancelDecision()">
+            Cancel
+          </button>
+        </div>
+      </div>
+    } @else {
+      <!-- Action Footer -->
+      <div class="epr-footer">
+        <div class="epr-status-text">
+          Status: <strong>{{ Proposal.Status }}</strong>
+          @if (Proposal.ApprovalRequest) {
+            <span class="epr-mono epr-muted"> · {{ Proposal.ApprovalRequest.BindingToken }}</span>
+          }
+        </div>
+        <div class="epr-actions">
+          <button
+            mjButton
+            variant="success"
+            size="sm"
+            [disabled]="!CanApprove"
+            (click)="BeginDecision('Approve')">
+            <i class="fa-solid fa-check"></i>
+            Approve
+          </button>
+          <button
+            mjButton
+            variant="warning"
+            size="sm"
+            [disabled]="!CanRequestOrReject"
+            (click)="BeginDecision('RequestChanges')">
+            <i class="fa-solid fa-pen"></i>
+            Request Changes
+          </button>
+          <button
+            mjButton
+            variant="danger"
+            size="sm"
+            [disabled]="!CanRequestOrReject"
+            (click)="BeginDecision('Reject')">
+            <i class="fa-solid fa-xmark"></i>
+            Reject
+          </button>
+        </div>
+      </div>
+    }
+  </div>
+}

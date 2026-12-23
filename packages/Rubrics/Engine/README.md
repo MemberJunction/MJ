@@ -2,7 +2,8 @@
 
 Server evaluators for rubrics. An evaluator produces answers. `RubricScoring` in `@memberjunction/rubrics-base` is the only math.
 
-> **Start with the [Rubrics Guide](../../../guides/RUBRICS_GUIDE.md)** — the model, the five common tasks, tests, agents, and adopting rubrics in an application. This README is the package reference.
+> **Start with the [Rubrics Guide](../../../guides/RUBRICS_GUIDE.md)** — the model, the five common tasks, tests, agents, and adopting rubrics in an application. This README is the package reference.  
+> **Testing Integration:** Used by `RubricOracle` and `RubricCalibrationTestDriver` in [`@memberjunction/testing-engine`](../../TestingFramework/Engine/README.md) — see the [Testing Framework Guide](../../../guides/testing-framework/README.md), [Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md), and [`@memberjunction/rubrics-base`](../Base/README.md).
 
 
 ## Engine

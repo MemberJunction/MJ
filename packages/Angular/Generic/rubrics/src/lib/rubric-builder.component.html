@@ -14,7 +14,7 @@
           @if (PublishedLabel) {
             <button mjButton variant="outline" size="sm" type="button" [attr.aria-pressed]="Viewing === 'published'" (click)="ViewingChange.emit('published')">Published {{ PublishedLabel }}</button>
           }
-          <button mjButton variant="outline" size="sm" type="button" [attr.aria-pressed]="Viewing === 'draft'" (click)="ViewingChange.emit('draft')">Draft (next {{ NextVersion }})</button>
+          <button mjButton variant="outline" size="sm" type="button" [attr.aria-pressed]="Viewing === 'draft'" (click)="ViewingChange.emit('draft')">{{ NextVersion ? 'Draft (next ' + NextVersion + ')' : 'Draft' }}</button>
         </div>
         @if (ComputedBump) { <span class="pill-major"><i class="fa-solid fa-triangle-exclamation"></i> {{ ComputedBump }}</span> }
       </div>

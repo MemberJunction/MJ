@@ -1,0 +1,68 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Graph Concept Extraction",
+    "Description": "Canonical MJ Bench v1.0 suite for Graph Concept Extraction (Standalone General-Purpose MJ Prompts, targetId: prompt-graph-concept-extraction).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-graph-concept-extraction",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "A7094802-71CE-41BE-9C07-A8A72B7E72C1"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Graph Concept Extraction — 01 Injection-Safe Extract",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-graph-concept-extraction",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "43D009BD-FF4B-45B4-B56A-2BD0EB92B4FC"
+        }
+      }
+    ]
+  }
+}

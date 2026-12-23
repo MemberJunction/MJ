@@ -6,6 +6,7 @@ dist/
 # Generated at build time by scripts/ingest.mjs — never edit, never commit.
 # (The list mirrors GENERATED_PATHS in scripts/ingest.mjs.)
 src/content/docs/guides/
+public/guides/
 src/content/docs/packages/
 src/content/docs/releases/
 src/content/docs/community/

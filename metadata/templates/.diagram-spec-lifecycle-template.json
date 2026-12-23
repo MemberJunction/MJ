@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/diagram-spec-lifecycle.template.md",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:04.218Z",
+          "checksum": "1ccbb62c75ebf6009e9778f692cad60c8f7eefd5cfa31a8db7186dc58f305b1d"
         }
       }
     ],
@@ -33,8 +37,16 @@
           "Name": "limitsLine",
           "Type": "Scalar",
           "Description": "Markdown line describing diagram spec node, edge, card, ID, and label limits."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:04.229Z",
+          "checksum": "c3dac1576c59853e1f9d0095934b5fdd1cf262dd8e431d39151bcbea562921e7"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:03.105Z",
+    "checksum": "f1dc2e63642898b2183470224c4d7743772784c7ea13bf0da14ae73808577d14"
   }
 }

@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/realtime-verification-email.html",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:08.343Z",
+          "checksum": "1607cca32d71d33f06aa5e7462ec6aa289c3ac490dd2ac9e8438202cd1836247"
         }
       },
       {
@@ -32,6 +36,10 @@
           "TemplateText": "@file:templates/realtime-verification-email.txt",
           "Priority": 200,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:09.443Z",
+          "checksum": "572c042d018b1765e662f529b620b781574b671f265afd6d78c067bef0a35b15"
         }
       }
     ],
@@ -45,6 +53,10 @@
           "Name": "greeting",
           "Type": "Scalar",
           "Description": "Sanitized single-line greeting (e.g. 'Hi Pat,' or 'Hi,')."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:09.457Z",
+          "checksum": "5620827980c9aa12b1ba7b1d3666b534682bef41728371aca4a589fc835797dd"
         }
       },
       {
@@ -56,6 +68,10 @@
           "Name": "linkUrl",
           "Type": "Scalar",
           "Description": "Verification confirmation URL (auto-escaped in HTML body)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:09.468Z",
+          "checksum": "05d651a403410401c58f5808278f66b64e808e6a581be479d0d60aea452ec7ba"
         }
       },
       {
@@ -67,6 +83,10 @@
           "Name": "code",
           "Type": "Scalar",
           "Description": "One-time verification code (auto-escaped in HTML body)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:09.478Z",
+          "checksum": "bdcf7c81ba841384108bd97a7adc37eaf35e7b5d278b45ee93fc7473fb79450b"
         }
       },
       {
@@ -78,8 +98,16 @@
           "Name": "ttl",
           "Type": "Scalar",
           "Description": "Human-readable expiration duration (e.g. '15 minutes')."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:09.487Z",
+          "checksum": "e5b8cfdb3c2680e51f24f8c452fcf82bf06c0bf47460f869926cc785d046eef9"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.143Z",
+    "checksum": "e35ed90ea6780081af0241e094cf6deeb4083f081f30d1f55ad4de5ee879b922"
   }
 }

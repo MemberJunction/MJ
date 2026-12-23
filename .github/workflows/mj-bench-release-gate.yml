@@ -1,0 +1,162 @@
+name: MJ Bench Release Gate
+
+# Triggered manually via workflow_dispatch only for now.
+# Re-enable the `release: { types: [published] }` trigger once MJB-2 benchmark
+# suites are authored in metadata and required DB_* / AI_VENDOR_API_KEY__*
+# repository secrets are provisioned in GitHub Actions.
+#
+# Required repository secrets when running non-dry-run evaluations:
+#   - DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD
+#   - AI_VENDOR_API_KEY__ANTHROPIC, AI_VENDOR_API_KEY__GOOGLE, AI_VENDOR_API_KEY__OPENAI
+on:
+  workflow_dispatch:
+    inputs:
+      configs:
+        description: 'Comma-separated AI configuration names or slugs'
+        required: false
+        default: 'gemini-frontier,claude-frontier,gemini-fast'
+        type: string
+      k_trials:
+        description: 'Number of trials per target (pass^k)'
+        required: false
+        default: '3'
+        type: string
+      judge_config:
+        description: 'AI configuration name for cross-vendor judge oracles'
+        required: false
+        default: 'MJ Bench Judge'
+        type: string
+      baseline_path:
+        description: 'Path to baseline leaderboard or run JSON'
+        required: false
+        default: 'mj-bench/leaderboard/latest.json'
+        type: string
+      dry_run:
+        description: 'Print execution plan without calling live models'
+        required: false
+        default: false
+        type: boolean
+      open_pr:
+        description: 'Optional: document PR steps for newly generated run JSON and leaderboards'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  mj-bench-gate:
+    name: Run MJ Bench Matrix & Enforce Regression Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build MJ Bench engine, CLI, and workspace dependencies
+        run: |
+          pnpm turbo run build \
+            --filter=@memberjunction/cli... \
+            --filter=@memberjunction/testing-engine...
+
+      - name: Snapshot committed baseline before running candidates
+        env:
+          BASELINE_PATH: ${{ inputs.baseline_path || 'mj-bench/leaderboard/latest.json' }}
+        run: |
+          BASELINE_SNAPSHOT="${RUNNER_TEMP}/baseline-latest.json"
+          if [ -f "$BASELINE_PATH" ]; then
+            cp "$BASELINE_PATH" "$BASELINE_SNAPSHOT"
+            echo "Copied baseline $BASELINE_PATH -> $BASELINE_SNAPSHOT"
+          else
+            echo "Baseline $BASELINE_PATH not present; snapshot skipped."
+          fi
+
+      - name: Run MJ Bench matrix (skipping leaderboard overwrite until after compare)
+        env:
+          CONFIGS: ${{ inputs.configs || 'gemini-frontier,claude-frontier,gemini-fast' }}
+          K_TRIALS: ${{ inputs.k_trials || '3' }}
+          JUDGE_CONFIG: ${{ inputs.judge_config || 'MJ Bench Judge' }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: |
+          MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
+          ARGS=(--configs "$CONFIGS" --k "$K_TRIALS" --judge-config "$JUDGE_CONFIG" --skip-leaderboard --manifest "$MANIFEST_PATH")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          node packages/MJCLI/bin/run.js test bench run "${ARGS[@]}"
+
+      - name: Compare every candidate artifact produced in this run against snapshotted baseline
+        if: ${{ !inputs.dry_run }}
+        run: |
+          BASELINE_SNAPSHOT="${RUNNER_TEMP}/baseline-latest.json"
+          MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
+          if [ ! -f "$BASELINE_SNAPSHOT" ]; then
+            echo "No baseline snapshot found; skipping compare."
+            exit 0
+          fi
+          ENTRY_COUNT=$(node -e "const d = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(Array.isArray(d.entries) ? d.entries.length : 1);" "$BASELINE_SNAPSHOT")
+          if [ "$ENTRY_COUNT" -eq 0 ]; then
+            echo "Baseline leaderboard has 0 entries; skipping regression gate on initial seed run."
+            exit 0
+          fi
+          if [ ! -f "$MANIFEST_PATH" ]; then
+            echo "Run manifest $MANIFEST_PATH not found."
+            exit 1
+          fi
+          mapfile -t CANDIDATES < <(node -e "
+            const m = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
+            for (const p of (m.artifacts || [])) console.log(p);
+          " "$MANIFEST_PATH")
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
+            echo "No candidate artifacts were produced by this invocation."
+            exit 1
+          fi
+          FAILED=0
+          for CANDIDATE in "${CANDIDATES[@]}"; do
+            echo "Comparing candidate: $CANDIDATE"
+            if ! node packages/MJCLI/bin/run.js test bench compare \
+              --baseline "$BASELINE_SNAPSHOT" \
+              --candidate "$CANDIDATE"; then
+              FAILED=1
+            fi
+          done
+          exit "$FAILED"
+
+      - name: Regenerate leaderboards after comparison gate completes
+        if: ${{ !inputs.dry_run && success() }}
+        run: |
+          node packages/MJCLI/bin/run.js test bench leaderboard
+
+      - name: Upload MJ Bench run artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mj-bench-runs-${{ github.run_id }}
+          path: |
+            mj-bench/runs/
+            mj-bench/leaderboard/
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Document optional PR update
+        if: ${{ inputs.open_pr && !inputs.dry_run }}
+        run: |
+          echo "To persist updated mj-bench/runs/ and mj-bench/leaderboard/{latest,history}.json:"
+          echo "  1. Download artifact mj-bench-runs-${{ github.run_id }}"
+          echo "  2. Commit new files under mj-bench/ on a branch and open a PR against next"

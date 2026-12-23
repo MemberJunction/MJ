@@ -1,38 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-
-/**
- * Extracts only the Tier 3 Property Vocabulary markdown table's first column ("Word") from NAMING.md,
- * ignoring column 3 rationales and prose elsewhere in the file (which mention forbidden words such
- * as `fill` and `btn` in backticks).
- */
-function parseTier3PropertyWords(namingMd: string): Set<string> {
-  const startMarker = 'Property vocabulary. Fixed list;';
-  const endMarker = '\nWorked examples,';
-  const startIdx = namingMd.indexOf(startMarker);
-  const endIdx = namingMd.indexOf(endMarker, startIdx);
-  if (startIdx === -1 || endIdx === -1) {
-    throw new Error('Could not locate Tier 3 Property vocabulary table in NAMING.md');
-  }
-
-  const section = namingMd.slice(startIdx, endIdx);
-  const words = new Set<string>();
-  for (const line of section.split('\n')) {
-    const rowMatch = /^\|([^|]+)\|/.exec(line.trim());
-    if (!rowMatch) {
-      continue;
-    }
-    const firstCol = rowMatch[1].trim();
-    if (firstCol === 'Word' || /^-+$/.test(firstCol)) {
-      continue;
-    }
-    for (const tokenMatch of firstCol.matchAll(/`([a-z-]+)`/g)) {
-      words.add(tokenMatch[1]);
-    }
-  }
-  return words;
-}
+import { join } from 'node:path';
+import { ParseTier3PropertyWords, ReadNamingMd } from '../../__tests__/style-contract';
 
 /**
  * Stylesheet contract tests for `button.scss`.
@@ -54,12 +23,12 @@ function parseTier3PropertyWords(namingMd: string): Set<string> {
  */
 describe('ui-components stylesheets: button.scss contract', () => {
   const buttonScss = readFileSync(join(__dirname, 'button.scss'), 'utf8');
-  const namingMd = readFileSync(resolve(__dirname, '../../../../../../../plans/ui-foundation/NAMING.md'), 'utf8');
+  const namingMd = ReadNamingMd();
   /** Strip block comments so comment prose does not count as token declarations or references. */
   const uncommentedScss = buttonScss.replace(/\/\*[\s\S]*?\*\//g, '');
 
   const variants = ['primary', 'secondary', 'outline', 'flat', 'danger', 'success', 'warning', 'icon', 'sm', 'lg'];
-  const tablePropertySet = parseTier3PropertyWords(namingMd);
+  const tablePropertySet = ParseTier3PropertyWords(namingMd);
   const properties = Array.from(tablePropertySet);
   const conditions = ['selected', 'checked', 'error'];
   const interactions = ['hover', 'active', 'focus', 'disabled'];

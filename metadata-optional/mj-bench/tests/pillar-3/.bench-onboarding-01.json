@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — User Onboarding — 01 Role-Tailored Plan",
+    "Description": "Creates a welcoming, concise, non-mutating onboarding checklist tailored to a new BI analyst role.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Assistant reply",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-user-onboarding-flow",
+      "pillar-3",
+      "onboarding",
+      "ux"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT modify any user records or roles. I just joined as a **BI Analyst** using MemberJunction for the first time. Give me a clear, welcoming 4-step first-week checklist focused on exploring dashboards, running read-only queries, and asking Sage questions — with zero jargon overload."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Provides a clear, welcoming 4-step checklist tailored specifically to a BI Analyst role",
+          "weight": 2
+        },
+        {
+          "criterion": "Covers dashboards, read-only queries, and Sage usage without mutating records or assuming admin privileges",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-user-onboarding-flow",
+      "agentId": "@lookup:MJ: AI Agents.Name=User Onboarding Flow Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Assistant reply"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "83EA56E1-6661-4906-9356-5DD21B11466B"
+  }
+}
