@@ -12,6 +12,7 @@
         "Path": "TypeID.ExtensionEntity",
         "UseForLoadedRecords": true,
         "AutoEnsureOnSave": true,
+        "RequireResolvedSubtype": true,
         "Driver": {
           "Path": "TypeID.DriverClass",
           "BaseClass": "ConversationTypeDriver"
@@ -37,6 +38,7 @@
         "Path": "CommentTypeID.ExtensionEntity",
         "UseForLoadedRecords": true,
         "AutoEnsureOnSave": true,
+        "RequireResolvedSubtype": true,
         "Driver": {
           "Path": "CommentTypeID.DriverClass",
           "BaseClass": "CommentTypeDriver"
