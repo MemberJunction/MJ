@@ -2428,6 +2428,7 @@ describe('mj test estate-certify planner and runner', () => {
             Layer: 1,
             DependsOn: ['core-mj'],
             Repo: 'https://github.com/MemberJunction/downstream-no-own-manifest',
+            SuiteWaiverReason: 'UI-only downstream layer verifying isolated manifest mount',
             RegressionSuiteName: 'downstream-ui',
           },
         ],
@@ -4159,5 +4160,241 @@ describe('mj test estate-certify planner and runner', () => {
     expect(maxHostInFlight).toBe(1);
     expect(maxMigrateInFlight).toBe(2);
     expect(maxItInFlight).toBe(2);
+  });
+
+  it('C2 N2: rejects empty suiteNames without a non-empty suiteWaiverReason at discovery and plan time', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-n2-reject-'));
+    tempDirs.push(dir);
+
+    // 1. mj-app.json certification.suiteNames: [] without suiteWaiverReason fails closed
+    expect(() =>
+      ParseOpenAppManifestJson(
+        JSON.stringify({
+          name: 'mj-app-empty-suites',
+          certification: { suiteNames: [] },
+        }),
+        join(dir, 'empty-suites.json'),
+        dir,
+      ),
+    ).toThrow(/suiteNames.*suiteWaiverReason/);
+
+    // 2. mj-app.json certification.suiteNames: [] with whitespace-only suiteWaiverReason fails closed
+    expect(() =>
+      ParseOpenAppManifestJson(
+        JSON.stringify({
+          name: 'mj-app-blank-waiver',
+          certification: { suiteNames: [], suiteWaiverReason: '   ' },
+        }),
+        join(dir, 'blank-waiver.json'),
+        dir,
+      ),
+    ).toThrow(/suiteWaiverReason.*non-empty string/);
+
+    // 3. Layer override clearing SuiteNames: [] without SuiteWaiverReason fails closed during DAG build
+    expect(() =>
+      BuildOpenAppDagFromManifests(
+        [
+          {
+            AppSlug: 'mj-app-ovr',
+            Dependencies: [],
+            Certification: { SuiteNames: ['initial-it'] },
+          },
+        ],
+        {
+          LayerOverrides: {
+            'mj-app-ovr': { SuiteNames: [] },
+          },
+        },
+      ),
+    ).toThrow(/mj-app-ovr.*SuiteNames.*SuiteWaiverReason/);
+
+    // 4. Plan time rejects SuiteNames: [] even when another verification step (ui-regression) is configured
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: true,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'ui-only-no-waiver',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/ui-only-no-waiver',
+              SuiteNames: [],
+              RegressionSuiteName: 'UI Smoke',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/ui-only-no-waiver.*SuiteNames.*SuiteWaiverReason/);
+
+    // 5. Plan time rejects whitespace-only SuiteWaiverReason
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: true,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'blank-waiver-plan',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/blank-waiver-plan',
+              SuiteNames: [],
+              SuiteWaiverReason: '   ',
+              RegressionSuiteName: 'UI Smoke',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/blank-waiver-plan.*SuiteWaiverReason/);
+
+    // 6. Plan time rejects SuiteNames: ['   '] (whitespace-only suite entry) without waiver
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: true,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'whitespace-suite-entry',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/whitespace-suite-entry',
+              SuiteNames: ['   '],
+              RegressionSuiteName: 'UI Smoke',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/whitespace-suite-entry.*SuiteNames.*SuiteWaiverReason/);
+
+    // 7. Even with SuiteWaiverReason, a layer with zero planned steps total (SkipProvision + no bench/UI) fails closed
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: true,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'zero-step-waived',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/zero-step-waived',
+              SuiteNames: [],
+              SuiteWaiverReason: 'No runnable integration suite yet',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/zero-step-waived.*zero steps/);
+  });
+
+  it('C2 N2: allows empty suiteNames with explicit suiteWaiverReason and records it in release-cert-receipt.json', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-n2-waiver-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const waivedRepo = join(dir, 'mj-app-waived');
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(waivedRepo, { recursive: true });
+
+    const waiverReason = 'Declarative metadata-only package pending IT check bundle registration';
+    await writeFile(
+      join(waivedRepo, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-app-waived',
+        repository: 'https://github.com/MemberJunction/mj-app-waived',
+        certification: {
+          suiteNames: [],
+          suiteWaiverReason: `  ${waiverReason}  `,
+        },
+      }),
+      'utf8',
+    );
+
+    const dag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [waivedRepo] });
+    const discoveredWaived = dag.Layers.find((l) => l.AppSlug === 'mj-app-waived');
+    expect(discoveredWaived?.SuiteNames).toEqual([]);
+    expect(discoveredWaived?.SuiteWaiverReason).toBe(waiverReason);
+
+    // Override core-mj with a superfluous waiver alongside a real suite to verify it is NOT recorded when suites ran
+    const planDag: EstateDagConfig = {
+      ...dag,
+      Layers: dag.Layers.map((layer) =>
+        layer.AppSlug === 'core-mj'
+          ? { ...layer, SuiteWaiverReason: 'Should not appear when SuiteNames is non-empty' }
+          : layer,
+      ),
+    };
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      SkipProvision: false,
+      HostRoot: hostRoot,
+      Dag: planDag,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const plannedCore = plan.Layers.find((l) => l.AppSlug === 'core-mj');
+    const plannedWaived = plan.Layers.find((l) => l.AppSlug === 'mj-app-waived');
+    expect(plannedCore?.SuiteWaiverReason).toBeUndefined();
+    expect(plannedWaived?.SuiteWaiverReason).toBe(waiverReason);
+    expect(plannedWaived?.Steps.some((s) => s.Kind === 'integration-tests')).toBe(false);
+    expect(plannedWaived?.Steps.length).toBeGreaterThan(0);
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ReceiptOutPath: receiptPath,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    const receiptCore = receipt.Layers.find((l) => l.AppSlug === 'core-mj');
+    const receiptWaived = receipt.Layers.find((l) => l.AppSlug === 'mj-app-waived');
+    expect(receiptCore?.SuiteWaiverReason).toBeUndefined();
+    expect(receiptWaived?.SuiteWaiverReason).toBe(waiverReason);
+
+    const persisted = JSON.parse(await readFile(receiptPath, 'utf8')) as {
+      Layers: Array<{ AppSlug: string; SuiteWaiverReason?: string }>;
+      ReceiptHash: string;
+    };
+    expect(persisted.Layers.find((l) => l.AppSlug === 'mj-app-waived')?.SuiteWaiverReason).toBe(waiverReason);
+    expect(persisted.Layers.find((l) => l.AppSlug === 'core-mj')?.SuiteWaiverReason).toBeUndefined();
+    const { ReceiptHash, ...withoutHash } = receipt;
+    expect(persisted.ReceiptHash).toBe(ReceiptHash);
+    expect(ReceiptHash).toBe(ComputeReceiptHash(withoutHash));
   });
 });

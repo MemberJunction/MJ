@@ -646,9 +646,7 @@ function buildLayerSteps(
     ...manifestEnv,
   };
   const steps: EstatePlannedStep[] = [];
-  const suiteNames = layer.SuiteNames && layer.SuiteNames.length > 0
-    ? layer.SuiteNames
-    : [];
+  const suiteNames = (layer.SuiteNames ?? []).map((name) => name.trim()).filter((name) => name.length > 0);
   const benchSuite = layer.BenchmarkSuiteName;
   const regressionSuite = layer.RegressionSuiteName;
 
@@ -867,15 +865,37 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
       input.Dag.DefaultKillGraceMs,
     );
-    if (!steps.some((step) => VERIFICATION_STEP_KINDS.has(step.Kind))) {
+    const validSuiteNames = (layer.SuiteNames ?? []).map((name) => name.trim()).filter((name) => name.length > 0);
+    if (layer.SuiteWaiverReason !== undefined && layer.SuiteWaiverReason.trim().length === 0) {
       throw new Error(
-        `Estate DAG layer '${layer.AppSlug}' planned zero verification steps ` +
-        `(expected at least one of: integration-tests, benchmark with --bench, or ui-regression). ` +
-        `Provisioning and world-seed steps do not satisfy certification. ` +
-        `Declare SuiteNames, BenchmarkSuiteName (with --bench), or RegressionSuiteName ` +
-        `(via mj-app.json certification, --dag-config, or --layer-overrides).`,
+        `Estate DAG layer '${layer.AppSlug}' has an empty or whitespace-only SuiteWaiverReason. ` +
+        `Provide a non-empty justification or remove SuiteWaiverReason and declare SuiteNames.`,
       );
     }
+    const suiteWaiverReason = layer.SuiteWaiverReason?.trim();
+    const hasVerificationStep = steps.some((step) => VERIFICATION_STEP_KINDS.has(step.Kind));
+    if (validSuiteNames.length === 0 && !suiteWaiverReason) {
+      if (!hasVerificationStep) {
+        throw new Error(
+          `Estate DAG layer '${layer.AppSlug}' has empty or omitted SuiteNames without SuiteWaiverReason and planned zero verification steps ` +
+          `(expected at least one of: integration-tests, benchmark with --bench, or ui-regression). ` +
+          `Provisioning and world-seed steps do not satisfy certification. ` +
+          `Declare SuiteNames (or explicit SuiteWaiverReason), BenchmarkSuiteName (with --bench), or RegressionSuiteName ` +
+          `(via mj-app.json certification, --dag-config, or --layer-overrides).`,
+        );
+      }
+      throw new Error(
+        `Estate DAG layer '${layer.AppSlug}' has empty or omitted SuiteNames without an explicit non-empty SuiteWaiverReason. ` +
+        `Declare non-empty SuiteNames or set SuiteWaiverReason (via mj-app.json certification.suiteWaiverReason, --dag-config, or --layer-overrides).`,
+      );
+    }
+    if (!hasVerificationStep && steps.length === 0) {
+      throw new Error(
+        `Estate DAG layer '${layer.AppSlug}' planned zero steps even with SuiteWaiverReason '${suiteWaiverReason}'. ` +
+        `Enable provisioning or declare BenchmarkSuiteName (with --bench) or RegressionSuiteName.`,
+      );
+    }
+    const appliedSuiteWaiverReason = validSuiteNames.length === 0 ? suiteWaiverReason : undefined;
     return {
       AppSlug: layer.AppSlug,
       Layer: levelIndex,
@@ -891,6 +911,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       UiRegressionEnabled: Boolean(layer.RegressionSuiteName),
       WorldManifestPath: layer.WorldManifestPath,
       ...(layer.RepoDir ? { RepoDir: layer.RepoDir } : {}),
+      ...(appliedSuiteWaiverReason ? { SuiteWaiverReason: appliedSuiteWaiverReason } : {}),
       Steps: steps,
     };
   };

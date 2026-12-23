@@ -53,6 +53,8 @@ export interface EstateLayerConfig {
   HasNewCommitsSincePriorEdge?: boolean;
   /** Integration test suites executed for this layer. */
   SuiteNames?: string[];
+  /** Explicit non-empty justification allowing empty or omitted `SuiteNames`. */
+  SuiteWaiverReason?: string;
   /** Optional world-seeding script executed via Node (`process.execPath`). */
   WorldSeedScript?: string;
   /** Optional per-layer `world-manifest.json` path composed into the output manifest. */
@@ -133,6 +135,8 @@ export interface EstatePlannedLayer {
   GitSha: string;
   /** Whether this layer's git working tree was verified clean (including untracked files). */
   CleanTree?: boolean;
+  /** Explicit non-empty justification recorded when this layer waived integration `SuiteNames`. */
+  SuiteWaiverReason?: string;
   HasNewCommitsSincePriorEdge: boolean;
   ReleaseAction: EstateReleaseAction;
   TestAction: EstateTestAction;
@@ -190,6 +194,8 @@ export interface EstateLayerReceipt {
   GitSha: string;
   /** Whether this layer's git working tree was verified clean (including untracked files). */
   CleanTree?: boolean;
+  /** Explicit non-empty justification recorded when this layer waived integration `SuiteNames`. */
+  SuiteWaiverReason?: string;
   HasNewCommitsSincePriorEdge: boolean;
   ReleaseAction: EstateReleaseAction;
   TestAction: EstateTestAction;

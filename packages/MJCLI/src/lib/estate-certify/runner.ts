@@ -933,6 +933,7 @@ async function executeSingleLayer(
       Layer: layer.Layer,
       GitSha: layer.GitSha,
       ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
+      ...(layer.SuiteWaiverReason !== undefined ? { SuiteWaiverReason: layer.SuiteWaiverReason } : {}),
       HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
       ReleaseAction: layer.ReleaseAction,
       TestAction: layer.TestAction,

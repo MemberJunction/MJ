@@ -21,6 +21,8 @@ export interface OpenAppDependencyEntry {
 export interface OpenAppCertificationConfig {
   /** Integration test suites executed for this OpenApp layer. */
   SuiteNames?: string[];
+  /** Explicit non-empty justification allowing empty or omitted `suiteNames`. */
+  SuiteWaiverReason?: string;
   /** Optional world-seeding script path (resolved relative to repo root). */
   WorldSeedScript?: string;
   /** Optional `world-manifest.json` path (resolved relative to repo root). */
@@ -103,6 +105,7 @@ const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'CurrentSha',
   'HasNewCommitsSincePriorEdge',
   'SuiteNames',
+  'SuiteWaiverReason',
   'WorldSeedScript',
   'WorldManifestPath',
   'BenchmarkSuiteName',
@@ -232,6 +235,12 @@ function parseCertificationBlock(
     throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification' must be a JSON object`);
   }
   const suiteNames = parseOptionalStringArray(raw, 'suiteNames', sourcePath);
+  const suiteWaiverReason = parseOptionalNonEmptyString(raw, 'suiteWaiverReason', sourcePath);
+  if (suiteNames !== undefined && suiteNames.length === 0 && !suiteWaiverReason) {
+    throw new Error(
+      `Invalid OpenApp manifest '${sourcePath}': 'certification.suiteNames' is empty without a non-empty 'certification.suiteWaiverReason'`,
+    );
+  }
   const worldSeedScript = parseOptionalNonEmptyString(raw, 'worldSeedScript', sourcePath);
   const worldManifestPath = parseOptionalNonEmptyString(raw, 'worldManifestPath', sourcePath);
   const benchmarkSuiteName = parseOptionalNonEmptyString(raw, 'benchmarkSuiteName', sourcePath);
@@ -247,6 +256,7 @@ function parseCertificationBlock(
   const killGraceMs = parseOptionalPositiveNumber(raw, 'killGraceMs', sourcePath);
   return {
     ...(suiteNames ? { SuiteNames: suiteNames } : {}),
+    ...(suiteWaiverReason ? { SuiteWaiverReason: suiteWaiverReason } : {}),
     ...(worldSeedScript ? { WorldSeedScript: worldSeedScript } : {}),
     ...(worldManifestPath ? { WorldManifestPath: worldManifestPath } : {}),
     ...(benchmarkSuiteName ? { BenchmarkSuiteName: benchmarkSuiteName } : {}),
@@ -297,6 +307,7 @@ function parseLayerOverrideEntry(
   const currentSha = parseOptionalNonEmptyString(raw, 'CurrentSha', sourcePath, sectionLabel, fieldPrefix);
   const hasNewCommits = parseOptionalBoolean(raw, 'HasNewCommitsSincePriorEdge', sourcePath, sectionLabel, fieldPrefix);
   const suiteNames = parseOptionalStringArray(raw, 'SuiteNames', sourcePath, sectionLabel, fieldPrefix);
+  const suiteWaiverReason = parseOptionalNonEmptyString(raw, 'SuiteWaiverReason', sourcePath, sectionLabel, fieldPrefix);
   const worldSeedScript = parseOptionalNonEmptyString(raw, 'WorldSeedScript', sourcePath, sectionLabel, fieldPrefix);
   const worldManifestPath = parseOptionalNonEmptyString(raw, 'WorldManifestPath', sourcePath, sectionLabel, fieldPrefix);
   const benchmarkSuiteName = parseOptionalNonEmptyString(raw, 'BenchmarkSuiteName', sourcePath, sectionLabel, fieldPrefix);
@@ -318,6 +329,7 @@ function parseLayerOverrideEntry(
     ...(currentSha !== undefined ? { CurrentSha: currentSha } : {}),
     ...(hasNewCommits !== undefined ? { HasNewCommitsSincePriorEdge: hasNewCommits } : {}),
     ...(suiteNames !== undefined ? { SuiteNames: suiteNames } : {}),
+    ...(suiteWaiverReason !== undefined ? { SuiteWaiverReason: suiteWaiverReason } : {}),
     ...(worldSeedScript !== undefined ? { WorldSeedScript: worldSeedScript } : {}),
     ...(worldManifestPath !== undefined ? { WorldManifestPath: worldManifestPath } : {}),
     ...(benchmarkSuiteName !== undefined ? { BenchmarkSuiteName: benchmarkSuiteName } : {}),
@@ -602,6 +614,7 @@ export function BuildOpenAppDagFromManifests(
       ...(manifest.SchemaName ? { SchemaName: manifest.SchemaName } : {}),
       ...(manifest.RepoDir ? { RepoDir: path.resolve(manifest.RepoDir) } : {}),
       ...(cert?.SuiteNames ? { SuiteNames: [...cert.SuiteNames] } : {}),
+      ...(cert?.SuiteWaiverReason ? { SuiteWaiverReason: cert.SuiteWaiverReason } : {}),
       ...(resolvedSeedScript ? { WorldSeedScript: resolvedSeedScript } : {}),
       ...(resolvedMetadataDir ? { MetadataDir: resolvedMetadataDir } : {}),
       ...(resolvedTestMetadataDirs ? { TestMetadataDirs: resolvedTestMetadataDirs } : {}),
@@ -617,7 +630,22 @@ export function BuildOpenAppDagFromManifests(
       ...(resolvedWorldManifest ? { WorldManifestPath: resolvedWorldManifest } : {}),
     };
 
-    preliminary.push(mergeLayerWithOverride(baseLayer, override));
+    const merged = mergeLayerWithOverride(baseLayer, override);
+    if (merged.SuiteWaiverReason !== undefined && merged.SuiteWaiverReason.trim().length === 0) {
+      throw new Error(
+        `Invalid OpenApp layer '${merged.AppSlug}': 'SuiteWaiverReason' must be a non-empty string`,
+      );
+    }
+    if (
+      merged.SuiteNames !== undefined &&
+      merged.SuiteNames.length === 0 &&
+      !merged.SuiteWaiverReason?.trim()
+    ) {
+      throw new Error(
+        `Invalid OpenApp layer '${merged.AppSlug}': 'SuiteNames' is empty without a non-empty 'SuiteWaiverReason'`,
+      );
+    }
+    preliminary.push(merged);
   }
 
   assertOverrideSlugsExist(seen, options.LayerOverrides);
