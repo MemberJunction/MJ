@@ -27,6 +27,9 @@ mj-bench/
 ## Running MJ Bench
 
 ```bash
+# First sync optional MJ Bench configs, rubrics, tests, and suites into your database
+mj sync push --dir=metadata-optional/mj-bench
+
 # Run matrix across configurations with k=3 trials per target
 mj test bench run --configs "Fast,Standard,High Power" --k 3
 

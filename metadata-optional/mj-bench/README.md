@@ -20,7 +20,7 @@ Declarative metadata for **MJ Bench v1.0** (`mj-bench/definitions/mj-bench-v1.0.
 ## Rubrics Used (All `Published`)
 
 - **Reused core published rubrics:** `Assistant reply`, `Research answer`, `Query answer`, `Generated code`, `Catalog contract`, `Schema proposal`, `Video Production Quality`, `Duplicate decision`, `Picture from the data`
-- **New canonical published rubrics (`metadata/rubrics/mj-bench/` + `metadata/rubric-publications/mj-bench/`):**
+- **New canonical published rubrics (`metadata-optional/mj-bench/rubrics/` + `metadata-optional/mj-bench/rubric-publications/`):**
   - `MJ Bench Executive Brief` (for `Chief of Staff`)
   - `MJ Bench Technical Output` (for platform, builder, and ops agents without a specialized shipped rubric)
 - `Agent evaluation` ships in `Draft` status and is intentionally **not** referenced here.
@@ -40,4 +40,12 @@ Contains 6 labeled pass/fail/borderline `Prompt Eval` fixtures with **paired `de
 ```bash
 pnpm mj sync validate --dir=metadata --include="rubrics,rubric-publications,tests,test-suites"
 pnpm mj sync push --dir=metadata --include="rubrics,rubric-publications,tests,test-suites"
+```
+
+## Syncing Into a Workspace Database
+
+MJ Bench metadata is opt-in and lives under `metadata-optional/mj-bench/` so benchmark configs, rubrics, tests, and suites do not pollute base/production deployments that sync only `metadata/`. Push it on demand via:
+
+```bash
+mj sync push --dir=metadata-optional/mj-bench
 ```

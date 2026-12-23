@@ -26,6 +26,7 @@ The **MemberJunction Testing Framework** is MJ's metadata-driven, general-purpos
 - **[Reusable Performance Benchmarking Guide](../../packages/TestingFramework/testing-integration/docs/perf-benchmarking-guide.md)** — Layer 1 SQL/RunView call budgets and Layer 2 calibrated latency gating (`mj test benchmark`).
 - **[MJ Bench Store](../../mj-bench/README.md)** — Versioned benchmark manifests, JSON schemas, run artifacts, and leaderboards.
 - **[MJ Explorer Regression Suite](../../metadata-optional/regression-test/README.md)** — Opt-in Computer Use browser test metadata (`T001`–`T193`).
+- **[MJ Bench Metadata Pack](../../metadata-optional/mj-bench/README.md)** — Opt-in MJ Bench AI configurations, rubrics, tests, and 39 target suites (`mj sync push --dir=metadata-optional/mj-bench`).
 - **[CLI Reference (`mj`)](../../packages/MJCLI/README.md)** — Full `mj test` and `mj harbor` command documentation (implemented by [`@memberjunction/testing-cli`](../../packages/TestingFramework/CLI/README.md)).
 
 ---

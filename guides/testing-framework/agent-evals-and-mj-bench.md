@@ -260,7 +260,7 @@ The published version is **pinned when the suite run starts**, preventing mid-su
 | **Provider Fast/Balanced** | `claude-balanced` | `MJ Bench: Claude Balanced` |
 | **Fixed Judge** | *(judge only)* | **`MJ Bench Judge`** (`VendorPreferenceMode: "Prefer"`, Primary: `Claude Sonnet 5.5`, Fallback: `Gemini 4 Neon`) |
 
-The configuration records for `MJ Bench: *` and `MJ Bench Judge` live in `metadata/ai-configurations/.bench-configurations.json`. `VerifyBenchmarkConfigMatch` checks `MJBench.PrimaryModels` / `PreferredModelNames`, `MJBench.FallbackModels`, and separately `MJBench.DecisionModels` so silent model substitutions are flagged in the leaderboard (`configMatchVerified`).
+The opt-in benchmark pack (configs, rubrics, tests, and suites) lives in `metadata-optional/mj-bench/` — sync it into a workspace DB via `mj sync push --dir=metadata-optional/mj-bench`. Configuration records for `MJ Bench: *` and `MJ Bench Judge` live in `metadata-optional/mj-bench/ai-configurations/.bench-configurations.json`. `VerifyBenchmarkConfigMatch` checks `MJBench.PrimaryModels` / `PreferredModelNames`, `MJBench.FallbackModels`, and separately `MJBench.DecisionModels` so silent model substitutions are flagged in the leaderboard (`configMatchVerified`).
 
 ### Pillar Structure (`mj-bench/definitions/mj-bench-v1.0.json` — `4` Pillars, `39` Targets)
 
