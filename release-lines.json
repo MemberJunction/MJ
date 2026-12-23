@@ -150,7 +150,7 @@
     "6.1": {
       "status": "maintenance",
       "certifiedBuild": "6.1.4",
-      "newest": "6.1.13",
+      "newest": "6.1.14",
       "candidateDate": "2026-09-11",
       "certifiedDate": "2026-09-28",
       "supportEnds": "2027-01-28",
@@ -196,6 +196,9 @@
           "dbImpact": "none"
         },
         "6.1.13": {
+          "dbImpact": "metadata"
+        },
+        "6.1.14": {
           "dbImpact": "metadata"
         }
       },
