@@ -115,17 +115,25 @@ export class JSONFieldBinding<T = unknown> {
     private _rawSeen: string | null = null;
     /** Canonical serialization of the tree at the last sync point; the no-op-write comparator. */
     private _snapshot: string | null = null;
+    private _isWritingRaw = false;
 
     /**
      * @param FieldName - the JSON text field this binding is for (used in error messages)
      * @param readRaw - reads the field's raw text from the entity
      * @param writeRaw - writes raw text to the entity through its normal `Set` path
+     * @param isNotLoaded - optional predicate returning true when the backing field is currently NotLoaded
      */
     constructor(
         public readonly FieldName: string,
         private readonly readRaw: () => unknown,
         private readonly writeRaw: (raw: string | null) => void,
+        private readonly isNotLoaded?: () => boolean,
     ) {}
+
+    /** True while this binding is executing its own `writeRaw` callback. */
+    public get IsWritingRaw(): boolean {
+        return this._isWritingRaw;
+    }
 
     /** True once the object has been read or assigned at least once. */
     public get IsMaterialized(): boolean {
@@ -172,11 +180,40 @@ export class JSONFieldBinding<T = unknown> {
 
     private assignPlain(plain: unknown): void {
         const raw = serializeJSON(plain);
-        const alreadyCurrent = this._materialized && this.currentRaw() === this._rawSeen && raw === this._snapshot;
+        const currentRaw = this.currentRaw();
+        const notLoaded = this.isNotLoaded?.() === true;
+        const alreadyCurrent =
+            !notLoaded &&
+            this._materialized &&
+            currentRaw === this._rawSeen &&
+            currentRaw === raw &&
+            raw === this._snapshot;
         if (!alreadyCurrent) {
-            this.writeRaw(raw);
+            this.invokeWriteRaw(raw);
         }
         this.adopt(plain ?? null, raw, raw);
+    }
+
+    private invokeWriteRaw(raw: string | null): void {
+        this._isWritingRaw = true;
+        try {
+            this.writeRaw(raw);
+        } finally {
+            this._isWritingRaw = false;
+        }
+    }
+
+    /**
+     * Invalidates the cached tree when an external direct write to the raw field supersedes
+     * un-flushed in-memory edits on an adopted object.
+     */
+    public OnExternalRawWrite(): void {
+        if (!this._materialized || this._isWritingRaw) {
+            return;
+        }
+        if (serializeJSON(this._root) !== this._snapshot) {
+            this.Invalidate();
+        }
     }
 
     /**
@@ -222,7 +259,7 @@ export class JSONFieldBinding<T = unknown> {
         }
         const parsed = this.parseRaw(raw);
         const canonical = serializeJSON(parsed);
-        if (this._materialized && canonical === this._snapshot) {
+        if (this._materialized && canonical === this._snapshot && serializeJSON(this._root) === this._snapshot) {
             // Formatting-only change (whitespace/key order after a save round trip): the document is
             // the same, so keep the tree and the references already handed out.
             this._rawSeen = raw;
@@ -266,10 +303,11 @@ export class JSONFieldBinding<T = unknown> {
         this._snapshot = canonical;
         this._rawSeen = canonical;
         try {
-            this.writeRaw(canonical);
+            this.invokeWriteRaw(canonical);
         } catch (error) {
             this._snapshot = previousSnapshot;
             this._rawSeen = previousSeen;
+            this.Invalidate();
             throw error;
         }
     }
@@ -313,32 +351,69 @@ export class JSONFieldBinding<T = unknown> {
                 this.assertAttached(tree);
                 const stored = this.normalize(tree, value);
                 const had = hasOwn(target, prop);
+                const prevDescriptor = had ? Reflect.getOwnPropertyDescriptor(target, prop) : undefined;
+                const prevLength = Array.isArray(target) ? target.length : -1;
                 const previous = had ? Reflect.get(target, prop) : undefined;
                 const ok = Reflect.set(target, prop, stored);
                 // An array `push` fires an index set and then a `length` set; the second changes
                 // nothing, so it costs no second serialization.
                 if (ok && (!had || !Object.is(previous, stored))) {
-                    this.sync(tree);
+                    try {
+                        this.sync(tree);
+                    } catch (error) {
+                        if (had && prevDescriptor) {
+                            Reflect.defineProperty(target, prop, prevDescriptor);
+                        } else if (!had) {
+                            Reflect.deleteProperty(target, prop);
+                        }
+                        if (prevLength >= 0) {
+                            (target as unknown[]).length = prevLength;
+                        }
+                        throw error;
+                    }
                 }
                 return ok;
             },
             deleteProperty: (target, prop) => {
                 this.assertAttached(tree);
                 const had = hasOwn(target, prop);
+                const prevDescriptor = had ? Reflect.getOwnPropertyDescriptor(target, prop) : undefined;
                 const ok = Reflect.deleteProperty(target, prop);
                 if (ok && had) {
-                    this.sync(tree);
+                    try {
+                        this.sync(tree);
+                    } catch (error) {
+                        if (prevDescriptor) {
+                            Reflect.defineProperty(target, prop, prevDescriptor);
+                        }
+                        throw error;
+                    }
                 }
                 return ok;
             },
             defineProperty: (target, prop, descriptor) => {
                 this.assertAttached(tree);
+                const had = hasOwn(target, prop);
+                const prevDescriptor = had ? Reflect.getOwnPropertyDescriptor(target, prop) : undefined;
+                const prevLength = Array.isArray(target) ? target.length : -1;
                 const next = 'value' in descriptor
                     ? { ...descriptor, value: this.normalize(tree, descriptor.value) }
                     : descriptor;
                 const ok = Reflect.defineProperty(target, prop, next);
                 if (ok) {
-                    this.sync(tree);
+                    try {
+                        this.sync(tree);
+                    } catch (error) {
+                        if (had && prevDescriptor) {
+                            Reflect.defineProperty(target, prop, prevDescriptor);
+                        } else if (!had) {
+                            Reflect.deleteProperty(target, prop);
+                        }
+                        if (prevLength >= 0) {
+                            (target as unknown[]).length = prevLength;
+                        }
+                        throw error;
+                    }
                 }
                 return ok;
             },
