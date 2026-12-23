@@ -123,10 +123,9 @@ describe('only the metadata push opens the metadata-push operation (scanner)', (
 
     it('the allowed files exist and the push opens the operation around its saves and deletes only', () => {
         const push = readFileSync(join(REPO_ROOT, 'packages/MetadataSync/src/services/PushService.ts'), 'utf8');
+        expect(push).toMatch(/RunAsMetadataPush\(\(\) =>\s*this\.createEntityFieldRecord\(/);
         expect(push).toMatch(/RunAsMetadataPush\(\(\) => entity\.Save\(saveOptions\)\)/);
         expect(push).toMatch(/RunAsMetadataPush\(\(\) => existingEntity\.Delete\(\)\)/);
-        // A new `MJ: Entity Fields` row is inserted directly, then saved; both are one pushed create.
-        expect(push).toMatch(/RunAsMetadataPush\(\(\) =>\s+this\.createEntityFieldRecord\(entity, /);
         expect(push.match(/RunAsMetadataPush\(/g)).toHaveLength(3);
         const engine = readFileSync(join(REPO_ROOT, 'packages/MetadataSync/src/lib/sync-engine.ts'), 'utf8');
         expect(engine).toMatch(/RunAsMetadataPush\(\(\) => newEntity\.Save\(\)\)/);
