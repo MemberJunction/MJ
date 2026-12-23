@@ -1,0 +1,347 @@
+/**
+ * @fileoverview Pure DAG topological sort, changed-vs-unchanged canary planner,
+ * dialect/tier config derivation, and deterministic SHA-256 receipt hashing for
+ * `mj test estate-certify`.
+ */
+
+import { createHash } from 'node:crypto';
+import type {
+  EstateBenchConfig,
+  EstateCertPlan,
+  EstateCertReceipt,
+  EstateDagConfig,
+  EstateDialect,
+  EstateLayerConfig,
+  EstateLayerReceipt,
+  EstatePlannedLayer,
+  EstatePlannedStep,
+  EstateTier,
+} from './types.js';
+
+/** Schema version literal for estate certification plans and receipts. */
+export const ESTATE_CERT_SCHEMA_VERSION = 1; // Contract v1 schema literal
+/** Benchmark repetition count for Edge tier (`k=2`). */
+export const EDGE_BENCH_RUNS = 2; // Locked Edge tier bench sample count
+/** Benchmark repetition count for LTS tier (`k=3`). */
+export const LTS_BENCH_RUNS = 3; // Locked LTS tier bench sample count
+
+const VALID_DIALECTS: ReadonlySet<string> = new Set<EstateDialect>(['mssql', 'postgres']);
+
+/** Built-in baseline DAG (Layer 0: core-mj, Layer 1: bizapps-common). */
+export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
+  SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
+  Layers: [
+    {
+      AppSlug: 'core-mj',
+      Layer: 0,
+      DependsOn: [],
+      Repo: 'MemberJunction/MJ',
+      SuiteNames: ['Integration Tests — Deterministic'],
+      RegressionTags: ['regression'],
+    },
+    {
+      AppSlug: 'bizapps-common',
+      Layer: 1,
+      DependsOn: ['core-mj'],
+      Repo: 'MemberJunction/MJ-BizApps-Common',
+      SuiteNames: ['BizApps Common Integration Tests'],
+      RegressionTags: ['app:Common'],
+    },
+  ],
+};
+
+/** Input parameters for {@link BuildEstateCertPlan}. */
+export interface BuildEstateCertPlanInput {
+  Ref: string;
+  GitSha: string;
+  Tier: EstateTier;
+  Dialects: EstateDialect[];
+  BenchEnabled: boolean;
+  Dag: EstateDagConfig;
+  /** Optional comma-selected subset of app slugs (upstream deps are always preserved). */
+  SelectedApps?: readonly string[];
+  /** Optional resolver indicating whether an app has commits since its prior edge tag. */
+  HasNewCommitsResolver?: (layer: EstateLayerConfig) => boolean;
+  /** Optional deterministic timestamp override (for repeatable tests/receipts). */
+  GeneratedAt?: string;
+}
+
+/** Parses and validates `--dialects` (defaults to `['mssql', 'postgres']`). */
+export function ParseDialects(raw?: string): EstateDialect[] {
+  if (!raw || raw.trim().length === 0) {
+    return ['mssql', 'postgres'];
+  }
+  const items = raw
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
+  if (items.length === 0) {
+    return ['mssql', 'postgres'];
+  }
+  const unique: EstateDialect[] = [];
+  for (const item of items) {
+    if (!VALID_DIALECTS.has(item)) {
+      throw new Error(`Unsupported dialect '${item}'. Expected one of: mssql, postgres`);
+    }
+    const dialect = item as EstateDialect;
+    if (!unique.includes(dialect)) {
+      unique.push(dialect);
+    }
+  }
+  return unique;
+}
+
+/** Derives benchmark configuration for a tier (`edge` => `k=2`, `lts` => `k=3`). */
+export function BuildBenchConfig(tier: EstateTier, benchEnabled: boolean): EstateBenchConfig {
+  return {
+    Enabled: benchEnabled,
+    RunsPerTier: tier === 'lts' ? LTS_BENCH_RUNS : EDGE_BENCH_RUNS,
+  };
+}
+
+/**
+ * Topologically sorts estate DAG layers deterministically by `(Layer, AppSlug)`,
+ * rejecting unknown dependencies, duplicate slugs, and dependency cycles.
+ */
+export function SortEstateLayers(layers: readonly EstateLayerConfig[]): EstateLayerConfig[] {
+  const bySlug = new Map<string, EstateLayerConfig>();
+  for (const layer of layers) {
+    if (bySlug.has(layer.AppSlug)) {
+      throw new Error(`Duplicate estate DAG app slug '${layer.AppSlug}'`);
+    }
+    bySlug.set(layer.AppSlug, layer);
+  }
+
+  const inDegree = new Map<string, number>();
+  const dependents = new Map<string, string[]>();
+  for (const layer of layers) {
+    inDegree.set(layer.AppSlug, 0);
+    dependents.set(layer.AppSlug, []);
+  }
+
+  for (const layer of layers) {
+    for (const dep of layer.DependsOn) {
+      if (!bySlug.has(dep)) {
+        throw new Error(`Estate DAG layer '${layer.AppSlug}' depends on unknown app '${dep}'`);
+      }
+      dependents.get(dep)?.push(layer.AppSlug);
+      inDegree.set(layer.AppSlug, (inDegree.get(layer.AppSlug) ?? 0) + 1);
+    }
+  }
+
+  const compareReady = (a: string, b: string): number => {
+    const la = bySlug.get(a) as EstateLayerConfig;
+    const lb = bySlug.get(b) as EstateLayerConfig;
+    return la.Layer - lb.Layer || la.AppSlug.localeCompare(lb.AppSlug);
+  };
+
+  const ready = [...inDegree.entries()]
+    .filter(([, deg]) => deg === 0)
+    .map(([slug]) => slug)
+    .sort(compareReady);
+  const ordered: EstateLayerConfig[] = [];
+
+  while (ready.length > 0) {
+    const slug = ready.shift() as string;
+    ordered.push(bySlug.get(slug) as EstateLayerConfig);
+    for (const child of dependents.get(slug) ?? []) {
+      const next = (inDegree.get(child) ?? 1) - 1;
+      inDegree.set(child, next);
+      if (next === 0) {
+        ready.push(child);
+        ready.sort(compareReady);
+      }
+    }
+  }
+
+  if (ordered.length !== layers.length) {
+    const cycleNodes = layers
+      .map((l) => l.AppSlug)
+      .filter((slug) => !ordered.some((o) => o.AppSlug === slug))
+      .sort();
+    throw new Error(`Cycle detected in estate dependency DAG involving: ${cycleNodes.join(', ')}`);
+  }
+
+  return ordered;
+}
+
+function selectWithUpstreamDependencies(
+  ordered: readonly EstateLayerConfig[],
+  selectedApps: readonly string[] | undefined,
+): EstateLayerConfig[] {
+  if (!selectedApps || selectedApps.length === 0) {
+    return [...ordered];
+  }
+  const bySlug = new Map(ordered.map((l) => [l.AppSlug, l]));
+  const included = new Set<string>();
+
+  const visit = (slug: string): void => {
+    if (included.has(slug)) {
+      return;
+    }
+    const layer = bySlug.get(slug);
+    if (!layer) {
+      throw new Error(`Requested app '${slug}' was not found in the estate DAG`);
+    }
+    for (const dep of layer.DependsOn) {
+      visit(dep);
+    }
+    included.add(slug);
+  };
+
+  for (const rawSlug of selectedApps) {
+    const slug = rawSlug.trim();
+    if (slug.length > 0) {
+      visit(slug);
+    }
+  }
+  return ordered.filter((l) => included.has(l.AppSlug));
+}
+
+function buildLayerSteps(
+  layer: EstateLayerConfig,
+  dialects: readonly EstateDialect[],
+  benchConfig: EstateBenchConfig,
+  tier: EstateTier,
+): EstatePlannedStep[] {
+  const baseEnv: Record<string, string> = {
+    MJ_ESTATE_CERTIFICATION: '1',
+    MJ_IT_NO_TEARDOWN: '1',
+    MJ_ESTATE_LAYER: layer.AppSlug,
+    MJ_ESTATE_TIER: tier,
+  };
+  const steps: EstatePlannedStep[] = [];
+  for (const dialect of dialects) {
+    const dialectEnv = { ...baseEnv, DB_DIALECT: dialect };
+    steps.push({
+      StepId: `${layer.AppSlug}:${dialect}:world-seed`,
+      Kind: 'world-seed',
+      AppSlug: layer.AppSlug,
+      Dialect: dialect,
+      NoTeardown: true,
+      CommandPreview: `mj test seed-world --app=${layer.AppSlug} --dialect=${dialect} --no-teardown`,
+      Env: dialectEnv,
+    });
+    steps.push({
+      StepId: `${layer.AppSlug}:${dialect}:integration-tests`,
+      Kind: 'integration-tests',
+      AppSlug: layer.AppSlug,
+      Dialect: dialect,
+      NoTeardown: true,
+      CommandPreview: `mj test suite --app=${layer.AppSlug} --dialect=${dialect} --no-teardown`,
+      Env: dialectEnv,
+    });
+    if (benchConfig.Enabled) {
+      steps.push({
+        StepId: `${layer.AppSlug}:${dialect}:benchmark`,
+        Kind: 'benchmark',
+        AppSlug: layer.AppSlug,
+        Dialect: dialect,
+        NoTeardown: true,
+        CommandPreview: `mj test benchmark --app=${layer.AppSlug} --dialect=${dialect} --runs=${benchConfig.RunsPerTier}`,
+        Env: { ...dialectEnv, MJ_BENCH_RUNS: String(benchConfig.RunsPerTier) },
+      });
+    }
+  }
+  steps.push({
+    StepId: `${layer.AppSlug}:ui-regression`,
+    Kind: 'ui-regression',
+    AppSlug: layer.AppSlug,
+    NoTeardown: true,
+    CommandPreview: `mj test regression run --app=${layer.AppSlug}`,
+    Env: baseEnv,
+  });
+  return steps;
+}
+
+/**
+ * Builds the complete deterministic estate certification plan.
+ *
+ * Enforces the locked unchanged-app canary rule:
+ * - Changed apps (`HasNewCommitsSincePriorEdge === true`) => `ReleaseAction: 'release'`, `TestAction: 'run-full-tests'`
+ * - Unchanged apps (`HasNewCommitsSincePriorEdge === false`) => `ReleaseAction: 'skip-release'`, `TestAction: 'run-full-tests'`
+ */
+export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCertPlan {
+  const ordered = SortEstateLayers(input.Dag.Layers);
+  const selected = selectWithUpstreamDependencies(ordered, input.SelectedApps);
+  const benchConfig = BuildBenchConfig(input.Tier, input.BenchEnabled);
+  const generatedAt = input.GeneratedAt ?? new Date().toISOString();
+
+  const plannedLayers: EstatePlannedLayer[] = selected.map((layer) => {
+    const hasChanges = input.HasNewCommitsResolver
+      ? input.HasNewCommitsResolver(layer)
+      : (layer.HasNewCommitsSincePriorEdge ?? true);
+    return {
+      AppSlug: layer.AppSlug,
+      Layer: layer.Layer,
+      DependsOn: [...layer.DependsOn],
+      GitSha: layer.CurrentSha ?? input.GitSha,
+      HasNewCommitsSincePriorEdge: hasChanges,
+      ReleaseAction: hasChanges ? 'release' : 'skip-release',
+      TestAction: 'run-full-tests',
+      Dialects: [...input.Dialects],
+      NoTeardown: true,
+      BenchConfig: { ...benchConfig },
+      UiRegressionEnabled: true,
+      Steps: buildLayerSteps(layer, input.Dialects, benchConfig, input.Tier),
+    };
+  });
+
+  return {
+    SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
+    Ref: input.Ref,
+    GitSha: input.GitSha,
+    Tier: input.Tier,
+    Dialects: [...input.Dialects],
+    BenchEnabled: input.BenchEnabled,
+    BenchRunsPerTier: benchConfig.RunsPerTier,
+    GeneratedAt: generatedAt,
+    Layers: plannedLayers,
+  };
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalize);
+  }
+  if (value !== null && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonicalize((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+/** Computes a deterministic SHA-256 hex digest over a receipt payload excluding `ReceiptHash`. */
+export function ComputeReceiptHash(receiptWithoutHash: Omit<EstateCertReceipt, 'ReceiptHash'>): string {
+  const payload = JSON.stringify(canonicalize(receiptWithoutHash));
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+/** Wraps layer receipts into a SHA-bound {@link EstateCertReceipt}. */
+export function BuildEstateCertReceipt(
+  plan: EstateCertPlan,
+  layerReceipts: EstateLayerReceipt[],
+  uiRegressionStatus: EstateCertReceipt['UiRegressionStatus'],
+  overallStatus: EstateCertReceipt['OverallStatus'],
+): EstateCertReceipt {
+  const withoutHash: Omit<EstateCertReceipt, 'ReceiptHash'> = {
+    SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
+    Ref: plan.Ref,
+    GitSha: plan.GitSha,
+    Tier: plan.Tier,
+    Dialects: [...plan.Dialects],
+    OverallStatus: overallStatus,
+    Layers: layerReceipts,
+    BenchEnabled: plan.BenchEnabled,
+    BenchRunsPerTier: plan.BenchRunsPerTier,
+    UiRegressionStatus: uiRegressionStatus,
+    GeneratedAt: plan.GeneratedAt,
+  };
+  return {
+    ...withoutHash,
+    ReceiptHash: ComputeReceiptHash(withoutHash),
+  };
+}

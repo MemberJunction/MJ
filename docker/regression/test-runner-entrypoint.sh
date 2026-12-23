@@ -235,6 +235,17 @@ echo ""
 # suite — e.g., TEST_SUITE_NAME="BYO Regression Suite".
 WORKERS=${MAX_PARALLEL_WORKERS:-4}
 SUITE_NAME="${TEST_SUITE_NAME:-MJ Explorer Regression Suite}"
+
+# Optional world-manifest.json variable substitution (fails closed on invalid manifest or unknown {{world.*}} keys).
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    echo "Validating world manifest: ${WORLD_MANIFEST_PATH}"
+    node /app/docker/regression/world-vars.mjs --world-manifest "${WORLD_MANIFEST_PATH}" --validate
+    SUITE_NAME="$(node /app/docker/regression/world-vars.mjs --world-manifest "${WORLD_MANIFEST_PATH}" --input "${SUITE_NAME}")"
+    if [ -n "${START_URL:-}" ]; then
+        START_URL="$(node /app/docker/regression/world-vars.mjs --world-manifest "${WORLD_MANIFEST_PATH}" --input "${START_URL}")"
+        export START_URL
+    fi
+fi
 echo "Running '${SUITE_NAME}' (${WORKERS} parallel workers)..."
 
 # Optional --oracles-module arg (Phase 5). Lets BYO Mode D / Mode C adopters

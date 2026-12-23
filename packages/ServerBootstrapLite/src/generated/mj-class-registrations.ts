@@ -1943,10 +1943,11 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (6 classes)
+// @memberjunction/testing-engine (7 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
@@ -3684,6 +3685,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,

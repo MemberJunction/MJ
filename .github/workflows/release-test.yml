@@ -40,6 +40,10 @@ on:
         description: 'Also run the Playwright e2e tier (requires E2E_* secrets)'
         default: false
         type: boolean
+      run_estate_cert:
+        description: 'Opt-in: run layered estate certification dry-run/plan gate (inert unless vars.ESTATE_CERT_ENABLED == true)'
+        default: false
+        type: boolean
   workflow_call:
     inputs:
       branch:
@@ -632,3 +636,28 @@ jobs:
               exit 1
             }
           done
+
+  # Opt-in estate certification gate (inert by default until vars.ESTATE_CERT_ENABLED == 'true'
+  # or explicitly dispatched with run_estate_cert=true).
+  # estate-cert:
+  #   name: Estate Certification (opt-in)
+  #   if: (github.event_name == 'workflow_dispatch' && inputs.run_estate_cert) && vars.ESTATE_CERT_ENABLED == 'true'
+  #   timeout-minutes: 120
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v7
+  #       with:
+  #         ref: ${{ inputs.branch || github.sha }}
+  #         persist-credentials: false
+  #     - uses: ./.github/actions/mj-setup
+  #       with:
+  #         create-explorer-env: 'false'
+  #     - name: Plan layered estate certification
+  #       run: |
+  #         node packages/MJCLI/bin/run.js test estate-certify \
+  #           --ref="${{ inputs.branch || github.sha }}" \
+  #           --tier=edge \
+  #           --dialects=mssql,postgres \
+  #           --manifest-out=world-manifest.json \
+  #           --receipt-out=release-cert-receipt.json \
+  #           --dry-run

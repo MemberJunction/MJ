@@ -1,0 +1,131 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+const { mockServerClaimed, mockActiveBootstrap, mockActiveClientBootstrap } = vi.hoisted(() => ({
+    mockServerClaimed: vi.fn(() => false),
+    mockActiveBootstrap: vi.fn(() => null),
+    mockActiveClientBootstrap: vi.fn(() => null),
+}));
+
+vi.mock('../bootstrap', () => ({
+    getActiveIntegrationStorage: () => ({ SetCount: (_category: string) => 0, ResetCounts: () => { /* no-op */ } }),
+    getActiveIntegrationBootstrap: () => mockActiveBootstrap(),
+    getActiveIntegrationClientBootstrap: () => mockActiveClientBootstrap(),
+    BootstrapIntegrationServer: async () => { throw new Error('unit test must not self-bootstrap'); },
+    get bootstrapIntegrationServer() { return this.BootstrapIntegrationServer; },
+    bootstrapIntegrationClient: async () => { throw new Error('unit test must not self-bootstrap'); },
+    serverProcessAlreadyClaimed: () => mockServerClaimed(),
+}));
+
+import { IntegrationTestDriver, ResolveNoTeardown } from '../IntegrationTestDriver';
+import { IntegrationCheckRegistry } from '../check-registry';
+import type { DriverExecutionContext, IOracle } from '@memberjunction/testing-engine';
+import type { MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
+import type { UserInfo } from '@memberjunction/core';
+
+function makeContext(config: Record<string, unknown>): DriverExecutionContext {
+    const test = { Configuration: JSON.stringify(config) } as Partial<MJTestEntity> as MJTestEntity;
+    const testRun = { ID: 'run-notd-1' } as Partial<MJTestRunEntity> as MJTestRunEntity;
+    const contextUser = { ID: 'user-notd-1' } as Partial<UserInfo> as UserInfo;
+    return { test, testRun, contextUser, options: {}, oracleRegistry: new Map<string, IOracle>() };
+}
+
+describe('IntegrationTestDriver noTeardown mode', () => {
+    const savedNoTeardown = process.env.MJ_IT_NO_TEARDOWN;
+    const savedCert = process.env.MJ_ESTATE_CERTIFICATION;
+    const setupSpy = vi.fn(async () => { /* no-op */ });
+    const teardownSpy = vi.fn(async () => { /* no-op */ });
+
+    beforeEach(() => {
+        delete process.env.MJ_IT_NO_TEARDOWN;
+        delete process.env.MJ_ESTATE_CERTIFICATION;
+        setupSpy.mockClear();
+        teardownSpy.mockClear();
+
+        const reg = IntegrationCheckRegistry.Instance;
+        if (!reg.Get('unitnotd.A')) {
+            reg.Register({ Id: 'unitnotd.A', Name: 'noTeardown check A', Fn: async () => { /* pass */ } });
+            reg.RegisterLifecycle('unitnotd', {
+                Setup: setupSpy,
+                Teardown: teardownSpy,
+            });
+        }
+    });
+
+    afterEach(() => {
+        if (savedNoTeardown === undefined) {
+            delete process.env.MJ_IT_NO_TEARDOWN;
+        } else {
+            process.env.MJ_IT_NO_TEARDOWN = savedNoTeardown;
+        }
+        if (savedCert === undefined) {
+            delete process.env.MJ_ESTATE_CERTIFICATION;
+        } else {
+            process.env.MJ_ESTATE_CERTIFICATION = savedCert;
+        }
+    });
+
+    it('ResolveNoTeardown defaults false and honors config and env precedence', () => {
+        expect(ResolveNoTeardown(undefined, {}).NoTeardown).toBe(false);
+        expect(ResolveNoTeardown({ noTeardown: true }, {}).NoTeardown).toBe(true);
+        expect(ResolveNoTeardown({ noTeardown: false }, { MJ_ESTATE_CERTIFICATION: '1' }).NoTeardown).toBe(false);
+        expect(ResolveNoTeardown(undefined, { MJ_IT_NO_TEARDOWN: '1' })).toEqual({
+            NoTeardown: true,
+            Reason: 'MJ_IT_NO_TEARDOWN=1',
+        });
+        expect(ResolveNoTeardown(undefined, { MJ_ESTATE_CERTIFICATION: '1' })).toEqual({
+            NoTeardown: true,
+            Reason: 'MJ_ESTATE_CERTIFICATION=1',
+        });
+    });
+
+    it('tears down normally by default', async () => {
+        const result = await new IntegrationTestDriver().Execute(makeContext({ checks: [{ type: 'unitnotd' }] }));
+        expect(result.status).toBe('Passed');
+        expect(setupSpy).toHaveBeenCalledTimes(1);
+        expect(teardownSpy).toHaveBeenCalledTimes(1);
+        expect(result.actualOutput).toBeUndefined();
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBeUndefined();
+    });
+
+    it('skips BundleLifecycle.Teardown when Configuration.noTeardown is true and records metadata', async () => {
+        const result = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotd' }],
+            noTeardown: true,
+        }));
+        expect(result.status).toBe('Passed');
+        expect(setupSpy).toHaveBeenCalledTimes(1);
+        expect(teardownSpy).not.toHaveBeenCalled();
+        expect(result.actualOutput).toEqual({
+            teardownSkipped: true,
+            teardownSkippedReason: 'Configuration.noTeardown=true',
+            teardownSkippedBundles: ['unitnotd'],
+        });
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBe(true);
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkippedReason).toBe('Configuration.noTeardown=true');
+    });
+
+    it('defaults noTeardown=true when MJ_ESTATE_CERTIFICATION=1', async () => {
+        process.env.MJ_ESTATE_CERTIFICATION = '1';
+        const result = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotd' }],
+        }));
+        expect(result.status).toBe('Passed');
+        expect(setupSpy).toHaveBeenCalledTimes(1);
+        expect(teardownSpy).not.toHaveBeenCalled();
+        expect(result.actualOutput).toEqual({
+            teardownSkipped: true,
+            teardownSkippedReason: 'MJ_ESTATE_CERTIFICATION=1',
+            teardownSkippedBundles: ['unitnotd'],
+        });
+    });
+
+    it('defaults noTeardown=true when MJ_IT_NO_TEARDOWN=1', async () => {
+        process.env.MJ_IT_NO_TEARDOWN = '1';
+        const result = await new IntegrationTestDriver().Execute(makeContext({
+            checks: [{ type: 'unitnotd' }],
+        }));
+        expect(result.status).toBe('Passed');
+        expect(teardownSpy).not.toHaveBeenCalled();
+        expect((result.actualOutput as Record<string, unknown>)?.teardownSkippedReason).toBe('MJ_IT_NO_TEARDOWN=1');
+    });
+});

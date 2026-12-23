@@ -1,0 +1,610 @@
+/**
+ * @fileoverview Test driver that bridges existing Playwright `*.spec.ts` / `*.spec.mjs`
+ * suites into MJ: Tests / MJ: Test Runs / MJ: Test Suite Runs via safe subprocess execution
+ * (zero shell interpolation) and structured JSON reporter parsing.
+ * @module @memberjunction/testing-engine
+ */
+
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { RegisterClass } from '@memberjunction/global';
+import type { MJTestEntity } from '@memberjunction/core-entities';
+import { BaseTestDriver, DEFAULT_TEST_TIMEOUT_MS } from './BaseTestDriver';
+import type {
+    DriverExecutionContext,
+    DriverExecutionResult,
+    OracleResult,
+    TestRunOutputItem,
+    ValidationError,
+    ValidationResult,
+} from '../types';
+import { ResolveWorldVariables } from '../world-manifest/schema';
+import { LoadWorldManifestFile } from '../world-manifest/io';
+import type { WorldManifest } from '../world-manifest/types';
+
+/** Default Playwright reporter required for structured result extraction. */
+const DEFAULT_PLAYWRIGHT_REPORTER = 'json';
+
+/** Canonical target type stamped on every PlaywrightTestDriver result. */
+export const PLAYWRIGHT_TARGET_TYPE = 'Playwright';
+
+/** Typed configuration accepted by {@link PlaywrightTestDriver}. */
+export interface PlaywrightTestConfiguration {
+    /** Relative or absolute path to the Playwright spec file or directory. */
+    SpecPath: string;
+    /** Optional Playwright project name (`--project`). */
+    Project?: string;
+    /** Optional base URL (supports `{{world.*}}` placeholders when a manifest is supplied). */
+    BaseUrl?: string;
+    /** Optional path to a `world-manifest.json` file for `{{world.*}}` variable substitution. */
+    WorldManifestPath?: string;
+    /** Optional environment variables passed to Playwright (values support `{{world.*}}`). */
+    Env?: Record<string, string>;
+    /** Optional execution timeout override in milliseconds. */
+    TimeoutMs?: number;
+    /** Optional Playwright `--grep` filter (supports `{{world.*}}` placeholders). */
+    Grep?: string;
+    /** Optional Playwright reporter override (defaults to `'json'`). */
+    Reporter?: string;
+}
+
+/** Raw JSON wire shape accepted in `MJTestEntity.Configuration` (camelCase or PascalCase). */
+interface RawPlaywrightTestConfig {
+    specPath?: string;
+    SpecPath?: string;
+    project?: string;
+    Project?: string;
+    baseUrl?: string;
+    BaseUrl?: string;
+    worldManifestPath?: string;
+    WorldManifestPath?: string;
+    env?: Record<string, string>;
+    Env?: Record<string, string>;
+    timeoutMs?: number;
+    TimeoutMs?: number;
+    grep?: string;
+    Grep?: string;
+    reporter?: string;
+    Reporter?: string;
+    maxExecutionTime?: number;
+}
+
+/** Outcome of running a subprocess without shell interpolation. */
+export interface PlaywrightProcessResult {
+    ExitCode: number | null;
+    Stdout: string;
+    Stderr: string;
+    TimedOut?: boolean;
+    ErrorCode?: string;
+    ErrorMessage?: string;
+}
+
+/** Injectable subprocess runner used by {@link PlaywrightTestDriver} (mocked in unit tests). */
+export type PlaywrightSubprocessRunner = (
+    command: string,
+    args: readonly string[],
+    options: {
+        Env: NodeJS.ProcessEnv;
+        TimeoutMs: number;
+    },
+) => Promise<PlaywrightProcessResult>;
+
+/** Injectable filesystem existence check for spec/manifest paths. */
+export type PlaywrightPathChecker = (filePath: string) => boolean;
+
+/** Injectable WorldManifest loader. */
+export type PlaywrightManifestLoader = (filePath: string) => Promise<WorldManifest>;
+
+/** Parsed summary of a Playwright JSON report. */
+export interface ParsedPlaywrightReport {
+    Passed: number;
+    Failed: number;
+    Skipped: number;
+    Flaky: number;
+    DurationMs: number;
+    OracleResults: OracleResult[];
+    Outputs: TestRunOutputItem[];
+}
+
+interface PlaywrightJsonAttachment {
+    name?: string;
+    contentType?: string;
+    path?: string;
+}
+
+interface PlaywrightJsonResult {
+    status?: string;
+    duration?: number;
+    error?: { message?: string; stack?: string };
+    errors?: Array<{ message?: string; stack?: string }>;
+    attachments?: PlaywrightJsonAttachment[];
+}
+
+interface PlaywrightJsonTest {
+    projectName?: string;
+    expectedStatus?: string;
+    status?: string;
+    results?: PlaywrightJsonResult[];
+}
+
+interface PlaywrightJsonSpec {
+    title?: string;
+    file?: string;
+    ok?: boolean;
+    tests?: PlaywrightJsonTest[];
+}
+
+interface PlaywrightJsonSuite {
+    title?: string;
+    file?: string;
+    specs?: PlaywrightJsonSpec[];
+    suites?: PlaywrightJsonSuite[];
+}
+
+interface PlaywrightJsonReport {
+    stats?: {
+        expected?: number;
+        unexpected?: number;
+        skipped?: number;
+        flaky?: number;
+        duration?: number;
+    };
+    suites?: PlaywrightJsonSuite[];
+}
+
+function defaultSubprocessRunner(
+    command: string,
+    args: readonly string[],
+    options: { Env: NodeJS.ProcessEnv; TimeoutMs: number },
+): Promise<PlaywrightProcessResult> {
+    return new Promise((resolve) => {
+        execFile(
+            command,
+            [...args],
+            {
+                env: options.Env,
+                timeout: options.TimeoutMs,
+                maxBuffer: 20 * 1024 * 1024, // 20 MiB buffer for large Playwright JSON reports
+            },
+            (error, stdout, stderr) => {
+                if (!error) {
+                    resolve({ ExitCode: 0, Stdout: stdout, Stderr: stderr });
+                    return;
+                }
+                const errObj = error as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
+                const timedOut = errObj.killed === true && options.TimeoutMs > 0;
+                const exitCode = typeof errObj.code === 'number' ? errObj.code : null;
+                const errorCode = typeof errObj.code === 'string' ? errObj.code : undefined;
+                resolve({
+                    ExitCode: exitCode,
+                    Stdout: stdout,
+                    Stderr: stderr,
+                    TimedOut: timedOut,
+                    ErrorCode: errorCode,
+                    ErrorMessage: errObj.message,
+                });
+            },
+        );
+    });
+}
+
+function normalizeConfig(raw: RawPlaywrightTestConfig): PlaywrightTestConfiguration {
+    return {
+        SpecPath: (raw.SpecPath ?? raw.specPath ?? '').trim(),
+        Project: raw.Project ?? raw.project,
+        BaseUrl: raw.BaseUrl ?? raw.baseUrl,
+        WorldManifestPath: raw.WorldManifestPath ?? raw.worldManifestPath,
+        Env: raw.Env ?? raw.env,
+        TimeoutMs: raw.TimeoutMs ?? raw.timeoutMs ?? raw.maxExecutionTime,
+        Grep: raw.Grep ?? raw.grep,
+        Reporter: raw.Reporter ?? raw.reporter ?? DEFAULT_PLAYWRIGHT_REPORTER,
+    };
+}
+
+function isMissingBinaryResult(proc: PlaywrightProcessResult): boolean {
+    if (proc.ErrorCode === 'ENOENT') {
+        return true;
+    }
+    const combined = `${proc.Stderr}\n${proc.ErrorMessage ?? ''}`;
+    return /Executable doesn't exist|command not found|not found: playwright|ENOENT/i.test(combined);
+}
+
+function extractResultErrorMessage(result: PlaywrightJsonResult | undefined): string | undefined {
+    if (!result) {
+        return undefined;
+    }
+    if (result.error?.message) {
+        return result.error.message;
+    }
+    const messages = (result.errors ?? [])
+        .map(e => e.message)
+        .filter((m): m is string => typeof m === 'string' && m.length > 0);
+    return messages.length > 0 ? messages.join('\n') : undefined;
+}
+
+function collectAttachments(
+    specTitle: string,
+    result: PlaywrightJsonResult | undefined,
+    outputs: TestRunOutputItem[],
+): string[] {
+    const paths: string[] = [];
+    for (const att of result?.attachments ?? []) {
+        if (!att.path) {
+            continue;
+        }
+        paths.push(att.path);
+        const nameLower = (att.name ?? '').toLowerCase();
+        const isScreenshot = nameLower.includes('screenshot') || (att.contentType ?? '').startsWith('image/');
+        outputs.push({
+            outputTypeName: isScreenshot ? 'Screenshot' : 'Data',
+            sequence: outputs.length + 1,
+            name: att.name ?? `${specTitle} attachment`,
+            description: `Playwright attachment for '${specTitle}'`,
+            mimeType: att.contentType ?? 'application/octet-stream',
+            metadata: {
+                filePath: att.path,
+                specTitle,
+                artifactKind: nameLower.includes('trace') ? 'Trace' : (isScreenshot ? 'Screenshot' : 'Attachment'),
+            },
+        });
+    }
+    return paths;
+}
+
+function visitSuite(
+    suite: PlaywrightJsonSuite,
+    titlePrefix: readonly string[],
+    acc: ParsedPlaywrightReport,
+): void {
+    const nextPrefix = suite.title ? [...titlePrefix, suite.title] : [...titlePrefix];
+    for (const spec of suite.specs ?? []) {
+        const specTitle = [...nextPrefix, spec.title ?? 'unnamed spec'].join(' > ');
+        const tests = spec.tests ?? [];
+        if (tests.length === 0) {
+            continue;
+        }
+        for (const testCase of tests) {
+            const results = testCase.results ?? [];
+            const lastResult = results[results.length - 1];
+            const attachmentPaths = collectAttachments(specTitle, lastResult, acc.Outputs);
+            const rawStatus = testCase.status ?? lastResult?.status ?? (spec.ok ? 'expected' : 'unexpected');
+            const isFlaky = rawStatus === 'flaky';
+            const isSkipped = rawStatus === 'skipped';
+            const passed = rawStatus === 'expected' || rawStatus === 'passed' || isFlaky;
+
+            if (isSkipped) {
+                acc.Skipped += 1;
+            } else if (isFlaky) {
+                acc.Flaky += 1;
+                acc.Passed += 1;
+            } else if (passed) {
+                acc.Passed += 1;
+            } else {
+                acc.Failed += 1;
+            }
+
+            const errMessage = passed ? undefined : extractResultErrorMessage(lastResult);
+            acc.OracleResults.push({
+                oracleType: `playwright:${specTitle}`,
+                passed: passed || isSkipped,
+                score: isSkipped ? 0 : (passed ? 1 : 0),
+                message: isSkipped
+                    ? `Skipped: ${specTitle}`
+                    : (errMessage ?? `${isFlaky ? 'Flaky (passed on retry)' : 'Passed'}: ${specTitle}`),
+                details: {
+                    File: spec.file ?? suite.file,
+                    Project: testCase.projectName,
+                    DurationMs: lastResult?.duration ?? 0,
+                    Flaky: isFlaky,
+                    Skipped: isSkipped,
+                    Attachments: attachmentPaths,
+                },
+            });
+        }
+    }
+    for (const child of suite.suites ?? []) {
+        visitSuite(child, nextPrefix, acc);
+    }
+}
+
+/**
+ * Parses Playwright JSON reporter stdout into structured counts, per-spec oracle
+ * results, and attachment output entries.
+ */
+export function ParsePlaywrightJsonReport(stdout: string): ParsedPlaywrightReport | null {
+    const trimmed = stdout.trim();
+    if (!trimmed) {
+        return null;
+    }
+    let parsed: PlaywrightJsonReport;
+    try {
+        parsed = JSON.parse(trimmed) as PlaywrightJsonReport;
+    } catch {
+        // Playwright occasionally prints banner lines before JSON; retry from first '{'
+        const start = trimmed.indexOf('{');
+        if (start === -1) {
+            return null;
+        }
+        try {
+            parsed = JSON.parse(trimmed.slice(start)) as PlaywrightJsonReport;
+        } catch {
+            return null;
+        }
+    }
+
+    const report: ParsedPlaywrightReport = {
+        Passed: 0,
+        Failed: 0,
+        Skipped: 0,
+        Flaky: 0,
+        DurationMs: typeof parsed.stats?.duration === 'number' ? Math.round(parsed.stats.duration) : 0,
+        OracleResults: [],
+        Outputs: [],
+    };
+    for (const suite of parsed.suites ?? []) {
+        visitSuite(suite, [], report);
+    }
+    if (report.OracleResults.length === 0 && parsed.stats) {
+        report.Passed = parsed.stats.expected ?? 0;
+        report.Failed = parsed.stats.unexpected ?? 0;
+        report.Skipped = parsed.stats.skipped ?? 0;
+        report.Flaky = parsed.stats.flaky ?? 0;
+    }
+    return report;
+}
+
+/**
+ * Builds the Playwright CLI argument vector without any shell string interpolation.
+ */
+export function BuildPlaywrightArgs(config: PlaywrightTestConfiguration, grep?: string): string[] {
+    const args = ['playwright', 'test', config.SpecPath, `--reporter=${config.Reporter ?? DEFAULT_PLAYWRIGHT_REPORTER}`];
+    if (config.Project) {
+        args.push('--project', config.Project);
+    }
+    if (grep) {
+        args.push('--grep', grep);
+    }
+    return args;
+}
+
+/**
+ * Driver that executes existing Playwright specs (`*.spec.ts` / `*.spec.mjs`) and
+ * maps the structured JSON report back into MemberJunction `DriverExecutionResult`.
+ */
+@RegisterClass(BaseTestDriver, 'PlaywrightTestDriver')
+export class PlaywrightTestDriver extends BaseTestDriver {
+    private subprocessRunner: PlaywrightSubprocessRunner = defaultSubprocessRunner;
+    private pathExists: PlaywrightPathChecker = existsSync;
+    private manifestLoader: PlaywrightManifestLoader = LoadWorldManifestFile;
+
+    /** Override subprocess execution (primarily for unit tests). */
+    public SetSubprocessRunner(runner: PlaywrightSubprocessRunner): void {
+        this.subprocessRunner = runner;
+    }
+
+    /** Override filesystem existence check (primarily for unit tests). */
+    public SetPathChecker(checker: PlaywrightPathChecker): void {
+        this.pathExists = checker;
+    }
+
+    /** Override WorldManifest loader (primarily for unit tests). */
+    public SetManifestLoader(loader: PlaywrightManifestLoader): void {
+        this.manifestLoader = loader;
+    }
+
+    /** Timeout enforcement is handled directly on the spawned subprocess. */
+    public override supportsCancellation(): boolean {
+        return true;
+    }
+
+    /** Validate Playwright test configuration JSON before execution. */
+    public override async Validate(test: MJTestEntity): Promise<ValidationResult> {
+        const base = await super.Validate(test);
+        if (!base.valid) {
+            return base;
+        }
+        try {
+            const config = normalizeConfig(this.parseConfig<RawPlaywrightTestConfig>(test));
+            const errors: ValidationError[] = [...base.errors];
+            if (!config.SpecPath) {
+                errors.push({
+                    category: 'configuration',
+                    message: 'PlaywrightTestDriver requires Configuration.specPath',
+                    field: 'Configuration.specPath',
+                });
+            }
+            if (config.TimeoutMs !== undefined && (typeof config.TimeoutMs !== 'number' || config.TimeoutMs <= 0)) {
+                errors.push({
+                    category: 'configuration',
+                    message: 'Configuration.timeoutMs must be a positive number',
+                    field: 'Configuration.timeoutMs',
+                });
+            }
+            return { valid: errors.length === 0, errors, warnings: base.warnings };
+        } catch (error) {
+            return {
+                valid: false,
+                errors: [{
+                    category: 'configuration',
+                    message: error instanceof Error ? error.message : String(error),
+                    field: 'Configuration',
+                }],
+                warnings: [],
+            };
+        }
+    }
+
+    /** Execute the configured Playwright spec safely via `execFile` and parse its JSON report. */
+    public override async Execute(context: DriverExecutionContext): Promise<DriverExecutionResult> {
+        const startedAt = Date.now();
+        let config: PlaywrightTestConfiguration;
+        try {
+            config = normalizeConfig(this.parseConfig<RawPlaywrightTestConfig>(context.test));
+        } catch (error) {
+            return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', (error as Error).message);
+        }
+
+        if (!config.SpecPath) {
+            return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', 'PlaywrightTestDriver requires specPath');
+        }
+        if (!this.pathExists(config.SpecPath)) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Failed',
+                'missing-spec',
+                `Playwright spec not found: '${config.SpecPath}'`
+            );
+        }
+
+        const resolved = await this.resolveVariables(config);
+        if (!resolved.Ok) {
+            return this.buildFailureResult(context, startedAt, 'Error', 'invalid-config', resolved.ErrorMessage);
+        }
+
+        const timeoutMs = config.TimeoutMs ?? this.getEffectiveTimeout(context.test, { maxExecutionTime: DEFAULT_TEST_TIMEOUT_MS });
+        const args = BuildPlaywrightArgs(config, resolved.Grep);
+        this.logToTestRun(context, 'info', `Executing npx ${args.join(' ')}`);
+
+        const proc = await this.subprocessRunner('npx', args, {
+            Env: resolved.Env,
+            TimeoutMs: timeoutMs,
+        });
+        return this.mapProcessResult(context, startedAt, timeoutMs, config, proc);
+    }
+
+    private async resolveVariables(
+        config: PlaywrightTestConfiguration,
+    ): Promise<
+        | { Ok: true; Env: NodeJS.ProcessEnv; Grep?: string }
+        | { Ok: false; ErrorMessage: string }
+    > {
+        let manifest: WorldManifest | undefined;
+        if (config.WorldManifestPath) {
+            try {
+                manifest = await this.manifestLoader(config.WorldManifestPath);
+            } catch (error) {
+                return {
+                    Ok: false,
+                    ErrorMessage: `Failed to load WorldManifest '${config.WorldManifestPath}': ${error instanceof Error ? error.message : String(error)}`,
+                };
+            }
+        }
+
+        const subst = (value: string): string => (manifest ? ResolveWorldVariables(value, manifest) : value);
+        try {
+            const env: NodeJS.ProcessEnv = { ...process.env };
+            if (config.BaseUrl) {
+                env.PW_BASE_URL = subst(config.BaseUrl);
+            }
+            for (const [key, val] of Object.entries(config.Env ?? {})) {
+                env[key] = subst(val);
+            }
+            const grep = config.Grep ? subst(config.Grep) : undefined;
+            return { Ok: true, Env: env, Grep: grep };
+        } catch (error) {
+            return {
+                Ok: false,
+                ErrorMessage: error instanceof Error ? error.message : String(error),
+            };
+        }
+    }
+
+    private mapProcessResult(
+        context: DriverExecutionContext,
+        startedAt: number,
+        timeoutMs: number,
+        config: PlaywrightTestConfiguration,
+        proc: PlaywrightProcessResult,
+    ): DriverExecutionResult {
+        const elapsedMs = Math.max(0, Date.now() - startedAt);
+        if (proc.TimedOut) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Timeout',
+                'timeout',
+                `Playwright spec '${config.SpecPath}' timed out after ${timeoutMs}ms`
+            );
+        }
+        if (isMissingBinaryResult(proc)) {
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                'Failed',
+                'missing-binary',
+                `Playwright binary or browser unavailable: ${proc.ErrorMessage ?? proc.Stderr.trim()}`
+            );
+        }
+
+        const report = ParsePlaywrightJsonReport(proc.Stdout);
+        if (!report) {
+            const detail = proc.Stderr.trim() || proc.ErrorMessage || `exit code ${String(proc.ExitCode)}`;
+            return this.buildFailureResult(
+                context,
+                startedAt,
+                proc.ExitCode === 0 ? 'Passed' : 'Error',
+                proc.ExitCode === 0 ? undefined : 'infra-error',
+                `Unable to parse Playwright JSON output: ${detail}`
+            );
+        }
+
+        const executedCount = report.Passed + report.Failed;
+        const status: DriverExecutionResult['status'] =
+            report.Failed > 0 || (proc.ExitCode !== null && proc.ExitCode !== 0)
+                ? 'Failed'
+                : (executedCount === 0 && report.Skipped > 0)
+                    ? 'Skipped'
+                    : 'Passed';
+
+        return {
+            targetType: PLAYWRIGHT_TARGET_TYPE,
+            targetLogId: context.testRun.ID,
+            status,
+            score: executedCount === 0 ? 0 : report.Passed / executedCount,
+            oracleResults: report.OracleResults,
+            passedChecks: report.Passed,
+            failedChecks: report.Failed,
+            totalChecks: executedCount,
+            skippedChecks: report.Skipped,
+            durationMs: report.DurationMs > 0 ? report.DurationMs : elapsedMs,
+            outputs: report.Outputs,
+            failureClass: status === 'Failed' ? 'assertion' : undefined,
+            actualOutput: {
+                specPath: config.SpecPath,
+                flakyCount: report.Flaky,
+                exitCode: proc.ExitCode,
+            },
+            errorMessage: status === 'Failed' ? (proc.Stderr.trim() || undefined) : undefined,
+        };
+    }
+
+    private buildFailureResult(
+        context: DriverExecutionContext,
+        startedAt: number,
+        status: DriverExecutionResult['status'],
+        failureClass: string | undefined,
+        message: string,
+    ): DriverExecutionResult {
+        this.logToTestRun(context, status === 'Passed' ? 'info' : 'error', message);
+        const passed = status === 'Passed';
+        return {
+            targetType: PLAYWRIGHT_TARGET_TYPE,
+            targetLogId: context.testRun.ID,
+            status,
+            score: passed ? 1 : 0,
+            oracleResults: [{
+                oracleType: `playwright:${failureClass ?? 'result'}`,
+                passed,
+                score: passed ? 1 : 0,
+                message,
+            }],
+            passedChecks: passed ? 1 : 0,
+            failedChecks: passed ? 0 : 1,
+            totalChecks: 1,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            failureClass,
+            errorMessage: passed ? undefined : message,
+        };
+    }
+}

@@ -87,6 +87,36 @@ const RLS_BUNDLES = new Set(['rls-isolation', 'rls-isolation-client']);
 /** Key under SuiteFixtureContext.Data where the discovered RLS fixture is stashed. */
 const RLS_FIXTURE_KEY = 'rlsFixture';
 
+/** Resolved `noTeardown` policy for an integration test run. */
+export interface NoTeardownResolution {
+    NoTeardown: boolean;
+    Reason?: string;
+}
+
+/**
+ * Determine whether `BundleLifecycle.Teardown` should be skipped for this run.
+ * Precedence: explicit `Configuration.noTeardown` boolean > `MJ_IT_NO_TEARDOWN=1` >
+ * `MJ_ESTATE_CERTIFICATION=1` (defaults `noTeardown = true` during estate certification).
+ */
+export function ResolveNoTeardown(
+    config?: Pick<IntegrationTestConfig, 'noTeardown'>,
+    env: NodeJS.ProcessEnv = process.env
+): NoTeardownResolution {
+    if (config?.noTeardown === true) {
+        return { NoTeardown: true, Reason: 'Configuration.noTeardown=true' };
+    }
+    if (config?.noTeardown === false) {
+        return { NoTeardown: false };
+    }
+    if (env.MJ_IT_NO_TEARDOWN === '1') {
+        return { NoTeardown: true, Reason: 'MJ_IT_NO_TEARDOWN=1' };
+    }
+    if (env.MJ_ESTATE_CERTIFICATION === '1') {
+        return { NoTeardown: true, Reason: 'MJ_ESTATE_CERTIFICATION=1' };
+    }
+    return { NoTeardown: false };
+}
+
 @RegisterClass(BaseTestDriver, 'IntegrationTestDriver')
 export class IntegrationTestDriver extends BaseTestDriver {
     /** The driver arms its own timeout and breaks the check loop when it fires. */
@@ -204,6 +234,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
 
         const oracleResults: OracleResult[] = [];
         const outcomes: TestOutcome[] = []; // parallel array for the EMIT_OUTCOMES sidecar
+        const noTeardown = ResolveNoTeardown(config);
+        const skippedTeardownBundles: string[] = [];
         try {
             const checkCtx = await this.buildCheckContext(context, transport);
 
@@ -214,7 +246,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
                     this.recordBudgetSkips(context, IntegrationCheckRegistry.Instance.GetBundle(sel.type), new Set(), oracleResults, outcomes);
                     continue;
                 }
-                await this.runBundle(context, checkCtx, sel.type, sel.config, transport, oracleResults, outcomes, isBudgetExhausted, markTimedOut, deadline);
+                await this.runBundle(context, checkCtx, sel.type, sel.config, transport, oracleResults, outcomes, isBudgetExhausted, markTimedOut, deadline, noTeardown, skippedTeardownBundles);
             }
         } catch (bootErr) {
             clearTimeout(timer);
@@ -243,7 +275,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
 
         // 5b) Assemble the DriverExecutionResult (counts mirror AgentEvalDriver).
-        return this.buildResult(context, startTime, oracleResults, isBudgetExhausted());
+        return this.buildResult(context, startTime, oracleResults, isBudgetExhausted(), noTeardown, skippedTeardownBundles);
     }
 
     /**
@@ -276,7 +308,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
         outcomes: TestOutcome[],
         isTimedOut: () => boolean,
         markTimedOut: () => void,
-        deadline: number
+        deadline: number,
+        noTeardown: NoTeardownResolution,
+        skippedTeardownBundles: string[]
     ): Promise<void> {
         const bundle = IntegrationCheckRegistry.Instance.GetBundle(bundleType);
         if (bundle.length === 0) {
@@ -395,11 +429,24 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.logToTestRun(context, 'error', message);
         } finally {
             if (lifecycle) {
-                // Best-effort — a teardown failure must never mask a check result or leave TestRun 'Running'.
-                try {
-                    await lifecycle.Teardown(checkCtx);
-                } catch (tdErr) {
-                    this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                if (noTeardown.NoTeardown) {
+                    skippedTeardownBundles.push(bundleType);
+                    this.logToTestRun(context, 'info', `${bundleType}: teardown skipped (${noTeardown.Reason})`);
+                    for (let i = firstOracle; i < oracleResults.length; i++) {
+                        const prevDetails = (oracleResults[i].details as Record<string, unknown> | undefined) ?? {};
+                        oracleResults[i].details = {
+                            ...prevDetails,
+                            teardownSkipped: true,
+                            teardownSkippedReason: noTeardown.Reason,
+                        };
+                    }
+                } else {
+                    // Best-effort — a teardown failure must never mask a check result or leave TestRun 'Running'.
+                    try {
+                        await lifecycle.Teardown(checkCtx);
+                    } catch (tdErr) {
+                        this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                    }
                 }
             }
             if (censusScope) {
@@ -746,7 +793,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
         context: DriverExecutionContext,
         startTime: number,
         oracleResults: OracleResult[],
-        timedOut: boolean
+        timedOut: boolean,
+        noTeardown: NoTeardownResolution,
+        skippedTeardownBundles: readonly string[]
     ): DriverExecutionResult {
         const skipped = oracleResults.filter(r => (r.details as Record<string, unknown> | undefined)?.Skipped === true);
         const executed = oracleResults.filter(r => !skipped.includes(r));
@@ -772,6 +821,13 @@ export class IntegrationTestDriver extends BaseTestDriver {
             skippedChecks: skipped.length,
             durationMs: Date.now() - startTime
         };
+        if (noTeardown.NoTeardown || skippedTeardownBundles.length > 0) {
+            result.actualOutput = {
+                teardownSkipped: true,
+                teardownSkippedReason: noTeardown.Reason,
+                teardownSkippedBundles: [...skippedTeardownBundles],
+            };
+        }
         if (timedOut) {
             result.errorMessage = `Integration run timed out after ${this.getEffectiveTimeout(context.test)}ms`;
         }

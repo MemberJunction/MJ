@@ -26,6 +26,15 @@ name: Build and publish new package versions
 # EXACTLY FIVE INVOCATIONS PUBLISH ANYTHING. Every other combination of event,
 # ref and inputs runs nothing at all, and dispatch-guard turns the run red:
 #
+#   vars.E2E_ENABLED     (see release-test.yml)
+#
+# Opt-in estate certification gate (inert until armed by the Build Engineer):
+#   ESTATE_CERT_ENABLED  (repo variable, default unset / 'false').
+#   When armed, run `mj test estate-certify --ref=${{ github.sha }} --tier=<edge|lts>
+#   --dialects=mssql,postgres --manifest-out=world-manifest.json
+#   --receipt-out=release-cert-receipt.json` before promoting a certified build.
+#   See guides/RELEASE_ENGINEERING_RUNBOOK.md#estate-certification-mj-test-estate-certify.
+#
 #   1. push to main                                        -> Edge
 #   2. dispatch, ref main, confirm_branch=main, no line    -> Edge
 #   3. dispatch, line_branch=lts/N, confirm_branch=lts/N   -> that line

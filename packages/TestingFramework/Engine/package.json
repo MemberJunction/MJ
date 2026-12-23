@@ -5,6 +5,16 @@
   "description": "MemberJunction Testing Framework Engine - Core test execution and evaluation engine supporting multiple test types",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./world-manifest/io": {
+      "types": "./dist/world-manifest/io.d.ts",
+      "default": "./dist/world-manifest/io.js"
+    }
+  },
   "files": [
     "/dist"
   ],

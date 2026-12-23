@@ -18,10 +18,14 @@ export * from './drivers/DecisionEvalDriver';
 export * from './drivers/PinnedDecisionRunner';
 export * from './drivers/RubricCalibrationTestDriver';
 export * from './drivers/RecordedReplayDriver';
+export * from './drivers/PlaywrightTestDriver';
 export * from './drivers/calibration';
 
 // Replay & Run Tape
 export * from './replay';
+
+// World Manifest (pure, browser-safe contract; Node IO is in @memberjunction/testing-engine/world-manifest/io)
+export * from './world-manifest';
 
 // Remote Operations
 export * from './operations/TestingInspectEvidenceServerOperation';
