@@ -8,9 +8,9 @@
 
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix as posixPath, resolve } from 'node:path';
+import { basename, dirname, join, posix as posixPath, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
 import {
@@ -110,6 +110,8 @@ const DEFAULT_CLI_BIN_PATH = resolve(
 );
 
 const STDERR_TAIL_MAX_BYTES = 16 * 1024; // 16 KiB stderr tail retained for receipt diagnostics
+const CODEGEN_SQL_OUTPUT_DIR_PREFIX = 'mj-estate-codegen-sql-';
+const SYNC_PUSH_TEMP_DIR_PREFIX = 'mj-estate-sync-';
 export const DEFAULT_KILL_GRACE_MS = 5_000; // 5s grace period between SIGTERM and SIGKILL on timeout
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGINT: 130, // POSIX 128 + SIGINT(2)
@@ -349,6 +351,95 @@ function runSpawnedStep(
   });
 }
 
+interface IsolatedStepArgs {
+  Args: string[];
+  TempDir?: string;
+}
+
+function hasCliFlag(args: readonly string[], flagName: string): boolean {
+  const prefix = `${flagName}=`;
+  return args.some((arg) => arg === flagName || arg.startsWith(prefix));
+}
+
+function findDirFlagArg(
+  args: readonly string[],
+): { Index: number; Form: 'separate' | 'equals'; Value: string } | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--dir') {
+      return { Index: i, Form: 'separate', Value: args[i + 1] ?? '' };
+    }
+    if (arg.startsWith('--dir=')) {
+      return { Index: i, Form: 'equals', Value: arg.slice('--dir='.length) };
+    }
+  }
+  return undefined;
+}
+
+async function prepareCodegenIsolatedArgs(args: readonly string[]): Promise<IsolatedStepArgs> {
+  if (hasCliFlag(args, '--sql-output-dir')) {
+    return { Args: [...args] };
+  }
+  const tempSqlDir = await mkdtemp(join(tmpdir(), CODEGEN_SQL_OUTPUT_DIR_PREFIX));
+  return {
+    Args: [...args, '--sql-output-dir', tempSqlDir],
+    TempDir: tempSqlDir,
+  };
+}
+
+async function prepareSyncPushIsolatedArgs(
+  args: readonly string[],
+  baseCwd: string,
+): Promise<IsolatedStepArgs> {
+  const dirFlag = findDirFlagArg(args);
+  if (!dirFlag) {
+    return { Args: [...args] };
+  }
+  if (dirFlag.Value.trim().length === 0) {
+    throw new Error('Cannot isolate sync-push step: --dir flag value is empty.');
+  }
+  const sourceDir = resolve(baseCwd, dirFlag.Value);
+  let sourceStat: Awaited<ReturnType<typeof stat>>;
+  try {
+    sourceStat = await stat(sourceDir);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Cannot isolate sync-push --dir '${sourceDir}': ${message}`);
+  }
+  if (!sourceStat.isDirectory()) {
+    throw new Error(`Cannot isolate sync-push --dir '${sourceDir}': path is not a directory.`);
+  }
+  const tempRoot = await mkdtemp(join(tmpdir(), SYNC_PUSH_TEMP_DIR_PREFIX));
+  const stagedDir = join(tempRoot, basename(sourceDir));
+  try {
+    await cp(sourceDir, stagedDir, { recursive: true, verbatimSymlinks: true, force: true });
+  } catch (error) {
+    await rm(tempRoot, { recursive: true, force: true });
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to copy sync-push --dir '${sourceDir}' to isolated temp dir: ${message}`);
+  }
+  const nextArgs = [...args];
+  if (dirFlag.Form === 'separate') {
+    nextArgs[dirFlag.Index + 1] = stagedDir;
+  } else {
+    nextArgs[dirFlag.Index] = `--dir=${stagedDir}`;
+  }
+  return { Args: nextArgs, TempDir: tempRoot };
+}
+
+async function prepareIsolatedStepArgs(
+  step: EstatePlannedStep,
+  effectiveCwd: string | undefined,
+): Promise<IsolatedStepArgs> {
+  if (step.Kind === 'codegen') {
+    return prepareCodegenIsolatedArgs(step.Args);
+  }
+  if (step.Kind === 'sync-push') {
+    return prepareSyncPushIsolatedArgs(step.Args, effectiveCwd ?? process.cwd());
+  }
+  return { Args: [...step.Args] };
+}
+
 /**
  * Creates the live {@link EstateStepRunner} that executes planned `mj` and Node commands
  * via `spawn` with streamed stdio, zero shell interpolation, process-group timeout kills,
@@ -366,35 +457,54 @@ export function CreateDefaultEstateStepRunner(
   return async (step: EstatePlannedStep) => {
     const startedAt = Date.now();
     const command = step.Command === 'mj' ? process.execPath : step.Command;
-    const args = step.Command === 'mj' ? [cliBinPath, ...step.Args] : step.Args;
+    const effectiveCwd = step.Cwd ?? options.Cwd;
     const env: NodeJS.ProcessEnv = { ...baseEnv, ...step.Env };
     const repetitions = Math.max(1, step.Repetitions ?? 1);
     const killGraceMs = resolveStepKillGraceMs(step, options.KillGraceMs);
     const teardownGraceMs = resolveStepTeardownGraceMs(step, options);
 
-    for (let attempt = 1; attempt <= repetitions; attempt += 1) {
-      const outcome = await runSpawnedStep(
-        command,
-        args,
-        env,
-        step.Cwd ?? options.Cwd,
-        step.TimeoutMs,
-        stdoutTarget,
-        stderrTarget,
-        killGraceMs,
-        teardownGraceMs,
-        signalHooks,
-      );
-      if (outcome.ExitCode !== 0) {
-        return {
-          Status: 'failed',
-          DurationMs: Date.now() - startedAt,
-          ExitCode: outcome.ExitCode,
-          ErrorMessage:
-            repetitions > 1
-              ? `Repetition ${attempt}/${repetitions} failed (exit ${outcome.ExitCode}): ${outcome.ErrorMessage ?? 'unknown error'}`
-              : `Step exited with code ${outcome.ExitCode}: ${outcome.ErrorMessage ?? 'unknown error'}`,
-        };
+    let isolated: IsolatedStepArgs;
+    try {
+      isolated = await prepareIsolatedStepArgs(step, effectiveCwd);
+    } catch (error) {
+      return {
+        Status: 'failed',
+        DurationMs: Date.now() - startedAt,
+        ExitCode: 1,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    const args = step.Command === 'mj' ? [cliBinPath, ...isolated.Args] : isolated.Args;
+    try {
+      for (let attempt = 1; attempt <= repetitions; attempt += 1) {
+        const outcome = await runSpawnedStep(
+          command,
+          args,
+          env,
+          effectiveCwd,
+          step.TimeoutMs,
+          stdoutTarget,
+          stderrTarget,
+          killGraceMs,
+          teardownGraceMs,
+          signalHooks,
+        );
+        if (outcome.ExitCode !== 0) {
+          return {
+            Status: 'failed',
+            DurationMs: Date.now() - startedAt,
+            ExitCode: outcome.ExitCode,
+            ErrorMessage:
+              repetitions > 1
+                ? `Repetition ${attempt}/${repetitions} failed (exit ${outcome.ExitCode}): ${outcome.ErrorMessage ?? 'unknown error'}`
+                : `Step exited with code ${outcome.ExitCode}: ${outcome.ErrorMessage ?? 'unknown error'}`,
+          };
+        }
+      }
+    } finally {
+      if (isolated.TempDir) {
+        await rm(isolated.TempDir, { recursive: true, force: true });
       }
     }
 
@@ -974,7 +1084,7 @@ async function composeLevelManifestBarrier(
  * Provisioning invariant:
  * - Unless `--skip-provision` is passed (`ProvisioningSkipped: true`), each layer runs canonical
  *   provisioning stages from the host root (`migrate` with per-dialect `<migrationsDir>-pg`
- *   resolution on PostgreSQL, `sync-push`, `codegen --skipfiles`, `app-install`, `rls-reconcile`).
+ *   resolution on PostgreSQL, `sync-push`, `codegen --skipfiles --skip-commands --no-ai`, `app-install`, `rls-reconcile`).
  * - App layers without a `migrate` step always run `app-install` before `sync-push`.
  * - With `--isolate-dbs` (or explicit per-layer `DbDatabase` / `PG_DATABASE` differing from
  *   `core-mj`), non-core layers replay the upstream bootstrap chain into their isolated DB first.

@@ -42,6 +42,7 @@ const VERIFICATION_STEP_KINDS: ReadonlySet<EstateStepKind> = new Set<EstateStepK
 const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 const CORE_MJ_APP_SLUG = 'core-mj';
 const DEFAULT_METADATA_DIR = 'metadata';
+const CODEGEN_PROVISION_ARGS: readonly string[] = ['codegen', '--skipfiles', '--skip-commands', '--no-ai'];
 
 /** Derives a SQL-safe isolated database name for a layer when parallel DB isolation is enabled. */
 export function DeriveLayerDbDatabase(appSlug: string, baseDatabase?: string): string {
@@ -512,8 +513,8 @@ function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedSte
     // 2. sync-push (primary metadata dir + optional test metadata dirs)
     steps.push(...buildSyncPushSteps(provisionOpts, stepIdPrefix, isCore));
 
-    // 3. codegen (DB-only --skipfiles on fresh bootstrap)
-    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', ['codegen', '--skipfiles'], provisionOpts));
+    // 3. codegen (DB-only --skipfiles on fresh bootstrap; skip AFTER commands and AI gen)
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', [...CODEGEN_PROVISION_ARGS], provisionOpts));
 
     // 4. app-install (OpenApp / BizApp layers only)
     if (!isCore) {
@@ -525,7 +526,7 @@ function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedSte
     const installArgs = resolveAppInstallArgs(layer, layerSha, hostRoot);
     steps.push(buildMjPlannedStep(`${stepIdPrefix}:app-install`, 'app-install', installArgs, provisionOpts));
     steps.push(...buildSyncPushSteps(provisionOpts, stepIdPrefix, false));
-    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', ['codegen', '--skipfiles'], provisionOpts));
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', [...CODEGEN_PROVISION_ARGS], provisionOpts));
   }
 
   // 5. rls-reconcile (explicitly AFTER sync-push and app-install so new RLS roles compile into native SQL policies)

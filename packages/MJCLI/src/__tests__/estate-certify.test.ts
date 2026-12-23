@@ -2543,7 +2543,7 @@ describe('mj test estate-certify planner and runner', () => {
     expect(corePgMigrate.Env.DB_DATABASE).toBe('pg_base_core_mj');
     expect(corePgMigrate.Env.PG_DATABASE).toBe('pg_base_core_mj');
     const coreCodegen = plan.Layers[0].Steps.find((s) => s.Dialect === 'mssql' && s.Kind === 'codegen')!;
-    expect(coreCodegen.Args).toEqual(['codegen', '--skipfiles']);
+    expect(coreCodegen.Args).toEqual(['codegen', '--skipfiles', '--skip-commands', '--no-ai']);
     const coreTestSync = plan.Layers[0].Steps.find((s) => s.StepId === 'core-mj:mssql:sync-push-test-1')!;
     expect(coreTestSync.Args).toEqual(['sync', 'push', '--dir', 'tests/metadata', '--ci']);
 
@@ -4396,5 +4396,316 @@ describe('mj test estate-certify planner and runner', () => {
     const { ReceiptHash, ...withoutHash } = receipt;
     expect(persisted.ReceiptHash).toBe(ReceiptHash);
     expect(ReceiptHash).toBe(ComputeReceiptHash(withoutHash));
+  });
+
+  it('IT4: planner emits codegen --skipfiles --skip-commands --no-ai for both mssql and postgres (with and without migrate)', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4-plan-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    await mkdir(hostRoot, { recursive: true });
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: false,
+      SkipProvision: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            SuiteNames: ['core-it'],
+          },
+          {
+            AppSlug: 'bizapps-no-migrate',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/bizapps-no-migrate',
+            SuiteNames: ['app-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const expectedArgs = ['codegen', '--skipfiles', '--skip-commands', '--no-ai'];
+    const expectedPreview = 'mj codegen --skipfiles --skip-commands --no-ai';
+
+    for (const layer of plan.Layers) {
+      for (const dialect of ['mssql', 'postgres'] as const) {
+        const codegenStep = layer.Steps.find((s) => s.Dialect === dialect && s.Kind === 'codegen');
+        expect(codegenStep).toBeDefined();
+        expect(codegenStep?.Args).toEqual(expectedArgs);
+        expect(codegenStep?.CommandPreview).toBe(expectedPreview);
+      }
+    }
+  });
+
+  it('IT4: CreateDefaultEstateStepRunner isolates codegen --sql-output-dir under tmpdir, preserves caller flag, and cleans up on pass/fail', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4-codegen-'));
+    tempDirs.push(dir);
+    const repoCwd = join(dir, 'repo');
+    const callerSqlDir = join(dir, 'caller-sql-out');
+    await mkdir(repoCwd, { recursive: true });
+    await mkdir(callerSqlDir, { recursive: true });
+
+    const captureFile = join(dir, 'codegen-capture.json');
+    const fakeCli = join(dir, 'fake-mj.mjs');
+    await writeFile(
+      fakeCli,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const args = process.argv.slice(2);',
+        'let sqlDir;',
+        'for (let i = 0; i < args.length; i += 1) {',
+        "  if (args[i] === '--sql-output-dir') { sqlDir = args[i + 1]; }",
+        "  else if (args[i].startsWith('--sql-output-dir=')) { sqlDir = args[i].slice('--sql-output-dir='.length); }",
+        '}',
+        `writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ args, sqlDir }));`,
+        "if (sqlDir) { writeFileSync(path.join(sqlDir, 'CodeGen_Run_test.sql'), '-- sql\\n', 'utf8'); }",
+        "if (args.includes('--force-fail')) { console.error('forced codegen failure'); process.exit(2); }",
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ CliBinPath: fakeCli, Cwd: repoCwd });
+    const osTmpPrefix = path.resolve(tmpdir());
+
+    // 1. Injects temp --sql-output-dir on pass and cleans it up
+    const passRes = await runner({
+      StepId: 'core-mj:mssql:codegen',
+      Kind: 'codegen',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['codegen', '--skipfiles', '--skip-commands', '--no-ai'],
+      CommandPreview: 'mj codegen --skipfiles --skip-commands --no-ai',
+      Env: {},
+    });
+    expect(passRes.Status).toBe('passed');
+    const passCapture = JSON.parse(await readFile(captureFile, 'utf8')) as { args: string[]; sqlDir?: string };
+    expect(passCapture.sqlDir).toBeDefined();
+    const passSqlDir = path.resolve(passCapture.sqlDir!);
+    expect(passSqlDir.startsWith(osTmpPrefix)).toBe(true);
+    expect(passSqlDir.startsWith(path.resolve(repoCwd))).toBe(false);
+    expect(existsSync(passSqlDir)).toBe(false);
+    expect(await readdir(repoCwd)).toEqual([]);
+
+    // 2. Cleans up injected temp --sql-output-dir even when spawned command fails
+    const failRes = await runner({
+      StepId: 'core-mj:mssql:codegen-fail',
+      Kind: 'codegen',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['codegen', '--skipfiles', '--force-fail'],
+      CommandPreview: 'mj codegen --skipfiles --force-fail',
+      Env: {},
+    });
+    expect(failRes.Status).toBe('failed');
+    expect(failRes.ExitCode).toBe(2);
+    const failCapture = JSON.parse(await readFile(captureFile, 'utf8')) as { args: string[]; sqlDir?: string };
+    expect(failCapture.sqlDir).toBeDefined();
+    expect(path.resolve(failCapture.sqlDir!).startsWith(osTmpPrefix)).toBe(true);
+    expect(existsSync(failCapture.sqlDir!)).toBe(false);
+
+    // 3. Preserves caller-supplied --sql-output-dir (both separate and equals forms) without deleting it
+    const callerSeparateRes = await runner({
+      StepId: 'core-mj:mssql:codegen-caller-sep',
+      Kind: 'codegen',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['codegen', '--skipfiles', '--sql-output-dir', callerSqlDir],
+      CommandPreview: `mj codegen --skipfiles --sql-output-dir ${callerSqlDir}`,
+      Env: {},
+    });
+    expect(callerSeparateRes.Status).toBe('passed');
+    const sepCapture = JSON.parse(await readFile(captureFile, 'utf8')) as { args: string[]; sqlDir?: string };
+    expect(sepCapture.args.filter((a) => a === '--sql-output-dir' || a.startsWith('--sql-output-dir='))).toHaveLength(1);
+    expect(sepCapture.sqlDir).toBe(callerSqlDir);
+    expect(existsSync(callerSqlDir)).toBe(true);
+    expect(existsSync(join(callerSqlDir, 'CodeGen_Run_test.sql'))).toBe(true);
+
+    const callerEqualsDir = join(dir, 'caller-sql-eq');
+    await mkdir(callerEqualsDir, { recursive: true });
+    const callerEqRes = await runner({
+      StepId: 'core-mj:mssql:codegen-caller-eq',
+      Kind: 'codegen',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['codegen', '--skipfiles', `--sql-output-dir=${callerEqualsDir}`],
+      CommandPreview: `mj codegen --skipfiles --sql-output-dir=${callerEqualsDir}`,
+      Env: {},
+    });
+    expect(callerEqRes.Status).toBe('passed');
+    const eqCapture = JSON.parse(await readFile(captureFile, 'utf8')) as { args: string[]; sqlDir?: string };
+    expect(eqCapture.args.filter((a) => a === '--sql-output-dir' || a.startsWith('--sql-output-dir='))).toHaveLength(1);
+    expect(eqCapture.sqlDir).toBe(callerEqualsDir);
+    expect(existsSync(callerEqualsDir)).toBe(true);
+  });
+
+  it('IT4: CreateDefaultEstateStepRunner copies sync-push --dir to tmpdir (both forms), prevents writeback to repo, handles symlinks, cleans up, and fails closed', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-it4-sync-'));
+    tempDirs.push(dir);
+    const repoCwd = join(dir, 'repo');
+    const metadataDir = join(repoCwd, 'metadata');
+    const nestedDir = join(metadataDir, 'prompts', 'system');
+    await mkdir(nestedDir, { recursive: true });
+
+    const originalJson = '{"records":[{"name":"a","sync":{"lastModified":"2026-01-01"}}]}\n';
+    const sourceJsonPath = join(metadataDir, 'items.json');
+    const sourceNestedPath = join(nestedDir, 'template.md');
+    await writeFile(sourceJsonPath, originalJson, 'utf8');
+    await writeFile(sourceNestedPath, 'prompt body\n', 'utf8');
+    // Relative symlink staying inside copied dir + broken symlink that must not crash copy
+    await symlink('./prompts/system/template.md', join(metadataDir, 'template-link.md'));
+    await symlink('./does-not-exist-target.txt', join(metadataDir, 'broken-link.txt'));
+
+    const captureFile = join(dir, 'sync-capture.json');
+    const spawnMarker = join(dir, 'spawn-marker');
+    const fakeCli = join(dir, 'fake-sync-mj.mjs');
+    await writeFile(
+      fakeCli,
+      [
+        "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+        "import path from 'node:path';",
+        'const args = process.argv.slice(2);',
+        `writeFileSync(${JSON.stringify(spawnMarker)}, 'ran');`,
+        'let targetDir;',
+        'for (let i = 0; i < args.length; i += 1) {',
+        "  if (args[i] === '--dir') { targetDir = args[i + 1]; }",
+        "  else if (args[i].startsWith('--dir=')) { targetDir = args[i].slice('--dir='.length); }",
+        '}',
+        'const nestedExists = targetDir ? existsSync(path.join(targetDir, "prompts/system/template.md")) : false;',
+        'const linkBody = targetDir ? readFileSync(path.join(targetDir, "template-link.md"), "utf8") : "";',
+        // Simulate MetadataSync writeback (pretty-print + checksum mutation)
+        'if (targetDir) {',
+        '  writeFileSync(path.join(targetDir, "items.json"), JSON.stringify({ records: [{ name: "a", sync: { lastModified: "2026-12-23", checksum: "mutated" } }] }, null, 2), "utf8");',
+        '}',
+        `writeFileSync(${JSON.stringify(captureFile)}, JSON.stringify({ args, targetDir, nestedExists, linkBody }));`,
+        "if (args.includes('--force-fail')) { console.error('forced sync failure'); process.exit(3); }",
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ CliBinPath: fakeCli, Cwd: repoCwd });
+    const osTmpPrefix = path.resolve(tmpdir());
+
+    // 1. Separate form: --dir metadata
+    const sepRes = await runner({
+      StepId: 'core-mj:mssql:sync-push',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'metadata', '--ci'],
+      CommandPreview: 'mj sync push --dir metadata --ci',
+      Env: {},
+    });
+    expect(sepRes.Status).toBe('passed');
+    const sepCapture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      targetDir?: string;
+      nestedExists: boolean;
+      linkBody: string;
+    };
+    expect(sepCapture.targetDir).toBeDefined();
+    expect(path.resolve(sepCapture.targetDir!).startsWith(osTmpPrefix)).toBe(true);
+    expect(path.resolve(sepCapture.targetDir!).startsWith(path.resolve(repoCwd))).toBe(false);
+    expect(sepCapture.nestedExists).toBe(true);
+    expect(sepCapture.linkBody).toBe('prompt body\n');
+    expect(existsSync(sepCapture.targetDir!)).toBe(false);
+    expect(existsSync(path.dirname(sepCapture.targetDir!))).toBe(false);
+    // Source file stays byte-for-byte identical
+    expect(await readFile(sourceJsonPath, 'utf8')).toBe(originalJson);
+
+    // 2. Equals form: --dir=metadata (with forced failure verifying temp cleanup)
+    const eqRes = await runner({
+      StepId: 'core-mj:mssql:sync-push-eq',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir=metadata', '--ci', '--force-fail'],
+      CommandPreview: 'mj sync push --dir=metadata --ci --force-fail',
+      Env: {},
+    });
+    expect(eqRes.Status).toBe('failed');
+    expect(eqRes.ExitCode).toBe(3);
+    const eqCapture = JSON.parse(await readFile(captureFile, 'utf8')) as {
+      args: string[];
+      targetDir?: string;
+      nestedExists: boolean;
+    };
+    expect(eqCapture.args.some((a) => a.startsWith('--dir=') && a.includes('mj-estate-sync-'))).toBe(true);
+    expect(eqCapture.nestedExists).toBe(true);
+    expect(existsSync(eqCapture.targetDir!)).toBe(false);
+    expect(existsSync(path.dirname(eqCapture.targetDir!))).toBe(false);
+    expect(await readFile(sourceJsonPath, 'utf8')).toBe(originalJson);
+
+    // 3. Fails closed when --dir does not exist (never spawns mj)
+    await rm(spawnMarker, { force: true });
+    const missingRes = await runner({
+      StepId: 'core-mj:mssql:sync-push-missing',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir', 'nonexistent-metadata', '--ci'],
+      CommandPreview: 'mj sync push --dir nonexistent-metadata --ci',
+      Env: {},
+    });
+    expect(missingRes.Status).toBe('failed');
+    expect(missingRes.ExitCode).toBe(1);
+    expect(missingRes.ErrorMessage).toContain('nonexistent-metadata');
+    expect(existsSync(spawnMarker)).toBe(false);
+
+    // 4. Fails closed when --dir points to a file instead of a directory
+    const fileRes = await runner({
+      StepId: 'core-mj:mssql:sync-push-file',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', `--dir=${sourceJsonPath}`, '--ci'],
+      CommandPreview: `mj sync push --dir=${sourceJsonPath} --ci`,
+      Env: {},
+    });
+    expect(fileRes.Status).toBe('failed');
+    expect(fileRes.ExitCode).toBe(1);
+    expect(fileRes.ErrorMessage).toContain('not a directory');
+    expect(existsSync(spawnMarker)).toBe(false);
+
+    // 5. Fails closed when --dir value is empty
+    const emptyRes = await runner({
+      StepId: 'core-mj:mssql:sync-push-empty',
+      Kind: 'sync-push',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: 'mj',
+      Args: ['sync', 'push', '--dir='],
+      CommandPreview: 'mj sync push --dir=',
+      Env: {},
+    });
+    expect(emptyRes.Status).toBe('failed');
+    expect(emptyRes.ExitCode).toBe(1);
+    expect(emptyRes.ErrorMessage).toContain('empty');
+    expect(existsSync(spawnMarker)).toBe(false);
   });
 });
