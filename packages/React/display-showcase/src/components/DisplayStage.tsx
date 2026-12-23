@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { Fragment, type ReactNode } from 'react';
 import {
   MJCancellableEventArgs,
   type BuiltInViewTypeName,
@@ -100,6 +100,28 @@ function renderGridDetailRow(context: GridDetailRowContext): ReactNode {
       <pre className="showcase-detail-json">{JSON.stringify(context.Record, null, 2)}</pre>
     </div>
   );
+}
+
+function stableSerialize(value: unknown): string {
+  if (value === null || value === undefined) return 'null';
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (typeof value !== 'object') return JSON.stringify(value) ?? String(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stableSerialize(item)).join(',')}]`;
+  }
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, entryValue]) => entryValue !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stableSerialize(v)}`).join(',')}}`;
+}
+
+function buildWidgetKey(
+  viewType: BuiltInViewTypeName,
+  hierarchyMode: HierarchyRenderMode,
+  viewConfig: Record<string, unknown>,
+): string {
+  const modeSuffix = viewType === 'Hierarchy' ? `:${hierarchyMode}` : '';
+  return `${viewType}${modeSuffix}:${stableSerialize(viewConfig)}`;
 }
 
 /** Renders the active `@memberjunction/display-react` (`L1R`) widget against live MJAPI data. */
@@ -430,9 +452,11 @@ export function DisplayStage(props: DisplayStageProps) {
     }
   };
 
+  const widgetKey = buildWidgetKey(ActiveViewType, HierarchyMode, ViewConfig);
+
   return (
     <div className="showcase-widget-frame">
-      {renderWidget()}
+      <Fragment key={widgetKey}>{renderWidget()}</Fragment>
     </div>
   );
 }

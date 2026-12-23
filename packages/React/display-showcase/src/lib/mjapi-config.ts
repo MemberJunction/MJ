@@ -68,9 +68,19 @@ export function NormalizeMJAPIEndpoints(rawUrl: string, explicitWsUrl?: string |
   };
 }
 
+function hasMatchingOrigin(targetUrl: string, trustedBaseUrl: string): boolean {
+  try {
+    return new URL(targetUrl).origin === new URL(trustedBaseUrl).origin;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Resolves initial connection settings from `VITE_*` environment variables and optional URL query params.
  * Supported query params: `?mjapi=http://localhost:4085`.
+ * Env `Token`, `UserApiKey`, and `WsUrl` are attached only when the `?mjapi=` override matches the
+ * `VITE_MJAPI_URL` (or default) origin; foreign origins receive blank credentials and a derived WS URL.
  * Tokens and API keys are never read from query params to avoid leaking secrets in URLs/logs.
  */
 export function ResolveInitialConnectionSettings(
@@ -79,15 +89,19 @@ export function ResolveInitialConnectionSettings(
 ): MJAPIConnectionSettings {
   const params = new URLSearchParams(search);
   const urlOverride = params.get('mjapi')?.trim();
-  const rawBaseUrl = urlOverride || env.BaseUrl?.trim() || DEFAULT_MJAPI_BASE_URL;
+  const trustedBaseUrl = env.BaseUrl?.trim() || DEFAULT_MJAPI_BASE_URL;
+  const rawBaseUrl = urlOverride || trustedBaseUrl;
 
-  const endpoints = NormalizeMJAPIEndpoints(rawBaseUrl, env.WsUrl);
+  const baseEndpoints = NormalizeMJAPIEndpoints(rawBaseUrl);
+  const trustEnvAuth = !urlOverride || hasMatchingOrigin(baseEndpoints.BaseUrl, trustedBaseUrl);
+  const endpoints = trustEnvAuth ? NormalizeMJAPIEndpoints(rawBaseUrl, env.WsUrl) : baseEndpoints;
+
   return {
     BaseUrl: endpoints.BaseUrl,
     GraphQLUrl: endpoints.GraphQLUrl,
     WsUrl: endpoints.WsUrl,
-    Token: env.Token?.trim() ?? '',
-    UserApiKey: env.UserApiKey?.trim() ?? '',
+    Token: trustEnvAuth ? (env.Token?.trim() ?? '') : '',
+    UserApiKey: trustEnvAuth ? (env.UserApiKey?.trim() ?? '') : '',
   };
 }
 

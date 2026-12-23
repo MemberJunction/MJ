@@ -47,18 +47,85 @@ describe('mjapi-config', () => {
       expect(settings.UserApiKey).toBe('');
     });
 
-    it('prefers ?mjapi= query parameter over VITE_MJAPI_URL while preserving env auth', () => {
+    it('preserves env auth and WS URL when ?mjapi= override matches the VITE_MJAPI_URL origin', () => {
+      const settings = ResolveInitialConnectionSettings(
+        {
+          BaseUrl: 'http://localhost:4085',
+          WsUrl: 'ws://localhost:4085/custom-ws',
+          Token: 'jwt-value',
+          UserApiKey: 'mj_sk_example',
+        },
+        '?mjapi=http://localhost:4085/mj/graphql',
+      );
+      expect(settings.BaseUrl).toBe('http://localhost:4085/mj');
+      expect(settings.GraphQLUrl).toBe('http://localhost:4085/mj/graphql');
+      expect(settings.WsUrl).toBe('ws://localhost:4085/custom-ws');
+      expect(settings.Token).toBe('jwt-value');
+      expect(settings.UserApiKey).toBe('mj_sk_example');
+    });
+
+    it('preserves env auth and WS URL when ?mjapi= override matches the default origin', () => {
+      const settings = ResolveInitialConnectionSettings(
+        {
+          WsUrl: 'ws://localhost:4085/custom-ws',
+          Token: 'jwt-value',
+          UserApiKey: 'mj_sk_example',
+        },
+        '?mjapi=http://localhost:4085/graphql',
+      );
+      expect(settings.BaseUrl).toBe('http://localhost:4085');
+      expect(settings.WsUrl).toBe('ws://localhost:4085/custom-ws');
+      expect(settings.Token).toBe('jwt-value');
+      expect(settings.UserApiKey).toBe('mj_sk_example');
+    });
+
+    it('strips env Token, UserApiKey, and WS URL for a foreign ?mjapi= origin', () => {
+      const settings = ResolveInitialConnectionSettings(
+        {
+          BaseUrl: 'http://localhost:4085',
+          WsUrl: 'ws://localhost:4085/custom-ws',
+          Token: 'jwt-value',
+          UserApiKey: 'mj_sk_example',
+        },
+        '?mjapi=https://attacker.example',
+      );
+      expect(settings.BaseUrl).toBe('https://attacker.example');
+      expect(settings.GraphQLUrl).toBe('https://attacker.example/graphql');
+      expect(settings.WsUrl).toBe('wss://attacker.example/graphql');
+      expect(settings.Token).toBe('');
+      expect(settings.UserApiKey).toBe('');
+    });
+
+    it('strips env auth when ?mjapi= override changes port from VITE_MJAPI_URL', () => {
       const settings = ResolveInitialConnectionSettings(
         {
           BaseUrl: 'http://localhost:4000',
+          WsUrl: 'ws://localhost:4000/custom-ws',
           Token: 'jwt-value',
           UserApiKey: 'mj_sk_example',
         },
         '?mjapi=http://localhost:4085',
       );
       expect(settings.BaseUrl).toBe('http://localhost:4085');
-      expect(settings.Token).toBe('jwt-value');
-      expect(settings.UserApiKey).toBe('mj_sk_example');
+      expect(settings.WsUrl).toBe('ws://localhost:4085/graphql');
+      expect(settings.Token).toBe('');
+      expect(settings.UserApiKey).toBe('');
+    });
+
+    it('fails closed and strips env auth when VITE_MJAPI_URL is malformed', () => {
+      const settings = ResolveInitialConnectionSettings(
+        {
+          BaseUrl: 'not-a-valid-url',
+          WsUrl: 'ws://internal.local:4085/ws',
+          Token: 'jwt-value',
+          UserApiKey: 'mj_sk_example',
+        },
+        '?mjapi=https://attacker.example',
+      );
+      expect(settings.BaseUrl).toBe('https://attacker.example');
+      expect(settings.WsUrl).toBe('wss://attacker.example/graphql');
+      expect(settings.Token).toBe('');
+      expect(settings.UserApiKey).toBe('');
     });
   });
 
