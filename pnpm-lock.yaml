@@ -308,6 +308,9 @@ importers:
       '@memberjunction/ai-prompts':
         specifier: 6.3.0-edge.7
         version: link:../Prompts
+      '@memberjunction/config':
+        specifier: 6.3.0-edge.7
+        version: link:../../Config
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore
@@ -326,6 +329,9 @@ importers:
       '@memberjunction/generic-database-provider':
         specifier: 6.3.0-edge.7
         version: link:../../GenericDatabaseProvider
+      '@memberjunction/postgresql-dataprovider':
+        specifier: 6.3.0-edge.7
+        version: link:../../PostgreSQLDataProvider
       '@memberjunction/sqlserver-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../../SQLServerDataProvider
@@ -359,6 +365,9 @@ importers:
       ora-classic:
         specifier: ^5.4.2
         version: 5.4.2
+      pg:
+        specifier: ^8.13.1
+        version: 8.18.0
       readline:
         specifier: ^1.3.0
         version: 1.3.0
@@ -369,6 +378,9 @@ importers:
       '@oclif/prettier-config':
         specifier: ^0.2.1
         version: 0.2.1
+      '@types/pg':
+        specifier: ^8.11.10
+        version: 8.16.0
       oclif:
         specifier: ^4.22.73
         version: 4.22.73(@types/node@24.10.11)
