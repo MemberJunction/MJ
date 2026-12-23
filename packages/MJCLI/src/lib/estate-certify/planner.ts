@@ -912,6 +912,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       UiRegressionEnabled: Boolean(layer.RegressionSuiteName),
       WorldManifestPath: layer.WorldManifestPath,
       ...(layer.RepoDir ? { RepoDir: layer.RepoDir } : {}),
+      ...(layer.HostBacked ? { HostBacked: true } : {}),
       ...(layer.Repo ? { Repo: layer.Repo } : {}),
       ...(layer.PackageVersion ? { PackageVersion: layer.PackageVersion } : {}),
       ...(validSuiteNames.length > 0 ? { SuiteNames: validSuiteNames } : {}),

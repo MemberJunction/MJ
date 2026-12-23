@@ -61,6 +61,7 @@ interface BenchmarkTargetOutcome {
     SkipGateReport?: string;
     Metrics: PerfBenchmarkMetricInput[];
     ScorePct?: number;
+    TestResults: ReadonlyArray<TestRunResult>;
     Diagnostics: BenchmarkRunDiagnostics;
     Calibration?: BenchmarkVarianceCalibrationResult;
     IterationClassificationOverride?: BenchmarkOutcomeClassification;
@@ -237,6 +238,7 @@ export class BenchmarkCommand {
                 CompareEnabled: false,
                 SkipGatePassed: outcome.SkipGatePassed,
                 ShadowMode: cfg.ShadowMode,
+                TestResults: outcome.TestResults,
                 ErrorMessages: outcome.Diagnostics.ErrorMessages,
                 HttpStatusCodes: outcome.Diagnostics.HttpStatusCodes,
                 AIErrorTypes: outcome.Diagnostics.AIErrorTypes,
@@ -367,6 +369,7 @@ export class BenchmarkCommand {
             SkipGateReport: skipGateReport,
             Metrics: ExtractBenchmarkMetricsFromSuiteResult(suiteResult),
             ScorePct: scorePct,
+            TestResults: suiteResult.testResults,
             Diagnostics: ExtractDiagnosticsFromTestResults(suiteResult.testResults),
         };
     }
@@ -429,6 +432,7 @@ export class BenchmarkCommand {
                 : undefined,
             Metrics: metrics,
             ScorePct: scorePct,
+            TestResults: results,
             Diagnostics: ExtractDiagnosticsFromTestResults(results),
         };
     }
@@ -458,6 +462,7 @@ export class BenchmarkCommand {
                 CompareEnabled: cfg.Compare,
                 SkipGatePassed: runOutcome.SkipGatePassed,
                 ShadowMode: cfg.ShadowMode,
+                TestResults: runOutcome.TestResults,
                 ErrorMessages: runOutcome.Diagnostics.ErrorMessages,
                 HttpStatusCodes: runOutcome.Diagnostics.HttpStatusCodes,
                 AIErrorTypes: runOutcome.Diagnostics.AIErrorTypes,

@@ -9,13 +9,13 @@ import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } fr
 import { UUIDsEqual } from '@memberjunction/global';
 import type { MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
-import { ChatMessage } from '@memberjunction/ai';
+import { ChatMessage, type AIErrorInfo } from '@memberjunction/ai';
 import { BaseTestDriver } from './BaseTestDriver';
 import { BuildJudgeOutputEvidence, JudgeOutputEvidence } from '../utils/judge-evidence';
 import type { JudgeCriterionInput } from '../oracles/judge-trace';
 import { ComponentRegistryFetcher, LoadJudgeArtifacts } from './agent-run-evidence';
 import { EnsureImplicitRubricOracle, PublishedVersionPin, ResolveRubric, WeightsForImplicitRubric, type RubricSuiteRow } from '../oracles/rubric-resolution';
-import { BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
+import { BuildErrorInfoDiagnostics, BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
 import {
     BenchmarkDiagnosticInfo,
     DriverExecutionContext,
@@ -267,22 +267,172 @@ export function MessageWhenNoOracleJudged(results: unknown[]): string | undefine
     return results.length === 0 ? 'No oracle judged this run.' : undefined;
 }
 
+type AgentRunErrorInfoLike = Pick<AIErrorInfo, 'httpStatusCode' | 'errorType'>;
+
+interface StructuredErrorCarrier {
+    errorInfo?: AgentRunErrorInfoLike;
+    ErrorInfo?: AgentRunErrorInfoLike;
+    chatResult?: { errorInfo?: AgentRunErrorInfoLike };
+}
+
+function isAgentRunFailed(agentRun: MJAIAgentRunEntity): boolean {
+    return !agentRun.Success || agentRun.Status === 'Failed' || agentRun.Status === 'Cancelled';
+}
+
+function readErrorInfoLike(value: unknown): AgentRunErrorInfoLike | undefined {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return undefined;
+    }
+    const candidate = value as Record<string, unknown>;
+    const httpStatusCode =
+        typeof candidate.httpStatusCode === 'number' && Number.isFinite(candidate.httpStatusCode)
+            ? candidate.httpStatusCode
+            : typeof candidate.HttpStatusCode === 'number' && Number.isFinite(candidate.HttpStatusCode)
+              ? candidate.HttpStatusCode
+              : undefined;
+    const errorType =
+        typeof candidate.errorType === 'string' && candidate.errorType.trim().length > 0
+            ? candidate.errorType.trim()
+            : typeof candidate.AIErrorType === 'string' && candidate.AIErrorType.trim().length > 0
+              ? candidate.AIErrorType.trim()
+              : undefined;
+    if (httpStatusCode === undefined && errorType === undefined) {
+        return undefined;
+    }
+    return {
+        httpStatusCode,
+        errorType: errorType as AIErrorInfo['errorType'],
+    };
+}
+
+function extractCarrierErrorDiagnostics(
+    carrier: StructuredErrorCarrier | undefined,
+): Partial<BenchmarkDiagnosticInfo> | undefined {
+    if (!carrier) {
+        return undefined;
+    }
+    const rawInfo = carrier.errorInfo ?? carrier.ErrorInfo ?? carrier.chatResult?.errorInfo;
+    return BuildErrorInfoDiagnostics(readErrorInfoLike(rawInfo));
+}
+
+function extractStepOutputErrorDiagnostics(
+    outputData: string | null | undefined,
+): Partial<BenchmarkDiagnosticInfo> | undefined {
+    if (!outputData || outputData.trim().length === 0) {
+        return undefined;
+    }
+    const parsed = SafeJSONParse(outputData);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return undefined;
+    }
+    const record = parsed as Record<string, unknown>;
+    const nested = readErrorInfoLike(record.errorInfo ?? record.ErrorInfo);
+    return BuildErrorInfoDiagnostics(nested ?? readErrorInfoLike(record));
+}
+
+function extractAgentRunErrorDiagnostics(
+    agentRun: MJAIAgentRunEntity,
+    visited: Set<MJAIAgentRunEntity>,
+): Partial<BenchmarkDiagnosticInfo> | undefined {
+    if (visited.has(agentRun)) {
+        return undefined;
+    }
+    visited.add(agentRun);
+
+    let errorDiag = extractCarrierErrorDiagnostics(agentRun as MJAIAgentRunEntity & StructuredErrorCarrier);
+    const steps = (agentRun as Partial<MJAIAgentRunEntityExtended>).Steps ?? [];
+    for (const step of steps) {
+        const promptDiag = extractCarrierErrorDiagnostics(
+            step.PromptRun as (typeof step.PromptRun & StructuredErrorCarrier) | undefined,
+        );
+        const outputDiag = extractStepOutputErrorDiagnostics(step.OutputData);
+        const subDiag =
+            step.SubAgentRun && isAgentRunFailed(step.SubAgentRun)
+                ? extractAgentRunErrorDiagnostics(step.SubAgentRun, visited)
+                : undefined;
+        errorDiag = MergeDiagnostics(errorDiag, promptDiag, outputDiag, subDiag);
+        if (errorDiag?.HttpStatusCode !== undefined && errorDiag?.AIErrorType !== undefined) {
+            break;
+        }
+    }
+    return errorDiag;
+}
+
+function extractAgentRunErrorMessageRecursive(
+    agentRun: MJAIAgentRunEntity,
+    visited: Set<MJAIAgentRunEntity>,
+): string | undefined {
+    if (visited.has(agentRun)) {
+        return undefined;
+    }
+    visited.add(agentRun);
+
+    if (agentRun.ErrorMessage && agentRun.ErrorMessage.trim().length > 0) {
+        return agentRun.ErrorMessage.trim();
+    }
+    const steps = (agentRun as Partial<MJAIAgentRunEntityExtended>).Steps ?? [];
+    for (const step of steps) {
+        const promptErr = step.PromptRun?.ErrorMessage?.trim();
+        if (step.PromptRun && !step.PromptRun.Success && promptErr) {
+            return promptErr;
+        }
+        const stepErr = step.ErrorMessage?.trim();
+        if ((!step.Success || step.Status === 'Failed' || step.Status === 'Cancelled') && stepErr) {
+            return stepErr;
+        }
+        if (step.SubAgentRun && isAgentRunFailed(step.SubAgentRun)) {
+            const subErr = extractAgentRunErrorMessageRecursive(step.SubAgentRun, visited);
+            if (subErr) {
+                return subErr;
+            }
+        }
+    }
+    return undefined;
+}
+
+/**
+ * Extracts the first execution error message from failed agent runs (checking
+ * `agentRun.ErrorMessage`, failed prompt-run steps, failed steps, and failed
+ * sub-agent runs) so downstream benchmark diagnostics can classify infrastructure
+ * failures when structured provider error codes are absent.
+ */
+export function ExtractFailedAgentRunErrorMessage(
+    agentRuns: ReadonlyArray<MJAIAgentRunEntity>,
+): string | undefined {
+    const visited = new Set<MJAIAgentRunEntity>();
+    for (const agentRun of agentRuns) {
+        if (!isAgentRunFailed(agentRun)) {
+            continue;
+        }
+        const msg = extractAgentRunErrorMessageRecursive(agentRun, visited);
+        if (msg) {
+            return msg;
+        }
+    }
+    return undefined;
+}
+
 /**
  * Extracts typed {@link BenchmarkDiagnosticInfo} across completed agent turns,
- * detecting model substitution when a requested override model differs from the
- * model recorded on a turn's prompt run step.
+ * capturing structured error diagnostics (`HttpStatusCode` / `AIErrorType`) on
+ * failed runs and their prompt-run/sub-agent steps, plus model substitution when
+ * a requested override model differs from the model recorded on a turn's prompt
+ * run step.
  */
 export function BuildAgentRunDiagnostics(
     agentRuns: ReadonlyArray<MJAIAgentRunEntity>,
     turnExpectedModelIds: ReadonlyArray<string | undefined> = [],
 ): BenchmarkDiagnosticInfo | undefined {
     let modelDiag: Partial<BenchmarkDiagnosticInfo> | undefined;
+    let errorDiag: Partial<BenchmarkDiagnosticInfo> | undefined;
     let isExecutionError = false;
+    const visitedForErrors = new Set<MJAIAgentRunEntity>();
 
     for (let i = 0; i < agentRuns.length; i += 1) {
         const agentRun = agentRuns[i];
-        if (!agentRun.Success || agentRun.Status === 'Failed' || agentRun.Status === 'Cancelled') {
+        if (isAgentRunFailed(agentRun)) {
             isExecutionError = true;
+            errorDiag = MergeDiagnostics(errorDiag, extractAgentRunErrorDiagnostics(agentRun, visitedForErrors));
         }
         const expectedModelId = (turnExpectedModelIds[i] ?? agentRun.OverrideModelID)?.trim();
         if (!modelDiag && expectedModelId) {
@@ -305,7 +455,7 @@ export function BuildAgentRunDiagnostics(
         }
     }
 
-    return MergeDiagnostics(modelDiag, isExecutionError ? { IsExecutionError: true } : undefined);
+    return MergeDiagnostics(errorDiag, modelDiag, isExecutionError ? { IsExecutionError: true } : undefined);
 }
 
 @RegisterClass(BaseTestDriver, 'AgentEvalDriver')
@@ -445,7 +595,10 @@ export class AgentEvalDriver extends BaseTestDriver {
             // adds an oracle before this point; an empty list means nothing judged the run.
             const score = this.calculateScore(oracleResults, config.scoringWeights);
             const status = this.determineStatus(oracleResults);
-            const errorMessage = MessageWhenNoOracleJudged(oracleResults);
+            const failedRunErrorMessage = status !== 'Passed'
+                ? ExtractFailedAgentRunErrorMessage(agentRuns)
+                : undefined;
+            const errorMessage = failedRunErrorMessage ?? MessageWhenNoOracleJudged(oracleResults);
 
             // Count checks
             const passedChecks = oracleResults.filter(r => r.passed).length;

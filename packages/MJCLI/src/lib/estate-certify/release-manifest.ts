@@ -6,8 +6,9 @@
  */
 
 import { createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
 import { CanonicalizeJson, ComputeReceiptHash, FULL_GIT_SHA_PATTERN } from './planner.js';
 import type {
   EstateCertPlan,
@@ -101,6 +102,8 @@ export interface BuildReleaseManifestFromPlanOptions {
   AiConfigurations?: readonly string[];
   CoverageWaivers?: readonly ReleaseCoverageWaiver[];
   PackageVersionBySlug?: Readonly<Record<string, string>>;
+  /** Optional host repository directory used to resolve `core-mj` or `HostBacked` layers. */
+  HostRepoDir?: string;
   DefaultPackageVersion?: string;
 }
 
@@ -272,20 +275,84 @@ export function BuildReleaseManifest(input: BuildReleaseManifestInput): ReleaseM
   };
 }
 
+function readJsonVersionField(filePath: string): string | undefined {
+  if (!existsSync(filePath)) {
+    return undefined;
+  }
+  const raw = readFileSync(filePath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid JSON while resolving PackageVersion from '${filePath}': ${detail}`);
+  }
+  if (!isPlainObject(parsed) || typeof parsed.version !== 'string') {
+    return undefined;
+  }
+  const trimmed = parsed.version.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function resolvePackageVersionFromRepoDir(appSlug: string, repoDir: string): string | undefined {
+  const candidates: string[] = [join(repoDir, 'mj-app.json')];
+  if (appSlug === 'core-mj') {
+    // In the MJ monorepo, root package.json is the private workspace version, while published
+    // packages (e.g. packages/MJCore/package.json) carry the real MJ release version.
+    candidates.push(join(repoDir, 'packages', 'MJCore', 'package.json'));
+  }
+  candidates.push(join(repoDir, 'package.json'));
+
+  for (const candidatePath of candidates) {
+    const version = readJsonVersionField(candidatePath);
+    if (version) {
+      return version;
+    }
+  }
+  return undefined;
+}
+
+function resolveLayerPackageVersion(
+  layer: EstateCertPlan['Layers'][number],
+  options: BuildReleaseManifestFromPlanOptions,
+): string {
+  const explicit = options.PackageVersionBySlug?.[layer.AppSlug]?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const fromLayer = layer.PackageVersion?.trim();
+  if (fromLayer) {
+    return fromLayer;
+  }
+  const isHostBacked = layer.AppSlug === 'core-mj' || layer.HostBacked === true;
+  const repoDir = layer.RepoDir?.trim() || (isHostBacked ? options.HostRepoDir?.trim() : undefined);
+  if (repoDir) {
+    const fromRepo = resolvePackageVersionFromRepoDir(layer.AppSlug, repoDir);
+    if (fromRepo) {
+      return fromRepo;
+    }
+  }
+  const defaultVersion = options.DefaultPackageVersion?.trim();
+  if (defaultVersion) {
+    return defaultVersion;
+  }
+  throw new Error(
+    `Unable to resolve PackageVersion for layer '${layer.AppSlug}'. ` +
+      `Provide PackageVersion in mj-app.json, package.json, --dag-config, or PackageVersionBySlug` +
+      (repoDir ? ` (checked '${repoDir}').` : ' (no RepoDir available).'),
+  );
+}
+
 /** Derives an immutable {@link ReleaseManifest} from a planned {@link EstateCertPlan}. */
 export function BuildReleaseManifestFromPlan(
   plan: EstateCertPlan,
   options: BuildReleaseManifestFromPlanOptions = {},
 ): ReleaseManifest {
-  const defaultVersion = options.DefaultPackageVersion?.trim() || '0.0.0-unversioned';
   const repos: ReleaseManifestRepoEntry[] = plan.Layers.map((layer) => ({
     AppSlug: layer.AppSlug,
     Repo: layer.Repo ?? layer.AppSlug,
     GitSha: layer.GitSha,
-    PackageVersion:
-      options.PackageVersionBySlug?.[layer.AppSlug]?.trim() ||
-      layer.PackageVersion?.trim() ||
-      defaultVersion,
+    PackageVersion: resolveLayerPackageVersion(layer, options),
     ChangedSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
     SuiteNames: layer.SuiteNames ?? [],
     ...(plan.BenchEnabled && layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),

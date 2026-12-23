@@ -49,6 +49,8 @@ export interface BenchmarkOutcomeClassificationInput {
     CompareEnabled: boolean;
     SkipGatePassed?: boolean;
     ShadowMode?: boolean;
+    /** Optional per-test run results so mixed suites classify each failure independently. */
+    TestResults?: ReadonlyArray<TestRunResult>;
     ErrorMessages?: readonly string[];
     HttpStatusCodes?: readonly number[];
     AIErrorTypes?: readonly string[];
@@ -343,17 +345,76 @@ function detectInconclusiveErrorMessage(
     return undefined;
 }
 
+function classifyFailedTestsIndividually(
+    testResults: ReadonlyArray<TestRunResult>
+): BenchmarkOutcomeClassification | undefined {
+    const failedTests = testResults.filter(
+        (result) => result.status !== 'Passed' && result.status !== 'Skipped'
+    );
+    if (failedTests.length === 0) {
+        return undefined;
+    }
+
+    let firstInconclusive: { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined;
+    for (const failedTest of failedTests) {
+        const testDiagnostics = ExtractDiagnosticsFromTestResults([failedTest]);
+        const inconclusive = DetectInconclusiveReason(testDiagnostics);
+        if (!inconclusive) {
+            return {
+                Verdict: 'regression',
+                ExitCode: 1,
+                AdvisoryOnly: false,
+                Reason: `Benchmark test '${failedTest.testName}' failed without an inconclusive infrastructure or judge signal`,
+            };
+        }
+        firstInconclusive = firstInconclusive ?? inconclusive;
+    }
+
+    if (firstInconclusive) {
+        return {
+            Verdict: 'inconclusive',
+            ExitCode: 2,
+            InconclusiveReason: firstInconclusive.Reason,
+            RecommendedAction: 'retry-or-alert-ops',
+            AdvisoryOnly: false,
+            Reason: firstInconclusive.Detail,
+        };
+    }
+    return undefined;
+}
+
 /**
  * Classifies a benchmark run as `'pass'`, `'regression'`, or `'inconclusive'`:
  * - Exit `0`: pass, or baseline regression when `ShadowMode` (advisory) is enabled.
- * - Exit `1`: confirmed test failure, skip-gate failure, or non-advisory regression.
- * - Exit `2`: `inconclusive` infra/provider/judge/model-substitution failure (never blamed as regression).
+ * - Exit `1`: confirmed test failure (including any failed test without its own inconclusive
+ *   signal in a mixed suite), skip-gate failure, or non-advisory regression.
+ * - Exit `2`: `inconclusive` infra/provider/judge/model-substitution failure (only when every
+ *   failed test is explained by its own inconclusive signal).
  */
 export function ClassifyBenchmarkOutcome(
     input: BenchmarkOutcomeClassificationInput
 ): BenchmarkOutcomeClassification {
     const skipGatePassed = input.SkipGatePassed ?? true;
     const shadowMode = Boolean(input.ShadowMode);
+
+    if (input.TestResults && input.TestResults.length > 0) {
+        const perTestFailureClassification = classifyFailedTestsIndividually(input.TestResults);
+        if (perTestFailureClassification) {
+            return perTestFailureClassification;
+        }
+        const passingDiagnostics = ExtractDiagnosticsFromTestResults(input.TestResults);
+        const passingInconclusive = DetectInconclusiveReason(passingDiagnostics);
+        if (passingInconclusive) {
+            return {
+                Verdict: 'inconclusive',
+                ExitCode: 2,
+                InconclusiveReason: passingInconclusive.Reason,
+                RecommendedAction: 'retry-or-alert-ops',
+                AdvisoryOnly: false,
+                Reason: passingInconclusive.Detail,
+            };
+        }
+    }
 
     const inconclusive = DetectInconclusiveReason(input);
     if (inconclusive) {

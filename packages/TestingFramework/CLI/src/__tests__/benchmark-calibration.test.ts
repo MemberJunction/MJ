@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import type { TestRunResult } from '@memberjunction/testing-engine';
+import {
+    BuildAgentRunDiagnostics,
+    ExtractFailedAgentRunErrorMessage,
+    type TestRunResult,
+} from '@memberjunction/testing-engine';
+import type { MJAIAgentRunEntity } from '@memberjunction/core-entities';
 import {
     PerfBaselineStore,
     type MachineProfile,
@@ -349,6 +354,202 @@ describe('benchmark calibration & inconclusive verdict', () => {
             });
             expect(passedClass.Verdict).toBe('pass');
             expect(passedClass.ExitCode).toBe(0);
+        });
+    });
+
+    describe('F-6: end-to-end failed agent run -> ExtractDiagnosticsFromTestResults -> ClassifyBenchmarkOutcome', () => {
+        it.each([
+            ['provider 429', 'Provider returned HTTP 429 Too Many Requests', 'provider-rate-limit-429'],
+            ['missing API key', 'Missing vendor API key AI_VENDOR_API_KEY__OPENAI', 'missing-credentials'],
+            ['timeout', 'TypeError: fetch failed ETIMEDOUT', 'network-timeout'],
+        ] as const)('classifies failed agent run (%s) as inconclusive (exit 2)', (_label, errText, expectedReason) => {
+            const failedAgentRun = {
+                Success: false,
+                Status: 'Failed',
+                ErrorMessage: errText,
+                Steps: [],
+            } as unknown as MJAIAgentRunEntity;
+
+            const diagnostics = BuildAgentRunDiagnostics([failedAgentRun]);
+            const errorMessage = ExtractFailedAgentRunErrorMessage([failedAgentRun]);
+            const testResult = makeTestRun({
+                status: 'Failed',
+                errorMessage,
+                diagnostics,
+                oracleResults: [
+                    {
+                        oracleType: 'trace-no-errors',
+                        passed: false,
+                        score: 0,
+                        message: 'Agent run failed',
+                    },
+                ],
+            });
+
+            const extracted = ExtractDiagnosticsFromTestResults([testResult]);
+            const outcome = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                TestResults: [testResult],
+                ...extracted,
+            });
+            expect(outcome.Verdict).toBe('inconclusive');
+            expect(outcome.ExitCode).toBe(2);
+            expect(outcome.InconclusiveReason).toBe(expectedReason);
+        });
+
+        it('classifies structured prompt-run errorInfo on failed agent run as inconclusive (exit 2) without text fallback', () => {
+            const failedAgentRun = {
+                Success: false,
+                Status: 'Failed',
+                ErrorMessage: null,
+                Steps: [
+                    {
+                        Success: false,
+                        Status: 'Failed',
+                        PromptRun: {
+                            Success: false,
+                            ErrorMessage: 'Opaque failure',
+                            chatResult: {
+                                errorInfo: {
+                                    httpStatusCode: 429,
+                                    errorType: 'RateLimit',
+                                },
+                            },
+                        },
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntity;
+
+            const testResult = makeTestRun({
+                status: 'Failed',
+                errorMessage: ExtractFailedAgentRunErrorMessage([failedAgentRun]),
+                diagnostics: BuildAgentRunDiagnostics([failedAgentRun]),
+            });
+
+            const extracted = ExtractDiagnosticsFromTestResults([testResult]);
+            const outcome = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                TestResults: [testResult],
+                ...extracted,
+            });
+            expect(outcome.Verdict).toBe('inconclusive');
+            expect(outcome.ExitCode).toBe(2);
+            expect(outcome.InconclusiveReason).toBe('provider-rate-limit-429');
+        });
+
+        it('keeps successful agent run with failing assertion/judge prose as regression (exit 1)', () => {
+            const completedAgentRun = {
+                Success: true,
+                Status: 'Completed',
+                ErrorMessage: 'Ignored warning: HTTP 429 during optional telemetry',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntity;
+
+            const testResult = makeTestRun({
+                status: 'Failed',
+                errorMessage: ExtractFailedAgentRunErrorMessage([completedAgentRun]),
+                diagnostics: BuildAgentRunDiagnostics([completedAgentRun]),
+                oracleResults: [
+                    {
+                        oracleType: 'llm-judge',
+                        passed: false,
+                        score: 0.2,
+                        message: 'Expected 500 rows; answer ignored rate limit policy',
+                    },
+                ],
+            });
+
+            const extracted = ExtractDiagnosticsFromTestResults([testResult]);
+            const outcome = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                TestResults: [testResult],
+                ...extracted,
+            });
+            expect(outcome.Verdict).toBe('regression');
+            expect(outcome.ExitCode).toBe(1);
+        });
+    });
+
+    describe('F-9: per-test classification in mixed suites', () => {
+        it('returns regression (exit 1) when test A hits 429 and test B fails a real assertion', () => {
+            const testA429 = makeTestRun({
+                testId: 'test-a',
+                testName: 'Test A (429)',
+                status: 'Error',
+                errorMessage: 'Provider returned HTTP 429 Too Many Requests',
+                diagnostics: {
+                    HttpStatusCode: 429,
+                    AIErrorType: 'RateLimit',
+                    IsExecutionError: true,
+                },
+            });
+            const testBAssertion = makeTestRun({
+                testId: 'test-b',
+                testName: 'Test B (assertion)',
+                status: 'Failed',
+                oracleResults: [
+                    {
+                        oracleType: 'exact-match',
+                        passed: false,
+                        score: 0,
+                        message: 'Expected 42, got 41',
+                    },
+                ],
+            });
+
+            const aggregated = ExtractDiagnosticsFromTestResults([testA429, testBAssertion]);
+            const outcome = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                TestResults: [testA429, testBAssertion],
+                ...aggregated,
+            });
+            expect(outcome.Verdict).toBe('regression');
+            expect(outcome.ExitCode).toBe(1);
+            expect(outcome.Reason).toContain('Test B (assertion)');
+        });
+
+        it('returns inconclusive (exit 2) when every failed test has its own inconclusive signal', () => {
+            const passing = makeTestRun({
+                testId: 'test-ok',
+                testName: 'Test OK',
+                status: 'Passed',
+                score: 1,
+                failedChecks: 0,
+                passedChecks: 1,
+            });
+            const testA429 = makeTestRun({
+                testId: 'test-a',
+                testName: 'Test A (429)',
+                status: 'Error',
+                diagnostics: { HttpStatusCode: 429, AIErrorType: 'RateLimit', IsExecutionError: true },
+            });
+            const testBTimeout = makeTestRun({
+                testId: 'test-b',
+                testName: 'Test B (timeout)',
+                status: 'Timeout',
+                errorMessage: 'request failed: ETIMEDOUT',
+                diagnostics: { IsExecutionError: true },
+            });
+
+            const aggregated = ExtractDiagnosticsFromTestResults([passing, testA429, testBTimeout]);
+            const outcome = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                TestResults: [passing, testA429, testBTimeout],
+                ...aggregated,
+            });
+            expect(outcome.Verdict).toBe('inconclusive');
+            expect(outcome.ExitCode).toBe(2);
+            expect(outcome.InconclusiveReason).toBe('provider-rate-limit-429');
         });
     });
 

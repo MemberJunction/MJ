@@ -9,7 +9,7 @@ import { LLMJudgeOracle } from '../oracles/LLMJudgeOracle';
 import { DecisionJudgeOracle } from '../oracles/DecisionJudgeOracle';
 import { RubricOracle } from '../oracles/RubricOracle';
 import { BuildPromptRunDiagnostics } from '../drivers/PromptEvalDriver';
-import { BuildAgentRunDiagnostics } from '../drivers/AgentEvalDriver';
+import { BuildAgentRunDiagnostics, ExtractFailedAgentRunErrorMessage } from '../drivers/AgentEvalDriver';
 import type { OracleInput } from '../types';
 
 const USER = { ID: 'u-1' } as UserInfo;
@@ -240,6 +240,114 @@ describe('F-6: typed diagnostics emitted by real drivers and judge oracles', () 
             const diag = BuildAgentRunDiagnostics([agentRun as MJAIAgentRunEntity]);
             expect(diag?.ExpectedModel).toBe('Expected Model');
             expect(diag?.ActualModel).toBe('Fallback Model');
+        });
+
+        it('F-6: emits structured HttpStatusCode and AIErrorType from failed agent run prompt steps, OutputData, and sub-agent runs', () => {
+            const promptStepRun = {
+                Success: false,
+                Status: 'Failed',
+                ErrorMessage: 'Rate limit exceeded',
+                Steps: [
+                    {
+                        Success: false,
+                        Status: 'Failed',
+                        PromptRun: {
+                            Success: false,
+                            chatResult: {
+                                errorInfo: {
+                                    httpStatusCode: 429,
+                                    errorType: 'RateLimit',
+                                },
+                            },
+                        },
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntityExtended;
+
+            const promptDiag = BuildAgentRunDiagnostics([promptStepRun as MJAIAgentRunEntity]);
+            expect(promptDiag?.HttpStatusCode).toBe(429);
+            expect(promptDiag?.AIErrorType).toBe('RateLimit');
+            expect(promptDiag?.IsExecutionError).toBe(true);
+
+            const outputDataRun = {
+                Success: false,
+                Status: 'Failed',
+                Steps: [
+                    {
+                        Success: false,
+                        Status: 'Failed',
+                        OutputData: JSON.stringify({
+                            errorInfo: { httpStatusCode: 503, errorType: 'ServiceUnavailable' },
+                        }),
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntityExtended;
+
+            const outputDiag = BuildAgentRunDiagnostics([outputDataRun as MJAIAgentRunEntity]);
+            expect(outputDiag?.HttpStatusCode).toBe(503);
+            expect(outputDiag?.AIErrorType).toBe('ServiceUnavailable');
+            expect(outputDiag?.IsExecutionError).toBe(true);
+
+            const subAgentRun = {
+                Success: false,
+                Status: 'Failed',
+                Steps: [
+                    {
+                        Success: false,
+                        Status: 'Failed',
+                        SubAgentRun: {
+                            Success: false,
+                            Status: 'Failed',
+                            ErrorMessage: 'Upstream auth error',
+                            errorInfo: { httpStatusCode: 401, errorType: 'Authentication' },
+                            Steps: [],
+                        },
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntityExtended;
+
+            const subDiag = BuildAgentRunDiagnostics([subAgentRun as MJAIAgentRunEntity]);
+            expect(subDiag?.HttpStatusCode).toBe(401);
+            expect(subDiag?.AIErrorType).toBe('Authentication');
+            expect(subDiag?.IsExecutionError).toBe(true);
+            expect(ExtractFailedAgentRunErrorMessage([subAgentRun as MJAIAgentRunEntity])).toBe('Upstream auth error');
+        });
+
+        it('F-6: extracts errorMessage from failed agent runs and ignores successful runs', () => {
+            const okRun = {
+                Success: true,
+                Status: 'Completed',
+                ErrorMessage: 'non-fatal warning',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntity;
+            expect(ExtractFailedAgentRunErrorMessage([okRun])).toBeUndefined();
+
+            const failedWithMsg = {
+                Success: false,
+                Status: 'Failed',
+                ErrorMessage: 'Missing vendor API key AI_VENDOR_API_KEY__OPENAI',
+                Steps: [],
+            } as unknown as MJAIAgentRunEntity;
+            expect(ExtractFailedAgentRunErrorMessage([failedWithMsg])).toBe(
+                'Missing vendor API key AI_VENDOR_API_KEY__OPENAI',
+            );
+
+            const failedWithPromptErr = {
+                Success: false,
+                Status: 'Failed',
+                ErrorMessage: null,
+                Steps: [
+                    {
+                        Success: false,
+                        Status: 'Failed',
+                        PromptRun: {
+                            Success: false,
+                            ErrorMessage: 'fetch failed ETIMEDOUT',
+                        },
+                    },
+                ],
+            } as unknown as MJAIAgentRunEntity;
+            expect(ExtractFailedAgentRunErrorMessage([failedWithPromptErr])).toBe('fetch failed ETIMEDOUT');
         });
     });
 });

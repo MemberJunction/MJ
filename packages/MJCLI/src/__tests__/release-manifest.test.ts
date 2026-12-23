@@ -1,4 +1,4 @@
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '@oclif/core';
@@ -9,6 +9,7 @@ import {
   BuildEstateCertPlan,
   BuildEstateCertReceipt,
   BuildReleaseManifest,
+  BuildReleaseManifestFromPlan,
   ComputeReceiptHash,
   ComputeReleaseManifestHash,
   ExecuteEstateCertPlan,
@@ -774,6 +775,107 @@ describe('release-manifest & verify-publish', () => {
       expect(persisted.OverallStatus).toBe('failed');
       expect(persisted.VerificationError).toContain('bizapps-missing');
       expect(persisted.VerificationError).not.toContain('EEXIT');
+    });
+  });
+
+  describe('F-10: BuildReleaseManifestFromPlan PackageVersion resolution', () => {
+    it('resolves PackageVersion from mj-app.json, package.json, and host-backed core-mj packages/MJCore/package.json', async () => {
+      const rootDir = await mkdtemp(join(tmpdir(), 'mj-release-ver-'));
+      tempDirs.push(rootDir);
+      const hostDir = join(rootDir, 'mj-host');
+      const appWithManifestDir = join(rootDir, 'app-manifest');
+      const appWithPkgDir = join(rootDir, 'app-pkg');
+      await mkdir(join(hostDir, 'packages', 'MJCore'), { recursive: true });
+      await mkdir(appWithManifestDir, { recursive: true });
+      await mkdir(appWithPkgDir, { recursive: true });
+
+      await writeFile(join(hostDir, 'package.json'), JSON.stringify({ name: 'memberjunction-workspace', version: '1.0.10' }), 'utf8');
+      await writeFile(join(hostDir, 'packages', 'MJCore', 'package.json'), JSON.stringify({ name: '@memberjunction/core', version: '6.3.0-edge.7' }), 'utf8');
+      await writeFile(join(appWithManifestDir, 'mj-app.json'), JSON.stringify({ name: 'app-manifest', version: '2.4.1' }), 'utf8');
+      await writeFile(join(appWithManifestDir, 'package.json'), JSON.stringify({ name: '@org/app-manifest', version: '9.9.9' }), 'utf8');
+      await writeFile(join(appWithPkgDir, 'package.json'), JSON.stringify({ name: '@org/app-pkg', version: '3.0.0-beta.2' }), 'utf8');
+
+      const dag: EstateDagConfig = {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            Repo: 'MemberJunction/MJ',
+            CurrentSha: CORE_SHA,
+            SuiteNames: ['Core IT'],
+          },
+          {
+            AppSlug: 'app-manifest',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'MemberJunction/app-manifest',
+            RepoDir: appWithManifestDir,
+            AppInstallSource: 'https://github.com/MemberJunction/app-manifest.git',
+            CurrentSha: COMMON_SHA,
+            SuiteNames: ['Manifest IT'],
+          },
+          {
+            AppSlug: 'app-pkg',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'MemberJunction/app-pkg',
+            RepoDir: appWithPkgDir,
+            AppInstallSource: 'https://github.com/MemberJunction/app-pkg.git',
+            CurrentSha: OTHER_SHA,
+            SuiteNames: ['Pkg IT'],
+          },
+        ],
+      };
+
+      const plan = BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: CORE_SHA,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        Dag: dag,
+        GeneratedAt: '2026-12-23T00:00:00.000Z',
+      });
+
+      const manifest = BuildReleaseManifestFromPlan(plan, { HostRepoDir: hostDir });
+      const bySlug = new Map(manifest.Repos.map((r) => [r.AppSlug, r.PackageVersion]));
+      expect(bySlug.get('core-mj')).toBe('6.3.0-edge.7');
+      expect(bySlug.get('app-manifest')).toBe('2.4.1');
+      expect(bySlug.get('app-pkg')).toBe('3.0.0-beta.2');
+    });
+
+    it('fails clearly instead of inventing 0.0.0-unversioned when PackageVersion cannot be resolved', async () => {
+      const emptyDir = await mkdtemp(join(tmpdir(), 'mj-release-nover-'));
+      tempDirs.push(emptyDir);
+
+      const dag: EstateDagConfig = {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            Repo: 'MemberJunction/MJ',
+            RepoDir: emptyDir,
+            CurrentSha: CORE_SHA,
+            SuiteNames: ['Core IT'],
+          },
+        ],
+      };
+
+      const plan = BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: CORE_SHA,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        Dag: dag,
+        GeneratedAt: '2026-12-23T00:00:00.000Z',
+      });
+
+      expect(() => BuildReleaseManifestFromPlan(plan)).toThrow(/Unable to resolve PackageVersion for layer 'core-mj'/);
     });
   });
 });

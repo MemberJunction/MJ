@@ -114,27 +114,6 @@ export interface PromptEvalInput {
 }
 
 /**
- * Runs ONE prompt and evaluates the single decision it produced.
- *
- * This is the corpus workhorse (test plan §3.1). Given frozen mid-loop state — a payload, a
- * conversation, a system prompt — it asks the model for exactly one decision and hands the raw turn
- * to the decision oracles. **No action ever executes.** `AIPromptRunner.ExecutePrompt` returns the
- * model's reply and nothing is dispatched, which is what makes the evaluation a plain data
- * assertion rather than a side-effecting integration test.
- *
- * Why a separate driver rather than reusing `AgentEvalDriver`: an agent run is a *loop*, and a loop
- * confounds the measurement. If the corpus is asking "does this model, in this state, choose action
- * B", then a run that recovered on iteration three answers a different question. Loop-level cases
- * still go through `AgentEvalDriver`; this driver isolates the single decision.
- *
- * Three execution details are load-bearing and easy to get wrong:
- * - **explicit `contextUser`** — the CLI provider's `CurrentUser` is null (#3251), so an omitted
- *   context user fails deep inside template rendering with an unrelated-looking error;
- * - **`AIEngine.Config()` before the first run** — otherwise prompt/model metadata is empty;
- * - **`WaitForPendingPromptRunSaves()` before oracles read back** — prompt-run persistence is
- *   fire-and-forget, so an oracle asserting on `AIPromptRun` would race it.
- */
-/**
  * Builds typed {@link BenchmarkDiagnosticInfo} from an {@link AIPromptRunResult}
  * (provider HTTP status, AI error type, requested-vs-actual model substitution,
  * and execution-error flag).
@@ -161,6 +140,27 @@ export function BuildPromptRunDiagnostics(
     );
 }
 
+/**
+ * Runs ONE prompt and evaluates the single decision it produced.
+ *
+ * This is the corpus workhorse (test plan §3.1). Given frozen mid-loop state — a payload, a
+ * conversation, a system prompt — it asks the model for exactly one decision and hands the raw turn
+ * to the decision oracles. **No action ever executes.** `AIPromptRunner.ExecutePrompt` returns the
+ * model's reply and nothing is dispatched, which is what makes the evaluation a plain data
+ * assertion rather than a side-effecting integration test.
+ *
+ * Why a separate driver rather than reusing `AgentEvalDriver`: an agent run is a *loop*, and a loop
+ * confounds the measurement. If the corpus is asking "does this model, in this state, choose action
+ * B", then a run that recovered on iteration three answers a different question. Loop-level cases
+ * still go through `AgentEvalDriver`; this driver isolates the single decision.
+ *
+ * Three execution details are load-bearing and easy to get wrong:
+ * - **explicit `contextUser`** — the CLI provider's `CurrentUser` is null (#3251), so an omitted
+ *   context user fails deep inside template rendering with an unrelated-looking error;
+ * - **`AIEngine.Config()` before the first run** — otherwise prompt/model metadata is empty;
+ * - **`WaitForPendingPromptRunSaves()` before oracles read back** — prompt-run persistence is
+ *   fire-and-forget, so an oracle asserting on `AIPromptRun` would race it.
+ */
 @RegisterClass(BaseTestDriver, 'PromptEvalDriver')
 export class PromptEvalDriver extends BaseTestDriver {
     private static readonly AI_PROMPT_RUNS_ENTITY_NAME = 'MJ: AI Prompt Runs';

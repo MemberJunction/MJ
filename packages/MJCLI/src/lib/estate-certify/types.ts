@@ -152,6 +152,8 @@ export interface EstatePlannedLayer {
   WorldManifestPath?: string;
   /** Optional cloned repository directory for this layer. */
   RepoDir?: string;
+  /** True when a layer lives inside the host MJ repository. */
+  HostBacked?: boolean;
   /** Optional git repository identifier for release manifest emission. */
   Repo?: string;
   /** Optional package version for release manifest emission. */

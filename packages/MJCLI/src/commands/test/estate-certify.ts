@@ -1,5 +1,6 @@
 import { Command, Flags } from '@oclif/core';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import {
@@ -35,6 +36,18 @@ import {
   type ReleaseCoverageWaiver,
   type ReleaseManifest,
 } from '../../lib/estate-certify/index.js';
+
+function resolveHostRepoDir(git: GitRunner): string {
+  try {
+    const topLevel = git(['rev-parse', '--show-toplevel']).trim();
+    if (topLevel && existsSync(topLevel)) {
+      return topLevel;
+    }
+  } catch {
+    // Fall back to process.cwd() when git cannot resolve the repository root
+  }
+  return process.cwd();
+}
 
 /** Runs a git command (optionally inside `cwd`) and returns trimmed stdout (throws on failure). */
 export type GitRunner = (args: readonly string[], cwd?: string) => string;
@@ -508,7 +521,10 @@ export default class TestEstateCertify extends Command {
         const previousReceipt = flags['previous-receipt']
           ? await LoadEstateCertReceiptFile(flags['previous-receipt'])
           : undefined;
-        releaseManifest = BuildReleaseManifestFromPlan(plan, { CoverageWaivers: waivers });
+        releaseManifest = BuildReleaseManifestFromPlan(plan, {
+          CoverageWaivers: waivers,
+          HostRepoDir: resolveHostRepoDir(git),
+        });
         completeness = VerifyReleaseManifestCompleteness({
           Manifest: releaseManifest,
           Registry: registry,
