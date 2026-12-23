@@ -28,6 +28,7 @@ interface StepShape {
   CompletedAt?: Date | null;
   SubAgentRun?: { Agent?: string; Steps?: unknown[] } | null;
   PromptRun?: { TokensUsed?: number; TotalCost?: number } | null;
+  PromptRunSummary?: { ID: string; TokensUsed?: number | null; TotalCost?: number | null } | null;
   ActionExecutionLog?: { Action?: string } | null;
 }
 
@@ -149,6 +150,17 @@ describe('ExecutionNodeComponent (DOM)', () => {
     expect(text(f, '.node-duration')).toContain('2.0s');
     expect(text(f, '.node-metrics .tokens')).toContain('1234 tokens');
     expect(text(f, '.node-metrics .cost')).toContain('0.0050');
+  });
+
+  it('renders token/cost metrics from read-only PromptRunSummary when full PromptRun is not loaded', () => {
+    const step = baseStep({
+      StepType: 'Prompt',
+      PromptRun: null,
+      PromptRunSummary: { ID: 'pr-1', TokensUsed: 850, TotalCost: 0.0025 },
+    });
+    const f = render(step);
+    expect(text(f, '.node-metrics .tokens')).toContain('850 tokens');
+    expect(text(f, '.node-metrics .cost')).toContain('0.0025');
   });
 
   it('truncates an over-long name and shows a [Level N] tag for nested sub-agents', () => {
