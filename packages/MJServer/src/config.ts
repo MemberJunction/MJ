@@ -265,10 +265,11 @@ const scheduledJobsSchema = z.object({
    */
   missingDriverGraceMinutes: z.number().min(1).optional().default(360),
   /**
-   * Fallback interval in milliseconds between database reconcile probes for scheduled jobs written
-   * without a pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL).
-   * Default 300000 (5 minutes); 0 disables both the reconcile probe and retrying a failed initial
-   * cross-process pub/sub subscription.
+   * Shortest time in milliseconds between database checks for scheduled jobs written without a
+   * pub/sub notification (e.g. when Redis is unavailable or rows are modified via raw SQL). The
+   * check runs only when the scheduler wakes, so it can be later: up to `routineIndexRefreshMinutes`
+   * while no job is due, and not at all while there are no active jobs. Default 300000 (5 minutes);
+   * 0 disables the check. A failed pub/sub subscription is retried independently of it.
    */
   jobReconcileIntervalMs: z.number().min(0).optional().default(300000),
 });

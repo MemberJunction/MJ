@@ -1146,7 +1146,7 @@ scheduledJobs: {
   staleLockCleanupInterval: 300000, // 5 minutes
   routineIndexRefreshMinutes: 60,   // longest idle sleep; re-read of the routine index without Redis
   missingDriverGraceMinutes: 360,   // how long a due job waits for a server that has its driver before one failed run is recorded
-  jobReconcileIntervalMs: 300000,   // 5 minutes; fallback DB reconcile probe and failed pub/sub subscribe retry (0 disables both)
+  jobReconcileIntervalMs: 300000,   // 5 minutes; shortest time between fallback DB checks, made when the scheduler wakes (0 disables)
 }
 ```
 

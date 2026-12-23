@@ -193,9 +193,13 @@ vi.mock('@memberjunction/core', () => ({
     LogStatusEx: vi.fn(),
     IsVerboseLoggingEnabled: vi.fn(() => false),
     RunView: class {
-        async RunView(params: { EntityName: string }) {
+        async RunView(params: { EntityName: string; ExtraFilter?: string }) {
             if (params.EntityName === 'MJ: Scheduled Job Runs') {
                 return { Success: true, Results: [], TotalRowCount: 0 };
+            }
+            if (params.ExtraFilter) {
+                const rows = dbState.rows.filter(r => params.ExtraFilter === `ID='${r.ID}'`);
+                return { Success: true, Results: rows, TotalRowCount: rows.length };
             }
             return {
                 Success: true,
@@ -740,5 +744,122 @@ describe('SchedulingEngine cross-process invalidation and wake-up (Ticket #5)', 
         await startPromise;
         await flushMicrotasks();
         expect(pubSubState.unsubscribeCalls).toBe(1);
+    });
+
+    /** Starts one run of `job`, applies `edit` to its row as a peer save, then finishes the run. */
+    const runWithPeerEdit = async (job: JobRow, edit: Partial<JobRow>): Promise<void> => {
+        dbState.rows = [job];
+        let finish!: (result: { Success: boolean }) => void;
+        TestDriver.ExecuteImpl = () => new Promise(resolve => { finish = resolve; });
+        await engine.StartPolling(user);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+        dbState.rows[0] = { ...dbState.rows[0], ...edit };
+        await pubSubState.deliver(SCHEDULED_JOBS_CHANGED_CHANNEL, FormatScheduledJobChangeMessage(PEER_UUID, 'save', job.ID));
+        await flushMicrotasks();
+        finish({ Success: true });
+        await flushMicrotasks(100);
+    };
+    const dueInFiveSeconds = () => new Date(START.getTime() + 5_000);
+
+    it('reloads again when a peer reload that started before the statistics write finishes after it', async () => {
+        dbState.rows = [makeJob('job-overlap', { NextRunAt: dueInFiveSeconds() })];
+        let finish!: (result: { Success: boolean }) => void;
+        TestDriver.ExecuteImpl = () => new Promise(resolve => { finish = resolve; });
+        await engine.StartPolling(user);
+        await vi.advanceTimersByTimeAsync(5_000);
+        await flushMicrotasks();
+
+        const config = vi.mocked(engine.Config);
+        const reload = config.getMockImplementation()!;
+        let landReload!: () => void;
+        config.mockImplementationOnce(async () => {
+            const staleRows = dbState.rows.map(r => ({ ...(r as JobRow) }));
+            await new Promise<void>(resolve => { landReload = resolve; });
+            base._scheduledJobs = staleRows;
+            return true;
+        });
+        config.mockImplementation(reload);
+        const delivered = pubSubState.deliver(SCHEDULED_JOBS_CHANGED_CHANNEL, FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'other'));
+        await flushMicrotasks();
+        finish({ Success: true });
+        await flushMicrotasks(100);
+        landReload();
+        await delivered;
+
+        expect(engine.ScheduledJobs[0].NextRunAt).toEqual(new Date('2026-12-22T13:00:00.000Z'));
+    });
+
+    it('records a successful run from the original schedule when a peer saves an invalid cron during it', async () => {
+        await runWithPeerEdit(makeJob('job-bad-cron', { NextRunAt: dueInFiveSeconds() }), { CronExpression: 'not a cron' });
+
+        expect(dbState.rows[0]).toMatchObject({
+            RunCount: 1,
+            SuccessCount: 1,
+            FailureCount: 0,
+            NextRunAt: new Date('2026-12-22T13:00:00.000Z'),
+        });
+    });
+
+    it('uses the saved schedule when a peer edits the cron and pauses the job during its run', async () => {
+        const savedNextRun = new Date('2026-12-23T03:00:00.000Z');
+        await runWithPeerEdit(
+            makeJob('job-paused', { CronExpression: '*/30 * * * * *', NextRunAt: dueInFiveSeconds() }),
+            { Status: 'Paused', CronExpression: '0 0 3 * * *', NextRunAt: savedNextRun }
+        );
+
+        expect(dbState.rows[0]).toMatchObject({ RunCount: 1, NextRunAt: savedNextRun });
+    });
+
+    it('retries a failed subscribe with no active jobs and no reconcile check, reloads, and unsubscribes on shutdown', async () => {
+        pubSubState.subscribeShouldFail = true;
+        await engine.StartPolling(user);
+        expect(pubSubState.subscribeCalls).toBe(1);
+
+        dbState.rows = [makeJob('job-missed', { CronExpression: '0 */10 * * * *' })];
+        pubSubState.subscribeShouldFail = false;
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flushMicrotasks();
+
+        expect(pubSubState.subscribeCalls).toBe(2);
+        expect(engine.ScheduledJobs.map(j => j.ID)).toEqual(['job-missed']);
+        await engine.StopPolling({ waitForInflight: true });
+        expect(pubSubState.unsubscribeCalls).toBe(1);
+    });
+
+    it('writes nothing and drops the subscription when polling stops during the subscribe', async () => {
+        const storage = fakeProvider.LocalStorageProvider;
+        const unsubscribe = vi.fn();
+        let subscribed!: () => void;
+        vi.spyOn(storage, 'SubscribeToChannel').mockImplementation(
+            () => new Promise(resolve => { subscribed = () => resolve(unsubscribe); })
+        );
+        const job = makeJob('job-stopped');
+        dbState.rows = [job];
+
+        const starting = engine.StartPolling(user);
+        await flushMicrotasks();
+        await engine.StopPolling({ waitForInflight: true });
+        subscribed();
+        await starting;
+
+        expect(unsubscribe).toHaveBeenCalledTimes(1);
+        expect(job.Save).not.toHaveBeenCalled();
+    });
+
+    it('retries a peer reload that failed until it succeeds', async () => {
+        dbState.rows = [makeJob('job-long', { NextRunAt: new Date(START.getTime() + 55 * 60_000) })];
+        await engine.StartPolling(user);
+        dbState.rows.push(makeJob('job-new', { CronExpression: '0 */10 * * * *' }));
+
+        const loaded = vi.spyOn(SchedulingEngineBase.Instance, 'LastJobLoadSucceeded', 'get').mockReturnValue(false);
+        vi.mocked(engine.Config).mockImplementationOnce(async () => true);
+        await pubSubState.deliver(SCHEDULED_JOBS_CHANGED_CHANNEL, FormatScheduledJobChangeMessage(PEER_UUID, 'save', 'job-new'));
+        expect(engine.ScheduledJobs.map(j => j.ID)).toEqual(['job-long']);
+
+        loaded.mockReturnValue(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flushMicrotasks();
+        expect(engine.ScheduledJobs.map(j => j.ID)).toEqual(['job-long', 'job-new']);
     });
 });
