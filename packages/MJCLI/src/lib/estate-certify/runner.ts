@@ -554,6 +554,7 @@ function assertLayerManifestMatches(
       `World manifest '${manifestPath}' for layer '${layer.AppSlug}' has mismatched Layer.AppSlug '${manifest.Layer.AppSlug}' (expected '${layer.AppSlug}').`,
     );
   }
+  // Defense in depth: LoadWorldManifestFile already enforces 40-hex GitSha via schema validation.
   if (!FULL_GIT_SHA_PATTERN.test(manifest.Layer.GitSha)) {
     throw new Error(
       `World manifest '${manifestPath}' for layer '${layer.AppSlug}' has invalid Layer.GitSha '${manifest.Layer.GitSha}' (expected a 40-hex commit SHA).`,

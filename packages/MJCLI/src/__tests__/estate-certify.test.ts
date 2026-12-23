@@ -2047,7 +2047,7 @@ describe('mj test estate-certify planner and runner', () => {
     // 1) Shared DB serializes DB-mutating steps AND ui-regression never overlaps
     const sharedDbPlan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2090,7 +2090,7 @@ describe('mj test estate-certify planner and runner', () => {
     // 2) Distinct DbDatabase allows DB-mutating steps in parallel while ui-regression still serializes
     const isolatedDbPlan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2284,7 +2284,7 @@ describe('mj test estate-certify planner and runner', () => {
     // 1) Two layers omitting DbDatabase inherit the same BaseEnv.DB_DATABASE and must serialize
     const inheritedPlan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2318,7 +2318,7 @@ describe('mj test estate-certify planner and runner', () => {
     // 2) Unknown DB on app-a MUST serialize with known DB 'mj_known' on app-b (same platform)
     const unknownVsKnownPlan = BuildEstateCertPlan({
       Ref: 'HEAD',
-      GitSha: 'abc123',
+      GitSha: TEST_SHA_A,
       Tier: 'edge',
       Dialects: ['mssql'],
       BenchEnabled: false,
@@ -2840,7 +2840,7 @@ describe('mj test estate-certify planner and runner', () => {
       StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
     });
     expect(shortShaReceipt.OverallStatus).toBe('failed');
-    expect(shortShaReceipt.ManifestError).toMatch(/invalid Layer\.GitSha 'abc1234'/);
+    expect(shortShaReceipt.ManifestError).toMatch(/Layer\.GitSha must be a 40-character hexadecimal/);
 
     // 3) Valid 40-hex GitSha mismatch
     const wrongShaPath = join(dir, 'wrong-sha.json');
