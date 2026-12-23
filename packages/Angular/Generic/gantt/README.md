@@ -1,0 +1,33 @@
+# @memberjunction/ng-gantt
+
+Pure `L1A` standalone Angular Gantt chart powered 100% by `@memberjunction/display-core`'s deterministic CPM, working-calendar, WBS rollup, baseline variance, and resource-load engines. **Zero `dhtmlx-gantt`**, zero third-party Gantt libraries, zero `@memberjunction/core`, and zero `@angular/router`.
+
+## Features
+
+- Virtualized split-pane: collapsible WBS task table (resizable columns & splitter) paired with SVG schedule bars and Bezier dependency arrows.
+- Deterministic CPM critical path highlighting (`ShowCriticalPath`), `FS`/`SS`/`FF`/`SF` links with cascade `AutoSchedule`, baselines & variance badges (`ShowBaselines`), diamond milestones, Today marker, and resource-load strip (`ShowResourceLoad`).
+- Zoom levels from Hour → Year plus `FitToView()`, interactive drag reschedule/resize, progress handle, and inline quick-add.
+- Full keyboard editing equivalents, ARIA semantics, and screen-reader-friendly task navigation.
+
+## Usage
+
+```html
+<mj-gantt-chart
+  [Items]="tasks"
+  [Links]="dependencies"
+  [ShowCriticalPath]="true"
+  [ShowBaselines]="true"
+  [AutoSchedule]="true"
+  (BeforeTaskReschedule)="onBeforeMove($event)"
+  (AfterTaskReschedule)="onMoved($event)"
+  (BeforeLinkCreate)="onBeforeLink($event)">
+</mj-gantt-chart>
+```
+
+## Cancelable Events (`MJCancellableEventArgs`)
+
+`BeforeZoomChange`, `BeforeGridResize`, `BeforeColumnResize`, `BeforeTaskReschedule`, `BeforeTaskResize`, `BeforeProgressChange`, `BeforeLinkCreate`, `BeforeLinkDelete`, `BeforeTaskSelect`, `BeforeTaskToggle`, `BeforeTaskAdd`, `BeforeExport` — each paired with an `After*` event.
+
+## Imperative API (`@ViewChild(MjGanttChartComponent)`)
+
+`Refresh()`, `FitToView()`, `ZoomIn()`, `ZoomOut()`, `SetZoomLevel()`, `ScrollToTask()`, `ScrollToToday()`, `ExpandAll()`, `CollapseAll()`, `ToggleTask()`, `SelectTask()`, `CreateLink()`, `DeleteLink()`, `AddQuickTask()`, `Export()`, `ToggleGridPane()`, `ToggleCriticalPath()`, `ToggleBaselines()`, `ToggleDependencies()`, `ToggleResourceLoad()`.
