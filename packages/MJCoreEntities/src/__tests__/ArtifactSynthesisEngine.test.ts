@@ -174,7 +174,11 @@ describe('ArtifactSynthesisEngine', () => {
         expect(meta[0].fields['Name']).toBe(ARTIFACT_SYNTHESIS_PROMPT_NAME);
         expect(meta[0].fields['CategoryID']).toBe(`@lookup:MJ: AI Prompt Categories.Name=${ARTIFACT_SYNTHESIS_PROMPT_CATEGORY}`);
         expect(meta[0].primaryKey.ID).toBeTruthy();
-        expect(meta[0].sync).toBeUndefined();
+        if (meta[0].sync !== undefined) {
+            const sync = meta[0].sync as Record<string, unknown>;
+            expect(typeof sync['lastModified']).toBe('string');
+            expect(typeof sync['checksum']).toBe('string');
+        }
     });
 
     it('strips unverified Artifact references during presentation and document normalization', () => {
