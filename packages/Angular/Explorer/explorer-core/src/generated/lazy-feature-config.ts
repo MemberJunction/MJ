@@ -421,6 +421,8 @@ export const LAZY_FEATURE_CONFIG: Record<string, { chunkId: string; load: () => 
   'BaseResourceComponent::TestingDashboardTabResource': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingExplorerResource': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingReviewResource': loadNgDashboardsTestingDashboardsModule,
+  'BaseResourceComponent::TestingBenchmarksResource': loadNgDashboardsTestingDashboardsModule,
+  'BaseResourceComponent::TestingCanariesResource': loadNgDashboardsTestingDashboardsModule,
   'BaseResourceComponent::TestingRunsResource': loadNgDashboardsTestingDashboardsModule,
 
   // @memberjunction/ng-dashboards → ./video-studio-dashboards.module

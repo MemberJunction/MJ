@@ -126,7 +126,7 @@ describe('testing-workbench-data builders (PR-1, PR-3, PR-9)', () => {
 
     const matrix = BuildTestResultsMatrixData(suiteRuns, testRuns);
     expect(matrix?.columns).toHaveLength(2);
-    expect(matrix?.columns[0].tags).toEqual(['smoke', 'p1']);
+    expect(matrix?.columns[0].tags).toEqual(['v2', 'smoke']);
     const cell = matrix?.columns[0].testResults.get('t-1');
     // Latest trial (tr-1b) wins instead of oldest (tr-1a), and cost sums all 3 trials
     expect(cell?.testRunId).toBe('tr-1b');
@@ -142,9 +142,10 @@ describe('testing-workbench-data builders (PR-1, PR-3, PR-9)', () => {
     expect(row?.passAtK?.[3]).toBeCloseTo(1, 6);
     expect(row?.passHatK?.[3]).toBeCloseTo(0, 6);
 
-    const pareto = BuildParetoCandidates(suiteRuns, testRuns);
-    expect(pareto).toHaveLength(2);
-    const v2 = pareto.find((p) => p.Label === 'Core Eval (v2)');
+    // BuildParetoCandidates scopes strictly to one suite (never mixes Core Eval with Other Suite)
+    const pareto = BuildParetoCandidates(suiteRuns, testRuns, 'suite-1');
+    expect(pareto).toHaveLength(1);
+    const v2 = pareto.find((p) => p.Label === 'v2');
     expect(v2?.PassAtKByK?.[1]).toBeCloseTo(2 / 3, 6);
     expect(v2?.PassAtKByK?.[3]).toBeCloseTo(1, 6);
   });
@@ -249,37 +250,23 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     expect(dashSource).toContain("@RegisterClass(BaseResourceComponent, 'TestingDashboard')");
   });
 
-  it('keeps template bindings wired for Overview intelligence, canary controls, labels, and Harbor ShowActions=false (PR-1, PR-2, PR-3, PR-11)', () => {
+  it('enforces single-level App Nav, hides unconfigured Eval Architect, and moves Harbor to Explorer modal', () => {
     const html = readFileSync(resolve(__dirname, 'testing-dashboard.component.html'), 'utf8');
+    expect(html).not.toContain('<mj-tab-nav');
+    expect(html).not.toContain('and Harbor');
+    expect(html).not.toContain('<app-evaluation-mode-toggle');
+    expect(html).toContain('@if (ArchitectDataAvailable)');
     expect(html).toContain('[ShowWorkbenchIntelligence]="true"');
-    expect(html).toContain('(CanaryControlRequested)="OnCanaryControlRequested($event)"');
-    expect(html).toContain('(PromoteCanaryRun)="OnPromoteCanaryRun($event)"');
-    expect(html).toContain('(CanaryDenominatorChange)="OnCanaryDenominatorChange($event)"');
-    expect(html).toContain('[DecisionLabel]="CalibrationDecisionLabel"');
-    expect(html).toContain('[ReferenceLabel]="CalibrationReferenceLabel"');
 
-    const harborStart = html.indexOf('<mj-harbor-import-preview');
-    const harborBlock = html.slice(harborStart, html.indexOf('</mj-harbor-import-preview>', harborStart));
-    expect(harborBlock).toContain('[ShowActions]="false"');
+    const explorerSrc = readFileSync(resolve(__dirname, 'components/testing-explorer.component.ts'), 'utf8');
+    expect(explorerSrc).toContain('data-testid="explorer-import-export-btn"');
+    expect(explorerSrc).toContain('[ShowActions]="false"');
+    expect(explorerSrc).toContain('display: block;');
 
-    const panelStart = html.indexOf('<mj-ai-canary-panel');
-    const panelBlock = html.slice(panelStart, html.indexOf('</mj-ai-canary-panel>', panelStart));
-    expect(panelBlock).toContain('(PromoteRunToTest)="OnPromoteCanaryRun($event)"');
-    expect(panelBlock).not.toContain('(PromoteRun)="');
-    expect(panelBlock).toContain('(ControlRequested)="OnCanaryControlRequested($event)"');
-    // Canaries tab must render a single canary summary (no duplicate mj-canary-health-widget stacked above mj-ai-canary-panel).
-    const canariesTabStart = html.indexOf("activeTab === 'canaries'");
-    const canariesTabEnd = html.indexOf("activeTab === 'review'", canariesTabStart);
-    const canariesTabBlock = html.slice(canariesTabStart, canariesTabEnd);
-    expect(canariesTabBlock).not.toContain('<mj-canary-health-widget');
-    expect(canariesTabBlock).toContain('<mj-ai-canary-panel');
-    // Overview tab keeps the compact health widget wired to KillSwitchRequested.
-    const overviewHtml = readFileSync(resolve(__dirname, 'components/testing-dashboard-tab.component.ts'), 'utf8');
-    expect(overviewHtml).toContain('(KillSwitchRequested)="CanaryControlRequested.emit($event)"');
-    expect(html).toContain('[SourceEntity]="SelectedEvidenceEntity"');
-    expect(html).toContain('[SourceRunId]="SelectedEvidenceRunId"');
-    expect(html).toContain('data-testid="evidence-run-picker"');
-    expect(html).toContain('<mj-split-pane');
+    const appJson = JSON.parse(readFileSync(resolve(__dirname, '../../../../../../metadata/applications/.testing-application.json'), 'utf8'));
+    const drivers = (appJson.fields.DefaultNavItems as Array<{ DriverClass: string }>).map((i) => i.DriverClass);
+    expect(drivers).toContain('TestingBenchmarksResource');
+    expect(drivers).toContain('TestingCanariesResource');
   });
 
   it('gives valid ?tab= deep link precedence over LoadUserState and ignores invalid tabs', () => {
@@ -445,9 +432,9 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
   });
 
   it('scopes workbench rubric comparison matrix to one subject and binds picker/empty state (PR-1)', async () => {
-    const html = readFileSync(resolve(__dirname, 'testing-dashboard.component.html'), 'utf8');
-    expect(html).toContain('data-testid="workbench-comparison-subject-select"');
-    expect(html).toContain('data-testid="workbench-comparison-empty"');
+    const reviewSrc = readFileSync(resolve(__dirname, 'components/testing-review.component.ts'), 'utf8');
+    expect(reviewSrc).toContain('mj-rubric-comparison-matrix');
+    expect(reviewSrc).toContain('OnSelectComparisonSubject');
 
     const headers = [
       { ID: 'e1', RubricID: 'r1', Rubric: 'Quality', RubricMajorVersion: 1, SubjectEntityID: 'ent-1', SubjectEntity: 'MJ: Test Runs', SubjectRecordID: 'sub-A', EvaluatorType: 'Human', Status: 'Submitted' },
@@ -480,11 +467,11 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
   });
 
   it('binds observed MaxExecutedTrials on Matrix Pareto widget and wires Version Board Open handler (PR-6, PR-10)', () => {
-    const html = readFileSync(resolve(__dirname, 'testing-dashboard.component.html'), 'utf8');
-    expect(html).toContain('[TrialsCount]="MaxExecutedTrials"');
-    expect(html).not.toContain('[TrialsCount]="WorkbenchFilters.Matrix.Trials"');
-    expect(html).toContain('(Open)="OnOpenRubricVersion($event)"');
-    expect(html).toContain('[DecisionThreshold]="WorkbenchFilters.Calibration.Threshold ?? DefaultCalibrationThreshold"');
+    const benchHtml = readFileSync(resolve(__dirname, 'components/testing-benchmarks.component.html'), 'utf8');
+    expect(benchHtml).toContain('[TrialsCount]="SuiteTrialsCount"');
+    expect(benchHtml).toContain('data-testid="benchmark-definition-select"');
+    const reviewSrc = readFileSync(resolve(__dirname, 'components/testing-review.component.ts'), 'utf8');
+    expect(reviewSrc).toContain('(Open)="OnOpenRubricVersion($event)"');
 
     const openSpy = vi.fn();
     Object.defineProperty(SharedService, 'Instance', {

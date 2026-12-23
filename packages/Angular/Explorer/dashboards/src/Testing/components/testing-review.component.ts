@@ -20,9 +20,19 @@ import {
 import { UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, RunView } from '@memberjunction/core';
 import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
-import { CohortDisagreement, type DisagreementItem } from '@memberjunction/ng-testing';
+import {
+  CohortDisagreement,
+  type CalibrationQueueItem,
+  type DisagreementItem,
+} from '@memberjunction/ng-testing';
+import type { MatrixColumn, RubricVersionCard } from '@memberjunction/ng-rubrics';
+import {
+  LoadSubjectComparisonMatrix,
+  LoadTestingWorkbenchSnapshot,
+  type ComparisonSubjectOption,
+} from '../testing-workbench-data';
 
-type ViewMode = 'queue' | 'history';
+type ViewMode = 'queue' | 'history' | 'judges';
 type HistorySort = 'date' | 'rating' | 'test-name';
 
 interface ReviewFormState {
@@ -41,9 +51,9 @@ interface ReviewFormState {
     } @else {
       <mj-page-layout>
         <mj-page-header
-          Title="Human Review"
+          Title="Review & Judges"
           Icon="fa-solid fa-clipboard-check"
-          Subtitle="Human-in-the-loop review for test outcomes">
+          Subtitle="Human review queue, judge calibration, and rubric comparison">
           <div meta>
             @if (PendingCount > 0) {
               <mj-stat-badge
@@ -108,6 +118,10 @@ interface ReviewFormState {
           <button class="toggle-btn" [class.active]="CurrentView === 'history'" (click)="SetView('history')">
             <i class="fa-solid fa-clock-rotate-left"></i>
             History
+          </button>
+          <button class="toggle-btn" [class.active]="CurrentView === 'judges'" (click)="SetView('judges')" data-testid="review-judges-tab-btn">
+            <i class="fa-solid fa-scale-balanced"></i>
+            Judges &amp; Calibration
           </button>
         </div>
       </div>
@@ -279,7 +293,7 @@ interface ReviewFormState {
                     }
                   </div>
                   <div class="history-auto-score">
-                    <app-score-indicator [score]="item.score" [showBar]="true"></app-score-indicator>
+                    <app-score-indicator [score]="item.score ?? 0" [showBar]="true"></app-score-indicator>
                   </div>
                   @if (item.humanComments) {
                     <div class="history-comments"
@@ -329,10 +343,89 @@ interface ReviewFormState {
           </div>
         </div>
       </div>
+
+      <!-- Judges & Calibration View -->
+      @if (CurrentView === 'judges') {
+        <div class="judges-workspace" data-testid="judges-calibration-workspace">
+          @if (JudgesLoading) {
+            <div class="judges-loading"><mj-loading text="Loading judge calibration & rubrics..."></mj-loading></div>
+          } @else {
+            <div class="judges-grid">
+              <section class="content-card judges-card">
+                <div class="judges-card-head">
+                  <h3><i class="fa-solid fa-scale-balanced" aria-hidden="true"></i> Judge Calibration</h3>
+                </div>
+                @if (CalibrationSamples.length === 0) {
+                  <mj-empty-state
+                    Size="compact"
+                    Icon="fa-solid fa-scale-balanced"
+                    Title="No calibration pairs yet"
+                    Message="Submit human ratings in the Review Queue or run a calibration suite to measure Cohen's Kappa agreement between human reviewers and LLM judges."
+                    ActionText="Go to Review Queue"
+                    ActionIcon="fa-solid fa-list-check"
+                    (Action)="SetView('queue')" />
+                } @else {
+                  <mj-judge-calibration-widget
+                    [Samples]="CalibrationSamples"
+                    [DecisionLabel]="CalibrationDecisionLabel"
+                    [ReferenceLabel]="CalibrationReferenceLabel">
+                  </mj-judge-calibration-widget>
+                }
+              </section>
+
+              <section class="content-card judges-card">
+                <div class="judges-card-head">
+                  <h3><i class="fa-solid fa-table-columns" aria-hidden="true"></i> Rubric Comparison Matrix</h3>
+                  <select
+                    class="judges-select"
+                    aria-label="Select subject evaluation"
+                    [ngModel]="SelectedComparisonSubjectKey"
+                    (ngModelChange)="OnSelectComparisonSubject($event)">
+                    <option value="">{{ ComparisonSubjectOptions.length > 0 ? 'Select a subject evaluation…' : 'No submitted evaluations found' }}</option>
+                    @for (opt of ComparisonSubjectOptions; track opt.Key) {
+                      <option [value]="opt.Key">{{ opt.Label }}</option>
+                    }
+                  </select>
+                </div>
+                @if (ComparisonLoading) {
+                  <p class="judges-muted">Loading evaluations for selected subject…</p>
+                } @else if (!SelectedComparisonSubjectKey) {
+                  <p class="judges-muted">Choose a subject evaluation above to compare Human, LLM Judge, and Decision Judge scores side by side.</p>
+                } @else {
+                  <mj-rubric-comparison-matrix
+                    [Keys]="ComparisonKeys"
+                    [Columns]="ComparisonColumns"
+                    [Provider]="ProviderToUse">
+                  </mj-rubric-comparison-matrix>
+                }
+              </section>
+            </div>
+
+            <section class="content-card judges-card">
+              <div class="judges-card-head">
+                <h3><i class="fa-solid fa-code-branch" aria-hidden="true"></i> Rubric Version Board</h3>
+              </div>
+              <mj-rubric-version-board
+                [Cards]="RubricVersionCards"
+                (Open)="OnOpenRubricVersion($event)">
+              </mj-rubric-version-board>
+            </section>
+          }
+        </div>
+      }
     </div>
     </ng-template>
   `,
   styles: [`
+    .judges-workspace { display: flex; flex-direction: column; gap: 16px; }
+    .judges-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; }
+    .judges-card { padding: 16px; }
+    .judges-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .judges-card-head h3 { margin: 0; font-size: 15px; display: flex; align-items: center; gap: 8px; color: var(--mj-text-primary); }
+    .judges-select { padding: 6px 10px; border-radius: 6px; border: 1px solid var(--mj-border-default); background: var(--mj-bg-surface); color: var(--mj-text-primary); font-size: 12px; max-width: 280px; }
+    .judges-muted { color: var(--mj-text-muted); font-size: 13px; margin: 8px 0; }
+    .judges-loading { padding: 32px; text-align: center; }
+
     :host {
       display: block;
       height: 100%;
@@ -1147,6 +1240,17 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
 
   // View state
   CurrentView: ViewMode = 'queue';
+  public JudgesLoading = false;
+  public JudgesLoaded = false;
+  public CalibrationSamples: CalibrationQueueItem[] = [];
+  public CalibrationDecisionLabel = 'Auto Oracle';
+  public CalibrationReferenceLabel = 'Human Feedback';
+  public ComparisonSubjectOptions: ComparisonSubjectOption[] = [];
+  public SelectedComparisonSubjectKey = '';
+  public ComparisonKeys: string[] = [];
+  public ComparisonColumns: MatrixColumn[] = [];
+  public ComparisonLoading = false;
+  public RubricVersionCards: RubricVersionCard[] = [];
   ExpandedItemId: string | null = null;
   ExpandedHistoryId: string | null = null;
   IsRefreshing = false;
@@ -1210,6 +1314,60 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
       this.DisagreementError = error instanceof Error ? error.message : 'Could not load disagreement.';
       this.cdr.markForCheck();
     }
+  }
+
+  public get ProviderToUse() {
+    return this.instrumentationService.Provider;
+  }
+
+  public async LoadJudgesWorkspace(): Promise<void> {
+    const provider = this.instrumentationService.Provider;
+    if (!provider) return;
+    this.JudgesLoading = true;
+    this.cdr.markForCheck();
+    try {
+      const snap = await LoadTestingWorkbenchSnapshot(provider);
+      this.CalibrationSamples = snap.CalibrationSamples;
+      this.CalibrationDecisionLabel = snap.CalibrationDecisionLabel;
+      this.CalibrationReferenceLabel = snap.CalibrationReferenceLabel;
+      this.ComparisonSubjectOptions = snap.ComparisonSubjectOptions;
+      this.RubricVersionCards = snap.RubricVersionCards;
+      this.JudgesLoaded = true;
+      if (this.ComparisonSubjectOptions.length > 0 && !this.SelectedComparisonSubjectKey) {
+        this.SelectedComparisonSubjectKey = this.ComparisonSubjectOptions[0].Key;
+        void this.OnSelectComparisonSubject(this.SelectedComparisonSubjectKey);
+      }
+    } finally {
+      this.JudgesLoading = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public async OnSelectComparisonSubject(key: string): Promise<void> {
+    this.SelectedComparisonSubjectKey = key;
+    const opt = this.ComparisonSubjectOptions.find((o) => o.Key === key);
+    const provider = this.instrumentationService.Provider;
+    if (!opt || !provider) {
+      this.ComparisonKeys = [];
+      this.ComparisonColumns = [];
+      this.cdr.markForCheck();
+      return;
+    }
+    this.ComparisonLoading = true;
+    this.cdr.markForCheck();
+    try {
+      const res = await LoadSubjectComparisonMatrix(provider, opt);
+      this.ComparisonKeys = res.Keys;
+      this.ComparisonColumns = res.Columns;
+    } finally {
+      this.ComparisonLoading = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnOpenRubricVersion(versionId: string): void {
+    if (!versionId) return;
+    SharedService.Instance.OpenEntityRecord('MJ: Rubric Versions', CompositeKey.FromID(versionId));
   }
 
   OpenRun(runId: string): void {
@@ -1292,6 +1450,9 @@ export class TestingReviewComponent implements OnInit, OnDestroy {
 
   SetView(mode: ViewMode): void {
     this.CurrentView = mode;
+    if (mode === 'judges' && !this.JudgesLoaded) {
+      void this.LoadJudgesWorkspace();
+    }
     this.ExpandedItemId = null;
     this.emitState();
     this.cdr.markForCheck();

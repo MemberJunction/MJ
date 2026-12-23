@@ -78,6 +78,7 @@ interface TestAlert {
           <!-- Option B Closed-Loop Flywheel Pill Bar -->
           <mj-eval-flywheel-widget
             class="overview-flywheel"
+            [HideUnconfiguredStages]="true"
             [Metrics]="FlywheelMetrics"
             [TopologyExpanded]="TopologyExpanded"
             (StageSelected)="StageSelected.emit($event)"
@@ -104,45 +105,29 @@ interface TestAlert {
             }
           </div>
         </mj-surface>
-
-        @if (ShowWorkbenchIntelligence) {
-          <!-- Overview Closed-Loop Intelligence Grid (Pareto + Canary + Calibration + Architect Queue) -->
+        @if (ShowWorkbenchIntelligence && (HasActiveCanary || ArchitectDataAvailable)) {
           <div class="intelligence-grid">
-            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-              <mj-pareto-frontier-widget
-                [Candidates]="ParetoCandidates"
-                [TrialsCount]="FlywheelMetrics.TrialsCount ?? null"
-                (PointSelected)="ParetoPointSelected.emit($event.Candidate.Id)">
-              </mj-pareto-frontier-widget>
-            </mj-card>
-
-            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-              <mj-canary-health-widget
-                [Report]="ActiveCanaryReport"
-                [DenominatorPolicy]="CanaryDenominatorPolicy"
-                [ShowKillSwitch]="ShowCanaryKillSwitch"
-                (DenominatorPolicyChange)="CanaryDenominatorChange.emit($event)"
-                (KillSwitchRequested)="CanaryControlRequested.emit($event)"
-                (PromoteRun)="PromoteCanaryRun.emit($event)"
-                (OpenDiagnostics)="StageSelected.emit('deploy')">
-              </mj-canary-health-widget>
-            </mj-card>
-
-            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-              <mj-judge-calibration-widget
-                [Samples]="CalibrationSamples"
-                [DecisionLabel]="CalibrationDecisionLabel"
-                [ReferenceLabel]="CalibrationReferenceLabel"
-                (ConflictSelected)="StageSelected.emit('calibrate')">
-              </mj-judge-calibration-widget>
-            </mj-card>
-
-            <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
-              <mj-eval-architect-queue-widget
-                [Proposals]="ArchitectProposals"
-                (OpenProposal)="ProposalOpened.emit($event)">
-              </mj-eval-architect-queue-widget>
-            </mj-card>
+            @if (HasActiveCanary) {
+              <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                <mj-canary-health-widget
+                  [Report]="ActiveCanaryReport"
+                  [DenominatorPolicy]="CanaryDenominatorPolicy"
+                  [ShowKillSwitch]="ShowCanaryKillSwitch"
+                  (DenominatorPolicyChange)="CanaryDenominatorChange.emit($event)"
+                  (KillSwitchRequested)="CanaryControlRequested.emit($event)"
+                  (PromoteRun)="PromoteCanaryRun.emit($event)"
+                  (OpenDiagnostics)="StageSelected.emit('deploy')">
+                </mj-canary-health-widget>
+              </mj-card>
+            }
+            @if (ArchitectDataAvailable) {
+              <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                <mj-eval-architect-queue-widget
+                  [Proposals]="ArchitectProposals"
+                  (OpenProposal)="ProposalOpened.emit($event)">
+                </mj-eval-architect-queue-widget>
+              </mj-card>
+            }
           </div>
         }
 
@@ -195,7 +180,13 @@ interface TestAlert {
                   </div>
                   <div class="run-row-right">
                     <app-test-status-badge [status]="run.status"></app-test-status-badge>
-                    <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                    @if (run.status === 'Running') {
+                      <span class="run-in-progress">In progress</span>
+                    } @else if (run.score == null) {
+                      <span class="run-score-empty">—</span>
+                    } @else {
+                      <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                    }
                     <span class="run-row-duration">{{ FormatDuration(run.duration) }}</span>
                     <app-cost-display [cost]="run.cost"></app-cost-display>
                   </div>
@@ -782,6 +773,11 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
    * Defaults to false so standalone `<app-testing-dashboard-tab>` hosts never show empty cards or dead controls.
    */
   @Input() ShowWorkbenchIntelligence = false;
+  @Input() ArchitectDataAvailable = false;
+
+  public get HasActiveCanary(): boolean {
+    return this.ActiveCanaryReport != null && this.ActiveCanaryReport.Status === 'Running';
+  }
   @Input() FlywheelMetrics: EvalFlywheelMetrics = {};
   @Input() TopologyExpanded = false;
   @Input() ParetoCandidates: readonly ParetoWidgetCandidate[] = [];
@@ -1095,7 +1091,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
           id: latest.id,
           testName,
           reason: 'regression',
-          score: latest.score,
+          score: latest.score ?? 0,
           status: latest.status,
           runDateTime: latest.runDateTime
         });
@@ -1108,12 +1104,12 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
     const alertIds = new Set(alerts.map(a => a.id));
 
     for (const run of runs) {
-      if (run.score < 0.5 && run.status !== 'Running' && !alertIds.has(run.id)) {
+      if (run.score != null && run.score < 0.5 && run.status !== 'Running' && !alertIds.has(run.id)) {
         alerts.push({
           id: run.id,
           testName: run.testName,
           reason: 'low-score',
-          score: run.score,
+          score: run.score ?? 0,
           status: run.status,
           runDateTime: run.runDateTime
         });

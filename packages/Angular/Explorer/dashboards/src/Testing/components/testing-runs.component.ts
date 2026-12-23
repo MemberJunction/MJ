@@ -8,14 +8,21 @@ import {
   ChangeDetectorRef,
   ChangeDetectionStrategy,
   ViewContainerRef,
-  HostListener
+  HostListener,
+  inject
 } from '@angular/core';
 import { Observable, Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, map, tap } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
 import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
-import { EvaluationPreferences, DEFAULT_EVALUATION_PREFERENCES } from '@memberjunction/ng-testing';
+import {
+  EvaluationPreferences,
+  DEFAULT_EVALUATION_PREFERENCES,
+  EvaluationPreferencesService,
+  ResolveInspectableRunEntity,
+} from '@memberjunction/ng-testing';
+import type { InspectableRunEntity } from '@memberjunction/testing-engine-base';
 import {
   TestingInstrumentationService,
   TestRunWithFeedbackSummary,
@@ -88,6 +95,7 @@ interface FilteredStats {
           <span class="result-count">{{ (FilteredRuns$ | async)?.length ?? 0 }} results</span>
         </div>
         <div class="filter-right">
+          <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
           <select
             class="time-select"
             [value]="filterState.timeRange"
@@ -164,7 +172,7 @@ interface FilteredStats {
                 <app-evaluation-badge
                   [executionStatus]="run.status"
                   [originalStatus]="run.status"
-                  [autoScore]="run.score"
+                  [autoScore]="run.status === 'Running' ? null : run.score"
                   [passedChecks]="run.passedChecks"
                   [failedChecks]="run.failedChecks"
                   [totalChecks]="run.totalChecks"
@@ -176,7 +184,13 @@ interface FilteredStats {
                 ></app-evaluation-badge>
               </div>
               <div class="col col-score">
-                <app-score-indicator [score]="run.score" [showBar]="true" [decimals]="3"></app-score-indicator>
+                @if (run.status === 'Running') {
+                  <span class="score-in-progress"><i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i> In progress</span>
+                } @else if (run.score == null) {
+                  <span class="score-unavailable">—</span>
+                } @else {
+                  <app-score-indicator [score]="run.score" [showBar]="true" [decimals]="3"></app-score-indicator>
+                }
               </div>
               <div class="col col-duration">{{ FormatDuration(run.duration) }}</div>
               <div class="col col-cost">
@@ -210,12 +224,77 @@ interface FilteredStats {
             </button>
           </div>
 
+          <div class="detail-inspector-tabs" role="tablist" aria-label="Run inspection views">
+            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'details'" (click)="SetInspectorTab('details')">
+              <i class="fa-solid fa-circle-info" aria-hidden="true"></i> Details
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'tape'" (click)="SetInspectorTab('tape')" data-testid="runs-inspector-tape-tab">
+              <i class="fa-solid fa-film" aria-hidden="true"></i> Run Tape
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'diff'" (click)="SetInspectorTab('diff')" data-testid="runs-inspector-diff-tab">
+              <i class="fa-solid fa-code-compare" aria-hidden="true"></i> Replay Diff
+            </button>
+            <button type="button" role="tab" class="inspector-tab" [class.active]="InspectorTab === 'promote'" (click)="SetInspectorTab('promote')" data-testid="runs-inspector-promote-tab">
+              <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i> Promote
+            </button>
+          </div>
+
           <div class="detail-panel-body">
+            @if (InspectorTab === 'tape') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-run-tape-viewer
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId">
+                </mj-run-tape-viewer>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-film"
+                  Title="No execution trace linked"
+                  Message="This run does not have a persisted AI Agent Run or AI Prompt Run trace available for Run Tape inspection." />
+              }
+            } @else if (InspectorTab === 'diff') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-replay-diff-timeline
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId">
+                </mj-replay-diff-timeline>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-code-compare"
+                  Title="No trace available for Replay Diff"
+                  Message="Select a completed run with a linked execution trace to compare recorded replay steps." />
+              }
+            } @else if (InspectorTab === 'promote') {
+              @if (SelectedEvidenceEntity && SelectedEvidenceRunId) {
+                <mj-test-promotion-dialog
+                  [Provider]="InstrumentationService.Provider"
+                  [SourceEntity]="SelectedEvidenceEntity"
+                  [SourceRunId]="SelectedEvidenceRunId"
+                  (Cancelled)="SetInspectorTab('details')">
+                </mj-test-promotion-dialog>
+              } @else {
+                <mj-empty-state
+                  Size="compact"
+                  Icon="fa-solid fa-arrow-up-right-from-square"
+                  Title="Cannot promote without trace"
+                  Message="Promotion requires a persisted AI Agent Run or AI Prompt Run trace." />
+              }
+            } @else {
             <!-- Metrics row -->
             <div class="detail-metrics">
               <div class="detail-metric">
                 <span class="dm-label">Score</span>
-                <app-score-indicator [score]="SelectedRun.score" [showBar]="true"></app-score-indicator>
+                @if (SelectedRun.status === 'Running') {
+                  <span class="score-in-progress">In progress</span>
+                } @else if (SelectedRun.score == null) {
+                  <span class="score-unavailable">—</span>
+                } @else {
+                  <app-score-indicator [score]="SelectedRun.score" [showBar]="true"></app-score-indicator>
+                }
               </div>
               <div class="detail-metric">
                 <span class="dm-label">Duration</span>
@@ -237,7 +316,7 @@ interface FilteredStats {
               <app-evaluation-badge
                 [executionStatus]="SelectedRun.status"
                 [originalStatus]="SelectedRun.status"
-                [autoScore]="SelectedRun.score"
+                [autoScore]="SelectedRun.status === 'Running' ? null : SelectedRun.score"
                 [passedChecks]="SelectedRun.passedChecks"
                 [failedChecks]="SelectedRun.failedChecks"
                 [totalChecks]="SelectedRun.totalChecks"
@@ -339,6 +418,7 @@ interface FilteredStats {
                 </div>
               }
             </div>
+            }
           </div>
         </div>
       }
@@ -823,6 +903,52 @@ interface FilteredStats {
     }
 
     /* Detail Panel */
+    .score-in-progress {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--mj-status-info-text);
+      background: var(--mj-status-info-bg);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .score-unavailable {
+      color: var(--mj-text-muted);
+      font-size: 13px;
+    }
+    .detail-inspector-tabs {
+      display: flex;
+      gap: 4px;
+      padding: 8px 16px;
+      border-bottom: 1px solid var(--mj-border-default);
+      background: var(--mj-bg-surface-card);
+      flex-shrink: 0;
+    }
+    .inspector-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--mj-text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .inspector-tab:hover {
+      background: var(--mj-bg-surface-hover);
+      color: var(--mj-text-primary);
+    }
+    .inspector-tab.active {
+      background: var(--mj-bg-surface);
+      color: var(--mj-brand-primary);
+      border-color: var(--mj-border-default);
+      font-weight: 600;
+    }
     .detail-panel {
       position: fixed;
       top: 0;
@@ -1235,7 +1361,24 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   /** Latest filtered/visible runs, cached for state reporting (agent context). */
   private latestVisibleRuns: TestRunWithFeedbackSummary[] = [];
 
-  EvalPreferences: EvaluationPreferences = { ...DEFAULT_EVALUATION_PREFERENCES, showAuto: true };
+  private readonly evalPrefsService = inject(EvaluationPreferencesService);
+  EvalPreferences: EvaluationPreferences = { ...DEFAULT_EVALUATION_PREFERENCES };
+  public InspectorTab: 'details' | 'tape' | 'diff' | 'promote' = 'details';
+
+  public get SelectedEvidenceEntity(): InspectableRunEntity | null {
+    if (!this.SelectedRun) return null;
+    return ResolveInspectableRunEntity(this.SelectedRun.targetType);
+  }
+
+  public get SelectedEvidenceRunId(): string | null {
+    const id = this.SelectedRun?.targetLogID?.trim();
+    return id && id.length > 0 ? id : null;
+  }
+
+  public SetInspectorTab(tab: 'details' | 'tape' | 'diff' | 'promote'): void {
+    this.InspectorTab = tab;
+    this.cdr.markForCheck();
+  }
 
   // Observables
   FilteredRuns$!: Observable<TestRunWithFeedbackSummary[]>;
@@ -1274,6 +1417,10 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
     this.setupObservables();
     this.subscribeToAgentFilterIntents();
     this.subscribeToAgentSelectionIntents();
+    this.evalPrefsService.preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
+      this.EvalPreferences = prefs;
+      this.cdr.markForCheck();
+    });
   }
 
   /**

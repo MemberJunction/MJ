@@ -426,26 +426,29 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   }
 
   public OnFlywheelStageSelected(stage: EvalFlywheelStageKey): void {
-    switch (stage) {
-      case 'observe':
-        this.EvidenceView = 'tape';
-        this.OnTabChange('runs');
-        break;
-      case 'synthesize':
-        this.WorkbenchPrefs.CopilotOpen = true;
-        this.persistWorkbenchPrefs();
-        this.cdr.markForCheck();
-        break;
-      case 'benchmark':
-        this.OnTabChange('matrix');
-        break;
-      case 'calibrate':
-        this.OnTabChange('review');
-        break;
-      case 'deploy':
-        this.OnTabChange('canaries');
-        break;
+    const navTargetByStage: Record<EvalFlywheelStageKey, string> = {
+      observe: 'Runs',
+      synthesize: 'Explorer',
+      benchmark: 'Benchmarks',
+      calibrate: 'Review & Judges',
+      deploy: 'Canaries',
+    };
+    const navLabel = navTargetByStage[stage];
+    if (navLabel && this.navigationService) {
+      void this.navigationService.OpenNavItemByName(navLabel);
     }
+    this.cdr.markForCheck();
+  }
+
+  public RefreshData(): void {
+    this.instrumentationService.refresh();
+    void this.LoadWorkbenchData();
+    this.cdr.markForCheck();
+  }
+
+  public OnRunNewTest(): void {
+    this.TestingDialogService.OpenAsPanel();
+    this.cdr.markForCheck();
   }
 
   public OnToggleCopilot(): void {

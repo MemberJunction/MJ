@@ -76,26 +76,6 @@ interface VersionRow {
 
     <ng-template #content>
     <div class="testing-analytics">
-      @if (RubricAnalyticsError) {
-        <p role="alert">{{ RubricAnalyticsError }}</p>
-      }
-      @if (RubricTrend.length || FailureRates.length) {
-        <div class="section-title">
-          <i class="fa-solid fa-scale-balanced"></i>
-          Rubric scores
-        </div>
-        @for (point of RubricTrend; track $index) {
-          <p>
-            {{ point.at }} — {{ point.score }}
-            @if (point.runId) {
-              <button type="button" mjButton variant="secondary" size="sm" (click)="OpenRun(point.runId)">Open run</button>
-            }
-          </p>
-        }
-        @for (rate of FailureRates; track rate.key) {
-          <p>CriterionKey <code>{{ rate.key }}</code> — {{ rate.rate }}</p>
-        }
-      }
 
       <!-- ===== 2. Trend Overview (2-column CSS charts) ===== -->
       <div class="section-title">
@@ -211,7 +191,91 @@ interface VersionRow {
         </mj-card>
       </div>
 
-      <!-- ===== 3. Insights Section ===== -->
+      <!-- ===== 2b. Rubric Evaluation Analytics ===== -->
+      @if (RubricAnalyticsError || RubricTrendBuckets.length > 0 || FailureRates.length > 0) {
+        <div class="section-title">
+          <i class="fa-solid fa-scale-balanced"></i>
+          Rubric Evaluation Analytics
+        </div>
+        @if (RubricAnalyticsError) {
+          <mj-alert Variant="error" Size="sm" [Message]="RubricAnalyticsError"></mj-alert>
+        }
+        <div class="trend-grid" data-testid="rubric-analytics-grid">
+          <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
+            <div class="rubric-card-head">
+              <h4><i class="fa-solid fa-chart-column"></i> Rubric Score Trend</h4>
+              @if (RubricTrend.length > 0) {
+                <span class="rubric-meta-pill">{{ RubricTrend.length }} evaluations · Avg {{ RubricAveragePct | number:'1.0-1' }}%</span>
+              }
+            </div>
+            @if (RubricTrendBuckets.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-scale-balanced" Title="No submitted rubric evaluations" />
+            } @else {
+              <div class="bar-chart rubric-bar-chart">
+                @for (bucket of RubricTrendBuckets; track bucket.label) {
+                  <div
+                    class="bar-col"
+                    [attr.title]="bucket.tooltip"
+                    (click)="bucket.latestRunId && OpenRun(bucket.latestRunId)">
+                    <span class="bar-value">{{ bucket.avgPct | number:'1.0-0' }}%</span>
+                    <div class="bar-track">
+                      <div
+                        class="bar-fill"
+                        [style.height.%]="bucket.avgPct"
+                        [style.background]="bucket.avgPct >= 80 ? 'var(--mj-status-success)' : bucket.avgPct >= 60 ? 'var(--mj-status-warning)' : 'var(--mj-status-error)'">
+                      </div>
+                    </div>
+                    <span class="bar-label">{{ bucket.label }}</span>
+                  </div>
+                }
+              </div>
+            }
+          </mj-card>
+
+          <mj-card class="card trend-card" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
+            <div class="rubric-card-head">
+              <h4><i class="fa-solid fa-triangle-exclamation"></i> Criterion Failure Rates</h4>
+              @if (FailureRates.length > 0) {
+                <span class="rubric-meta-pill">{{ FailureRates.length }} criteria</span>
+              }
+            </div>
+            @if (FailureRates.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-check-circle" Title="No criterion failure data" />
+            } @else {
+              <div class="criterion-table-wrap">
+                <table class="criterion-table">
+                  <thead>
+                    <tr>
+                      <th>Criterion</th>
+                      <th>Failure Rate</th>
+                      <th class="num">%</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (rate of SortedFailureRates; track rate.key) {
+                      <tr>
+                        <td><code class="criterion-key">{{ rate.key }}</code></td>
+                        <td>
+                          <div class="criterion-bar">
+                            <div
+                              class="criterion-bar-fill"
+                              [style.width.%]="rate.rate * 100"
+                              [style.background]="rate.rate <= 0.15 ? 'var(--mj-status-success)' : rate.rate <= 0.4 ? 'var(--mj-status-warning)' : 'var(--mj-status-error)'">
+                            </div>
+                          </div>
+                        </td>
+                        <td class="num">{{ (rate.rate * 100) | number:'1.0-0' }}%</td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </mj-card>
+        </div>
+      }
+
+            <!-- ===== 3. Insights Section ===== -->
       <div class="section-title">
         <i class="fa-solid fa-magnifying-glass-chart"></i>
         Insights
@@ -376,6 +440,35 @@ interface VersionRow {
     </ng-template>
   `,
   styles: [`
+    .rubric-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rubric-meta-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--mj-bg-surface-sunken);
+      color: var(--mj-text-secondary);
+    }
+    .rubric-bar-chart .bar-col { cursor: pointer; }
+    .criterion-table-wrap { max-height: 240px; overflow-y: auto; }
+    .criterion-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    .criterion-table th, .criterion-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--mj-border-subtle);
+      text-align: left;
+    }
+    .criterion-table th { font-size: 11px; text-transform: uppercase; color: var(--mj-text-muted); }
+    .criterion-table th.num, .criterion-table td.num { text-align: right; font-variant-numeric: tabular-nums; width: 48px; }
+    .criterion-key { font-size: 11px; color: var(--mj-text-primary); }
+    .criterion-bar { width: 100%; min-width: 80px; height: 6px; border-radius: 3px; background: var(--mj-bg-surface-sunken); overflow: hidden; }
+    .criterion-bar-fill { display: block; height: 100%; border-radius: 3px; }
+
     /* ------------------------------------------------------------------ */
     /*  Layout & page                                                      */
     /* ------------------------------------------------------------------ */
@@ -929,7 +1022,51 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
     }
   }
 
-  OpenRun(runId: string): void {
+  public get RubricAveragePct(): number {
+    if (this.RubricTrend.length === 0) return 0;
+    const avg = this.RubricTrend.reduce((sum, pt) => sum + pt.score, 0) / this.RubricTrend.length;
+    return avg <= 1 ? avg * 100 : avg;
+  }
+
+  public get RubricTrendBuckets(): Array<{ label: string; avgPct: number; count: number; tooltip: string; latestRunId: string | null }> {
+    if (this.RubricTrend.length === 0) return [];
+    const grouped = new Map<string, { label: string; scores: number[]; latestRunId: string | null }>();
+    const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
+    const ordered = [...this.RubricTrend].reverse();
+    const useHourlyBuckets = ordered.length <= 24;
+    for (const pt of ordered) {
+      const parsed = new Date(pt.at);
+      const valid = !Number.isNaN(parsed.getTime());
+      const bucketKey = valid
+        ? (useHourlyBuckets ? parsed.toISOString().slice(0, 15) : parsed.toISOString().slice(0, 10))
+        : pt.at.slice(0, 10);
+      const label = valid
+        ? (useHourlyBuckets ? fmt.format(parsed) : dayFmt.format(parsed))
+        : pt.at.slice(0, 10);
+      const pct = pt.score <= 1 ? pt.score * 100 : pt.score;
+      const entry = grouped.get(bucketKey) ?? { label, scores: [], latestRunId: pt.runId ?? null };
+      entry.scores.push(pct);
+      if (pt.runId) entry.latestRunId = pt.runId;
+      grouped.set(bucketKey, entry);
+    }
+    return Array.from(grouped.values()).slice(-14).map((g) => {
+      const avgPct = g.scores.reduce((sum, v) => sum + v, 0) / g.scores.length;
+      return {
+        label: g.label,
+        avgPct,
+        count: g.scores.length,
+        tooltip: `${g.label}: ${avgPct.toFixed(1)}% avg across ${g.scores.length} evaluation${g.scores.length === 1 ? '' : 's'}`,
+        latestRunId: g.latestRunId,
+      };
+    });
+  }
+
+  public get SortedFailureRates(): Array<{ key: string; rate: number }> {
+    return [...this.FailureRates].sort((a, b) => b.rate - a.rate).slice(0, 12);
+  }
+
+    OpenRun(runId: string): void {
     if (!runId) return;
     SharedService.Instance.OpenEntityRecord('MJ: Test Runs', CompositeKey.FromID(runId));
   }
@@ -1114,7 +1251,7 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
     const total = runs.length || 1;
 
     return defs.map(d => {
-      const count = runs.filter(r => r.score >= d.min && r.score < d.max).length;
+      const count = runs.filter(r => r.score != null && r.score >= d.min && r.score < d.max).length;
       return {
         label: d.label,
         color: d.color,

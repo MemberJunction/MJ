@@ -24,7 +24,7 @@ export interface TestRunSummary {
   suiteName: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   testType: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   status: 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running' | 'Timeout';  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
-  score: number; // 0-1.0000 — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  score: number | null; // 0-1.0000 or null while Running — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   duration: number; // milliseconds — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   cost: number; // USD — case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   runDateTime: Date;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
@@ -653,7 +653,7 @@ export class TestingInstrumentationService {
         suiteName: '', // Will be populated from join
         testType: run.Test || 'Unknown',
         status: run.Status as 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running',
-        score: run.Score || 0,
+        score: run.Score ?? null,
         duration: completedAt && startedAt
           ? completedAt.getTime() - startedAt.getTime()
           : (startedAt ? Date.now() - startedAt.getTime() : 0),
@@ -1290,7 +1290,7 @@ export class TestingInstrumentationService {
         suiteName: '',
         testType: run.Test || 'Unknown',
         status: run.Status as 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running' | 'Timeout',
-        score: run.Score || 0,
+        score: run.Score ?? null,
         duration: completedAt && startedAt
           ? completedAt.getTime() - startedAt.getTime()
           : (startedAt ? Date.now() - startedAt.getTime() : 0),
@@ -1361,7 +1361,7 @@ export class TestingInstrumentationService {
     const humanCorrectRate = reviewed.length > 0 ? (correct.length / reviewed.length) * 100 : 0;
 
     // Auto score metrics
-    const evaluated = runs.filter(r => r.score > 0);
+    const evaluated = runs.filter((r): r is TestRunWithFeedbackSummary & { score: number } => r.score != null && r.score > 0);
     const autoAvgScore = evaluated.length > 0
       ? evaluated.reduce((sum, r) => sum + r.score, 0) / evaluated.length
       : 0;
@@ -1370,12 +1370,12 @@ export class TestingInstrumentationService {
 
     // Agreement metrics
     const bothEvaluated = runs.filter(r =>
-      r.hasHumanFeedback && r.score > 0 && r.humanIsCorrect != null
+      r.hasHumanFeedback && r.score != null && r.score > 0 && r.humanIsCorrect != null
     );
     let agreementCount = 0;
 
     bothEvaluated.forEach(r => {
-      const autoConsideredPass = r.score >= 0.5;
+      const autoConsideredPass = (r.score ?? 0) >= 0.5;
       const humanConsideredPass = r.humanIsCorrect === true;
 
       if (autoConsideredPass === humanConsideredPass) {

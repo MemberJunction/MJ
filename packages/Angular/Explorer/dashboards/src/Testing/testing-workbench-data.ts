@@ -136,6 +136,53 @@ const P50_QUANTILE = 0.5; // Median latency quantile
 const P95_QUANTILE = 0.95; // Tail latency quantile
 const MAX_FEEDBACK_RATING = 10; // Human feedback Rating scale denominator (1..10)
 
+/** Extracts a human-readable AI configuration / model / version label from a suite run. */
+export function ExtractSuiteRunConfigLabel(sr: SuiteRunRow): { Key: string; Label: string } {
+  const tags = parseTagsArray(sr.Tags);
+  const configTag = tags.find((t) => t.toLowerCase().startsWith('config:'));
+  if (configTag) {
+    const slug = configTag.slice('config:'.length).trim().toLowerCase();
+    if (slug) {
+      const pretty = slug.charAt(0).toUpperCase() + slug.slice(1);
+      const ver = sr.AgentVersion?.trim() || sr.GitCommit?.trim()?.slice(0, 7) || '';
+      return {
+        Key: `config:${slug}${ver ? '@' + ver : ''}`,
+        Label: ver ? `${pretty} (${ver})` : pretty,
+      };
+    }
+  }
+  const versionPart = sr.AgentVersion?.trim() || '';
+  const commitPart = sr.GitCommit?.trim()?.slice(0, 7) || '';
+  if (versionPart) {
+    return { Key: `ver:${versionPart}`, Label: versionPart };
+  }
+  if (commitPart) {
+    return { Key: `sha:${commitPart}`, Label: `Commit ${commitPart}` };
+  }
+  const dateStr = sr.StartedAt ? new Date(sr.StartedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : sr.ID.slice(0, 6);
+  return { Key: `run:${sr.ID.toLowerCase()}`, Label: `Run · ${dateStr}` };
+}
+
+/** Formats clean human-readable column tags (Config/Version + short date) instead of raw timestamps. */
+function buildMatrixColumnTags(sr: SuiteRunRow): string[] {
+  const rawTags = parseTagsArray(sr.Tags);
+  const configTag = rawTags.find((t) => t.toLowerCase().startsWith('config:'));
+  const labels: string[] = [];
+  if (configTag) {
+    const slug = configTag.slice('config:'.length).trim();
+    if (slug) labels.push(slug.charAt(0).toUpperCase() + slug.slice(1));
+  }
+  const ver = sr.AgentVersion?.trim() || sr.GitCommit?.trim()?.slice(0, 7) || '';
+  if (ver && !labels.includes(ver)) {
+    labels.push(ver);
+  }
+  for (const t of rawTags) {
+    if (t.toLowerCase().startsWith('config:') || t.toLowerCase() === 'mj-bench') continue;
+    if (!labels.includes(t) && labels.length < 2) labels.push(t);
+  }
+  return labels.length > 0 ? labels : rawTags;
+}
+
 function parseTagsArray(raw: string | null): string[] {
   if (!raw) {
     return [];
@@ -297,7 +344,7 @@ export function BuildTestResultsMatrixData(
     return {
       suiteRunId: sr.ID,
       date: sr.StartedAt ? new Date(sr.StartedAt) : new Date(),
-      tags: parseTagsArray(sr.Tags),
+      tags: buildMatrixColumnTags(sr),
       status: sr.Status,
       passRate: total > 0 ? (passed / total) * 100 : 0,
       testResults: cellMap,
@@ -349,17 +396,46 @@ export function BuildTestResultsMatrixData(
 export function BuildParetoCandidates(
   suiteRuns: readonly SuiteRunRow[],
   testRuns: readonly TestRunMatrixRow[] = [],
+  selectedSuiteId?: string | null,
 ): ParetoWidgetCandidate[] {
   if (suiteRuns.length === 0) {
     return [];
   }
+  // Scope strictly to a single suite so we compare AI configurations / models / versions
+  // on the same evaluation workload (never apples-to-oranges across different suites).
+  let effectiveSuiteId = selectedSuiteId?.trim() || null;
+  if (!effectiveSuiteId) {
+    // Pick the suite with the richest set of distinct config/version runs (fallback: most runs)
+    const runsBySuite = new Map<string, SuiteRunRow[]>();
+    for (const sr of suiteRuns) {
+      const sid = sr.SuiteID.toLowerCase();
+      const arr = runsBySuite.get(sid) ?? [];
+      arr.push(sr);
+      runsBySuite.set(sid, arr);
+    }
+    let bestScore = -1;
+    for (const [sid, list] of runsBySuite.entries()) {
+      const distinctConfigs = new Set(list.map((r) => ExtractSuiteRunConfigLabel(r).Key)).size;
+      const rank = distinctConfigs * 100 + list.length;
+      if (rank > bestScore) {
+        bestScore = rank;
+        effectiveSuiteId = sid;
+      }
+    }
+  }
+  const scopedSuiteRuns = effectiveSuiteId
+    ? suiteRuns.filter((sr) => sr.SuiteID.toLowerCase() === effectiveSuiteId!.toLowerCase())
+    : suiteRuns;
+  if (scopedSuiteRuns.length === 0) {
+    return [];
+  }
+
   const suiteRunKeyById = new Map<string, string>();
   const grouped = new Map<string, { label: string; runs: SuiteRunRow[] }>();
-  for (const sr of suiteRuns) {
-    const versionPart = sr.AgentVersion?.trim() || sr.GitCommit?.trim()?.slice(0, 7) || '';
-    const suiteLabel = sr.Suite?.trim() || sr.SuiteID.slice(0, 8);
-    const key = suiteRunCandidateKey(sr);
-    const label = versionPart ? `${suiteLabel} (${versionPart})` : suiteLabel;
+  for (const sr of scopedSuiteRuns) {
+    const cfg = ExtractSuiteRunConfigLabel(sr);
+    const key = `${sr.SuiteID.toLowerCase()}::${cfg.Key}`;
+    const label = cfg.Label;
     suiteRunKeyById.set(sr.ID.toLowerCase(), key);
     const entry = grouped.get(key) ?? { label, runs: [] };
     entry.runs.push(sr);
@@ -745,7 +821,10 @@ function computeMaxExecutedTrials(testRuns: readonly TestRunMatrixRow[]): number
 }
 
 /** Loads real data for all wired Testing Workbench surfaces using `provider`. */
-export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider): Promise<TestingWorkbenchSnapshot> {
+export async function LoadTestingWorkbenchSnapshot(
+  provider: IMetadataProvider,
+  options?: { SuiteId?: string | null },
+): Promise<TestingWorkbenchSnapshot> {
   const rv = RunView.FromMetadataProvider(provider);
   const loadErrors: string[] = [];
 
@@ -792,7 +871,10 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
   if (!rubricVersionsRes.Success) loadErrors.push(rubricVersionsRes.ErrorMessage || 'Failed to load rubric versions.');
   if (!evaluationsRes.Success) loadErrors.push(evaluationsRes.ErrorMessage || 'Failed to load rubric evaluations.');
 
-  const suiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
+  const allSuiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
+  const suiteRuns = options?.SuiteId
+    ? allSuiteRuns.filter((sr) => sr.SuiteID.toLowerCase() === options.SuiteId!.toLowerCase())
+    : allSuiteRuns;
   const splitTests = splitTestsRes.Success ? (splitTestsRes.Results ?? []) : [];
   const versions = rubricVersionsRes.Success ? (rubricVersionsRes.Results ?? []) : [];
   const evaluations = evaluationsRes.Success ? (evaluationsRes.Results ?? []) : [];
@@ -876,7 +958,7 @@ export async function LoadTestingWorkbenchSnapshot(provider: IMetadataProvider):
   const calibration = BuildCalibrationDataset(testRuns, feedbacks);
 
   return {
-    ParetoCandidates: BuildParetoCandidates(suiteRuns, testRuns),
+    ParetoCandidates: BuildParetoCandidates(suiteRuns, testRuns, options?.SuiteId ?? null),
     MatrixData: BuildTestResultsMatrixData(suiteRuns, testRuns),
     CanaryOptions: ParseAICanaryOptions(splitTests),
     CalibrationSamples: calibration.Samples,

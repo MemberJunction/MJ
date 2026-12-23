@@ -29,6 +29,13 @@
         "isDefault": false
       },
       {
+        "Label": "Benchmarks",
+        "Icon": "fa-solid fa-ranking-star",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingBenchmarksResource",
+        "isDefault": false
+      },
+      {
         "Label": "Analytics",
         "Icon": "fa-solid fa-chart-bar",
         "ResourceType": "Custom",
@@ -36,10 +43,17 @@
         "isDefault": false
       },
       {
-        "Label": "Review",
-        "Icon": "fa-solid fa-clipboard-check",
+        "Label": "Review & Judges",
+        "Icon": "fa-solid fa-scale-balanced",
         "ResourceType": "Custom",
         "DriverClass": "TestingReviewResource",
+        "isDefault": false
+      },
+      {
+        "Label": "Canaries",
+        "Icon": "fa-solid fa-heart-pulse",
+        "ResourceType": "Custom",
+        "DriverClass": "TestingCanariesResource",
         "isDefault": false
       }
     ]
