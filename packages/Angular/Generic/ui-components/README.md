@@ -363,6 +363,10 @@ Themeable via unset Tier 3 CSS custom properties:
 - **Divider (`menu-divider`)**: `--mj-menu-divider-border`
 
 > The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger (below `body`) do not reach it yet; tokens set on `:root` or `body` still do. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
+>
+> A submenu is its own `mj-menu` in its own overlay, so it does not inherit tokens from the menu that opened it. Put the same class on each submenu's `mj-menu`.
+>
+> Give `--mj-menu-item-min-height` a length with a unit (`36px`, `2.5rem`). On touch devices it goes into `max(44px, …)`, and `0`, `auto` or `fit-content` make that whole declaration invalid, which drops the 44px floor.
 
 ### `mj-bottom-sheet` — MJBottomSheetComponent
 Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with a grab handle. Pure chrome, no breakpoint logic — the caller decides when a sheet is the right presentation. Fully modal: `role="dialog"` + `aria-modal`, focus moves in on open and is **trapped** (Tab/Shift+Tab cycle within), body scroll locks while open, focus returns to the opener on close. Owns enter/exit transitions (class-driven, dismissal animates), Escape, scrim-click close, `prefers-reduced-motion`. Inputs: `[(Visible)]` (two-way), `Title` (optional header), `AriaLabel`. Output: `Closed` (after the exit transition). Sits in the mobile-chrome z band (9998/9999, below `mj-window`); settled open state is `transform: none` so `position: fixed` descendants (dropdowns) aren't displaced.
