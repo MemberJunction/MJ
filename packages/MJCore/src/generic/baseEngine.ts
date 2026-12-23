@@ -3259,13 +3259,6 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         return next;
     }
 
-    /** Increments the monotonic row-mutation generation for `propertyName`. */
-    protected bumpConfigMutationGeneration(propertyName: string): number {
-        const next = (this._configMutationGeneration.get(propertyName) ?? 0) + 1;
-        this._configMutationGeneration.set(propertyName, next);
-        return next;
-    }
-
     /**
      * True when `generation` is still the most recent token handed out by
      * {@link beginConfigRefresh} for `propertyName` — i.e. no newer full refresh for this
