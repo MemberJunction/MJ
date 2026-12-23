@@ -54,6 +54,18 @@ export type UserPayload = {
   /** Raw Magic Link scopes (`mj_scopes` claim) carried on Magic Link session JWTs. */
   magicLinkScopes?: MagicLinkScopeEntry[];
   /**
+   * Deeply frozen copy of the verified JWT claims (`iss`, `sub`, `org_id`, `tid`, `hd`, etc.)
+   * from the signature-verified bearer token presented on the request. Populated ONLY on the
+   * verified JWT authentication path (never on API-key or system-key paths) so downstream
+   * middleware and identity-directory policy checks can inspect verified tenant claims without
+   * re-parsing raw headers.
+   *
+   * Describes the presented bearer token rather than `userRecord` after elevation (for example,
+   * a payload elevated by `ElevateUserPayload` still carries the guest's presented token claims
+   * while `userRecord` is the elevated principal).
+   */
+  jwtClaims?: Readonly<Record<string, unknown>>;
+  /**
    * Set only on a payload elevated by `ElevateUserPayload`: the principal the elevated user stands in for (a public
    * widget guest). The run's own records are written as `userRecord`, but the guest's conversation is written as
    * this user, because only a conversation's owner (or a grantee) may write its messages (MJ#4791).

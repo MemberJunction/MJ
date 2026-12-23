@@ -368,6 +368,27 @@ new TokenExpiredError(expiryDate: Date, message?: string)
 
 A `GraphQLError` with `extensions.code = 'JWT_EXPIRED'` and `extensions.expiryDate` set to the ISO string of the expiry. Throw this from GraphQL resolvers when you detect an expired token so clients can branch on the error code and trigger a silent refresh.
 
+## Identity Directory & Provisioning Providers
+
+While `BaseAuthProvider` verifies inbound tokens, `BaseIdentityDirectoryProvider` models outbound directory and lifecycle operations (organization linkage, email-domain ownership/verification, invitations, user provisioning/deprovisioning, membership listing, and verified JWT tenant-claim extraction) behind a generic `@RegisterClass` plugin boundary.
+
+### Built-in directory drivers
+
+| Driver class | Key | Tenant JWT claim | Orgs | Domains | Verify | Auto-verify | Invites | Provision / Deprovision |
+| --- | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `WorkOSDirectoryProvider` | `workos` | `org_id` | Yes | Yes | Yes | Yes | Yes | Yes |
+| `Auth0DirectoryProvider` | `auth0` | `org_id` | Yes | No | No | No | Yes | Yes |
+| `EntraDirectoryProvider` | `msal` | `tid` | No | Yes | Yes | No | Yes | Yes |
+| `GoogleWorkspaceDirectoryProvider` | `google` | `hd` | No | Yes | No | No | No | Yes |
+
+### Configuration & discovery
+
+- **Environment variables:** `IdentityDirectoryProviderFactory.DiscoverFromEnvironment()` asks every registered `BaseIdentityDirectoryProvider` subclass implementing `ConfigFromEnvironment(env)` to build its config (`WORKOS_API_KEY`; `AUTH0_DOMAIN` + `AUTH0_MGMT_CLIENT_ID`/`AUTH0_MGMT_CLIENT_SECRET` or `AUTH0_MGMT_API_TOKEN`; `ENTRA_TENANT_ID`/`TENANT_ID` + `ENTRA_CLIENT_ID`/`ENTRA_CLIENT_SECRET` or `ENTRA_GRAPH_ACCESS_TOKEN`; `GOOGLE_WORKSPACE_ACCESS_TOKEN` or service-account delegation vars). Inbound OIDC login credentials (`AUTH0_CLIENT_ID`/`AUTH0_CLIENT_SECRET`, `WEB_CLIENT_ID`/`CLIENT_SECRET`) are intentionally not used for automatic directory discovery so OIDC-only deployments do not register broken directory providers. `MJServer` runs this during `InitializeAuthProviders()`.
+- **Metadata & `CredentialEngine`:** `AuthProviderEngine.RegisterAll()` automatically registers a companion directory driver for any active `MJ: Authentication Providers` row whose `DriverClass` has a registered `BaseIdentityDirectoryProvider` and whose linked `CredentialID` / `AdditionalConfiguration` satisfies `ValidateConfig()`.
+- **Runtime lookup & refresh:** Always look up the directory provider from `IdentityDirectoryProviderFactory.Instance` on each use (for example via `GetByProviderKey(...)`, `GetByName(...)`, or `GetDefaultProvider()`) rather than caching a provider reference across requests. `RefreshAuthProviders()` clears and disposes prior provider instances (including their in-memory OAuth token caches) before re-registering updated ones.
+- **Custom plugins:** Subclass `BaseIdentityDirectoryProvider`, decorate with `@RegisterClass(BaseIdentityDirectoryProvider, '<your-key>')`, declare `Capabilities` and `ExternalTenantClaimName`, and optionally implement static `ConfigFromEnvironment(env)`.
+- **Domain validation:** `ValidateOrganizationEmailDomain(raw)` normalizes corporate email domains and rejects malformed inputs and consumer providers (`PUBLIC_EMAIL_DOMAINS`) before any outbound API call.
+
 ## Related packages
 
 - [`@memberjunction/core`](../MJCore/readme.md) — defines `AuthProviderConfig`, `AuthUserInfo`, `AuthTokenInfo`, `AuthJwtPayload` and the `AUTH_PROVIDER_TYPES` constants

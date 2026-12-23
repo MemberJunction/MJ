@@ -101,6 +101,19 @@ vi.mock('@memberjunction/auth-providers', () => ({
       };
     },
   },
+  IdentityDirectoryProviderFactory: {
+    DiscoverFromEnvironment: () => [],
+    IsProviderTypeRegistered: () => false,
+    CreateProvider: () => {
+      throw new Error('Not mocked');
+    },
+    get Instance() {
+      return {
+        Clear: () => undefined,
+        Register: () => undefined,
+      };
+    },
+  },
 }));
 
 vi.mock('@memberjunction/generic-database-provider', async (importOriginal) => {

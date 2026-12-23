@@ -429,6 +429,32 @@ export interface RequestContext {
   userAgent?: string;  // case-violation-ok-legacy-back-compat: optional, and the old name is also read off a value the checker cannot type; renaming it stays assignable and silently yields undefined
 }
 
+/**
+ * Deeply clones and freezes a verified JWT claims object so downstream middleware can read
+ * verified claims safely without mutating nested arrays/objects shared via `AuthCache`.
+ */
+function deepFreezeJwtValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (seen.has(value)) {
+    return value;
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return Object.freeze(value.map((item) => deepFreezeJwtValue(item, seen)));
+  }
+  const clone: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    clone[key] = deepFreezeJwtValue(entry, seen);
+  }
+  return Object.freeze(clone);
+}
+
+function freezeJwtClaims(payload: jwt.JwtPayload): Readonly<Record<string, unknown>> {
+  return deepFreezeJwtValue(payload, new WeakSet<object>()) as Readonly<Record<string, unknown>>;
+}
+
 export const GetUserPayload = async (
   bearerToken: string,
   sessionId = 'default',
@@ -842,6 +868,7 @@ export const GetUserPayload = async (
       email: sessionUser.Email,
       sessionId,
       emailVerified,
+      jwtClaims: freezeJwtClaims(payload),
       ...(tokenExpiresAtMs !== undefined ? { tokenExpiresAtMs } : {}),
       ...(magicLinkScopes ? { magicLinkScopes } : {}),
     };

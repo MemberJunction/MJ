@@ -24,3 +24,52 @@ export { GoogleProvider } from './providers/GoogleProvider.js';
 export { MSALProvider } from './providers/MSALProvider.js';
 export { OktaProvider } from './providers/OktaProvider.js';
 export { WorkOSProvider } from './providers/WorkOSProvider.js';
+
+// Identity directory & provisioning abstraction, factory, validation helpers, and built-in drivers.
+export {
+  PUBLIC_EMAIL_DOMAINS,
+  ValidateOrganizationEmailDomain,
+  type EmailDomainValidationResult,
+} from './directory/EmailDomainValidation.js';
+export {
+  type IIdentityDirectoryProvider,
+  type IEnvironmentConfigurableDirectoryProvider,
+  type IdentityDirectoryCapabilities,
+  type IdentityDirectoryProviderConfig,
+  type IdentityDirectoryDomain,
+  type IdentityDirectoryOrganization,
+  type IdentityDirectoryMembership,
+  type IdentityDirectoryErrorCode,
+  type IdentityDomainState,
+  type IdentityDirectoryResult,
+  type EnsureExternalOrganizationInput,
+  type AddIdentityDomainInput,
+  type VerifyIdentityDomainInput,
+  type RemoveIdentityDomainInput,
+  type InviteIdentityUserInput,
+  type IdentityInvitationResult,
+  type ProvisionIdentityUserInput,
+  type DeprovisionIdentityUserInput,
+  IsEnvironmentConfigurableDirectoryProvider,
+} from './directory/IIdentityDirectoryProvider.js';
+export {
+  BaseIdentityDirectoryProvider,
+  MAX_DIRECTORY_PAGINATION_PAGES,
+  TrimTrailingSlashes,
+  TrimChar,
+  ValidateHttpsBaseUrl,
+  ValidateHostname,
+  ValidateHttpsRedirectUrl,
+  ValidatePathSegment,
+  type DirectoryHttpRequestOptions,
+  type DirectoryHttpResponse,
+} from './directory/BaseIdentityDirectoryProvider.js';
+export {
+  OAuthTokenCache,
+  type AcquiredOAuthToken,
+} from './directory/OAuthTokenCache.js';
+export { IdentityDirectoryProviderFactory } from './directory/IdentityDirectoryProviderFactory.js';
+export { WorkOSDirectoryProvider } from './directory/providers/WorkOSDirectoryProvider.js';
+export { Auth0DirectoryProvider } from './directory/providers/Auth0DirectoryProvider.js';
+export { EntraDirectoryProvider } from './directory/providers/EntraDirectoryProvider.js';
+export { GoogleWorkspaceDirectoryProvider } from './directory/providers/GoogleWorkspaceDirectoryProvider.js';

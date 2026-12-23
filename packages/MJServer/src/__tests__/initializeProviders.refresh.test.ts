@@ -25,6 +25,15 @@ vi.mock('@memberjunction/auth-providers', () => ({
     },
     createProvider: createProviderMock,
     DiscoverFromEnvironment: discoverMock
+  },
+  IdentityDirectoryProviderFactory: {
+    Instance: {
+      Register: vi.fn(),
+      Clear: vi.fn()
+    },
+    CreateProvider: vi.fn(),
+    DiscoverFromEnvironment: vi.fn(() => []),
+    IsProviderTypeRegistered: vi.fn(() => false)
   }
 }));
 

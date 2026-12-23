@@ -246,16 +246,20 @@ import {
     SQLServerVectorDatabase,
 } from '@memberjunction/ai-vectors-sqlserver';
 
-// @memberjunction/auth-providers (9 classes)
+// @memberjunction/auth-providers (13 classes)
 import {
+    Auth0DirectoryProvider,
     Auth0Provider,
     CognitoProvider,
+    EntraDirectoryProvider,
     GoogleProvider,
+    GoogleWorkspaceDirectoryProvider,
     HostIdentityProvider,
     LocalDevProvider,
     MSALProvider,
     MagicLinkProvider,
     OktaProvider,
+    WorkOSDirectoryProvider,
     WorkOSProvider,
 } from '@memberjunction/auth-providers';
 
@@ -2584,14 +2588,18 @@ const CLASS_REGISTRATIONS_0: any[] = [
     PineconeDatabase,
     QdrantDatabase,
     SQLServerVectorDatabase,
+    Auth0DirectoryProvider,
     Auth0Provider,
     CognitoProvider,
+    EntraDirectoryProvider,
     GoogleProvider,
+    GoogleWorkspaceDirectoryProvider,
     HostIdentityProvider,
     LocalDevProvider,
     MSALProvider,
     MagicLinkProvider,
     OktaProvider,
+    WorkOSDirectoryProvider,
     WorkOSProvider,
     DataContextItemServer,
     DocuSignSignatureProvider,
@@ -2705,14 +2713,14 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentExampleEntity,
     MJAIAgentHarnessEntity,
     MJAIAgentLearningCycleEntity,
-    MJAIAgentLearningCycleProposalEntity,
-    MJAIAgentLearningCycleProposalSourceEntity,
-    MJAIAgentModalityEntity,
-    MJAIAgentModelEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentLearningCycleProposalEntity,
+    MJAIAgentLearningCycleProposalSourceEntity,
+    MJAIAgentModalityEntity,
+    MJAIAgentModelEntity,
     MJAIAgentNoteEntity,
     MJAIAgentNoteSourceEntity,
     MJAIAgentNoteTypeEntity,
@@ -2909,14 +2917,14 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJConversationDetailRatingEntity,
     MJConversationDetailSourceTypeEntity,
     MJConversationEntity,
-    MJConversationSkillEntity,
-    MJConversationTypeEntity,
-    MJConversationWidgetInstanceEntity,
-    MJCountryEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJConversationSkillEntity,
+    MJConversationTypeEntity,
+    MJConversationWidgetInstanceEntity,
+    MJCountryEntity,
     MJCredentialCategoryEntity,
     MJCredentialEntity,
     MJCredentialTypeEntity,
@@ -3113,14 +3121,14 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPageEntity,
     MJPageVersionEntity,
     MJPageWidgetTypeEntity,
-    MJPermissionDomainEntity,
-    MJPhoneNumberEntity,
-    MJPrincipalGroupMemberEntity,
-    MJProcessRunDetailEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJPermissionDomainEntity,
+    MJPhoneNumberEntity,
+    MJPrincipalGroupMemberEntity,
+    MJProcessRunDetailEntity,
     MJProcessRunEntity,
     MJProjectEntity,
     MJProjectEntityExtended,
@@ -3317,14 +3325,14 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ResourcePermissionProvider,
     SavedQueryDocumentBlock,
     SharedConceptEdgeProvider,
-    TagEdgeProvider,
-    UserViewCanonMemberAdapter,
-    MJActionEntityExtended,
-    MJEntityActionEntityExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    TagEdgeProvider,
+    UserViewCanonMemberAdapter,
+    MJActionEntityExtended,
+    MJEntityActionEntityExtended,
     LiveKitBridge,
     RingCentralBridge,
     TeamsBridge,
@@ -3521,14 +3529,14 @@ const CLASS_REGISTRATIONS_4: any[] = [
     HealthLiveCrudVerificationOperation,
     HealthObservatoryMinuteSeriesOperation,
     HealthOtelStatusOperation,
-    HealthPreviewSharePackageOperation,
-    HealthRecentRingBufferEventsOperation,
-    HealthRunCheckOperation,
-    HealthTelemetryAggregatesOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    HealthPreviewSharePackageOperation,
+    HealthRecentRingBufferEventsOperation,
+    HealthRunCheckOperation,
+    HealthTelemetryAggregatesOperation,
     LiveEntityCrudProbe,
     MetadataCacheParityProbe,
     OpenAppFleetStatusProbe,
@@ -3725,14 +3733,14 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerIngestShardOperation,
     NotetakerPublishNoteToArtifactOperation,
     NotetakerStartSessionOperation,
-    PDFToolLibrary,
-    PlanStepHandler,
-    QueryBuilderAgent,
-    RealtimeAgentType,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    PDFToolLibrary,
+    PlanStepHandler,
+    QueryBuilderAgent,
+    RealtimeAgentType,
     RetryStepHandler,
     SearchResultSetToolLibrary,
     SkillStepHandler,
@@ -3929,14 +3937,14 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
-    MJCollectionArtifactEntityServer,
-    MJCollectionEntityServer,
-    MJCollectionPermissionEntityServer,
-    MJCommentEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJCollectionArtifactEntityServer,
+    MJCollectionEntityServer,
+    MJCollectionPermissionEntityServer,
+    MJCommentEntityServer,
     MJCommunicationEndpointEntityServer,
     MJCommunicationEndpointPrincipalEntityServer,
     MJCommunicationLogEntityServer,
@@ -4133,14 +4141,14 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
-    GoogleCustomSearchWebSearchProvider,
-    PerplexityWebSearchProvider,
-    TavilyWebSearchProvider,
-    WebSearchQueryServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GoogleCustomSearchWebSearchProvider,
+    PerplexityWebSearchProvider,
+    TavilyWebSearchProvider,
+    WebSearchQueryServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -4337,14 +4345,14 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
-    RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RunStoredQueryAction,
+    ScheduleNextAgentWakeAction,
+    ScheduledGeocodingAction,
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4482,7 +4490,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1921;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

@@ -18,7 +18,7 @@ export * from './AuthProviderEngine.js';
 export * from './LoginScreenEngine.js';
 export * from './AuthProviderCatalogRouter.js';
 export * from './inviteOnlyPolicy.js';
-export { InitializeAuthProviders, initializeAuthProviders, InitializeAuthProvidersFromMetadata, initializeAuthProvidersFromMetadata, RefreshAuthProviders, refreshAuthProviders, ValidateAuthProvidersRegistered, validateAuthProvidersRegistered } from './initializeProviders.js';
+export { InitializeAuthProviders, initializeAuthProviders, InitializeIdentityDirectoryProviders, InitializeAuthProvidersFromMetadata, initializeAuthProvidersFromMetadata, RefreshAuthProviders, refreshAuthProviders, ValidateAuthProvidersRegistered, validateAuthProvidersRegistered } from './initializeProviders.js';
 
 // This is a hard-coded forever constant due to internal migrations
 
@@ -150,9 +150,9 @@ export class UserPayload {
 export const GetSigningKeys = (issuer: string) => (header: JwtHeader, cb: SigningKeyCallback) => {
   const factory = AuthProviderFactory.Instance;
   
-  // Initialize providers if not already done
+  // Initialize auth providers if not already done without wiping directory providers
   if (!factory.hasProviders()) {
-    initializeAuthProviders();
+    initializeAuthProviders({ includeDirectoryProviders: false });
   }
 
   const provider = factory.getByIssuer(issuer);
