@@ -2109,6 +2109,8 @@ describe('mj test estate-certify planner and runner', () => {
     let isoMaxDbInFlight = 0;
     let isoUiInFlight = 0;
     let isoMaxUiInFlight = 0;
+    let isoInstallInFlight = 0;
+    let isoMaxInstallInFlight = 0;
     const dbArrived = new Set<string>();
     let releaseDbBarrier!: () => void;
     const dbBarrier = new Promise<void>((r) => {
@@ -2122,7 +2124,13 @@ describe('mj test estate-certify planner and runner', () => {
           isoMaxUiInFlight = Math.max(isoMaxUiInFlight, isoUiInFlight);
           await new Promise((r) => setTimeout(r, 25));
           isoUiInFlight -= 1;
-        } else {
+        } else if (step.Kind === 'app-install') {
+          // app-install MUST serialize on the host-root mutex even across distinct DBs (C3 F-7)
+          isoInstallInFlight += 1;
+          isoMaxInstallInFlight = Math.max(isoMaxInstallInFlight, isoInstallInFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          isoInstallInFlight -= 1;
+        } else if (step.Kind === 'integration-tests') {
           isoDbInFlight += 1;
           isoMaxDbInFlight = Math.max(isoMaxDbInFlight, isoDbInFlight);
           dbArrived.add(step.AppSlug);
@@ -2141,6 +2149,7 @@ describe('mj test estate-certify planner and runner', () => {
       },
     });
     expect(isoReceipt.OverallStatus).toBe('passed');
+    expect(isoMaxInstallInFlight).toBe(1);
     expect(isoMaxDbInFlight).toBe(2);
     expect(isoMaxUiInFlight).toBe(1);
   });
@@ -2460,6 +2469,13 @@ describe('mj test estate-certify planner and runner', () => {
   });
 
   it('P0 #1: emits canonical per-layer, per-dialect provisioning order with rls-reconcile after sync-push/app-install, isolated DB env, and explicit --skip-provision flag', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-p0-1-'));
+    tempDirs.push(dir);
+    const ordersMigrationsDir = join(dir, 'migrations');
+    const ordersMigrationsPgDir = join(dir, 'migrations-pg');
+    await mkdir(ordersMigrationsDir, { recursive: true });
+    await mkdir(ordersMigrationsPgDir, { recursive: true });
+
     expect(Object.keys(TestEstateCertify.flags)).toEqual(
       expect.arrayContaining(['skip-provision', 'isolate-dbs']),
     );
@@ -2495,7 +2511,7 @@ describe('mj test estate-certify planner and runner', () => {
             Layer: 1,
             DependsOn: ['core-mj'],
             DbDatabase: 'custom_orders_db',
-            MigrationsDir: './migrations',
+            MigrationsDir: ordersMigrationsDir,
             MetadataDir: 'metadata',
             TestMetadataDirs: ['metadata-test-a', 'metadata-test-b'],
             AppInstallSource: './repos/bizapps-orders',
@@ -2530,9 +2546,14 @@ describe('mj test estate-certify planner and runner', () => {
     const coreTestSync = plan.Layers[0].Steps.find((s) => s.StepId === 'core-mj:mssql:sync-push-test-1')!;
     expect(coreTestSync.Args).toEqual(['sync', 'push', '--dir', 'tests/metadata', '--ci']);
 
-    // OpenApp layer emits app-install BEFORE rls-reconcile and AFTER codegen/sync-push
+    // OpenApp layer on isolated DB replays core bootstrap (migrate, sync-push x2, codegen) into custom_orders_db FIRST,
+    // then emits its own provisioning (migrate -> sync-push x3 -> codegen -> app-install -> rls-reconcile) and tests
     const ordersPgSteps = plan.Layers[1].Steps.filter((s) => s.Dialect === 'postgres');
     expect(ordersPgSteps.map((s) => s.Kind)).toEqual([
+      'migrate',
+      'sync-push',
+      'sync-push',
+      'codegen',
       'migrate',
       'sync-push',
       'sync-push',
@@ -2544,8 +2565,12 @@ describe('mj test estate-certify planner and runner', () => {
       'integration-tests',
       'benchmark',
     ]);
-    const ordersMigrate = ordersPgSteps[0];
-    expect(ordersMigrate.Args).toEqual(['migrate', '--dir', './migrations']);
+    const ordersBootstrapMigrate = ordersPgSteps[0];
+    expect(ordersBootstrapMigrate.StepId).toBe('bizapps-orders:bootstrap-core-mj:postgres:migrate');
+    expect(ordersBootstrapMigrate.Env.DB_DATABASE).toBe('custom_orders_db');
+    expect(ordersBootstrapMigrate.Env.PG_DATABASE).toBe('custom_orders_db');
+    const ordersMigrate = ordersPgSteps[4];
+    expect(ordersMigrate.Args).toEqual(['migrate', '--dir', ordersMigrationsPgDir]);
     expect(ordersMigrate.Env.DB_DATABASE).toBe('custom_orders_db');
     expect(ordersMigrate.Env.PG_DATABASE).toBe('custom_orders_db');
     const ordersAppInstall = ordersPgSteps.find((s) => s.Kind === 'app-install')!;
@@ -2553,9 +2578,9 @@ describe('mj test estate-certify planner and runner', () => {
     const ordersRls = ordersPgSteps.find((s) => s.Kind === 'rls-reconcile')!;
     expect(ordersRls.Args).toEqual(['rls', 'reconcile']);
 
-    const syncIdx = ordersPgSteps.findIndex((s) => s.Kind === 'sync-push');
-    const appInstallIdx = ordersPgSteps.findIndex((s) => s.Kind === 'app-install');
-    const rlsIdx = ordersPgSteps.findIndex((s) => s.Kind === 'rls-reconcile');
+    const syncIdx = ordersPgSteps.findIndex((s) => s.StepId === 'bizapps-orders:postgres:sync-push');
+    const appInstallIdx = ordersPgSteps.findIndex((s) => s.StepId === 'bizapps-orders:postgres:app-install');
+    const rlsIdx = ordersPgSteps.findIndex((s) => s.StepId === 'bizapps-orders:postgres:rls-reconcile');
     expect(rlsIdx).toBeGreaterThan(syncIdx);
     expect(rlsIdx).toBeGreaterThan(appInstallIdx);
 
@@ -3487,5 +3512,532 @@ describe('mj test estate-certify planner and runner', () => {
     expect(mismatchReceipt.VerificationError).toContain(TEST_SHA_B);
     expect(mismatchReceipt.VerificationError).toContain(TEST_SHA_A);
     expect(mismatchReceipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'embedded-app')?.Status).toBe('failed');
+  });
+
+  it('C3 F-6: replays core and transitive upstream provisioning at verified SHAs into an isolated non-core layer DB', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f6-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const commonMigrations = join(dir, 'common', 'migrations');
+    const commonMigrationsPg = join(dir, 'common', 'migrations-pg');
+    const ordersMigrations = join(dir, 'orders', 'migrations');
+    const ordersMigrationsPg = join(dir, 'orders', 'migrations-pg');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(commonMigrations, { recursive: true });
+    await mkdir(commonMigrationsPg, { recursive: true });
+    await mkdir(ordersMigrations, { recursive: true });
+    await mkdir(ordersMigrationsPg, { recursive: true });
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      IsolateLayerDatabases: true,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            CurrentSha: TEST_SHA_A,
+            SuiteNames: ['core-it'],
+          },
+          {
+            AppSlug: 'bizapps-common',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/bizapps-common',
+            CurrentSha: TEST_SHA_B,
+            MigrationsDir: commonMigrations,
+            SchemaName: '__Common',
+            SuiteNames: ['common-it'],
+          },
+          {
+            AppSlug: 'bizapps-orders',
+            Layer: 2,
+            DependsOn: ['bizapps-common'],
+            Repo: 'https://github.com/MemberJunction/bizapps-orders',
+            CurrentSha: TEST_SHA_C,
+            MigrationsDir: ordersMigrations,
+            SchemaName: '__Orders',
+            SuiteNames: ['orders-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const ordersLayer = plan.Layers.find((l) => l.AppSlug === 'bizapps-orders')!;
+    const ordersMssql = ordersLayer.Steps.filter((s) => s.Dialect === 'mssql');
+    expect(ordersMssql.map((s) => s.StepId)).toEqual([
+      'bizapps-orders:bootstrap-core-mj:mssql:migrate',
+      'bizapps-orders:bootstrap-core-mj:mssql:sync-push',
+      'bizapps-orders:bootstrap-core-mj:mssql:codegen',
+      'bizapps-orders:bootstrap-bizapps-common:mssql:migrate',
+      'bizapps-orders:bootstrap-bizapps-common:mssql:codegen',
+      'bizapps-orders:bootstrap-bizapps-common:mssql:app-install',
+      'bizapps-orders:bootstrap-bizapps-common:mssql:rls-reconcile',
+      'bizapps-orders:mssql:migrate',
+      'bizapps-orders:mssql:codegen',
+      'bizapps-orders:mssql:app-install',
+      'bizapps-orders:mssql:rls-reconcile',
+      'bizapps-orders:mssql:integration-tests',
+    ]);
+    // Every bootstrap step targets bizapps-orders's own isolated DB and runs from hostRoot
+    for (const step of ordersMssql.slice(0, 7)) {
+      expect(step.Env.DB_DATABASE).toBe('mj_cert_bizapps_orders');
+      expect(step.Cwd).toBe(path.resolve(hostRoot));
+      expect(step.AppSlug).toBe('bizapps-orders');
+    }
+    // Upstream app-install pins bizapps-common's verified SHA (TEST_SHA_B), NOT orders' SHA
+    const commonReplayInstall = ordersMssql.find(
+      (s) => s.StepId === 'bizapps-orders:bootstrap-bizapps-common:mssql:app-install',
+    )!;
+    expect(commonReplayInstall.Args).toEqual([
+      'app',
+      'install',
+      'https://github.com/MemberJunction/bizapps-common',
+      '--ref',
+      TEST_SHA_B,
+      '--non-interactive',
+    ]);
+
+    // Postgres isolated DB also sets PG_DATABASE and resolves -pg dir for upstream & self
+    const ordersPg = ordersLayer.Steps.filter((s) => s.Dialect === 'postgres');
+    const corePgBootstrap = ordersPg.find((s) => s.StepId === 'bizapps-orders:bootstrap-core-mj:postgres:migrate')!;
+    expect(corePgBootstrap.Env.DB_DATABASE).toBe('mj_cert_bizapps_orders');
+    expect(corePgBootstrap.Env.PG_DATABASE).toBe('mj_cert_bizapps_orders');
+    const commonPgBootstrap = ordersPg.find((s) => s.StepId === 'bizapps-orders:bootstrap-bizapps-common:postgres:migrate')!;
+    expect(commonPgBootstrap.Args).toEqual(['migrate', '--schema', '__Common', '--dir', commonMigrationsPg]);
+
+    // Non-core layer sharing core-mj's DB must NOT replay core bootstrap
+    const sharedPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], DbDatabase: 'shared_db', SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'bizapps-shared',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            DbDatabase: 'shared_db',
+            Repo: 'https://github.com/MemberJunction/bizapps-shared',
+            SuiteNames: ['shared-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const sharedSteps = sharedPlan.Layers.find((l) => l.AppSlug === 'bizapps-shared')!.Steps;
+    expect(sharedSteps.some((s) => s.StepId.includes('bootstrap-'))).toBe(false);
+  });
+
+  it('C3 F-7: serializes every app-install step on a dedicated host-root mutex across distinct isolated DBs while running DB steps in parallel', async () => {
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 4,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'app-a',
+            Layer: 1,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/app-a',
+            DbDatabase: 'mj_distinct_a',
+            SuiteNames: ['a-it'],
+          },
+          {
+            AppSlug: 'app-b',
+            Layer: 1,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/app-b',
+            DbDatabase: 'mj_distinct_b',
+            SuiteNames: ['b-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let activeAppInstalls = 0;
+    let maxAppInstalls = 0;
+    let activeTests = 0;
+    let maxTests = 0;
+    const events: string[] = [];
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      Concurrency: 4,
+      StepRunner: async (step) => {
+        if (step.Kind === 'app-install') {
+          activeAppInstalls += 1;
+          maxAppInstalls = Math.max(maxAppInstalls, activeAppInstalls);
+          events.push(`install-start:${step.AppSlug}`);
+          await new Promise((r) => setTimeout(r, 35));
+          events.push(`install-end:${step.AppSlug}`);
+          activeAppInstalls -= 1;
+        } else if (step.Kind === 'integration-tests') {
+          activeTests += 1;
+          maxTests = Math.max(maxTests, activeTests);
+          await new Promise((r) => setTimeout(r, 35));
+          activeTests -= 1;
+        }
+        return { Status: 'passed', DurationMs: 5 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(maxAppInstalls).toBe(1);
+    expect(maxTests).toBe(2);
+    expect(events).toHaveLength(4);
+    expect(events[0].startsWith('install-start:')).toBe(true);
+    expect(events[1].startsWith('install-end:')).toBe(true);
+    expect(events[2].startsWith('install-start:')).toBe(true);
+    expect(events[3].startsWith('install-end:')).toBe(true);
+  });
+
+  it('C3 F-8: defaults MigrationsDir from mj-app.json migrations.directory and schedules app-install before sync-push when no migrate step exists', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f8-mig-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const appWithStdMigrations = join(dir, 'app-std-mig');
+    const appNoMigrate = join(dir, 'app-no-mig');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(join(appWithStdMigrations, 'db-mig'), { recursive: true });
+    await mkdir(join(appWithStdMigrations, 'db-mig-pg'), { recursive: true });
+    await mkdir(join(appWithStdMigrations, 'metadata'), { recursive: true });
+    await mkdir(join(appNoMigrate, 'metadata'), { recursive: true });
+
+    await writeFile(
+      join(appWithStdMigrations, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-app-std-mig',
+        repository: 'https://github.com/MemberJunction/mj-app-std-mig',
+        schema: { name: '__StdMig' },
+        migrations: { directory: 'db-mig', engine: 'skyway' },
+        certification: {
+          suiteNames: ['std-mig-it'],
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(appNoMigrate, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-app-no-mig',
+        repository: 'https://github.com/MemberJunction/mj-app-no-mig',
+        certification: {
+          suiteNames: ['no-mig-it'],
+        },
+      }),
+      'utf8',
+    );
+
+    const dag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [appWithStdMigrations, appNoMigrate] });
+    const stdLayer = dag.Layers.find((l) => l.AppSlug === 'mj-app-std-mig')!;
+    expect(stdLayer.MigrationsDir).toBe(path.resolve(appWithStdMigrations, 'db-mig'));
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: dag,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    // App with migrations.directory: migrate STRICTLY precedes sync-push on both dialects
+    const stdMssql = plan.Layers.find((l) => l.AppSlug === 'mj-app-std-mig')!.Steps.filter((s) => s.Dialect === 'mssql');
+    const stdMigrateIdx = stdMssql.findIndex((s) => s.Kind === 'migrate');
+    const stdSyncIdx = stdMssql.findIndex((s) => s.Kind === 'sync-push');
+    expect(stdMigrateIdx).toBeGreaterThan(-1);
+    expect(stdSyncIdx).toBeGreaterThan(stdMigrateIdx);
+    expect(stdMssql[stdMigrateIdx].Args).toEqual([
+      'migrate',
+      '--schema',
+      '__StdMig',
+      '--dir',
+      path.resolve(appWithStdMigrations, 'db-mig'),
+    ]);
+
+    // App with NO migrate step: app-install STRICTLY precedes sync-push
+    const noMigMssql = plan.Layers.find((l) => l.AppSlug === 'mj-app-no-mig')!.Steps.filter((s) => s.Dialect === 'mssql');
+    expect(noMigMssql.some((s) => s.Kind === 'migrate')).toBe(false);
+    const noMigInstallIdx = noMigMssql.findIndex((s) => s.Kind === 'app-install');
+    const noMigSyncIdx = noMigMssql.findIndex((s) => s.Kind === 'sync-push');
+    expect(noMigInstallIdx).toBeGreaterThan(-1);
+    expect(noMigSyncIdx).toBeGreaterThan(noMigInstallIdx);
+  });
+
+  it('C3 F-9: resolves <migrationsDir>-pg for postgres, checks --dir for both dialects, fails when missing, and supports MigrationsDirByDialect', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f9-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const appDir = join(dir, 'app-dialects');
+    const customPgDir = join(appDir, 'custom-pg-sql');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(join(appDir, 'migrations'), { recursive: true });
+    await mkdir(customPgDir, { recursive: true });
+
+    // Missing migrations-pg MUST fail cleanly at plan time for postgres
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql', 'postgres'],
+        BenchEnabled: false,
+        HostRoot: hostRoot,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            {
+              AppSlug: 'core-mj',
+              Layer: 0,
+              DependsOn: [],
+              SuiteNames: ['core-it'],
+            },
+            {
+              AppSlug: 'missing-pg-app',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/missing-pg-app',
+              RepoDir: appDir,
+              MigrationsDir: './migrations',
+              SuiteNames: ['missing-pg-it'],
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/missing PostgreSQL migrations directory.*migrations-pg/);
+
+    // Explicit MigrationsDirByDialect.postgres overrides the default -pg derivation
+    const overridePlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'custom-pg-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/custom-pg-app',
+            RepoDir: appDir,
+            MigrationsDir: './migrations',
+            MigrationsDirByDialect: { postgres: './custom-pg-sql' },
+            SuiteNames: ['custom-pg-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const customSteps = overridePlan.Layers.find((l) => l.AppSlug === 'custom-pg-app')!.Steps;
+    expect(customSteps.find((s) => s.Dialect === 'mssql' && s.Kind === 'migrate')!.Args).toEqual([
+      'migrate',
+      '--dir',
+      path.resolve(appDir, 'migrations'),
+    ]);
+    expect(customSteps.find((s) => s.Dialect === 'postgres' && s.Kind === 'migrate')!.Args).toEqual([
+      'migrate',
+      '--dir',
+      customPgDir,
+    ]);
+
+    // Standard sibling migrations-pg directory resolves automatically for postgres
+    await mkdir(join(appDir, 'migrations-pg'), { recursive: true });
+    const bothPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql', 'postgres'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'dual-dialect-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/dual-dialect-app',
+            RepoDir: appDir,
+            MigrationsDir: './migrations',
+            SuiteNames: ['dual-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const dualSteps = bothPlan.Layers.find((l) => l.AppSlug === 'dual-dialect-app')!.Steps;
+    expect(dualSteps.find((s) => s.Dialect === 'mssql' && s.Kind === 'migrate')!.Args).toEqual([
+      'migrate',
+      '--dir',
+      path.resolve(appDir, 'migrations'),
+    ]);
+    expect(dualSteps.find((s) => s.Dialect === 'postgres' && s.Kind === 'migrate')!.Args).toEqual([
+      'migrate',
+      '--dir',
+      path.resolve(appDir, 'migrations-pg'),
+    ]);
+  });
+
+  it('C3 F-10: runs all provisioning steps from host root cwd even when RepoDir has mj.config.cjs, keeping RepoDir for tests/seeding', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f10-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const appWithConfig = join(dir, 'app-with-config');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(join(appWithConfig, 'migrations'), { recursive: true });
+    await mkdir(join(appWithConfig, 'metadata'), { recursive: true });
+    await writeFile(join(appWithConfig, 'mj.config.cjs'), 'module.exports = {};\n', 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: true,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'configured-app',
+            Layer: 0,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/configured-app',
+            RepoDir: appWithConfig,
+            MigrationsDir: './migrations',
+            WorldSeedScript: './seed.mjs',
+            SuiteNames: ['cfg-it'],
+            BenchmarkSuiteName: 'cfg-bench',
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const steps = plan.Layers[0].Steps;
+    for (const kind of ['migrate', 'sync-push', 'codegen', 'rls-reconcile'] as const) {
+      expect(steps.find((s) => s.Kind === kind)?.Cwd).toBe(path.resolve(hostRoot));
+    }
+    expect(steps.find((s) => s.Kind === 'world-seed')?.Cwd).toBe(path.resolve(appWithConfig));
+    expect(steps.find((s) => s.Kind === 'integration-tests')?.Cwd).toBe(path.resolve(appWithConfig));
+    expect(steps.find((s) => s.Kind === 'benchmark')?.Cwd).toBe(path.resolve(appWithConfig));
+  });
+
+  it('C3 F-11: catches BuildEstateCertPlan errors and overwrites any stale passing receipt with a failed receipt containing VerificationError', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f11-'));
+    tempDirs.push(dir);
+    const receiptPath = join(dir, 'release-cert-receipt.json');
+    const dagPath = join(dir, 'bad-plan-dag.json');
+    await writeFile(receiptPath, JSON.stringify({ OverallStatus: 'passed', ReceiptHash: 'stale' }), 'utf8');
+    await writeFile(
+      dagPath,
+      JSON.stringify({
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], HostBacked: true, SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'no-verify-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            HostBacked: true,
+            Repo: 'https://github.com/MemberJunction/no-verify-app',
+          },
+        ],
+      }),
+      'utf8',
+    );
+
+    const config = await Config.load();
+    class CleanGitCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return (args) => (args[0] === 'rev-parse' ? TEST_SHA_A : '');
+      }
+      protected override createStepRunner(): EstateStepRunner {
+        return async () => ({ Status: 'passed', DurationMs: 1 });
+      }
+    }
+
+    const cmd = new CleanGitCmd(
+      ['--ref=HEAD', '--dialects=mssql', `--dag-config=${dagPath}`, `--receipt-out=${receiptPath}`],
+      config,
+    );
+    vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(cmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+
+    await expect(cmd.run()).rejects.toThrow('EXIT_1');
+    const written = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(written.OverallStatus).toBe('failed');
+    expect(written.VerificationError).toContain('no-verify-app');
+    expect(written.VerificationError).toContain('zero verification steps');
+    expect(written.ReceiptHash).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it('C3 F-12: passes --untracked-files=all explicitly in both host and per-layer git status --porcelain calls', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c3-f12-'));
+    tempDirs.push(dir);
+    const repoDir = join(dir, 'layer-repo');
+    await mkdir(repoDir, { recursive: true });
+
+    const statusCalls: Array<{ Args: readonly string[]; Cwd?: string }> = [];
+    const spyGit: GitRunner = (args, cwd) => {
+      if (args[0] === 'status') {
+        statusCalls.push({ Args: [...args], Cwd: cwd });
+        return '';
+      }
+      return TEST_SHA_A;
+    };
+
+    const refRes = VerifyRefAndWorkingTree('HEAD', false, spyGit);
+    expect(refRes.ErrorMessage).toBeUndefined();
+    const layerRes = VerifyLayerRepositories(
+      {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          { AppSlug: 'layer-a', Layer: 1, DependsOn: ['core-mj'], RepoDir: repoDir, SuiteNames: ['a-it'] },
+        ],
+      },
+      undefined,
+      TEST_SHA_A,
+      true,
+      false,
+      spyGit,
+    );
+    expect(layerRes.ErrorMessage).toBeUndefined();
+
+    expect(statusCalls).toEqual([
+      { Args: ['status', '--porcelain', '--untracked-files=all'], Cwd: undefined },
+      { Args: ['status', '--porcelain', '--untracked-files=all'], Cwd: repoDir },
+    ]);
   });
 });

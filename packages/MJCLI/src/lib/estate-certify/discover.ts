@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { DEFAULT_ESTATE_DAG, ESTATE_CERT_SCHEMA_VERSION, GroupEstateLayersIntoLevels } from './planner.js';
-import type { EstateDagConfig, EstateLayerConfig } from './types.js';
+import type { EstateDagConfig, EstateDialect, EstateLayerConfig } from './types.js';
 
 /** Raw subset of an OpenApp repository's committed `mj-app.json` manifest. */
 export interface OpenAppDependencyEntry {
@@ -39,6 +39,8 @@ export interface OpenAppCertificationConfig {
   TestMetadataDirs?: string[];
   /** Optional migration directory (resolved against repo root). */
   MigrationsDir?: string;
+  /** Optional per-dialect migration directory overrides (resolved against repo root). */
+  MigrationsDirByDialect?: Partial<Record<EstateDialect, string>>;
   /** Optional OpenApp install source passed to `mj app install`. */
   AppInstallSource?: string;
   /** Optional per-step timeout override in milliseconds. */
@@ -57,6 +59,8 @@ export interface DiscoveredOpenAppManifest {
   SchemaName?: string;
   /** Upstream OpenApp slugs parsed from `Object.keys(manifest.dependencies ?? {})`. */
   Dependencies: string[];
+  /** Standard `mj-app.json` migration directory (`migrations.directory`), used when `certification.migrationsDir` is omitted. */
+  MigrationsDir?: string;
   /** Absolute directory path of the cloned repository. */
   RepoDir?: string;
   /** Optional certification configuration declared inside `mj-app.json`. */
@@ -93,6 +97,7 @@ const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'AppInstallSource',
   'SchemaName',
   'MigrationsDir',
+  'MigrationsDirByDialect',
   'HostBacked',
   'LastEdgeTag',
   'CurrentSha',
@@ -183,6 +188,39 @@ function parseOptionalStringArray(
   return value.map((entry) => entry.trim());
 }
 
+function parseOptionalMigrationsDirByDialect(
+  obj: Record<string, unknown>,
+  key: string,
+  sourcePath: string,
+  sectionLabel = 'OpenApp manifest',
+  fieldPrefix = 'certification.',
+): Partial<Record<EstateDialect, string>> | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!isPlainObject(value)) {
+    throw new Error(
+      `Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}' must be a JSON object mapping dialect to directory`,
+    );
+  }
+  const result: Partial<Record<EstateDialect, string>> = {};
+  for (const [dialectKey, dirValue] of Object.entries(value)) {
+    if (dialectKey !== 'mssql' && dialectKey !== 'postgres') {
+      throw new Error(
+        `Invalid ${sectionLabel} '${sourcePath}': unknown dialect '${dialectKey}' in '${fieldPrefix}${key}' (expected mssql or postgres)`,
+      );
+    }
+    if (typeof dirValue !== 'string' || dirValue.trim().length === 0) {
+      throw new Error(
+        `Invalid ${sectionLabel} '${sourcePath}': '${fieldPrefix}${key}.${dialectKey}' must be a non-empty string`,
+      );
+    }
+    result[dialectKey] = dirValue.trim();
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 function parseCertificationBlock(
   raw: unknown,
   sourcePath: string,
@@ -203,6 +241,7 @@ function parseCertificationBlock(
   const metadataDir = parseOptionalNonEmptyString(raw, 'metadataDir', sourcePath);
   const testMetadataDirs = parseOptionalStringArray(raw, 'testMetadataDirs', sourcePath);
   const migrationsDir = parseOptionalNonEmptyString(raw, 'migrationsDir', sourcePath);
+  const migrationsDirByDialect = parseOptionalMigrationsDirByDialect(raw, 'migrationsDirByDialect', sourcePath);
   const appInstallSource = parseOptionalNonEmptyString(raw, 'appInstallSource', sourcePath);
   const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'stepTimeoutMs', sourcePath);
   const killGraceMs = parseOptionalPositiveNumber(raw, 'killGraceMs', sourcePath);
@@ -217,6 +256,7 @@ function parseCertificationBlock(
     ...(metadataDir ? { MetadataDir: metadataDir } : {}),
     ...(testMetadataDirs ? { TestMetadataDirs: testMetadataDirs } : {}),
     ...(migrationsDir ? { MigrationsDir: migrationsDir } : {}),
+    ...(migrationsDirByDialect ? { MigrationsDirByDialect: migrationsDirByDialect } : {}),
     ...(appInstallSource ? { AppInstallSource: appInstallSource } : {}),
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
@@ -245,6 +285,13 @@ function parseLayerOverrideEntry(
   const appInstallSource = parseOptionalNonEmptyString(raw, 'AppInstallSource', sourcePath, sectionLabel, fieldPrefix);
   const schemaName = parseOptionalNonEmptyString(raw, 'SchemaName', sourcePath, sectionLabel, fieldPrefix);
   const migrationsDir = parseOptionalNonEmptyString(raw, 'MigrationsDir', sourcePath, sectionLabel, fieldPrefix);
+  const migrationsDirByDialect = parseOptionalMigrationsDirByDialect(
+    raw,
+    'MigrationsDirByDialect',
+    sourcePath,
+    sectionLabel,
+    fieldPrefix,
+  );
   const hostBacked = parseOptionalBoolean(raw, 'HostBacked', sourcePath, sectionLabel, fieldPrefix);
   const lastEdgeTag = parseOptionalNonEmptyString(raw, 'LastEdgeTag', sourcePath, sectionLabel, fieldPrefix);
   const currentSha = parseOptionalNonEmptyString(raw, 'CurrentSha', sourcePath, sectionLabel, fieldPrefix);
@@ -265,6 +312,7 @@ function parseLayerOverrideEntry(
     ...(appInstallSource !== undefined ? { AppInstallSource: appInstallSource } : {}),
     ...(schemaName !== undefined ? { SchemaName: schemaName } : {}),
     ...(migrationsDir !== undefined ? { MigrationsDir: migrationsDir } : {}),
+    ...(migrationsDirByDialect !== undefined ? { MigrationsDirByDialect: migrationsDirByDialect } : {}),
     ...(hostBacked !== undefined ? { HostBacked: hostBacked } : {}),
     ...(lastEdgeTag !== undefined ? { LastEdgeTag: lastEdgeTag } : {}),
     ...(currentSha !== undefined ? { CurrentSha: currentSha } : {}),
@@ -277,6 +325,23 @@ function parseLayerOverrideEntry(
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
   };
+}
+
+function resolveMigrationsDirByDialectFromRepo(
+  rawMap: Partial<Record<EstateDialect, string>> | undefined,
+  repoDir: string | undefined,
+): Partial<Record<EstateDialect, string>> | undefined {
+  if (!rawMap) {
+    return undefined;
+  }
+  const resolved: Partial<Record<EstateDialect, string>> = {};
+  if (rawMap.mssql !== undefined) {
+    resolved.mssql = resolvePathFromRepo(rawMap.mssql, repoDir) ?? rawMap.mssql;
+  }
+  if (rawMap.postgres !== undefined) {
+    resolved.postgres = resolvePathFromRepo(rawMap.postgres, repoDir) ?? rawMap.postgres;
+  }
+  return Object.keys(resolved).length > 0 ? resolved : undefined;
 }
 
 function mergeLayerWithOverride(
@@ -306,6 +371,9 @@ function mergeLayerWithOverride(
   const resolvedOverrideMigrationsDir = override.MigrationsDir !== undefined
     ? resolvePathFromRepo(override.MigrationsDir, effectiveRepoDir)
     : undefined;
+  const resolvedOverrideMigrationsDirByDialect = override.MigrationsDirByDialect !== undefined
+    ? resolveMigrationsDirByDialectFromRepo(override.MigrationsDirByDialect, effectiveRepoDir)
+    : undefined;
   return {
     ...baseLayer,
     ...override,
@@ -316,6 +384,14 @@ function mergeLayerWithOverride(
     ...(resolvedOverrideMetadataDir !== undefined ? { MetadataDir: resolvedOverrideMetadataDir } : {}),
     ...(resolvedOverrideTestMetadataDirs !== undefined ? { TestMetadataDirs: resolvedOverrideTestMetadataDirs } : {}),
     ...(resolvedOverrideMigrationsDir !== undefined ? { MigrationsDir: resolvedOverrideMigrationsDir } : {}),
+    ...(resolvedOverrideMigrationsDirByDialect !== undefined
+      ? {
+          MigrationsDirByDialect: {
+            ...baseLayer.MigrationsDirByDialect,
+            ...resolvedOverrideMigrationsDirByDialect,
+          },
+        }
+      : {}),
   };
 }
 
@@ -412,14 +488,31 @@ export function ParseOpenAppManifestJson(
   const schemaName = isPlainObject(parsed.schema) && typeof parsed.schema.name === 'string' && parsed.schema.name.trim().length > 0
     ? parsed.schema.name.trim()
     : undefined;
+  const resolvedRepoDir = repoDir ? path.resolve(repoDir) : undefined;
+  let manifestMigrationsDir: string | undefined;
+  if (isPlainObject(parsed.migrations)) {
+    const explicitDir = parseOptionalNonEmptyString(
+      parsed.migrations,
+      'directory',
+      sourcePath,
+      'OpenApp manifest',
+      'migrations.',
+    );
+    if (explicitDir) {
+      manifestMigrationsDir = explicitDir;
+    } else if (resolvedRepoDir && existsSync(path.join(resolvedRepoDir, 'migrations'))) {
+      manifestMigrationsDir = 'migrations';
+    }
+  }
   const certification = parseCertificationBlock(parsed.certification, sourcePath);
 
   return {
     AppSlug: parsed.name.trim(),
     Repo: repo,
     ...(schemaName ? { SchemaName: schemaName } : {}),
+    ...(manifestMigrationsDir ? { MigrationsDir: manifestMigrationsDir } : {}),
     Dependencies: dependencies,
-    RepoDir: repoDir ? path.resolve(repoDir) : undefined,
+    RepoDir: resolvedRepoDir,
     ...(certification ? { Certification: certification } : {}),
   };
 }
@@ -493,7 +586,14 @@ export function BuildOpenAppDagFromManifests(
     const resolvedSeedScript = resolvePathFromRepo(cert?.WorldSeedScript, manifest.RepoDir);
     const resolvedMetadataDir = resolvePathFromRepo(cert?.MetadataDir, manifest.RepoDir);
     const resolvedTestMetadataDirs = resolvePathsFromRepo(cert?.TestMetadataDirs, manifest.RepoDir);
-    const resolvedMigrationsDir = resolvePathFromRepo(cert?.MigrationsDir, manifest.RepoDir);
+    const resolvedMigrationsDir = resolvePathFromRepo(
+      cert?.MigrationsDir ?? manifest.MigrationsDir,
+      manifest.RepoDir,
+    );
+    const resolvedMigrationsDirByDialect = resolveMigrationsDirByDialectFromRepo(
+      cert?.MigrationsDirByDialect,
+      manifest.RepoDir,
+    );
     const baseLayer: EstateLayerConfig = {
       AppSlug: manifest.AppSlug,
       Layer: 1,
@@ -506,6 +606,7 @@ export function BuildOpenAppDagFromManifests(
       ...(resolvedMetadataDir ? { MetadataDir: resolvedMetadataDir } : {}),
       ...(resolvedTestMetadataDirs ? { TestMetadataDirs: resolvedTestMetadataDirs } : {}),
       ...(resolvedMigrationsDir ? { MigrationsDir: resolvedMigrationsDir } : {}),
+      ...(resolvedMigrationsDirByDialect ? { MigrationsDirByDialect: resolvedMigrationsDirByDialect } : {}),
       ...(cert?.AppInstallSource ? { AppInstallSource: cert.AppInstallSource } : {}),
       ...(cert?.BenchmarkSuiteName ? { BenchmarkSuiteName: cert.BenchmarkSuiteName } : {}),
       ...(cert?.RegressionSuiteName ? { RegressionSuiteName: cert.RegressionSuiteName } : {}),

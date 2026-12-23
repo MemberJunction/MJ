@@ -667,6 +667,7 @@ class DbLockManager {
 
 interface ResourceLocks {
   UiRegression: AsyncMutex;
+  HostRoot: AsyncMutex;
   Db: DbLockManager;
   BaseEnv: NodeJS.ProcessEnv;
 }
@@ -674,6 +675,7 @@ interface ResourceLocks {
 function createResourceLocks(baseEnv: NodeJS.ProcessEnv): ResourceLocks {
   return {
     UiRegression: new AsyncMutex(),
+    HostRoot: new AsyncMutex(),
     Db: new DbLockManager(),
     BaseEnv: baseEnv,
   };
@@ -689,6 +691,12 @@ function runWithResourceLock<T>(
     return locks.UiRegression.Run(fn);
   }
   const dbKey = resolveDbLockKey(step, locks.BaseEnv);
+  if (step.Kind === 'app-install') {
+    // Serialize every app-install on a dedicated host-root mutex IN ADDITION to the DB lock
+    // so concurrent siblings on distinct DBs never mutate host package.json/lockfile/mj.config.cjs/angular.json simultaneously.
+    // Always acquire DB outer and HostRoot inner so lock order stays strictly acyclic and avoids head-of-line blocking.
+    return locks.Db.Run(dbKey, () => locks.HostRoot.Run(fn));
+  }
   // Concurrent layers sharing a DB (or with unknown DB on same platform) serialize; known distinct DBs run in parallel
   return locks.Db.Run(dbKey, fn);
 }
@@ -952,11 +960,23 @@ async function composeLevelManifestBarrier(
  * Executes an {@link EstateCertPlan} by true topological level with bounded parallelism
  * (`Promise.all` up to `Concurrency` within each level) and strict level barriers.
  *
+ * Provisioning invariant:
+ * - Unless `--skip-provision` is passed (`ProvisioningSkipped: true`), each layer runs canonical
+ *   provisioning stages from the host root (`migrate` with per-dialect `<migrationsDir>-pg`
+ *   resolution on PostgreSQL, `sync-push`, `codegen --skipfiles`, `app-install`, `rls-reconcile`).
+ * - App layers without a `migrate` step always run `app-install` before `sync-push`.
+ * - With `--isolate-dbs` (or explicit per-layer `DbDatabase` / `PG_DATABASE` differing from
+ *   `core-mj`), non-core layers replay the upstream bootstrap chain into their isolated DB first.
+ *
  * Resource isolation invariant:
  * - `ui-regression` steps are always serialized across layers because
  *   `docker/regression/docker-compose.test.yml` uses the fixed project name `mj-regression`
  *   and fixed host ports `11433`, `14000`, and `4200`.
- * - DB-mutating steps (`world-seed`, `integration-tests`, `benchmark`) serialize per
+ * - `app-install` steps are always serialized on a dedicated host-root mutex IN ADDITION to the
+ *   per-DB lock so concurrent same-level layers on distinct databases never mutate host
+ *   `package.json`, lockfile, `mj.config.cjs`, or `angular.json` simultaneously.
+ * - DB-mutating steps (`migrate`, `sync-push`, `codegen`, `app-install`, `rls-reconcile`,
+ *   `world-seed`, `integration-tests`, `benchmark`) serialize per
  *   `(DB_PLATFORM, host, port, DB_DATABASE)` target; concurrent same-level layers execute in
  *   parallel when configured with distinct `DbDatabase` / `DB_DATABASE` targets.
  *

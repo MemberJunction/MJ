@@ -306,6 +306,12 @@ function formatCommandPreview(command: string, args: readonly string[]): string 
 
 interface ProvisioningStepOptions {
   Layer: EstateLayerConfig;
+  /** Layer slug recorded on emitted steps (defaults to `Layer.AppSlug`; set to the consuming layer during upstream bootstrap replay). */
+  OwnerAppSlug?: string;
+  /** StepId prefix (defaults to `${Layer.AppSlug}:${Dialect}`). */
+  StepIdPrefix?: string;
+  /** Whether to emit `rls-reconcile` at the end of provisioning (defaults to `true`). */
+  IncludeRlsReconcile?: boolean;
   LayerSha: string;
   HostRoot: string;
   Dialect: EstateDialect;
@@ -320,6 +326,55 @@ function resolvePathFromLayerRepo(rawPath: string, repoDir: string | undefined):
     return path.resolve(repoDir, rawPath);
   }
   return rawPath;
+}
+
+function trimTrailingSlashes(rawPath: string): string {
+  return rawPath.replace(/[\\/]+$/, '');
+}
+
+/**
+ * Resolves the migration directory for a specific dialect (`mssql` or `postgres`).
+ *
+ * - Explicit `MigrationsDirByDialect[dialect]` takes precedence and must exist on disk.
+ * - Otherwise, for `postgres`, derives `<MigrationsDir>-pg` (matching `mj app install`
+ *   and core `mj migrate` convention, avoiding double `-pg-pg`) and fails cleanly at
+ *   plan time if that directory does not exist.
+ */
+function resolveMigrationsDirForDialect(
+  layer: EstateLayerConfig,
+  dialect: EstateDialect,
+  hostRoot: string,
+): string | undefined {
+  const explicitDialectDir = layer.MigrationsDirByDialect?.[dialect];
+  if (explicitDialectDir) {
+    const resolved = resolvePathFromLayerRepo(explicitDialectDir, layer.RepoDir);
+    const checkPath = path.isAbsolute(resolved) ? resolved : path.resolve(hostRoot, resolved);
+    if (!existsSync(checkPath)) {
+      throw new Error(
+        `Estate DAG layer '${layer.AppSlug}' is missing configured ${dialect} migrations directory '${resolved}' ` +
+        `(resolved to '${checkPath}').`,
+      );
+    }
+    return resolved;
+  }
+  if (!layer.MigrationsDir) {
+    return undefined;
+  }
+  const baseResolved = resolvePathFromLayerRepo(layer.MigrationsDir, layer.RepoDir);
+  if (dialect !== 'postgres') {
+    return baseResolved;
+  }
+  const trimmed = trimTrailingSlashes(baseResolved);
+  const pgDir = path.basename(trimmed).endsWith('-pg') ? trimmed : `${trimmed}-pg`;
+  const checkPath = path.isAbsolute(pgDir) ? pgDir : path.resolve(hostRoot, pgDir);
+  if (!existsSync(checkPath)) {
+    throw new Error(
+      `Estate DAG layer '${layer.AppSlug}' is missing PostgreSQL migrations directory '${pgDir}' ` +
+      `(derived from '${baseResolved}' for dialect 'postgres'). ` +
+      `Create '${pgDir}' or set MigrationsDirByDialect.postgres explicitly.`,
+    );
+  }
+  return pgDir;
 }
 
 function resolveAppInstallArgs(
@@ -379,7 +434,7 @@ function buildMjPlannedStep(
   return {
     StepId: stepId,
     Kind: kind,
-    AppSlug: opts.Layer.AppSlug,
+    AppSlug: opts.OwnerAppSlug ?? opts.Layer.AppSlug,
     Dialect: opts.Dialect,
     NoTeardown: true,
     Command: 'mj',
@@ -392,24 +447,13 @@ function buildMjPlannedStep(
   };
 }
 
-function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedStep[] {
-  const { Layer: layer, Dialect: dialect, HostRoot: hostRoot, LayerSha: layerSha } = opts;
-  const isCore = layer.AppSlug === CORE_MJ_APP_SLUG;
+function buildSyncPushSteps(
+  opts: ProvisioningStepOptions,
+  stepIdPrefix: string,
+  isCore: boolean,
+): EstatePlannedStep[] {
+  const { Layer: layer } = opts;
   const steps: EstatePlannedStep[] = [];
-
-  // 1. migrate (per-dialect; app layers without MigrationsDir rely on app-install so they never re-run core migrations)
-  if (isCore || layer.MigrationsDir) {
-    const migrateArgs: string[] = ['migrate'];
-    if (!isCore && layer.SchemaName) {
-      migrateArgs.push('--schema', layer.SchemaName);
-    }
-    if (layer.MigrationsDir) {
-      migrateArgs.push('--dir', resolvePathFromLayerRepo(layer.MigrationsDir, layer.RepoDir));
-    }
-    steps.push(buildMjPlannedStep(`${layer.AppSlug}:${dialect}:migrate`, 'migrate', migrateArgs, opts));
-  }
-
-  // 2. sync-push (primary metadata dir + optional test metadata dirs, resolved against layer.RepoDir when set)
   const shouldPushPrimaryMetadata = isCore
     || layer.MetadataDir !== undefined
     || (layer.RepoDir !== undefined && existsSync(path.join(layer.RepoDir, DEFAULT_METADATA_DIR)));
@@ -418,7 +462,7 @@ function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedSte
     const metadataDir = resolvePathFromLayerRepo(rawMetadataDir, layer.RepoDir);
     steps.push(
       buildMjPlannedStep(
-        `${layer.AppSlug}:${dialect}:sync-push`,
+        `${stepIdPrefix}:sync-push`,
         'sync-push',
         ['sync', 'push', '--dir', metadataDir, '--ci'],
         opts,
@@ -430,42 +474,79 @@ function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedSte
     const resolvedTestDir = resolvePathFromLayerRepo(testMetadataDirs[i], layer.RepoDir);
     steps.push(
       buildMjPlannedStep(
-        `${layer.AppSlug}:${dialect}:sync-push-test-${i + 1}`,
+        `${stepIdPrefix}:sync-push-test-${i + 1}`,
         'sync-push',
         ['sync', 'push', '--dir', resolvedTestDir, '--ci'],
         opts,
       ),
     );
   }
+  return steps;
+}
 
-  // 3. codegen (DB-only --skipfiles on fresh bootstrap)
-  steps.push(
-    buildMjPlannedStep(`${layer.AppSlug}:${dialect}:codegen`, 'codegen', ['codegen', '--skipfiles'], opts),
-  );
+function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedStep[] {
+  const { Layer: layer, Dialect: dialect, HostRoot: hostRoot, LayerSha: layerSha } = opts;
+  const isCore = layer.AppSlug === CORE_MJ_APP_SLUG;
+  const stepIdPrefix = opts.StepIdPrefix ?? `${layer.AppSlug}:${dialect}`;
+  const includeRlsReconcile = opts.IncludeRlsReconcile ?? true;
+  // All provisioning steps ALWAYS run from hostRoot (never layer.RepoDir)
+  const provisionOpts: ProvisioningStepOptions = {
+    ...opts,
+    CwdField: { Cwd: hostRoot },
+  };
+  const resolvedMigrationsDir = resolveMigrationsDirForDialect(layer, dialect, hostRoot);
+  const hasMigrateStep = isCore || resolvedMigrationsDir !== undefined;
+  const steps: EstatePlannedStep[] = [];
 
-  // 4. app-install (OpenApp / BizApp layers only; ALWAYS runs from hostRoot)
-  if (!isCore) {
+  if (hasMigrateStep) {
+    // 1. migrate (per-dialect; core-mj without explicit dir lets mj migrate swap migrations -> migrations-pg)
+    const migrateArgs: string[] = ['migrate'];
+    if (!isCore && layer.SchemaName) {
+      migrateArgs.push('--schema', layer.SchemaName);
+    }
+    if (resolvedMigrationsDir) {
+      migrateArgs.push('--dir', resolvedMigrationsDir);
+    }
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:migrate`, 'migrate', migrateArgs, provisionOpts));
+
+    // 2. sync-push (primary metadata dir + optional test metadata dirs)
+    steps.push(...buildSyncPushSteps(provisionOpts, stepIdPrefix, isCore));
+
+    // 3. codegen (DB-only --skipfiles on fresh bootstrap)
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', ['codegen', '--skipfiles'], provisionOpts));
+
+    // 4. app-install (OpenApp / BizApp layers only)
+    if (!isCore) {
+      const installArgs = resolveAppInstallArgs(layer, layerSha, hostRoot);
+      steps.push(buildMjPlannedStep(`${stepIdPrefix}:app-install`, 'app-install', installArgs, provisionOpts));
+    }
+  } else {
+    // No migrate step: app-install MUST run BEFORE sync-push so the app schema and tables exist first
     const installArgs = resolveAppInstallArgs(layer, layerSha, hostRoot);
-    const appInstallOpts: ProvisioningStepOptions = {
-      ...opts,
-      CwdField: { Cwd: hostRoot },
-    };
-    steps.push(
-      buildMjPlannedStep(
-        `${layer.AppSlug}:${dialect}:app-install`,
-        'app-install',
-        installArgs,
-        appInstallOpts,
-      ),
-    );
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:app-install`, 'app-install', installArgs, provisionOpts));
+    steps.push(...buildSyncPushSteps(provisionOpts, stepIdPrefix, false));
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:codegen`, 'codegen', ['codegen', '--skipfiles'], provisionOpts));
   }
 
   // 5. rls-reconcile (explicitly AFTER sync-push and app-install so new RLS roles compile into native SQL policies)
-  steps.push(
-    buildMjPlannedStep(`${layer.AppSlug}:${dialect}:rls-reconcile`, 'rls-reconcile', ['rls', 'reconcile'], opts),
-  );
+  if (includeRlsReconcile) {
+    steps.push(buildMjPlannedStep(`${stepIdPrefix}:rls-reconcile`, 'rls-reconcile', ['rls', 'reconcile'], provisionOpts));
+  }
 
   return steps;
+}
+
+function resolveEffectiveDbName(
+  layer: EstateLayerConfig,
+  dialect: EstateDialect,
+  dialectOverrides: Record<string, string>,
+  isolateLayerDatabases: boolean,
+): string | undefined {
+  const baseDb = dialect === 'postgres'
+    ? (dialectOverrides.PG_DATABASE ?? dialectOverrides.DB_DATABASE)
+    : dialectOverrides.DB_DATABASE;
+  return layer.DbDatabase
+    ?? (isolateLayerDatabases ? DeriveLayerDbDatabase(layer.AppSlug, baseDb) : baseDb);
 }
 
 function buildDialectDbEnv(
@@ -487,9 +568,50 @@ function buildDialectDbEnv(
     : { DB_DATABASE: resolvedDb };
 }
 
+function buildIsolatedUpstreamBootstrapSteps(
+  layer: EstateLayerConfig,
+  dialect: EstateDialect,
+  orderedLayers: readonly EstateLayerConfig[],
+  coreLayer: EstateLayerConfig | undefined,
+  perDialectOverrides: Record<string, string>,
+  isolateLayerDatabases: boolean,
+  defaultGitSha: string,
+  baseProvisionOpts: ProvisioningStepOptions,
+): EstatePlannedStep[] {
+  if (layer.AppSlug === CORE_MJ_APP_SLUG || !coreLayer) {
+    return [];
+  }
+  const layerDb = resolveEffectiveDbName(layer, dialect, perDialectOverrides, isolateLayerDatabases);
+  const coreDb = resolveEffectiveDbName(coreLayer, dialect, perDialectOverrides, isolateLayerDatabases);
+  if (!layerDb || layerDb.toLowerCase() === (coreDb ?? '').toLowerCase()) {
+    return [];
+  }
+  const upstreamChain = SelectEstateLayersWithUpstream(orderedLayers, layer.DependsOn)
+    .filter((upstream) => upstream.AppSlug !== layer.AppSlug);
+  const hasCore = upstreamChain.some((upstream) => upstream.AppSlug === CORE_MJ_APP_SLUG);
+  const fullChain = hasCore ? upstreamChain : [coreLayer, ...upstreamChain];
+  const steps: EstatePlannedStep[] = [];
+  for (const upstream of fullChain) {
+    const isCoreUpstream = upstream.AppSlug === CORE_MJ_APP_SLUG;
+    const upstreamOpts: ProvisioningStepOptions = {
+      ...baseProvisionOpts,
+      Layer: upstream,
+      OwnerAppSlug: layer.AppSlug,
+      StepIdPrefix: `${layer.AppSlug}:bootstrap-${upstream.AppSlug}:${dialect}`,
+      IncludeRlsReconcile: !isCoreUpstream,
+      LayerSha: upstream.CurrentSha ?? defaultGitSha,
+    };
+    steps.push(...buildProvisioningSteps(upstreamOpts));
+  }
+  return steps;
+}
+
 function buildLayerSteps(
   layer: EstateLayerConfig,
   layerSha: string,
+  defaultGitSha: string,
+  orderedLayers: readonly EstateLayerConfig[],
+  coreLayer: EstateLayerConfig | undefined,
   dialects: readonly EstateDialect[],
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
@@ -551,9 +673,26 @@ function buildLayerSteps(
       DialectEnv: dialectEnv,
     };
 
+    const provisionStepOpts: ProvisioningStepOptions = {
+      ...stepOpts,
+      CwdField: { Cwd: hostRoot },
+    };
+
     // 1..5: Canonical clean-room provisioning stages (unless explicitly bypassed via --skip-provision)
     if (!skipProvision) {
-      steps.push(...buildProvisioningSteps(stepOpts));
+      steps.push(
+        ...buildIsolatedUpstreamBootstrapSteps(
+          layer,
+          dialect,
+          orderedLayers,
+          coreLayer,
+          perDialectOverrides,
+          isolateLayerDatabases,
+          defaultGitSha,
+          provisionStepOpts,
+        ),
+      );
+      steps.push(...buildProvisioningSteps(provisionStepOpts));
     }
 
     // 6. world-seed
@@ -704,6 +843,8 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
   const usedLayerOverrides = Boolean(input.UsedLayerOverrides);
   const overriddenLayers = [...new Set(input.OverriddenLayers ?? [])].sort();
   const selectedLevels = GroupEstateLayersIntoLevels(selected);
+  const coreLayer = selected.find((layer) => layer.AppSlug === CORE_MJ_APP_SLUG)
+    ?? ordered.find((layer) => layer.AppSlug === CORE_MJ_APP_SLUG);
 
   const planOneLayer = (layer: EstateLayerConfig, levelIndex: number): EstatePlannedLayer => {
     const hasChanges = input.HasNewCommitsResolver
@@ -713,6 +854,9 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     const steps = buildLayerSteps(
       layer,
       layerSha,
+      input.GitSha,
+      ordered,
+      coreLayer,
       input.Dialects,
       benchConfig,
       input.Tier,

@@ -434,6 +434,28 @@ Key contracts:
   regression runs (fails closed on unknown tokens when a manifest is provided; substitutes
   `MJ_TEST_VAR_baseUrl`, `TEST_SUITE_NAME`, `TEST_NAMES`, and temp copies of synced regression/extra
   metadata directories without mutating the host bind mount).
+- **Provisioning stages, `--skip-provision`, and `--isolate-dbs`**: Unless `--skip-provision` is
+  passed (explicitly recorded as `ProvisioningSkipped: true` in the receipt), each layer emits the
+  canonical clean-room provisioning stages **from the host root cwd**: `migrate`, `sync-push`
+  (primary metadata dir + optional `TestMetadataDirs`, defaulting `core-mj` to include
+  `metadata-optional/integration-test`), `codegen --skipfiles`, `app-install` (non-core layers),
+  and `rls-reconcile`. Discovery defaults `MigrationsDir` from `mj-app.json`'s `migrations.directory`
+  when `certification.migrationsDir` is omitted; if an app layer has no `migrate` step, `app-install`
+  always runs **before** `sync-push` so the app schema and tables exist first. For PostgreSQL,
+  explicit `MigrationsDir` resolves `<migrationsDir>-pg` (or `MigrationsDirByDialect.postgres`) and
+  fails cleanly at plan time if missing. Passing `--isolate-dbs` (or setting a per-layer
+  `DbDatabase` / `PG_DATABASE` that differs from `core-mj`) derives distinct database names per
+  layer so sibling layers run in parallel, and automatically replays the upstream provisioning chain
+  (core `migrate` + `sync-push` + `codegen` from host root, then each upstream app at its verified
+  SHA) into the isolated database before the layer's own steps.
+- **Per-layer clean-tree, SHA, and `HostBacked` verification**: Every selected layer resolves its
+  own 40-hex `HEAD` commit SHA (matching any explicit `CurrentSha`), verifies a clean working tree
+  via `git status --porcelain --untracked-files=all` inside `RepoDir`, and fails closed if any
+  modified or untracked file exists. A non-core layer without `RepoDir` is rejected on live runs
+  unless explicitly marked `HostBacked: true` (indicating it lives in the host MJ repository, in
+  which case it is verified against host `HEAD` and clean-tree state). Plan-time errors from
+  `BuildEstateCertPlan` write a failed receipt with `VerificationError` so stale passing receipts
+  never remain at `--receipt-out`.
 - **Topological-level parallelism (`Levels`)**: `mj test estate-certify` discovers BizApp dependencies
   from each repo's `mj-app.json` object map (`Object.keys(manifest.dependencies ?? {})`) via
   `--repos-dir` (combinable with `--layer-overrides` JSON or an optional `certification` block in
@@ -443,16 +465,21 @@ Key contracts:
   upstream dependencies are all satisfied. All referenced upstream OpenApp/BizApp dependencies must
   be cloned into `--repos-dir` (discovery fails closed on missing dependencies). Each discovered layer
   resolves its own git `HEAD` commit SHA and `LastEdgeTag` change detection in its `RepoDir`. Step
-  working directories follow runtime requirements: `world-seed` runs in `RepoDir`, `integration-tests`
-  and `benchmark` run in `RepoDir` only when `mj.config.cjs` exists there (otherwise falling back to
-  the host MJ config root), and `ui-regression` always runs from the MJ monorepo root. Independent
-  apps within the same level execute concurrently up to `--concurrency <N>` (default `4`), subject to
-  resource isolation: `ui-regression` steps are always serialized across layers (because
-  `docker/regression/docker-compose.test.yml` uses fixed project `mj-regression` and host ports
-  `11433`, `14000`, `4200`), and DB-mutating steps (`world-seed`, `integration-tests`, `benchmark`)
-  serialize per effective `(DB_PLATFORM, host, port, DB_DATABASE)` target (inheriting process env,
-  treating unknown databases as conflicting with same-platform DB steps, and running truly in parallel
-  when each concurrent layer is configured with its own `DbDatabase` / `DB_DATABASE`). A strict level
+  working directories follow runtime requirements: all provisioning steps (`migrate`, `sync-push`,
+  `codegen`, `rls-reconcile`, `app-install`) always run from the host root cwd, `world-seed` runs in
+  `RepoDir`, `integration-tests` and `benchmark` run in `RepoDir` only when `mj.config.cjs` exists
+  there (otherwise falling back to the host MJ config root), and `ui-regression` always runs from the
+  MJ monorepo root. Independent apps within the same level execute concurrently up to
+  `--concurrency <N>` (default `4`), subject to resource isolation: `ui-regression` steps are always
+  serialized across layers (because `docker/regression/docker-compose.test.yml` uses fixed project
+  `mj-regression` and host ports `11433`, `14000`, `4200`); `app-install` steps are always serialized
+  on a dedicated host-root mutex **in addition to** the DB lock so concurrent siblings on distinct
+  databases never mutate host `package.json`, lockfile, `mj.config.cjs`, or `angular.json`
+  simultaneously; and DB-mutating steps (`migrate`, `sync-push`, `codegen`, `app-install`,
+  `rls-reconcile`, `world-seed`, `integration-tests`, `benchmark`) serialize per effective
+  `(DB_PLATFORM, host, port, DB_DATABASE)` target (inheriting process env, treating unknown
+  databases as conflicting with same-platform DB steps, and running truly in parallel when each
+  concurrent layer is configured with its own `DbDatabase` / `DB_DATABASE`). A strict level
   barrier composes and persists the upstream `world-manifest.json` after every passing level (using a
   run-scoped temp file when `--manifest-out` is omitted), refuses to delete or overwrite any input
   manifest path, deletes any stale `--manifest-out` at the start of a live run, and composes each

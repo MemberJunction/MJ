@@ -39,6 +39,8 @@ export interface EstateLayerConfig {
   SchemaName?: string;
   /** Optional migration directory passed to `mj migrate --dir <dir>`. */
   MigrationsDir?: string;
+  /** Optional per-dialect migration directory overrides passed to `mj migrate --dir <dir>` (takes precedence over `MigrationsDir`). */
+  MigrationsDirByDialect?: Partial<Record<EstateDialect, string>>;
   /** Explicit marker indicating a non-core layer lives inside the host MJ repository (verified against host HEAD and working tree). */
   HostBacked?: boolean;
   /** Optional git tag of the prior edge release for change detection. */

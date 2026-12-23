@@ -56,7 +56,7 @@ export function VerifyRefAndWorkingTree(
   const gitSha = ResolveGitCommit(ref, git);
   const dirtyOutput = (() => {
     try {
-      return git(['status', '--porcelain']).trim();
+      return git(['status', '--porcelain', '--untracked-files=all']).trim();
     } catch (error) {
       if (dryRun) {
         return '';
@@ -138,7 +138,7 @@ export function VerifyLayerRepositories(
           continue;
         }
       }
-      const dirtyOutput = git(['status', '--porcelain'], layer.RepoDir).trim();
+      const dirtyOutput = git(['status', '--porcelain', '--untracked-files=all'], layer.RepoDir).trim();
       const cleanTree = dirtyOutput.length === 0;
       if (!dryRun && !cleanTree) {
         const msg = `Layer '${layer.AppSlug}' working tree is not clean (${layer.RepoDir}). Commit, remove, or stash all modified and untracked files before running estate certification:\n${dirtyOutput}`;
@@ -438,21 +438,34 @@ export default class TestEstateCertify extends Command {
     }
     const dag = layerVerification.Dag;
 
-    const plan = BuildEstateCertPlan({
-      Ref: flags.ref,
-      GitSha: verification.GitSha,
-      Tier: tier,
-      Dialects: dialects,
-      BenchEnabled: flags.bench,
-      Dag: dag,
-      SelectedApps: selectedApps,
-      Concurrency: concurrency,
-      SkipProvision: skipProvision,
-      IsolateLayerDatabases: isolateDbs,
-      UsedLayerOverrides: usedLayerOverrides,
-      OverriddenLayers: overriddenLayers,
-      HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref, git),
-    });
+    let plan: EstateCertPlan;
+    try {
+      plan = BuildEstateCertPlan({
+        Ref: flags.ref,
+        GitSha: verification.GitSha,
+        Tier: tier,
+        Dialects: dialects,
+        BenchEnabled: flags.bench,
+        Dag: dag,
+        SelectedApps: selectedApps,
+        Concurrency: concurrency,
+        SkipProvision: skipProvision,
+        IsolateLayerDatabases: isolateDbs,
+        UsedLayerOverrides: usedLayerOverrides,
+        OverriddenLayers: overriddenLayers,
+        HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref, git),
+      });
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const failedPlan = makeFailedPlan(verification.GitSha);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
 
     const stepRunner = dryRun ? undefined : this.createStepRunner();
     const receipt = await ExecuteEstateCertPlan(plan, {
