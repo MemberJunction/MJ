@@ -1,5 +1,8 @@
 # Computer Use & Browser Regression Testing
 
+> **Testing Framework Guide:** [Hub](README.md) · [Workbench & UI Tour](workbench-and-ui.md) · [Agent Evals & MJ Bench](agent-evals-and-mj-bench.md) · **Computer Use & Regression** · [Plugin Architecture & Custom Drivers](plugin-architecture-and-custom-drivers.md)  
+> **Packages:** [TestingFramework](../../packages/TestingFramework/README.md) · [`@memberjunction/testing-cli`](../../packages/TestingFramework/CLI/README.md) · [`@memberjunction/testing-engine`](../../packages/TestingFramework/Engine/README.md) · [MJ Explorer Regression Suite](../../metadata-optional/regression-test/README.md)
+
 MemberJunction's browser E2E testing stack executes real **MJ Explorer** workflows inside headless Chromium via **`ComputerUseTestDriver`** (`@memberjunction/computer-use-engine`), pairing fast deterministic **replay scripts** with LLM-guided visual fallback and multi-oracle verification.
 
 ---

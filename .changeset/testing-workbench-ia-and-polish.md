@@ -2,6 +2,10 @@
 "@memberjunction/testing-engine-base": minor
 "@memberjunction/testing-engine": minor
 "@memberjunction/testing-cli": minor
+"@memberjunction/testing-harbor": minor
+"@memberjunction/testing-integration": minor
+"@memberjunction/rubrics-base": minor
+"@memberjunction/rubrics": minor
 "@memberjunction/server": minor
 "@memberjunction/ng-testing": minor
 "@memberjunction/ng-rubrics": minor

@@ -1,5 +1,8 @@
 # Plugin Architecture & Custom Drivers
 
+> **Testing Framework Guide:** [Hub](README.md) · [Workbench & UI Tour](workbench-and-ui.md) · [Agent Evals & MJ Bench](agent-evals-and-mj-bench.md) · [Computer Use & Regression](computer-use-and-regression-testing.md) · **Plugin Architecture & Custom Drivers**  
+> **Packages:** [TestingFramework](../../packages/TestingFramework/README.md) · [`@memberjunction/testing-engine`](../../packages/TestingFramework/Engine/README.md) · [`@memberjunction/testing-engine-base`](../../packages/TestingFramework/EngineBase/README.md) · [`@memberjunction/testing-harbor`](../../packages/TestingFramework/Harbor/README.md) · [`@memberjunction/testing-integration`](../../packages/TestingFramework/testing-integration/README.md)
+
 The MemberJunction Testing Framework is **general-purpose test infrastructure**, not solely an AI evaluation harness. Any test target — HTTP/GraphQL APIs, SQL migrations, MJ Actions, workflows, container sandboxes, or custom business invariants — plugs into `TestEngine` through two minimal contracts:
 
 1. **`BaseTestDriver`** (discovered via **`@RegisterClass(BaseTestDriver, '<DriverClassKey>')`**) — executes a target system and returns a `DriverExecutionResult`.

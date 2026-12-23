@@ -1,142 +1,135 @@
 # @memberjunction/testing-engine
 
-Core test execution and evaluation engine for the MemberJunction Testing Framework. Provides the driver/oracle architecture for running tests, evaluating results with multiple oracle strategies, and recording outcomes.
+Server-side execution, evaluation, replay, calibration, promotion, and benchmarking engine for the MemberJunction Testing Framework. Orchestrates pluggable `BaseTestDriver` implementations, `12` built-in `IOracle` evaluators, `TrialScheduler`, PII-scrubbed `RunTape` replay and decision forking, `EvalArchitectOrchestrator`, `MJBenchEngine`, and server Remote Operations.
 
-> **Full Guide:** See the **[Testing Framework Guide](../../../guides/testing-framework/README.md)**, **[Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md)**, and **[Plugin Architecture & Custom Drivers](../../../guides/testing-framework/plugin-architecture-and-custom-drivers.md)**.
+> **Full Guides:** [Testing Framework Guide](../../../guides/testing-framework/README.md) · [Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md) · [Plugin Architecture & Custom Drivers](../../../guides/testing-framework/plugin-architecture-and-custom-drivers.md)  
+> **Related Packages:** [TestingFramework Root](../README.md) · [`EngineBase`](../EngineBase/README.md) · [`CLI`](../CLI/README.md) · [`Harbor`](../Harbor/README.md) · [`Rubrics`](../../Rubrics/Engine/README.md)
+
+---
 
 ## Architecture
 
 ```mermaid
-graph TD
-    subgraph "@memberjunction/testing-engine"
-        A[TestEngine] --> B[Test Drivers]
-        A --> C[Oracles]
-        A --> D[Utilities]
+flowchart TD
+    EB["TestEngineBase (@memberjunction/testing-engine-base)"]
+    TE["TestEngine (BaseSingleton)"]
+    VR["VariableResolver (Run > Suite > Test > Type)"]
+    TS["TrialScheduler (k trials, concurrency, TrialBudgetLedger)"]
+    DRV["BaseTestDriver (@RegisterClass plugins)"]
+    ORA["12 Built-in + Custom Oracles (IOracle)"]
+    RUB["RubricOracle -> @memberjunction/rubrics"]
+    REP["Replay: RunTapeBuilder, PIIScrubber, ReplayInterpreter, DecisionForkRunner"]
+    PROM["Promotion: TestPromotionService & ValidatePromotionDraft"]
+    ARCH["EvalArchitectOrchestrator, HeldOutSplitGuard, BoundApprovalStore"]
+    MJB["MJBenchEngine — Indices, Pareto, Export, Leaderboards, Compare"]
+    OPS["Server Remote Operations (InspectEvidence, PreviewPromotion, ApplyProposal, ForkDecision)"]
 
-        B --> E[BaseTestDriver]
-        E --> F[AgentEvalDriver]
-
-        C --> G[ExactMatchOracle]
-        C --> H[LLMJudgeOracle]
-        C --> I[SchemaValidatorOracle]
-        C --> J[SQLValidatorOracle]
-        C --> K[TraceValidatorOracle]
-        C --> Q[RubricOracle]
-        C --> R["...and six more built-ins"]
-
-        D --> L[Variable Resolver]
-        D --> M[Scoring Calculator]
-        D --> N[Cost Calculator]
-        D --> O[Result Formatter]
-        D --> P[Execution Context]
-    end
-
-    subgraph "Base Layer"
-        Q["TestEngineBase<br/>(from engine-base)"]
-    end
-
-    A -->|extends| Q
-
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style E fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style F fill:#b8762f,stroke:#8a5722,color:#fff
-    style G fill:#7c5295,stroke:#563a6b,color:#fff
-    style H fill:#7c5295,stroke:#563a6b,color:#fff
-    style I fill:#7c5295,stroke:#563a6b,color:#fff
-    style J fill:#7c5295,stroke:#563a6b,color:#fff
-    style K fill:#7c5295,stroke:#563a6b,color:#fff
-    style Q fill:#2d6a9f,stroke:#1a4971,color:#fff
+    EB --> TE
+    TE --> VR
+    TE --> TS
+    TS --> DRV
+    DRV --> ORA
+    RUB --> ORA
+    DRV --> REP
+    REP --> PROM
+    REP --> ARCH
+    TE --> MJB
+    OPS --> REP
+    OPS --> PROM
 ```
 
-## Overview
+---
 
-This is the **server-side execution engine** for MemberJunction tests. It implements a plugin-based architecture where:
+## Built-In Test Drivers
 
-- **Drivers** handle test execution (running agents, calling APIs, etc.)
-- **Oracles** evaluate test outputs against expected outcomes
-- **Utilities** handle variable resolution, scoring, cost tracking, and result formatting
+Drivers subclass `BaseTestDriver` and register via `@RegisterClass(BaseTestDriver, '<DriverClassKey>')`, matched to `MJ: Test Types.DriverClass` at runtime:
 
-**Key capabilities:**
+| Driver Class | `@RegisterClass` Key | Purpose |
+|---|---|---|
+| `AgentEvalDriver` | `'AgentEvalDriver'` | Runs `MJ: AI Agents` (single- or multi-turn) with rich artifact/component judge evidence and `MJ: AI Agent Runs` step-trace linking. |
+| `PromptEvalDriver` | `'PromptEvalDriver'` | Runs `MJ: AI Prompts` via `AIPromptRunner` or `PinnedVendorPromptRunner` (`envelope` or `native` tool-calling modes). |
+| `DecisionEvalDriver` | `'DecisionEvalDriver'` | Evaluates typed decision models (`conversation-routing` and `agent-discovery` corpora) via `PinnedDecisionRunner`. |
+| `RubricCalibrationTestDriver` | `'RubricCalibrationTestDriver'` | Benchmarks an AI rubric evaluator against submitted human gold-set `MJ: Rubric Evaluations` via quadratic-weighted Cohen's κ. |
+| `RecordedReplayDriver` | `'RecordedReplayDriver'` | `$0` deterministic replay of verified `RunTape` artifacts with zero live LLM calls or side-effecting tool execution. |
+| `HarborTaskDriver` | `'HarborTaskDriver'` | Contract C/S-2 air-gapped, pinned-OCI-digest sandbox execution over `SubstrateSandboxProvider` (`@memberjunction/ai-agent-harness`) with a clean separate verifier container. |
 
-- Execute individual tests or full test suites with parallel/sequential modes
-- Multiple oracle strategies for evaluating test results
-- Variable resolution system with priority cascading (run > suite > test > type)
-- Automatic cost and duration tracking
-- Progress callbacks for real-time execution monitoring
-- Result persistence to `MJ: Test Runs` and `MJ: Test Suite Runs` entities
+> **Additional first-party drivers in sibling packages:**
+> - `ComputerUseTestDriver` (`@memberjunction/computer-use-engine`) — headless Chromium browser E2E testing with replay scripts.
+> - [`IntegrationTestDriver`](../testing-integration/README.md) (`@memberjunction/testing-integration`) — headless real-provider integration check bundles.
 
-## Installation
+---
 
-```bash
-npm install @memberjunction/testing-engine
-```
+## Built-In Oracles (`IOracle`)
 
-## Core Concepts
+Oracles are **not** `@RegisterClass` plugins. Built-in oracles register inside `TestEngine.registerBuiltInOracles()`, and custom oracles register via `TestEngine.Instance.RegisterOracle(oracle)` or the CLI `--oracles-module` flag:
 
-### Driver/Oracle Pattern
+| Oracle Class | `type` Key | Category | Summary |
+|---|---|---|---|
+| `ExactMatchOracle` | `'exact-match'` | Deterministic | Exact, contains, regex, deep, or partial output comparison. |
+| `SchemaValidatorOracle` | `'schema-validate'` | Deterministic | JSON schema validation against `expectedOutput.responseSchema`. |
+| `SQLValidatorOracle` | `'sql-validate'` | Deterministic | Runs parameterized validation SQL from `expectedOutput.sqlValidations`. |
+| `TraceValidatorOracle` | `'trace-no-errors'` | Trace | Verifies agent run status and `MJ: AI Agent Run Steps` (required/max steps, warnings). |
+| `TraceSubAgentValidatorOracle` | `'trace-validate-sub-agents'` | Trace | Walks Sub-Agent `TargetLogID` links (`MAX_DEPTH = 6`) for required/forbidden agents and `minIterations`. |
+| `AgentDecisionOracle` | `'agent-decision-match'` | Decision | Compares prompt-eval envelope or native tool calls against `DecisionExpectation`. |
+| `ResponseWellFormedOracle` | `'response-well-formed'` | Decision | Verifies prompt-eval output is structurally usable without judging decision correctness. |
+| `DecisionLabelMatchOracle` | `'decision-label-match'` | Decision | Compares a typed decision `Likelihood` probability against a corpus label (`ambiguous` is advisory). |
+| `DiscoveryLabelMatchOracle` | `'discovery-label-match'` | Decision | Verifies agent-discovery selection (or `none` non-injection) against labeled ground truth. |
+| `LLMJudgeOracle` | `'llm-judge'` | Judge | Scores inline criteria via `RubricScoring` metadata prompts (`RUBRIC_EVALUATOR_PROMPT`, `RUBRIC_CRITERION_PROMPT`). |
+| `DecisionJudgeOracle` | `'decision-judge'` | Judge | Evaluates inline criteria with a typed decision model (one `Likelihood` question per criterion). |
+| `RubricOracle` | `'rubric'` | Versioned Rubric | Scores `MJ: Test Runs` against a published, pinned `MJ: Rubric Versions` record via [`@memberjunction/rubrics`](../../Rubrics/Engine/README.md). |
 
-```mermaid
-graph LR
-    A[Test Definition] --> B[Driver]
-    B -->|Executes| C[Target System]
-    C -->|Output| D[Oracle 1]
-    C -->|Output| E[Oracle 2]
-    C -->|Output| F[Oracle N]
-    D --> G[Combined Score]
-    E --> G
-    F --> G
+### Rubric Resolution Precedence
 
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style B fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style D fill:#7c5295,stroke:#563a6b,color:#fff
-    style E fill:#7c5295,stroke:#563a6b,color:#fff
-    style F fill:#7c5295,stroke:#563a6b,color:#fff
-    style G fill:#b8762f,stroke:#8a5722,color:#fff
-```
+`TestEngine` resolves **one** rubric per run from the first source that specifies one:
+1. Run override (`options.rubric` / `--rubric`)
+2. The `rubric` oracle's own `config`
+3. `MJ: Tests.RubricID`
+4. `MJ: Test Suites.RubricID` (walking up `ParentID`)
+5. The target agent's default `Evaluation` rubric
 
-1. The **driver** executes the test target (e.g., runs an AI agent)
-2. Multiple **oracles** independently evaluate the output
-3. Scores are combined using configurable weights
+Published rubric versions are pinned at suite-run start so mid-suite publishes never split scoring across versions. Tests with an explicit `llm-judge` oracle keep that configuration; use `mj test promote-criteria <test>` (backed by `promote-criteria.ts`) to migrate legacy inline criteria into a Draft `MJ: Rubric`.
 
-### Test Drivers
+---
 
-| Driver | Description |
-|--------|-------------|
-| `BaseTestDriver` | Abstract base class for all test drivers |
-| `AgentEvalDriver` | Executes AI agents and captures their outputs |
+## Core Subsystems
 
-### Oracles
+### `TrialScheduler` (`engine/TrialScheduler.ts`)
+Executes `k` independent trials per test with bounded concurrency (`DEFAULT_TRIAL_MAX_CONCURRENCY = 1`, `DEFAULT_SEQUENTIAL_TRIAL_DELAY_MS = 100`), shared USD budget enforcement (`CreateTrialBudgetLedger`, `AcquireTrialBudgetProbeSlot`), SplitMix32 trial seeds, and aggregated `pass@k` / `pass^k` statistics.
 
-| Oracle | Description |
-|--------|-------------|
-| `ExactMatchOracle` | Compares output against an expected string |
-| `LLMJudgeOracle` | Scores the test's inline criteria with RubricScoring, through the same metadata prompts as the LLM rubric evaluator: the criteria render through *Rubric Criterion*, the judge named in `judgePrompt` (default *Rubric Evaluator - Default Judge*) fills *Rubric Evaluator*'s slot, and the input, expected and actual outputs travel as one delimited subject message. `model` pins the model and `timeoutMS` bounds the call. It does not read MJ: Test Rubrics |
-| `SchemaValidatorOracle` | Validates output against a JSON schema |
-| `SQLValidatorOracle` | Validates output by running SQL queries |
-| `TraceValidatorOracle` | Validates execution trace/steps of an agent run |
-| `RubricOracle` | Judges the test run with a rubric. The subject is the test run and the context is the test |
-| `TraceSubAgentValidatorOracle` (`trace-validate-sub-agents`) | Validates which sub-agents an agent run dispatched (`requiredAgents`, `forbiddenAgents`, walked through Sub-Agent steps) and the minimum Prompt iterations (`minIterations`) |
-| `AgentDecisionOracle` (`agent-decision-match`) | Reads the decision a prompt-eval turn made, from the envelope or native tool calls, and compares it with an encoding-independent expectation |
-| `ResponseWellFormedOracle` (`response-well-formed`) | Checks that a prompt-eval turn's output was usable at all (not malformed), without judging whether the decision was right |
-| `DecisionLabelMatchOracle` (`decision-label-match`) | Compares one Likelihood's probability in a Decision Eval run (default `continues`) against the point's label at a threshold; `ambiguous` labels are advisory |
-| `DiscoveryLabelMatchOracle` (`discovery-label-match`) | Scores an agent-discovery run against its label: the labelled agent was chosen, or, for a `none` label, no suggestion would be injected |
-| `DecisionJudgeOracle` (`decision-judge`) | Judges output against the same criteria and trace as `LLMJudgeOracle`, asking a typed decision model one Likelihood question per criterion (`passThreshold`, `promptName`, `timeoutMS`) |
+### Run Tape, `PIIScrubber` & `DecisionForkRunner` (`replay/`)
+- `BuildAgentRunTape`, `BuildPromptRunTape`, `LoadAndBuildRunTape` — extract canonical v1 `RunTape` artifacts with `ComputeStepDigest` / `ComputeTapeDigest` SHA-256 digests invariant under display truncation.
+- `PIIScrubber` (`DEFAULT_REDACTION_PROFILE_ID = 'mj-pii-strict-v2'`) — strips secrets, tokens, and PII; `VerifyRunTapeClean` validates redaction before replay or promotion.
+- `ReplayInterpreter` — executes deterministic offline replays at `$0`.
+- `DecisionForkRunner` — branches a `RunTape` at a chosen step with overridden `modelId`, `promptId`, `policyId`, or `skillIds` while fail-closed blocking mutating suffix actions (`DetectMutatingActionStep`), verified via `ReconstructAndVerifyForkedTape`.
 
-A test run picks one rubric. The first source that names one wins: the run override, the `rubric` oracle's own config, `Test.RubricID`, `TestSuite.RubricID` walking up `ParentID`, then the agent's default Evaluation rubric. The published version is pinned when the suite run starts, so a publish during the run does not split the suite. An explicitly named version is used as given. When a rubric is resolved and the test did not configure a `rubric` oracle, the driver adds one. A test that already has an `llm-judge` oracle keeps that list, and the agent's Evaluation rubric is not added. The added rubric oracle always gates status. It contributes to the score when `scoringWeights` is absent or already names `rubric`.
+### Test Promotion (`promotion/`)
+`TestPromotionService` and `ValidatePromotionDraft` convert verified `RunTape` runs into deduplicated, re-scrubbed `MJ: Tests` records (`ComputePromotionIdempotencyKey`, `DeriveDeterministicPromotionTestId`) with strict schema and cohort validation.
 
-### Variable Resolution
+### Eval Architect (`eval-architect/`)
+- `EvalArchitectOrchestrator` — synthesizes `Pending` proposal drafts from failing runs, oracle disagreements, canary losses, and verified `.mjdiag` bundles (`AdaptMjdiagArchive` / `AdaptMjdiagBundleData`).
+- `HeldOutSplitGuard` (`PartitionSuiteTestsByCohort`, `ProjectVisibleTestsForEvalArchitect`, `AssertNoHeldOutAccess`, `HeldOutLeakError`) — strictly isolates `HeldOut` cohort tests so synthesized proposals can never leak held-out benchmarks.
+- `IBoundApprovalStore` / `InMemoryBoundApprovalStore` — SHA-256 digest-bound (`ComputeProposalDigestSha256`), expiring (`DEFAULT_APPROVAL_TTL_MS = 7 days`) single-claim human approval lifecycle.
 
-Variables cascade through four levels with the highest priority winning:
+### `MJBenchEngine` (`mj-bench/MJBenchEngine.ts`)
+Computes composite Intelligence Index, `pass^k` reliability, latency quantiles, value scores, and multi-layer Pareto frontiers (`ComputeBenchmarkIndices`, `ComputeParetoFrontier`), verifies `MJ: AI Configurations` model bindings (`VerifyBenchmarkConfigMatch`), exports canonical run JSONs (`ExportBenchmarkRun`), regenerates `mj-bench/leaderboard/{latest,history}.json` (`RegenerateLeaderboards`), and gates candidate releases (`CompareBenchmarkRuns`).
 
-```
-Run Variables > Suite Variables > Test Variables > Type Variables
-```
+### Server Remote Operations (`operations/`)
+Registered on `BaseRemotableOperation` for secure client-to-server execution from MJ Explorer:
+- `TestingInspectEvidenceServerOperation` (`'Testing.InspectEvidence'`)
+- `TestingPreviewPromotionServerOperation` (`'Testing.PreviewPromotion'`)
+- `TestingApplyProposalServerOperation` (`'Testing.ApplyProposal'`)
+- `TestingForkDecisionServerOperation` (`'Testing.ForkDecision'`)
 
-The resolver tracks the source of each resolved value for auditing.
+*(Live Canary operations `Testing.CreateCanaryDraft`, `Testing.ControlCanary`, `Testing.GetCanaryReport` and `Testing.GetBenchmarkLeaderboard` are registered in `@memberjunction/server` alongside `AIExperimentInterceptor`.)*
 
-## Usage
+### Utilities (`utils/`)
+`VariableResolver` (`Run > Suite > Test > Type` cascade with provenance), `scoring`, `cost-calculator`, `result-formatter`, `execution-context`, and `suite-sharding` (duration-aware LPT sharding).
 
-### Running a Single Test
+---
+
+## Programmatic Usage
+
+### Running a Test or Suite
 
 ```typescript
 import { TestEngine } from '@memberjunction/testing-engine';
@@ -146,57 +139,90 @@ await engine.Config(false, contextUser);
 
 const result = await engine.RunTest(testId, contextUser, {
     verbose: true,
-    variables: { AIConfiguration: 'gpt-4o' },
-    progressCallback: (p) => console.log(`${p.percentage}%: ${p.message}`)
+    variables: { AIConfiguration: 'Standard' },
+    progressCallback: (p) => console.log(`${p.percentage}%: ${p.message}`),
 });
 
-console.log(`Status: ${result.status}, Score: ${result.score}`);
-```
-
-### Running a Test Suite
-
-```typescript
 const suiteResult = await engine.RunSuite(suiteId, contextUser, {
     parallel: true,
-    maxParallel: 5,
+    maxParallel: 4,
     failFast: false,
-    variables: { Temperature: 0.3 }
+    variables: { AIConfiguration: 'Fast' },
 });
-
-console.log(`Passed: ${suiteResult.passedTests}/${suiteResult.totalTests}`);
-console.log(`Average Score: ${suiteResult.averageScore}`);
 ```
 
-## Utilities
+### Authoring a Custom `BaseTestDriver` & `IOracle`
 
-| Utility | Description |
-|---------|-------------|
-| `variable-resolver` | Resolves variables through the priority cascade |
-| `scoring` | Combines oracle scores using weighted averages |
-| `cost-calculator` | Tracks and sums execution costs |
-| `result-formatter` | Formats test results for storage and display |
-| `execution-context` | Captures environment details (OS, Node.js version, CI/CD info) |
+```typescript
+import { RegisterClass } from '@memberjunction/global';
+import {
+    BaseTestDriver,
+    TestEngine,
+    type DriverExecutionContext,
+    type DriverExecutionResult,
+    type IOracle,
+    type OracleConfig,
+    type OracleInput,
+    type OracleResult,
+} from '@memberjunction/testing-engine';
+import type { ValidationResult } from '@memberjunction/testing-engine-base';
+import type { MJTestEntity } from '@memberjunction/core-entities';
 
-## Testing
+@RegisterClass(BaseTestDriver, 'MyCustomDriver')
+export class MyCustomDriver extends BaseTestDriver {
+    public override async Validate(test: MJTestEntity): Promise<ValidationResult> {
+        const input = this.parseInputDefinition<{ endpoint?: string }>(test);
+        return {
+            valid: Boolean(input.endpoint),
+            errors: input.endpoint ? [] : [{ category: 'input', field: 'endpoint', message: 'endpoint required' }],
+            warnings: [],
+        };
+    }
+
+    public async Execute(context: DriverExecutionContext): Promise<DriverExecutionResult> {
+        const start = performance.now();
+        const input = this.parseInputDefinition<{ endpoint: string }>(context.test);
+        const res = await fetch(input.endpoint);
+        const durationMs = Math.round(performance.now() - start);
+        return {
+            targetType: 'HTTP',
+            targetLogId: input.endpoint,
+            status: res.ok ? 'Passed' : 'Failed',
+            score: res.ok ? 1 : 0,
+            actualOutput: { status: res.status },
+            oracleResults: [{ oracleType: 'http-status', passed: res.ok, score: res.ok ? 1 : 0, message: `HTTP ${res.status}` }],
+            passedChecks: res.ok ? 1 : 0,
+            failedChecks: res.ok ? 0 : 1,
+            totalChecks: 1,
+            totalCost: 0,
+            durationMs,
+        };
+    }
+}
+
+export class NonEmptyOracle implements IOracle {
+    public readonly type = 'non-empty';
+    public async evaluate(input: OracleInput, _config: OracleConfig): Promise<OracleResult> {
+        const passed = input.actualOutput != null && String(input.actualOutput).trim().length > 0;
+        return { oracleType: this.type, passed, score: passed ? 1 : 0, message: passed ? 'Output present' : 'Empty output' };
+    }
+}
+
+TestEngine.Instance.RegisterOracle(new NonEmptyOracle());
+```
+
+See **[Plugin Architecture & Custom Drivers](../../../guides/testing-framework/plugin-architecture-and-custom-drivers.md)** for five complete worked driver and oracle examples.
+
+---
+
+## Build & Test
 
 ```bash
-npm test
-npm run test:coverage
+cd packages/TestingFramework/Engine
+pnpm run build
+pnpm test
+pnpm run test:coverage
 ```
-
-## Dependencies
-
-| Package | Purpose |
-|---------|---------|
-| `@memberjunction/testing-engine-base` | Base engine, metadata caching, shared types |
-| `@memberjunction/ai` | AI model access for LLM oracles |
-| `@memberjunction/ai-agents` | Agent execution for AgentEvalDriver |
-| `@memberjunction/ai-prompts` | Prompt execution |
-| `@memberjunction/core` | Metadata, RunView, UserInfo |
-| `@memberjunction/core-entities` | Test entity types |
-| `@memberjunction/global` | Class factory |
-| `zod` | Schema validation |
-| `rxjs` | Observable patterns |
 
 ## License
 

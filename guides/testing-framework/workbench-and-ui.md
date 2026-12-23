@@ -1,5 +1,8 @@
 # Testing Workbench & UI Tour
 
+> **Testing Framework Guide:** [Hub](README.md) · **Workbench & UI Tour** · [Agent Evals & MJ Bench](agent-evals-and-mj-bench.md) · [Computer Use & Regression](computer-use-and-regression-testing.md) · [Plugin Architecture & Custom Drivers](plugin-architecture-and-custom-drivers.md)  
+> **Packages:** [TestingFramework](../../packages/TestingFramework/README.md) · [`@memberjunction/ng-testing`](../../packages/Angular/Generic/Testing/README.md) · [`@memberjunction/ng-rubrics`](../../packages/Angular/Generic/rubrics/README.md) · [`@memberjunction/testing-engine-base`](../../packages/TestingFramework/EngineBase/README.md)
+
 This visual tour covers every navigation surface, inspector drawer, and entity form in the MemberJunction **Testing** application. Every view label, button, filter, and status indicator below reflects the real Angular templates in `packages/Angular/Explorer/dashboards/src/Testing/`, `packages/Angular/Explorer/core-entity-forms/src/lib/custom/{Tests,Rubrics}/`, and `packages/Angular/Generic/rubrics/`.
 
 ---

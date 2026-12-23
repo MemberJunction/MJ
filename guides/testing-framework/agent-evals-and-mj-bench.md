@@ -1,5 +1,8 @@
 # Automated Agent/Prompt Evals & MJ Bench
 
+> **Testing Framework Guide:** [Hub](README.md) · [Workbench & UI Tour](workbench-and-ui.md) · **Agent Evals & MJ Bench** · [Computer Use & Regression](computer-use-and-regression-testing.md) · [Plugin Architecture & Custom Drivers](plugin-architecture-and-custom-drivers.md)  
+> **Packages:** [TestingFramework](../../packages/TestingFramework/README.md) · [`@memberjunction/testing-engine`](../../packages/TestingFramework/Engine/README.md) · [`@memberjunction/testing-cli`](../../packages/TestingFramework/CLI/README.md) · [`@memberjunction/rubrics`](../../packages/Rubrics/Engine/README.md)
+
 This guide provides worked, source-verified examples for evaluating AI agents, prompts, typed decision models, and judge calibration — plus authoring versioned **`MJ: Rubrics`** and running cross-configuration **`MJ Bench`** leaderboards across `MJ: AI Configurations`.
 
 ---

@@ -16,15 +16,17 @@ The **MemberJunction Testing Framework** is MJ's metadata-driven, general-purpos
 | **[Computer Use & Regression Testing](computer-use-and-regression-testing.md)** | How `ComputerUseTestDriver` runs visual/browser E2E tests with element grounding and replay scripts; deep guide to `metadata-optional/regression-test/` (`192` tests across `T001`–`T193`); Docker/CI execution; and authoring custom tests for OpenApps & custom MJ apps. |
 | **[Plugin Architecture & Custom Drivers](plugin-architecture-and-custom-drivers.md)** | How to extend `BaseTestDriver` + `@RegisterClass` and `IOracle` with **5 complete, strongly-typed examples**: REST/GraphQL contract & latency driver, SQL/data quality & migration parity driver, Action/Workflow execution driver, Harbor sandbox driver (`HarborTaskDriver` + `SubstrateSandboxProvider`), and custom deterministic & judge oracles. |
 
-### Related Documentation
+### Package & Related Documentation
 
+- **[Testing Framework Packages](../../packages/TestingFramework/README.md)** — Subsystem root catalog linking [`EngineBase`](../../packages/TestingFramework/EngineBase/README.md), [`Engine`](../../packages/TestingFramework/Engine/README.md), [`CLI`](../../packages/TestingFramework/CLI/README.md), [`Harbor`](../../packages/TestingFramework/Harbor/README.md), [`testing-integration`](../../packages/TestingFramework/testing-integration/README.md), and [`integration-test-suite`](../../packages/TestingFramework/integration-test-suite/README.md).
+- **[Testing UI & Rubrics Packages](../../packages/Angular/Generic/Testing/README.md)** — Reusable Angular widgets ([`@memberjunction/ng-testing`](../../packages/Angular/Generic/Testing/README.md), [`@memberjunction/ng-rubrics`](../../packages/Angular/Generic/rubrics/README.md)) and rubric engines ([`@memberjunction/rubrics-base`](../../packages/Rubrics/Base/README.md), [`@memberjunction/rubrics`](../../packages/Rubrics/Engine/README.md)).
 - **[Rubrics Guide](../RUBRICS_GUIDE.md)** — Authoritative deep dive into versioned rubrics, consensus, and agent rubric bindings.
-- **[Integration Testing Quickstart](../INTEGRATION_TESTING_QUICKSTART.md)** — The `$0` deterministic and live-model integration test tier (`@memberjunction/testing-integration`).
+- **[Integration Testing Quickstart](../INTEGRATION_TESTING_QUICKSTART.md)** — The `$0` deterministic and live-model integration test tier ([`@memberjunction/testing-integration`](../../packages/TestingFramework/testing-integration/README.md)).
 - **[Angular Testing Guide](../ANGULAR_TESTING_GUIDE.md)** — Vitest unit and DOM-level testing for Angular components.
 - **[Reusable Performance Benchmarking Guide](../../packages/TestingFramework/testing-integration/docs/perf-benchmarking-guide.md)** — Layer 1 SQL/RunView call budgets and Layer 2 calibrated latency gating (`mj test benchmark`).
 - **[MJ Bench Store](../../mj-bench/README.md)** — Versioned benchmark manifests, JSON schemas, run artifacts, and leaderboards.
 - **[MJ Explorer Regression Suite](../../metadata-optional/regression-test/README.md)** — Opt-in Computer Use browser test metadata (`T001`–`T193`).
-- **[CLI Reference (`mj`)](../../packages/MJCLI/README.md)** — Full `mj test` and `mj harbor` command documentation.
+- **[CLI Reference (`mj`)](../../packages/MJCLI/README.md)** — Full `mj test` and `mj harbor` command documentation (implemented by [`@memberjunction/testing-cli`](../../packages/TestingFramework/CLI/README.md)).
 
 ---
 
@@ -73,9 +75,9 @@ flowchart TD
 
 | Layer | Package / Location | Role in the Closed-Loop Flywheel |
 |---|---|---|
-| **EngineBase** | `@memberjunction/testing-engine-base` | Browser-safe singleton metadata cache for test types, suites, tests, plus shared types for Run Tapes, Trial Metrics (`pass@k` / `pass^k`, Pareto, calibration), Promotion & Fork, Eval Architect, and MJ Bench. |
-| **Engine** | `@memberjunction/testing-engine` | Server-side `TestEngine` orchestrating variable cascading (`Run > Suite > Test > Type`), driver dispatch, oracle scoring, cost/duration calculation, execution context capture, and DB persistence to `MJ: Test Runs` and `MJ: Test Suite Runs`. |
-| **Rubrics** | `@memberjunction/rubrics` | Immutable semver-versioned scoring definitions (`MJ: Rubrics`, `MJ: Rubric Versions`, `MJ: Rubric Criteria`, `MJ: Rubric Bands`) shared by human reviewers, LLM judges, decision models, and `RubricOracle`. |
+| **EngineBase** | [`@memberjunction/testing-engine-base`](../../packages/TestingFramework/EngineBase/README.md) | Browser-safe singleton metadata cache for test types, suites, tests, plus shared types for Run Tapes, Trial Metrics (`pass@k` / `pass^k`, Pareto, calibration), Promotion & Fork, Eval Architect, and MJ Bench. |
+| **Engine** | [`@memberjunction/testing-engine`](../../packages/TestingFramework/Engine/README.md) | Server-side `TestEngine` orchestrating variable cascading (`Run > Suite > Test > Type`), driver dispatch, oracle scoring, cost/duration calculation, execution context capture, and DB persistence to `MJ: Test Runs` and `MJ: Test Suite Runs`. |
+| **Rubrics** | [`@memberjunction/rubrics`](../../packages/Rubrics/Engine/README.md) / [`rubrics-base`](../../packages/Rubrics/Base/README.md) | Immutable semver-versioned scoring definitions (`MJ: Rubrics`, `MJ: Rubric Versions`, `MJ: Rubric Criteria`, `MJ: Rubric Bands`) shared by human reviewers, LLM judges, decision models, and `RubricOracle`. |
 | **Oracles** | `Engine/src/oracles/` | `12` built-in `IOracle` evaluators (deterministic, SQL, schema, trace, decision, inline LLM judge, decision judge, and versioned `RubricOracle`). |
 | **TrialScheduler** | `Engine/src/engine/TrialScheduler.ts` | Executes `k` independent trials with concurrency bounds, shared suite/parent USD budget ledgers, SplitMix32 provenance seeds, and exact `ComputePassAtK` / `ComputePassHatK` estimators. |
 | **Run Tape & PIIScrubber** | `Engine/src/replay/` | Converts `MJ: AI Agent Runs` and `MJ: AI Prompt Runs` into canonical, FLS-projected, PII-redacted (`mj-pii-strict-v2`), SHA-256 content-addressed `RunTape` artifacts invariant under display truncation. |
@@ -83,9 +85,9 @@ flowchart TD
 | **DecisionForkRunner** | `Engine/src/replay/decision-fork-runner.ts` | Branches a `RunTape` at a chosen step with swapped `modelId`, `promptId`, `policyId`, or `skillIds` overrides while blocking mutating suffix steps fail-closed. |
 | **Live Canaries** | `packages/MJServer/src/experiments/` + `operations/` | Runs production A/B canary experiments over `MJ: Split Tests` via `AIExperimentInterceptor` and Remote Operations (`Testing.CreateCanaryDraft`, `Testing.ControlCanary`, `Testing.GetCanaryReport`). |
 | **Eval Architect** | `Engine/src/eval-architect/` | Synthesizes digest-bound, `Pending` proposal drafts from failing runs, verified `.mjdiag` bundles, oracle disagreements, and canary losses while blocking `HeldOut` cohort leakage (`HeldOutSplitGuard`). |
-| **Harbor** | `@memberjunction/testing-harbor` + `HarborTaskDriver` | Inert bundle importer/validator/exporter (Contract C/S-1) paired with an air-gapped, pinned-OCI-digest, separate-verifier execution driver over `SubstrateSandboxProvider` (Contract C/S-2). |
+| **Harbor** | [`@memberjunction/testing-harbor`](../../packages/TestingFramework/Harbor/README.md) + `HarborTaskDriver` | Inert bundle importer/validator/exporter (Contract C/S-1) paired with an air-gapped, pinned-OCI-digest, separate-verifier execution driver over `SubstrateSandboxProvider` (Contract C/S-2). |
 | **MJ Bench** | `Engine/src/mj-bench/MJBenchEngine.ts` + `mj-bench/` | Cross-configuration benchmark engine evaluating `4` pillars / `39` targets across `MJ: AI Configurations` using a fixed cross-vendor `MJ Bench Judge`, emitting versioned JSON runs and Pareto-ranked leaderboards. |
-| **Workbench UI** | `packages/Angular/Explorer/dashboards/src/Testing/` | Unified Testing App with a single-level `7`-item App Nav, feature-gated `Eval Architect` drawer, and rich entity forms for tests, suites, runs, suite runs, and rubrics. |
+| **Workbench UI** | [`@memberjunction/ng-testing`](../../packages/Angular/Generic/Testing/README.md) + `packages/Angular/Explorer/dashboards/src/Testing/` | Unified Testing App with a single-level `7`-item App Nav, feature-gated `Eval Architect` drawer, and rich entity forms for tests, suites, runs, suite runs, and rubrics. |
 
 ---
 
