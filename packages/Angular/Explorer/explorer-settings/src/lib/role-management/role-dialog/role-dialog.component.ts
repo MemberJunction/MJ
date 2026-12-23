@@ -5,6 +5,7 @@ import { Metadata } from '@memberjunction/core';
 import { MJRoleEntity } from '@memberjunction/core-entities';
 
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { IsSystemRoleName } from '../system-roles';
 export interface RoleDialogData {
   role?: MJRoleEntity;
   mode: 'create' | 'edit';
@@ -85,12 +86,21 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['data'] && this.Data?.role && this.IsEditMode) {
-      this.loadRoleData();
+    // Angular keys a change by the name the parent bound, so each input is looked up under both
+    // its current name and its deprecated alias.
+    const dataChanged = !!(changes['Data'] ?? changes['data']);
+    const visibleChanged = !!(changes['Visible'] ?? changes['visible']);
+
+    if (dataChanged) {
+      // A refused save belongs to the role it was raised on; the form is reused for the next one.
+      this.error = null;
+      if (this.Data?.role && this.IsEditMode) {
+        this.loadRoleData();
+      }
     }
-    
+
     // Reset form if switching to create mode or dialog becomes visible
-    if (changes['visible'] && this.Visible && !this.IsEditMode) {
+    if (visibleChanged && this.Visible && !this.IsEditMode) {
       this.resetForm();
     }
   }
@@ -137,9 +147,7 @@ export class RoleDialogComponent extends BaseAngularComponent implements OnInit,
   }
 
   public get IsSystemRole(): boolean {
-    if (!this.Data?.role) return false;
-    const systemRoleNames = ['Administrator', 'User', 'Guest', 'Developer'];
-    return systemRoleNames.includes(this.Data.role.Name || '');
+    return IsSystemRoleName(this.Data?.role?.Name);
   }
 
   /** @deprecated Use {@link IsSystemRole}. */
