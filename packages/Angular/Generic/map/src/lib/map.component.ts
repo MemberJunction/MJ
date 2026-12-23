@@ -76,6 +76,7 @@ const LNG_SPAN_DEGREES = 360; // Full longitude span (-180 to +180) for equirect
  */
 @Component({
   selector: 'mj-map',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-map' },
   standalone: true,
   template: `<div #l1Host class="mj-ng-l1-host"></div>`,
   styles: [

@@ -1,17 +1,24 @@
 import { useEffect, useState } from 'react';
 import {
+  ClampMasterDetailMaxDepth,
   CreateDefaultPivotValueRangeRule,
+  DEFAULT_MASTER_DETAIL_MAX_DEPTH,
+  DetectSelfReferencingFields,
   IsPivotColorScalePreset,
   IsPivotFormatApplyTo,
   IsPivotIconSetPreset,
   IsPivotRangeBasis,
   IsPivotSemanticTone,
+  MAX_MASTER_DETAIL_DEPTH_LIMIT,
   PIVOT_COLOR_SCALE_OPTIONS,
   PIVOT_ICON_SET_OPTIONS,
   PIVOT_PRESET_ICONS,
   PIVOT_SEMANTIC_TONE_OPTIONS,
+  ResolveEffectiveDetailLayout,
   VIEW_TYPE_CONFIG_SCHEMAS,
   type BuiltInViewTypeName,
+  type GridDetailPanelConfig,
+  type GridMasterDetailSlotConfig,
   type PivotColumnFormatRule,
   type PivotValueRangeRule,
   type IDatasetSchema,
@@ -412,6 +419,18 @@ export function PropertySheet(props: PropertySheetProps) {
   const schemaDescriptor = VIEW_TYPE_CONFIG_SCHEMAS[ActiveViewType];
   const fieldNames = (Schema?.Fields ?? []).map((f) => f.Name);
   const currentSort = DisplayConfig.universalSettings?.sort?.[0];
+  const selfRefFields = DetectSelfReferencingFields(Schema);
+  const gridMasterDetail = (ActiveViewConfig['masterDetail'] as GridMasterDetailSlotConfig | undefined) ?? {
+    enabled: true,
+  };
+  const gridDetailPanels: readonly GridDetailPanelConfig[] = gridMasterDetail.panels ?? [];
+
+  const updateMasterDetail = (patch: Partial<GridMasterDetailSlotConfig>) => {
+    OnUpdateViewProperty('masterDetail', {
+      ...gridMasterDetail,
+      ...patch,
+    });
+  };
 
   useEffect(() => {
     if (tab === 'json') {
@@ -486,6 +505,80 @@ export function PropertySheet(props: PropertySheetProps) {
       <div className="showcase-sheet-body">
         {tab === 'view' ? (
           <>
+            {ActiveViewType === 'Grid' ? (
+              <div className="showcase-prop-group" data-testid="showcase-master-detail-section">
+                <span className="showcase-label">Row Expansion (Master-Detail)</span>
+                <label className="showcase-checkbox-label">
+                  <input
+                    type="checkbox"
+                    checked={gridMasterDetail.enabled !== false}
+                    onChange={(e) => updateMasterDetail({ enabled: e.target.checked })}
+                  />
+                  <span>Enable Expandable Rows</span>
+                </label>
+                <div className="showcase-header-actions">
+                  <button
+                    type="button"
+                    className="showcase-btn showcase-btn-sm"
+                    onClick={() =>
+                      updateMasterDetail({
+                        enabled: true,
+                        panels: [
+                          ...gridDetailPanels,
+                          { id: `overview-${Date.now()}`, type: 'record-overview', title: 'Record Overview', columns: 3 },
+                        ],
+                      })
+                    }
+                  >
+                    + Record Overview
+                  </button>
+                  {selfRefFields.map((match) => (
+                    <button
+                      key={match.FieldName}
+                      type="button"
+                      className="showcase-btn showcase-btn-sm"
+                      onClick={() =>
+                        updateMasterDetail({
+                          enabled: true,
+                          panels: [
+                            ...gridDetailPanels.filter((p) => p.type !== 'self-hierarchy' || p.parentKeyField !== match.FieldName),
+                            {
+                              id: `self-${match.FieldName.toLowerCase()}`,
+                              type: 'self-hierarchy',
+                              title: `Child Rows (${match.FieldName})`,
+                              parentKeyField: match.FieldName,
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      + Recursive Tree ({match.FieldName})
+                    </button>
+                  ))}
+                </div>
+                <div className="showcase-prop-row">
+                  <select
+                    className="showcase-select"
+                    aria-label="Detail panel layout"
+                    value={ResolveEffectiveDetailLayout(gridMasterDetail)}
+                    onChange={(e) => updateMasterDetail({ layout: e.target.value === 'tabbed' ? 'tabbed' : 'stacked' })}
+                  >
+                    <option value="stacked">Stacked Layout</option>
+                    <option value="tabbed">Tabbed Layout</option>
+                  </select>
+                  <input
+                    type="number"
+                    className="showcase-input"
+                    aria-label="Max nesting depth"
+                    min={1}
+                    max={MAX_MASTER_DETAIL_DEPTH_LIMIT}
+                    value={ClampMasterDetailMaxDepth(gridMasterDetail.maxDepth ?? DEFAULT_MASTER_DETAIL_MAX_DEPTH)}
+                    onChange={(e) => updateMasterDetail({ maxDepth: ClampMasterDetailMaxDepth(Number(e.target.value)) })}
+                  />
+                </div>
+              </div>
+            ) : null}
+
             {ActiveViewType === 'Chart' ? (
               <div className="showcase-prop-group">
                 <span className="showcase-label">9 Chart Variants</span>

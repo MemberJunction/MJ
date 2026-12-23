@@ -59,6 +59,8 @@ export interface GridCellRenderContext {
 export interface DataGridProps extends CommonDisplayWidgetProps {
   Config?: GridViewConfigSpec;
   RowExpandable?: boolean | ((record: DisplayRecord, rowKey: string) => boolean);
+  /** Zero-based nesting depth for recursive master-detail grids (0 = root grid). */
+  Depth?: number;
   RenderDetailRow?: (context: GridDetailRowContext) => ReactNode;
   RenderCell?: (context: GridCellRenderContext) => ReactNode;
   RenderToolbarActions?: () => ReactNode;
@@ -181,6 +183,7 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
         KeyboardNavigation: propsRef.current.KeyboardNavigation,
         EmptyMessage: propsRef.current.EmptyLabel,
         RowExpandable: rowExpandable,
+        Depth: propsRef.current.Depth ?? 0,
         SortField: primarySort?.field ?? null,
         SortDirection: primarySort?.direction ?? null,
         Slots: slots,
@@ -190,6 +193,10 @@ export const DataGrid = forwardRef<DisplayWidgetHandle, DataGridProps>(function 
     SyncController: (ctrl) => {
       if (ctrl.RowExpandable !== rowExpandable) {
         ctrl.RowExpandable = rowExpandable;
+      }
+      const nextDepth = props.Depth ?? 0;
+      if (ctrl.Depth !== nextDepth) {
+        ctrl.Depth = nextDepth;
       }
       if (primarySort && (ctrl.SortField !== primarySort.field || ctrl.SortDirection !== primarySort.direction)) {
         ctrl.SetSort(primarySort.field, primarySort.direction);

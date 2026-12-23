@@ -10,6 +10,7 @@ import { L1_CHART_HOST_STYLES, L1_CHART_HOST_TEMPLATE, MJBaseChartComponent } fr
  */
 @Component({
     selector: 'mj-combo-chart',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-combo-chart' },
     standalone: true,
     template: L1_CHART_HOST_TEMPLATE,
     styles: L1_CHART_HOST_STYLES,

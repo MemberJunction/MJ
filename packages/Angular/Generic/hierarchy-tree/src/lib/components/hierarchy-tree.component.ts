@@ -56,6 +56,7 @@ import {
  */
 @Component({
   selector: 'mj-hierarchy-tree',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-hierarchy-tree' },
   standalone: true,
   imports: [CommonModule, HierarchyCanvasComponent],
   templateUrl: './hierarchy-tree.component.html',

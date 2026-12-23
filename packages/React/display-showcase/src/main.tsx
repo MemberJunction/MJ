@@ -5,7 +5,12 @@ import '@memberjunction/ui-primitives-core/styles/tokens.css';
 import '@memberjunction/display-core/display-tokens.css';
 import '@memberjunction/display-react/display-react.css';
 import './styles/app.css';
+import { InstallLayerXRay } from '@memberjunction/display-core/dom';
 import { App } from './components/App.js';
+
+if (import.meta.env.DEV) {
+  InstallLayerXRay();
+}
 
 const rootElement = document.getElementById('root');
 if (!rootElement) {

@@ -59,6 +59,8 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   private _loading: boolean = false;
   private _totalRowCount: number = 0;
   private _ariaLabel: string = 'Data view';
+  private _nestingDepth: number = 0;
+  private _ancestorKeys: readonly string[] = [];
 
   private cachedEffectiveSchema: IDatasetSchema | null = null;
   private cachedSafeRows: DisplayRecord[] = [];
@@ -169,6 +171,28 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   }
   public get TotalRowCount(): number {
     return this._totalRowCount;
+  }
+
+  @Input()
+  public set NestingDepth(value: number) {
+    const next = Math.max(0, Math.floor(Number(value) || 0));
+    if (next === this._nestingDepth) {
+      return;
+    }
+    this._nestingDepth = next;
+    this.MarkForCheck();
+  }
+  public get NestingDepth(): number {
+    return this._nestingDepth;
+  }
+
+  @Input()
+  public set AncestorKeys(value: readonly string[] | null | undefined) {
+    this._ancestorKeys = value ? [...value] : [];
+    this.MarkForCheck();
+  }
+  public get AncestorKeys(): readonly string[] {
+    return this._ancestorKeys;
   }
 
   @Input()

@@ -611,6 +611,8 @@ function createDataViewerComponent(
         },
         'data-testid': TestId,
         'data-view-type': activeViewType,
+        'data-mj-ui-layer': 'L2R',
+        'data-mj-ui-name': 'DataViewer',
       },
       switcherBar,
       widgetElement,

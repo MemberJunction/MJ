@@ -11,6 +11,7 @@ import {
   QueryInfo,
   RunView,
   SetProvider,
+  type PlatformSQL,
 } from '@memberjunction/core';
 import {
   QueryEngine,
@@ -263,12 +264,15 @@ export async function FetchLiveEntityDataset(
   provider: GraphQLDataProvider,
   entityName: string,
   maxRows: number,
-  extraFilter: string,
+  extraFilter: string | PlatformSQL,
 ): Promise<LiveDatasetPayload> {
   const entityInfo = provider.EntityByName(entityName);
   if (!entityInfo) {
     throw new Error(`Entity "${entityName}" was not found in live MJAPI metadata.`);
   }
+
+  const resolvedExtraFilter: string | PlatformSQL | undefined =
+    typeof extraFilter === 'string' ? (extraFilter.trim() || undefined) : extraFilter;
 
   const startedAt = performance.now();
   const rv = RunView.FromMetadataProvider(provider);
@@ -276,7 +280,7 @@ export async function FetchLiveEntityDataset(
     {
       EntityName: entityInfo.Name,
       MaxRows: maxRows,
-      ExtraFilter: extraFilter.trim() || undefined,
+      ExtraFilter: resolvedExtraFilter,
       ResultType: 'simple',
     },
     provider.CurrentUser,

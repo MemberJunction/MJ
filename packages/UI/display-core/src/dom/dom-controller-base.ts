@@ -387,6 +387,8 @@ export abstract class BaseDisplayController<
     const root = CreateHtmlElement(doc, 'div', {
       class: `mj-display-root mj-display-${this.Modality.toLowerCase()}`,
       'data-mj-display': this.Modality.toLowerCase(),
+      'data-mj-ui-layer': 'L1',
+      'data-mj-ui-name': `MJ${this.Modality}Controller`,
       'data-reduced-motion': String(this.reducedMotion),
       'aria-label': this.ariaLabel,
     });

@@ -13,6 +13,7 @@ const LINE_MODE_OPACITY_THRESHOLD = 0.05; // FillOpacity <= threshold selects cr
  */
 @Component({
     selector: 'mj-area-chart',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-area-chart' },
     standalone: true,
     template: L1_CHART_HOST_TEMPLATE,
     styles: L1_CHART_HOST_STYLES,

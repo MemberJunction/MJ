@@ -15,4 +15,5 @@
 @import "./widgets/cluster-scatter.css";
 @import "./widgets/map.css";
 @import "./widgets/gantt.css";
-@import './widgets/drilldown-tabs-pane.css';
+@import "./widgets/drilldown-tabs-pane.css";
+@import "./layer-xray.css";

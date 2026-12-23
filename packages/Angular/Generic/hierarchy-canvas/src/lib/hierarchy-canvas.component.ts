@@ -77,6 +77,7 @@ function idsMatch(a: string | null | undefined, b: string | null | undefined): b
  */
 @Component({
   selector: 'mj-hierarchy-canvas',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-hierarchy-canvas' },
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `<div #l1Host class="mj-ng-l1-host"></div>`,

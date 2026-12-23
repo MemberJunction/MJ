@@ -37,6 +37,7 @@ import {
   type SortChangedEvent,
 } from 'ag-grid-community';
 import { GridFormattingEngine } from '../engines/grid-formatting.engine.js';
+import { ClampMasterDetailMaxDepth } from '../engines/master-detail.engine.js';
 import type {
   DisplayFieldValue,
   DisplayRecord,
@@ -161,6 +162,8 @@ export interface GridEventMap extends BaseDisplayEventMap<GridControllerState> {
 /** Construction options for {@link MJGridController}. */
 export interface MJGridControllerOptions extends BaseDisplayControllerOptions<GridViewConfigSpec> {
   RowExpandable?: boolean;
+  /** Zero-based nesting depth for recursive master-detail grids (0 = root grid). */
+  Depth?: number;
   SortField?: string | null;
   SortDirection?: SortDirection;
   QuickFilterText?: string;
@@ -176,6 +179,12 @@ const DEFAULT_ROW_HEIGHT_BY_DENSITY: Readonly<Record<GridDensity, number>> = {
 };
 const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
+const MIN_DETAIL_ROW_HEIGHT_PX = 72; // Minimum auto-measured detail row height preventing collapsed panels
+const DETAIL_HEIGHT_BUFFER_PX = 20; // Vertical padding buffer around auto-measured detail row content
+const DETAIL_HEIGHT_CHANGE_THRESHOLD_PX = 4; // Minimum height delta before notifying AG Grid to avoid resize thrash
+const DETAIL_RESIZE_DEBOUNCE_MS = 24; // Short debounce coalescing rapid nested detail ResizeObserver bursts
+const MAX_AUTO_EXPANDED_ROWS = 10; // Caps defaultExpandedDepth auto-expansion to prevent initial query storms
+const MAX_AUTO_EXPAND_DEPTH = 1; // Limits defaultExpandedDepth to 1 level to avoid multiplicative query fan-out
 const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander column width
 const EXPANDER_COLUMN_ID = '__mjExpand';
 const MIN_COLUMN_WIDTH_PX = 80; // Minimum legible column width during user drag resize
@@ -230,6 +239,8 @@ interface GridRendererContext {
   Slots: Partial<GridSlotHooks>;
   VisibleFields: readonly IDataFieldSchema[];
   DetailRecords: ReadonlyMap<string, DisplayRecord>;
+  Depth: number;
+  OnDetailHeightMeasured: (rowKey: string, heightPx: number) => void;
 }
 
 interface ExpanderRendererParams extends ICellRendererParams<GridRowEnvelope> {
@@ -301,9 +312,17 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
   }
 }
 
-/** Pure-DOM AG Grid Community full-width master-detail row renderer (MIT — zero Enterprise). */
+/** Pure-DOM AG Grid Community full-width master-detail row renderer (MIT — zero Enterprise) with dynamic ResizeObserver auto-height. */
 class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
   private gui!: HTMLElement;
+  private innerEl: HTMLElement | null = null;
+  private resizeObserver: ResizeObserver | null = null;
+  private resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private currentParams: DetailFullWidthParams | null = null;
+  private currentRowKey = '';
+  private lastMeasuredHeight = 0;
+  private updatingRowHeight = false;
+  private isDestroyed = false;
 
   public init(params: DetailFullWidthParams): void {
     const doc = params.eGridCell?.ownerDocument ?? document;
@@ -317,24 +336,105 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
 
   public refresh(params: DetailFullWidthParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
+    this.detachObserver();
     this.gui.textContent = '';
     this.render(doc, params);
     return true;
+  }
+
+  public destroy(): void { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
+    this.isDestroyed = true;
+    this.detachObserver();
+    this.currentParams = null;
+    this.innerEl = null;
   }
 
   private render(doc: Document, params: DetailFullWidthParams): void {
     const rowKey = params.data?.__mjDetailForKey ?? '';
     const ctx = params.GridContext;
     const record = ctx.DetailRecords.get(rowKey) ?? {};
+    const panelDepth = Math.min(ctx.Depth + 1, 3);
+    this.currentParams = params;
+    this.currentRowKey = rowKey;
+    this.lastMeasuredHeight = 0;
+
     this.gui.setAttribute('data-mj-detail-for', rowKey);
     this.gui.setAttribute('data-mj-detail-row', rowKey);
+    this.gui.setAttribute('data-mj-depth', String(panelDepth));
     this.gui.setAttribute('data-mj-slot', 'detail-row');
 
+    // Invariant: .mj-grid-detail-inner uses height: auto so AG Grid's outer row height never feeds back into ResizeObserver.
+    const inner = CreateHtmlElement(doc, 'div', { class: 'mj-grid-detail-inner' });
+    this.gui.appendChild(inner);
+    this.innerEl = inner;
+
     if (ctx.Slots.RenderDetailRow) {
-      ctx.Slots.RenderDetailRow(this.gui, record, rowKey);
+      ctx.Slots.RenderDetailRow(inner, record, rowKey);
+    } else {
+      renderDefaultDetailCard(doc, inner, record, rowKey, ctx.VisibleFields);
+    }
+
+    this.attachObserver(inner);
+    this.scheduleHeightMeasure();
+  }
+
+  private attachObserver(target: HTMLElement): void {
+    this.detachObserver();
+    if (typeof ResizeObserver === 'undefined') {
       return;
     }
-    renderDefaultDetailCard(doc, this.gui, record, rowKey, ctx.VisibleFields);
+    this.resizeObserver = new ResizeObserver(() => {
+      this.scheduleHeightMeasure();
+    });
+    this.resizeObserver.observe(target);
+  }
+
+  private detachObserver(): void {
+    if (this.resizeTimer !== null) {
+      clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+  }
+
+  private scheduleHeightMeasure(): void {
+    if (this.isDestroyed || this.updatingRowHeight) {
+      return;
+    }
+    if (this.resizeTimer !== null) {
+      clearTimeout(this.resizeTimer);
+    }
+    this.resizeTimer = setTimeout(() => {
+      this.resizeTimer = null;
+      this.measureAndApplyHeight();
+    }, DETAIL_RESIZE_DEBOUNCE_MS);
+  }
+
+  private measureAndApplyHeight(): void {
+    if (this.isDestroyed || this.updatingRowHeight || !this.innerEl || !this.currentParams) {
+      return;
+    }
+    const rectHeight = this.innerEl.getBoundingClientRect().height;
+    const contentHeight = Math.max(rectHeight, this.innerEl.scrollHeight);
+    if (!Number.isFinite(contentHeight) || contentHeight <= 0) {
+      return;
+    }
+    const nextHeight = Math.max(MIN_DETAIL_ROW_HEIGHT_PX, Math.ceil(contentHeight + DETAIL_HEIGHT_BUFFER_PX));
+    if (Math.abs(nextHeight - this.lastMeasuredHeight) < DETAIL_HEIGHT_CHANGE_THRESHOLD_PX) {
+      return;
+    }
+    this.updatingRowHeight = true;
+    try {
+      this.lastMeasuredHeight = nextHeight;
+      this.currentParams.GridContext.OnDetailHeightMeasured(this.currentRowKey, nextHeight);
+      this.currentParams.node?.setRowHeight(nextHeight);
+      this.currentParams.api?.onRowHeightChanged();
+    } finally {
+      this.updatingRowHeight = false;
+    }
   }
 }
 
@@ -573,11 +673,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   public readonly Modality = 'Grid';
 
   private rowExpandable: boolean;
+  private depth: number;
   private sortField: string | null;
   private sortDirection: SortDirection;
   private quickFilterText: string;
   private gridSlots: Partial<GridSlotHooks>;
   private readonly explicitUseSemanticTable: boolean | undefined;
+  private readonly measuredDetailHeights = new Map<string, number>();
+  private hasAutoExpanded = false;
 
   private gridApi: GridApi<GridRowEnvelope> | null = null;
   private agShellEl: HTMLElement | null = null;
@@ -588,6 +691,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private agBulkBarEl: HTMLElement | null = null;
   private agDensityButtons: Map<GridDensity, HTMLButtonElement> = new Map();
   private lastColumnSignature = '';
+  private lastShowColumnFilters = false;
   private syncingAgSelection = false;
   private syncingAgSort = false;
   private activeContextMenuEl: HTMLElement | null = null;
@@ -597,6 +701,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   constructor(options: MJGridControllerOptions = {}) {
     super(DEFAULT_GRID_CONFIG, options);
     this.rowExpandable = options.RowExpandable ?? Boolean(options.Config?.masterDetail?.enabled);
+    this.depth = Math.max(0, Math.floor(options.Depth ?? 0));
     this.sortField = options.SortField ?? null;
     this.sortDirection = options.SortDirection ?? null;
     this.quickFilterText = options.QuickFilterText ?? '';
@@ -609,11 +714,27 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       Slots: this.gridSlots,
       VisibleFields: [],
       DetailRecords: new Map(),
+      Depth: this.depth,
+      OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
     };
-    if (options.Config?.masterDetail?.defaultExpandedKeys) {
+    if (options.Config?.masterDetail?.defaultExpandedKeys && options.Config.masterDetail.defaultExpandedKeys.length > 0) {
       this.expandedKeys = new Set(options.Config.masterDetail.defaultExpandedKeys);
+      this.hasAutoExpanded = true;
+    } else {
+      this.applyAutoExpandIfNeeded();
     }
     this.MountIfProvided(options.Container);
+  }
+
+  public get Depth(): number {
+    return this.depth;
+  }
+
+  public set Depth(value: number) {
+    const next = Math.max(0, Math.floor(value));
+    if (next === this.depth) return;
+    this.depth = next;
+    if (this.IsMounted) this.Refresh();
   }
 
   public get RowExpandable(): boolean {
@@ -666,7 +787,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   public BuildAgGridCompatibleOptions(): AgGridCompatibleOptions {
     const density = this.config.density ?? 'comfortable';
     const baseRowHeight = this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
-    const detailHeight = this.config.masterDetail?.detailHeightPx ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
+    const detailHeight = this.resolveDefaultDetailHeight();
+    const allowColumnFilters = this.config.showColumnFilters === true;
     const pinnedLeft = new Set((this.config.pinnedLeftFields ?? []).map((f) => f.toLowerCase()));
     const pinnedRight = new Set((this.config.pinnedRightFields ?? []).map((f) => f.toLowerCase()));
 
@@ -675,7 +797,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       headerName: f.DisplayName,
       width: ColumnLayoutEngine.EstimateColumnWidth(f),
       sortable: f.Capabilities?.Sortable !== false,
-      filter: f.Capabilities?.Filterable !== false,
+      filter: allowColumnFilters && f.Capabilities?.Filterable !== false,
       ...(pinnedLeft.has(f.Name.toLowerCase()) ? { pinned: 'left' as const } : {}),
       ...(pinnedRight.has(f.Name.toLowerCase()) ? { pinned: 'right' as const } : {}),
       editable: Boolean(this.config.enableInlineEdit && f.IsEditable !== false),
@@ -687,7 +809,10 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       rowData: this.buildSortedRecords(this.GetFilteredRecords()).map((rec) => this.StripDeniedFields(rec)),
       rowHeight: baseRowHeight,
       isFullWidthRow: (params) => Boolean(params.rowNode.data?.__mjDetailForKey),
-      getRowHeight: (params) => (params.data?.__mjDetailForKey ? detailHeight : baseRowHeight),
+      getRowHeight: (params) =>
+        params.data?.__mjDetailForKey
+          ? (this.measuredDetailHeights.get(params.data.__mjDetailForKey) ?? detailHeight)
+          : baseRowHeight,
       fullWidthCellRenderer: 'mjDetailRowSlot',
     };
   }
@@ -719,6 +844,26 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return true;
   }
 
+  public override set Records(value: readonly DisplayRecord[]) {
+    super.Records = value;
+    this.pruneMeasuredDetailHeights(value);
+    this.applyAutoExpandIfNeeded();
+  }
+
+  public override get Records(): readonly DisplayRecord[] {
+    return super.Records;
+  }
+
+  public override Update(patch: Partial<MJGridControllerOptions>): void {
+    super.Update(patch);
+    if (patch.Records !== undefined) {
+      this.pruneMeasuredDetailHeights(patch.Records);
+    }
+    if (patch.Records !== undefined || patch.Config !== undefined) {
+      this.applyAutoExpandIfNeeded();
+    }
+  }
+
   /** Collapses a single master-detail row; cancelable via `BeforeRowExpand`. */
   public CollapseRow(rowKey: string): boolean {
     if (this.destroyed) return false;
@@ -727,6 +872,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const before = new BeforeRowExpandEventArgs(this, rowKey, false, record);
     if (!this.EmitBefore('BeforeRowExpand', before)) return false;
 
+    this.measuredDetailHeights.delete(rowKey);
     this.expandedKeys = new Set(Array.from(this.expandedKeys).filter((k) => !IdsEqual(k, rowKey)));
     if (this.IsMounted) this.Refresh();
     this.EmitAfter('AfterRowExpand', new AfterRowExpandEventArgs(this, rowKey, false, Array.from(this.expandedKeys)));
@@ -811,6 +957,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.agSearchClearEl = null;
     this.agBulkBarEl = null;
     this.agDensityButtons.clear();
+    this.measuredDetailHeights.clear();
     this.lastColumnSignature = '';
   }
 
@@ -850,7 +997,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
     const density = this.config.density ?? 'comfortable';
     const baseRowHeight = this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
-    const detailHeight = this.config.masterDetail?.detailHeightPx ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
+    const detailHeight = this.resolveDefaultDetailHeight();
 
     const fieldsByName = new Map<string, IDataFieldSchema>();
     for (const f of fields) fieldsByName.set(f.Name.toLowerCase(), f);
@@ -864,6 +1011,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       Slots: this.gridSlots,
       VisibleFields: fields,
       DetailRecords: detailRecords,
+      Depth: this.depth,
+      OnDetailHeightMeasured: (rowKey: string, heightPx: number) => this.recordMeasuredDetailHeight(rowKey, heightPx),
     };
     const pinnedBottomRowData = this.buildPinnedFooterRows(sorted, fields);
     const colSignature = this.buildColumnSignature(fields);
@@ -874,6 +1023,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     }
 
     this.agShellEl!.setAttribute('data-density', density);
+    this.agShellEl!.setAttribute('data-mj-depth', String(this.depth));
     this.updateAgToolbarChrome(sorted);
 
     if (!this.gridApi) {
@@ -908,7 +1058,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         defaultColDef: {
           resizable: true,
           sortable: true,
-          filter: true,
+          filter: false,
           minWidth: MIN_COLUMN_WIDTH_PX,
         },
         rowSelection: {
@@ -926,8 +1076,14 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           Boolean(params.rowNode.data?.__mjDetailForKey),
         fullWidthCellRenderer: MjDetailFullWidthRenderer,
         fullWidthCellRendererParams: () => ({ GridContext: this.agRendererContext }),
-        getRowHeight: (params: RowHeightParams<GridRowEnvelope>) =>
-          params.data?.__mjDetailForKey ? detailHeight : baseRowHeight,
+        getRowHeight: (params: RowHeightParams<GridRowEnvelope>) => {
+          const detailKey = params.data?.__mjDetailForKey;
+          if (detailKey) {
+            return this.measuredDetailHeights.get(detailKey) ?? this.resolveDefaultDetailHeight();
+          }
+          const currentDensity = this.config.density ?? 'comfortable';
+          return this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[currentDensity];
+        },
         onSelectionChanged: (ev: SelectionChangedEvent<GridRowEnvelope>) => this.handleAgSelectionChanged(ev),
         onSortChanged: (ev: SortChangedEvent<GridRowEnvelope>) => this.handleAgSortChanged(ev),
         onCellValueChanged: (ev: CellValueChangedEvent<GridRowEnvelope>) => this.handleAgCellValueChanged(ev),
@@ -940,6 +1096,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       try {
         this.gridApi = createGrid(this.agHostEl!, gridOptions);
         this.lastColumnSignature = colSignature;
+        this.lastShowColumnFilters = this.config.showColumnFilters === true;
         this.syncAgSelectionFromController();
       } finally {
         this.syncingAgSort = false;
@@ -952,8 +1109,13 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     this.syncingAgSelection = true;
     try {
       if (colSignature !== this.lastColumnSignature) {
+        const showFiltersNow = this.config.showColumnFilters === true;
         this.gridApi.setGridOption('columnDefs', this.buildAgColumnDefs(fields));
+        if (this.lastShowColumnFilters && !showFiltersNow) {
+          this.gridApi.setFilterModel(null);
+        }
         this.lastColumnSignature = colSignature;
+        this.lastShowColumnFilters = showFiltersNow;
       }
       this.gridApi.applyColumnState({
         state: this.sortField && this.sortDirection
@@ -1177,6 +1339,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       });
     }
 
+    const allowColumnFilters = this.config.showColumnFilters === true;
     for (const f of fields) {
       const isNumeric = f.DataType === 'number';
       const isSorted = this.sortField !== null && this.sortField.toLowerCase() === f.Name.toLowerCase();
@@ -1186,7 +1349,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
         headerName: f.DisplayName,
         width: ColumnLayoutEngine.EstimateColumnWidth(f),
         sortable: f.Capabilities?.Sortable !== false,
-        filter: f.Capabilities?.Filterable !== false,
+        filter: allowColumnFilters && f.Capabilities?.Filterable !== false,
         resizable: true,
         ...(isSorted && this.sortDirection ? { sort: this.sortDirection } : {}),
         ...(pinnedLeft.has(f.Name.toLowerCase()) ? { pinned: 'left' as const } : {}),
@@ -1252,9 +1415,60 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     return [footerRow];
   }
 
+  private applyAutoExpandIfNeeded(): void {
+    if (this.hasAutoExpanded || !this.rowExpandable || this.records.length === 0) {
+      return;
+    }
+    const configuredDepth = this.config.masterDetail?.defaultExpandedDepth;
+    if (typeof configuredDepth !== 'number' || configuredDepth <= 0) {
+      return;
+    }
+    const maxAllowedDepth = Math.min(
+      Math.floor(configuredDepth),
+      ClampMasterDetailMaxDepth(this.config.masterDetail?.maxDepth),
+      MAX_AUTO_EXPAND_DEPTH,
+    );
+    if (this.depth >= maxAllowedDepth) {
+      return;
+    }
+    this.hasAutoExpanded = true;
+    const rowLimit = this.config.masterDetail?.allowMultipleExpanded === false ? 1 : MAX_AUTO_EXPANDED_ROWS;
+    const autoKeys = this.records
+      .slice(0, rowLimit)
+      .map((rec, idx) => ResolveRecordKey(rec, this.keyField, idx));
+    this.expandedKeys = new Set(autoKeys);
+    if (this.IsMounted) {
+      this.Refresh();
+    }
+  }
+
+  private resolveDefaultDetailHeight(): number {
+    return this.config.masterDetail?.detailHeightPx ?? this.config.masterDetail?.detailHeight ?? DEFAULT_DETAIL_ROW_HEIGHT_PX;
+  }
+
+  private recordMeasuredDetailHeight(rowKey: string, heightPx: number): void {
+    if (!rowKey || !Number.isFinite(heightPx) || heightPx <= 0) return;
+    this.measuredDetailHeights.set(rowKey, heightPx);
+  }
+
+  /** Retain measured heights for rows still present so refreshes avoid collapsing expanded rows back to the default height. */
+  private pruneMeasuredDetailHeights(nextRecords: readonly DisplayRecord[]): void {
+    if (this.measuredDetailHeights.size === 0) return;
+    const activeKeys = new Set<string>();
+    for (let i = 0; i < nextRecords.length; i++) {
+      const rec = nextRecords[i]; if (rec) activeKeys.add(ResolveRecordKey(rec, this.keyField, i).toLowerCase());
+    }
+    for (const key of Array.from(this.measuredDetailHeights.keys())) {
+      if (!activeKeys.has(key.toLowerCase())) {
+        this.measuredDetailHeights.delete(key);
+      }
+    }
+  }
+
   private buildColumnSignature(fields: readonly IDataFieldSchema[]): string {
     return [
       this.rowExpandable ? 'exp' : 'noexp',
+      this.config.showColumnFilters === true ? 'flt' : 'noflt',
       this.config.enableInlineEdit ? 'edit' : 'ro',
       (this.config.pinnedLeftFields ?? []).join(','),
       (this.config.pinnedRightFields ?? []).join(','),
@@ -1666,6 +1880,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       role: 'gridcell',
       colspan: String(colSpan),
       class: 'mj-grid-detail-panel',
+      'data-mj-depth': String(Math.min(this.depth + 1, 3)),
       'data-mj-slot': 'detail-row',
     });
     const clean = this.StripDeniedFields(rec);

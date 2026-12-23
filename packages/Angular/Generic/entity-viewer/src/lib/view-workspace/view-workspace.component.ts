@@ -68,6 +68,10 @@ import {
   ViewTypeEngine,
 } from '../view-types';
 import { ViewSelectorComponent, ViewSelectedEvent, SaveViewRequestedEvent } from '../view-selector/view-selector.component';
+import {
+  HasSeenMasterDetailDiscovery,
+  OnMasterDetailDiscoverySeen,
+} from '../view-types/renderers/grid-view-prop-sheet.component';
 import { ViewConfigPanelComponent, ViewSaveEvent } from '../view-config-panel/view-config-panel.component';
 import { SharedViewAction } from '../shared-view-warning-dialog/shared-view-warning-dialog.component';
 import { DuplicateViewEvent } from '../duplicate-view-dialog/duplicate-view-dialog.component';
@@ -936,6 +940,19 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
    */
   public ShowFallbackExportButton: boolean = false;
 
+  private masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+  private unsubscribeDiscoverySeen: (() => void) | null = null;
+
+  /** True when viewing a Grid and the user has not yet seen the Master-Detail discovery callout. */
+  public get ShowMasterDetailDiscoveryDot(): boolean {
+    if (this.masterDetailDiscoverySeen) {
+      return false;
+    }
+    const activeKey = this.entityViewerRef?.ActiveViewTypeKey ?? null;
+    const isGridActive = activeKey === 'GridViewType' || activeKey === 'Grid';
+    return isGridActive;
+  }
+
   /** Recomputes {@link ShowFallbackExportButton} when the inner viewer resolves or switches view types. */
   public OnActiveViewTypeResolved(): void {
     const next = !!this.entityViewerRef && !this.entityViewerRef.ActiveViewTypeHasOwnExport;
@@ -1121,6 +1138,11 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
 
   /** Initializes the workspace and loads the per-user default grid state and layout preferences. */
   ngOnInit(): void {
+    this.masterDetailDiscoverySeen = HasSeenMasterDetailDiscovery();
+    this.unsubscribeDiscoverySeen = OnMasterDetailDiscoverySeen(() => {
+      this.masterDetailDiscoverySeen = true;
+      this.cdr.markForCheck();
+    });
     this._initialized = true;
     this.loadPersonalAutoSavePreference();
     const prefs = ReadDataExplorerLayoutPrefs();
@@ -1139,6 +1161,8 @@ export class ViewWorkspaceComponent extends BaseAngularComponent implements OnIn
   }
 
   ngOnDestroy(): void {
+    this.unsubscribeDiscoverySeen?.();
+    this.unsubscribeDiscoverySeen = null;
     this.cancelPendingPersonalAutoSave();
     this.clearJustAskUpdatingState();
     this.destroyCustomDrawerDriver();

@@ -71,6 +71,7 @@ const INTERNAL_LABEL_FIELD = 'Name'; // Label field resolved by MJClusterScatter
  */
 @Component({
   selector: 'mj-cluster-scatter-canvas',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-cluster-scatter-canvas' },
   standalone: true,
   template: `<div #l1Host class="mj-ng-l1-host"></div>`,
   styles: [

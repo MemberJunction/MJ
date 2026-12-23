@@ -105,6 +105,7 @@ let nextInstanceId = 1;
  */
 @Component({
     selector: 'mj-gantt-chart',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-gantt-chart' },
     standalone: true,
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `<div #l1Host class="mj-ng-l1-host" [style.height]="Height"></div>`,

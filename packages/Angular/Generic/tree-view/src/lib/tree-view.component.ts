@@ -56,6 +56,7 @@ const DEFAULT_INDENT_SIZE_PX = 20; // Default tree nesting indent width in px
  */
 @Component({
   selector: 'mj-tree-view',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-tree-view' },
   standalone: true,
   imports: [NgTemplateOutlet],
   templateUrl: './tree-view.component.html',

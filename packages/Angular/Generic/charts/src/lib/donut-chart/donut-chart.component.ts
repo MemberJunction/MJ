@@ -12,6 +12,7 @@ const DEFAULT_INNER_RADIUS_RATIO = 0.62; // Default donut cutout ratio (0 render
  */
 @Component({
     selector: 'mj-donut-chart',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-donut-chart' },
     standalone: true,
     template: L1_CHART_HOST_TEMPLATE,
     styles: L1_CHART_HOST_STYLES,

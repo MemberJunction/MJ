@@ -47,6 +47,7 @@ const COMMON_EVENTS = [
 export const DEFAULT_GRID_CONFIG: Readonly<GridViewConfigSpec> = {
   density: 'comfortable',
   showToolbar: true,
+  showColumnFilters: false,
   showPager: true,
   pageSize: 50,
   rowHeight: 40,

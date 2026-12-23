@@ -78,6 +78,7 @@ function createEmptyProjection(): PivotTableProjection {
 @Component({
   standalone: true,
   selector: 'mj-pivot',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-pivot' },
   templateUrl: './pivot.component.html',
   styleUrls: ['./pivot.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,

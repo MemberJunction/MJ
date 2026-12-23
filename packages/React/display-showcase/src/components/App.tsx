@@ -423,6 +423,7 @@ export function App(props: AppProps) {
           Rows={effectiveRows}
           Schema={effectiveSchema}
           ViewConfig={activeViewConfig}
+          Provider={provider}
           CancelBeforeEvents={cancelBeforeEvents}
           OnRecordEvent={handleRecordEvent}
         />
@@ -431,7 +432,7 @@ export function App(props: AppProps) {
   };
 
   return (
-    <div className="showcase-app" data-theme={theme}>
+    <div className="showcase-app" data-theme={theme} data-mj-ui-layer="L5" data-mj-ui-name="React Display Showcase">
       <HeaderBar
         Status={status}
         MJAPIBaseUrl={settings.BaseUrl}
