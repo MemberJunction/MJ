@@ -1,5 +1,26 @@
 # @memberjunction/integration-engine
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/integration-engine-base@6.1.14
+  - @memberjunction/integration-pk-classifier@6.1.14
+  - @memberjunction/integration-progress-artifacts@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

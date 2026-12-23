@@ -1,5 +1,7 @@
 # @memberjunction/config
 
+## 6.1.14
+
 ## 6.1.13
 
 ## 6.1.12

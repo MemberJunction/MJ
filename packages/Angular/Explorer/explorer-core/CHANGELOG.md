@@ -1,5 +1,73 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 6.1.14
+
+### Patch Changes
+
+- a70b946: Fix browser tab hang after saving an existing entity record. Adds `TabContainerComponent.IsSameRecordId()`, which treats a bare id and its `ID|<uuid>` URL-segment form as the same record and compares case-insensitively, and uses it in both `reloadRecordsTabIfResourceChanged()` (records region) and `syncTabsWithConfiguration()` (main layout) instead of raw string inequality, so the id rewritten by `ResourceRecordSaved()` no longer triggers an infinite detach/reattach microtask loop. `WorkspaceStateManager.UpdateTabTitle()` and `TabContainerComponent.updateTabTitleFromResource()` also short-circuit when the tab title is unchanged to avoid redundant workspace configuration emissions.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [a70b946]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/communication-types@6.1.14
+  - @memberjunction/ng-record-changes@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/graphql-dataprovider@6.1.14
+  - @memberjunction/ng-mj-livekit-room@6.1.14
+  - @memberjunction/ng-conversations@6.1.14
+  - @memberjunction/ng-base-application@6.1.14
+  - @memberjunction/ai-core-plus@6.1.14
+  - @memberjunction/ai-engine-base@6.1.14
+  - @memberjunction/ng-auth-services@6.1.14
+  - @memberjunction/ng-dashboards@6.1.14
+  - @memberjunction/ng-entity-form-dialog@6.1.14
+  - @memberjunction/ng-entity-permissions@6.1.14
+  - @memberjunction/ng-explorer-settings@6.1.14
+  - @memberjunction/ng-list-detail-grid@6.1.14
+  - @memberjunction/ng-shared@6.1.14
+  - @memberjunction/ng-ai-test-harness@6.1.14
+  - @memberjunction/ng-artifacts@6.1.14
+  - @memberjunction/ng-base-forms@6.1.14
+  - @memberjunction/ng-base-types@6.1.14
+  - @memberjunction/ng-composer@6.1.14
+  - @memberjunction/ng-container-directives@6.1.14
+  - @memberjunction/ng-dashboard-viewer@6.1.14
+  - @memberjunction/ng-entity-viewer@6.1.14
+  - @memberjunction/ng-feedback@6.1.14
+  - @memberjunction/ng-file-storage@6.1.14
+  - @memberjunction/ng-list-management@6.1.14
+  - @memberjunction/ng-notifications@6.1.14
+  - @memberjunction/ng-query-viewer@6.1.14
+  - @memberjunction/ng-react@6.1.14
+  - @memberjunction/ng-record-selector@6.1.14
+  - @memberjunction/ng-record-tags@6.1.14
+  - @memberjunction/ng-resource-permissions@6.1.14
+  - @memberjunction/ng-search@6.1.14
+  - @memberjunction/ng-shared-generic@6.1.14
+  - @memberjunction/ng-user-avatar@6.1.14
+  - @memberjunction/entity-communications-client@6.1.14
+  - @memberjunction/interactive-component-types@6.1.14
+  - @memberjunction/templates-base-types@6.1.14
+  - @memberjunction/ng-export-service@6.1.14
+  - @memberjunction/ng-generic-dialog@6.1.14
+  - @memberjunction/ng-markdown@6.1.14
+  - @memberjunction/ng-ui-components@6.1.14
+  - @memberjunction/ng-word-cloud@6.1.14
+  - @memberjunction/ng-pagination@6.1.14
+  - @memberjunction/lists-base@6.1.14
+  - @memberjunction/export-engine@6.1.14
+  - @memberjunction/theme-engine@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

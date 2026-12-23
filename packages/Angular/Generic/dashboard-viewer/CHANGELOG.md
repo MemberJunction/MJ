@@ -1,5 +1,31 @@
 # @memberjunction/ng-dashboard-viewer
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/ng-artifacts@6.1.14
+  - @memberjunction/ng-base-types@6.1.14
+  - @memberjunction/ng-entity-viewer@6.1.14
+  - @memberjunction/ng-map-view@6.1.14
+  - @memberjunction/ng-query-viewer@6.1.14
+  - @memberjunction/ng-shared-generic@6.1.14
+  - @memberjunction/ng-trees@6.1.14
+  - @memberjunction/ng-ui-components@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

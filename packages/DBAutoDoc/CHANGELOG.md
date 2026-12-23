@@ -1,5 +1,24 @@
 # @memberjunction/db-auto-doc
 
+## 6.1.14
+
+### Patch Changes
+
+- 6ce6293: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [cdd712c]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/server-bootstrap-lite@6.1.14
+  - @memberjunction/ai@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

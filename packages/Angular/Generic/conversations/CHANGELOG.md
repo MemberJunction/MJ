@@ -1,5 +1,52 @@
 # @memberjunction/ng-conversations
 
+## 6.1.14
+
+### Patch Changes
+
+- eb853b7: Security fix in conversation message saves.
+- 29884f6: Security fix in conversation access (view clauses). Client filters, sorts and aggregates that name the conversation or message base views directly are refused for every caller, including the system user, so server jobs that run saved views or ad-hoc SQL over these views need to read the entities with RunView instead. Conversation message search is limited to the user's conversations (owned or shared, as the conversation list shows them) and filters messages by those conversation IDs in batches. `ConversationEngine.GetVisibleConversationsFilter` returns the conversation list's filter for reuse.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/graphql-dataprovider@6.1.14
+  - @memberjunction/ai-core-plus@6.1.14
+  - @memberjunction/ai-agent-client@6.1.14
+  - @memberjunction/ai-engine-base@6.1.14
+  - @memberjunction/ng-testing@6.1.14
+  - @memberjunction/ng-artifacts@6.1.14
+  - @memberjunction/ng-base-types@6.1.14
+  - @memberjunction/ng-code-editor@6.1.14
+  - @memberjunction/ng-composer@6.1.14
+  - @memberjunction/ng-container-directives@6.1.14
+  - @memberjunction/ng-media-player@6.1.14
+  - @memberjunction/ng-notifications@6.1.14
+  - @memberjunction/ng-resource-permissions@6.1.14
+  - @memberjunction/ng-shared-generic@6.1.14
+  - @memberjunction/ng-task-graph-editor@6.1.14
+  - @memberjunction/ng-tasks@6.1.14
+  - @memberjunction/ng-user-routines@6.1.14
+  - @memberjunction/conversations-runtime@6.1.14
+  - @memberjunction/interactive-component-types@6.1.14
+  - @memberjunction/ai@6.1.14
+  - @memberjunction/ai-realtime-client@6.1.14
+  - @memberjunction/ng-agent-client@6.1.14
+  - @memberjunction/ng-whiteboard@6.1.14
+  - @memberjunction/ng-forms@6.1.14
+  - @memberjunction/ng-markdown@6.1.14
+  - @memberjunction/ng-ui-components@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

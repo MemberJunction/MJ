@@ -1,5 +1,29 @@
 # Change Log - @memberjunction/entity-communications-server
 
+## 6.1.14
+
+### Patch Changes
+
+- 0c03e98: Security fix in entity communications.
+- 4b5b31c: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [0c03e98]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/communication-types@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/communication-engine@6.1.14
+  - @memberjunction/entity-communications-base@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

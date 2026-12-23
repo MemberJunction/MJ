@@ -1,5 +1,24 @@
 # @memberjunction/ng-base-application
 
+## 6.1.14
+
+### Patch Changes
+
+- a70b946: Fix browser tab hang after saving an existing entity record. Adds `TabContainerComponent.IsSameRecordId()`, which treats a bare id and its `ID|<uuid>` URL-segment form as the same record and compares case-insensitively, and uses it in both `reloadRecordsTabIfResourceChanged()` (records region) and `syncTabsWithConfiguration()` (main layout) instead of raw string inequality, so the id rewritten by `ResourceRecordSaved()` no longer triggers an infinite detach/reattach microtask loop. `WorkspaceStateManager.UpdateTabTitle()` and `TabContainerComponent.updateTabTitleFromResource()` also short-circuit when the tab title is unchanged to avoid redundant workspace configuration emissions.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

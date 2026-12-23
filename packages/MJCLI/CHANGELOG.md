@@ -1,5 +1,48 @@
 # Change Log - @memberjunction/cli
 
+## 6.1.14
+
+### Patch Changes
+
+- 39800b9: Security: `figlet` is raised to `^1.11.3`, which fixes CVE-2026-96780.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [7acf386]
+- Updated dependencies [75f7ec9]
+- Updated dependencies [3765ef3]
+- Updated dependencies [29884f6]
+- Updated dependencies [cdd712c]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [0d0b32e]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/generic-database-provider@6.1.14
+  - @memberjunction/sqlserver-dataprovider@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/server-bootstrap-lite@6.1.14
+  - @memberjunction/open-app-engine@6.1.14
+  - @memberjunction/codegen-lib@6.1.14
+  - @memberjunction/db-auto-doc@6.1.14
+  - @memberjunction/metadata-sync@6.1.14
+  - @memberjunction/ai-cli@6.1.14
+  - @memberjunction/aiengine@6.1.14
+  - @memberjunction/query-gen@6.1.14
+  - @memberjunction/testing-cli@6.1.14
+  - @memberjunction/cli-core@6.1.14
+  - @memberjunction/sql-converter@6.1.14
+  - @memberjunction/config@6.1.14
+  - @memberjunction/dynamic-packages@6.1.14
+  - @memberjunction/installer@6.1.14
+  - @memberjunction/sqlglot-ts@6.1.14
+  - @memberjunction/standards@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

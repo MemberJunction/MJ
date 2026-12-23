@@ -1,5 +1,158 @@
 # @memberjunction/server-bootstrap
 
+## 6.1.14
+
+### Patch Changes
+
+- cdd712c: Security fix in task saves (follow-up).
+  - New `MJTaskTypeEntityServer` (`MJ: Task Types`). The `AI Workflow` task type can only be renamed or deleted by the system user, and only the system user can rename another task type to that name. Creating it, and every other task type, are unchanged. The task-type lookup in `MJTaskEntityServer` now reads past the cache.
+  - New `MJTaskDependencyEntityServer` (`MJ: Task Dependencies`). A dependency whose task is a workflow or workflow step can only be created, changed or deleted through the task graph. Dependencies of other tasks are unchanged.
+  - `MJTaskEntityServer` now refuses deleting a workflow or workflow step outside the task graph. `@memberjunction/task-graph` exports `DeleteAsTaskGraph`, the delete counterpart of `SaveAsTaskGraph`, and the integration checks' teardowns use it.
+  - `MJAIAgentRequestEntityServer`: a request naming a workflow step (`OriginatingTaskID`) can only be created through the task graph, and `OriginatingTaskID` cannot change once a request exists. Outside the task graph, such a request can only be changed by the user it is for (or an Owner-type user), its `Request` and `ResponseSchema` cannot change, `Response` and `ResponseData` are written only by the save that answers it, and its answer cannot change once given.
+  - The task-graph service saves its dependency edges, and the service and dispatcher save their requests, inside `SaveAsTaskGraph`.
+  - `@memberjunction/server` always loads the stored row before an update of `MJ: Task Dependencies`, `MJ: Task Types` or `MJ: AI Agent Requests`. The server class-registration manifests are regenerated to include the two new classes.
+
+- 40a23fe: Security fix in task saves.
+  - New `MJTaskEntityServer` (`MJ: Tasks`). Workflows and workflow steps can only be created through the task graph: creating one, adding a child to a workflow, or turning a task into either with an ordinary save is refused. Any child of a workflow counts as a step, whatever its type, and a task cannot be saved under a parent the saving user cannot read.
+  - The task graph's fields can only be changed through the task graph. On a step: `InputPayload`, `OutputPayload`, `Name`, `Description`, `Status`, `UserID`, `StepType`, `ActionID`, `AgentID`, `PromptID`, `ParentID`, `TypeID` and `Configuration` (apart from its `layout` key). On a workflow: `InputPayload`, `OutputPayload`, `AgentRunID`, `AgentID`, `UserID`, `ConversationDetailID`, `TypeID`, `EnvironmentID`, `StepType`, `ParentID` and `Configuration`. This applies to every user, Owner-type and system users included. Other fields, and tasks outside workflows, are unchanged.
+  - Completing a Human step: in a workflow started by an agent, the assignee answers the request in their inbox, as before. In a workflow with no agent (for example one submitted with `TaskGraph.Submit`), the assignee may still save their own Pending Human step as `Complete` or `Failed` with an output; none of the other step fields above may change in that save.
+  - Server code that creates or changes workflow rows must save them with `SaveAsTaskGraph` from `@memberjunction/task-graph`, as the task graph and the integration checks now do. `@memberjunction/ai-core-plus` exports `TASK_GRAPH_WORKFLOW_TYPE_NAME` and `TASK_GRAPH_WRITE_SCOPE_STORE_KEY`. The server class-registration manifests are regenerated to include `MJTaskEntityServer`.
+  - `@memberjunction/server` always loads the stored `MJ: Tasks` row before an update.
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [29ab4b1]
+- Updated dependencies [0c03e98]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [7acf386]
+- Updated dependencies [75f7ec9]
+- Updated dependencies [3765ef3]
+- Updated dependencies [29884f6]
+- Updated dependencies [cdd712c]
+- Updated dependencies [0ec3e9b]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/actions-base@6.1.14
+  - @memberjunction/communication-types@6.1.14
+  - @memberjunction/core-entities-server@6.1.14
+  - @memberjunction/encryption@6.1.14
+  - @memberjunction/server@6.1.14
+  - @memberjunction/ai-agent-harness@6.1.14
+  - @memberjunction/generic-database-provider@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/core-actions@6.1.14
+  - @memberjunction/actions@6.1.14
+  - @memberjunction/ai-agent-manager@6.1.14
+  - @memberjunction/ai-agents@6.1.14
+  - @memberjunction/record-comparison@6.1.14
+  - @memberjunction/scheduling-actions@6.1.14
+  - @memberjunction/templates@6.1.14
+  - @memberjunction/entity-communications-base@6.1.14
+  - @memberjunction/task-graph@6.1.14
+  - @memberjunction/ai-core-plus@6.1.14
+  - @memberjunction/ai-prompts@6.1.14
+  - @memberjunction/codegen-lib@6.1.14
+  - @memberjunction/queue@6.1.14
+  - @memberjunction/scheduling-engine@6.1.14
+  - @memberjunction/ai-engine-base@6.1.14
+  - @memberjunction/database-designer-actions@6.1.14
+  - @memberjunction/database-designer-core@6.1.14
+  - @memberjunction/ai-form-builder@6.1.14
+  - @memberjunction/tag-engine-base@6.1.14
+  - @memberjunction/computer-use-engine@6.1.14
+  - @memberjunction/predictive-studio@6.1.14
+  - @memberjunction/ai-recommendations-rex@6.1.14
+  - @memberjunction/ai-bridge-livekit@6.1.14
+  - @memberjunction/ai-bridge-ringcentral@6.1.14
+  - @memberjunction/ai-bridge-teams@6.1.14
+  - @memberjunction/ai-bridge-twilio@6.1.14
+  - @memberjunction/ai-bridge-vonage@6.1.14
+  - @memberjunction/ai-bridge-server@6.1.14
+  - @memberjunction/remote-browser-selfhost@6.1.14
+  - @memberjunction/remote-browser-server@6.1.14
+  - @memberjunction/ai-reranker@6.1.14
+  - @memberjunction/ai-segmentation@6.1.14
+  - @memberjunction/ai-vector-dupe@6.1.14
+  - @memberjunction/ai-vectors-memory@6.1.14
+  - @memberjunction/ai-vectors-pinecone@6.1.14
+  - @memberjunction/ai-vectors-qdrant@6.1.14
+  - @memberjunction/ai-vectors-sqlserver@6.1.14
+  - @memberjunction/ai-vectors-pgvector@6.1.14
+  - @memberjunction/actions-apollo@6.1.14
+  - @memberjunction/actions-bizapps-accounting@6.1.14
+  - @memberjunction/actions-bizapps-crm@6.1.14
+  - @memberjunction/actions-bizapps-formbuilders@6.1.14
+  - @memberjunction/actions-bizapps-lms@6.1.14
+  - @memberjunction/actions-bizapps-social@6.1.14
+  - @memberjunction/actions-content-autotag@6.1.14
+  - @memberjunction/action-runtime-host@6.1.14
+  - @memberjunction/archiving-action@6.1.14
+  - @memberjunction/archiving-engine@6.1.14
+  - @memberjunction/auth-providers@6.1.14
+  - @memberjunction/communication-ms-graph@6.1.14
+  - @memberjunction/communication-sendgrid@6.1.14
+  - @memberjunction/content-autotagging@6.1.14
+  - @memberjunction/doc-utils@6.1.14
+  - @memberjunction/external-data-sources@6.1.14
+  - @memberjunction/external-data-source-databricks@6.1.14
+  - @memberjunction/external-data-source-mongodb@6.1.14
+  - @memberjunction/external-data-source-mysql@6.1.14
+  - @memberjunction/external-data-source-oracle@6.1.14
+  - @memberjunction/external-data-source-postgres@6.1.14
+  - @memberjunction/external-data-source-sqlserver@6.1.14
+  - @memberjunction/external-data-source-snowflake@6.1.14
+  - @memberjunction/integration-actions@6.1.14
+  - @memberjunction/integration-engine@6.1.14
+  - @memberjunction/data-context-server@6.1.14
+  - @memberjunction/storage@6.1.14
+  - @memberjunction/messaging-adapters@6.1.14
+  - @memberjunction/react-linter@6.1.14
+  - @memberjunction/record-set-processor@6.1.14
+  - @memberjunction/scheduling-engine-base@6.1.14
+  - @memberjunction/search-engine@6.1.14
+  - @memberjunction/server-extensions-core@6.1.14
+  - @memberjunction/testing-engine@6.1.14
+  - @memberjunction/testing-integration@6.1.14
+  - @memberjunction/esignature@6.1.14
+  - @memberjunction/geo-core@6.1.14
+  - @memberjunction/ai-anthropic@6.1.14
+  - @memberjunction/ai-assemblyai@6.1.14
+  - @memberjunction/ai-azure@6.1.14
+  - @memberjunction/ai-bedrock@6.1.14
+  - @memberjunction/ai-betty-bot@6.1.14
+  - @memberjunction/ai-blackforestlabs@6.1.14
+  - @memberjunction/ai-cerebras@6.1.14
+  - @memberjunction/ai-cohere@6.1.14
+  - @memberjunction/ai-elevenlabs@6.1.14
+  - @memberjunction/ai-fireworks@6.1.14
+  - @memberjunction/ai-gemini@6.1.14
+  - @memberjunction/ai-groq@6.1.14
+  - @memberjunction/ai-heygen@6.1.14
+  - @memberjunction/ai-huggingface@6.1.14
+  - @memberjunction/ai-inception@6.1.14
+  - @memberjunction/ai-inworld@6.1.14
+  - @memberjunction/ai-lmstudio@6.1.14
+  - @memberjunction/ai-llamacpp@6.1.14
+  - @memberjunction/ai-local-embeddings@6.1.14
+  - @memberjunction/ai-minimax@6.1.14
+  - @memberjunction/ai-mistral@6.1.14
+  - @memberjunction/ai-ollama@6.1.14
+  - @memberjunction/ai-openai@6.1.14
+  - @memberjunction/ai-openrouter@6.1.14
+  - @memberjunction/ai-vertex@6.1.14
+  - @memberjunction/ai-zhipu@6.1.14
+  - @memberjunction/ai-xai@6.1.14
+  - @memberjunction/esignature-docusign@6.1.14
+  - @memberjunction/esignature-dropboxsign@6.1.14
+  - @memberjunction/esignature-pandadoc@6.1.14
+  - @memberjunction/ai-provider-bundle@6.1.14
+  - @memberjunction/dynamic-packages@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

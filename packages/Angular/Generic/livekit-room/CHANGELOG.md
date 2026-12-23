@@ -1,5 +1,13 @@
 # @memberjunction/ng-livekit-room
 
+## 6.1.14
+
+### Patch Changes
+
+- @memberjunction/ng-whiteboard@6.1.14
+- @memberjunction/livekit-room-core@6.1.14
+- @memberjunction/ng-ui-components@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

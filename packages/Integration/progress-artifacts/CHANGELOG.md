@@ -1,5 +1,13 @@
 # @memberjunction/integration-progress-artifacts
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [7d957d7]
+- Updated dependencies [6ce6293]
+  - @memberjunction/global@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

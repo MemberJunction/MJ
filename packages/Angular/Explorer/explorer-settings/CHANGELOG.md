@@ -1,5 +1,39 @@
 # Change Log - @memberjunction/ng-explorer-settings
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [a70b946]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/graphql-dataprovider@6.1.14
+  - @memberjunction/ng-base-application@6.1.14
+  - @memberjunction/ng-entity-form-dialog@6.1.14
+  - @memberjunction/ng-entity-permissions@6.1.14
+  - @memberjunction/ng-shared@6.1.14
+  - @memberjunction/ng-simple-record-list@6.1.14
+  - @memberjunction/ng-base-forms@6.1.14
+  - @memberjunction/ng-base-types@6.1.14
+  - @memberjunction/ng-code-editor@6.1.14
+  - @memberjunction/ng-join-grid@6.1.14
+  - @memberjunction/ng-notifications@6.1.14
+  - @memberjunction/ng-shared-generic@6.1.14
+  - @memberjunction/ng-user-avatar@6.1.14
+  - @memberjunction/ng-tabstrip@6.1.14
+  - @memberjunction/ng-ui-components@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/testing-integration",
   "type": "module",
-  "version": "6.1.13",
+  "version": "6.1.14",
   "description": "MemberJunction Integration Test bootstrap library, IntegrationCheck registry, and IntegrationTestDriver. Installs an instrumented LocalCacheManager as the first caller and owns its process.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,22 +17,22 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@memberjunction/core": "6.1.13",
-    "@memberjunction/dynamic-packages": "6.1.13",
-    "@memberjunction/core-entities": "6.1.13",
-    "@memberjunction/global": "6.1.13",
-    "@memberjunction/testing-engine": "6.1.13",
-    "@memberjunction/testing-engine-base": "6.1.13",
-    "@memberjunction/generic-database-provider": "6.1.13",
-    "@memberjunction/sqlserver-dataprovider": "6.1.13",
-    "@memberjunction/graphql-dataprovider": "6.1.13",
-    "@memberjunction/server-bootstrap-lite": "6.1.13",
+    "@memberjunction/core": "6.1.14",
+    "@memberjunction/dynamic-packages": "6.1.14",
+    "@memberjunction/core-entities": "6.1.14",
+    "@memberjunction/global": "6.1.14",
+    "@memberjunction/testing-engine": "6.1.14",
+    "@memberjunction/testing-engine-base": "6.1.14",
+    "@memberjunction/generic-database-provider": "6.1.14",
+    "@memberjunction/sqlserver-dataprovider": "6.1.14",
+    "@memberjunction/graphql-dataprovider": "6.1.14",
+    "@memberjunction/server-bootstrap-lite": "6.1.14",
     "cosmiconfig": "9.0.0",
     "dotenv": "17.2.4",
     "mssql": "^12.2.0"
   },
   "optionalDependencies": {
-    "@memberjunction/postgresql-dataprovider": "6.1.13"
+    "@memberjunction/postgresql-dataprovider": "6.1.14"
   },
   "devDependencies": {
     "typescript": "^5.9.3",

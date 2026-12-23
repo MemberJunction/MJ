@@ -1,5 +1,32 @@
 # @memberjunction/notifications
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [0c03e98]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [7acf386]
+- Updated dependencies [75f7ec9]
+- Updated dependencies [3765ef3]
+- Updated dependencies [29884f6]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/communication-types@6.1.14
+  - @memberjunction/generic-database-provider@6.1.14
+  - @memberjunction/sqlserver-dataprovider@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/templates@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/communication-engine@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

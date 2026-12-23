@@ -1,5 +1,41 @@
 # @memberjunction/metadata-sync
 
+## 6.1.14
+
+### Patch Changes
+
+- 6ce6293: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [29ab4b1]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [7acf386]
+- Updated dependencies [75f7ec9]
+- Updated dependencies [3765ef3]
+- Updated dependencies [29884f6]
+- Updated dependencies [d6d2f70]
+- Updated dependencies [cdd712c]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/core-entities-server@6.1.14
+  - @memberjunction/generic-database-provider@6.1.14
+  - @memberjunction/sqlserver-dataprovider@6.1.14
+  - @memberjunction/postgresql-dataprovider@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/graphql-dataprovider@6.1.14
+  - @memberjunction/sql-dialect@6.1.14
+  - @memberjunction/server-bootstrap-lite@6.1.14
+  - @memberjunction/cli-core@6.1.14
+  - @memberjunction/config@6.1.14
+  - @memberjunction/network-utils@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

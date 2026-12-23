@@ -1,5 +1,46 @@
 # @memberjunction/ng-bootstrap
 
+## 6.1.14
+
+### Patch Changes
+
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [0c03e98]
+- Updated dependencies [a70b946]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [29884f6]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/actions-base@6.1.14
+  - @memberjunction/communication-types@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/graphql-dataprovider@6.1.14
+  - @memberjunction/ng-conversations@6.1.14
+  - @memberjunction/entity-communications-base@6.1.14
+  - @memberjunction/ng-explorer-core@6.1.14
+  - @memberjunction/ai-core-plus@6.1.14
+  - @memberjunction/ai-engine-base@6.1.14
+  - @memberjunction/tag-engine-base@6.1.14
+  - @memberjunction/ai-vectors-memory@6.1.14
+  - @memberjunction/ng-auth-services@6.1.14
+  - @memberjunction/ng-core-entity-forms@6.1.14
+  - @memberjunction/ng-dashboards@6.1.14
+  - @memberjunction/ng-explorer-settings@6.1.14
+  - @memberjunction/ng-shared@6.1.14
+  - @memberjunction/ng-artifacts@6.1.14
+  - @memberjunction/ng-clustering@6.1.14
+  - @memberjunction/ng-dashboard-viewer@6.1.14
+  - @memberjunction/ng-entity-action-ux@6.1.14
+  - @memberjunction/ng-entity-viewer@6.1.14
+  - @memberjunction/ng-file-storage@6.1.14
+  - @memberjunction/ai-realtime-client@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes

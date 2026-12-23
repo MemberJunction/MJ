@@ -1,5 +1,65 @@
 # @memberjunction/ai-mcp-server
 
+## 6.1.14
+
+### Patch Changes
+
+- bb1ac0b: Security fix in secret value handling (#6781).
+  - Record Changes store the encrypted-value sentinel for fields marked for encryption, in the change JSON, the change description and create and update snapshots; a delete snapshot keeps the stored ciphertext. Reads of Record Changes mask unencrypted values of encrypted fields, and the restore preview skips masked fields. Enable Field Encryption also scrubs earlier plaintext values of the field from Record Changes.
+  - A save never stores the sentinel: an update keeps the stored value and a create stores null. An update always passes the primary key to the update procedure.
+  - GraphQL reads send a value of an encrypted field that is not yet encrypted only when the field allows decryption in the API; otherwise they send its ciphertext (when configured) or the sentinel.
+  - Security fix in the REST entity and view endpoints, the MCP entity tools and A2A entity operations. REST view endpoints return plain rows.
+  - Security fix in GraphQL cached view reads, the GraphQL delete response and transaction group results, and in Record Changes reads by saved view.
+  - Aggregates and ad-hoc SQL over `MJ: Record Changes` are refused for non-system callers; read change history with RunView.
+  - Action Execution Logs do not store the values of secret-named parameters or of secret-named keys inside object parameters.
+  - A message marked `ContainsSecrets` is logged without its body; magic-link invites and identity-claim emails set it.
+  - Agent harness runs read granted credentials through the credential engine.
+  - Metadata (and the line migration `V202611161610`) encrypts the MCP server OAuth client secret, the OAuth client registration secret, access token and registration response, and MCP connection environment variables. The UI role no longer reads Credentials, O Auth Client Registrations or Communication Logs, and reads only its own Action Execution Logs.
+
+- 4b5b31c: When a view query fails, the GraphQL RunView resolvers (RunViewByName, RunViewByID, RunDynamicView, RunViews, RunViewsWithCacheCheck), the REST view endpoints, the MCP server's view tools, the A2A server's entity query and the entity communication recipient view now return a fixed message, whether the provider returns the failure or throws it. The provider's message is written to the server log. A field-level security refusal keeps its own message: the provider now marks a refusal it returns in a batch or cache-check result (`MarkFieldSecurityRefusal` / `IsFieldSecurityRefusal` in `@memberjunction/core`) so the fixed message does not replace it.
+- 7c19c69: Security fix in the MCP and A2A view tools: a caller's filter and sort get the same checks the GraphQL and REST view routes apply.
+- 75f7ec9: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- 770d7b5: Security fix in the MCP agent run tools.
+- bb8c4f4: Security fix in the MCP agent run tools (step data): the step data tool now returns its data in the response.
+- Updated dependencies [bb1ac0b]
+- Updated dependencies [2491d68]
+- Updated dependencies [7d957d7]
+- Updated dependencies [0844834]
+- Updated dependencies [eb853b7]
+- Updated dependencies [eb8a961]
+- Updated dependencies [0c03e98]
+- Updated dependencies [4b5b31c]
+- Updated dependencies [7acf386]
+- Updated dependencies [75f7ec9]
+- Updated dependencies [3765ef3]
+- Updated dependencies [29884f6]
+- Updated dependencies [cdd712c]
+- Updated dependencies [40a23fe]
+- Updated dependencies [954c743]
+- Updated dependencies [6ce6293]
+  - @memberjunction/core@6.1.14
+  - @memberjunction/actions-base@6.1.14
+  - @memberjunction/encryption@6.1.14
+  - @memberjunction/server@6.1.14
+  - @memberjunction/generic-database-provider@6.1.14
+  - @memberjunction/sqlserver-dataprovider@6.1.14
+  - @memberjunction/core-entities@6.1.14
+  - @memberjunction/actions@6.1.14
+  - @memberjunction/ai-agent-manager@6.1.14
+  - @memberjunction/ai-agents@6.1.14
+  - @memberjunction/global@6.1.14
+  - @memberjunction/server-bootstrap-lite@6.1.14
+  - @memberjunction/ai-core-plus@6.1.14
+  - @memberjunction/ai-prompts@6.1.14
+  - @memberjunction/aiengine@6.1.14
+  - @memberjunction/api-keys@6.1.14
+  - @memberjunction/auth-providers@6.1.14
+  - @memberjunction/credentials@6.1.14
+  - @memberjunction/ai@6.1.14
+  - @memberjunction/ai-provider-bundle@6.1.14
+  - @memberjunction/config@6.1.14
+  - @memberjunction/dynamic-packages@6.1.14
+
 ## 6.1.13
 
 ### Patch Changes
