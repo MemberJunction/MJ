@@ -733,4 +733,39 @@ describe('TaskGraphAgentRunner security envelope (S1, S2, S7)', () => {
             }),
         ]);
     });
+
+    it('preserves array and primitive payloads as-is even when an artifact is persisted', async () => {
+        processAgentArtifacts.mockResolvedValueOnce({
+            artifactId: 'art-list-1',
+            versionId: 'ver-list-1',
+            versionNumber: 1,
+        });
+        runAgent.mockResolvedValueOnce({
+            success: true,
+            payload: [{ id: 1, name: 'Alpha' }, { id: 2, name: 'Beta' }],
+            agentRun: { ID: 'step-run-list-1', Message: 'Returned rows.' },
+        });
+
+        const params = makeParams();
+        const originalGetEntity = params.Provider.GetEntityObject as ReturnType<typeof vi.fn>;
+        params.Provider.GetEntityObject = vi.fn().mockImplementation(async (entityName: string, user: UserInfo) => {
+            if (entityName === 'MJ: Tasks') {
+                return {
+                    ID: 'task-list-1',
+                    Name: 'Fetch Rows',
+                    Description: 'Return array payload',
+                    ConversationDetailID: 'detail-conv-1',
+                    ParentID: null,
+                    Load: vi.fn().mockResolvedValue(true),
+                };
+            }
+            return originalGetEntity(entityName, user);
+        });
+
+        const outcome = await new TaskGraphAgentRunner().RunAgentForTask(params);
+
+        expect(outcome.Success).toBe(true);
+        expect(Array.isArray(outcome.Output)).toBe(true);
+        expect(outcome.Output).toEqual([{ id: 1, name: 'Alpha' }, { id: 2, name: 'Beta' }]);
+    });
 });

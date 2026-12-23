@@ -120,11 +120,18 @@ describe('QueryViewerComponent (DOM)', () => {
     expect(actionBtns(render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1' })).length).toBeGreaterThanOrEqual(2);
   });
 
-  it('hides the query header when ShowHeader is false and the query has no parameters', () => {
-    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ExecutionTimeMs: 42 });
+  it('hides the query header when ShowHeader and ShowExecutionMetadata are false and the query has no parameters', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ShowExecutionMetadata: false, ExecutionTimeMs: 42 });
     expect(query(f, '.query-header')).toBeNull();
     expect(query(f, '.query-name')).toBeNull();
     expect(query(f, '.execution-stats')).toBeNull();
+  });
+
+  it('shows compact execution timing stats when ShowHeader is false and ShowExecutionMetadata is true', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ShowExecutionMetadata: true, ExecutionTimeMs: 42 });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    expect(text(f, '.execution-stats')).toContain('42ms');
   });
 
   it('shows only a compact parameters bar without the title when ShowHeader is false and the query has parameters', () => {

@@ -567,7 +567,7 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                 }
                 return enriched;
             }
-            return createdArtifacts.length > 0 ? { value: r.payload, ...artifactFields } : r.payload;
+            return r.payload;
         }
         if (runMessage || createdArtifacts.length > 0) {
             return isChatStop

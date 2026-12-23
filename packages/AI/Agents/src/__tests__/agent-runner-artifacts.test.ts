@@ -408,7 +408,7 @@ describe('AgentRunner.ProcessAgentArtifacts — conversationDetailId-optional wi
         );
 
         expect(info).toEqual({ artifactId: 'art-chart-1', versionId: 'ver-chart-1', versionNumber: 1 });
-        expect(String(artifact.TypeID).toLowerCase()).toBe('c4a7e1b2-8d3f-4a9e-b12c-6f8e3d9a0c11');
+        expect(String(artifact.TypeID).toLowerCase()).toBe('17719c80-c816-4641-a729-f8a31915a3f5');
         const parsed = JSON.parse(String(version.Content));
         expect(parsed.engine).toBe('echarts');
         expect(parsed.title).toBe('MJ: Actions by Category');

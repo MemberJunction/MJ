@@ -303,8 +303,12 @@ export class SVGUtils {
         width = Math.max(100, width);
         height = Math.max(100, height);
 
-        svg.setAttribute('width', String(width));
-        svg.setAttribute('height', String(height));
+        if (!svg.getAttribute('width')) {
+            svg.setAttribute('width', String(width));
+        }
+        if (!svg.getAttribute('height')) {
+            svg.setAttribute('height', String(height));
+        }
         svg.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
 
         if (title) {

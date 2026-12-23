@@ -63,7 +63,7 @@ Add the final infographic SVG to the payload via `payloadChangeRequest`.
   }
 }
 ```
-Use **Create Interactive Chart** by default whenever asked for a single chart or dashboard chart panel.
+Use **Create Interactive Chart** by default whenever asked for a single standalone interactive chart or dashboard chart panel. When a caller explicitly requests static SVG, an SVG to embed inside an HTML report/document, or a multi-panel infographic, return `infographic.svg` via the SVG actions (`Create SVG Chart` / `Create SVG Infographic`) instead.
 
 ### 0b. Render Architecture Diagram (Preferred for Workflows, Process Flows, Request Flows, Sequences, Lifecycles, & Dataflows)
 **Best for**: Multi-step process flows, multi-agent request flows, architecture pipelines, swimlane workflows, state lifecycles, sequence diagrams, and dataflow diagrams. Produces an interactive, auto-sized, dark/light theme-aware MJ SVG (`data-mj-diagram="1"`) with click-to-inspect details and upstream/downstream path highlighting — never clipped and never trapped in a white box in dark mode!

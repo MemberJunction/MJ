@@ -21,7 +21,7 @@
     ],
     "fields": {
       "Name": "Execute Agent",
-      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Persists and returns any artifacts created by the agent (ArtifactID, ArtifactVersionNumber, CreatedArtifacts) along with AgentRunID, final payload, and full AgentResult. Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
+      "Description": "Executes a top-level AI Agent by name or ID using the framework's AgentRunner. Only invokable for agents with ExposeAsAction=true. Returns AgentRunID, final payload, and full AgentResult; when PersistArtifacts is true (default false), also persists and returns created artifacts (ArtifactID, ArtifactVersionNumber, CreatedArtifacts). Sub-agents (ParentID set) cannot be invoked through this action — run the parent agent instead.",
       "DriverClass": "Execute Agent",
       "Type": "Custom",
       "Status": "Active",
@@ -228,11 +228,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "10E9209C-35AA-4C6B-9E88-7E4A65120101"
-          },
-          "sync": {
-            "lastModified": "2026-12-18T04:39:54.008Z",
-            "checksum": "bb7c8b75e5731044ddc523d6cfce84beb26abd68b1755b49917214d0cd38a4c4"
+            "ID": "39909077-26CF-44FE-9A1B-BAD564F8777C"
           }
         },
         {
@@ -246,11 +242,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "10E9209C-35AA-4C6B-9E88-7E4A65120102"
-          },
-          "sync": {
-            "lastModified": "2026-12-18T04:39:54.024Z",
-            "checksum": "23e9ef4758328b8468bacb4c96e26cedc79a21bf33b7e15210e9c09966ce2807"
+            "ID": "DAC49896-F67D-448F-9FA0-0424A294F741"
           }
         },
         {
@@ -264,11 +256,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "10E9209C-35AA-4C6B-9E88-7E4A65120103"
-          },
-          "sync": {
-            "lastModified": "2026-12-18T04:39:54.041Z",
-            "checksum": "98a350cb5194d8f5176a21fd7aac829de3740c91a19157c7a6578b229cea3ac1"
+            "ID": "8BA09FB7-C855-4E2B-87F6-D6FF3CAA4ADE"
           }
         },
         {
@@ -282,11 +270,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "10E9209C-35AA-4C6B-9E88-7E4A65120104"
-          },
-          "sync": {
-            "lastModified": "2026-12-18T04:39:54.056Z",
-            "checksum": "c319be5369fe6e59381c72cb600e3f81c93d3587404978641b5e10dc0c012051"
+            "ID": "DAF0F7E8-B05B-4723-AB51-56CD0305FAB5"
           }
         }
       ],
@@ -417,8 +401,8 @@
       "ID": "C277927C-DD97-48C9-B411-E897E519F62C"
     },
     "sync": {
-      "lastModified": "2026-12-18T04:39:53.989Z",
-      "checksum": "8ce5a1d38527786cf1e174096377f623b2e0f1a76132e9749c277e90bf87c2f5"
+      "lastModified": "2026-11-10T23:41:29.226Z",
+      "checksum": "ea75878068280a1b5f9193c74eb9a1bf2d10bacedacde814ab1af67f74635925"
     }
   }
 ]

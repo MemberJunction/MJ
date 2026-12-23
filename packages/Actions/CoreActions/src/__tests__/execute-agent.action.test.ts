@@ -368,4 +368,29 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
 
         expect(processAgentArtifactsMock).not.toHaveBeenCalled();
     });
+
+    it('reports the reason in Message when PersistArtifacts is true and artifact persistence fails', async () => {
+        processAgentArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockRejectedValue(new Error('Storage quota exceeded'));
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { title: 'Revenue Chart', chart: { engine: 'echarts', option: { series: [{ type: 'bar', data: [1] }] } } },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                { Name: 'ConversationDetailID', Type: 'Input', Value: 'DETAIL-1' },
+                { Name: 'PersistArtifacts', Type: 'Input', Value: true },
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r.Success).toBe(true);
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')).toBeUndefined();
+        expect(r.Message).toContain('Storage quota exceeded');
+    });
 });

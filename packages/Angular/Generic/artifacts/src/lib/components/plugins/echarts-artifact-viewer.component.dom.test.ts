@@ -161,4 +161,25 @@ describe('EChartsArtifactViewerComponent (DOM)', () => {
         });
         expect((invalid.nativeElement as HTMLElement).querySelector('.echarts-error')).not.toBeNull();
     });
+
+    it('surfaces an error message when ECharts rejects the option during mount (e.g., bar series without axes)', async () => {
+        const brokenSpec = JSON.stringify({
+            engine: 'echarts',
+            option: {
+                series: [{ type: 'bar', data: [10, 20] }],
+            },
+        });
+        const fixture = renderComponentFixture(EChartsArtifactViewerComponent, {
+            imports: [CommonModule],
+            declarations: [EChartsArtifactViewerComponent],
+            inputs: { artifactVersion: { Content: brokenSpec }, ShowToolbar: false },
+        });
+
+        // Wait for async dynamic import('echarts') + setOption error handling
+        await new Promise((r) => setTimeout(r, 100));
+        fixture.detectChanges();
+
+        expect(fixture.componentInstance.ErrorMessage).toBeTruthy();
+        expect((fixture.nativeElement as HTMLElement).querySelector('.echarts-error')).not.toBeNull();
+    });
 });

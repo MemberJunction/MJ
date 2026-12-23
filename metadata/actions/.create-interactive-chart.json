@@ -32,11 +32,7 @@
             }
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D41"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.420Z",
-            "checksum": "7d0a8be8c98de1c089aace85b2c3adb45170fa03c33e62522e8acd19d8389908"
+            "ID": "8211DB49-025F-42BF-890C-CADE93F8D8CC"
           }
         },
         {
@@ -50,11 +46,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D42"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.458Z",
-            "checksum": "67d77264eb98cbea29a36574d64158b04228c29f4bd4f5e837dcee26a6148560"
+            "ID": "C4EC3DE3-C1DB-4431-99B3-FE1D3C16BC03"
           }
         },
         {
@@ -68,11 +60,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D43"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.485Z",
-            "checksum": "7ef7fd4482e38c705cccf481f68d42514dc1cbaa1b56f0482baae90b0821a2c3"
+            "ID": "3B5745FC-0387-493C-9DBF-C65FBC19B87D"
           }
         },
         {
@@ -86,11 +74,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D44"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.509Z",
-            "checksum": "95a372d54c1581c9cb83313e79d90eedbe9256718c779f5b9f08327d83250608"
+            "ID": "31FC1AB9-58D3-4F76-AECC-181DDAF21B89"
           }
         },
         {
@@ -104,11 +88,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D45"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.533Z",
-            "checksum": "3f3f167aad8df6163fea41d93f447012df9ad374966e2f46d3aaa9fd1c27a5b4"
+            "ID": "B75BA958-DC1F-46B8-8721-F32FF3745FB6"
           }
         },
         {
@@ -122,11 +102,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D46"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.555Z",
-            "checksum": "4829a9de370b3a6406dbcf76448a032a778463b2b719f158c099a4f40c57dfd4"
+            "ID": "5682BA9F-CB3A-45F6-BB04-A760620B681B"
           }
         },
         {
@@ -140,11 +116,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D47"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.580Z",
-            "checksum": "e9aa38766a19ab3a07d1368206affe2338df4847eec6c80260f661ebd82d96fe"
+            "ID": "A8218DEA-AC31-4B54-85B3-876BB1D1F62F"
           }
         },
         {
@@ -158,11 +130,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D48"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.606Z",
-            "checksum": "85a97a11dddaa5c3a27e4b83844bd05f4572caa333ed1d89790949ba0db9af5e"
+            "ID": "417F2D8B-055D-4CB0-BB28-3D5919087341"
           }
         },
         {
@@ -176,11 +144,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D49"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.631Z",
-            "checksum": "20f703c86c7ab41efa79876a2af637b5d39c415a89d221db8133e4767e975303"
+            "ID": "BA71ECFE-93C4-4F43-ACC3-77934277028A"
           }
         },
         {
@@ -195,11 +159,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4A"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.667Z",
-            "checksum": "30346e0aeee92d2d3c4e668e8995399097e33cab160ba6ddd8ebc44f0e1d53d9"
+            "ID": "51AB33FF-46ED-47AC-BDE0-78F6C6EEF941"
           }
         },
         {
@@ -214,11 +174,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4B"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.699Z",
-            "checksum": "a8db0a4f2610dac770465d127711c9cbb6db0a39fa606ce60be5d89ad97412a2"
+            "ID": "08D61DE8-AAD7-4820-A293-79DF5AF97720"
           }
         },
         {
@@ -233,11 +189,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4C"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.728Z",
-            "checksum": "ee6a142c712073de598e86a37db14c720c26d639e3026f6e314d6345f3b84a9a"
+            "ID": "F6C257BD-FD08-4D36-88C1-6D4621BAE581"
           }
         },
         {
@@ -251,11 +203,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4D"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.753Z",
-            "checksum": "f02994a383cc9cac9bfdecefbc73d038770ff837aedba4d1323858a851b42a02"
+            "ID": "3E3D4654-5CBE-42AA-A1FA-6EF1DED0BC2C"
           }
         },
         {
@@ -269,11 +217,7 @@
             "IsRequired": false
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4E"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.774Z",
-            "checksum": "8ba62b53102b8c8855f2711a270561140d4a8fef344a3d054f7753f66fd8bb74"
+            "ID": "B679F119-87A3-4DF7-A338-08FA58AE16B6"
           }
         }
       ],
@@ -286,11 +230,7 @@
             "Description": "Interactive chart specification generated successfully."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D51"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.841Z",
-            "checksum": "53dba12d74b781119424704bfcf156a1b2cf3fad987f10b3e54c47e5733bf25f"
+            "ID": "96AC32E1-D7C3-42BF-80C4-032EAB837C50"
           }
         },
         {
@@ -301,11 +241,7 @@
             "Description": "Provide either Option or both ChartType and Data."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D52"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.856Z",
-            "checksum": "c4c9493cdea1b438be0e2775595275954b9578c95a6464411e2559dd64384ff3"
+            "ID": "591D2BFC-2F23-4224-87F0-8BCDABDEC33B"
           }
         },
         {
@@ -316,11 +252,7 @@
             "Description": "ChartType must be one of: bar, line, pie, scatter, area."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D53"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.870Z",
-            "checksum": "af39f5e6649f2b7cce5bc5f96fb0841c49f29bcf726c4f1eed792bca93372055"
+            "ID": "56641A35-5AD6-45C7-8C93-77EF7FECB1F6"
           }
         },
         {
@@ -331,11 +263,7 @@
             "Description": "Data parameter must be a non-empty JSON array of objects."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D54"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.882Z",
-            "checksum": "729f362eab4fe5bf4e09ac3e9fa60b502c2b92fed3407c5c215367e9779a293d"
+            "ID": "97042152-DD18-44A2-80A0-F86AA35BA306"
           }
         },
         {
@@ -346,11 +274,7 @@
             "Description": "Option must be a valid ECharts JSON object containing a series field."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D55"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.895Z",
-            "checksum": "7d40ce48ce95e253ce4f4832268224d80fefedcaead4d419313277e1e509ca1d"
+            "ID": "DDC4FEF7-3A0E-4D21-8B94-ED25AEE07C99"
           }
         },
         {
@@ -361,21 +285,13 @@
             "Description": "Failed to generate interactive chart specification."
           },
           "primaryKey": {
-            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D56"
-          },
-          "sync": {
-            "lastModified": "2026-12-21T21:40:18.908Z",
-            "checksum": "962c5e69b62c6012e170a8ab52aa16e7f8729b46a614b0e1a167024d44a3258e"
+            "ID": "70831366-CE16-452F-AA6C-7F43C57DA4E1"
           }
         }
       ]
     },
     "primaryKey": {
-      "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D40"
-    },
-    "sync": {
-      "lastModified": "2026-12-21T21:40:18.327Z",
-      "checksum": "671ba5ffd85009835a625f798d19a9f4a8abddf48aa3214a2299d1f615dcec5f"
+      "ID": "352D553D-C8FD-4763-9233-D85E4E972C34"
     }
   }
 ]

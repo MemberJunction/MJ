@@ -286,7 +286,7 @@ function buildCartesianOption(
         axisLine: { show: false },
         axisTick: { show: false },
         axisLabel: { fontSize: 11, ...(axisTextColor ? { color: axisTextColor } : {}) },
-        splitLine: { show: true, lineStyle: { type: 'dashed', ...(splitLineColor ? { color: splitLineColor } : {}) } },
+        splitLine: { show: showGrid, lineStyle: { type: 'dashed', ...(splitLineColor ? { color: splitLineColor } : {}) } },
     };
 
     const formatNumber = (val: number): string => {
@@ -420,7 +420,7 @@ function buildScatterOption(
             axisLine: { show: false },
             axisTick: { show: false },
             axisLabel: { fontSize: 11, ...(axisTextColor ? { color: axisTextColor } : {}) },
-            splitLine: { show: true, lineStyle: { type: 'dashed', ...(splitLineColor ? { color: splitLineColor } : {}) } },
+            splitLine: { show: showGrid, lineStyle: { type: 'dashed', ...(splitLineColor ? { color: splitLineColor } : {}) } },
         },
         series: [
             {

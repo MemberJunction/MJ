@@ -5,7 +5,7 @@ import { SerializeCanonicalJson } from './artifact-reuse-path';
 export const SVG_IMAGE_ARTIFACT_TYPE_ID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4';
 
 /** Artifact type ID for interactive Apache ECharts Chart artifacts rendered by `EChartsArtifactViewerPlugin`. */
-export const CHART_ARTIFACT_TYPE_ID = 'c4a7e1b2-8d3f-4a9e-b12c-6f8e3d9a0c11';
+export const CHART_ARTIFACT_TYPE_ID = '17719c80-c816-4641-a729-f8a31915a3f5';
 
 /** The series types ECharts draws. A payload's `series` is a chart only when each entry has one of these types. */
 const ECHARTS_SERIES_TYPES: ReadonlySet<string> = new Set([
@@ -15,6 +15,14 @@ const ECHARTS_SERIES_TYPES: ReadonlySet<string> = new Set([
 
 /** Payload keys that only label a chart. Text under any other key is content of its own. */
 const CHART_LABEL_KEYS: ReadonlySet<string> = new Set(['engine', 'title', 'name', 'subtitle', 'description']);
+
+/** Payload keys that only label or describe an SVG infographic. Any other key holds independent content. */
+const SVG_LABEL_KEYS: ReadonlySet<string> = new Set([
+    'title', 'name', 'subtitle', 'description', 'metadata', 'width', 'height', 'timestamp', 'panelCount', 'totalWidth', 'totalHeight', 'alt', 'caption',
+]);
+
+/** Matches optional leading XML prolog / comments, a root `<svg ...>` element, and closing `</svg>` with optional trailing comments. */
+const STANDALONE_SVG_REGEX = /^(?:<\?xml[\s\S]*?\?>\s*|<!--[\s\S]*?-->\s*)*<svg(?=[\s>/])[\s\S]*<\/svg>(?:\s*<!--[\s\S]*?-->)*$/i;
 
 /** Max recursion depth when locating an ECharts spec inside a nested agent payload object. */
 const MAX_CHART_WALK_DEPTH = 3;
@@ -38,6 +46,16 @@ function holdsOnlyChart(node: Record<string, unknown>, option: unknown): boolean
     if (node === option) return true;
     return Object.entries(node).every(([key, value]) =>
         value == null || CHART_LABEL_KEYS.has(key) || (isPlainObj(value) && holdsOnlyChart(value, option))
+    );
+}
+
+/** True when `node` holds the extracted SVG document and nothing else apart from its labels or metadata. */
+function holdsOnlySvg(node: Record<string, unknown>, svg: string): boolean {
+    return Object.entries(node).every(([key, value]) =>
+        value == null
+        || (typeof value === 'string' && value.trim() === svg)
+        || SVG_LABEL_KEYS.has(key)
+        || (isPlainObj(value) && holdsOnlySvg(value, svg))
     );
 }
 
@@ -129,7 +147,7 @@ export function ExtractPayloadSvg(payload: unknown): string | null {
             return null;
         }
         const trimmed = value.trim();
-        return trimmed.includes('<svg') && trimmed.includes('</svg>') ? trimmed : null;
+        return STANDALONE_SVG_REGEX.test(trimmed) ? trimmed : null;
     };
 
     const directString = isSvgString(payload);
@@ -238,13 +256,14 @@ export function ResolvePayloadArtifactTypeID(
     researchContentTypeId: string,
     jsonTypeId: string
 ): string {
-    const hasInfographicSvg = ExtractPayloadSvg(payloadObj) !== null;
+    const extractedSvg = ExtractPayloadSvg(payloadObj);
+    const hasStandaloneSvgOnly = extractedSvg !== null && holdsOnlySvg(payloadObj, extractedSvg);
     return explicitTypeId
         || (isStoredAsChart(payloadObj, agentDefaultTypeId, hasReportHtml) ? CHART_ARTIFACT_TYPE_ID : undefined)
         || agentDefaultTypeId
         || (hasReportHtml
             ? researchContentTypeId
-            : hasInfographicSvg
+            : hasStandaloneSvgOnly
                 ? SVG_IMAGE_ARTIFACT_TYPE_ID
                 : jsonTypeId);
 }

@@ -201,6 +201,11 @@ describe('@memberjunction/dashboards-core: Golden Layout editor, preview, proper
         expect(DescribePath(FindPanelPath(swapped, 'vendors')!)).toBe('row/1 › column/0 › tab 0');
         expect(DescribePath(FindPanelPath(swapped, 'model_count')!)).toBe('row/1 › column/1 › tab 0');
 
+        // Also verifies Golden Layout component item .title itself was exchanged (not only componentState)
+        const root = swapped.root as { content: Array<{ content: Array<{ title?: string; content?: Array<{ content: Array<{ title?: string }> }> }> }> };
+        expect(root.content[0].content[0].title).toBe('AI Models');
+        expect(root.content[1].content[0].content![0].title).toBe('AI Vendors');
+
         // Rejects swapping a panel with itself or with an unknown panel
         expect(() => SwapPanels(layout, 'vendors', 'vendors')).toThrow(LayoutEditError);
         expect(() => SwapPanels(layout, 'vendors', 'missing')).toThrow(LayoutEditError);

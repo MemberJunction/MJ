@@ -145,6 +145,14 @@ export abstract class BaseDashboardAction extends BaseAction {
         };
     }
 
+    /** Ensures DashboardEngine metadata and share permissions are loaded before permission checks. */
+    protected async EnsureDashboardEngineLoaded(
+        contextUser: UserInfo,
+        provider: IMetadataProvider
+    ): Promise<void> {
+        await DashboardEngine.Instance.Config(false, contextUser, provider);
+    }
+
     /**
      * Resolves effective permissions for a user on a dashboard record, falling back to owner check
      * when a freshly created record is not yet in DashboardEngine's cache.
@@ -195,6 +203,8 @@ export abstract class BaseDashboardAction extends BaseAction {
                 },
             };
         }
+
+        await this.EnsureDashboardEngineLoaded(contextUser, provider);
 
         let targetId: string | null = trimmedId && IsValidUUID(trimmedId) ? trimmedId : null;
         if (!targetId) {

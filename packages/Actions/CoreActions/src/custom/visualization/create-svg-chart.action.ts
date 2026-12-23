@@ -94,7 +94,7 @@ export class CreateSVGChartAction extends BaseAction {
                 Interactive: false,
             });
 
-            const svg = this.renderEChartsSvg(option, width, height);
+            const svg = this.renderEChartsSvg(option, width, height, title);
 
             return {
                 Success: true,
@@ -114,9 +114,10 @@ export class CreateSVGChartAction extends BaseAction {
     }
 
     /**
-     * Renders an ECharts option to a sanitized static SVG string using ECharts SSR.
+     * Renders an ECharts option to a sanitized static SVG string using ECharts SSR,
+     * adding accessible `role="img"` and `<title>` metadata when a title is provided.
      */
-    private renderEChartsSvg(option: EChartsOption, width: number, height: number): string {
+    private renderEChartsSvg(option: EChartsOption, width: number, height: number, title: string): string {
         const chart = echarts.init(null, null, {
             renderer: 'svg',
             ssr: true,
@@ -126,10 +127,33 @@ export class CreateSVGChartAction extends BaseAction {
         try {
             chart.setOption(option);
             const rawSvg = chart.renderToSVGString();
-            return SVGUtils.SanitizeSVG(rawSvg);
+            const accessibleSvg = this.addAccessibilityMetadata(rawSvg, title);
+            return SVGUtils.SanitizeSVG(accessibleSvg);
         } finally {
             chart.dispose();
         }
+    }
+
+    private addAccessibilityMetadata(svgMarkup: string, title: string): string {
+        const trimmedTitle = title.trim();
+        const escapedTitle = trimmedTitle ? this.escapeXml(trimmedTitle) : '';
+        return svgMarkup.replace(/<svg\b([^>]*)>/i, (_match, attrs: string) => {
+            const hasRole = /\brole\s*=/i.test(attrs);
+            const hasAriaLabel = /\baria-label\s*=/i.test(attrs);
+            const roleAttr = hasRole ? '' : ' role="img"';
+            const ariaAttr = escapedTitle && !hasAriaLabel ? ` aria-label="${escapedTitle}"` : '';
+            const titleEl = escapedTitle ? `<title>${escapedTitle}</title>` : '';
+            return `<svg${attrs}${roleAttr}${ariaAttr}>${titleEl}`;
+        });
+    }
+
+    private escapeXml(value: string): string {
+        return value
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     private parseJSON<T>(value: unknown, paramName: string): T {

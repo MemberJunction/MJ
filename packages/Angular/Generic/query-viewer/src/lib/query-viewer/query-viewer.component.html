@@ -41,16 +41,24 @@
         }
       </div>
     </div>
-  } @else if (QueryInfo && !ShowHeader && HasParameters && ShowToolbar) {
+  } @else if (QueryInfo && !ShowHeader && ((HasParameters && ShowToolbar) || (ShowExecutionMetadata && ExecutionTimeMs !== null))) {
     <div class="query-header-compact-params">
-      <button
-        (click)="OpenParametersPanel()"
-        [disabled]="IsLoading"
-        class="btn btn-secondary btn-compact-params"
-        title="Edit parameters">
-        <i class="fa-solid fa-sliders"></i>
-        Parameters
-      </button>
+      @if (HasParameters && ShowToolbar) {
+        <button
+          (click)="OpenParametersPanel()"
+          [disabled]="IsLoading"
+          class="btn btn-secondary btn-compact-params"
+          title="Edit parameters">
+          <i class="fa-solid fa-sliders"></i>
+          Parameters
+        </button>
+      }
+      @if (ShowExecutionMetadata && ExecutionTimeMs !== null) {
+        <span class="execution-stats">
+          <i class="fa-solid fa-clock"></i>
+          {{ ExecutionTimeMs }}ms
+        </span>
+      }
     </div>
   }
 

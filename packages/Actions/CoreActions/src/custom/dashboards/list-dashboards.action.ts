@@ -82,6 +82,8 @@ export class ListDashboardsAction extends BaseDashboardAction {
             };
         }
 
+        await this.EnsureDashboardEngineLoaded(contextUser, provider);
+
         const summaries = [];
         for (const row of rvRes.Results ?? []) {
             const perms = this.ResolveDashboardPermissions({ ID: row.ID, UserID: row.UserID }, contextUser);

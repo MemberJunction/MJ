@@ -1,8 +1,25 @@
-import { Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, NgZone, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { DataSnapshot } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import type { ECharts, EChartsOption } from 'echarts';
 import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExportOption } from '../base-artifact-viewer.component';
+
+type EChartsModule = typeof import('echarts');
+let echartsModulePromise: Promise<EChartsModule> | null = null;
+
+/**
+ * Loads ECharts lazily (dynamic-import exception #3: genuine bundle-size deferral — ECharts is ~1 MB
+ * and only needed when rendering a Chart artifact, so eager static import would bloat Explorer startup).
+ */
+function loadEChartsModule(): Promise<EChartsModule> {
+  if (!echartsModulePromise) {
+    echartsModulePromise = import('echarts').catch((err) => {
+      echartsModulePromise = null;
+      throw err;
+    });
+  }
+  return echartsModulePromise;
+}
 
 interface ThemeTokens {
   textPrimary: string;
@@ -422,7 +439,10 @@ export class EChartsArtifactViewerComponent extends BaseArtifactViewerPluginComp
     return true;
   }
 
-  constructor(private ngZone: NgZone) {
+  constructor(
+    private ngZone: NgZone,
+    private cdr: ChangeDetectorRef
+  ) {
     super();
   }
 
@@ -488,46 +508,66 @@ export class EChartsArtifactViewerComponent extends BaseArtifactViewerPluginComp
     return snap;
   }
 
-  private async mountChart(host: HTMLElement, option: EChartsOption): Promise<void> {
+  private async mountChart(host: HTMLElement, _option: EChartsOption): Promise<void> {
     const gen = ++this.mountGeneration;
-    await this.ngZone.runOutsideAngular(async () => {
-      const echarts = await import('echarts');
-      if (gen !== this.mountGeneration || !host.isConnected) {
-        return;
-      }
+    try {
+      await this.ngZone.runOutsideAngular(async () => {
+        const echarts = await loadEChartsModule();
+        if (gen !== this.mountGeneration || !host.isConnected) {
+          return;
+        }
 
-      const renderer = this.supportsCanvas2d(host) ? 'canvas' : 'svg';
-      const rect = host.getBoundingClientRect();
-      const chart = echarts.init(host, null, {
-        renderer,
-        ...(rect.width <= 0 || rect.height <= 0 ? { width: 600, height: 320 } : {}),
+        const renderer = this.supportsCanvas2d(host) ? 'canvas' : 'svg';
+        const rect = host.getBoundingClientRect();
+        const chart = echarts.init(host, null, {
+          renderer,
+          ...(rect.width <= 0 || rect.height <= 0 ? { width: 600, height: 320 } : {}),
+        });
+        this.chartInstance = chart;
+
+        const applyThemedOption = () => {
+          if (!this.chartInstance || !this.ParsedOption) return;
+          const themed = ApplyThemeToEChartsOption(this.ParsedOption, this.readThemeTokens(host));
+          this.chartInstance.setOption(themed, true);
+        };
+
+        applyThemedOption();
+
+        if (typeof ResizeObserver !== 'undefined') {
+          this.resizeObserver = new ResizeObserver(() => {
+            this.chartInstance?.resize();
+          });
+          this.resizeObserver.observe(host);
+        }
+
+        if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+          this.themeObserver = new MutationObserver(() => {
+            try {
+              applyThemedOption();
+            } catch (err) {
+              this.handleMountError(gen, err);
+            }
+          });
+          this.themeObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['data-theme', 'class'],
+          });
+        }
       });
-      this.chartInstance = chart;
+    } catch (err) {
+      this.handleMountError(gen, err);
+    }
+  }
 
-      const applyThemedOption = () => {
-        if (!this.chartInstance || !this.ParsedOption) return;
-        const themed = ApplyThemeToEChartsOption(this.ParsedOption, this.readThemeTokens(host));
-        this.chartInstance.setOption(themed, true);
-      };
-
-      applyThemedOption();
-
-      if (typeof ResizeObserver !== 'undefined') {
-        this.resizeObserver = new ResizeObserver(() => {
-          this.chartInstance?.resize();
-        });
-        this.resizeObserver.observe(host);
-      }
-
-      if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
-        this.themeObserver = new MutationObserver(() => {
-          applyThemedOption();
-        });
-        this.themeObserver.observe(document.documentElement, {
-          attributes: true,
-          attributeFilter: ['data-theme', 'class'],
-        });
-      }
+  private handleMountError(gen: number, err: unknown): void {
+    if (gen !== this.mountGeneration) {
+      return;
+    }
+    this.disposeChart();
+    const detail = err instanceof Error ? err.message : String(err);
+    this.ngZone.run(() => {
+      this.ErrorMessage = `Failed to render chart: ${detail}`;
+      this.cdr.markForCheck();
     });
   }
 

@@ -90,9 +90,9 @@ export class ExecuteAgentAction extends BaseAction {
                 cancellationToken: params.AbortSignal
             });
 
-            const createdArtifacts = runResult.success
+            const { artifacts: createdArtifacts, persistenceErrors } = runResult.success
                 ? await this.collectAndPersistArtifacts(runner, runResult, conversationDetailId, persistArtifacts, params)
-                : [];
+                : { artifacts: [], persistenceErrors: [] };
 
             // ---- Expose outputs for downstream action consumers ----
             this.setOutputParam(params, 'AgentRunID', runResult.agentRun?.ID ?? null);
@@ -104,11 +104,16 @@ export class ExecuteAgentAction extends BaseAction {
                 this.setOutputParam(params, 'CreatedArtifacts', createdArtifacts);
             }
 
+            const persistenceWarning =
+                persistenceErrors.length > 0
+                    ? ` (Warning: artifact persistence failed: ${persistenceErrors.join('; ')})`
+                    : '';
+
             if (runResult.success) {
                 return {
                     Success: true,
                     ResultCode: 'SUCCESS',
-                    Message: runResult.agentRun?.Message ?? 'Agent execution completed successfully.',
+                    Message: `${runResult.agentRun?.Message ?? 'Agent execution completed successfully.'}${persistenceWarning}`,
                     Params: params.Params
                 };
             }
@@ -313,8 +318,12 @@ export class ExecuteAgentAction extends BaseAction {
         conversationDetailId: string | undefined,
         persistArtifacts: boolean,
         params: RunActionParams
-    ): Promise<Array<{ artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }>> {
+    ): Promise<{
+        artifacts: Array<{ artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }>;
+        persistenceErrors: string[];
+    }> {
         const collected: Array<{ artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }> = [];
+        const persistenceErrors: string[] = [];
         const seenIds = new Set<string>();
         const pushUnique = (entry: { artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }) => {
             if (!entry.artifactId) return;
@@ -364,7 +373,9 @@ export class ExecuteAgentAction extends BaseAction {
                         });
                     }
                 } catch (err) {
-                    LogError(`ExecuteAgentAction: payload artifact persistence failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+                    const reason = err instanceof Error ? err.message : String(err);
+                    persistenceErrors.push(reason);
+                    LogError(`ExecuteAgentAction: payload artifact persistence failed (non-fatal): ${reason}`);
                 }
             }
 
@@ -385,7 +396,9 @@ export class ExecuteAgentAction extends BaseAction {
                         });
                     }
                 } catch (err) {
-                    LogError(`ExecuteAgentAction: file artifact persistence failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+                    const reason = err instanceof Error ? err.message : String(err);
+                    persistenceErrors.push(reason);
+                    LogError(`ExecuteAgentAction: file artifact persistence failed (non-fatal): ${reason}`);
                 }
             }
         }
@@ -405,7 +418,7 @@ export class ExecuteAgentAction extends BaseAction {
             }
         }
 
-        return collected;
+        return { artifacts: collected, persistenceErrors };
     }
 
     private setOutputParam(params: RunActionParams, name: string, value: unknown): void {

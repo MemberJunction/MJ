@@ -110,10 +110,10 @@ function createMockDashboardEntity(overrides: Partial<MockDashboardEntity> = {})
         __mj_CreatedAt: overrides.__mj_CreatedAt ?? new Date('2026-12-01T00:00:00.000Z'),
         __mj_UpdatedAt: overrides.__mj_UpdatedAt ?? new Date('2026-12-10T00:00:00.000Z'),
         ContextCurrentUser: null,
-        LatestResult: null,
-        NewRecord: vi.fn(() => true),
-        Load: vi.fn(async () => true),
-        Save: vi.fn(async () => true),
+        LatestResult: overrides.LatestResult ?? null,
+        NewRecord: overrides.NewRecord ?? vi.fn(() => true),
+        Load: overrides.Load ?? vi.fn(async () => true),
+        Save: overrides.Save ?? vi.fn(async () => true),
     };
     return entity;
 }
@@ -208,11 +208,13 @@ const runAction = (action: any, params: RunActionParams): Promise<ActionResultSi
 
 describe('Dashboard CoreActions', () => {
     let permsSpy: ReturnType<typeof vi.spyOn>;
+    let configSpy: ReturnType<typeof vi.spyOn>;
 
     beforeEach(() => {
         runViewMock.mockReset();
         mockQueryEngine([{ ID: QUERY_ID_1, canRun: true }]);
         vi.spyOn(AgentUserPolicyEngine.Instance, 'IsActiveExecutingAgentReadOnly').mockReturnValue(false);
+        configSpy = vi.spyOn(DashboardEngine.Instance, 'Config').mockResolvedValue(undefined);
         permsSpy = vi.spyOn(DashboardEngine.Instance, 'GetDashboardPermissions').mockImplementation(
             (dashboardId: string, userId: string): DashboardUserPermissions => ({
                 DashboardID: dashboardId,
@@ -861,6 +863,122 @@ describe('Dashboard CoreActions', () => {
             expect(result.Success).toBe(false);
             expect(result.Message).toMatch(message);
             expect(unchanged).toBe(true);
+        });
+
+        it('refuses changing LayoutMode without Panels instead of succeeding as a no-op', async () => {
+            const { result, unchanged } = await updateGrid({ LayoutMode: 'golden-layout' });
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('INVALID_PARAMETER');
+            expect(result.Message).toMatch(/Panels/i);
+            expect(unchanged).toBe(true);
+        });
+
+        it.each([
+            ['RemovePanelIDs', { RemovePanelIDs: 'a' }],
+            ['UpdatePanels', { UpdatePanels: { panelId: 'a', title: 'Renamed' } }],
+            ['MovePanels', { MovePanels: { panelId: 'a', position: { placement: 'end' } } }],
+            ['ResizePanels', { ResizePanels: { panelId: 'a', widthPct: 50 } }],
+        ])('refuses a non-array %s parameter instead of silently ignoring it', async (paramName, change) => {
+            const { result, unchanged } = await updateGrid(change);
+            expect(result.Success).toBe(false);
+            expect(result.ResultCode).toBe('INVALID_PANEL_CONFIG');
+            expect(result.Message).toContain(paramName);
+            expect(unchanged).toBe(true);
+        });
+
+        it('treats null and empty-string incremental params as omitted when Panels is provided', async () => {
+            const { result } = await updateGrid({
+                Panels: [{ PanelID: 'fresh', Title: 'Fresh', PartType: 'WebURL', Config: { url: 'https://example.com' } }],
+                AddPanels: null,
+                RemovePanelIDs: null,
+                UpdatePanels: '',
+                MovePanels: null,
+                ResizePanels: null,
+            });
+            expect(result.Success, result.Message).toBe(true);
+        });
+    });
+
+    describe('Cold-server permissions, read denial, save failures, and artifact ownership', () => {
+        it('loads DashboardEngine.Instance.Config before reading dashboard permissions on a cold server', async () => {
+            const shared = createMockDashboardEntity({ ID: DASHBOARD_ID_2, Name: 'Shared Board', UserID: OTHER_USER_ID });
+            const provider = makeProvider({ entityFactory: () => shared });
+            const user = buildUser();
+            const getParams = makeParams({ DashboardID: DASHBOARD_ID_2 }, { provider, user });
+
+            const res = await runAction(new GetDashboardAction(), getParams);
+
+            expect(res.Success, res.Message).toBe(true);
+            expect(configSpy).toHaveBeenCalledWith(false, user, provider);
+        });
+
+        it('denies Get Dashboard when ResolveDashboardPermissions returns CanRead: false', async () => {
+            permsSpy.mockReturnValue({
+                DashboardID: DASHBOARD_ID_2,
+                CanRead: false,
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                IsOwner: false,
+                PermissionSource: 'none',
+            });
+            const privateBoard = createMockDashboardEntity({ ID: DASHBOARD_ID_2, Name: 'Secret Board', UserID: OTHER_USER_ID });
+            const provider = makeProvider({ entityFactory: () => privateBoard });
+            const res = await runAction(new GetDashboardAction(), makeParams({ DashboardID: DASHBOARD_ID_2 }, { provider }));
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('PERMISSION_DENIED');
+        });
+
+        it('returns SAVE_FAILED with CompleteMessage when Create Dashboard Save() returns false', async () => {
+            const failing = createMockDashboardEntity({
+                ID: DASHBOARD_ID_1,
+                Save: vi.fn(async () => false),
+                LatestResult: { CompleteMessage: 'DB constraint violation on create' },
+            });
+            const provider = makeProvider({ entityFactory: () => failing });
+            const res = await runAction(
+                new CreateDashboardAction(),
+                makeParams(
+                    {
+                        Name: 'Broken Create',
+                        Panels: [{ Title: 'Web', PartType: 'WebURL', Config: { url: 'https://example.com' } }],
+                    },
+                    { provider }
+                )
+            );
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('SAVE_FAILED');
+            expect(res.Message).toContain('DB constraint violation on create');
+        });
+
+        it('returns SAVE_FAILED with CompleteMessage when Update Dashboard Save() returns false', async () => {
+            const failing = createMockDashboardEntity({
+                ID: DASHBOARD_ID_1,
+                Name: 'Existing Board',
+                Save: vi.fn(async () => false),
+                LatestResult: { CompleteMessage: 'DB constraint violation on update' },
+            });
+            const provider = makeProvider({ entityFactory: () => failing });
+            const res = await runAction(
+                new UpdateDashboardAction(),
+                makeParams({ DashboardID: DASHBOARD_ID_1, Name: 'Renamed Board' }, { provider })
+            );
+
+            expect(res.Success).toBe(false);
+            expect(res.ResultCode).toBe('SAVE_FAILED');
+            expect(res.Message).toContain('DB constraint violation on update');
+        });
+
+        it('filters Search Dashboard Sources artifacts to the calling user ID', async () => {
+            runViewMock.mockResolvedValue({ Success: true, Results: [] });
+            const params = makeParams({ Query: 'revenue', Kinds: ['artifact'] }, { provider: makeProvider() });
+
+            await runAction(new SearchDashboardSourcesAction(), params);
+
+            const sent = runViewMock.mock.calls.map((c) => c[0] as RunViewParams).find((p) => p.EntityName === 'MJ: Artifacts');
+            expect(sent?.ExtraFilter).toContain(`UserID = '${USER_ID}'`);
         });
     });
 

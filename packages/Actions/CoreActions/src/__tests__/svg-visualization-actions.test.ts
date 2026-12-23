@@ -1,11 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { RunActionParams, ActionParam } from '@memberjunction/actions-base';
+import { CreateSVGChartAction } from '../custom/visualization/create-svg-chart.action';
 import { CreateSVGDiagramAction } from '../custom/visualization/create-svg-diagram.action';
 import { CreateSVGSketchDiagramAction } from '../custom/visualization/create-svg-sketch-diagram.action';
 import { CreateSVGNetworkAction } from '../custom/visualization/create-svg-network.action';
 import { CreateSVGWordCloudAction } from '../custom/visualization/create-svg-word-cloud.action';
 import { CreateSVGInfographicAction } from '../custom/visualization/create-svg-infographic.action';
+import { SVGUtils } from '../custom/visualization/shared/svg-utils';
 
 function makeParams(actionName: string, values: Record<string, unknown>): RunActionParams {
     const params: ActionParam[] = Object.entries(values).map(([Name, Value]) => ({
@@ -373,5 +375,88 @@ describe('CreateSVGInfographicAction nested viewBox embedding', () => {
         expect(nestedSvgs.length).toBe(2);
         expect(nestedSvgs[0].getAttribute('viewBox')).toBe('-40 -20 1600 320');
         expect(nestedSvgs[1].getAttribute('viewBox')).toBe('0 0 600 400');
+    });
+});
+
+describe('SVG size preservation, grid control, accessibility, and sanitization', () => {
+    it('preserves requested Width and Height attributes while fitting viewBox around diagram content', async () => {
+        const action = new CreateSVGDiagramAction();
+        const result = await action.Run(
+            makeParams('Create SVG Diagram', {
+                DiagramType: 'flow',
+                Width: 1200,
+                Height: 300,
+                Nodes: JSON.stringify([
+                    { id: '1', kind: 'start', label: 'Start' },
+                    { id: '2', kind: 'end', label: 'End' },
+                ]),
+                Edges: JSON.stringify([{ from: '1', to: '2' }]),
+            })
+        );
+
+        expect(result.Success, result.Message).toBe(true);
+        const { svg, vb } = parseSvg(result.Message ?? '');
+        expect(svg.getAttribute('width')).toBe('1200');
+        expect(svg.getAttribute('height')).toBe('300');
+        expect(vb.width).toBeGreaterThan(0);
+        expect(vb.height).toBeGreaterThan(0);
+    });
+
+    it('omits horizontal split-line gridlines when ShowGrid is false and includes role="img" and <title>', async () => {
+        const action = new CreateSVGChartAction();
+        const noGrid = await action.Run(
+            makeParams('Create SVG Chart', {
+                ChartType: 'bar',
+                Title: 'Revenue by Quarter',
+                ShowGrid: 'false',
+                Data: JSON.stringify([
+                    { label: 'Q1', value: 10 },
+                    { label: 'Q2', value: 25 },
+                ]),
+            })
+        );
+        const withGrid = await action.Run(
+            makeParams('Create SVG Chart', {
+                ChartType: 'bar',
+                Title: 'Revenue by Quarter',
+                ShowGrid: 'true',
+                Data: JSON.stringify([
+                    { label: 'Q1', value: 10 },
+                    { label: 'Q2', value: 25 },
+                ]),
+            })
+        );
+
+        expect(noGrid.Success, noGrid.Message).toBe(true);
+        expect(withGrid.Success, withGrid.Message).toBe(true);
+
+        const noGridSvg = parseSvg(noGrid.Message ?? '').svg;
+        const withGridSvg = parseSvg(withGrid.Message ?? '').svg;
+
+        const countDashed = (root: SVGSVGElement) =>
+            Array.from(root.querySelectorAll('path, line')).filter((el) => el.getAttribute('stroke-dasharray')).length;
+        expect(countDashed(noGridSvg)).toBe(0);
+        expect(countDashed(withGridSvg)).toBeGreaterThan(0);
+
+        expect(noGridSvg.getAttribute('role')).toBe('img');
+        expect(noGridSvg.querySelector('title')?.textContent).toBe('Revenue by Quarter');
+    });
+
+    it('runs SVGUtils.SanitizeSVG on rendered ECharts SVG output', async () => {
+        const spy = vi.spyOn(SVGUtils, 'SanitizeSVG');
+        try {
+            const action = new CreateSVGChartAction();
+            const result = await action.Run(
+                makeParams('Create SVG Chart', {
+                    ChartType: 'bar',
+                    Title: 'Safe Chart',
+                    Data: JSON.stringify([{ label: 'A', value: 5 }]),
+                })
+            );
+            expect(result.Success, result.Message).toBe(true);
+            expect(spy).toHaveBeenCalledTimes(1);
+        } finally {
+            spy.mockRestore();
+        }
     });
 });

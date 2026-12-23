@@ -76,14 +76,17 @@ export class UpdateDashboardAction extends BaseDashboardAction {
         const rawUpdateParam = this.GetRawParam(params, 'UpdatePanels');
         const rawMoveParam = this.GetRawParam(params, 'MovePanels');
         const rawResizeParam = this.GetRawParam(params, 'ResizePanels');
+        const rawLayoutModeParam = this.GetRawParam(params, 'LayoutMode');
 
-        const hasFullReplace = rawPanelsParam !== undefined && rawPanelsParam !== null && rawPanelsParam !== '';
+        const isProvided = (v: unknown): boolean => v !== undefined && v !== null && v !== '';
+        const hasFullReplace = isProvided(rawPanelsParam);
         const hasIncremental =
-            rawAddParam !== undefined ||
-            rawRemoveParam !== undefined ||
-            rawUpdateParam !== undefined ||
-            rawMoveParam !== undefined ||
-            rawResizeParam !== undefined;
+            isProvided(rawAddParam) ||
+            isProvided(rawRemoveParam) ||
+            isProvided(rawUpdateParam) ||
+            isProvided(rawMoveParam) ||
+            isProvided(rawResizeParam);
+        const hasLayoutMode = isProvided(rawLayoutModeParam);
 
         if (hasFullReplace && hasIncremental) {
             return {
@@ -95,8 +98,8 @@ export class UpdateDashboardAction extends BaseDashboardAction {
         }
 
         const rawSettingsParam = this.GetRawParam(params, 'Settings');
-        const hasSettings = rawSettingsParam !== undefined && rawSettingsParam !== null && rawSettingsParam !== '';
-        const changesConfig = hasFullReplace || hasIncremental || hasSettings;
+        const hasSettings = isProvided(rawSettingsParam);
+        const changesConfig = hasFullReplace || hasIncremental || hasSettings || hasLayoutMode;
         if (changesConfig && !hasFullReplace && IsUnreadableDashboardConfig(dashboard.UIConfigDetails)) {
             return {
                 Success: false,
@@ -107,6 +110,26 @@ export class UpdateDashboardAction extends BaseDashboardAction {
         }
 
         const currentConfig = ParseRawDashboardConfigObject(dashboard.UIConfigDetails);
+        if (hasLayoutMode && !hasFullReplace) {
+            const requestedMode = NormalizeLayoutMode(rawLayoutModeParam);
+            if ('error' in requestedMode) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_LAYOUT_MODE',
+                    Message: requestedMode.error,
+                    Params: params.Params,
+                };
+            }
+            const currentMode = currentConfig.layoutMode ?? 'golden-layout';
+            if (requestedMode.value !== currentMode) {
+                return {
+                    Success: false,
+                    ResultCode: 'INVALID_PARAMETER',
+                    Message: `Changing LayoutMode from '${currentMode}' to '${requestedMode.value}' requires providing the Panels parameter.`,
+                    Params: params.Params,
+                };
+            }
+        }
         const settingsJson = this.GetJsonParam(params, 'Settings');
         if ('error' in settingsJson) {
             return {
@@ -190,6 +213,33 @@ export class UpdateDashboardAction extends BaseDashboardAction {
                 return { Success: false, ResultCode: 'INVALID_PANEL_CONFIG', Message: resizeJson.error, Params: params.Params };
             }
 
+            const ensureArray = <T>(
+                paramName: string,
+                parsed: { ok: true; value: T[] | undefined }
+            ): { ok: true; value: T[] | undefined } | { error: string } => {
+                if (parsed.value !== undefined && !Array.isArray(parsed.value)) {
+                    return { error: `Parameter '${paramName}' must be a JSON array.` };
+                }
+                return { ok: true, value: parsed.value };
+            };
+
+            const removeArr = ensureArray('RemovePanelIDs', removeJson);
+            if ('error' in removeArr) {
+                return { Success: false, ResultCode: 'INVALID_PANEL_CONFIG', Message: removeArr.error, Params: params.Params };
+            }
+            const updateArr = ensureArray('UpdatePanels', updateJson);
+            if ('error' in updateArr) {
+                return { Success: false, ResultCode: 'INVALID_PANEL_CONFIG', Message: updateArr.error, Params: params.Params };
+            }
+            const moveArr = ensureArray('MovePanels', moveJson);
+            if ('error' in moveArr) {
+                return { Success: false, ResultCode: 'INVALID_PANEL_CONFIG', Message: moveArr.error, Params: params.Params };
+            }
+            const resizeArr = ensureArray('ResizePanels', resizeJson);
+            if ('error' in resizeArr) {
+                return { Success: false, ResultCode: 'INVALID_PANEL_CONFIG', Message: resizeArr.error, Params: params.Params };
+            }
+
             const normalizedAdds = ValidateAndNormalizePanels(addJson.value);
             if ('error' in normalizedAdds) {
                 return {
@@ -202,10 +252,10 @@ export class UpdateDashboardAction extends BaseDashboardAction {
 
             const applied = ApplyIncrementalDashboardUpdates(nextConfig, {
                 AddPanels: normalizedAdds.panels,
-                RemovePanelIDs: Array.isArray(removeJson.value) ? removeJson.value : undefined,
-                UpdatePanels: Array.isArray(updateJson.value) ? updateJson.value : undefined,
-                MovePanels: Array.isArray(moveJson.value) ? moveJson.value : undefined,
-                ResizePanels: Array.isArray(resizeJson.value) ? resizeJson.value : undefined,
+                RemovePanelIDs: removeArr.value,
+                UpdatePanels: updateArr.value,
+                MovePanels: moveArr.value,
+                ResizePanels: resizeArr.value,
             });
             if ('error' in applied) {
                 return {
