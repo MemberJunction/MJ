@@ -206,7 +206,8 @@
   vertical-align: top;
   padding: 5px;
   min-height: 106px;
-  height: 108px;
+  min-height: 108px;
+  height: auto;
   background: var(--mj-bg-surface);
   border-right: 1px solid var(--mj-border-default);
   border-bottom: 1px solid var(--mj-border-default);

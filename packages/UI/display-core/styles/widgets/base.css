@@ -65,3 +65,439 @@
   color: var(--mj-text-muted);
   flex-shrink: 0;
 }
+
+/* WCAG 2.1 AA Shared Display Accessibility Layer (F1, F6, V2, V3, V5, V6, V7, T1-T3, D1, D6) */
+.mj-display-root [data-mj-slot="toolbar"] {
+  flex-wrap: wrap;
+}
+
+.mj-a11y-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* F1: Consistent outline-based keyboard focus rings (never box-shadow alone) */
+.mj-display-root :is(
+  button,
+  a,
+  input,
+  select,
+  textarea,
+  [tabindex="0"],
+  [role="button"],
+  [role="gridcell"],
+  [role="row"],
+  [role="columnheader"],
+  [role="rowheader"],
+  [role="treeitem"],
+  [role="listitem"],
+  [role="option"],
+  [role="tab"],
+  .mj-chart-mark,
+  .data-point,
+  .mj-graph-node,
+  .mj-map-pin,
+  .mj-wc-tag
+):focus-visible {
+  outline: var(--mj-ring-width, 2px) solid var(--mj-focus-ring-color, var(--mj-border-focus, var(--mj-brand-primary)));
+  outline-offset: var(--mj-ring-offset, 2px);
+}
+
+/* F6: Focus-not-obscured clearance for sticky headers, frozen columns, and toolbars */
+.mj-display-root :is(
+  [tabindex="0"],
+  [tabindex="-1"],
+  [role="gridcell"],
+  [role="row"],
+  [role="treeitem"],
+  [role="listitem"],
+  [role="button"],
+  .mj-card,
+  .mj-kanban-card,
+  .mj-cal-day-cell,
+  .mj-tl-item,
+  .mj-pivot-cell,
+  .mj-gantt-task-row
+) {
+  scroll-margin-top: 64px;
+  scroll-margin-left: 64px;
+  scroll-margin-bottom: 48px;
+  scroll-margin-right: 32px;
+}
+
+/* T1-T3 / D1: Visual widget summary bar & visible "View as table" toggle */
+.mj-a11y-visual-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--mj-bg-surface-sunken, var(--mj-display-bg-subtle));
+  border-bottom: 1px solid var(--mj-border-default);
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+  flex-shrink: 0;
+}
+
+.mj-a11y-summary-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.mj-a11y-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mj-a11y-action-btn,
+.mj-a11y-table-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  min-height: 30px;
+  border-radius: var(--mj-radius-sm, 6px);
+  border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.mj-a11y-action-btn:hover,
+.mj-a11y-table-toggle:hover {
+  background: var(--mj-bg-surface-elevated);
+  border-color: var(--mj-brand-primary);
+}
+
+.mj-a11y-action-btn[aria-pressed="true"],
+.mj-a11y-table-toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary);
+  font-weight: 600;
+}
+
+.mj-a11y-data-table-wrap {
+  width: 100%;
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 12px;
+  background: var(--mj-bg-surface);
+}
+
+.mj-a11y-data-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--mj-text-primary);
+}
+
+.mj-a11y-data-table caption {
+  text-align: left;
+  font-weight: 600;
+  padding: 0 0 8px 0;
+  color: var(--mj-text-primary);
+}
+
+.mj-a11y-data-table th,
+.mj-a11y-data-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border: 1px solid var(--mj-border-default);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.mj-a11y-data-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--mj-bg-surface-elevated);
+  font-weight: 600;
+}
+
+.mj-a11y-data-table tbody tr:nth-child(even) {
+  background: var(--mj-bg-surface-sunken);
+}
+
+/* D6: Keyboard pickup/drop mode visual cue */
+.mj-display-root [data-mj-grabbed="true"] {
+  outline: var(--mj-ring-width, 2px) dashed var(--mj-focus-ring-color, var(--mj-brand-primary));
+  outline-offset: 2px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+}
+
+.mj-a11y-grab-btn,
+.mj-a11y-move-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  min-height: 26px;
+  border-radius: var(--mj-radius-sm, 4px);
+  border: 1px solid var(--mj-border-default);
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+/* Accessible modal dialog & popover for keyboard reschedule/edit/move/overflow */
+.mj-a11y-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--mj-z-dialog, 1200);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--mj-bg-overlay, color-mix(in srgb, var(--mj-text-primary) 45%, transparent));
+}
+
+.mj-a11y-dialog {
+  width: min(460px, 100%);
+  max-height: 90vh;
+  overflow: auto;
+  padding: 16px 20px;
+  border-radius: var(--mj-radius-md, 8px);
+  border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+  background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  box-shadow: var(--mj-shadow-lg);
+}
+
+.mj-a11y-dialog-title {
+  margin: 0 0 12px 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.mj-a11y-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.mj-a11y-dialog-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.mj-a11y-dialog-field :is(input, select) {
+  padding: 6px 8px;
+  min-height: 34px;
+  border-radius: var(--mj-radius-sm, 4px);
+  border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+  background: var(--mj-bg-surface);
+  color: var(--mj-text-primary);
+  font-size: 13px;
+}
+
+.mj-a11y-dialog-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.mj-a11y-popover {
+  position: absolute;
+  z-index: var(--mj-z-popover, 600);
+  min-width: 200px;
+  max-width: min(320px, 90vw);
+  max-height: 300px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: var(--mj-radius-md, 8px);
+  border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+  background: var(--mj-bg-surface-elevated, var(--mj-bg-surface));
+  color: var(--mj-text-primary);
+  box-shadow: var(--mj-shadow-md);
+}
+
+.mj-a11y-popover-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--mj-radius-sm, 4px);
+  background: transparent;
+  color: var(--mj-text-primary);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mj-a11y-popover-item:hover,
+.mj-a11y-popover-item:focus-visible {
+  background: var(--mj-bg-surface-sunken);
+}
+
+/* V3: Non-color status/variance/critical/over-allocation text badges */
+.mj-a11y-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--mj-radius-sm, 4px);
+  border: 1px solid var(--mj-border-strong, var(--mj-border-default));
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+/* V5: 200% zoom, WCAG 1.4.12 text spacing, and 320px narrow-viewport reflow */
+.mj-display-root :is(
+  .mj-card,
+  .mj-kanban-card,
+  .mj-cal-day-cell,
+  .mj-cal-event-chip,
+  .mj-tl-item,
+  .mj-gantt-task-row,
+  .mj-pivot-cell,
+  .mj-tree-row,
+  .mj-node-card
+) {
+  height: auto;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .mj-display-root [data-mj-slot="toolbar"],
+  .mj-display-root [role="toolbar"],
+  .mj-a11y-visual-bar {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .mj-display-root .mj-kanban-columns {
+    flex-direction: column;
+  }
+
+  .mj-display-root .mj-kanban-column {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .mj-display-root .mj-gantt-split {
+    flex-direction: column;
+  }
+
+  .mj-display-root .mj-card-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* V6: Global reduced-motion suppression across all display widgets */
+@media (prefers-reduced-motion: reduce) {
+  .mj-display-root,
+  .mj-display-root *,
+  .mj-display-root *::before,
+  .mj-display-root *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* V7: 44x44px minimum touch target size on coarse pointers */
+@media (pointer: coarse) {
+  .mj-display-root :is(
+    button,
+    a,
+    input[type="checkbox"],
+    input[type="radio"],
+    select,
+    [role="button"],
+    [role="tab"],
+    .mj-a11y-action-btn,
+    .mj-a11y-table-toggle,
+    .mj-a11y-grab-btn,
+    .mj-a11y-move-select,
+    .mj-tree-toggle,
+    .mj-gantt-toggle
+  ) {
+    min-height: var(--mj-control-height-sm, 44px);
+    min-width: var(--mj-control-height-sm, 44px);
+  }
+}
+
+/* V2: Forced Colors / Windows High Contrast Mode support */
+@media (forced-colors: active) {
+  .mj-display-root :is(
+    button,
+    input,
+    select,
+    .mj-card,
+    .mj-kanban-column,
+    .mj-kanban-card,
+    .mj-cal-day-cell,
+    .mj-cal-event-chip,
+    .mj-tl-card,
+    .mj-node-card,
+    .mj-a11y-dialog,
+    .mj-a11y-popover,
+    .mj-a11y-status-pill,
+    .mj-a11y-data-table th,
+    .mj-a11y-data-table td,
+    .mj-a11y-table-toggle,
+    .mj-a11y-action-btn,
+    .mj-a11y-grab-btn
+  ) {
+    border: 1px solid CanvasText;
+  }
+
+  .mj-display-root :is(
+    [aria-selected="true"],
+    [aria-pressed="true"],
+    [aria-current="date"],
+    [data-mj-grabbed="true"]
+  ) {
+    border: 2px solid Highlight;
+    outline: 2px solid Highlight;
+  }
+
+  .mj-display-root :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  .mj-display-root svg :is(rect, circle, path, polygon, line) {
+    stroke: CanvasText;
+  }
+
+  .mj-display-root svg :is(.mj-chart-mark, .data-point, .mj-graph-node, .mj-map-pin):focus-visible {
+    stroke: Highlight;
+    stroke-width: 3px;
+    outline: 2px solid Highlight;
+  }
+}

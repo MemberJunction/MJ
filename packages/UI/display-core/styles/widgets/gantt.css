@@ -289,12 +289,12 @@
 }
 
 .mj-gantt-wbs-head-row {
-  height: 52px;
+  min-height: 52px;
 }
 
 .mj-gantt-wbs-th {
   padding: 0 8px;
-  height: 52px;
+  min-height: 52px;
   font-size: 11px;
   font-weight: 600;
   text-transform: uppercase;
@@ -579,7 +579,7 @@
 }
 
 .mj-gantt-timeline-header {
-  height: 52px;
+  min-height: 52px;
   position: sticky;
   top: 0;
   z-index: 4;
