@@ -41,7 +41,7 @@ describe('DisplayStage', () => {
 
     expect(container.querySelector('.mj-card-grid--magazine')).toBeTruthy();
     expect(container.querySelector('.mj-card-grid--compact')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Magazine' }).getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.mj-card-gallery')?.getAttribute('data-layout')).toBe('magazine');
 
     rerender(
       <DisplayStage
@@ -57,7 +57,7 @@ describe('DisplayStage', () => {
 
     expect(container.querySelector('.mj-card-grid--compact')).toBeTruthy();
     expect(container.querySelector('.mj-card-grid--magazine')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Compact' }).getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('.mj-card-gallery')?.getAttribute('data-layout')).toBe('compact');
   });
 
   it('remounts CalendarDisplay when Calendar mode changes', () => {

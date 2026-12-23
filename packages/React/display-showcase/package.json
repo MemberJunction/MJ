@@ -18,6 +18,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@fortawesome/fontawesome-free": "6.7.2",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
     "@memberjunction/display-core": "6.3.0-edge.6",

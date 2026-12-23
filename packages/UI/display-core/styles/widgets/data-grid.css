@@ -727,3 +727,5 @@
   color: var(--mj-text-primary);
   font-size: 13px;
 }
+
+.mj-grid-detail-value, .mj-grid-detail-card dd { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }

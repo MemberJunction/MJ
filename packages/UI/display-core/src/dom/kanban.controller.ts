@@ -659,11 +659,10 @@ export class MJKanbanController extends BaseDisplayController<
     const card = CreateHtmlElement(doc, 'article', {
       class: `mj-kb-card${isSelected ? ' is-selected' : ''}`,
       role: 'listitem',
-      'aria-selected': String(isSelected),
+      'data-selected': String(isSelected),
       'aria-label': `${title}. Use Alt+Left or Alt+Right to move across columns.`,
       'data-card-id': cardId,
       'data-column-key': columnKey,
-      'data-selected': String(isSelected),
       ...(draggable ? { draggable: 'true' } : {}),
     });
     this.RegisterItemElement(cardId, card);

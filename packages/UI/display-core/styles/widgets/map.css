@@ -432,3 +432,7 @@
     transition: none;
   }
 }
+
+[data-theme="dark"] .mj-map-leaflet-canvas .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.9);
+}

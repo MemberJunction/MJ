@@ -637,28 +637,111 @@ export class MJClusterScatterController extends BaseDisplayController<
     return `Cluster ${clusterId + 1}`;
   }
 
+  private resolveNumericFields(records: readonly DisplayRecord[]): { XField: string; YField: string } {
+    const cfg = this.config as Record<string, unknown>;
+    const cfgX = typeof cfg["xField"] === "string" && cfg["xField"] ? cfg["xField"] : null;
+    const cfgY = typeof cfg["yField"] === "string" && cfg["yField"] ? cfg["yField"] : null;
+    const hasFieldValue = (field: string): boolean =>
+      records.some((r) => {
+        const v = this.GetAllowedFieldValue(r, field);
+        return v !== null && v !== undefined && v !== "" && Number.isFinite(Number(v));
+      });
+    if (cfgX && cfgY && !this.IsFieldDenied(cfgX) && !this.IsFieldDenied(cfgY) && hasFieldValue(cfgX) && hasFieldValue(cfgY)) {
+      return { XField: cfgX, YField: cfgY };
+    }
+    if (!this.IsFieldDenied(this.xField) && !this.IsFieldDenied(this.yField) && hasFieldValue(this.xField) && hasFieldValue(this.yField)) {
+      return { XField: this.xField, YField: this.yField };
+    }
+    const numericCandidates: string[] = [];
+    for (const f of this.GetVisibleFields()) {
+      if (f.DataType === "number") {
+        if (hasFieldValue(f.Name)) numericCandidates.push(f.Name);
+      }
+    }
+    if (numericCandidates.length < 2 && records[0]) {
+      for (const key of Object.keys(records[0])) {
+        if (this.IsFieldDenied(key) || numericCandidates.includes(key)) continue;
+        if (hasFieldValue(key)) numericCandidates.push(key);
+      }
+    }
+    return {
+      XField: numericCandidates[0] ?? this.xField,
+      YField: numericCandidates[1] ?? numericCandidates[0] ?? this.yField,
+    };
+  }
+
   private extractPoints(records: readonly DisplayRecord[]): EnrichedScatterPoint[] {
     const out: EnrichedScatterPoint[] = [];
-    const titleField = this.schema?.TitleField ?? 'Name';
-    if (this.IsFieldDenied(this.xField) || this.IsFieldDenied(this.yField)) {
+    const cfg = this.config as Record<string, unknown>;
+    const titleField = (typeof cfg["labelField"] === "string" && cfg["labelField"]) || this.schema?.TitleField || "Name";
+    const { XField: resolvedX, YField: resolvedY } = this.resolveNumericFields(records);
+    if (this.IsFieldDenied(resolvedX) || this.IsFieldDenied(resolvedY)) {
       return out;
     }
+    const rawPts: Array<{ Id: string; X: number; Y: number; ExplicitCluster: number | null; Label: string; Record: DisplayRecord }> = [];
     records.forEach((rec, i) => {
-      const x = Number(this.GetAllowedFieldValue(rec, this.xField));
-      const y = Number(this.GetAllowedFieldValue(rec, this.yField));
+      const xv = this.GetAllowedFieldValue(rec, resolvedX);
+      const yv = this.GetAllowedFieldValue(rec, resolvedY);
+      if (xv === null || xv === undefined || xv === "" || yv === null || yv === undefined || yv === "") return;
+      const x = Number(xv);
+      const y = Number(yv);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       const clusterRaw = this.GetAllowedFieldValue(rec, this.clusterIdField);
-      const clusterId = clusterRaw != null ? Number(clusterRaw) : 0;
+      const parsedCluster = clusterRaw !== null && clusterRaw !== undefined && clusterRaw !== "" ? Number(clusterRaw) : NaN;
       const id = ResolveRecordKey(rec, this.keyField, i);
-      out.push({
+      rawPts.push({
         Id: id,
         X: x,
         Y: y,
-        ClusterId: Number.isFinite(clusterId) ? clusterId : 0,
+        ExplicitCluster: Number.isFinite(parsedCluster) ? parsedCluster : null,
         Label: this.GetAllowedFieldText(rec, titleField, id),
         Record: rec,
       });
     });
+    const hasExplicitClusters = rawPts.some((p) => p.ExplicitCluster !== null);
+    const k = Math.max(1, Math.min(Number(this.config.k ?? 3) || 3, rawPts.length || 1));
+    if (hasExplicitClusters || k <= 1 || rawPts.length < 3) {
+      for (const p of rawPts) {
+        out.push({ Id: p.Id, X: p.X, Y: p.Y, ClusterId: p.ExplicitCluster ?? 0, Label: p.Label, Record: p.Record });
+      }
+      return out;
+    }
+    // Deterministic quantile-seeded 2D k-means for real numeric datasets without precomputed ClusterID
+    const sorted = [...rawPts].sort((a, b) => a.X - b.X || a.Y - b.Y);
+    const centroids = Array.from({ length: k }, (_, c) => {
+      const sample = sorted[Math.min(sorted.length - 1, Math.floor(((c + 0.5) * sorted.length) / k))]!;
+      return { X: sample.X, Y: sample.Y };
+    });
+    const xVals = rawPts.map((p) => p.X);
+    const yVals = rawPts.map((p) => p.Y);
+    const xSpan = Math.max(1e-6, Math.max(...xVals) - Math.min(...xVals));
+    const ySpan = Math.max(1e-6, Math.max(...yVals) - Math.min(...yVals));
+    const assignments = new Array<number>(rawPts.length).fill(0);
+    for (let iter = 0; iter < 8; iter++) {
+      for (let i = 0; i < rawPts.length; i++) {
+        const pt = rawPts[i]!;
+        let bestC = 0;
+        let bestDist = Infinity;
+        for (let c = 0; c < k; c++) {
+          const dx = (pt.X - centroids[c]!.X) / xSpan;
+          const dy = (pt.Y - centroids[c]!.Y) / ySpan;
+          const d2 = dx * dx + dy * dy;
+          if (d2 < bestDist) { bestDist = d2; bestC = c; }
+        }
+        assignments[i] = bestC;
+      }
+      for (let c = 0; c < k; c++) {
+        let sx = 0; let sy = 0; let cnt = 0;
+        for (let i = 0; i < rawPts.length; i++) {
+          if (assignments[i] === c) { sx += rawPts[i]!.X; sy += rawPts[i]!.Y; cnt++; }
+        }
+        if (cnt > 0) { centroids[c] = { X: sx / cnt, Y: sy / cnt }; }
+      }
+    }
+    for (let i = 0; i < rawPts.length; i++) {
+      const p = rawPts[i]!;
+      out.push({ Id: p.Id, X: p.X, Y: p.Y, ClusterId: assignments[i]!, Label: p.Label, Record: p.Record });
+    }
     return out;
   }
 }

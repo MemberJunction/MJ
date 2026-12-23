@@ -63,7 +63,7 @@ const DEFAULT_PHYSICS_REPULSION = -400; // Default node repulsion force
 const DEFAULT_PHYSICS_LINK_DISTANCE = 140; // Default ideal spring link distance
 const DEFAULT_PHYSICS_GRAVITY = 0.08; // Default centering gravity strength
 const DEFAULT_PHYSICS_DAMPING = 0.85; // Default velocity damping coefficient
-const DEFAULT_PHYSICS_MAX_ITERATIONS = 300; // Default max simulation iterations
+const DEFAULT_PHYSICS_WARMUP_TICKS = 300; // Default max simulation iterations
 const ZOOM_STEP_FACTOR = 1.25; // Multiplicative step for ZoomIn / ZoomOut
 const MIN_SCALE = 0.25; // Minimum viewport zoom scale
 const MAX_SCALE = 4.0; // Maximum viewport zoom scale
@@ -284,7 +284,7 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         LinkDistance: DEFAULT_PHYSICS_LINK_DISTANCE,
         Gravity: DEFAULT_PHYSICS_GRAVITY,
         Damping: DEFAULT_PHYSICS_DAMPING,
-        MaxIterations: DEFAULT_PHYSICS_MAX_ITERATIONS,
+        MaxIterations: DEFAULT_PHYSICS_WARMUP_TICKS,
     };
 
     // ---- Outputs ----

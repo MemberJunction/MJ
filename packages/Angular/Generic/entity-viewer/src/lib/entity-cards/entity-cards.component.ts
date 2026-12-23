@@ -92,7 +92,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnInit
   set cardTemplate(value: CardTemplate | null) {
     this.CardTemplate = value;
   }
-  get cardTemplate(): CardTemplate | null {
+  get cardTemplate(): CardTemplate | null { // case-violation-ok-legacy-back-compat: origin/next entity-cards public API back-compat
     return this.CardTemplate;
   }
 
@@ -104,7 +104,7 @@ export class EntityCardsComponent extends BaseAngularComponent implements OnInit
   set hiddenFieldMatches(value: Map<string, string>) {
     this.HiddenFieldMatches = value;
   }
-  get hiddenFieldMatches(): Map<string, string> {
+  get hiddenFieldMatches(): Map<string, string> { // case-violation-ok-legacy-back-compat: origin/next entity-cards public API back-compat
     return this.HiddenFieldMatches;
   }
 

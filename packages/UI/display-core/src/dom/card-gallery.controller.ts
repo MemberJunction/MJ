@@ -228,8 +228,6 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
   const effectiveVariant = variant ?? (layout === 'compact' ? 'compact' : 'card');
   const card = CreateHtmlElement(doc, 'article', {
     class: `mj-card mj-card--${effectiveVariant}${isSelected ? ' is-selected' : ''}`,
-    role: 'option',
-    'aria-selected': String(isSelected),
     'aria-label': title,
     'data-testid': 'cg-card',
     'data-card-key': cardKey,

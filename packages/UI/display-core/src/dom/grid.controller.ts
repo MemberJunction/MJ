@@ -272,11 +272,11 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.refresh(params);
   }
 
-  public getGui(): HTMLElement {
+  public getGui(): HTMLElement { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     return this.gui;
   }
 
-  public refresh(params: ExpanderRendererParams): boolean {
+  public refresh(params: ExpanderRendererParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     if (params.data?.__mjIsFooterSummary || params.data?.__mjDetailForKey) {
       this.button.style.display = 'none';
       return true;
@@ -293,7 +293,7 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
     return true;
   }
 
-  public destroy(): void {
+  public destroy(): void { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     if (this.clickHandler) {
       this.button.removeEventListener('click', this.clickHandler);
       this.clickHandler = null;
@@ -311,11 +311,11 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.render(doc, params);
   }
 
-  public getGui(): HTMLElement {
+  public getGui(): HTMLElement { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     return this.gui;
   }
 
-  public refresh(params: DetailFullWidthParams): boolean {
+  public refresh(params: DetailFullWidthParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
     this.gui.textContent = '';
     this.render(doc, params);
@@ -348,11 +348,11 @@ class MjTypedCellRenderer implements ICellRendererComp<GridRowEnvelope> {
     this.render(doc, params);
   }
 
-  public getGui(): HTMLElement {
+  public getGui(): HTMLElement { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     return this.gui;
   }
 
-  public refresh(params: TypedCellRendererParams): boolean {
+  public refresh(params: TypedCellRendererParams): boolean { // case-violation-ok-legacy-back-compat: ag-grid-community ICellRendererComp interface contract
     const doc = this.gui.ownerDocument;
     this.gui.textContent = '';
     this.gui.removeAttribute('style');

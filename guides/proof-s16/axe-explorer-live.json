@@ -1,10 +1,21 @@
 {
-  "url": "http://localhost:4285",
-  "mjapiUrl": "http://localhost:4085",
-  "captures": 6,
+  "url": "http://localhost:4286",
+  "mjapiUrl": "http://localhost:4086",
+  "captures": 5,
+  "distinctCoreScreens": 4,
+  "hashes": {
+    "explorer-home-light": "395919d99e6a2647d9e13a81c61f61a6",
+    "explorer-home-dark": "66708bd7b5f9a36306cbe6c78e8f3485",
+    "explorer-data-explorer-light": "b09c1a1edf7b4cd1fa46092601d9779b",
+    "angular-grid-light": "b09c1a1edf7b4cd1fa46092601d9779b",
+    "explorer-views-library-light": "6cdecb1bad3616bcd1ecd92228ea0269",
+    "explorer-query-browser-light": "5075a1c7ff71d06c70ee93dc4d70f6ff"
+  },
   "criticalTotal": 0,
-  "seriousTotal": 0,
-  "consoleErrors": [],
+  "seriousTotal": 3,
+  "consoleErrors": [
+    "[WARNING] [Metadata] Metadata.QueryFields and the other query-metadata getters are empty: query metadata is not loaded into the metadata object. Use QueryEngine from @memberjunction/core-entities, or set LoadQueryMetadata (databaseSettings.loadQueryMetadata on MJAPI) until the code is migrated."
+  ],
   "pageErrors": [],
   "failedHttp": [],
   "results": [
@@ -25,26 +36,52 @@
     {
       "label": "explorer-data-explorer-light",
       "critical": 0,
-      "serious": 0,
-      "total": 0,
-      "violations": []
+      "serious": 2,
+      "total": 2,
+      "violations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 5,
+          "targets": [
+            "button[data-testid=\"rail-mode-apps\"]",
+            ".rail-section > .rail-section-label[_ngcontent-ng-c3994359483=\"\"] > span[_ngcontent-ng-c3994359483=\"\"]",
+            "div[data-testid=\"rail-overview-btn\"] > .ri-label[_ngcontent-ng-c3994359483=\"\"]"
+          ]
+        },
+        {
+          "id": "nested-interactive",
+          "impact": "serious",
+          "help": "Interactive controls must not be nested",
+          "nodes": 3,
+          "targets": [
+            "div[title=\"Materialized Result Queries\"]",
+            ".rail-entity-item[data-testid=\"rail-entity-row\"][role=\"button\"]:nth-child(2)",
+            ".rail-entity-item[data-testid=\"rail-entity-row\"][role=\"button\"]:nth-child(3)"
+          ]
+        }
+      ]
     },
     {
       "label": "explorer-views-library-light",
       "critical": 0,
-      "serious": 0,
-      "total": 0,
-      "violations": []
+      "serious": 1,
+      "total": 1,
+      "violations": [
+        {
+          "id": "color-contrast",
+          "impact": "serious",
+          "help": "Elements must meet minimum color contrast ratio thresholds",
+          "nodes": 1,
+          "targets": [
+            ".active"
+          ]
+        }
+      ]
     },
     {
       "label": "explorer-query-browser-light",
-      "critical": 0,
-      "serious": 0,
-      "total": 0,
-      "violations": []
-    },
-    {
-      "label": "explorer-knowledge-hub-light",
       "critical": 0,
       "serious": 0,
       "total": 0,

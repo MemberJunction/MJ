@@ -1783,6 +1783,7 @@ export class MJGanttController extends BaseDisplayController<
         points: pts,
         fill: isCrit ? 'var(--mj-display-gantt-critical-bg)' : 'var(--mj-display-gantt-milestone-bg)',
         'data-milestone-id': node.ID,
+        role: 'img',
         'aria-label': `Milestone: ${node.Name}`,
       });
       this.Listen(diamond, 'click', (e) => {

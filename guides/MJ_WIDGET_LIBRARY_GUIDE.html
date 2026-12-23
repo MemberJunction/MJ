@@ -944,62 +944,7 @@ try {
 
   <div class="provenance-note">
     <strong>S16 Screenshot Provenance &amp; Transparency:</strong>
-    All 31 PNGs in <code>guides/assets/widget-library/</code> are exact offline copies from <code>guides/proof-s16/</code> (and <code>guides/images/user-views/filter-builder-dialog.png</code> for Filter Builder light mode). Live showcase captures ran against <code>MJAPI :4085</code> (<code>Server Installed Version History</code> &amp; entity metadata). Known capture nuances noted inline per card: <strong>Gantt</strong> shows polished Angular <code>&lt;mj-gantt-chart&gt;</code> primary plus a toggle to React <code>&lt;GanttChart&gt;</code> (prior to F-6/F-7 tick updates, verified by unit tests); <strong>Map</strong> &amp; <strong>Cluster</strong> demonstrate their built-in empty/config guards on datasets without coordinates/embeddings; <strong>Filter Builder</strong> displays an existing live light-mode Explorer capture; <strong>Pagination</strong> displays the integrated pager bar inside the live DataGrid capture.
-  </div>
-
-  <!-- Sticky Interactive Search & Filter Toolbar -->
-  <section class="filter-bar" aria-label="Filter and search widgets">
-    <div class="filter-row">
-      <div class="search-wrap">
-        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="widget-search" class="search-input" type="search" placeholder="Search controls, packages, selectors, props, events, panels…" aria-label="Search widgets" />
-        <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" title="Clear search">&times;</button>
-      </div>
-
-      <div class="pill-group" id="category-pills" role="group" aria-label="Filter by category">
-        <button type="button" class="pill" data-cat="all" aria-pressed="true">All (16)</button>
-        <button type="button" class="pill" data-cat="tabular" aria-pressed="false">Tabular &amp; Analytical</button>
-        <button type="button" class="pill" data-cat="scheduling" aria-pressed="false">Scheduling &amp; Flow</button>
-        <button type="button" class="pill" data-cat="spatial" aria-pressed="false">Spatial &amp; Visual</button>
-        <button type="button" class="pill" data-cat="hierarchy" aria-pressed="false">Hierarchical &amp; Graph</button>
-        <button type="button" class="pill" data-cat="companion" aria-pressed="false">Companions</button>
-      </div>
-
-      <div class="filter-meta">
-        <span id="result-count">16 / 16 shown</span>
-        <button type="button" class="copy-btn" id="btn-reset-filters">Reset</button>
-      </div>
-    </div>
-
-    <div class="filter-row">
-      <div class="pill-group" id="fw-filter-pills" role="group" aria-label="Filter by framework availability">
-        <button type="button" class="pill" data-fwfilter="all" aria-pressed="true">Any Framework</button>
-        <button type="button" class="pill" data-fwfilter="angular" aria-pressed="false">Angular L1A</button>
-        <button type="button" class="pill" data-fwfilter="react" aria-pressed="false">React L1R</button>
-        <button type="button" class="pill" data-fwfilter="vanilla" aria-pressed="false">Vanilla L1</button>
-      </div>
-
-      <div class="pill-group" id="cap-pills" role="group" aria-label="Filter by capability">
-        <button type="button" class="pill" data-cap="virtualization" aria-pressed="false">Virtualization</button>
-        <button type="button" class="pill" data-cap="drag-drop" aria-pressed="false">Drag &amp; Drop</button>
-        <button type="button" class="pill" data-cap="cpm" aria-pressed="false">CPM / Critical Path</button>
-        <button type="button" class="pill" data-cap="master-detail" aria-pressed="false">Master-Detail</button>
-        <button type="button" class="pill" data-cap="export" aria-pressed="false">Export</button>
-        <button type="button" class="pill" data-cap="keyboard" aria-pressed="false">Keyboard / ARIA</button>
-        <button type="button" class="pill" data-cap="refactored" aria-pressed="false">Upstream Refactors</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Quick Jump Rail -->
-  <nav id="jump-rail" class="index-rail" aria-label="Quick jump to controls"></nav>
-
-  <!-- All 16 Widget Showcase Cards -->
-  <section id="catalog" class="controls-list" aria-label="Widget library showcase cards"></section>
-
-  <div id="empty-results" class="empty-results" role="status">
-    <strong>No controls match the active search or filters.</strong>
-    <p>Try clearing the search query or clicking Reset to browse all 16 widgets.</p>
+    All PNGs in <code>guides/assets/widget-library/</code> are fresh live captures from <code>guides/proof-s16/</code> against live <code>MJAPI :4086</code> (<code>mj_app</code> non-owner + Native RLS). <strong>True Containment Architecture:</strong> both Angular (<code>L1A</code>, live <code>MJExplorer :4286</code>) and React (<code>L1R</code>, live <code>@memberjunction/react-display-showcase :4386</code>) are ultra-thin shells mounting the <strong>exact same</strong> <code>L1</code> controller in <code>@memberjunction/display-core/dom</code> (powered by MIT <code>ag-grid-community</code>, <code>d3</code>, <code>leaflet</code> OpenStreetMap tiles, and Pure MJ Gantt) and the single shared <code>@memberjunction/display-core/display-widgets.css</code> token sheet. Every control explicitly labels its capture framework and offers an interactive <strong>Angular (L1A) ↔ React (L1R)</strong> visual toggle wherever both live captures are available.</p>
   </div>
 
   <footer class="footer-note">

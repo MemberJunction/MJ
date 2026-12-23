@@ -68,9 +68,9 @@ const DEFAULT_ZOOM_LEVEL = 4; // Initial overview zoom when no pins exist
 const FIT_BOUNDS_PADDING_PX = 36; // Padding inside Leaflet fitBounds viewport
 const FIT_BOUNDS_MAX_ZOOM = 14; // Cap auto-fit zoom so single-pin views remain contextual
 const POPUP_MAX_FIELDS = 5; // Maximum metadata rows rendered inside a pin popup card
-const LIGHT_TILE_URL = 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png';
-const DARK_TILE_URL = 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png';
-const TILE_ATTRIBUTION = '&copy; OpenStreetMap contributors &copy; CARTO';
+const LIGHT_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const DARK_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const TILE_ATTRIBUTION = '&copy; OpenStreetMap contributors';
 
 const DEFAULT_MAP_CONFIG: MapViewConfigSpec = {
   renderMode: 'point',

@@ -88,9 +88,9 @@ interface SimLink extends d3.SimulationLinkDatum<SimNode> {
 const CANVAS_W = 960; // Default SVG canvas coordinate width
 const CANVAS_H = 640; // Default SVG canvas coordinate height
 const FORCE_WARMUP_TICKS = 80; // Synchronous initial D3 force ticks for immediate clean spread
-const FORCE_CHARGE_STRENGTH = -420; // Repulsion force separating unconnected nodes
-const FORCE_LINK_DISTANCE = 135; // Ideal spring rest length between connected nodes
-const FORCE_COLLIDE_PADDING = 28; // Extra collision margin around node radii for label clearance
+const FORCE_CHARGE_STRENGTH = -140; // Repulsion force separating unconnected nodes
+const FORCE_LINK_DISTANCE = 85; // Ideal spring rest length between connected nodes
+const FORCE_COLLIDE_PADDING = 14; // Extra collision margin around node radii for label clearance
 const MIN_NODE_RADIUS = 16; // Minimum graph node circle radius
 const MAX_NODE_RADIUS = 28; // Maximum graph node circle radius
 const FIT_PADDING_PX = 68; // Auto-fit canvas viewport padding around graph bounds
@@ -721,6 +721,8 @@ export class MJGraphController extends BaseDisplayController<
       )
       .force('charge', d3.forceManyBody<SimNode>().strength(FORCE_CHARGE_STRENGTH))
       .force('center', d3.forceCenter(CANVAS_W / 2, CANVAS_H / 2))
+        .force('x', d3.forceX(CANVAS_W / 2).strength(0.14))
+        .force('y', d3.forceY(CANVAS_H / 2).strength(0.14))
       .force('collide', d3.forceCollide<SimNode>((d) => d.Radius + FORCE_COLLIDE_PADDING))
       .stop();
 

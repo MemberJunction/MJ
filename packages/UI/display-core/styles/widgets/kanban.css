@@ -382,6 +382,7 @@
 .mj-kb-card {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
   gap: 6px;
   padding: 10px 12px;
   min-width: 0;

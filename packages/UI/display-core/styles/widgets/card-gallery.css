@@ -524,3 +524,9 @@
   max-width: 100%;
   overflow: hidden;
 }
+
+/* Phase 4 visual & WCAG 2.1 AA contrast polish */
+.mj-card-title-group { min-width: 0; flex: 1 1 auto; }
+.mj-card-kpi-badge { max-width: 112px; flex-shrink: 0; }
+.mj-card-kpi-label { color: var(--mj-text-secondary) !important; }
+.mj-card-pill { color: var(--mj-text-primary) !important; }

@@ -241,7 +241,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   public get segmentsCollapsible(): boolean { // case-violation-ok-legacy-back-compat: legacy camelCase Angular @Input binding
     return this._segmentsCollapsible;
   }
-  public set segmentsCollapsible(value: boolean) {
+  public set segmentsCollapsible(value: boolean) { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this._segmentsCollapsible = value;
     this.syncController();
   }
@@ -250,7 +250,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   public get segmentsDefaultExpanded(): boolean { // case-violation-ok-legacy-back-compat: legacy camelCase Angular @Input binding
     return this._segmentsDefaultExpanded;
   }
-  public set segmentsDefaultExpanded(value: boolean) {
+  public set segmentsDefaultExpanded(value: boolean) { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this._segmentsDefaultExpanded = value;
     this.syncController();
   }
@@ -268,7 +268,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   public get emptyIcon(): string { // case-violation-ok-legacy-back-compat: legacy camelCase Angular @Input binding
     return this._emptyIcon;
   }
-  public set emptyIcon(value: string) {
+  public set emptyIcon(value: string) { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this._emptyIcon = value;
   }
 
@@ -276,7 +276,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   public get loadingMessage(): string { // case-violation-ok-legacy-back-compat: legacy camelCase Angular @Input binding
     return this._loadingMessage;
   }
-  public set loadingMessage(value: string) {
+  public set loadingMessage(value: string) { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this._loadingMessage = value;
   }
 
@@ -293,7 +293,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   public get enableKeyboardNavigation(): boolean { // case-violation-ok-legacy-back-compat: legacy camelCase Angular @Input binding
     return this._enableKeyboardNavigation;
   }
-  public set enableKeyboardNavigation(value: boolean) {
+  public set enableKeyboardNavigation(value: boolean) { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this._enableKeyboardNavigation = value;
     this.syncController();
   }
@@ -336,38 +336,38 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
   // --------------- Outputs (PascalCase + camelCase aliases) ---------------
 
   @Output() BeforeEventClick = new EventEmitter<BeforeEventClickArgs<T>>();
-  @Output() beforeEventClick = this.BeforeEventClick;
+  @Output() beforeEventClick = this.BeforeEventClick; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeEventExpand = new EventEmitter<BeforeEventExpandArgs<T>>();
-  @Output() beforeEventExpand = this.BeforeEventExpand;
+  @Output() beforeEventExpand = this.BeforeEventExpand; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeEventCollapse = new EventEmitter<BeforeEventCollapseArgs<T>>();
-  @Output() beforeEventCollapse = this.BeforeEventCollapse;
+  @Output() beforeEventCollapse = this.BeforeEventCollapse; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeEventHover = new EventEmitter<BeforeEventHoverArgs<T>>();
-  @Output() beforeEventHover = this.BeforeEventHover;
+  @Output() beforeEventHover = this.BeforeEventHover; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeActionClick = new EventEmitter<BeforeActionClickArgs<T>>();
-  @Output() beforeActionClick = this.BeforeActionClick;
+  @Output() beforeActionClick = this.BeforeActionClick; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeSegmentExpand = new EventEmitter<BeforeSegmentExpandArgs<T>>();
-  @Output() beforeSegmentExpand = this.BeforeSegmentExpand;
+  @Output() beforeSegmentExpand = this.BeforeSegmentExpand; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeSegmentCollapse = new EventEmitter<BeforeSegmentCollapseArgs<T>>();
-  @Output() beforeSegmentCollapse = this.BeforeSegmentCollapse;
+  @Output() beforeSegmentCollapse = this.BeforeSegmentCollapse; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() BeforeLoad = new EventEmitter<BeforeLoadArgs<T>>();
-  @Output() beforeLoad = this.BeforeLoad;
+  @Output() beforeLoad = this.BeforeLoad; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
 
   @Output() AfterEventClick = new EventEmitter<AfterEventClickArgs<T>>();
-  @Output() afterEventClick = this.AfterEventClick;
+  @Output() afterEventClick = this.AfterEventClick; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterEventExpand = new EventEmitter<AfterEventExpandArgs<T>>();
-  @Output() afterEventExpand = this.AfterEventExpand;
+  @Output() afterEventExpand = this.AfterEventExpand; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterEventCollapse = new EventEmitter<AfterEventCollapseArgs<T>>();
-  @Output() afterEventCollapse = this.AfterEventCollapse;
+  @Output() afterEventCollapse = this.AfterEventCollapse; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterEventHover = new EventEmitter<AfterEventHoverArgs<T>>();
-  @Output() afterEventHover = this.AfterEventHover;
+  @Output() afterEventHover = this.AfterEventHover; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterActionClick = new EventEmitter<AfterActionClickArgs<T>>();
-  @Output() afterActionClick = this.AfterActionClick;
+  @Output() afterActionClick = this.AfterActionClick; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterSegmentExpand = new EventEmitter<AfterSegmentExpandArgs<T>>();
-  @Output() afterSegmentExpand = this.AfterSegmentExpand;
+  @Output() afterSegmentExpand = this.AfterSegmentExpand; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterSegmentCollapse = new EventEmitter<AfterSegmentCollapseArgs<T>>();
-  @Output() afterSegmentCollapse = this.AfterSegmentCollapse;
+  @Output() afterSegmentCollapse = this.AfterSegmentCollapse; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
   @Output() AfterLoad = new EventEmitter<AfterLoadArgs>();
-  @Output() afterLoad = this.AfterLoad;
+  @Output() afterLoad = this.AfterLoad; // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
 
   // --------------- TemplateRef Slots ---------------
 
@@ -502,7 +502,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     }
   }
 
-  public async refresh(force: boolean = false): Promise<void> {
+  public async refresh(force: boolean = false): Promise<void> { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.Refresh(force);
   }
 
@@ -510,7 +510,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return this.Refresh(false);
   }
 
-  public async loadMore(): Promise<void> {
+  public async loadMore(): Promise<void> { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.LoadMore();
   }
 
@@ -519,7 +519,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller?.ExpandAll();
   }
 
-  public expandAllEvents(): void {
+  public expandAllEvents(): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.ExpandAllEvents();
   }
 
@@ -528,7 +528,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller?.CollapseAll();
   }
 
-  public collapseAllEvents(): void {
+  public collapseAllEvents(): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.CollapseAllEvents();
   }
 
@@ -536,7 +536,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller?.ExpandAll();
   }
 
-  public expandAllSegments(): void {
+  public expandAllSegments(): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.ExpandAllSegments();
   }
 
@@ -544,7 +544,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller?.CollapseAll();
   }
 
-  public collapseAllSegments(): void {
+  public collapseAllSegments(): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.CollapseAllSegments();
   }
 
@@ -561,7 +561,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.AfterEventExpand.emit(new AfterEventExpandArgs(this, { Event: ev, Group: group, Index: idx }));
   }
 
-  public expandEvent(eventId: string): void {
+  public expandEvent(eventId: string): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.ExpandEvent(eventId);
   }
 
@@ -578,7 +578,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.AfterEventCollapse.emit(new AfterEventCollapseArgs(this, { Event: ev, Group: group, Index: idx }));
   }
 
-  public collapseEvent(eventId: string): void {
+  public collapseEvent(eventId: string): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.CollapseEvent(eventId);
   }
 
@@ -586,7 +586,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.controller?.ScrollToItem(eventId);
   }
 
-  public scrollToEvent(eventId: string, behavior: ScrollBehavior = 'smooth'): void {
+  public scrollToEvent(eventId: string, behavior: ScrollBehavior = 'smooth'): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.ScrollToEvent(eventId, behavior);
   }
 
@@ -606,7 +606,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     }
   }
 
-  public scrollToDate(date: Date, behavior: ScrollBehavior = 'smooth'): void {
+  public scrollToDate(date: Date, behavior: ScrollBehavior = 'smooth'): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.ScrollToDate(date, behavior);
   }
 
@@ -614,7 +614,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return this.eventById.get(eventId);
   }
 
-  public getEvent(eventId: string): MJTimelineEvent<T> | undefined {
+  public getEvent(eventId: string): MJTimelineEvent<T> | undefined { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetEvent(eventId);
   }
 
@@ -622,7 +622,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return [...this.eventsList];
   }
 
-  public getAllEvents(): MJTimelineEvent<T>[] {
+  public getAllEvents(): MJTimelineEvent<T>[] { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetAllEvents();
   }
 
@@ -636,7 +636,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     this.AfterEventClick.emit(new AfterEventClickArgs(this, { Event: event, Group: group, Index: index, DomEvent: domEvent }));
   }
 
-  public onEventClick(event: MJTimelineEvent<T>, index: number, domEvent: Event): void {
+  public onEventClick(event: MJTimelineEvent<T>, index: number, domEvent: Event): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.OnEventClick(event, index, domEvent);
   }
 
@@ -663,7 +663,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     );
   }
 
-  public onActionClick(event: MJTimelineEvent<T>, action: TimelineAction, index: number, domEvent: Event): void {
+  public onActionClick(event: MJTimelineEvent<T>, action: TimelineAction, index: number, domEvent: Event): void { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     this.OnActionClick(event, action, index, domEvent);
   }
 
@@ -672,7 +672,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return { ...this.DefaultCardConfig, ...(group?.GetEffectiveCardConfig() ?? {}) };
   }
 
-  public getEffectiveCardConfig(event: MJTimelineEvent<T>): TimelineCardConfig {
+  public getEffectiveCardConfig(event: MJTimelineEvent<T>): TimelineCardConfig { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetEffectiveCardConfig(event);
   }
 
@@ -680,7 +680,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return event.config?.actions ?? [];
   }
 
-  public getActions(event: MJTimelineEvent<T>): TimelineAction[] {
+  public getActions(event: MJTimelineEvent<T>): TimelineAction[] { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetActions(event);
   }
 
@@ -691,7 +691,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return field.formatter ? field.formatter(raw) : String(raw);
   }
 
-  public getFieldValue(event: MJTimelineEvent<T>, field: TimelineDisplayField): string {
+  public getFieldValue(event: MJTimelineEvent<T>, field: TimelineDisplayField): string { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetFieldValue(event, field);
   }
 
@@ -699,7 +699,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return this.eventsList.findIndex((e) => e.id === event.id);
   }
 
-  public getGlobalIndex(event: MJTimelineEvent<T>): number {
+  public getGlobalIndex(event: MJTimelineEvent<T>): number { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.GetGlobalIndex(event);
   }
 
@@ -707,7 +707,7 @@ export class TimelineComponent<T = Record<string, unknown>> implements AfterView
     return this._selectedEventId === event.id;
   }
 
-  public isEventSelected(event: MJTimelineEvent<T>, globalIndex: number): boolean {
+  public isEventSelected(event: MJTimelineEvent<T>, globalIndex: number): boolean { // case-violation-ok-legacy-back-compat: origin/next ng-timeline public API back-compat
     return this.IsEventSelected(event, globalIndex);
   }
 

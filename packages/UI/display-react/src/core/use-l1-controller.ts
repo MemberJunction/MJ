@@ -224,10 +224,18 @@ export function UseL1Controller<
     const portalCollector: L1PortalCollector = {
       RegisterPortal(container: HTMLElement, element: ReactNode): void {
         const id = `mj-l1-portal-${++portalCounterRef.current}`;
+        // Own an isolated child mount node so imperative L1 clearing (textContent = "")
+        // detaches portalHost intact and React unmount removeChild() NEVER throws NotFoundError.
+        const doc = container.ownerDocument;
+        const portalHost = doc.createElement("div");
+        portalHost.className = "mj-react-portal-mount";
+        portalHost.style.display = "contents";
+        container.textContent = "";
+        container.appendChild(portalHost);
         const next = portalListRef.current.filter(
-          (entry) => entry.Container !== container && (inRefreshRef.current || entry.Container.isConnected),
+          (entry) => entry.Container.parentElement !== container && (inRefreshRef.current || entry.Container.isConnected),
         );
-        next.push({ Id: id, Container: container, Element: element });
+        next.push({ Id: id, Container: portalHost, Element: element });
         portalListRef.current = next;
         if (!inRefreshRef.current && mountedRef.current) {
           setPortals([...next]);
