@@ -2125,8 +2125,12 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   /**
    * Implements the WAI-ARIA Tabs keyboard pattern (Left/Right/Home/End) for the
    * Command Studio Home Workbench Activity tablist, moving both selection and focus.
+   * Modified keys are left alone so shortcuts such as Cmd+Left (history back) keep working.
    */
   public OnWorkbenchTabKeydown(event: KeyboardEvent, currentTab: WorkbenchTabKey): void {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
     const currentIndex = WORKBENCH_TABS.indexOf(currentTab);
     let nextIndex = -1;
     switch (event.key) {

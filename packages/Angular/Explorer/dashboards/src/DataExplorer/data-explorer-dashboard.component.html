@@ -381,7 +381,7 @@
                                       [class.pinned]="view.IsPinned"
                                       [attr.aria-pressed]="view.IsPinned"
                                       [title]="view.IsPinned ? 'Unpin view' : 'Pin view'"
-                                      [attr.aria-label]="(view.IsPinned ? 'Unpin ' : 'Pin ') + view.Name"
+                                      [attr.aria-label]="'Pin ' + view.Name"
                                       (click)="OnToggleSavedViewPin(view, $event)">
                                       <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                                     </button>

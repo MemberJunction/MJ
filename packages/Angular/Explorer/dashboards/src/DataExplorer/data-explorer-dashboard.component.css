@@ -481,6 +481,8 @@
   border-bottom: 1px solid var(--mj-border-subtle);
   padding: 8px 10px 10px;
   position: relative;
+  /* Keeps the badges' z-index inside the preview so .svc-open-btn::after still covers the whole card */
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 6px;

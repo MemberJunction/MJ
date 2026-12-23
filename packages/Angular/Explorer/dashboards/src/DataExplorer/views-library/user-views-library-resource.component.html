@@ -162,7 +162,7 @@
                       [class.pinned]="view.IsPinned"
                       [attr.aria-pressed]="view.IsPinned"
                       [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
-                      [attr.aria-label]="(view.IsPinned ? 'Remove ' : 'Add ') + view.Name + (view.IsPinned ? ' from favorites' : ' to favorites')"
+                      [attr.aria-label]="'Favorite ' + view.Name"
                       (click)="TogglePinView(view, $event)">
                       <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                     </button>
@@ -175,7 +175,7 @@
                     class="vlc-title vlc-preview-btn"
                     data-testid="view-library-preview-btn"
                     [title]="view.Name"
-                    [attr.aria-pressed]="IsViewPreviewed(view)"
+                    [attr.aria-current]="IsViewPreviewed(view) ? 'true' : null"
                     (click)="SelectViewForPreview(view)">
                     {{ view.Name }}
                   </button>
@@ -271,7 +271,7 @@
                         [class.pinned]="view.IsPinned"
                         [attr.aria-pressed]="view.IsPinned"
                         [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
-                        [attr.aria-label]="(view.IsPinned ? 'Remove ' : 'Add ') + view.Name + (view.IsPinned ? ' from favorites' : ' to favorites')"
+                        [attr.aria-label]="'Favorite ' + view.Name"
                         (click)="TogglePinView(view, $event)">
                         <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                       </button>
@@ -282,7 +282,7 @@
                           type="button"
                           class="vt-name vt-name-btn"
                           data-testid="views-table-preview-btn"
-                          [attr.aria-pressed]="IsViewPreviewed(view)"
+                          [attr.aria-current]="IsViewPreviewed(view) ? 'true' : null"
                           (click)="SelectViewForPreview(view); $event.stopPropagation()">
                           {{ view.Name }}
                         </button>

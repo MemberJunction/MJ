@@ -266,7 +266,7 @@
                             [class.fav]="IsEntityFavoritedInRail(entity)"
                             [attr.aria-pressed]="IsEntityFavoritedInRail(entity)"
                             [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                            [attr.aria-label]="(IsEntityFavoritedInRail(entity) ? 'Remove ' : 'Add ') + entity.DisplayNameOrName + (IsEntityFavoritedInRail(entity) ? ' from favorites' : ' to favorites')"
+                            [attr.aria-label]="'Favorite ' + entity.DisplayNameOrName"
                             (click)="OnToggleRailEntityFavorite(entity, $event)">
                             <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                           </button>
@@ -302,7 +302,7 @@
                     [class.fav]="IsEntityFavoritedInRail(entity)"
                     [attr.aria-pressed]="IsEntityFavoritedInRail(entity)"
                     [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                    [attr.aria-label]="(IsEntityFavoritedInRail(entity) ? 'Remove ' : 'Add ') + entity.DisplayNameOrName + (IsEntityFavoritedInRail(entity) ? ' from favorites' : ' to favorites')"
+                    [attr.aria-label]="'Favorite ' + entity.DisplayNameOrName"
                     (click)="OnToggleRailEntityFavorite(entity, $event)">
                     <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                   </button>

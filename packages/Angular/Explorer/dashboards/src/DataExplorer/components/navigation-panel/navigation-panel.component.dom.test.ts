@@ -403,7 +403,7 @@ describe('NavigationPanelComponent (DOM)', () => {
       expect(selectBtn.contains(starBtn)).toBe(false);
       expect(selectBtn.getAttribute('aria-current')).toBe('page');
       expect(starBtn.getAttribute('aria-pressed')).toBe('true');
-      expect(starBtn.getAttribute('aria-label')).toBe('Remove Accounts from favorites');
+      expect(starBtn.getAttribute('aria-label')).toBe('Favorite Accounts');
 
       // Clicking or pressing Enter on the star button does NOT trigger entity selection
       const selectedEmits = capture(fixture.componentInstance.entitySelected);
@@ -426,6 +426,7 @@ describe('NavigationPanelComponent (DOM)', () => {
       expect(flatRow.getAttribute('role')).toBeNull();
       expect(flatRow.querySelector('[data-testid="rail-entity-select-btn"]')?.tagName).toBe('BUTTON');
       expect(flatRow.querySelector('[data-testid="rail-entity-star-btn"]')?.tagName).toBe('BUTTON');
+      expect(flatRow.querySelector('[data-testid="rail-entity-star-btn"]')?.getAttribute('aria-label')).toMatch(/^Favorite /);
     });
 
     it('provides aria-label attributes on collapsed rail icon buttons and rail search input', () => {

@@ -1258,14 +1258,14 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
     expect(pinBtn.getAttribute('aria-label')).toBe('Pin Key Accounts');
 
-    // Clicking pin toggles pin without opening the view
+    // Clicking pin toggles pin without opening the view. The label stays fixed: aria-pressed alone carries the state.
     const openCardSpy = vi.spyOn(fixture.componentInstance, 'OnSavedViewCardSelected');
     pinBtn.click();
     await settle();
     fixture.detectChanges();
     expect(openCardSpy).not.toHaveBeenCalled();
     expect(card.querySelector('.svc-pin-btn')?.getAttribute('aria-pressed')).toBe('true');
-    expect(card.querySelector('.svc-pin-btn')?.getAttribute('aria-label')).toBe('Unpin Key Accounts');
+    expect(card.querySelector('.svc-pin-btn')?.getAttribute('aria-label')).toBe('Pin Key Accounts');
 
     // 4. Quick Access toggle exposes aria-expanded
     const qaBtn = Query(fixture, 'button[title="Recents & Favorites"]')!;
@@ -1300,6 +1300,15 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.HomeWorkbenchTab).toBe('recentRecords');
     expect(tabs[0].getAttribute('tabindex')).toBe('0');
+
+    // Browser/OS shortcuts such as Cmd+Left (history back) pass through untouched
+    for (const modifier of ['metaKey', 'ctrlKey', 'altKey'] as const) {
+      const shortcut = new KeyboardEvent('keydown', { key: 'ArrowLeft', [modifier]: true, bubbles: true, cancelable: true });
+      tabs[0].dispatchEvent(shortcut);
+      fixture.detectChanges();
+      expect(shortcut.defaultPrevented).toBe(false);
+      expect(fixture.componentInstance.HomeWorkbenchTab).toBe('recentRecords');
+    }
 
     // Activating the card's native open button opens the saved view
     openBtn.click();

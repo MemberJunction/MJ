@@ -357,14 +357,23 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
     const previewBtn = firstCard.querySelector('[data-testid="view-library-preview-btn"]') as HTMLButtonElement;
     const starBtn = firstCard.querySelector('[data-testid="view-pin-btn"]') as HTMLButtonElement;
     expect(previewBtn.tagName).toBe('BUTTON');
-    expect(previewBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(previewBtn.getAttribute('aria-current')).toBeNull();
+    expect(previewBtn.getAttribute('aria-pressed')).toBeNull();
     expect(previewBtn.contains(starBtn)).toBe(false);
     expect(starBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(starBtn.getAttribute('aria-label')).toBe('Add Active AI Models to favorites');
+    expect(starBtn.getAttribute('aria-label')).toBe('Favorite Active AI Models');
+
+    // Toggling the star changes aria-pressed only; the label never restates the state
+    starBtn.click();
+    fixture.detectChanges();
+    const toggledStar = Query(fixture, '[data-testid="view-pin-btn"][aria-pressed="true"]')!;
+    expect(toggledStar.getAttribute('aria-label')).toBe('Favorite Active AI Models');
+    (toggledStar as HTMLButtonElement).click();
+    fixture.detectChanges();
 
     previewBtn.click();
     fixture.detectChanges();
-    expect(previewBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(previewBtn.getAttribute('aria-current')).toBe('true');
     expect(Query(fixture, '[data-testid="views-preview-drawer"]')).not.toBeNull();
 
     // Compact table uses semantic <table> (no role="grid"), labeled favorite header, and native preview button
@@ -379,10 +388,12 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
 
     const tablePreviewBtn = Query(fixture, '[data-testid="views-table-preview-btn"]') as HTMLButtonElement;
     expect(tablePreviewBtn.tagName).toBe('BUTTON');
-    expect(tablePreviewBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(tablePreviewBtn.getAttribute('aria-current')).toBeNull();
+    expect(tablePreviewBtn.getAttribute('aria-pressed')).toBeNull();
+    expect(table.querySelector('.vlc-star-btn')?.getAttribute('aria-label')).toBe('Favorite Active AI Models');
     tablePreviewBtn.click();
     fixture.detectChanges();
-    expect(tablePreviewBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(tablePreviewBtn.getAttribute('aria-current')).toBe('true');
     expect(Query(fixture, '[data-testid="views-preview-drawer"]')).not.toBeNull();
   });
 });
