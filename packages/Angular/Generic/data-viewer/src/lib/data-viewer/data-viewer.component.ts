@@ -1,0 +1,821 @@
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  ComponentRef,
+  ElementRef,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  OnInit,
+  Output,
+  QueryList,
+  ViewChild,
+  ViewChildren,
+  ViewContainerRef,
+  ViewEncapsulation,
+  inject,
+} from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { FormsModule } from '@angular/forms';
+import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import {
+  type BuiltInViewTypeName,
+  type CompositeFilterDescriptor,
+  type DisplayRecord,
+  type IDatasetSchema,
+  type IDisplayConfiguration,
+  type SortState,
+  type TimelineViewConfigSpec,
+} from '@memberjunction/display-core';
+import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
+import type { IViewingDataSource } from '@memberjunction/viewing-core/datasources';
+import type {
+  DataViewTypeOption,
+  IDataRenderer,
+  IDataViewTypeDescriptor,
+  ViewTypeRowLike,
+} from '../contracts/data-renderer.contracts';
+import {
+  AfterViewTypeSwitchEventArgs,
+  BeforeViewTypeSwitchEventArgs,
+  DataViewerCellEditEventArgs,
+  DataViewerDataRequest,
+  DataViewerDrilldownRequest,
+  DataViewerEventMoveEventArgs,
+  DataViewerEventResizeEventArgs,
+  DataViewerKanbanMoveEventArgs,
+  DataViewerLinkEventArgs,
+  DataViewerNodeReparentEventArgs,
+  DataViewerProgressChangeEventArgs,
+  DataViewerQuickCreateEventArgs,
+  DataViewerRelatedRecordEventArgs,
+  DataViewerRowEventArgs,
+  DataViewerRowExpandEventArgs,
+  DataViewerTaskRescheduleEventArgs,
+  DataViewerTaskResizeEventArgs,
+  DataViewerUniversalFilterEventArgs,
+  DataViewerUniversalSortEventArgs,
+} from '../contracts/data-viewer.events';
+import {
+  ApplyUniversalRefinements,
+  DoViewTypeKeysMatch,
+  GetViewTypeConfigEntry,
+  MapLegacyTimelineToGanttConfig,
+  ResolveEffectiveViewType,
+  UpdateUniversalSettings,
+  UpsertViewTypeConfigEntry,
+} from '../helpers/display-config.helper';
+import { ProjectRowsForFLS } from '../helpers/fls-fk.helper';
+import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
+
+/**
+ * Source-agnostic L2A Angular `<mj-data-viewer>` orchestrating all 13 PascalCase
+ * `IDataRenderer` implementations over pure L1A widgets.
+ *
+ * Accepts EITHER an `IViewingDataSource` (Entity, Saved Query, or Runtime) OR raw
+ * `Data` + `Schema` + canonical `IDisplayConfiguration`. Preserves universal
+ * `searchText`, `clientFilter`, `sort`, `fieldOverrides`, and `conditionalFormatRules`
+ * across every view switch, enforces FLS/FK rules, delegates legacy `Timeline` views
+ * with `layoutMode: 'gantt'` cleanly to `GanttViewType`, and propagates synchronous
+ * `MJCancellableEventArgs` (`Before*`/`After*`) up to L3A/host callers.
+ */
+@Component({
+  standalone: true,
+  selector: 'mj-data-viewer',
+  imports: [CommonModule, FormsModule],
+  templateUrl: './data-viewer.component.html',
+  styleUrls: ['./data-viewer.component.css'],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  encapsulation: ViewEncapsulation.None,
+})
+export class MJDataViewerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private static nextInstanceId = 0;
+  private static readonly searchReloadDebounceMs = 250; // 250ms typing debounce before reloading DataSource
+
+  @ViewChild('rendererHost', { read: ViewContainerRef, static: true })
+  private rendererHost?: ViewContainerRef;
+
+  @ViewChildren('switcherTab')
+  private switcherTabs?: QueryList<ElementRef<HTMLButtonElement>>;
+
+  public readonly ViewerId = `mj-data-viewer-${++MJDataViewerComponent.nextInstanceId}`;
+
+  private dataSource: IViewingDataSource<DisplayRecord> | null = null;
+  private rawData: DisplayRecord[] = [];
+  private schema: IMJDatasetSchema | IDatasetSchema | null = null;
+  private displayConfig: IDisplayConfiguration | null = null;
+  private viewTypes: ViewTypeRowLike[] | null = null;
+  private activeViewType: BuiltInViewTypeName | string = 'Grid';
+  private requestedViewType: BuiltInViewTypeName | string = 'Grid';
+  private selectedKeys: string[] = [];
+  private readOnly = false;
+  private loading = false;
+  private totalRowCount = 0;
+  private extraDescriptors: IDataViewTypeDescriptor[] = [];
+  private isInitialized = false;
+  private destroyed = false;
+  private activeRendererRef: ComponentRef<IDataRenderer<unknown>> | null = null;
+  private activeRendererKey = '';
+  private rendererUnsubscribes: Array<() => void> = [];
+  private loadSequence = 0;
+  private searchReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  public AvailableViewTypes: DataViewTypeOption[] = [];
+  public RefinedData: DisplayRecord[] = [];
+  public SearchDraft = '';
+  public ErrorMessage: string | null = null;
+  public LiveAnnouncement = '';
+  public DelegatedFromTimeline = false;
+
+  // ── Inputs (strict PascalCase, setter-driven) ──────────────────────────────
+
+  @Input()
+  public set DataSource(value: IViewingDataSource<DisplayRecord> | null) {
+    if (value === this.dataSource) return;
+    this.cancelPendingSearchReload();
+    this.dataSource = value ?? null;
+    if (value) {
+      this.schema = value.Schema;
+      const sourceCfg = value.GetDisplayConfiguration();
+      if (sourceCfg) {
+        this.displayConfig = sourceCfg;
+        this.SearchDraft = sourceCfg.universalSettings?.searchText ?? '';
+      }
+      this.recomputeOptionsAndData();
+      this.resolveActiveFromRequest();
+      if (this.isInitialized) {
+        void this.loadFromDataSource();
+      }
+    } else {
+      this.recomputeOptionsAndData();
+    }
+  }
+  public get DataSource(): IViewingDataSource<DisplayRecord> | null {
+    return this.dataSource;
+  }
+
+  /** Optional `MJ: View Types` metadata rows enabling UUID matching for `enabledViewTypeIds` and `viewTypeConfigs`. */
+  @Input()
+  public set ViewTypes(value: readonly ViewTypeRowLike[] | null | undefined) {
+    this.viewTypes = value ? [...value] : null;
+    this.recomputeOptionsAndData();
+    this.resolveActiveFromRequest();
+    if (this.isInitialized) {
+      this.mountOrSyncRenderer();
+    }
+  }
+  public get ViewTypes(): readonly ViewTypeRowLike[] | null {
+    return this.viewTypes;
+  }
+
+  @Input()
+  public set Data(value: DisplayRecord[] | null | undefined) {
+    this.rawData = value ? [...value] : [];
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+  }
+  public get Data(): DisplayRecord[] {
+    return this.rawData;
+  }
+
+  @Input()
+  public set Schema(value: IMJDatasetSchema | IDatasetSchema | null | undefined) {
+    this.schema = value ?? null;
+    this.recomputeOptionsAndData();
+    this.mountOrSyncRenderer();
+  }
+  public get Schema(): IMJDatasetSchema | IDatasetSchema | null {
+    return this.schema;
+  }
+
+  @Input()
+  public set DisplayConfiguration(value: IDisplayConfiguration | null | undefined) {
+    this.displayConfig = value ?? null;
+    this.SearchDraft = value?.universalSettings?.searchText ?? '';
+    this.recomputeOptionsAndData();
+    this.resolveActiveFromRequest();
+    this.mountOrSyncRenderer();
+  }
+  public get DisplayConfiguration(): IDisplayConfiguration | null {
+    return this.displayConfig;
+  }
+
+  @Input()
+  public set ActiveViewType(value: BuiltInViewTypeName | string) {
+    const next = value?.trim() || 'Grid';
+    this.requestedViewType = next;
+    this.resolveActiveFromRequest();
+    if (this.isInitialized) {
+      this.mountOrSyncRenderer();
+    }
+  }
+  public get ActiveViewType(): BuiltInViewTypeName | string {
+    return this.activeViewType;
+  }
+
+  @Input()
+  public set SelectedKeys(value: string[] | null | undefined) {
+    this.selectedKeys = value ? [...value] : [];
+    this.syncRendererInputs();
+  }
+  public get SelectedKeys(): string[] {
+    return this.selectedKeys;
+  }
+
+  @Input()
+  public set ReadOnly(value: boolean) {
+    this.readOnly = value;
+    this.syncRendererInputs();
+  }
+  public get ReadOnly(): boolean {
+    return this.readOnly;
+  }
+
+  @Input()
+  public set Loading(value: boolean) {
+    this.loading = value;
+    this.syncRendererInputs();
+  }
+  public get Loading(): boolean {
+    return this.loading;
+  }
+
+  @Input()
+  public set TotalRowCount(value: number) {
+    this.totalRowCount = value;
+    this.syncRendererInputs();
+  }
+  public get TotalRowCount(): number {
+    return this.totalRowCount;
+  }
+
+  @Input()
+  public set ExtraDescriptors(value: IDataViewTypeDescriptor[] | null | undefined) {
+    this.extraDescriptors = value ? [...value] : [];
+    this.recomputeOptionsAndData();
+    this.mountOrSyncRenderer();
+  }
+  public get ExtraDescriptors(): IDataViewTypeDescriptor[] {
+    return this.extraDescriptors;
+  }
+
+  @Input() public ShowToolbar = true;
+  @Input() public ShowViewSwitcher = true;
+  @Input() public ShowSearchBar = true;
+  @Input() public AllowViewSwitch = true;
+  @Input() public AriaLabel = 'Data viewer';
+
+  // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
+
+  @Output() public readonly BeforeViewTypeSwitch = new EventEmitter<BeforeViewTypeSwitchEventArgs>();
+  @Output() public readonly AfterViewTypeSwitch = new EventEmitter<AfterViewTypeSwitchEventArgs>();
+  @Output() public readonly BeforeRowSelect = new EventEmitter<DataViewerRowEventArgs>();
+  @Output() public readonly AfterRowSelect = new EventEmitter<DataViewerRowEventArgs>();
+  @Output() public readonly BeforeRowOpen = new EventEmitter<DataViewerRowEventArgs>();
+  @Output() public readonly AfterRowOpen = new EventEmitter<DataViewerRowEventArgs>();
+  @Output() public readonly BeforeRowExpand = new EventEmitter<DataViewerRowExpandEventArgs>();
+  @Output() public readonly AfterRowExpand = new EventEmitter<DataViewerRowExpandEventArgs>();
+  @Output() public readonly BeforeRowCollapse = new EventEmitter<DataViewerRowExpandEventArgs>();
+  @Output() public readonly AfterRowCollapse = new EventEmitter<DataViewerRowExpandEventArgs>();
+  @Output() public readonly BeforeCellEdit = new EventEmitter<DataViewerCellEditEventArgs>();
+  @Output() public readonly AfterCellEdit = new EventEmitter<DataViewerCellEditEventArgs>();
+  @Output() public readonly BeforeTaskReschedule = new EventEmitter<DataViewerTaskRescheduleEventArgs>();
+  @Output() public readonly AfterTaskReschedule = new EventEmitter<DataViewerTaskRescheduleEventArgs>();
+  @Output() public readonly BeforeTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
+  @Output() public readonly AfterTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
+  @Output() public readonly BeforeProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
+  @Output() public readonly AfterProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
+  @Output() public readonly BeforeLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly AfterLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly BeforeLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly AfterLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly BeforeQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
+  @Output() public readonly AfterQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
+  @Output() public readonly BeforeCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
+  @Output() public readonly AfterCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
+  @Output() public readonly BeforeNodeReparent = new EventEmitter<DataViewerNodeReparentEventArgs>();
+  @Output() public readonly AfterNodeReparent = new EventEmitter<DataViewerNodeReparentEventArgs>();
+  @Output() public readonly BeforeEventMove = new EventEmitter<DataViewerEventMoveEventArgs>();
+  @Output() public readonly AfterEventMove = new EventEmitter<DataViewerEventMoveEventArgs>();
+  @Output() public readonly BeforeEventResize = new EventEmitter<DataViewerEventResizeEventArgs>();
+  @Output() public readonly AfterEventResize = new EventEmitter<DataViewerEventResizeEventArgs>();
+  @Output() public readonly BeforeRelatedRecordOpen = new EventEmitter<DataViewerRelatedRecordEventArgs>();
+  @Output() public readonly AfterRelatedRecordOpen = new EventEmitter<DataViewerRelatedRecordEventArgs>();
+  @Output() public readonly BeforeUniversalFilterChange = new EventEmitter<DataViewerUniversalFilterEventArgs>();
+  @Output() public readonly AfterUniversalFilterChange = new EventEmitter<DataViewerUniversalFilterEventArgs>();
+  @Output() public readonly BeforeUniversalSortChange = new EventEmitter<DataViewerUniversalSortEventArgs>();
+  @Output() public readonly AfterUniversalSortChange = new EventEmitter<DataViewerUniversalSortEventArgs>();
+  @Output() public readonly DisplayConfigurationChange = new EventEmitter<IDisplayConfiguration>();
+  @Output() public readonly SelectionChange = new EventEmitter<string[]>();
+  @Output() public readonly DataChange = new EventEmitter<DisplayRecord[]>();
+  @Output() public readonly DrilldownRequested = new EventEmitter<DataViewerDrilldownRequest>();
+  @Output() public readonly DataRequest = new EventEmitter<DataViewerDataRequest>();
+  @Output() public readonly ConfigureRequested = new EventEmitter<void>();
+  @Output() public readonly CreateRecordRequested = new EventEmitter<void>();
+  @Output() public readonly RefreshRequested = new EventEmitter<void>();
+
+  public get HasActiveFilters(): boolean {
+    const u = this.displayConfig?.universalSettings;
+    return Boolean(u?.searchText?.trim() || (u?.clientFilter?.filters?.length ?? 0) > 0);
+  }
+
+  public get ActiveSortCount(): number {
+    return this.displayConfig?.universalSettings?.sort?.length ?? 0;
+  }
+
+  public get ActiveRendererInstance(): IDataRenderer<unknown> | null {
+    return this.activeRendererRef?.instance ?? null;
+  }
+
+  public ngOnInit(): void {
+    this.isInitialized = true;
+    this.recomputeOptionsAndData();
+    this.resolveActiveFromRequest();
+    this.mountOrSyncRenderer();
+    const provider = this.ProviderToUse;
+    if (!this.viewTypes?.length && provider && ViewTypeRegistryCore.Instance.ViewTypes.length === 0) {
+      void this.ensureViewTypesLoadedFromProvider();
+    }
+    if (this.dataSource) {
+      void this.loadFromDataSource();
+    }
+  }
+
+  public ngAfterViewInit(): void {
+    if (!this.activeRendererRef) {
+      this.mountOrSyncRenderer();
+    }
+  }
+
+  public ngOnDestroy(): void {
+    this.destroyed = true;
+    this.cancelPendingSearchReload();
+    this.destroyActiveRenderer();
+  }
+
+  // ── Public Imperative API ──────────────────────────────────────────────────
+
+  /** Reloads data from the attached `DataSource` (or notifies host in raw-data mode). */
+  public async Refresh(): Promise<void> {
+    this.RefreshRequested.emit();
+    if (this.dataSource) {
+      this.cancelPendingSearchReload();
+      await this.loadFromDataSource(true);
+    } else {
+      this.recomputeOptionsAndData();
+      this.activeRendererRef?.instance.Refresh?.();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Switches the active ViewType synchronously honoring `BeforeViewTypeSwitch` cancellation. */
+  public SwitchViewType(nextViewType: BuiltInViewTypeName | string): boolean {
+    if (!this.AllowViewSwitch) {
+      return false;
+    }
+    const resolution = ResolveEffectiveViewType(nextViewType, this.displayConfig, this.viewTypes);
+    const target = resolution.EffectiveViewTypeName;
+    if (DoViewTypeKeysMatch(target, this.activeViewType, this.viewTypes)) {
+      return true;
+    }
+
+    const before = new BeforeViewTypeSwitchEventArgs(
+      this,
+      this.activeViewType,
+      target,
+      resolution.DelegatedFromTimelineGantt,
+    );
+    this.BeforeViewTypeSwitch.emit(before);
+    if (before.Cancel) {
+      this.announce(before.CancelReason ?? `Switch to ${target} canceled.`);
+      return false;
+    }
+
+    const previous = this.activeViewType;
+    this.requestedViewType = nextViewType;
+    this.activeViewType = target;
+    this.DelegatedFromTimeline = resolution.DelegatedFromTimelineGantt;
+    this.mountOrSyncRenderer();
+    this.AfterViewTypeSwitch.emit(
+      new AfterViewTypeSwitchEventArgs(this, previous, target, resolution.DelegatedFromTimelineGantt),
+    );
+    const note = resolution.DelegatedFromTimelineGantt ? ' (delegated from Timeline Gantt mode)' : '';
+    this.announce(`Switched to ${target} view${note}. Showing ${this.RefinedData.length} records.`);
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  /** Applies universal search text across all view types synchronously (cancelable) and reloads DataSource (debounced). */
+  public SetSearchText(searchText: string): boolean {
+    const filter = this.displayConfig?.universalSettings?.clientFilter ?? null;
+    const before = new DataViewerUniversalFilterEventArgs(this, searchText, filter);
+    this.BeforeUniversalFilterChange.emit(before);
+    if (before.Cancel) {
+      this.announce(before.CancelReason ?? 'Search update canceled.');
+      return false;
+    }
+    this.SearchDraft = searchText;
+    this.displayConfig = UpdateUniversalSettings(this.displayConfig, { searchText });
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+    this.DisplayConfigurationChange.emit(this.displayConfig);
+    this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, searchText, filter));
+    this.announce(`${this.RefinedData.length} matching records.`);
+    this.scheduleDataSourceReload(true);
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  /** Applies a universal `CompositeFilterDescriptor` across all view types synchronously and reloads DataSource. */
+  public SetClientFilter(clientFilter: CompositeFilterDescriptor | null): boolean {
+    const searchText = this.displayConfig?.universalSettings?.searchText ?? '';
+    const before = new DataViewerUniversalFilterEventArgs(this, searchText, clientFilter);
+    this.BeforeUniversalFilterChange.emit(before);
+    if (before.Cancel) {
+      this.announce(before.CancelReason ?? 'Filter update canceled.');
+      return false;
+    }
+    this.displayConfig = UpdateUniversalSettings(this.displayConfig, { clientFilter });
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+    this.DisplayConfigurationChange.emit(this.displayConfig);
+    this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, searchText, clientFilter));
+    this.announce(`Filter applied. ${this.RefinedData.length} matching records.`);
+    this.scheduleDataSourceReload(false);
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  /** Applies universal sort descriptors across all view types synchronously and reloads DataSource. */
+  public SetSort(sort: readonly SortState[]): boolean {
+    const before = new DataViewerUniversalSortEventArgs(this, sort);
+    this.BeforeUniversalSortChange.emit(before);
+    if (before.Cancel) {
+      this.announce(before.CancelReason ?? 'Sort update canceled.');
+      return false;
+    }
+    this.displayConfig = UpdateUniversalSettings(this.displayConfig, { sort: [...sort] });
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+    this.DisplayConfigurationChange.emit(this.displayConfig);
+    this.AfterUniversalSortChange.emit(new DataViewerUniversalSortEventArgs(this, [...sort]));
+    this.scheduleDataSourceReload(false);
+    this.cdr.markForCheck();
+    return true;
+  }
+
+  /** Clears universal search text and client filter while preserving sort, overrides, and per-view configs. */
+  public ClearUniversalFilters(): void {
+    const before = new DataViewerUniversalFilterEventArgs(this, '', null);
+    this.BeforeUniversalFilterChange.emit(before);
+    if (before.Cancel) return;
+    this.SearchDraft = '';
+    this.displayConfig = UpdateUniversalSettings(this.displayConfig, { searchText: '', clientFilter: null });
+    this.recomputeOptionsAndData();
+    this.syncRendererInputs();
+    this.DisplayConfigurationChange.emit(this.displayConfig);
+    this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, '', null));
+    this.announce(`Filters cleared. Showing ${this.RefinedData.length} records.`);
+    this.scheduleDataSourceReload(false);
+    this.cdr.markForCheck();
+  }
+
+  /** Clears universal sort state while preserving filters and per-view configs. */
+  public ClearUniversalSort(): void {
+    this.SetSort([]);
+  }
+
+  /** Returns the active view's persisted config object (with Timeline→Gantt mapping when delegated). */
+  public GetActiveViewConfig(): Record<string, unknown> {
+    const existing = GetViewTypeConfigEntry<Record<string, unknown>>(
+      this.displayConfig,
+      this.activeViewType,
+      this.viewTypes,
+    );
+    if (this.DelegatedFromTimeline) {
+      const timelineCfg = GetViewTypeConfigEntry<TimelineViewConfigSpec>(
+        this.displayConfig,
+        'Timeline',
+        this.viewTypes,
+      );
+      return MapLegacyTimelineToGanttConfig(timelineCfg, existing) as Record<string, unknown>;
+    }
+    return existing ? { ...existing } : {};
+  }
+
+  /** Exports the active renderer's data if supported. */
+  public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png'): Promise<boolean> {
+    const instance = this.activeRendererRef?.instance;
+    if (instance?.Export) {
+      return instance.Export(format);
+    }
+    return false;
+  }
+
+  /** Keyboard navigation handler implementing WAI-ARIA Tabs roving tabindex (`ArrowLeft`/`ArrowRight`/`Home`/`End`). */
+  public OnTabKeyDown(event: KeyboardEvent, index: number): void {
+    const count = this.AvailableViewTypes.length;
+    if (count === 0) return;
+
+    let nextIndex = -1;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % count;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + count) % count;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = count - 1;
+    }
+
+    if (nextIndex >= 0) {
+      event.preventDefault();
+      const target = this.AvailableViewTypes[nextIndex];
+      this.SwitchViewType(target.ViewTypeName);
+      const tabButtons = this.switcherTabs?.toArray() ?? [];
+      tabButtons[nextIndex]?.nativeElement.focus();
+    }
+  }
+
+  public IsOptionActive(option: DataViewTypeOption): boolean {
+    return (
+      DoViewTypeKeysMatch(option.ViewTypeName, this.activeViewType, this.viewTypes) ||
+      DoViewTypeKeysMatch(option.ViewTypeId, this.activeViewType, this.viewTypes)
+    );
+  }
+
+  public GetTabId(option: DataViewTypeOption): string {
+    return `${this.ViewerId}-tab-${option.ViewTypeName.toLowerCase()}`;
+  }
+
+  public GetPanelId(): string {
+    return `${this.ViewerId}-panel`;
+  }
+
+  public GetActiveTabId(): string {
+    const active = this.AvailableViewTypes.find((o) => this.IsOptionActive(o));
+    return active ? this.GetTabId(active) : `${this.ViewerId}-tab-grid`;
+  }
+
+  // ── Internal Data & Mounting ───────────────────────────────────────────────
+
+  private async loadFromDataSource(forceRefresh: boolean = false): Promise<void> {
+    const source = this.dataSource;
+    if (!source) return;
+    const seq = ++this.loadSequence;
+    this.loading = true;
+    this.ErrorMessage = null;
+    this.syncRendererInputs();
+    this.cdr.markForCheck();
+
+    try {
+      const universal = this.displayConfig?.universalSettings;
+      const result = await source.Load({
+        SearchText: universal?.searchText,
+        ClientFilter: universal?.clientFilter,
+        Sort: universal?.sort,
+        ForceRefresh: forceRefresh,
+      });
+      if (seq !== this.loadSequence) return;
+      this.loading = false;
+      if (!result.Success) {
+        this.ErrorMessage = result.ErrorMessage ?? 'Unable to load dataset.';
+        this.announce(`Error loading data: ${this.ErrorMessage}`);
+      } else {
+        this.schema = result.Schema;
+        this.rawData = result.Rows;
+        this.totalRowCount = result.TotalRowCount;
+        this.recomputeOptionsAndData();
+        this.mountOrSyncRenderer();
+        this.DataChange.emit(this.RefinedData);
+        this.announce(`Loaded ${this.RefinedData.length} of ${this.totalRowCount} records.`);
+      }
+    } catch (err) {
+      if (seq !== this.loadSequence) return;
+      this.loading = false;
+      this.ErrorMessage = err instanceof Error ? err.message : 'Unexpected error loading data.';
+      this.announce(`Error loading data: ${this.ErrorMessage}`);
+    }
+    this.syncRendererInputs();
+    this.cdr.markForCheck();
+  }
+
+  private async ensureViewTypesLoadedFromProvider(): Promise<void> {
+    const provider = this.ProviderToUse;
+    if (!provider) return;
+    try {
+      await ViewTypeRegistryCore.Instance.Config(false, provider.CurrentUser, provider);
+      if (this.destroyed) return;
+      if (!this.viewTypes?.length && ViewTypeRegistryCore.Instance.ViewTypes.length > 0) {
+        this.recomputeOptionsAndData();
+        this.resolveActiveFromRequest();
+        this.mountOrSyncRenderer();
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Optional when ViewType metadata is unavailable (e.g. isolated unit tests with minimal provider stubs).
+    }
+  }
+
+  private scheduleDataSourceReload(debounce: boolean): void {
+    if (!this.dataSource || !this.isInitialized) {
+      return;
+    }
+    this.cancelPendingSearchReload();
+    if (debounce) {
+      this.searchReloadTimer = setTimeout(() => {
+        this.searchReloadTimer = null;
+        void this.loadFromDataSource();
+      }, MJDataViewerComponent.searchReloadDebounceMs);
+      return;
+    }
+    void this.loadFromDataSource();
+  }
+
+  private cancelPendingSearchReload(): void {
+    if (this.searchReloadTimer !== null) {
+      clearTimeout(this.searchReloadTimer);
+      this.searchReloadTimer = null;
+    }
+  }
+
+  private recomputeOptionsAndData(): void {
+    this.AvailableViewTypes = DataViewTypeRegistry.GetAvailableOptions(
+      this.schema,
+      {
+        Provider: this.Provider,
+        EnabledViewTypeIds: this.displayConfig?.enabledViewTypeIds,
+        ViewTypes: this.viewTypes,
+      },
+      this.extraDescriptors,
+    );
+    const flsSafe = ProjectRowsForFLS(this.rawData, this.schema);
+    this.RefinedData = ApplyUniversalRefinements(
+      flsSafe,
+      this.displayConfig?.universalSettings,
+      this.schema,
+    );
+  }
+
+  private resolveActiveFromRequest(): void {
+    const resolution = ResolveEffectiveViewType(
+      this.requestedViewType,
+      this.displayConfig,
+      this.viewTypes,
+    );
+    this.activeViewType = resolution.EffectiveViewTypeName;
+    this.DelegatedFromTimeline = resolution.DelegatedFromTimelineGantt;
+  }
+
+  private mountOrSyncRenderer(): void {
+    if (!this.rendererHost) {
+      return;
+    }
+    const hasEnabledRestriction = (this.displayConfig?.enabledViewTypeIds?.length ?? 0) > 0;
+    const activeOption = this.AvailableViewTypes.find((o) => this.IsOptionActive(o));
+    let descriptor: IDataViewTypeDescriptor | null = activeOption?.Descriptor ?? null;
+
+    // A saved Timeline view with `layoutMode: 'gantt'` delegates cleanly to Gantt whenever Timeline itself is enabled.
+    if (!descriptor && this.DelegatedFromTimeline) {
+      const timelineEnabled = this.AvailableViewTypes.some((o) =>
+        DoViewTypeKeysMatch(o.ViewTypeName, 'Timeline', this.viewTypes),
+      );
+      if (!hasEnabledRestriction || timelineEnabled) {
+        descriptor = DataViewTypeRegistry.GetDescriptor('Gantt', this.viewTypes);
+      }
+    }
+
+    if (!descriptor) {
+      if (hasEnabledRestriction) {
+        if (this.AvailableViewTypes.length === 0) {
+          this.destroyActiveRenderer();
+          this.rendererHost.clear();
+          this.cdr.markForCheck();
+          return;
+        }
+        const fallbackOption = this.AvailableViewTypes[0];
+        this.activeViewType = fallbackOption.ViewTypeName;
+        this.DelegatedFromTimeline = false;
+        descriptor = fallbackOption.Descriptor;
+      } else {
+        descriptor =
+          DataViewTypeRegistry.GetDescriptor(this.activeViewType, this.viewTypes) ??
+          DataViewTypeRegistry.GetDescriptor('Grid', this.viewTypes);
+      }
+    }
+
+    if (!descriptor) {
+      return;
+    }
+
+    const key = descriptor.DriverClass;
+    if (this.activeRendererRef && this.activeRendererKey === key) {
+      this.syncRendererInputs();
+      return;
+    }
+
+    this.destroyActiveRenderer();
+    this.rendererHost.clear();
+    const ref = this.rendererHost.createComponent(descriptor.RendererComponent);
+    this.activeRendererRef = ref;
+    this.activeRendererKey = key;
+    this.wireRendererOutputs(ref.instance);
+    this.syncRendererInputs();
+    this.cdr.markForCheck();
+  }
+
+  private syncRendererInputs(): void {
+    const ref = this.activeRendererRef;
+    if (!ref) return;
+    ref.setInput('Schema', this.schema);
+    ref.setInput('Data', this.RefinedData);
+    ref.setInput('UniversalSettings', this.displayConfig?.universalSettings ?? null);
+    ref.setInput('Config', this.GetActiveViewConfig());
+    ref.setInput('SelectedKeys', this.selectedKeys);
+    ref.setInput('Provider', this.Provider);
+    ref.setInput('ReadOnly', this.readOnly);
+    ref.setInput('Loading', this.loading);
+    ref.setInput('TotalRowCount', this.totalRowCount || this.RefinedData.length);
+    ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
+  }
+
+  private wireRendererOutputs(inst: IDataRenderer<unknown>): void {
+    const track = <T>(emitter: EventEmitter<T> | undefined, handler: (val: T) => void): void => {
+      if (!emitter) return;
+      const sub = emitter.subscribe(handler);
+      this.rendererUnsubscribes.push(() => sub.unsubscribe());
+    };
+
+    track(inst.BeforeRowSelect, (e) => this.BeforeRowSelect.emit(e));
+    track(inst.AfterRowSelect, (e) => this.AfterRowSelect.emit(e));
+    track(inst.BeforeRowOpen, (e) => this.BeforeRowOpen.emit(e));
+    track(inst.AfterRowOpen, (e) => this.AfterRowOpen.emit(e));
+    track(inst.BeforeRowExpand, (e) => this.BeforeRowExpand.emit(e));
+    track(inst.AfterRowExpand, (e) => this.AfterRowExpand.emit(e));
+    track(inst.BeforeRowCollapse, (e) => this.BeforeRowCollapse.emit(e));
+    track(inst.AfterRowCollapse, (e) => this.AfterRowCollapse.emit(e));
+    track(inst.BeforeCellEdit, (e) => this.BeforeCellEdit.emit(e));
+    track(inst.AfterCellEdit, (e) => this.AfterCellEdit.emit(e));
+    track(inst.BeforeTaskReschedule, (e) => this.BeforeTaskReschedule.emit(e));
+    track(inst.AfterTaskReschedule, (e) => this.AfterTaskReschedule.emit(e));
+    track(inst.BeforeTaskResize, (e) => this.BeforeTaskResize.emit(e));
+    track(inst.AfterTaskResize, (e) => this.AfterTaskResize.emit(e));
+    track(inst.BeforeProgressChange, (e) => this.BeforeProgressChange.emit(e));
+    track(inst.AfterProgressChange, (e) => this.AfterProgressChange.emit(e));
+    track(inst.BeforeLinkCreate, (e) => this.BeforeLinkCreate.emit(e));
+    track(inst.AfterLinkCreate, (e) => this.AfterLinkCreate.emit(e));
+    track(inst.BeforeLinkDelete, (e) => this.BeforeLinkDelete.emit(e));
+    track(inst.AfterLinkDelete, (e) => this.AfterLinkDelete.emit(e));
+    track(inst.BeforeQuickCreate, (e) => this.BeforeQuickCreate.emit(e));
+    track(inst.AfterQuickCreate, (e) => this.AfterQuickCreate.emit(e));
+    track(inst.BeforeCardMove, (e) => this.BeforeCardMove.emit(e));
+    track(inst.AfterCardMove, (e) => this.AfterCardMove.emit(e));
+    track(inst.BeforeNodeReparent, (e) => this.BeforeNodeReparent.emit(e));
+    track(inst.AfterNodeReparent, (e) => this.AfterNodeReparent.emit(e));
+    track(inst.BeforeEventMove, (e) => this.BeforeEventMove.emit(e));
+    track(inst.AfterEventMove, (e) => this.AfterEventMove.emit(e));
+    track(inst.BeforeEventResize, (e) => this.BeforeEventResize.emit(e));
+    track(inst.AfterEventResize, (e) => this.AfterEventResize.emit(e));
+    track(inst.BeforeRelatedRecordOpen, (e) => this.BeforeRelatedRecordOpen.emit(e));
+    track(inst.AfterRelatedRecordOpen, (e) => this.AfterRelatedRecordOpen.emit(e));
+
+    track(inst.ConfigChange, (cfg) => {
+      const activeOption = this.AvailableViewTypes.find((o) => this.IsOptionActive(o));
+      const writeKey = activeOption?.ViewTypeId ?? this.activeViewType;
+      this.displayConfig = UpsertViewTypeConfigEntry(this.displayConfig, writeKey, cfg, this.viewTypes);
+      this.DisplayConfigurationChange.emit(this.displayConfig);
+    });
+    track(inst.SelectionChange, (keys) => {
+      this.selectedKeys = [...keys];
+      this.SelectionChange.emit([...keys]);
+    });
+    track(inst.DrilldownRequested, (req) => this.DrilldownRequested.emit(req));
+    track(inst.DataRequest, (req) => {
+      if (req.Sort) {
+        this.SetSort(req.Sort);
+      }
+      this.DataRequest.emit(req);
+    });
+    track(inst.ConfigureRequested, () => this.ConfigureRequested.emit());
+    track(inst.CreateRecordRequested, () => this.CreateRecordRequested.emit());
+  }
+
+  private destroyActiveRenderer(): void {
+    for (const unsub of this.rendererUnsubscribes) {
+      unsub();
+    }
+    this.rendererUnsubscribes = [];
+    if (this.activeRendererRef) {
+      this.activeRendererRef.destroy();
+      this.activeRendererRef = null;
+    }
+    this.activeRendererKey = '';
+  }
+
+  private announce(message: string): void {
+    this.LiveAnnouncement = message;
+  }
+}

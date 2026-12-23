@@ -20,6 +20,7 @@ import { FilterBuilderModule } from '@memberjunction/ng-filter-builder';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
 import { MjKanbanModule } from '@memberjunction/ng-kanban';
 import { MjGanttChartComponent } from '@memberjunction/ng-gantt';
+import { MJDataViewerComponent } from '@memberjunction/ng-data-viewer';
 import { MJBarChartComponent, MJAreaChartComponent, MJDonutChartComponent } from '@memberjunction/ng-charts';
 import { MJWordCloudComponent } from '@memberjunction/ng-word-cloud';
 import { ResourcePermissionsModule } from '@memberjunction/ng-resource-permissions';
@@ -178,6 +179,7 @@ LoadEntityActionUX();
     CodeEditorModule,
     MjKanbanModule,
     MjGanttChartComponent,
+    MJDataViewerComponent,
     MJBarChartComponent,
     MJAreaChartComponent,
     MJDonutChartComponent,

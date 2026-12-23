@@ -60,6 +60,7 @@ import { ViewPartInterface } from '../models/dashboard-part-interfaces';
               [Provider]="Provider"
               [Entity]="entityInfo"
               [ViewEntity]="viewEntity"
+              [ViewTypeID]="ViewTypeID"
               [Properties]="ViewPropertyValues"
               (RecordSelected)="onRecordSelected($event)"
               (RecordOpened)="onRecordOpened($event)"
@@ -167,6 +168,9 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
      */
     public ViewPropertyValues: Record<string, PropertyValue> | null = null;
 
+    /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
+    public ViewTypeID: string | null = null;
+
     /** True while the part shows a problem with its mappings rather than a load error. */
     private showingInputProblem = false;
 
@@ -184,6 +188,7 @@ export class ViewPartComponent extends BaseDashboardPart implements AfterViewIni
         const config = this.getConfig<PanelConfig>();
         const viewId = config?.['viewId'] as string | undefined;
         const entityName = config?.['entityName'] as string | undefined;
+        this.ViewTypeID = (config?.['viewTypeId'] as string | undefined) ?? null;
 
         if (!viewId && !entityName) {
             this.HasView = false;

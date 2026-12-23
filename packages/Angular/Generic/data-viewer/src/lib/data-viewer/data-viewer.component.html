@@ -1,0 +1,92 @@
+<div class="mj-dv-root" [attr.aria-label]="AriaLabel">
+  <div class="mj-dv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
+
+  @if (ShowToolbar) {
+    <div class="mj-dv-toolbar" role="toolbar" [attr.aria-label]="AriaLabel + ' toolbar'">
+      @if (ShowViewSwitcher && AvailableViewTypes.length > 0) {
+        <div class="mj-dv-switcher" role="tablist" [attr.aria-label]="'View type switcher'">
+          @for (opt of AvailableViewTypes; track opt.ViewTypeName; let i = $index) {
+            <button
+              #switcherTab
+              type="button"
+              role="tab"
+              class="mj-dv-tab"
+              [class.mj-dv-tab--active]="IsOptionActive(opt)"
+              [id]="GetTabId(opt)"
+              [attr.aria-selected]="IsOptionActive(opt)"
+              [attr.aria-controls]="GetPanelId()"
+              [attr.tabindex]="IsOptionActive(opt) ? 0 : -1"
+              [attr.data-view-type]="opt.ViewTypeName"
+              [disabled]="!AllowViewSwitch"
+              (click)="SwitchViewType(opt.ViewTypeName)"
+              (keydown)="OnTabKeyDown($event, i)">
+              <i [class]="opt.Icon" aria-hidden="true"></i>
+              <span class="mj-dv-tab-label">{{ opt.DisplayName }}</span>
+            </button>
+          }
+        </div>
+      }
+
+      <div class="mj-dv-toolbar-right">
+        @if (ShowSearchBar) {
+          <div class="mj-dv-search">
+            <i class="fa-solid fa-magnifying-glass mj-dv-search-icon" aria-hidden="true"></i>
+            <input
+              type="search"
+              class="mj-dv-search-input"
+              [attr.aria-label]="'Search records'"
+              placeholder="Search..."
+              [ngModel]="SearchDraft"
+              (ngModelChange)="SetSearchText($event)" />
+          </div>
+        }
+
+        @if (HasActiveFilters) {
+          <button
+            type="button"
+            class="mj-dv-chip"
+            [attr.aria-label]="'Clear active filters'"
+            (click)="ClearUniversalFilters()">
+            <i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i>
+            <span>Clear filters</span>
+          </button>
+        }
+
+        @if (ActiveSortCount > 0) {
+          <button
+            type="button"
+            class="mj-dv-chip"
+            [attr.aria-label]="'Clear active sort'"
+            (click)="ClearUniversalSort()">
+            <i class="fa-solid fa-arrow-up-wide-short" aria-hidden="true"></i>
+            <span>Sort ({{ ActiveSortCount }})</span>
+          </button>
+        }
+
+        <button
+          type="button"
+          class="mj-dv-icon-btn"
+          [attr.aria-label]="'Refresh data'"
+          (click)="Refresh()">
+          <i class="fa-solid fa-rotate" [class.fa-spin]="Loading" aria-hidden="true"></i>
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (ErrorMessage) {
+    <div class="mj-dv-error" role="alert">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span>{{ ErrorMessage }}</span>
+    </div>
+  }
+
+  <div
+    class="mj-dv-panel"
+    role="tabpanel"
+    [id]="GetPanelId()"
+    [attr.aria-labelledby]="GetActiveTabId()"
+    [attr.aria-busy]="Loading">
+    <ng-container #rendererHost></ng-container>
+  </div>
+</div>

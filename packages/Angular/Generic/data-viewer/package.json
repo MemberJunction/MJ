@@ -1,0 +1,69 @@
+{
+  "name": "@memberjunction/ng-data-viewer",
+  "version": "6.3.0-edge.6",
+  "description": "MemberJunction L2A source-agnostic Angular <mj-data-viewer> orchestrating all 13 PascalCase IDataRenderers over pure L1A widgets, canonical IDisplayConfiguration, MJCancellableEventArgs propagation, FLS/FK enforcement, and legacy IViewRenderer bridge.",
+  "main": "./dist/public-api.js",
+  "typings": "./dist/public-api.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "pnpm run clean && ngc",
+    "clean": "rimraf dist",
+    "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "MemberJunction",
+    "Angular",
+    "DataViewer",
+    "L2A",
+    "Visualization",
+    "Grid",
+    "Gantt",
+    "Graph",
+    "Hierarchy"
+  ],
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "@angular/compiler": "21.2.22",
+    "@angular/compiler-cli": "21.2.22",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.6",
+    "rimraf": "^5.0.10",
+    "vitest": "^4.0.18"
+  },
+  "peerDependencies": {
+    "@angular/common": "^21.2.22",
+    "@angular/core": "^21.2.22",
+    "@angular/forms": "^21.2.22"
+  },
+  "dependencies": {
+    "@memberjunction/core": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.6",
+    "@memberjunction/global": "6.3.0-edge.6",
+    "@memberjunction/ng-base-types": "6.3.0-edge.6",
+    "@memberjunction/ng-calendar": "6.3.0-edge.6",
+    "@memberjunction/ng-card-gallery": "6.3.0-edge.6",
+    "@memberjunction/ng-charts": "6.3.0-edge.6",
+    "@memberjunction/ng-cluster-scatter": "6.3.0-edge.6",
+    "@memberjunction/ng-data-grid": "6.3.0-edge.6",
+    "@memberjunction/ng-gantt": "6.3.0-edge.6",
+    "@memberjunction/ng-graph-view": "6.3.0-edge.6",
+    "@memberjunction/ng-hierarchy-canvas": "6.3.0-edge.6",
+    "@memberjunction/ng-kanban": "6.3.0-edge.6",
+    "@memberjunction/ng-map": "6.3.0-edge.6",
+    "@memberjunction/ng-pivot": "6.3.0-edge.6",
+    "@memberjunction/ng-timeline": "6.3.0-edge.6",
+    "@memberjunction/ng-word-cloud": "6.3.0-edge.6",
+    "@memberjunction/viewing-core": "6.3.0-edge.6",
+    "tslib": "^2.8.1"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "mjUILayer": "L2A"
+}

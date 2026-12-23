@@ -106,11 +106,40 @@
         [Title]="NoRecordsTitle" />
     }
 
-    <!-- Plug-in (dynamic) view renderer host — the ONLY render path. The active descriptor's
-         RendererComponent is created into #dynamicViewHost via ViewContainerRef and fed the generic
-         IViewRenderer contract. Hidden while resolving the initial view type or awaiting initial data so
-         Grid never flashes before Chart/Kanban/Pivot and analytical views never flash empty before load. -->
-    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="!EffectiveEntity || IsResolvingViewType || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)">
+    <!-- Unified L2A <mj-data-viewer> host (active for Gantt, Graph, Hierarchy, Timeline Gantt delegation,
+         or all 13 built-in modalities when DataViewerMode='always'). -->
+    @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
+      <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
+        <mj-data-viewer
+          [Provider]="Provider"
+          [Schema]="EntitySchema"
+          [Data]="DisplayRows"
+          [DisplayConfiguration]="CanonicalDisplayConfig"
+          [ActiveViewType]="DataViewerActiveViewType"
+          [ViewTypes]="ViewTypeRowsForDataViewer"
+          [SelectedKeys]="DataViewerSelectedKeys"
+          [ReadOnly]="IsDataViewerReadOnly"
+          [Loading]="IsLoading"
+          [TotalRowCount]="TotalRecordCount"
+          [ShowToolbar]="false"
+          [ShowViewSwitcher]="false"
+          [ShowSearchBar]="false"
+          [AriaLabel]="EffectiveEntity.DisplayNameOrName || EffectiveEntity.Name"
+          (DisplayConfigurationChange)="OnDataViewerDisplayConfigChange($event)"
+          (AfterRowSelect)="OnDataViewerRowSelect($event)"
+          (AfterRowOpen)="OnDataViewerRowOpen($event)"
+          (BeforeRelatedRecordOpen)="OnDataViewerRelatedRecordOpen($event)"
+          (DrilldownRequested)="OnDataViewerDrilldownRequested($event)"
+          (DataRequest)="OnDataViewerDataRequest($event)"
+          (SelectionChange)="OnDataViewerSelectionChange($event)"
+          (CreateRecordRequested)="CreateRecordRequested.emit()">
+        </mj-data-viewer>
+      </div>
+    }
+
+    <!-- Plug-in (dynamic) view renderer host for custom legacy IViewRenderer descriptors.
+         Hidden while resolving the initial view type, awaiting initial data, or when <mj-data-viewer> is active. -->
+    <div class="dynamic-view-host" data-testid="dynamic-view-host" [hidden]="UseDataViewerHost || !EffectiveEntity || IsResolvingViewType || ((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)">
       <ng-template #dynamicViewHost></ng-template>
     </div>
   </div>

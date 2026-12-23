@@ -1,10 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
-import type { EntityInfo } from '@memberjunction/core';
+import { By } from '@angular/platform-browser';
+import { EntityInfo } from '@memberjunction/core';
 import type { MJUserViewEntityExtended, MJViewTypeEntity } from '@memberjunction/core-entities';
 import { renderComponentFixture, query, text, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { ApplyUniversalRefinements } from '@memberjunction/ng-data-viewer';
 import { EntityViewerComponent } from './entity-viewer.component';
 import { ViewTypeEngine } from '../view-types/view-type.engine';
+import { GanttViewType } from '../view-types/descriptors/gantt-view-type';
+import { GraphViewType } from '../view-types/descriptors/graph-view-type';
+import { HierarchyViewType } from '../view-types/descriptors/hierarchy-view-type';
 import { BaseViewTypeDescriptor, type IViewTypeDescriptor, type ViewRelatedRecordNavigation,
   type ViewDataRequest, type ViewDrilldownFilterRequest } from '../view-types/view-type.contracts';
 
@@ -22,8 +27,25 @@ class SwitcherStub { @Input() ActiveViewTypeID: string | null = null; @Input() E
   @Output() ViewTypeSelected = new EventEmitter<unknown>(); }
 @Component({ standalone: true, selector: 'mj-recycle-bin-chip', template: '<div class="recycle-stub"></div>' })
 class RecycleChipStub { @Input() Provider: unknown; @Input() EntityName: string | null = null; }
+@Component({ standalone: true, selector: 'mj-data-viewer', template: '<div class="data-viewer-stub"></div>' })
+class DataViewerStub {
+  @Input() Provider: unknown;
+  @Input() Schema: unknown;
+  @Input() Data: unknown;
+  @Input() DisplayConfiguration: unknown;
+  @Input() ActiveViewType = 'Grid';
+  @Input() ViewTypes: unknown;
+  @Input() SelectedKeys: unknown;
+  @Input() ReadOnly = true;
+  @Input() Loading = false;
+  @Input() TotalRowCount = 0;
+  @Input() ShowToolbar = false;
+  @Input() ShowViewSwitcher = false;
+  @Input() ShowSearchBar = false;
+  @Input() AriaLabel = '';
+}
 
-const CHILDREN = [SwitcherStub, RecycleChipStub, StubEmptyStateComponent, StubLoadingComponent];
+const CHILDREN = [SwitcherStub, RecycleChipStub, DataViewerStub, StubEmptyStateComponent, StubLoadingComponent];
 const ENTITY = { Name: 'Accounts' } as unknown as EntityInfo;
 type OnInitProto = { ngOnInit: () => void };
 
@@ -577,6 +599,170 @@ describe('EntityViewerComponent — Bug #1 cross-entity ViewTypeID resolution', 
 
     expect(comp.ActiveViewTypeId).toBe(mapIdLower);
     expect(comp.ActiveViewTypeKey).toBe('MapViewType');
+  });
+});
+
+describe('EntityViewerComponent — Gantt/Graph/Hierarchy <mj-data-viewer> mounting (F-2)', () => {
+  it('registers GanttViewType, GraphViewType, and HierarchyViewType descriptors and mounts <mj-data-viewer> when Gantt ViewTypeID is selected', () => {
+    const gridId = '11111111-1111-4111-8111-111111111111';
+    const ganttId = '63588076-B0E1-4D0A-8B9C-298D0B412E32';
+
+    const taskEntity = new EntityInfo({
+      ID: 'EEEE1111-1111-4111-8111-111111111111',
+      Name: 'Tasks',
+      DisplayName: 'Tasks',
+      BaseTable: 'Task',
+      BaseView: 'vwTasks',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'F2', Name: 'Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+        { ID: 'F3', Name: 'StartDate', Type: 'datetime', DefaultInView: true, Sequence: 3 },
+        { ID: 'F4', Name: 'EndDate', Type: 'datetime', DefaultInView: true, Sequence: 4 },
+      ],
+    });
+
+    const ganttDesc = new GanttViewType();
+    expect(ganttDesc.IsAvailableFor(taskEntity)).toBe(true);
+    expect(new GraphViewType().Name).toBe('GraphViewType');
+    expect(new HierarchyViewType().Name).toBe('HierarchyViewType');
+
+    const gridDesc = {
+      Name: 'GridViewType',
+      DisplayName: 'Grid',
+      Icon: 'fa-table',
+      RendererComponent: LifecycleRenderer,
+      RequiresAllRecords: false,
+    } as unknown as IViewTypeDescriptor;
+
+    const makeViewType = (id: string): MJViewTypeEntity => ({ ID: id } as unknown as MJViewTypeEntity);
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([
+      { ViewType: makeViewType(gridId), Descriptor: gridDesc },
+      { ViewType: makeViewType(ganttId), Descriptor: ganttDesc },
+    ]);
+
+    const f = render({ entity: taskEntity, records: [{ ID: 't1', Name: 'Kickoff', StartDate: '2026-01-01', EndDate: '2026-01-05' }] });
+    const comp = f.componentInstance;
+    const priv = comp as unknown as {
+      _initialized: boolean;
+      refreshAvailableViewTypes(forceReselect?: boolean): void;
+      deferReload(): void;
+      IsResolvingViewType: boolean;
+    };
+    vi.spyOn(priv, 'deferReload').mockImplementation(() => undefined);
+    priv._initialized = true;
+    priv.IsResolvingViewType = false;
+    priv.refreshAvailableViewTypes(true);
+
+    // Selecting the Gantt ViewTypeID must mount <mj-data-viewer> and hide #dynamicViewHost
+    comp.SelectViewTypeById(ganttId);
+    f.detectChanges();
+
+    expect(comp.UseDataViewerHost).toBe(true);
+    expect(comp.DataViewerActiveViewType).toBe('Gantt');
+    expect(comp.EntitySchema).not.toBeNull();
+
+    const dvDebug = f.debugElement.query(By.directive(DataViewerStub));
+    expect(dvDebug).not.toBeNull();
+    expect((dvDebug!.componentInstance as DataViewerStub).ActiveViewType).toBe('Gantt');
+    const legacyHost = query(f, '[data-testid="dynamic-view-host"]') as HTMLElement | null;
+    expect(legacyHost?.hidden).toBe(true);
+  });
+
+  it('F-10: does not copy FilterText into CanonicalDisplayConfig.universalSettings.searchText or persist searchText to MJ: User Views', async () => {
+    const ganttId = '22222222-2222-4222-8222-222222222222';
+    const gridId = '11111111-1111-4111-8111-111111111111';
+    const taskEntity = new EntityInfo({
+      ID: 'E3333333-3333-4333-8333-333333333333',
+      Name: 'Tasks',
+      DisplayName: 'Tasks',
+      BaseTable: 'Task',
+      BaseView: 'vwTasks',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'F2', Name: 'Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+        { ID: 'F3', Name: 'StartDate', Type: 'datetime', DefaultInView: true, Sequence: 3 },
+        { ID: 'F4', Name: 'EndDate', Type: 'datetime', DefaultInView: true, Sequence: 4 },
+      ],
+    });
+    const gridDesc = {
+      Name: 'GridViewType',
+      DisplayName: 'Grid',
+      Icon: 'fa-table',
+      RendererComponent: LifecycleRenderer,
+      RequiresAllRecords: false,
+    } as unknown as IViewTypeDescriptor;
+    const makeViewType = (id: string): MJViewTypeEntity => ({ ID: id } as unknown as MJViewTypeEntity);
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([
+      { ViewType: makeViewType(gridId), Descriptor: gridDesc },
+      { ViewType: makeViewType(ganttId), Descriptor: new GanttViewType() },
+    ]);
+
+    const savedDisplayStates: Array<Record<string, unknown>> = [];
+    const viewEntity = {
+      ID: 'v-f10',
+      EntityID: taskEntity.ID,
+      ViewTypeID: gridId,
+      DisplayStateObject: {
+        defaultMode: 'grid',
+        universalSettings: { searchText: 'stale-search', sort: [{ field: 'Name', direction: 'asc' }] },
+        viewTypeConfigs: [],
+      },
+      CheckPermissions: () => true,
+      Save: vi.fn(async () => {
+        savedDisplayStates.push(viewEntity.DisplayStateObject as unknown as Record<string, unknown>);
+        return true;
+      }),
+    } as unknown as MJUserViewEntityExtended;
+
+    const rows = [
+      { ID: 't1', Name: 'Alpha Launch', StartDate: '2026-01-01', EndDate: '2026-01-05' },
+      { ID: 't2', Name: 'Beta Review', StartDate: '2026-01-06', EndDate: '2026-01-10' },
+    ];
+    const f = render({ entity: taskEntity, records: rows });
+    const comp = f.componentInstance;
+    const priv = comp as unknown as {
+      _initialized: boolean;
+      _viewEntity: MJUserViewEntityExtended | null;
+      refreshAvailableViewTypes(forceReselect?: boolean): void;
+      deferReload(): void;
+      persistenceTarget(): string;
+      persistCanonicalDisplayConfig(config: unknown): Promise<boolean>;
+      IsResolvingViewType: boolean;
+    };
+    vi.spyOn(priv, 'deferReload').mockImplementation(() => undefined);
+    vi.spyOn(priv, 'persistenceTarget').mockReturnValue('record');
+    priv._viewEntity = viewEntity;
+    priv._initialized = true;
+    priv.IsResolvingViewType = false;
+    priv.refreshAvailableViewTypes(true);
+
+    // Filter to Alpha, then select Gantt (mounts <mj-data-viewer>)
+    comp.FilterText = 'Alpha';
+    comp.SelectViewTypeById(ganttId);
+    f.detectChanges();
+
+    expect(comp.UseDataViewerHost).toBe(true);
+    expect(comp.CanonicalDisplayConfig?.universalSettings?.searchText).toBeUndefined();
+    expect(comp.CanonicalDisplayConfig?.universalSettings?.sort).toEqual([{ field: 'Name', direction: 'asc' }]);
+
+    // Clear FilterText: all rows must reappear (no stale searchText in CanonicalDisplayConfig)
+    comp.FilterText = '';
+    f.detectChanges();
+    const refinedAfterClear = ApplyUniversalRefinements(
+      comp.DisplayRows,
+      comp.CanonicalDisplayConfig?.universalSettings,
+      comp.EntitySchema,
+    );
+    expect(refinedAfterClear.length).toBe(2);
+
+    // Persisting a config that contains searchText must strip it before saving MJ: User Views.DisplayState
+    await priv.persistCanonicalDisplayConfig({
+      universalSettings: { searchText: 'Alpha', sort: [{ field: 'Name', direction: 'desc' }] },
+      viewTypeConfigs: [{ viewTypeId: ganttId, config: { zoomLevel: 'week' } }],
+    });
+    expect(savedDisplayStates.length).toBe(1);
+    expect(JSON.stringify(savedDisplayStates[0])).not.toContain('searchText');
+    expect(savedDisplayStates[0]['universalSettings']).toEqual({ sort: [{ field: 'Name', direction: 'desc' }] });
   });
 });
 

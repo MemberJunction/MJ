@@ -1574,7 +1574,7 @@ export class KanbanViewRendererComponent
                 if (!Number.isFinite(value)) return '—';
                 const large = Math.abs(value) >= 100;
                 const key = large ? 'LargeCurrency' : 'SmallCurrency';
-                numbers[key] ??= CreateCurrencyFormatter(configCurrencyCode, 'en-US', large ? 0 : 2);
+                numbers[key] ??= CreateCurrencyFormatter(configCurrencyCode, 'en-US', large ? 0 : 2) ?? undefined;
                 return numbers[key]?.(value) ?? value.toLocaleString('en-US');
             }
             case 'percent':

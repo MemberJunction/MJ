@@ -43,11 +43,13 @@
     "@memberjunction/communication-types": "6.3.0-edge.6",
     "@memberjunction/core": "6.3.0-edge.6",
     "@memberjunction/core-entities": "6.3.0-edge.6",
+    "@memberjunction/display-core": "6.3.0-edge.6",
     "@memberjunction/excel-addin": "6.3.0-edge.6",
     "@memberjunction/export-engine": "6.3.0-edge.6",
     "@memberjunction/global": "6.3.0-edge.6",
     "@memberjunction/ng-base-types": "6.3.0-edge.6",
     "@memberjunction/ng-code-editor": "6.3.0-edge.6",
+    "@memberjunction/ng-data-viewer": "6.3.0-edge.6",
     "@memberjunction/ng-entity-action-ux": "6.3.0-edge.6",
     "@memberjunction/ng-export-service": "6.3.0-edge.6",
     "@memberjunction/ng-filter-builder": "6.3.0-edge.6",
@@ -75,5 +77,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "widgets"
+  "mjUILayer": "L3A"
 }

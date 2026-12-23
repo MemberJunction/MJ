@@ -815,12 +815,15 @@ import {
     AngularGraphQLDataProvider,
 } from '@memberjunction/ng-shared-generic';
 
-// @memberjunction/ng-entity-viewer (9 classes)
+// @memberjunction/ng-entity-viewer (12 classes)
 import {
     CalendarViewType,
     CardsViewType,
     ChartViewType,
+    GanttViewType,
+    GraphViewType,
     GridViewType,
+    HierarchyViewType,
     KanbanViewType,
     MapViewType,
     PivotViewType,
@@ -1682,7 +1685,10 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CalendarViewType,
     CardsViewType,
     ChartViewType,
+    GanttViewType,
+    GraphViewType,
     GridViewType,
+    HierarchyViewType,
     KanbanViewType,
     MapViewType,
     PivotViewType,
