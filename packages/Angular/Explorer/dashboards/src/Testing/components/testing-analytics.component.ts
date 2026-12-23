@@ -1054,7 +1054,7 @@ export class TestingAnalyticsComponent implements OnInit, OnDestroy {
       : 0;
     const useHourlyBuckets = spanHours <= 48;
 
-    const hourFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', hour12: false });
+    const hourFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', hourCycle: 'h23' });
     const dayFmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' });
     const grouped = new Map<string, { label: string; scores: number[]; latestRunId: string | null }>();
 

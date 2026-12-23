@@ -22,6 +22,7 @@ import {
   LoadTestingWorkbenchFilters,
 } from './testing-workbench-prefs';
 import { TestingDashboardComponent } from './testing-dashboard.component';
+import { TestingReviewComponent } from './components/testing-review.component';
 
 const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() };
 
@@ -269,24 +270,19 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     expect(drivers).toContain('TestingCanariesResource');
   });
 
-  it('gives valid ?tab= deep link precedence over LoadUserState and ignores invalid tabs', () => {
+  it('keeps TestingDashboardComponent focused on Overview without dead tab machinery (M3)', () => {
+    const tsSource = readFileSync(resolve(__dirname, 'testing-dashboard.component.ts'), 'utf8');
+    expect(tsSource).toContain('LoadOverviewWorkbenchData');
+    expect(tsSource).not.toContain('NavigationItems');
+    expect(tsSource).not.toContain('HarborJsonDraft');
+    expect(tsSource).not.toContain('LoadSubjectComparisonMatrix');
+
     const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
       cdr,
-      hasTabQueryParam: true,
-      ActiveTab: 'matrix',
-      SelectedIndex: 3,
-      NavigationItems: ['dashboard', 'runs', 'analytics', 'matrix', 'canaries', 'review', 'harbor'],
-      NavigationConfig: Array.from({ length: 7 }, () => ({ text: '', icon: '', selected: false })),
-      visitedTabs: new Set<string>(['matrix']),
+      DashboardState: null,
     });
-    comp.LoadUserState({ activeTab: 'analytics' });
-    expect(comp.ActiveTab).toBe('matrix');
-
-    (comp as unknown as { hasTabQueryParam: boolean }).hasTabQueryParam = false;
-    comp.LoadUserState({ activeTab: 'bogus-tab' });
-    expect(comp.ActiveTab).toBe('matrix');
-    comp.LoadUserState({ activeTab: 'harbor' });
-    expect(comp.ActiveTab).toBe('harbor');
+    comp.LoadUserState({ dashboardState: { timeRange: '30d' } });
+    expect(comp.DashboardState).toEqual({ timeRange: '30d' });
   });
 
   it('emits null for unavailable or proxy flywheel metrics instead of defaults (PR-3, PR-10)', () => {
@@ -372,12 +368,9 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
       cdr,
       confirmService: { Confirm: confirmSpy },
-      OnTabChange: onTabSpy,
+      navigationService: { OpenNavItemByName: onTabSpy },
       loadCanaryReport: loadReportSpy,
       CanaryErrorMessage: null,
-      EvidenceView: 'tape',
-      SelectedEvidenceRunId: null,
-      SelectedEvidenceEntity: null,
     });
     Object.defineProperty(comp, 'ProviderToUse', {
       configurable: true,
@@ -395,10 +388,7 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
       Summary: 'Failed check',
       Origin: 'CanaryLoss',
     });
-    expect(comp.SelectedEvidenceRunId).toBe('ar-9');
-    expect(comp.SelectedEvidenceEntity).toBe('MJ: AI Agent Runs');
-    expect(comp.EvidenceView).toBe('promote');
-    expect(onTabSpy).toHaveBeenCalledWith('runs');
+    expect(onTabSpy).toHaveBeenCalledWith('Canaries');
 
     await comp.OnCanaryControlRequested({ SplitTestID: 'st-1', Action: 'Pause' });
     expect(confirmSpy).toHaveBeenCalledTimes(1);
@@ -572,12 +562,12 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
         SetSettingDebounced: (_key: string, val: string) => { stored = val; },
       }),
     });
-    const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
+    const comp = Object.assign(Object.create(TestingReviewComponent.prototype) as TestingReviewComponent, {
       cdr,
-      WorkbenchFilters: CreateDefaultWorkbenchFilters(),
+      CalibrationThreshold: 0.5,
     });
     comp.OnCalibrationThresholdChange(0.82);
-    expect(comp.WorkbenchFilters.Calibration.Threshold).toBe(0.82);
+    expect(comp.CalibrationThreshold).toBe(0.82);
     const restored = LoadTestingWorkbenchFilters();
     expect(restored.Calibration.Threshold).toBe(0.82);
   });

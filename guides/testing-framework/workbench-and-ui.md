@@ -79,7 +79,10 @@ Generic, metadata-driven benchmark comparison workspace (`TestingBenchmarksCompo
 ![Testing App Benchmarks Leaderboard and Heatmap](assets/workbench-mj-bench.png)
 
 - **Header:** Title `Benchmarks`, subtitle `Compare AI configurations, models, and versions across benchmark definitions and suites`, **Benchmark Definition selector** (defaults to `MJ Bench v1.0`, alongside `Live Suite Runs (Database)` and any custom benchmark definitions), **`Import JSON`**, and **`Refresh`**.
-- **Automatic Server Loading (`Testing.GetBenchmarkLeaderboard`):** Opening `Benchmarks` automatically loads the verified baseline leaderboard and live database suite aggregations from MJAPI — zero manual JSON pasting required (manual **`Import JSON`** remains available for ad-hoc local artifacts).
+- **Automatic Server Loading (`Testing.GetBenchmarkLeaderboard`):** Opening `Benchmarks` automatically loads available benchmark definitions and live database suite aggregations from MJAPI — zero manual JSON pasting required (manual **`Import JSON`** remains available for ad-hoc local artifacts):
+  - **Discovery & Deployment Config:** MJAPI locates definitions in `mj-bench/definitions/*.json` (or an explicit directory configured via the `MJ_BENCH_DIR` environment variable in containerized/npm deployments).
+  - **Per-Definition Artifacts:** Each definition resolves its leaderboard from explicit `leaderboardPath` / `historyPath` fields in the definition JSON or from `leaderboard/<definition-id>/latest.json` (and `history.json`). When no artifact exists for a selected repository definition, the server returns `Source: 'none'` with a warning banner rather than falling back to unrelated data.
+  - **Comparable Live-DB Ranking:** The `Live Suite Runs (Database)` option scores configurations strictly over the intersection of suites executed by every compared configuration. If configurations ran disjoint suites, headline ranks (`—`) and Pareto optimality are disabled with an explanatory warning banner.
 - **`Leaderboard & Heatmap` View:**
   1. **`Overall Leaderboard`:** Sortable columns (`Rank`, `AI Configuration`, `Version`, `Intelligence`, `Pass^k`, `p50 Latency`, `p95 Latency`, `Total Cost`, `Value`, plus `Pareto Optimal` pills).
   2. **`AI Configuration × Target Heatmap`:** Matrix across all targets with a pillar filter dropdown (`All Pillars` or individual pillars).

@@ -1086,3 +1086,104 @@ export async function ExecuteCanaryControl(
     return { Success: false, ErrorMessage: error instanceof Error ? error.message : String(error) };
   }
 }
+
+
+/** Lightweight snapshot tailored strictly to the Overview surface (no Rubric Versions/Criteria/Evaluations/Suites). */
+export interface OverviewWorkbenchData {
+  CanaryOptions: AICanaryOption[];
+  CalibrationSamples: CalibrationQueueItem[];
+  CalibrationDecisionLabel: string;
+  CalibrationReferenceLabel: string;
+  CalibrationAvailable: boolean;
+  ObservedModelCount: number | null;
+  MaxExecutedTrials: number | null;
+  ParetoCandidates: ParetoWidgetCandidate[];
+  LoadErrors: string[];
+}
+
+export async function LoadOverviewWorkbenchData(
+  provider: IMetadataProvider,
+): Promise<OverviewWorkbenchData> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const loadErrors: string[] = [];
+
+  const [suiteRunsRes, splitTestsRes] = await Promise.all([
+    rv.RunView<SuiteRunRow>({
+      EntityName: 'MJ: Test Suite Runs',
+      Fields: ['ID', 'SuiteID', 'Suite', 'Status', 'StartedAt', 'TotalTests', 'PassedTests', 'TotalCostUSD', 'TotalDurationSeconds', 'GitCommit', 'AgentVersion', 'Tags', 'Configuration'],
+      OrderBy: 'StartedAt DESC',
+      ResultType: 'simple',
+      MaxRows: DEFAULT_SUITE_RUN_MAX,
+    }, provider.CurrentUser),
+    rv.RunView<SplitTestRow>({
+      EntityName: 'MJ: Split Tests',
+      Fields: ['ID', 'Name', 'Slug', 'Status', 'Configuration'],
+      OrderBy: '__mj_UpdatedAt DESC',
+      ResultType: 'simple',
+      MaxRows: DEFAULT_SPLIT_TEST_MAX,
+    }, provider.CurrentUser),
+  ]);
+
+  if (!suiteRunsRes.Success) loadErrors.push(suiteRunsRes.ErrorMessage || 'Failed to load test suite runs.');
+  if (!splitTestsRes.Success) loadErrors.push(splitTestsRes.ErrorMessage || 'Failed to load AI canary split tests.');
+
+  const suiteRuns = suiteRunsRes.Success ? (suiteRunsRes.Results ?? []) : [];
+  const splitTests = splitTestsRes.Success ? (splitTestsRes.Results ?? []) : [];
+
+  let testRunsSuccess = true;
+  let testRuns: TestRunMatrixRow[] = [];
+  if (suiteRuns.length > 0) {
+    const batchedRuns = await runBatchedChunkedViews<TestRunMatrixRow>(
+      rv,
+      provider,
+      chunkIds(suiteRuns.map((sr) => sr.ID)),
+      (chunk) => ({
+        EntityName: 'MJ: Test Runs',
+        Fields: ['ID', 'TestID', 'Test', 'TestSuiteRunID', 'Status', 'Score', 'CostUSD', 'DurationSeconds', 'TargetType', 'TargetLogID', 'Configuration'],
+        ExtraFilter: `TestSuiteRunID IN (${sqlIdList(chunk)})`,
+        OrderBy: 'StartedAt DESC',
+        ResultType: 'simple',
+        IgnoreMaxRows: true,
+      }),
+      'Failed to load test runs.',
+    );
+    testRunsSuccess = batchedRuns.success;
+    testRuns = batchedRuns.rows;
+    loadErrors.push(...batchedRuns.errors);
+  }
+
+  let feedbacksSuccess = true;
+  let feedbacks: FeedbackRow[] = [];
+  if (testRuns.length > 0) {
+    const batchedFeedbacks = await runBatchedChunkedViews<FeedbackRow>(
+      rv,
+      provider,
+      chunkIds(testRuns.map((r) => r.ID)),
+      (chunk) => ({
+        EntityName: 'MJ: Test Run Feedbacks',
+        Fields: ['ID', 'TestRunID', 'Rating', 'Comments', 'CorrectionSummary', 'IsCorrect'],
+        ExtraFilter: `TestRunID IN (${sqlIdList(chunk)})`,
+        OrderBy: '__mj_CreatedAt DESC',
+        ResultType: 'simple',
+        IgnoreMaxRows: true,
+      }),
+      'Failed to load test run feedback.',
+    );
+    feedbacksSuccess = batchedFeedbacks.success;
+    feedbacks = batchedFeedbacks.rows;
+    loadErrors.push(...batchedFeedbacks.errors);
+  }
+
+  const calibration = BuildCalibrationDataset(testRuns, feedbacks);
+  return {
+    CanaryOptions: ParseAICanaryOptions(splitTests),
+    CalibrationSamples: calibration.Samples,
+    CalibrationDecisionLabel: calibration.DecisionLabel,
+    CalibrationReferenceLabel: calibration.ReferenceLabel,
+    CalibrationAvailable: testRunsSuccess && feedbacksSuccess,
+    ObservedModelCount: computeObservedModelCount(suiteRuns),
+    MaxExecutedTrials: computeMaxExecutedTrials(testRuns),
+    ParetoCandidates: BuildParetoCandidates(suiteRuns, testRuns, null),
+    LoadErrors: loadErrors,
+  };
+}

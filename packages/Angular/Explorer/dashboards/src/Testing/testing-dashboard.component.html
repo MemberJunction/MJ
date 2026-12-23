@@ -125,17 +125,17 @@
   </mj-page-body>
 
   <!-- Slide Panel for Test Execution -->
-  @if (testingDialogService.IsPanelOpen) {
+  @if (TestingDialogService.IsPanelOpen) {
     <mj-slide-panel
       Mode="slide"
-      [Title]="testingDialogService.PanelOptions?.testId ? 'Test Execution' : 'Run Test'"
+      [Title]="TestingDialogService.PanelOptions?.testId ? 'Test Execution' : 'Run Test'"
       [Resizable]="true"
       (Closed)="OnPanelClosed()">
       <app-test-run-dialog
         [PanelMode]="true"
-        [selectedTestId]="testingDialogService.PanelOptions?.testId ?? null"
-        [selectedSuiteId]="testingDialogService.PanelOptions?.suiteId ?? null"
-        [runMode]="testingDialogService.PanelOptions?.mode ?? 'test'"
+        [selectedTestId]="TestingDialogService.PanelOptions?.testId ?? null"
+        [selectedSuiteId]="TestingDialogService.PanelOptions?.suiteId ?? null"
+        [runMode]="TestingDialogService.PanelOptions?.mode ?? 'test'"
         (PanelClose)="OnPanelClosed()">
       </app-test-run-dialog>
     </mj-slide-panel>

@@ -1,10 +1,10 @@
 /**
  * @fileoverview Read-only Remote Operation `Testing.GetBenchmarkLeaderboard`.
  *
- * Discovers benchmark definitions (shipped `mj-bench/definitions/*.json` plus live
- * database suites) and returns the active benchmark's Leaderboard + History payloads so the
- * Testing Workbench `Benchmarks` view loads real results automatically without manual
- * JSON pasting.
+ * Discovers benchmark definitions (shipped `mj-bench/definitions/*.json` or `MJ_BENCH_DIR`,
+ * plus live database suites) and returns the active benchmark's Leaderboard + History
+ * payloads so the Testing Workbench `Benchmarks` view loads real results automatically
+ * without manual JSON pasting.
  */
 
 import * as fs from 'node:fs/promises';
@@ -37,7 +37,6 @@ const LIVE_DB_BENCHMARK_ID = 'live-suite-runs';
 const MAX_LIVE_SUITE_RUNS = 200; // Bounded query window for live suite-run aggregation
 const MS_PER_SECOND = 1000; // Convert duration seconds to milliseconds for latency stats
 const SCORE_SCALE = 100; // Convert [0, 1] pass rates to [0, 100] index scale
-const DEFAULT_MJ_BENCH_PREFIX = 'mj-bench';
 
 interface SuiteRunProjection {
     ID: string;
@@ -67,6 +66,7 @@ interface CachedJsonEntry {
 }
 
 const jsonFileCache = new Map<string, CachedJsonEntry>();
+const benchDirCache = new Map<string, string | null>();
 
 function assertCallerCanReadBenchmarks(provider: IMetadataProvider, user: UserInfo): void {
     const entity = provider.Entities.find((e) => e.Name === 'MJ: Test Suite Runs');
@@ -94,30 +94,46 @@ async function isDirectory(dirPath: string): Promise<boolean> {
     }
 }
 
-async function findBenchRoot(startDir: string): Promise<string | null> {
-    const envDir = process.env.MJ_BENCH_DIR?.trim();
+/**
+ * Resolves the benchmark root directory containing `definitions/` (for example
+ * `<repo>/mj-bench` or an arbitrary folder pointed to by `MJ_BENCH_DIR`).
+ * Cached per `(startDir, MJ_BENCH_DIR)` so requests do not repeatedly walk the filesystem.
+ */
+async function findBenchDir(startDir: string): Promise<string | null> {
+    const envDir = process.env.MJ_BENCH_DIR?.trim() ?? '';
+    const cacheKey = `${path.resolve(startDir)}::${envDir}`;
+    if (benchDirCache.has(cacheKey)) {
+        return benchDirCache.get(cacheKey) ?? null;
+    }
+
+    let resolved: string | null = null;
     if (envDir) {
-        const resolvedEnv = path.resolve(envDir);
-        if (await isDirectory(path.join(resolvedEnv, 'definitions'))) {
-            return path.dirname(resolvedEnv);
-        }
-        if (await isDirectory(path.join(resolvedEnv, 'mj-bench', 'definitions'))) {
-            return resolvedEnv;
+        const candidate = path.resolve(envDir);
+        if (await isDirectory(path.join(candidate, 'definitions'))) {
+            resolved = candidate;
+        } else if (await isDirectory(path.join(candidate, 'mj-bench', 'definitions'))) {
+            resolved = path.join(candidate, 'mj-bench');
         }
     }
 
-    let current = path.resolve(startDir);
-    for (let depth = 0; depth <= MAX_REPO_SEARCH_DEPTH; depth++) {
-        if (await isDirectory(path.join(current, 'mj-bench', 'definitions'))) {
-            return current;
+    if (!resolved) {
+        let current = path.resolve(startDir);
+        for (let depth = 0; depth <= MAX_REPO_SEARCH_DEPTH; depth++) {
+            const candidate = path.join(current, 'mj-bench');
+            if (await isDirectory(path.join(candidate, 'definitions'))) {
+                resolved = candidate;
+                break;
+            }
+            const parent = path.dirname(current);
+            if (parent === current) {
+                break;
+            }
+            current = parent;
         }
-        const parent = path.dirname(current);
-        if (parent === current) {
-            break;
-        }
-        current = parent;
     }
-    return null;
+
+    benchDirCache.set(cacheKey, resolved);
+    return resolved;
 }
 
 async function readJsonFile<T>(filePath: string): Promise<T | null> {
@@ -144,28 +160,47 @@ async function readJsonFile<T>(filePath: string): Promise<T | null> {
     }
 }
 
-async function resolveSafeBenchFile(repoRoot: string, relativeOrSubPath: string): Promise<string | null> {
+/**
+ * Resolves a benchmark artifact path strictly inside `benchDir` using `fs.realpath`
+ * so neither `..` traversal nor symlinks can escape the benchmark directory.
+ * Accepts paths relative to `benchDir` (e.g. `leaderboard/latest.json`) or prefixed
+ * with the bench directory basename (e.g. `mj-bench/runs/foo.json`).
+ */
+async function resolveSafeBenchFile(benchDir: string, relativePath: string): Promise<string | null> {
     try {
-        const benchRootReal = await fs.realpath(path.join(repoRoot, 'mj-bench'));
-        const candidate = path.resolve(repoRoot, relativeOrSubPath);
-        const candidateReal = await fs.realpath(candidate);
+        const benchRootReal = await fs.realpath(benchDir);
         const allowedPrefix = benchRootReal + path.sep;
-        if (!candidateReal.startsWith(allowedPrefix)) {
-            LogError(`Testing.GetBenchmarkLeaderboard: blocked path outside mj-bench/: ${relativeOrSubPath}`);
-            return null;
+        const normalized = relativePath.replace(/^[\/]+/, '');
+        const benchBase = path.basename(benchDir);
+        const candidates = [path.resolve(benchDir, normalized)];
+        if (normalized.startsWith(`${benchBase}/`) || normalized.startsWith(`${benchBase}\\`)) {
+            candidates.push(path.resolve(path.dirname(benchDir), normalized));
         }
-        return candidateReal;
+
+        for (const candidate of candidates) {
+            try {
+                const candidateReal = await fs.realpath(candidate);
+                if (candidateReal.startsWith(allowedPrefix)) {
+                    return candidateReal;
+                }
+                LogError(`Testing.GetBenchmarkLeaderboard: blocked path outside bench dir: ${relativePath}`);
+                return null;
+            } catch (err) {
+                const code = (err as NodeJS.ErrnoException | null)?.code;
+                if (code !== 'ENOENT') {
+                    LogError(`Testing.GetBenchmarkLeaderboard: failed resolving path ${relativePath}`, undefined, err);
+                }
+            }
+        }
+        return null;
     } catch (error) {
-        const code = (error as NodeJS.ErrnoException | null)?.code;
-        if (code !== 'ENOENT') {
-            LogError(`Testing.GetBenchmarkLeaderboard: failed resolving path ${relativeOrSubPath}`, undefined, error);
-        }
+        LogError(`Testing.GetBenchmarkLeaderboard: invalid bench directory ${benchDir}`, undefined, error);
         return null;
     }
 }
 
-async function discoverRepositoryDefinitions(repoRoot: string): Promise<DiscoveredDefinition[]> {
-    const defsDir = path.join(repoRoot, 'mj-bench', 'definitions');
+async function discoverRepositoryDefinitions(benchDir: string): Promise<DiscoveredDefinition[]> {
+    const defsDir = path.join(benchDir, 'definitions');
     if (!(await isDirectory(defsDir))) {
         return [];
     }
@@ -206,7 +241,7 @@ async function discoverRepositoryDefinitions(repoRoot: string): Promise<Discover
 }
 
 async function resolveDefinitionArtifacts(
-    repoRoot: string,
+    benchDir: string,
     def: DiscoveredDefinition,
 ): Promise<{ LatestPath: string | null; HistoryPath: string | null }> {
     const latestCandidates: string[] = [];
@@ -219,19 +254,13 @@ async function resolveDefinitionArtifacts(
         historyCandidates.push(def.Definition.historyPath);
     }
 
-    // Per-definition subfolder: mj-bench/leaderboard/<defId>/latest.json
-    latestCandidates.push(path.join('mj-bench', 'leaderboard', def.Summary.Id, 'latest.json'));
-    historyCandidates.push(path.join('mj-bench', 'leaderboard', def.Summary.Id, 'history.json'));
-
-    // Default mj-bench leaderboard only applies to mj-bench* definitions (never arbitrary custom definitions)
-    if (def.Summary.Id.toLowerCase().startsWith(DEFAULT_MJ_BENCH_PREFIX)) {
-        latestCandidates.push(path.join('mj-bench', 'leaderboard', 'latest.json'));
-        historyCandidates.push(path.join('mj-bench', 'leaderboard', 'history.json'));
-    }
+    // Per-definition subfolder: <benchDir>/leaderboard/<defId>/latest.json
+    latestCandidates.push(path.join('leaderboard', def.Summary.Id, 'latest.json'));
+    historyCandidates.push(path.join('leaderboard', def.Summary.Id, 'history.json'));
 
     let latestPath: string | null = null;
     for (const rel of latestCandidates) {
-        const resolved = await resolveSafeBenchFile(repoRoot, rel);
+        const resolved = await resolveSafeBenchFile(benchDir, rel);
         if (resolved) {
             latestPath = resolved;
             break;
@@ -240,7 +269,7 @@ async function resolveDefinitionArtifacts(
 
     let historyPath: string | null = null;
     for (const rel of historyCandidates) {
-        const resolved = await resolveSafeBenchFile(repoRoot, rel);
+        const resolved = await resolveSafeBenchFile(benchDir, rel);
         if (resolved) {
             historyPath = resolved;
             break;
@@ -251,7 +280,7 @@ async function resolveDefinitionArtifacts(
 }
 
 async function hydrateEntryTargetScores(
-    repoRoot: string,
+    benchDir: string,
     entry: LeaderboardEntry,
 ): Promise<LeaderboardEntry> {
     if (Array.isArray(entry.targetScores) && entry.targetScores.length > 0) {
@@ -260,7 +289,7 @@ async function hydrateEntryTargetScores(
     if (!entry.runPath) {
         return entry;
     }
-    const safePath = await resolveSafeBenchFile(repoRoot, entry.runPath);
+    const safePath = await resolveSafeBenchFile(benchDir, entry.runPath);
     if (!safePath) {
         return entry;
     }
@@ -337,7 +366,6 @@ function buildEntryFromRuns(
     const latest = headlineRuns[0] ?? allRuns[0];
     const runDate = latest?.StartedAt ? new Date(latest.StartedAt).toISOString() : new Date().toISOString();
 
-    // Group per-suite target scores across all runs for heatmap visibility (O(n) via GroupByUUID)
     const runsBySuite = GroupByUUID(allRuns, (r) => r.SuiteID);
     const targetScores = Array.from(runsBySuite.Values()).map((suiteRuns) => {
         const first = suiteRuns[0];
@@ -363,6 +391,8 @@ function buildEntryFromRuns(
         };
     });
 
+    const headlineSuitesCount = distinctSuiteIdSet(headlineRuns).Size;
+    const allSuitesCount = runsBySuite.Size;
     const valueScore =
         totalCostUsd > 0
             ? Number((passRatePct / Math.max(0.1, 1 + Math.log10(1 + totalCostUsd))).toFixed(2))
@@ -377,7 +407,7 @@ function buildEntryFromRuns(
         gitSha: latest?.GitCommit?.trim() ?? '',
         runDate,
         status: 'complete',
-        coverageRatio: allRuns.length > 0 ? Number((headlineRuns.length / allRuns.length).toFixed(2)) : 1,
+        coverageRatio: allSuitesCount > 0 ? Number((headlineSuitesCount / allSuitesCount).toFixed(2)) : 1,
         intelligenceIndex: Number(passRatePct.toFixed(2)),
         reliabilityPassK: Number(passRatePct.toFixed(2)),
         latencyP50Ms: Math.round(computePercentile(durationsMs, 0.5)),
@@ -419,8 +449,6 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
         byConfig.set(slug, bucket);
     }
 
-    // Compute the intersection of suites executed by ALL compared configurations so headline
-    // rankings are apples-to-apples rather than mixing disjoint easy/hard suites.
     const configGroups = Array.from(byConfig.entries());
     let commonSuiteIds = new UUIDSet();
     if (configGroups.length > 0) {
@@ -453,27 +481,31 @@ function buildLiveDbLeaderboard(rows: readonly SuiteRunProjection[]): {
         entries.push(buildEntryFromRuns(slug, group.name, mjVersion, group.runs, scopedRuns));
     }
 
-    entries.sort((a, b) => b.intelligenceIndex - a.intelligenceIndex);
-    for (let i = 0; i < entries.length; i++) {
-        entries[i].rank = i + 1;
-        if (!isComparable) {
-            entries[i].paretoOptimal = false;
-            entries[i].paretoRank = 0;
-            continue;
+    if (isComparable) {
+        entries.sort((a, b) => b.intelligenceIndex - a.intelligenceIndex);
+        for (let i = 0; i < entries.length; i++) {
+            entries[i].rank = i + 1;
+            const dominated = entries.some(
+                (other, j) =>
+                    j !== i &&
+                    other.intelligenceIndex >= entries[i].intelligenceIndex &&
+                    other.totalCostUsd <= entries[i].totalCostUsd &&
+                    (other.intelligenceIndex > entries[i].intelligenceIndex ||
+                        other.totalCostUsd < entries[i].totalCostUsd),
+            );
+            entries[i].paretoOptimal = !dominated;
+            entries[i].paretoRank = dominated ? 2 : 1;
         }
-        const dominated = entries.some(
-            (other, j) =>
-                j !== i &&
-                other.intelligenceIndex >= entries[i].intelligenceIndex &&
-                other.totalCostUsd <= entries[i].totalCostUsd &&
-                (other.intelligenceIndex > entries[i].intelligenceIndex ||
-                    other.totalCostUsd < entries[i].totalCostUsd),
-        );
-        entries[i].paretoOptimal = !dominated;
-        entries[i].paretoRank = dominated ? 2 : 1;
+    } else {
+        // Disjoint suites: sort alphabetically and leave rank = 0 (unranked) & paretoOptimal = false
+        entries.sort((a, b) => a.aiConfigurationName.localeCompare(b.aiConfigurationName));
+        for (const entry of entries) {
+            entry.rank = 0;
+            entry.paretoOptimal = false;
+            entry.paretoRank = 0;
+        }
     }
 
-    // Build versioned history grouped by (configSlug, AgentVersion) so multi-version trendlines work
     const byConfigVersion = new Map<string, { slug: string; name: string; version: string; runs: SuiteRunProjection[] }>();
     for (const row of rows) {
         const { slug, name } = extractConfigSlug(row);
@@ -559,11 +591,10 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
     ): Promise<GetBenchmarkLeaderboardOutput> {
         assertCallerCanReadBenchmarks(provider, user);
 
-        const repoRoot = await findBenchRoot(process.cwd());
-        const repoDefs = repoRoot ? await discoverRepositoryDefinitions(repoRoot) : [];
+        const benchDir = await findBenchDir(process.cwd());
+        const repoDefs = benchDir ? await discoverRepositoryDefinitions(benchDir) : [];
         const definitions: BenchmarkDefinitionSummary[] = repoDefs.map((d) => d.Summary);
 
-        // Query live DB suite runs using typed RunView.FromMetadataProvider
         const rv = RunView.FromMetadataProvider(provider);
         const suiteRunsRes = await rv.RunView<SuiteRunProjection>(
             {
@@ -613,14 +644,14 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
         const requestedId = input?.BenchmarkId?.trim() || definitions[0]?.Id || LIVE_DB_BENCHMARK_ID;
         const activeRepoDef = repoDefs.find((d) => d.Summary.Id === requestedId);
 
-        if (activeRepoDef && repoRoot) {
-            const { LatestPath, HistoryPath } = await resolveDefinitionArtifacts(repoRoot, activeRepoDef);
+        if (activeRepoDef && benchDir) {
+            const { LatestPath, HistoryPath } = await resolveDefinitionArtifacts(benchDir, activeRepoDef);
             const rawLatest = LatestPath ? await readJsonFile<Leaderboard>(LatestPath) : null;
             const rawHistory = HistoryPath ? await readJsonFile<LeaderboardHistory>(HistoryPath) : null;
 
             if (rawLatest && Array.isArray(rawLatest.entries) && rawLatest.entries.length > 0) {
                 const hydratedEntries = await Promise.all(
-                    rawLatest.entries.map((entry) => hydrateEntryTargetScores(repoRoot, entry)),
+                    rawLatest.entries.map((entry) => hydrateEntryTargetScores(benchDir, entry)),
                 );
                 const hydratedLatest: Leaderboard = {
                     ...rawLatest,
@@ -636,16 +667,16 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
                 };
             }
 
-            // Never silently fall back to live-DB data under a repository definition's ID
+            const missingMsg =
+                `No leaderboard artifact found for "${activeRepoDef.Summary.Name}". ` +
+                'Run the benchmark CLI to generate one, switch to Live Suite Runs (Database), or import a JSON artifact.';
             return {
                 Definitions: definitions,
                 ActiveBenchmarkId: activeRepoDef.Summary.Id,
                 Leaderboard: null,
                 History: null,
                 Source: 'none',
-                Warning:
-                    `No leaderboard artifact found for "${activeRepoDef.Summary.Name}". ` +
-                    'Run the benchmark CLI to generate one, switch to Live Suite Runs (Database), or import a JSON artifact.',
+                Warning: dbWarning ? `${missingMsg} (${dbWarning})` : missingMsg,
             };
         }
 
@@ -675,7 +706,7 @@ export class TestingGetBenchmarkLeaderboardOperation extends BaseRemotableOperat
     }
 }
 
-/** Ensures `Testing.GetBenchmarkLeaderboard` decorator is evaluated. */
+/** Ensures `Testing.GetBenchmarkLeaderboard` decorator is evaluated (prevents tree-shaking). */
 export function LoadGetBenchmarkLeaderboardOperation(): void {
-    // Decorator executes at module load time.
+    void TestingGetBenchmarkLeaderboardOperation;
 }

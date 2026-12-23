@@ -129,14 +129,23 @@ export class TestingCanariesResourceComponent extends BaseResourceComponent impl
     return this.ProviderToUse ?? Metadata.Provider;
   }
 
-  public get PromotionSuiteOptions(): PromotionSuiteOption[] {
-    return (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+  public PromotionSuiteOptions: PromotionSuiteOption[] = [];
+
+  private async loadPromotionSuiteOptions(): Promise<void> {
+    try {
+      await TestEngineBase.Instance.Config(false);
+      this.PromotionSuiteOptions = (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal: suite picker remains empty if metadata unavailable
+    }
   }
 
   ngOnInit(): void {
     super.ngOnInit();
     const filters = LoadTestingWorkbenchFilters();
     this.DenominatorPolicy = filters.Canary.DenominatorMode;
+    void this.loadPromotionSuiteOptions();
     void this.LoadCanaries();
     this.NotifyLoadComplete();
   }

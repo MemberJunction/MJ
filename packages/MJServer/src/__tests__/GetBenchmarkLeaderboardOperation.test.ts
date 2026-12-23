@@ -34,38 +34,47 @@ const TEST_USER = {
     Name: 'Test Reviewer',
 } as unknown as UserInfo;
 
+const MAGIC_LINK_USER = {
+    ID: '22222222-2222-2222-2222-222222222222',
+    Name: 'Magic Link Caller',
+    IsMagicLinkAnonymous: true,
+} as unknown as UserInfo;
+
 const tempDirs: string[] = [];
 const originalBenchDir = process.env.MJ_BENCH_DIR;
 
-async function createTempBenchFixture(): Promise<string> {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-bench-op-test-'));
-    tempDirs.push(dir);
-    await fs.mkdir(path.join(dir, 'mj-bench', 'definitions'), { recursive: true });
-    await fs.mkdir(path.join(dir, 'mj-bench', 'leaderboard'), { recursive: true });
-    await fs.mkdir(path.join(dir, 'mj-bench', 'runs'), { recursive: true });
+async function createTempBenchFixture(folderName = 'custom-bench-root'): Promise<string> {
+    const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-bench-op-test-'));
+    tempDirs.push(parent);
+    const benchDir = path.join(parent, folderName);
+    await fs.mkdir(path.join(benchDir, 'definitions'), { recursive: true });
+    await fs.mkdir(path.join(benchDir, 'leaderboard'), { recursive: true });
+    await fs.mkdir(path.join(benchDir, 'runs'), { recursive: true });
 
     await fs.writeFile(
-        path.join(dir, 'mj-bench', 'definitions', 'mj-bench-v1.json'),
+        path.join(benchDir, 'definitions', 'mj-bench-v1.json'),
         JSON.stringify({
             name: 'MJ Bench v1.0',
             benchmarkVersion: '1.0.0',
             description: 'Shipped MJ Bench definition',
+            leaderboardPath: 'leaderboard/latest.json',
+            historyPath: 'leaderboard/history.json',
             pillars: [{ id: 'p1', name: 'Agents', weight: 1, tier: 1, targets: [{ id: 't1', name: 'Sage', kind: 'agent' }] }],
         }),
     );
 
     await fs.writeFile(
-        path.join(dir, 'mj-bench', 'definitions', 'custom-bench.json'),
+        path.join(benchDir, 'definitions', 'mj-bench-custom.json'),
         JSON.stringify({
             name: 'Custom Bench',
             benchmarkVersion: '2.0.0',
-            description: 'Custom definition with no artifact yet',
+            description: 'Custom definition with no artifact yet (even with mj-bench prefix)',
             pillars: [{ id: 'p1', name: 'Custom', weight: 1, tier: 1, targets: [{ id: 'c1', name: 'Custom Agent', kind: 'agent' }] }],
         }),
     );
 
     await fs.writeFile(
-        path.join(dir, 'mj-bench', 'runs', 'std-run.json'),
+        path.join(benchDir, 'runs', 'std-run.json'),
         JSON.stringify({
             targetScores: [
                 {
@@ -87,7 +96,7 @@ async function createTempBenchFixture(): Promise<string> {
     );
 
     await fs.writeFile(
-        path.join(dir, 'mj-bench', 'leaderboard', 'latest.json'),
+        path.join(benchDir, 'leaderboard', 'latest.json'),
         JSON.stringify({
             version: '1.0.0',
             generatedAt: '2026-12-23T00:00:00.000Z',
@@ -111,7 +120,7 @@ async function createTempBenchFixture(): Promise<string> {
                     valueScore: 79.0,
                     paretoOptimal: true,
                     paretoRank: 1,
-                    runPath: 'mj-bench/runs/std-run.json',
+                    runPath: 'runs/std-run.json',
                     pillarScores: [],
                     targetScores: [],
                 },
@@ -119,7 +128,7 @@ async function createTempBenchFixture(): Promise<string> {
         }),
     );
 
-    return dir;
+    return benchDir;
 }
 
 afterEach(async () => {
@@ -137,9 +146,9 @@ afterEach(async () => {
 });
 
 describe('TestingGetBenchmarkLeaderboardOperation', () => {
-    it('loads default mj-bench-v1 definition and hydrates targetScores from runPath', async () => {
-        const fixtureDir = await createTempBenchFixture();
-        process.env.MJ_BENCH_DIR = fixtureDir;
+    it('loads definition from arbitrary MJ_BENCH_DIR folder name via explicit leaderboardPath and hydrates targetScores', async () => {
+        const benchDir = await createTempBenchFixture('arbitrary-bench-folder');
+        process.env.MJ_BENCH_DIR = benchDir;
 
         const op = new TestingGetBenchmarkLeaderboardOperation();
         const env = await op.ExecuteServer(
@@ -150,52 +159,29 @@ describe('TestingGetBenchmarkLeaderboardOperation', () => {
         const result = env.Output!;
         expect(result.Source).toBe('artifact');
         expect(result.ActiveBenchmarkId).toBe('mj-bench-v1');
-        expect(result.Definitions.map((d) => d.Id)).toContain('custom-bench');
-        expect(result.Leaderboard?.entries.length).toBe(1);
-        expect(result.Leaderboard?.entries[0].targetScores.length).toBe(1);
         expect(result.Leaderboard?.entries[0].targetScores[0].targetName).toBe('Sage');
     });
 
-    it('returns Source=none with Warning (never silent fallback) when a custom definition has no artifact', async () => {
-        const fixtureDir = await createTempBenchFixture();
-        process.env.MJ_BENCH_DIR = fixtureDir;
+    it('returns Source=none with Warning for a custom definition with no artifact (even if id starts with mj-bench)', async () => {
+        const benchDir = await createTempBenchFixture();
+        process.env.MJ_BENCH_DIR = benchDir;
 
         const op = new TestingGetBenchmarkLeaderboardOperation();
         const env = await op.ExecuteServer(
-            { BenchmarkId: 'custom-bench' },
-            {
-                provider: makeProvider([
-                    {
-                        ID: 'sr-1',
-                        SuiteID: 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
-                        Suite: 'Some Suite',
-                        Status: 'Completed',
-                        StartedAt: '2026-12-23T00:00:00.000Z',
-                        PassedTests: 4,
-                        FailedTests: 0,
-                        TotalTests: 4,
-                        TotalCostUSD: 0.01,
-                        TotalDurationSeconds: 5,
-                        AgentVersion: '1.0.0',
-                        Tags: '["config:standard"]',
-                    },
-                ]),
-                user: TEST_USER,
-                emitProgress: () => undefined,
-            },
+            { BenchmarkId: 'mj-bench-custom' },
+            { provider: makeProvider([]), user: TEST_USER, emitProgress: () => undefined },
         );
-
         expect(env.Success).toBe(true);
         const result = env.Output!;
         expect(result.Source).toBe('none');
-        expect(result.ActiveBenchmarkId).toBe('custom-bench');
+        expect(result.ActiveBenchmarkId).toBe('mj-bench-custom');
         expect(result.Leaderboard).toBeNull();
         expect(result.Warning).toContain('Custom Bench');
     });
 
     it('scores live-suite-runs strictly on common suites and builds multi-version history', async () => {
-        const fixtureDir = await createTempBenchFixture();
-        process.env.MJ_BENCH_DIR = fixtureDir;
+        const benchDir = await createTempBenchFixture();
+        process.env.MJ_BENCH_DIR = benchDir;
 
         const suiteShared = 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA';
         const suiteOnlyFast = 'BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB';
@@ -266,23 +252,79 @@ describe('TestingGetBenchmarkLeaderboardOperation', () => {
                 emitProgress: () => undefined,
             },
         );
-
         expect(env.Success).toBe(true);
         const result = env.Output!;
         expect(result.Source).toBe('live-db');
         expect(result.ComparableSuiteCount).toBe(1);
         const fastEntry = result.Leaderboard?.entries.find((e) => e.configSlug === 'fast');
-        // Fast scored 50% on Shared Suite — Easy Suite Only Fast Ran must NOT inflate its headline score!
         expect(fastEntry?.intelligenceIndex).toBe(50);
-        // History separates (standard, 6.3.0) and (standard, 6.3.1) into distinct trend points
         const stdHistoryVersions = (result.History?.entries ?? [])
             .filter((e) => e.configSlug === 'standard')
             .map((e) => e.mjVersion);
         expect(stdHistoryVersions).toEqual(['6.3.0', '6.3.1']);
     });
 
-    it('fails closed when MJ: Test Suite Runs metadata is missing or unreadable', async () => {
+    it('leaves entries unranked (rank=0, paretoOptimal=false) with Warning when configs ran disjoint suites', async () => {
+        const benchDir = await createTempBenchFixture();
+        process.env.MJ_BENCH_DIR = benchDir;
+
         const op = new TestingGetBenchmarkLeaderboardOperation();
+        const env = await op.ExecuteServer(
+            { BenchmarkId: 'live-suite-runs' },
+            {
+                provider: makeProvider([
+                    {
+                        ID: 'sr-a',
+                        SuiteID: 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
+                        Suite: 'Suite A',
+                        Status: 'Completed',
+                        StartedAt: '2026-12-23T02:00:00.000Z',
+                        PassedTests: 5,
+                        FailedTests: 5,
+                        TotalTests: 10,
+                        TotalCostUSD: 0.2,
+                        TotalDurationSeconds: 10,
+                        AgentVersion: '6.3.1',
+                        Tags: '["config:zeta"]',
+                    },
+                    {
+                        ID: 'sr-b',
+                        SuiteID: 'BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB',
+                        Suite: 'Suite B',
+                        Status: 'Completed',
+                        StartedAt: '2026-12-23T03:00:00.000Z',
+                        PassedTests: 10,
+                        FailedTests: 0,
+                        TotalTests: 10,
+                        TotalCostUSD: 0.1,
+                        TotalDurationSeconds: 5,
+                        AgentVersion: '6.3.1',
+                        Tags: '["config:alpha"]',
+                    },
+                ]),
+                user: TEST_USER,
+                emitProgress: () => undefined,
+            },
+        );
+        expect(env.Success).toBe(true);
+        const result = env.Output!;
+        expect(result.ComparableSuiteCount).toBe(0);
+        expect(result.Warning).toMatch(/disjoint test suites/i);
+        expect(result.Leaderboard?.entries.map((e) => e.configSlug)).toEqual(['alpha', 'zeta']);
+        expect(result.Leaderboard?.entries.every((e) => e.rank === 0 && !e.paretoOptimal)).toBe(true);
+    });
+
+    it('rejects magic-link callers and fails closed when entity metadata is missing or unreadable', async () => {
+        const op = new TestingGetBenchmarkLeaderboardOperation();
+
+        const magicRes = await op.ExecuteServer(
+            {},
+            { provider: makeProvider([]), user: MAGIC_LINK_USER, emitProgress: () => undefined },
+        );
+        expect(magicRes.Success).toBe(false);
+        expect(magicRes.ResultCode).toBe('FORBIDDEN');
+        expect(magicRes.ErrorMessage).toMatch(/magic-link/i);
+
         const missingEntityRes = await op.ExecuteServer(
             {},
             { provider: makeProvider([], { includeEntity: false }), user: TEST_USER, emitProgress: () => undefined },

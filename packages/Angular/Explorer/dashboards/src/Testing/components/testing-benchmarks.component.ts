@@ -331,8 +331,14 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
       this.cdr.markForCheck();
       return;
     }
-    this.LeaderboardPayload = parsed as Leaderboard;
-    this.HistoryPayload = parsed as LeaderboardHistory;
+    const normalizedEntries = parsed.entries.map((entry) => ({
+      ...entry,
+      pillarScores: Array.isArray(entry.pillarScores) ? entry.pillarScores : [],
+      targetScores: Array.isArray(entry.targetScores) ? entry.targetScores : [],
+    }));
+    const normalizedPayload: Leaderboard = { ...(parsed as Leaderboard), entries: normalizedEntries };
+    this.LeaderboardPayload = normalizedPayload;
+    this.HistoryPayload = { ...(parsed as LeaderboardHistory), entries: normalizedEntries };
     this.DataSource = 'artifact';
     this.LeaderboardWarning = null;
     this.JsonLoaderOpen = false;
@@ -369,7 +375,7 @@ export class TestingBenchmarksComponent extends BaseAngularComponent implements 
   }
 
   public FormatLatency(ms: number | null | undefined): string {
-    if (ms == null || !Number.isFinite(ms)) return '—';
+    if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—';
     return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
   }
 

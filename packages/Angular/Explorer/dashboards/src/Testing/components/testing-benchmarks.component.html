@@ -161,7 +161,7 @@
               <tbody>
                 @for (entry of SortedEntries; track entry.benchmarkRunId) {
                   <tr>
-                    <td class="num rank-cell">{{ entry.rank }}</td>
+                    <td class="num rank-cell">{{ entry.rank > 0 ? entry.rank : '—' }}</td>
                     <td>
                       <div class="config-cell">
                         <span class="config-name">{{ entry.aiConfigurationName }}</span>

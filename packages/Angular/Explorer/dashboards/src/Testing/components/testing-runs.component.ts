@@ -14,6 +14,7 @@ import {
 import { Observable, Subject, BehaviorSubject, combineLatest } from 'rxjs';
 import { takeUntil, map, tap } from 'rxjs/operators';
 import { CompositeKey } from '@memberjunction/core';
+import { UUIDsEqual } from '@memberjunction/global';
 import { SharedService, UserSettingObject } from '@memberjunction/ng-shared';
 import { TestingDialogService } from '@memberjunction/ng-testing';
 import {
@@ -1381,8 +1382,16 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
     return id && id.length > 0 ? id : null;
   }
 
-  public get PromotionSuiteOptions(): PromotionSuiteOption[] {
-    return (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+  public PromotionSuiteOptions: PromotionSuiteOption[] = [];
+
+  private async loadPromotionSuiteOptions(): Promise<void> {
+    try {
+      await TestEngineBase.Instance.Config(false);
+      this.PromotionSuiteOptions = (TestEngineBase.Instance.TestSuites ?? []).map((s) => ({ ID: s.ID, Name: s.Name }));
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal: suite list remains empty until TestEngineBase initializes
+    }
   }
 
   public SetInspectorTab(tab: 'details' | 'tape' | 'diff' | 'promote'): void {
@@ -1433,6 +1442,7 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
     this.applyInitialState();
     this.updateServiceDateRange();
     this.setupObservables();
+    void this.loadPromotionSuiteOptions();
     this.subscribeToAgentFilterIntents();
     this.subscribeToAgentSelectionIntents();
     this.evalPrefsService.preferences$.pipe(takeUntil(this.destroy$)).subscribe((prefs) => {
@@ -1563,7 +1573,7 @@ export class TestingRunsComponent implements OnInit, OnDestroy {
   }
 
   SelectRun(run: TestRunWithFeedbackSummary): void {
-    if (this.SelectedRun?.id !== run.id) {
+    if (!UUIDsEqual(this.SelectedRun?.id, run.id)) {
       this.InspectorTab = 'details';
     }
     this.SelectedRun = run;
