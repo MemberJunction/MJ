@@ -1,6 +1,6 @@
 import { ProviderBase } from "./providerBase";
 import { UserInfo } from "./securityInfo";
-import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
+import { EntityDependency, EntityFieldInfo, EntityFieldTSType, EntityInfo, EntityPermissionType, MarkClientSafeRefusal, RecordChange, RecordDependency, RecordMergeRequest, RecordMergeResult, RecordMergeDetailResult } from "./entityInfo";
 import { BaseEntity, BaseEntityResult, CloneContext, RecordChangePayload, RecordChangeSource, RestoreContext, SerializeCloneChangeContext, SerializeSyncChangeContext, SyncContext } from "./baseEntity";
 import { EntitySaveOptions, EntityDeleteOptions, EntityMergeOptions, PotentialDuplicateRequest, PotentialDuplicateResponse, RemoteOpInvokeOptions, RemoteOpResult, RunViewResult } from "./interfaces";
 import { EntitySaveReturnMode, IsDatestampsOnlyReturnMode } from "./entityConfiguration";
@@ -2163,7 +2163,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
      *
      * @param entityName The entity to check permissions for
      * @param contextUser The user whose permissions to check
-     * @throws Error if contextUser is null, entity is not found, or user lacks read permission
+     * @throws Error if contextUser is null, entity is not found, or user lacks read permission. The
+     * read-permission error is marked with {@link MarkClientSafeRefusal}: its message names only the
+     * caller's own email and the entity they asked for.
      */
     protected CheckUserReadPermissions(entityName: string, contextUser: UserInfo): void {
         const entityInfo = this.EntityByName(entityName);
@@ -2171,9 +2173,9 @@ export abstract class DatabaseProviderBase extends ProviderBase {
         if (entityInfo) {
             const userPermissions = entityInfo.GetUserPermisions(contextUser);
             if (!userPermissions.CanRead)
-                throw new Error(
+                throw MarkClientSafeRefusal(new Error(
                     'User ' + contextUser.Email + ' does not have read permissions on ' + entityInfo.Name,
-                );
+                ));
         } else {
             throw new Error('Entity not found in metadata');
         }

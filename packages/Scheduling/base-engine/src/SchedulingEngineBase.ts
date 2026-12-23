@@ -79,7 +79,12 @@ export class SchedulingEngineBase extends BaseEngine<SchedulingEngineBase> {
             });
         }
 
+        const jobsBeforeLoad = this._scheduledJobs;
         await this.Load(configs, provider, forceRefresh, contextUser);
+        if (forceRefresh) {
+            // Load logs a failed read instead of throwing it, and then keeps the array it had.
+            this._lastJobLoadSucceeded = this._scheduledJobs !== jobsBeforeLoad;
+        }
 
         // Filter jobs to only active if requested
         if (!includeAllJobs) {
@@ -94,6 +99,16 @@ export class SchedulingEngineBase extends BaseEngine<SchedulingEngineBase> {
         }
 
         return true;
+    }
+
+    private _lastJobLoadSucceeded = true;
+
+    /**
+     * False when the last forced {@link Config} could not read the jobs, so
+     * {@link ScheduledJobs} still holds the earlier list.
+     */
+    public get LastJobLoadSucceeded(): boolean {
+        return this._lastJobLoadSucceeded;
     }
 
     /**
