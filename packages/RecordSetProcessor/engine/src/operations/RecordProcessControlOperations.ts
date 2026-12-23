@@ -6,8 +6,9 @@
  */
 
 import { RegisterClass } from '@memberjunction/global';
-import { BaseRemotableOperation, IMetadataProvider, RemoteOpServerContext, UserInfo } from '@memberjunction/core';
+import { BaseRemotableOperation, DatabaseProviderBase, IMetadataProvider, RemoteOpServerContext, RunInEntityTransaction, UserInfo } from '@memberjunction/core';
 import { MJProcessRunEntity } from '@memberjunction/core-entities';
+import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import {
     RecordProcessRunNowOperation,
     RecordProcessPauseRunOperation,
@@ -69,19 +70,55 @@ export class RecordProcessRunNowServerOperation extends RecordProcessRunNowOpera
 // ProcessRunControlInput / ProcessRunControlOutput are now CodeGen-emitted into @memberjunction/core-entities
 // (generated/remote_operations.ts) from the MJ: Remote Operations rows, and imported above.
 
-/** Sets `CancellationRequested` on a run to the given value, returning the run's status. */
+const ACTIVE_CANCELLABLE_STATUSES = ['Pending', 'Running'] as const;
+const RESUMABLE_STATUSES = ['Pending', 'Running', 'Paused'] as const;
+
+/**
+ * Sets `CancellationRequested` on a run that has not finished and returns the run's status; a finished run is not
+ * saved. The run's row is locked from the status check to the save, so the run cannot finish in between.
+ * @throws Error when the run does not exist or the save is refused (the caller needs Update permission)
+ */
 async function setCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     if (!processRunID) {
         throw new Error('processRunID is required');
     }
+    return MetadataProviderCapabilities.RunIsolated(provider, (unit) =>
+        RunInEntityTransaction(MetadataProviderCapabilities.IsTransactionalProvider(unit) ? unit : null, async () => {
+            await lockProcessRun(processRunID, unit, user);
+            return saveCancellation(processRunID, value, unit, user);
+        }));
+}
+
+/** Locks the run's row until the transaction ends. A provider that is not a database provider takes no lock. */
+async function lockProcessRun(processRunID: string, provider: IMetadataProvider, user: UserInfo): Promise<void> {
+    if (!(provider instanceof DatabaseProviderBase)) {
+        return;
+    }
+    const entity = provider.EntityByName('MJ: Process Runs');
+    if (!entity) {
+        throw new Error("Entity 'MJ: Process Runs' not found in metadata");
+    }
+    const table = provider.QuoteSchemaAndView(entity.SchemaName, entity.BaseTable);
+    const id = provider.QuoteIdentifier('ID');
+    const where = `WHERE ${id} = ${provider.BuildParameterPlaceholder(0)}`;
+    const sql = provider.PlatformKey === 'postgresql'
+        ? `SELECT ${id} FROM ${table} ${where} FOR UPDATE`
+        : `SELECT ${id} FROM ${table} WITH (UPDLOCK, ROWLOCK) ${where}`;
+    await provider.ExecuteSQL<{ ID: string }>(sql, [processRunID], { description: 'Lock Process Run' }, user);
+}
+
+/** Loads the run and saves the flag through the entity when the run's status allows it. */
+async function saveCancellation(processRunID: string, value: boolean, provider: IMetadataProvider, user: UserInfo): Promise<ProcessRunControlOutput> {
     const run = await provider.GetEntityObject<MJProcessRunEntity>('MJ: Process Runs', user);
-    const loaded = await run.Load(processRunID);
-    if (!loaded) {
+    if (!(await run.Load(processRunID))) {
         throw new Error(`Process Run '${processRunID}' not found`);
     }
+    const allowedStatuses: readonly string[] = value ? ACTIVE_CANCELLABLE_STATUSES : RESUMABLE_STATUSES;
+    if (!allowedStatuses.includes(run.Status) || run.CancellationRequested === value) {
+        return { status: run.Status };
+    }
     run.CancellationRequested = value;
-    const saved = await run.Save();
-    if (!saved) {
+    if (!(await run.Save())) {
         throw new Error(`Failed updating Process Run '${processRunID}': ${run.LatestResult?.CompleteMessage ?? 'unknown error'}`);
     }
     return { status: run.Status };

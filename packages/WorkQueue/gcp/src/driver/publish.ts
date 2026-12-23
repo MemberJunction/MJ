@@ -149,11 +149,17 @@ export async function PublishToPubSub(
 
     const results = new Map<string, PublishResult>();
     const sendable: PubSubOutgoingMessage[] = [];
+    const precheckFailedKeys = new Set<string>();
     for (const message of messages) {
         const outgoing = BuildOutgoingMessage(message, topic.IsFifo);
         const failure = precheck(message, outgoing, topic);
         if (failure) {
             results.set(message.MessageID, failure);
+            if (outgoing.OrderingKey !== undefined) {
+                precheckFailedKeys.add(outgoing.OrderingKey);
+            }
+        } else if (outgoing.OrderingKey !== undefined && precheckFailedKeys.has(outgoing.OrderingKey)) {
+            holdBack(outgoing, precheckFailedKeys, results);
         } else {
             sendable.push(outgoing);
         }

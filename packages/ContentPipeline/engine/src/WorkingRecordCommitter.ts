@@ -101,11 +101,13 @@ export class WorkingRecordCommitter {
     /** Existing core rows promoted to an IS-A extension in {@link load}, awaiting the commit's single `Save()`. */
     private readonly pendingExtensionAttachments = new WeakSet<BaseEntity>();
     /**
-     * Existing rows a producer adopted as its children ({@link adoptIntoProducer}), with the link columns written.
-     * Like an extension attachment it is STRUCTURAL: the row is saved even when no field changed, but the write is
-     * not a content or metadata change, so it never resets a stage or refreshes vectors.
+     * Existing rows a producer adopted as its children ({@link adoptIntoProducer}), with each adopted link column
+     * and target ID. Like an extension attachment it is STRUCTURAL: the row is saved even when no field changed,
+     * but the write is not a content or metadata change, so it never resets a stage or refreshes vectors.
      */
-    private readonly pendingAdoptions = new WeakMap<BaseEntity, string[]>();
+    private readonly pendingAdoptions = new WeakMap<BaseEntity, { Column: string; LinkID: string }[]>();
+    /** Serializes concurrent in-process ParentID adoptions so mutual adoptions cannot race past cycle checks. */
+    private static adoptionLock: Promise<void> = Promise.resolve();
     /** One for the committer's life, so a run's lookup misses refresh the metadata cache at most once. */
     private readonly lookupNames: LookupNames;
 
@@ -188,32 +190,38 @@ export class WorkingRecordCommitter {
         await this.matchExisting(child, parentDefaults);
         const created = !child.Identity.IsPersisted;
         const entityObject = await this.load(child, parentDefaults.ContentSourceID);
-        const wasPendingDelete = !created && this.readColumn(entityObject, 'DeleteStatus') === 'Pending';
-        const storedDateBefore = this.readColumn(entityObject, 'Date');
-        const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
-        if (created) {
-            await this.seedCreatedChild(child, entityObject, parentDefaults);
-        } else {
-            await this.adoptIntoProducer(child, entityObject, parentDefaults);
+        const commitBody = async (): Promise<CommitResult> => {
+            const wasPendingDelete = !created && this.readColumn(entityObject, 'DeleteStatus') === 'Pending';
+            const storedDateBefore = this.readColumn(entityObject, 'Date');
+            const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
+            if (created) {
+                await this.seedCreatedChild(child, entityObject, parentDefaults);
+            } else {
+                await this.adoptIntoProducer(child, entityObject, parentDefaults);
+            }
+            const { written, unresolved } = await this.applyChangedFields(child, entityObject, storedConfidence);
+            written.push(...this.applyCustomColumns(child, entityObject));
+            if (wasPendingDelete) {
+                this.writeColumn(entityObject, 'DeleteStatus', null);
+                written.push('DeleteStatus');
+            }
+            return this.finalizeChildCommit(
+                child,
+                entityObject,
+                statusField,
+                status,
+                created,
+                wasPendingDelete,
+                storedDateBefore,
+                written,
+                unresolved,
+                storedConfidence,
+            );
+        };
+        if (!created && this.hasAdoptionCandidate(entityObject, parentDefaults)) {
+            return WorkingRecordCommitter.withAdoptionLock(commitBody);
         }
-        const { written, unresolved } = await this.applyChangedFields(child, entityObject, storedConfidence);
-        written.push(...this.applyCustomColumns(child, entityObject));
-        if (wasPendingDelete) {
-            this.writeColumn(entityObject, 'DeleteStatus', null);
-            written.push('DeleteStatus');
-        }
-        return this.finalizeChildCommit(
-            child,
-            entityObject,
-            statusField,
-            status,
-            created,
-            wasPendingDelete,
-            storedDateBefore,
-            written,
-            unresolved,
-            storedConfidence,
-        );
+        return commitBody();
     }
 
     private async seedCreatedChild(child: WorkingRecord, entityObject: BaseEntity, parentDefaults: ChildCommitDefaults): Promise<void> {
@@ -542,17 +550,80 @@ export class WorkingRecordCommitter {
             throw new Error(`Failed to commit ${GetEntityName(record.Entity)} '${record.Identity.Key}': ${this.describeFailure(entityObject)}`);
         }
         this.pendingExtensionAttachments.delete(entityObject);
-        const adopted = (this.pendingAdoptions.get(entityObject) ?? []).filter((column) => !written.includes(column));
+        const pendingAdoptions = this.pendingAdoptions.get(entityObject) ?? [];
         this.pendingAdoptions.delete(entityObject);
         const recordID = this.readColumn(entityObject, 'ID') as string;
+        const revertedAdoptions = await this.revertCyclicAdoptions(record, entityObject, recordID, pendingAdoptions);
+        const keptAdoptions = pendingAdoptions
+            .map((a) => a.Column)
+            .filter((column) => !revertedAdoptions.has(column) && !written.includes(column));
+        const finalWritten = written.filter((column) => !revertedAdoptions.has(column));
         record.Identity.RecordID = recordID;
         record.ClearChanged();
-        return { RecordID: recordID, ColumnsWritten: [...written, ...adopted], Created: created };
+        return { RecordID: recordID, ColumnsWritten: [...finalWritten, ...keptAdoptions], Created: created };
     }
 
     /** Whether the row must be saved for a structural write even when no field changed. */
     private hasStructuralWrite(entityObject: BaseEntity): boolean {
         return this.pendingExtensionAttachments.has(entityObject) || this.pendingAdoptions.has(entityObject);
+    }
+
+    /** Serializes in-process ParentID adoption sections. */
+    private static async withAdoptionLock<T>(work: () => Promise<T>): Promise<T> {
+        const previous = WorkingRecordCommitter.adoptionLock;
+        let release!: () => void;
+        WorkingRecordCommitter.adoptionLock = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+        await previous;
+        try {
+            return await work();
+        } finally {
+            release();
+        }
+    }
+
+    /** Whether an existing row lacks an adoptable link column that `parentDefaults` supplies. */
+    private hasAdoptionCandidate(entityObject: BaseEntity, parentDefaults: ChildCommitDefaults): boolean {
+        return ADOPTED_LINK_COLUMNS.some(
+            (column) =>
+                typeof parentDefaults[column] === 'string' &&
+                parentDefaults[column].length > 0 &&
+                this.hasField(entityObject, column) &&
+                this.readColumn(entityObject, column) == null,
+        );
+    }
+
+    /**
+     * Re-checks each adopted link after `Save()` so concurrent cross-process adoptions that raced past
+     * {@link adoptIntoProducer}'s pre-save check cannot leave a cycle behind. Any cyclic link is cleared and saved.
+     */
+    private async revertCyclicAdoptions(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        recordID: string,
+        adoptions: readonly { Column: string; LinkID: string }[],
+    ): Promise<Set<string>> {
+        const reverted = new Set<string>();
+        if (adoptions.length === 0) {
+            return reverted;
+        }
+        const entityName = GetEntityName(record.Entity);
+        for (const { Column, LinkID } of adoptions) {
+            if (await this.wouldCycle(entityName, Column, recordID, LinkID)) {
+                this.writeColumn(entityObject, Column, null);
+                reverted.add(Column);
+            }
+        }
+        if (reverted.size > 0) {
+            if (!(await entityObject.Save())) {
+                throw new Error(
+                    `Failed to revert cyclic adoption on ${entityName} '${record.Identity.Key}': ${this.describeFailure(entityObject)}`,
+                );
+            }
+            LogStatus(`WorkingRecordCommitter: reverted cyclic adoption of ${[...reverted].join(', ')} on '${recordID}'.`);
+        }
+        return reverted;
     }
 
     /**
@@ -564,7 +635,7 @@ export class WorkingRecordCommitter {
      */
     private async adoptIntoProducer(child: WorkingRecord, entityObject: BaseEntity, parentDefaults: ChildCommitDefaults): Promise<void> {
         const ownID = this.readString(entityObject, 'ID');
-        const adopted: string[] = [];
+        const adopted: { Column: string; LinkID: string }[] = [];
         for (const column of ADOPTED_LINK_COLUMNS) {
             const link = parentDefaults[column];
             if (typeof link !== 'string' || !link || !this.hasField(entityObject, column) || this.readColumn(entityObject, column) != null) {
@@ -574,7 +645,7 @@ export class WorkingRecordCommitter {
                 continue;
             }
             this.writeColumn(entityObject, column, link);
-            adopted.push(column);
+            adopted.push({ Column: column, LinkID: link });
         }
         if (adopted.length > 0) {
             this.pendingAdoptions.set(entityObject, adopted);
@@ -614,6 +685,7 @@ export class WorkingRecordCommitter {
             MaxRows: 1,
             SkipTotalRowCount: true,
             ResultType: 'simple',
+            BypassCache: true,
         }, this.contextUser);
         if (!result.Success || result.Results.length === 0) {
             LogStatus(`WorkingRecordCommitter: could not read the ${column} of '${rowID}' (${result.ErrorMessage ?? 'no such row'}); not adopting under it.`);

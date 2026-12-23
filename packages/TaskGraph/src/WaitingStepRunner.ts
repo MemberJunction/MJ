@@ -9,7 +9,7 @@
  *   instances), stamp its deadline / correlation key / starting payload, raise it with its provider
  *   when it is a provider-Human step, and apply any signal that arrived before it was reached.
  * - **Sweep** — every pass, for each graph with waiting steps: complete Wait steps whose moment has
- *   come, apply held signals, and fail steps whose deadline has passed.
+ *   come, settle finished fan-outs, apply held signals, and fail steps whose deadline has passed.
  *
  * Every write is a guarded procedure (see `TaskClaimStore`), so two instances reaching or sweeping
  * the same step resolve to one winner and the rowcount says which.
@@ -22,11 +22,9 @@ import type { MJTaskEntity } from '@memberjunction/core-entities';
 import { SignalOutputTaint } from './verified-human-review';
 import { TaskClaimStore } from './TaskClaimStore';
 import { BuildEnqueueCorrelationKey, ResolveHumanTaskProvider, type HumanTaskRaiseResult } from '@memberjunction/ai-core-plus';
-import { ForEachEnqueueCoordinator } from './enqueue-fanout';
+import { ForEachEnqueueCoordinator, IsFanOutFinished, UpdateWaitingStepConfigurationGuarded } from './enqueue-fanout';
 import {
     TaskGraphQueueRegistry,
-    ResolveServiceUser,
-    SaveTaskWithAuthority,
     type TaskGraphEnqueueStepWorkPayload,
 } from './queue-dispatch';
 import {
@@ -96,6 +94,9 @@ export class WaitingStepRunner {
         );
         if (!won) return false;   // another instance reached it, or it is no longer Pending
         task.ClaimedBy = WAITING_STEP_MARKER;
+        if ('Value' in due) {
+            task.DueAt = due.Value;
+        }
         if ('Value' in key && key.Value) {
             task.CorrelationKey = key.Value;
         }
@@ -179,18 +180,32 @@ export class WaitingStepRunner {
         const publishedAt = this.now().toISOString();
         const handlerKey = enqueueCfg.handlerKey?.trim() || 'TaskGraph.EnqueueItem';
 
-        const serviceUser = ResolveServiceUser(this.contextUser());
-        config.runtime = {
-            ...(config.runtime ?? {}),
-            enqueueState: {
-                correlationKey,
-                topic,
-                publishedAt,
-                processedKeys: config.runtime?.enqueueState?.processedKeys ?? [],
-            },
-        };
-        task.Configuration = JSON.stringify(config);
-        await SaveTaskWithAuthority(task, serviceUser);
+        const persisted = await UpdateWaitingStepConfigurationGuarded(
+            provider,
+            task.ID,
+            this.contextUser(),
+            (_freshTask, freshConfig) => ({
+                Save: true,
+                NextConfig: {
+                    ...freshConfig,
+                    runtime: {
+                        ...(freshConfig.runtime ?? {}),
+                        enqueueState: {
+                            correlationKey,
+                            topic,
+                            publishedAt,
+                            processedKeys: freshConfig.runtime?.enqueueState?.processedKeys ?? [],
+                        },
+                    },
+                },
+            }),
+        );
+        if (!persisted.Applied) {
+            return true;
+        }
+        if (persisted.Task) {
+            task.Configuration = persisted.Task.Configuration;
+        }
 
         const workPayload: TaskGraphEnqueueStepWorkPayload = {
             Kind: 'TaskGraph.EnqueueStep',
@@ -280,7 +295,13 @@ export class WaitingStepRunner {
                 if (isDue && (await this.completeDueWait(provider, task))) changed++;
                 continue;
             }
-            if (await this.applyHeldSignal(provider, task, ParseStepConfiguration(task.Configuration))) {
+            const config = ParseStepConfiguration(task.Configuration);
+            const fanOut = config.runtime?.enqueueFanOut;
+            if (fanOut && IsFanOutFinished(fanOut)) {
+                if (await ForEachEnqueueCoordinator.Instance.SettleRecordedFanOut({ TaskID: task.ID, Provider: provider, ContextUser: this.contextUser() })) changed++;
+                continue;
+            }
+            if (await this.applyHeldSignal(provider, task, config)) {
                 changed++;
                 continue;
             }

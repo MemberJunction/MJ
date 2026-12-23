@@ -49,7 +49,7 @@ import type { IArtifactLoader } from '../scoring/types';
 import { TrainerModelLineageReader } from '../training/trainer-model-lineage';
 import { ArtifactRegistry } from './artifact-registry';
 import type {
-  AdoptOptions, AdoptOutcome, AppliedPublishPurpose, ArtifactCheck, EvaluateAttempt, EvaluateOutcome, EvaluateSubject, GateApplyResult, GateContext, LockResult, PublishApprover, PublishCheck, PublishOutcome, PublishRequest,
+  AdoptOptions, AdoptOutcome, AppliedPublishPurpose, ArchiveOptions, ArtifactCheck, EvaluateAttempt, EvaluateOutcome, EvaluateSubject, GateApplyResult, GateContext, LockResult, PublishApprover, PublishCheck, PublishOutcome, PublishRequest,
   RefusalWriteIdentity, ScoringActionSync,
 } from './gate-context';
 import { GateRefusals } from './gate-refusals';
@@ -210,13 +210,13 @@ export class LifecycleGate {
    * (F-TR-11): the reason becomes the model's `StatusReason` and its monitoring job is disabled, in one transaction under
    * both locks. `actor` is who archives it: the status change is attributed to `ctx.ContextUser` in Record Changes.
    */
-  public async Archive(modelId: string, reason: string, actor: Actor, ctx: GateContext): Promise<GateApplyResult> {
+  public async Archive(modelId: string, reason: string, actor: Actor, ctx: GateContext, options: ArchiveOptions = {}): Promise<GateApplyResult> {
     const why = reason.trim();
     if (why.length === 0) return { Ok: false, Refusal: { kind: 'reason-required' } };
     if (!IsValidUUID(modelId)) return { Ok: false, Refusal: { kind: 'model-not-found', modelId } };
     const model = await this.readModel(modelId, ctx);
     if (model === null) return { Ok: false, Refusal: { kind: 'model-not-found', modelId } };
-    const result = await ProviderTransactions.Run(ctx, `the archive of ML Model ${model.ID} by a ${actor.kind}`, () => this.archiveLocked(model, why, actor, ctx), (r) => r.Ok);
+    const result = await ProviderTransactions.Run(ctx, `the archive of ML Model ${model.ID} by a ${actor.kind}`, () => this.archiveLocked(model, why, actor, ctx, options), (r) => r.Ok);
     if (result.Ok && result.From === 'Published') await this.syncCommitted(result.ModelID, 'Archived', ctx);
     return result;
   }
@@ -284,7 +284,11 @@ export class LifecycleGate {
   protected async RollBackToIncumbent(pipelineId: string, initiator: Actor, ctx: GateContext): Promise<PublishOutcome | null> {
     const candidate = await RollbackCandidates.Find(pipelineId, this.artifactLoader, ctx);
     if (candidate === null) return null;
-    return this.Publish({ modelId: candidate, purpose: 'rollback', initiator, signOffId: null, reason: LifecycleGate.ADOPT_ROLLBACK_REASON }, ctx);
+    const outcome = await this.Publish(
+      { modelId: candidate, purpose: 'rollback', initiator, signOffId: null, reason: LifecycleGate.ADOPT_ROLLBACK_REASON, OnlyWhenNoPublished: true },
+      ctx,
+    );
+    return outcome.Kind === 'withheld' && outcome.Refusal.kind === 'incumbent-not-current' ? null : outcome;
   }
 
   /**
@@ -449,6 +453,9 @@ export class LifecycleGate {
    * whenever the request names one that matches; then who approved.
    */
   protected async CheckPublishable(model: MJMLModelEntity, inputs: StoredPublishInputs, request: PublishRequest, ctx: GateContext): Promise<PublishCheck> {
+    if (request.OnlyWhenNoPublished === true && inputs.CurrentPublishedModelID !== null) {
+      return LifecycleGate.refused({ kind: 'incumbent-not-current', comparedWith: 'none', current: inputs.CurrentPublishedModelID });
+    }
     const rollback = request.purpose === 'rollback';
     const reverified = PublishRules.ReverifyPublish(rollback ? { ...inputs, CurrentPublishedModelID: null } : inputs);
     if (reverified.Ok === false) return LifecycleGate.refused(LifecycleGate.reverificationRefusal(reverified, inputs));
@@ -720,6 +727,9 @@ export class LifecycleGate {
   private async checkFromStoredRows(model: MJMLModelEntity, request: PublishRequest, ctx: GateContext): Promise<PublishCheck> {
     const inputs = await this.LoadStoredPublishInputs(model.ID, request.initiator, ctx);
     if (LifecycleGate.isRefusal(inputs)) return LifecycleGate.refused(inputs);
+    if (request.OnlyWhenNoPublished === true && inputs.CurrentPublishedModelID !== null) {
+      return LifecycleGate.refused({ kind: 'incumbent-not-current', comparedWith: 'none', current: inputs.CurrentPublishedModelID });
+    }
     const leakage = await this.CheckLeakageFlags(model, request, ctx);
     if (leakage !== null) return LifecycleGate.refused(leakage);
     return this.CheckPublishable(model, inputs, request, ctx);
@@ -815,7 +825,7 @@ export class LifecycleGate {
     const identity: RefusalWriteIdentity = refused.MissingGrant ? 'gate' : 'caller';
     const writer = identity === 'gate' ? await this.GateWriteContext(ctx) : ctx;
     return ProviderTransactions.Run(writer, `the refusal record of ML Model ${modelId}`, async () => {
-      const lock = await PublishLocks.RunStored(PUBLISH_LOCK_QUERIES.LockModel, { ModelID: modelId }, writer);
+      const lock = await PublishLocks.TryAcquireOnce(PUBLISH_LOCK_QUERIES.LockModel, { ModelID: modelId }, writer);
       const persisted = lock.Success ? LifecycleGate.persistedStatusOf(lock.Results[0]?.Status) : null;
       if (lock.Success === false) {
         LogError(`Predictive Studio lifecycle gate: the model lock of ML Model ${modelId} is held, so the ${refused.Refusal.kind} refusal is recorded without its StatusReason; last error: ${lock.ErrorMessage || 'unknown error'}`);
@@ -974,11 +984,14 @@ export class LifecycleGate {
   }
 
   /** Archive's status change under both locks. */
-  private async archiveLocked(model: MJMLModelEntity, reason: string, actor: Actor, ctx: GateContext): Promise<GateApplyResult> {
+  private async archiveLocked(model: MJMLModelEntity, reason: string, actor: Actor, ctx: GateContext, options: ArchiveOptions): Promise<GateApplyResult> {
     const lock = await this.LockPipelineAndModel(model.PipelineID, model.ID, ctx);
     if (lock.Locked === false) return { Ok: false, Refusal: lock.Refusal };
     const locked = await this.readModel(model.ID, ctx);
     if (locked === null) return { Ok: false, Refusal: { kind: 'model-not-found', modelId: model.ID } };
+    if (options.AllowedFromStatuses !== undefined && !options.AllowedFromStatuses.includes(locked.Status)) {
+      return { Ok: false, Refusal: { kind: 'illegal-transition', from: LifecycleStates.FromPersisted(locked.Status), to: 'archived' } };
+    }
     const status = this.CheckPersistedStatus(locked, 'Archived');
     if (status !== null) return { Ok: false, Refusal: status };
     const from = locked.Status;

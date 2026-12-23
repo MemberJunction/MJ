@@ -103,7 +103,7 @@ export class TaskGraphWaitingSteps {
                 return {
                     Success: fanOutOutcome.Success,
                     Completed: fanOutOutcome.FanOutSettled && !fanOutOutcome.DuplicateIgnored ? [parsedFanOutItem.BaseKey] : [],
-                    Buffered: !fanOutOutcome.FanOutSettled && !fanOutOutcome.DuplicateIgnored ? [request.CorrelationKey.trim()] : [],
+                    Buffered: fanOutOutcome.Success && !fanOutOutcome.FanOutSettled && !fanOutOutcome.DuplicateIgnored ? [request.CorrelationKey.trim()] : [],
                     Refused: [],
                     DuplicateIgnored: fanOutOutcome.DuplicateIgnored,
                     ...(fanOutOutcome.ErrorMessage ? { ErrorMessage: fanOutOutcome.ErrorMessage } : {}),

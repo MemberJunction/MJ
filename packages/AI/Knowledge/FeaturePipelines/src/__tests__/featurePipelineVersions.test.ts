@@ -312,10 +312,53 @@ describe('FeaturePipelineVersionService.ResolveForRun', () => {
     });
 
     it('runs an Active gated version whose stored result passes', async () => {
-        await seedVersion(provider, pinA, { Version: 1, Gated: true, Threshold: 0.9, ResultValue: 0.95, GoldenSetTestRunID: 'TR' });
+        await seedVersion(provider, pinA, { Version: 1, Gated: true, GoldenSetTestID: 'T-1', Metric: 'accuracy', Threshold: 0.9, ResultValue: 0.95, GoldenSetTestRunID: 'TR' });
         const v = await svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', ContextUser: user, Provider: provider,
             Activation: { GoldenSetTestID: 'T-1', Metric: 'accuracy', Threshold: 0.9 } });
         expect(v).toEqual({ Version: 1, Status: 'Active' });
+    });
+
+    it('refuses a gated version when Activation.Threshold is raised above its stored ResultValue (ResolveForRun, dry run, and AssertRunnable)', async () => {
+        await seedVersion(provider, pinA, {
+            Version: 1, Status: 'Active', Gated: true, GoldenSetTestID: 'T-1', Metric: 'accuracy', Threshold: 0.8,
+            ResultValue: 0.85, GoldenSetTestRunID: 'TR-1',
+        });
+        const tightened = { GoldenSetTestID: 'T-1', Metric: 'accuracy' as const, Threshold: 0.95 };
+        await expect(svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', ContextUser: user, Provider: provider, Activation: tightened }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+        await expect(svc.AssertRunnable({ RecordProcessID: 'RP', Pin: pinA, Activation: tightened, ContextUser: user, Provider: provider }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+        const dry = await svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', DryRun: true, ContextUser: user, Provider: provider, Activation: tightened });
+        expect(dry.WouldRefuse).toMatch(/v1 is not activated.*threshold 0\.95/);
+    });
+
+    it('refuses a gated version when Activation.GoldenSetTestID or Metric changed from its stored evaluation', async () => {
+        await seedVersion(provider, pinA, {
+            Version: 1, Status: 'Active', Gated: true, GoldenSetTestID: 'T-1', Metric: 'accuracy', Threshold: 0.8,
+            ResultValue: 0.95, GoldenSetTestRunID: 'TR-1',
+        });
+        const otherTest = { GoldenSetTestID: 'T-2', Metric: 'accuracy' as const, Threshold: 0.8 };
+        const otherMetric = { GoldenSetTestID: 'T-1', Metric: 'f1' as const, Threshold: 0.8 };
+        await expect(svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', ContextUser: user, Provider: provider, Activation: otherTest }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+        await expect(svc.AssertRunnable({ RecordProcessID: 'RP', Pin: pinA, Activation: otherTest, ContextUser: user, Provider: provider }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+        await expect(svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', ContextUser: user, Provider: provider, Activation: otherMetric }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+        await expect(svc.AssertRunnable({ RecordProcessID: 'RP', Pin: pinA, Activation: otherMetric, ContextUser: user, Provider: provider }))
+            .rejects.toBeInstanceOf(FeaturePipelineVersionRefusedError);
+    });
+
+    it('still permits a gated version whose stored result on the same test and metric satisfies a loosened or still-met threshold', async () => {
+        await seedVersion(provider, pinA, {
+            Version: 1, Status: 'Active', Gated: true, GoldenSetTestID: 'T-1', Metric: 'accuracy', Threshold: 0.8,
+            ResultValue: 0.85, GoldenSetTestRunID: 'TR-1',
+        });
+        const loosened = { GoldenSetTestID: 'T-1', Metric: 'accuracy' as const, Threshold: 0.75 };
+        expect(await svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinA, TriggeredBy: 'Schedule', ContextUser: user, Provider: provider, Activation: loosened }))
+            .toEqual({ Version: 1, Status: 'Active' });
+        await expect(svc.AssertRunnable({ RecordProcessID: 'RP', Pin: pinA, Activation: loosened, ContextUser: user, Provider: provider }))
+            .resolves.toBeUndefined();
     });
 
     it('refuses a refused version, naming what to change', async () => {
@@ -427,25 +470,27 @@ function notUsed(): Error {
  * without waiting, as SQL Server grants a lock its own session holds.
  */
 class SharedVersionDatabase {
-    private holder: VersionDatabaseProvider | null = null;
+    private holder: DatabaseProviderStub | null = null;
     private waiting: Array<() => void> = [];
     /** Provider instances minted with `CreateIndependentInstance`. */
     public IndependentInstances = 0;
     /** Saves the unique keys refused, on any instance. */
     public UniqueKeyViolations = 0;
-    public async Lock(session: VersionDatabaseProvider): Promise<void> {
+    /** SQL statements executed against this database across all instances. */
+    public Queries: string[] = [];
+    public async Lock(session: DatabaseProviderStub): Promise<void> {
         while (this.holder && this.holder !== session) {
             await new Promise<void>((resolve) => this.waiting.push(resolve));
         }
         this.holder = session;
     }
-    public Unlock(session: VersionDatabaseProvider): void {
+    public Unlock(session: DatabaseProviderStub): void {
         if (this.holder === session) {
             this.holder = null;
             this.waiting.splice(0).forEach((resume) => resume());
         }
     }
-    public Holds(session: VersionDatabaseProvider): boolean {
+    public Holds(session: DatabaseProviderStub): boolean {
         return this.holder === session;
     }
 }
@@ -474,6 +519,7 @@ class VersionDatabaseProvider extends DatabaseProviderStub {
         if (!query.includes('UPDLOCK')) {
             throw notUsed();
         }
+        this.db.Queries.push(query);
         await this.db.Lock(this);
         return [];
     }
@@ -488,6 +534,57 @@ function databaseProvider(db: SharedVersionDatabase): VersionDatabaseProvider {
     const instance = new VersionDatabaseProvider(db);
     vi.spyOn(instance, 'RunView').mockImplementation(async () => {
         const rows = await Promise.all(versionRows.map((r) => instance.Store.Copy(r)));
+        return viewResult(rows);
+    });
+    vi.spyOn(instance, 'GetEntityObject').mockImplementation(async () => {
+        const row = new MJFeaturePipelineVersionEntityExtended(VERSION_ENTITY, instance.Store);
+        row.ContextCurrentUser = user;
+        return row;
+    });
+    return instance;
+}
+
+/**
+ * A PostgreSQL database provider instance over the shared database: transactions run on each independent session, and
+ * only `pg_advisory_xact_lock` serializes concurrent sessions (without it, two sessions read the same snapshot concurrently).
+ */
+class PostgresVersionDatabaseProvider extends DatabaseProviderStub {
+    public readonly Store = new VersionRowStore(() => this.Depth > 0, () => this.db.UniqueKeyViolations++);
+    constructor(private readonly db: SharedVersionDatabase) {
+        super();
+    }
+    public override get PlatformKey(): 'postgresql' { return 'postgresql'; }
+    public override get Entities(): EntityInfo[] { return [VERSION_ENTITY]; }
+    public override async CommitTransaction(): Promise<void> { this.EndOne(); }
+    public override async RollbackTransaction(): Promise<void> { this.EndOne(); }
+    private EndOne(): void {
+        this.Depth--;
+        if (this.Depth === 0) {
+            this.db.Unlock(this);
+        }
+    }
+    public override async ExecuteSQL<T>(query: string): Promise<Array<T>> {
+        if (query.includes('UPDLOCK') || query.includes('HOLDLOCK')) {
+            throw new Error(`SQL Server hint used on PostgreSQL: ${query}`);
+        }
+        this.db.Queries.push(query);
+        if (query.includes('pg_advisory_xact_lock')) {
+            await this.db.Lock(this);
+        }
+        return [];
+    }
+    public override async CreateIndependentInstance(): Promise<DatabaseProviderBase> {
+        this.db.IndependentInstances++;
+        return postgresDatabaseProvider(this.db);
+    }
+}
+
+function postgresDatabaseProvider(db: SharedVersionDatabase): PostgresVersionDatabaseProvider {
+    const instance = new PostgresVersionDatabaseProvider(db);
+    vi.spyOn(instance, 'RunView').mockImplementation(async () => {
+        const rows = await Promise.all(versionRows.map((r) => instance.Store.Copy(r)));
+        // Yield after reading the snapshot so unlocked concurrent PostgreSQL transactions overlap before writing
+        await new Promise((resolve) => setTimeout(resolve, 10));
         return viewResult(rows);
     });
     vi.spyOn(instance, 'GetEntityObject').mockImplementation(async () => {
@@ -518,6 +615,39 @@ describe('the pipeline lock on a database provider', () => {
         expect(db.IndependentInstances).toBe(0);
         expect(shared.TransactionDepth).toBe(1); // the caller's transaction is still open: it owns the commit
         await shared.CommitTransaction();
+    });
+
+    it('locks versions on PostgreSQL with pg_advisory_xact_lock and FOR UPDATE so concurrent activations keep at most one Active version', async () => {
+        const pinC: FeaturePipelinePinData = { ...pinA, PromptVersionHash: 'h3' };
+        const db = new SharedVersionDatabase();
+        const pg = postgresDatabaseProvider(db);
+        await seedVersion(provider, pinA, { Version: 1, Status: 'Active' });
+        await seedVersion(provider, pinB, { Version: 2, Status: 'Candidate' });
+        await seedVersion(provider, pinC, { Version: 3, Status: 'Candidate' });
+
+        await Promise.all([
+            svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinB, TriggeredBy: 'OnDemand', ContextUser: user, Provider: pg }),
+            svc.ResolveForRun({ RecordProcessID: 'RP', Pin: pinC, TriggeredBy: 'OnDemand', ContextUser: user, Provider: pg }),
+        ]);
+
+        const active = versionRows.filter((r) => r.Status === 'Active');
+        expect(active).toHaveLength(1);
+        expect(db.Queries.some((q) => q.includes('pg_advisory_xact_lock('))).toBe(true);
+        expect(db.Queries.some((q) => q.includes('FOR UPDATE') && q.includes('$1'))).toBe(true);
+    });
+
+    it('serializes concurrent RegisterCandidate calls on PostgreSQL without Version collisions', async () => {
+        const pinC: FeaturePipelinePinData = { ...pinA, PromptVersionHash: 'h3' };
+        const db = new SharedVersionDatabase();
+        const pg = postgresDatabaseProvider(db);
+
+        const [r1, r2] = await Promise.all([
+            svc.RegisterCandidate({ RecordProcessID: 'RP', Pin: pinB, ContextUser: user, Provider: pg }),
+            svc.RegisterCandidate({ RecordProcessID: 'RP', Pin: pinC, ContextUser: user, Provider: pg }),
+        ]);
+
+        expect([r1.Version, r2.Version].sort((a, b) => a - b)).toEqual([1, 2]);
+        expect(db.UniqueKeyViolations).toBe(0);
     });
 });
 

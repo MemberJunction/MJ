@@ -16,6 +16,7 @@ import {
     type ProviderFactory,
     type TaskActionRunner,
     type TaskAgentRunner,
+    type TaskGraphCancelResult,
     type TaskPromptRunner,
 } from '@memberjunction/task-graph';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
@@ -156,17 +157,22 @@ export class TaskGraphLiveFixture {
      * — run with that check's stub runners, and counted against that check.
      */
     public async CancelUnfinished(ctx: IntegrationCheckContext): Promise<void> {
-        const environmentID = await this.FirstID(ctx, 'MJ: Environments');
         for (const parentID of this.createdParentIDs) {
             const parent = await this.LoadTask(ctx, parentID);
             if (TERMINAL.has(parent.Status)) continue;
-            await new TaskGraphService().Cancel(parentID, {
-                EnvironmentID: environmentID!,
-                ConversationDetailID: null,
-                ContextUser: ctx.User,
-                Provider: ctx.Provider,
-            });
+            await this.Cancel(ctx, parentID);
         }
+    }
+
+    /** Cancels a graph; the result says what could not be cancelled. */
+    public async Cancel(ctx: IntegrationCheckContext, parentID: string): Promise<TaskGraphCancelResult> {
+        const environmentID = await this.FirstID(ctx, 'MJ: Environments');
+        return new TaskGraphService().Cancel(parentID, {
+            EnvironmentID: environmentID!,
+            ConversationDetailID: null,
+            ContextUser: ctx.User,
+            Provider: ctx.Provider,
+        });
     }
 
     public async WaitForParent(ctx: IntegrationCheckContext, parentID: string): Promise<MJTaskEntity> {

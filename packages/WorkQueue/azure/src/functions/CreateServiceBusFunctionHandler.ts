@@ -96,6 +96,12 @@ class TriggerContextGateway implements ServiceBusGateway {
         throw new Error('Delayed retry scheduling requires a configured ServiceBusGateway or connection/namespace');
     }
 
+    public async CancelScheduled(topicName: string, sequenceNumber: string): Promise<void> {
+        if (this.deps.TopicSenderGateway?.CancelScheduled) {
+            await this.deps.TopicSenderGateway.CancelScheduled(topicName, sequenceNumber);
+        }
+    }
+
     public async Receive(): Promise<ServiceBusReceivedRecord[]> {
         return [];
     }
@@ -118,17 +124,19 @@ class TriggerContextGateway implements ServiceBusGateway {
 
     public async DeadLetter(request: ServiceBusDeadLetterRequest): Promise<boolean> {
         const msg = this.deps.Records.get(request.LockToken);
-        if (msg && this.deps.Actions?.deadLetterMessage) {
-            await this.deps.Actions.deadLetterMessage(msg, {
-                deadLetterReason: request.Reason,
-                deadLetterErrorDescription: request.ErrorDescription,
-            });
+        if (!msg || !this.deps.Actions?.deadLetterMessage) {
+            throw new Error('Dead-lettering requires Azure Functions message actions (deadLetterMessage) or a configured ServiceBusGateway');
         }
+        await this.deps.Actions.deadLetterMessage(msg, {
+            deadLetterReason: request.Reason,
+            deadLetterErrorDescription: request.ErrorDescription,
+        });
         return true;
     }
 
+    /** A session message holds a session lock, which `renewMessageLock` refuses to renew. */
     public async RenewLock(request: ServiceBusSettleRequest): Promise<Date | null> {
-        const msg = this.deps.Records.get(request.LockToken);
+        const msg = request.SessionId ? undefined : this.deps.Records.get(request.LockToken);
         if (msg && this.deps.Actions?.renewMessageLock) {
             const renewed = await this.deps.Actions.renewMessageLock(msg);
             return renewed instanceof Date ? renewed : new Date(Date.now() + 60_000);
@@ -212,6 +220,8 @@ function createScheduleSender(
     const client = conn
         ? CreateServiceBusClient({ Namespace: subConfig.Namespace, Endpoint: null, UseEmulator: false }, { ConnectionString: conn })
         : CreateServiceBusClient({ Namespace: subConfig.Namespace, Endpoint: null, UseEmulator: false }, options.Credentials);
+    type SdkSeq = Awaited<ReturnType<ReturnType<typeof client.createSender>['scheduleMessages']>>[number];
+    const scheduledSeqs = new Map<string, SdkSeq>();
     return {
         SendBatch: async () => [],
         Send: async () => '',
@@ -226,7 +236,27 @@ function createScheduleSender(
                     ...(request.Message.SessionId ? { sessionId: request.Message.SessionId } : {}),
                     ...(request.Message.CorrelationId ? { correlationId: request.Message.CorrelationId } : {}),
                 }, request.ScheduledEnqueueTimeUtc);
-                return seqs[0]?.toString() ?? '0';
+                const seq = seqs[0];
+                if (!seq) {
+                    return '0';
+                }
+                const seqStr = seq.toString();
+                scheduledSeqs.set(`${request.TopicName}\0${seqStr}`, seq);
+                return seqStr;
+            } finally {
+                await sender.close();
+            }
+        },
+        CancelScheduled: async (topicName, sequenceNumber) => {
+            const key = `${topicName}\0${sequenceNumber}`;
+            const cached = scheduledSeqs.get(key);
+            scheduledSeqs.delete(key);
+            if (!cached) {
+                return;
+            }
+            const sender = client.createSender(topicName);
+            try {
+                await sender.cancelScheduledMessages(cached);
             } finally {
                 await sender.close();
             }
@@ -284,11 +314,37 @@ export function CreateServiceBusFunctionHandler<TPayload extends WorkJson = Work
 
         const recordByLock = new Map<string, AzureFunctionServiceBusMessage>(items.map((item) => [item.Record.LockToken, item.Raw]));
         const ownedSender = options.Gateway ? undefined : createScheduleSender(binding, options, env);
-        const gateway: ServiceBusGateway = options.Gateway ?? new TriggerContextGateway({
+        const baseGateway: ServiceBusGateway = options.Gateway ?? new TriggerContextGateway({
             Records: recordByLock,
             Actions: context?.actions,
             TopicSenderGateway: ownedSender,
         });
+        const completedLocks = new Set<string>();
+        const gateway: ServiceBusGateway = {
+            SendBatch: (topicName, messages) => baseGateway.SendBatch(topicName, messages),
+            Send: (topicName, message) => baseGateway.Send(topicName, message),
+            Schedule: (request) => baseGateway.Schedule(request),
+            ...(baseGateway.CancelScheduled
+                ? { CancelScheduled: (topicName, seq) => baseGateway.CancelScheduled!(topicName, seq) }
+                : {}),
+            ReleaseScheduled: (topicName, seq) => baseGateway.ReleaseScheduled?.(topicName, seq),
+            Receive: (request) => baseGateway.Receive(request),
+            Complete: async (request) => {
+                const ok = await baseGateway.Complete(request);
+                if (ok) {
+                    completedLocks.add(request.LockToken);
+                }
+                return ok;
+            },
+            Abandon: (request) => baseGateway.Abandon(request),
+            DeadLetter: (request) => baseGateway.DeadLetter(request),
+            RenewLock: (request) => baseGateway.RenewLock(request),
+            PeekDeadLetters: (topicName, subName, max) => baseGateway.PeekDeadLetters(topicName, subName, max),
+            ReceiveDeadLetters: (topicName, subName, max, waitMs) => baseGateway.ReceiveDeadLetters(topicName, subName, max, waitMs),
+            CompleteDeadLetter: (topicName, subName, lockToken) => baseGateway.CompleteDeadLetter(topicName, subName, lockToken),
+            AbandonDeadLetter: (topicName, subName, lockToken) => baseGateway.AbandonDeadLetter(topicName, subName, lockToken),
+            Close: () => baseGateway.Close(),
+        };
 
         const subConfig = ReadAzureSubscriptionConfig(binding.Config);
         const consumer = new ServiceBusTransportConsumer<TPayload>(gateway, binding, { Now: now });
@@ -346,6 +402,13 @@ export function CreateServiceBusFunctionHandler<TPayload extends WorkJson = Work
                     }
                     const [result] = await runtime.ProcessBatch([delivery]);
                     tally(metrics, result);
+                    const delayedRetrySettled = result?.Kind === 'Settled'
+                        && result.Status === 'Pending'
+                        && completedLocks.has(item.Record.LockToken);
+                    if (delayedRetrySettled) {
+                        await releaseSkipped(group.slice(i + 1));
+                        return;
+                    }
                     if (!succeeded(result)) {
                         failures.add(item.Record.MessageId);
                         if (result?.Kind === 'Failed') {

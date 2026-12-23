@@ -495,7 +495,14 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
       }
       if (closedBy === null) continue;
       const refusal: TransitionRefusal = { kind: 'sign-off-wait-closed', closedBy };
-      const archived = await this.resolved.Gate.Archive(model.ID, `sign-off-wait-closed: ${GateRefusals.Describe(refusal)}`, initiator, ctx);
+      const archived = await this.resolved.Gate.Archive(
+        model.ID,
+        `sign-off-wait-closed: ${GateRefusals.Describe(refusal)}`,
+        initiator,
+        ctx,
+        { AllowedFromStatuses: ['Validated', 'KeepBaseline'] },
+      );
+      if (archived.Ok === false && !('Kind' in archived.Refusal) && archived.Refusal.kind === 'illegal-transition') continue;
       const finding = PredictiveStudioRegistryCheckJobDriver.archiveFinding('f', model.ID, `a sign-off wait closed (${closedBy})`, archived);
       out.push(archived.Ok ? await this.recordWaitClosed(model, refusal, initiator, finding, ctx) : finding);
     }
@@ -569,8 +576,14 @@ export class PredictiveStudioRegistryCheckJobDriver extends BaseScheduledJob {
     if ((await this.modelsOf(pipelineId, 'Published', ctx)).length > 0) return [];
     const candidate = await RollbackCandidates.Find(pipelineId, this.resolved.ArtifactLoader, ctx);
     if (candidate !== null) {
-      const request: PublishRequest = { modelId: candidate, purpose: 'rollback', initiator, signOffId: null, reason: `registry check (${finding}): pipeline ${pipelineId} was left with no Published model` };
-      return [PredictiveStudioRegistryCheckJobDriver.rollbackFinding(finding, candidate, await this.resolved.Gate.Publish(request, ctx))];
+      const request: PublishRequest = {
+        modelId: candidate, purpose: 'rollback', initiator, signOffId: null,
+        reason: `registry check (${finding}): pipeline ${pipelineId} was left with no Published model`,
+        OnlyWhenNoPublished: true,
+      };
+      const outcome = await this.resolved.Gate.Publish(request, ctx);
+      if (outcome.Kind === 'withheld' && outcome.Refusal.kind === 'incumbent-not-current') return [];
+      return [PredictiveStudioRegistryCheckJobDriver.rollbackFinding(finding, candidate, outcome)];
     }
     return [{ Finding: finding, SubjectID: pipelineId, SubjectEntity: 'MJ: ML Training Pipelines', Detail: `pipeline ${pipelineId} has no Published model`, Action: 'no archived model with a publish record and a verified artifact to roll back to; scoring refuses model-not-published', Outcome: 'recorded' }];
   }
