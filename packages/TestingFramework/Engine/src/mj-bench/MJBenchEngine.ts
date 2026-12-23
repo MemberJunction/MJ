@@ -39,6 +39,12 @@ const TWO_DECIMAL_FACTOR = 100; // Standard 0.01 precision for 0..100 benchmark 
 /** Decimal rounding factor for 4-decimal USD cost outputs. */
 const COST_ROUNDING_FACTOR = 10_000; // Preserves sub-cent LLM run cost accuracy
 
+/** Decimal rounding factor for 4-decimal coverage ratio outputs. */
+const COVERAGE_ROUNDING_FACTOR = 10_000; // Matches 0.0001 precision for coverageRatio
+
+/** Epsilon used when checking full benchmark coverage. */
+const COVERAGE_EPSILON = 1e-6; // Prevents IEEE-754 rounding drift from falsely flagging 100% coverage as partial
+
 /** Number of git SHA characters embedded in canonical run filenames. */
 const GIT_SHA_SHORT_LENGTH = 7; // Matches `<YYYY-MM-DD>_<config-slug>_<git-sha7>.json` contract
 
@@ -58,6 +64,7 @@ export interface TargetScoreInput {
     totalCostUsd: number;
     trialsExecuted: number;
     trialsPassed: number;
+    incomplete?: boolean;
     testRunIds?: string[];
 }
 
@@ -66,6 +73,27 @@ export interface ComputedBenchmarkScores {
     indices: BenchmarkIndices;
     pillarScores: PillarScore[];
     targetScores: TargetScore[];
+    coverageRatio: number;
+    status: 'complete' | 'partial';
+    incompleteTargets: string[];
+}
+
+/** Options accepted by {@link RegenerateLeaderboards}. */
+export interface RegenerateLeaderboardsOptions {
+    /** Include partial (incomplete-coverage) runs in `latest.json` ranking. Defaults to `false`. */
+    includePartial?: boolean;
+}
+
+/** Options accepted by {@link CompareBenchmarkRuns}. */
+export interface CompareBenchmarkRunsOptions {
+    /** Optional list of critical Tier-1 target IDs that must be present in the candidate run. */
+    criticalTargetIds?: readonly string[];
+}
+
+/** Result of verifying that executed prompt-run models match an AI configuration's declared models. */
+export interface ConfigMatchVerificationResult {
+    verified: boolean;
+    warnings: string[];
 }
 
 /** Threshold input accepted by {@link CompareBenchmarkRuns}. */
@@ -112,8 +140,53 @@ export function BuildBenchmarkConfigSlug(nameOrSlug: string): string {
 }
 
 /**
+ * Verifies that executed model names observed in `MJ: AI Prompt Runs` match the
+ * models declared by an AI configuration (`MJBench.PrimaryModels` / `MJBench.FallbackModels`).
+ */
+export function VerifyBenchmarkConfigMatch(input: {
+    aiConfigurationName: string;
+    primaryModels?: readonly string[];
+    fallbackModels?: readonly string[];
+    resolvedModels?: readonly string[];
+}): ConfigMatchVerificationResult {
+    const primary = (input.primaryModels ?? []).map(m => m.trim()).filter(Boolean);
+    const fallback = (input.fallbackModels ?? []).map(m => m.trim()).filter(Boolean);
+    const allowedList = [...primary, ...fallback];
+    if (allowedList.length === 0) {
+        return { verified: true, warnings: [] };
+    }
+
+    const resolved = (input.resolvedModels ?? []).map(m => m.trim()).filter(Boolean);
+    if (resolved.length === 0) {
+        return {
+            verified: false,
+            warnings: [
+                `No executed AI Prompt Runs were recorded to verify model selection for configuration '${input.aiConfigurationName}'.`,
+            ],
+        };
+    }
+
+    const allowedSet = new Set(allowedList.map(m => m.toLowerCase()));
+    const unexpected = [...new Set(resolved.filter(m => !allowedSet.has(m.toLowerCase())))];
+    if (unexpected.length > 0) {
+        return {
+            verified: false,
+            warnings: [
+                `Configuration '${input.aiConfigurationName}' expected [${allowedList.join(', ')}] but executed [${unexpected.join(', ')}].`,
+            ],
+        };
+    }
+
+    return { verified: true, warnings: [] };
+}
+
+/**
  * Computes weighted `intelligenceIndex`, `reliabilityPassK`, `latencyP50Ms`, `latencyP95Ms`,
- * `totalCostUsd`, `valueScore`, and per-pillar rollups from target scores and a definition.
+ * `totalCostUsd`, `valueScore`, `coverageRatio`, `status`, and per-pillar rollups from target
+ * scores and a definition.
+ *
+ * Missing targets contribute `0` to `intelligenceIndex` and `reliabilityPassK` (never renormalizing
+ * a partial run up to 100). Latencies average over evaluated targets only.
  */
 export function ComputeBenchmarkIndices(
     definition: BenchmarkDefinition,
@@ -126,37 +199,56 @@ export function ComputeBenchmarkIndices(
 
     const pillarScores: PillarScore[] = [];
     const normalizedTargets: TargetScore[] = [];
+    const incompleteTargets: string[] = [];
 
     let weightedIntelSum = 0;
     let weightedPassKSum = 0;
     let weightedP50Sum = 0;
     let weightedP95Sum = 0;
-    let activePillarWeightSum = 0;
+    let totalPillarWeight = 0;
+    let evaluatedWeight = 0;
+    let activeLatencyPillarWeight = 0;
     let totalCostUsd = 0;
+    let totalTargetCount = 0;
+    let evaluatedTargetCount = 0;
 
     for (const pillar of definition.pillars) {
         const rollup = computePillarRollup(pillar, scoreById);
         pillarScores.push(rollup.pillarScore);
         normalizedTargets.push(...rollup.targetScores);
+        incompleteTargets.push(...rollup.incompleteTargets);
         totalCostUsd += rollup.pillarScore.totalCostUsd;
+        totalTargetCount += rollup.pillarScore.targetCount;
+        evaluatedTargetCount += rollup.pillarScore.evaluatedCount;
+        totalPillarWeight += pillar.weight;
+
+        // Missing targets contribute 0 to full-definition weighted score (never inflate partial runs to 100)
+        weightedIntelSum += rollup.pillarScore.intelligenceIndex * pillar.weight;
+        weightedPassKSum += rollup.pillarScore.reliabilityPassK * pillar.weight;
+        evaluatedWeight += pillar.weight * rollup.evaluatedFraction;
 
         if (rollup.pillarScore.evaluatedCount > 0) {
-            weightedIntelSum += rollup.pillarScore.intelligenceIndex * pillar.weight;
-            weightedPassKSum += rollup.pillarScore.reliabilityPassK * pillar.weight;
             weightedP50Sum += rollup.pillarScore.latencyP50Ms * pillar.weight;
             weightedP95Sum += rollup.pillarScore.latencyP95Ms * pillar.weight;
-            activePillarWeightSum += pillar.weight;
+            activeLatencyPillarWeight += pillar.weight;
         }
     }
 
-    const intel = activePillarWeightSum > 0 ? weightedIntelSum / activePillarWeightSum : 0;
-    const passK = activePillarWeightSum > 0 ? weightedPassKSum / activePillarWeightSum : 0;
-    const p50 = activePillarWeightSum > 0 ? weightedP50Sum / activePillarWeightSum : 0;
-    const p95 = activePillarWeightSum > 0 ? weightedP95Sum / activePillarWeightSum : 0;
+    const intel = totalPillarWeight > 0 ? weightedIntelSum / totalPillarWeight : 0;
+    const passK = totalPillarWeight > 0 ? weightedPassKSum / totalPillarWeight : 0;
+    const p50 = activeLatencyPillarWeight > 0 ? weightedP50Sum / activeLatencyPillarWeight : 0;
+    const p95 = activeLatencyPillarWeight > 0 ? weightedP95Sum / activeLatencyPillarWeight : 0;
     const roundedIntel = roundTo(clampScore(intel), TWO_DECIMAL_FACTOR);
     const roundedCost = roundTo(Math.max(0, totalCostUsd), COST_ROUNDING_FACTOR);
     const costDenominator = Math.max(VALUE_COST_LOG_FLOOR, Math.log10(1 + roundedCost * VALUE_COST_LOG_SCALE));
     const valueScore = roundTo(roundedIntel / costDenominator, TWO_DECIMAL_FACTOR);
+    const coverageRatio = totalPillarWeight > 0
+        ? roundTo(Math.max(0, Math.min(1, evaluatedWeight / totalPillarWeight)), COVERAGE_ROUNDING_FACTOR)
+        : 0;
+    const isComplete =
+        totalTargetCount > 0 &&
+        evaluatedTargetCount === totalTargetCount &&
+        incompleteTargets.length === 0;
 
     return {
         indices: {
@@ -169,23 +261,29 @@ export function ComputeBenchmarkIndices(
         },
         pillarScores,
         targetScores: normalizedTargets,
+        coverageRatio,
+        status: isComplete ? 'complete' : 'partial',
+        incompleteTargets,
     };
 }
 
 function computePillarRollup(
     pillar: BenchmarkDefinition['pillars'][number],
     scoreById: Map<string, TargetScoreInput>,
-): { pillarScore: PillarScore; targetScores: TargetScore[] } {
+): { pillarScore: PillarScore; targetScores: TargetScore[]; evaluatedFraction: number; incompleteTargets: string[] } {
     const targetScores: TargetScore[] = [];
+    const incompleteTargets: string[] = [];
     let intelSum = 0;
     let passKSum = 0;
     let p50Sum = 0;
     let p95Sum = 0;
-    let weightSum = 0;
+    let evaluatedWeightSum = 0;
+    let totalTargetWeight = 0;
     let costSum = 0;
     let evaluatedCount = 0;
 
     for (const target of pillar.targets) {
+        totalTargetWeight += target.weight;
         const hit = scoreById.get(target.id.trim().toLowerCase());
         if (!hit) continue;
 
@@ -199,7 +297,10 @@ function computePillarRollup(
         passKSum += clampedPassK * target.weight;
         p50Sum += Math.max(0, hit.latencyP50Ms) * target.weight;
         p95Sum += Math.max(0, hit.latencyP95Ms) * target.weight;
-        weightSum += target.weight;
+        evaluatedWeightSum += target.weight;
+        if (hit.incomplete) {
+            incompleteTargets.push(target.id);
+        }
 
         targetScores.push({
             targetId: target.id,
@@ -214,6 +315,7 @@ function computePillarRollup(
             totalCostUsd: targetCost,
             trialsExecuted: Math.max(0, hit.trialsExecuted),
             trialsPassed: Math.max(0, hit.trialsPassed),
+            ...(hit.incomplete ? { incomplete: true } : {}),
             ...(hit.testRunIds ? { testRunIds: [...hit.testRunIds] } : {}),
         });
     }
@@ -224,15 +326,19 @@ function computePillarRollup(
             pillarName: pillar.name,
             weight: pillar.weight,
             tier: pillar.tier,
-            intelligenceIndex: weightSum > 0 ? roundTo(clampScore(intelSum / weightSum), TWO_DECIMAL_FACTOR) : 0,
-            reliabilityPassK: weightSum > 0 ? roundTo(clampScore(passKSum / weightSum), TWO_DECIMAL_FACTOR) : 0,
-            latencyP50Ms: weightSum > 0 ? roundTo(p50Sum / weightSum, TWO_DECIMAL_FACTOR) : 0,
-            latencyP95Ms: weightSum > 0 ? roundTo(p95Sum / weightSum, TWO_DECIMAL_FACTOR) : 0,
+            // Divide intelligence & pass^k by TOTAL pillar weight so missing targets contribute 0
+            intelligenceIndex: totalTargetWeight > 0 ? roundTo(clampScore(intelSum / totalTargetWeight), TWO_DECIMAL_FACTOR) : 0,
+            reliabilityPassK: totalTargetWeight > 0 ? roundTo(clampScore(passKSum / totalTargetWeight), TWO_DECIMAL_FACTOR) : 0,
+            // Average latencies over evaluated targets only
+            latencyP50Ms: evaluatedWeightSum > 0 ? roundTo(p50Sum / evaluatedWeightSum, TWO_DECIMAL_FACTOR) : 0,
+            latencyP95Ms: evaluatedWeightSum > 0 ? roundTo(p95Sum / evaluatedWeightSum, TWO_DECIMAL_FACTOR) : 0,
             totalCostUsd: roundTo(costSum, COST_ROUNDING_FACTOR),
             targetCount: pillar.targets.length,
             evaluatedCount,
         },
         targetScores,
+        evaluatedFraction: totalTargetWeight > 0 ? evaluatedWeightSum / totalTargetWeight : 0,
+        incompleteTargets,
     };
 }
 
@@ -361,8 +467,13 @@ export function LoadBenchmarkConfigsIndex(repoRoot: string): BenchmarkConfigsInd
 /**
  * Reads all benchmark run JSON files under `mj-bench/runs/`, computes rankings and Pareto
  * frontiers, and atomically writes `leaderboard/latest.json` and `leaderboard/history.json`.
+ * Partial (incomplete-coverage) runs are excluded from `latest.json` unless `options.includePartial` is true.
  */
-export function RegenerateLeaderboards(repoRoot: string, generatedAt?: string): RegenerateLeaderboardsResult {
+export function RegenerateLeaderboards(
+    repoRoot: string,
+    generatedAt?: string,
+    options?: RegenerateLeaderboardsOptions,
+): RegenerateLeaderboardsResult {
     const runsDir = path.join(repoRoot, MJ_BENCH_DIR_NAME, 'runs');
     const runFiles = collectRunJsonFiles(runsDir);
     const loaded: Array<{ artifact: BenchmarkRunArtifact; runPath: string }> = runFiles.map((absPath) => ({
@@ -370,14 +481,18 @@ export function RegenerateLeaderboards(repoRoot: string, generatedAt?: string): 
         runPath: path.relative(repoRoot, absPath).split(path.sep).join('/'),
     }));
 
+    const includePartial = options?.includePartial === true;
     const timestamp = generatedAt ?? new Date().toISOString();
     const sortedByDate = [...loaded].sort((a, b) => a.artifact.runDate.localeCompare(b.artifact.runDate));
-    const latestMjVersion = sortedByDate.length > 0
-        ? findLatestMjVersion(sortedByDate.map((x) => x.artifact.mjVersion))
+    const latestPool = includePartial
+        ? sortedByDate
+        : sortedByDate.filter((item) => !isPartialArtifact(item.artifact));
+    const latestMjVersion = latestPool.length > 0
+        ? findLatestMjVersion(latestPool.map((x) => x.artifact.mjVersion))
         : null;
 
     const historyEntries = buildRankedEntries(sortedByDate);
-    const latestCandidates = selectLatestPerConfig(sortedByDate, latestMjVersion);
+    const latestCandidates = selectLatestPerConfig(latestPool, latestMjVersion);
     const latestEntries = buildRankedEntries(latestCandidates);
 
     const latest: Leaderboard = {
@@ -458,6 +573,14 @@ function selectLatestPerConfig(
     return [...bySlug.values()];
 }
 
+function isPartialArtifact(artifact: BenchmarkRunArtifact): boolean {
+    if (artifact.status === 'partial') return true;
+    if (typeof artifact.coverageRatio === 'number' && artifact.coverageRatio < 1 - COVERAGE_EPSILON) {
+        return true;
+    }
+    return false;
+}
+
 function buildRankedEntries(
     items: readonly { artifact: BenchmarkRunArtifact; runPath: string }[],
 ): LeaderboardEntry[] {
@@ -470,6 +593,9 @@ function buildRankedEntries(
         gitSha: artifact.gitSha,
         runDate: artifact.runDate,
         runPath,
+        ...(artifact.status ? { status: artifact.status } : {}),
+        ...(typeof artifact.coverageRatio === 'number' ? { coverageRatio: artifact.coverageRatio } : {}),
+        ...(typeof artifact.configMatchVerified === 'boolean' ? { configMatchVerified: artifact.configMatchVerified } : {}),
         intelligenceIndex: artifact.indices.intelligenceIndex,
         reliabilityPassK: artifact.indices.reliabilityPassK,
         latencyP50Ms: artifact.indices.latencyP50Ms,
@@ -503,13 +629,25 @@ function extractLabel(run: BenchmarkRunArtifact | LeaderboardEntry): string {
 
 /**
  * Compares a candidate benchmark run against a baseline run and enforces release gate
- * thresholds (`maxHeadlineDropPoints` and `failOnTier1Critical`).
+ * thresholds (`maxHeadlineDropPoints`, `failOnTier1Critical`, and target coverage).
+ * Throws explicitly if comparing a run against itself.
  */
 export function CompareBenchmarkRuns(
     baseline: BenchmarkRunArtifact | LeaderboardEntry,
     candidate: BenchmarkRunArtifact | LeaderboardEntry,
     thresholds: BenchmarkThresholdInput | BenchmarkThresholds,
+    options?: CompareBenchmarkRunsOptions,
 ): BenchmarkComparison {
+    if (
+        baseline.benchmarkRunId &&
+        candidate.benchmarkRunId &&
+        baseline.benchmarkRunId === candidate.benchmarkRunId
+    ) {
+        throw new Error(
+            `Refusing to compare benchmark run '${candidate.benchmarkRunId}' against itself.`,
+        );
+    }
+
     const maxHeadlineDropPoints =
         'maxHeadlineDropPoints' in thresholds
             ? thresholds.maxHeadlineDropPoints
@@ -526,6 +664,29 @@ export function CompareBenchmarkRuns(
     const baselineById = new Map<string, TargetScore>();
     for (const target of baseline.targetScores) {
         baselineById.set(target.targetId.trim().toLowerCase(), target);
+    }
+    const candidateById = new Map<string, TargetScore>();
+    for (const target of candidate.targetScores) {
+        candidateById.set(target.targetId.trim().toLowerCase(), target);
+    }
+
+    const missingTargetIds = new Set<string>();
+    const missingTargetLabels: string[] = [];
+    for (const baseTarget of baseline.targetScores) {
+        const key = baseTarget.targetId.trim().toLowerCase();
+        if (!candidateById.has(key) && !missingTargetIds.has(key)) {
+            missingTargetIds.add(key);
+            missingTargetLabels.push(
+                baseTarget.critical ? `${baseTarget.targetName} [critical]` : baseTarget.targetName,
+            );
+        }
+    }
+    for (const criticalId of options?.criticalTargetIds ?? []) {
+        const key = criticalId.trim().toLowerCase();
+        if (!candidateById.has(key) && !missingTargetIds.has(key)) {
+            missingTargetIds.add(key);
+            missingTargetLabels.push(`${criticalId} [critical]`);
+        }
     }
 
     const perTargetDeltas: BenchmarkTargetDelta[] = [];
@@ -553,6 +714,11 @@ export function CompareBenchmarkRuns(
     }
 
     const failureReasons: string[] = [];
+    if (missingTargetLabels.length > 0) {
+        failureReasons.push(
+            `Candidate run is missing required baseline/critical target(s): ${missingTargetLabels.join(', ')}.`,
+        );
+    }
     if (headlineDeltaPoints < -maxHeadlineDropPoints) {
         failureReasons.push(
             `Headline Intelligence Index dropped ${Math.abs(headlineDeltaPoints).toFixed(2)} pts (exceeds maxHeadlineDropPoints=${maxHeadlineDropPoints}).`,
@@ -572,6 +738,7 @@ export function CompareBenchmarkRuns(
         maxHeadlineDropPoints,
         failOnTier1Critical,
         tier1CriticalRegressions,
+        missingTargets: [...missingTargetIds],
         perTargetDeltas,
         failureReasons,
         passed: failureReasons.length === 0,
@@ -579,18 +746,18 @@ export function CompareBenchmarkRuns(
 }
 
 /**
- * Resolves a baseline entry from a leaderboard file by matching `configSlug` (falling back
- * to the highest-ranked entry when no exact config match is present).
+ * Resolves a baseline entry from a leaderboard file by exact normalized `configSlug`.
+ * Returns `null` when no matching configuration exists (never silently substituting another config).
  */
 export function FindBaselineInLeaderboard(
     leaderboard: Leaderboard,
     configSlug: string,
 ): LeaderboardEntry | null {
-    if (leaderboard.entries.length === 0) return null;
+    if (leaderboard.entries.length === 0 || !configSlug.trim()) return null;
     const normalized = BuildBenchmarkConfigSlug(configSlug);
     return (
         leaderboard.entries.find((e) => BuildBenchmarkConfigSlug(e.configSlug) === normalized) ??
-        leaderboard.entries[0]
+        null
     );
 }
 
@@ -616,15 +783,20 @@ export class MJBenchEngine {
         return ExportBenchmarkRun(repoRoot, artifact);
     }
 
-    public RegenerateLeaderboards(repoRoot: string, generatedAt?: string): RegenerateLeaderboardsResult {
-        return RegenerateLeaderboards(repoRoot, generatedAt);
+    public RegenerateLeaderboards(
+        repoRoot: string,
+        generatedAt?: string,
+        options?: RegenerateLeaderboardsOptions,
+    ): RegenerateLeaderboardsResult {
+        return RegenerateLeaderboards(repoRoot, generatedAt, options);
     }
 
     public CompareRuns(
         baseline: BenchmarkRunArtifact | LeaderboardEntry,
         candidate: BenchmarkRunArtifact | LeaderboardEntry,
         thresholds: BenchmarkThresholdInput | BenchmarkThresholds,
+        options?: CompareBenchmarkRunsOptions,
     ): BenchmarkComparison {
-        return CompareBenchmarkRuns(baseline, candidate, thresholds);
+        return CompareBenchmarkRuns(baseline, candidate, thresholds, options);
     }
 }

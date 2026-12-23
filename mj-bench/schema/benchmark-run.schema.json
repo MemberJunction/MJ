@@ -36,6 +36,28 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "configMatchVerified": { "type": "boolean" },
+    "configMatchWarnings": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "status": {
+      "type": "string",
+      "enum": ["complete", "partial"]
+    },
+    "coverageRatio": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "unmatchedTests": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "incompleteTargets": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "kTrials": { "type": "integer", "minimum": 1 },
     "suiteRunIds": {
       "type": "array",
@@ -125,6 +147,7 @@
           "totalCostUsd": { "type": "number", "minimum": 0 },
           "trialsExecuted": { "type": "integer", "minimum": 0 },
           "trialsPassed": { "type": "integer", "minimum": 0 },
+          "incomplete": { "type": "boolean" },
           "testRunIds": {
             "type": "array",
             "items": { "type": "string" }

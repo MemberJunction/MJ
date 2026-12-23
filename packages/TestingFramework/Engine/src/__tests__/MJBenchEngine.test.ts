@@ -13,8 +13,25 @@ import {
     FindBaselineInLeaderboard,
     MJBenchEngine,
     RegenerateLeaderboards,
+    VerifyBenchmarkConfigMatch,
 } from '../mj-bench';
 import { BuildBenchmarkContextExtras } from '../engine/TestEngine';
+import { BaseTestDriver } from '../drivers/BaseTestDriver';
+import type { MJTestEntity } from '@memberjunction/core-entities';
+import type { DriverExecutionContext, DriverExecutionResult } from '../types';
+
+class TimeoutProbeDriver extends BaseTestDriver {
+    public async Execute(_context: DriverExecutionContext): Promise<DriverExecutionResult> {
+        throw new Error('not used');
+    }
+    public ResolveTimeout(
+        test: MJTestEntity,
+        config?: { maxExecutionTime?: number },
+        override?: Record<string, unknown>,
+    ): number {
+        return this.getEffectiveTimeout(test, config, override);
+    }
+}
 
 function makeDefinition(): BenchmarkDefinition {
     return {
@@ -214,19 +231,120 @@ describe('MJBenchEngine', () => {
         expect(regen.latest.entries[0].paretoOptimal).toBe(true);
         expect(regen.history.entries).toHaveLength(3);
         expect(FindBaselineInLeaderboard(regen.latest, 'fast')?.benchmarkRunId).toBe('run-v62-fast');
+        expect(FindBaselineInLeaderboard(regen.latest, 'nonexistent-config')).toBeNull();
+    });
+
+    it('scores missing targets as 0, records coverageRatio/status, and excludes partial runs from latest.json', () => {
+        const repoRoot = createTempRepo();
+        const def = makeDefinition();
+
+        // Only evaluate agent-sage (weight 0.5 of flagship 0.6 => 0.30 of total)
+        const partial = ComputeBenchmarkIndices(def, [
+            { targetId: 'agent-sage', score: 100, passK: 100, latencyP50Ms: 500, latencyP95Ms: 800, totalCostUsd: 0.2, trialsExecuted: 3, trialsPassed: 3 },
+        ]);
+        expect(partial.status).toBe('partial');
+        expect(partial.coverageRatio).toBe(0.3);
+        // Must NOT renormalize to 100! 100 * 0.5 * 0.6 = 30
+        expect(partial.indices.intelligenceIndex).toBe(30);
+        expect(partial.indices.reliabilityPassK).toBe(30);
+
+        const partialArtifact = makeArtifact({
+            benchmarkRunId: 'run-partial',
+            configSlug: 'partial-cfg',
+            aiConfigurationName: 'Partial',
+            status: partial.status,
+            coverageRatio: partial.coverageRatio,
+            indices: partial.indices,
+            pillarScores: partial.pillarScores,
+            targetScores: partial.targetScores,
+        });
+        const completeArtifact = makeArtifact({
+            benchmarkRunId: 'run-complete',
+            configSlug: 'complete-cfg',
+            aiConfigurationName: 'Complete',
+            status: 'complete',
+            coverageRatio: 1,
+        });
+        ExportBenchmarkRun(repoRoot, partialArtifact);
+        ExportBenchmarkRun(repoRoot, completeArtifact);
+
+        const defaultRegen = RegenerateLeaderboards(repoRoot);
+        expect(defaultRegen.latest.entries.map((e) => e.configSlug)).toEqual(['complete-cfg']);
+        expect(defaultRegen.history.entries).toHaveLength(2);
+
+        const withPartial = RegenerateLeaderboards(repoRoot, undefined, { includePartial: true });
+        expect(withPartial.latest.entries).toHaveLength(2);
+    });
+
+    it('throws when comparing a run against itself and fails when baseline or critical targets are missing', () => {
+        const baseline = makeArtifact({ benchmarkRunId: 'run-base' });
+        expect(() =>
+            CompareBenchmarkRuns(baseline, makeArtifact({ benchmarkRunId: 'run-base' }), {
+                maxHeadlineDropPoints: 3,
+                failOnTier1Critical: true,
+            }),
+        ).toThrow(/against itself/i);
+
+        const missingCandidate = makeArtifact({
+            benchmarkRunId: 'run-cand-missing',
+            targetScores: baseline.targetScores.filter((t) => t.targetId !== 'agent-sage'),
+        });
+        const missingResult = CompareBenchmarkRuns(baseline, missingCandidate, {
+            maxHeadlineDropPoints: 3,
+            failOnTier1Critical: true,
+        });
+        expect(missingResult.passed).toBe(false);
+        expect(missingResult.missingTargets).toContain('agent-sage');
+        expect(missingResult.failureReasons.some((r) => r.includes('missing required'))).toBe(true);
+    });
+
+    it('verifies resolved models against declared MJ Bench config models', () => {
+        expect(
+            VerifyBenchmarkConfigMatch({
+                aiConfigurationName: 'MJ Bench: Claude Frontier',
+                primaryModels: ['Claude Opus 5.5', 'Claude Fable 5.2'],
+                resolvedModels: ['Claude Opus 5.5'],
+            }),
+        ).toEqual({ verified: true, warnings: [] });
+
+        const mismatch = VerifyBenchmarkConfigMatch({
+            aiConfigurationName: 'MJ Bench: Claude Frontier',
+            primaryModels: ['Claude Opus 5.5', 'Claude Fable 5.2'],
+            resolvedModels: ['Gemini 4 Carbon'],
+        });
+        expect(mismatch.verified).toBe(false);
+        expect(mismatch.warnings[0]).toContain('Gemini 4 Carbon');
+
+        const missing = VerifyBenchmarkConfigMatch({
+            aiConfigurationName: 'MJ Bench: Claude Frontier',
+            primaryModels: ['Claude Opus 5.5'],
+            resolvedModels: [],
+        });
+        expect(missing.verified).toBe(false);
+    });
+
+    it('prioritizes runtime configOverride.maxExecutionTimeMs in BaseTestDriver.getEffectiveTimeout', () => {
+        const driver = new TimeoutProbeDriver();
+        const test = { MaxExecutionTimeMS: 15_000 } as unknown as MJTestEntity;
+        expect(driver.ResolveTimeout(test, { maxExecutionTime: 25_000 }, { maxExecutionTimeMs: 42_000 })).toBe(42_000);
+        expect(driver.ResolveTimeout(test, { maxExecutionTime: 25_000 }, undefined)).toBe(25_000);
+        expect(driver.ResolveTimeout(test, undefined, undefined)).toBe(15_000);
     });
 
     it('enforces maxHeadlineDropPoints and failOnTier1Critical thresholds', () => {
-        const baseline = makeArtifact();
+        const baseline = makeArtifact({ benchmarkRunId: 'run-baseline' });
         const headlineDrop = makeArtifact({
+            benchmarkRunId: 'run-headline-drop',
             indices: { ...baseline.indices, intelligenceIndex: baseline.indices.intelligenceIndex - 4.5 },
         });
         const criticalRegress = makeArtifact({
+            benchmarkRunId: 'run-crit-regress',
             targetScores: baseline.targetScores.map((t) =>
                 t.targetId === 'agent-sage' ? { ...t, score: t.score - 2 } : t,
             ),
         });
         const minorPass = makeArtifact({
+            benchmarkRunId: 'run-minor-pass',
             indices: { ...baseline.indices, intelligenceIndex: baseline.indices.intelligenceIndex - 1.0 },
         });
 
@@ -258,6 +376,8 @@ describe('MJBenchEngine', () => {
             RunContextExtras: baseExtras,
             aiConfigurationId: 'cfg-123',
             aiConfigurationName: 'Standard',
+            judgeConfigurationId: 'judge-456',
+            judgeConfigurationName: 'MJ Bench Judge',
             mjVersion: '6.2.0',
             gitSha: 'abc1234',
             benchmarkRunId: 'bench-1',
@@ -267,6 +387,8 @@ describe('MJBenchEngine', () => {
             MachineProfileKey: 'mac-arm64',
             aiConfigurationId: 'cfg-123',
             aiConfigurationName: 'Standard',
+            judgeConfigurationId: 'judge-456',
+            judgeConfigurationName: 'MJ Bench Judge',
             mjVersion: '6.2.0',
             gitSha: 'abc1234',
             benchmarkRunId: 'bench-1',

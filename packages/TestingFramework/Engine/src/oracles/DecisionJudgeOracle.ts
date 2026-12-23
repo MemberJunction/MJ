@@ -154,6 +154,9 @@ export class DecisionJudgeOracle implements IOracle {
         params.prompt = prompt;
         params.contextUser = input.contextUser;
         params.timeoutMS = timeoutMS;
+        if (input.judgeConfigurationId) {
+            params.configurationId = input.judgeConfigurationId;
+        }
         params.State = this.buildState(BuildJudgeTrace(input));
         params.Questions = this.buildQuestions(criteria);
         return params;

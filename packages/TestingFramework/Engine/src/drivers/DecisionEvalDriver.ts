@@ -453,7 +453,8 @@ export class DecisionEvalDriver extends BaseTestDriver {
                 expectedOutput: test.Expected,
                 actualOutput: actual,
                 targetEntity: result?.promptRun,
-                contextUser: context.contextUser
+                contextUser: context.contextUser,
+                judgeConfigurationId: context.options.judgeConfigurationId,
             };
             try {
                 results.push(await oracle.evaluate(oracleInput, spec.config ?? {}));

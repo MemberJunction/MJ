@@ -1,5 +1,6 @@
 import '@memberjunction/ai-agents';
 import { RunView } from '@memberjunction/core';
+import type { AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString } from '@memberjunction/global';
 import { ProviderRubricEngine, RubricContentRegistry } from '@memberjunction/rubrics';
 import type { OracleConfig, OracleInput, OracleResult } from '../types';
@@ -54,7 +55,10 @@ export class RubricOracle implements IOracle {
             contentShaper?: string;
         };
         const provider = input.provider;
-        const engine = this.engine ?? (provider ? ProviderRubricEngine(provider, input.contextUser) : undefined);
+        const scope: AIPromptExecutionScope | undefined = input.judgeConfigurationId
+            ? { contextUser: input.contextUser, configurationId: input.judgeConfigurationId }
+            : undefined;
+        const engine = this.engine ?? (provider ? ProviderRubricEngine(provider, input.contextUser, scope) : undefined);
         if (!engine) {
             return { oracleType: this.type, passed: false, score: 0, message: 'No rubric engine is configured.' };
         }

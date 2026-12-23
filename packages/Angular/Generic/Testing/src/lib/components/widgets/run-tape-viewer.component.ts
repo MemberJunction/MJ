@@ -798,7 +798,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
       if (this._proofModeOverride !== null) {
         this.Prefs = { ...this.Prefs, ProofMode: this._proofModeOverride };
       }
-      this.PrefsStatusLabel = 'Loaded from UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences loaded';
     } catch {
       this.Prefs = { ...DEFAULT_PREFS };
     }
@@ -816,7 +816,7 @@ export class RunTapeViewerComponent extends BaseAngularComponent implements OnIn
         RUN_TAPE_VIEWER_PREFS_KEY,
         JSON.stringify(this.Prefs),
       );
-      this.PrefsStatusLabel = 'Saved via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences saved';
     } catch {
       this.PrefsStatusLabel = 'Local session only';
     }

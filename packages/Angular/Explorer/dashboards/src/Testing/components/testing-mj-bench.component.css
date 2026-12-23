@@ -108,7 +108,7 @@
   border: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface-sunken);
   color: var(--mj-text-primary);
-  font-family: var(--mj-font-mono);
+  font-family: var(--mj-font-family-mono);
   font-size: 12px;
 }
 

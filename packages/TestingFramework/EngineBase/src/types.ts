@@ -110,6 +110,17 @@ export interface TestRunOptions {
   aiConfigurationName?: string;
 
   /**
+   * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) passed to
+   * judge oracles (`LLMJudgeOracle`, `RubricOracle`, `DecisionJudgeOracle`).
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Optional cross-vendor judge AI Configuration display name stamped into run context metadata JSON.
+   */
+  judgeConfigurationName?: string;
+
+  /**
    * Optional MemberJunction release version stamped into benchmark run metadata JSON.
    */
   mjVersion?: string;
@@ -501,6 +512,11 @@ export interface TestRunResult {
    * attached when executed as part of a repeated trial batch via `TrialScheduler`.
    */
   trialSummary?: TrialSummaryStats;
+
+  /**
+   * Actual model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
+   */
+  resolvedModels?: string[];
 }
 
 /**
@@ -649,6 +665,11 @@ export interface TestSuiteRunResult {
    * keyed by `testId` for tests executed as repeated trial batches.
    */
   trialSummaries?: Record<string, TrialSummaryStats>;
+
+  /**
+   * Unique actual model names/IDs observed across all executed `MJ: AI Prompt Runs` in this suite run.
+   */
+  resolvedModels?: string[];
 }
 
 /**
@@ -807,6 +828,16 @@ export interface RunContextDetails {
    * AI Configuration display name used for matrix benchmark runs.
    */
   aiConfigurationName?: string;
+
+  /**
+   * Cross-vendor judge AI Configuration ID used to score benchmark runs.
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Cross-vendor judge AI Configuration display name used to score benchmark runs.
+   */
+  judgeConfigurationName?: string;
 
   /**
    * Resolved AI model IDs / names recorded for benchmark provenance.

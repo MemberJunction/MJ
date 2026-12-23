@@ -370,7 +370,7 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
       if (parsed.EventFilter && EVENT_FILTERS.includes(parsed.EventFilter)) {
         this.EventFilter = parsed.EventFilter;
       }
-      this.PrefsStatusLabel = 'Prefs loaded via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences loaded';
     } catch {
       // Ignore malformed stored preferences and retain defaults.
     }
@@ -386,7 +386,7 @@ export class ReplayDiffTimelineComponent extends BaseAngularComponent implements
         REPLAY_DIFF_TIMELINE_PREFS_KEY,
         JSON.stringify(payload),
       );
-      this.PrefsStatusLabel = 'Saved via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences saved';
     } catch {
       // Keep UI responsive when settings storage is unavailable in isolated contexts.
     }

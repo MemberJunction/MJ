@@ -20,7 +20,17 @@ describe('mj test bench CLI commands', () => {
   it('forwards parsed flags for mj test bench run', async () => {
     const runSpy = vi.spyOn(MJBenchCommand.prototype, 'Run').mockResolvedValue(undefined);
     const cmd = new TestBenchRun(
-      ['--configs', 'Fast,Standard,High Power', '--k', '3', '--dry-run', '--max-cost-usd', '12.50', '--timeout-ms', '45000', '--skip-export'],
+      [
+        '--configs', 'Fast,Standard,High Power',
+        '--k', '3',
+        '--dry-run',
+        '--max-cost-usd', '12.50',
+        '--timeout-ms', '45000',
+        '--judge-config', 'MJ Bench Judge',
+        '--skip-export',
+        '--skip-leaderboard',
+        '--manifest', '/tmp/mjb-manifest.json',
+      ],
       makeConfig(),
     );
 
@@ -33,9 +43,17 @@ describe('mj test bench CLI commands', () => {
       DryRun: true,
       MaxCostUsd: 12.5,
       TimeoutMs: 45000,
+      JudgeConfig: 'MJ Bench Judge',
       SkipExport: true,
+      SkipLeaderboard: true,
+      ManifestPath: '/tmp/mjb-manifest.json',
       SuitePrefix: 'MJ Bench',
     });
+  });
+
+  it('rejects --k values below 1', async () => {
+    const cmd = new TestBenchRun(['--configs', 'Fast', '--k', '0', '--dry-run'], makeConfig());
+    await expect(cmd.run()).rejects.toThrow(/at least 1|greater than or equal to 1|min/i);
   });
 
   it('forwards parsed flags for mj test bench export', async () => {

@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { RunView, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, SafeJSONParse } from '@memberjunction/global';
 import {
+    BuildBenchmarkConfigSlug,
     CompareBenchmarkRuns,
     ComputeBenchmarkIndices,
     ExportBenchmarkRun,
@@ -17,9 +18,9 @@ import {
     LoadBenchmarkDefinition,
     MJ_BENCH_DIR_NAME,
     MJ_BENCH_SCHEMA_VERSION,
-    BuildBenchmarkConfigSlug,
     RegenerateLeaderboards,
     TestEngine,
+    VerifyBenchmarkConfigMatch,
     type TargetScoreInput,
     type TestSuiteRunResult,
 } from '@memberjunction/testing-engine';
@@ -27,6 +28,7 @@ import type {
     BenchmarkComparison,
     BenchmarkDefinition,
     BenchmarkRunArtifact,
+    BenchmarkTargetDefinition,
     Leaderboard,
     LeaderboardEntry,
     RunContextDetails,
@@ -53,7 +55,10 @@ export interface MJBenchRunOptions {
     TimeoutMs?: number;
     MaxCostUsd?: number;
     SuitePrefix?: string;
+    JudgeConfig?: string;
     SkipExport?: boolean;
+    SkipLeaderboard?: boolean;
+    ManifestPath?: string;
     MjVersion?: string;
     GitSha?: string;
 }
@@ -71,6 +76,7 @@ export interface MJBenchExportOptions {
 export interface MJBenchLeaderboardOptions {
     OutputDir?: string;
     Format?: 'table' | 'json';
+    IncludePartial?: boolean;
 }
 
 /** Options for `mj test bench compare`. */
@@ -82,10 +88,23 @@ export interface MJBenchCompareOptions {
     Format?: 'text' | 'json';
 }
 
+/** Structured result of mapping test suite results onto benchmark definition targets. */
+export interface BuildTargetScoresResult {
+    targetScores: TargetScoreInput[];
+    unmatchedTests: string[];
+    incompleteTargets: string[];
+}
+
 interface AIConfigRow {
     ID: string;
     Name: string;
     Status: string | null;
+}
+
+interface AIConfigParamRow {
+    ConfigurationID: string;
+    Name: string;
+    Value: string | null;
 }
 
 interface SuiteRunRow {
@@ -99,6 +118,7 @@ interface SuiteRunRow {
 
 interface TestRunRow {
     ID: string;
+    TestID: string | null;
     TestSuiteRunID: string | null;
     Test: string | null;
     Status: string | null;
@@ -106,6 +126,15 @@ interface TestRunRow {
     DurationSeconds: number | null;
     CostUSD: number | null;
     TargetType: string | null;
+}
+
+interface TrialRecord {
+    testKey: string;
+    score: number;
+    passed: boolean;
+    durationMs: number;
+    cost: number;
+    runId: string;
 }
 
 /**
@@ -172,28 +201,138 @@ function percentile(values: readonly number[], pct: number): number {
     return sorted[idx];
 }
 
+function escapeRegExp(literal: string): string {
+    return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesWordBoundary(haystack: string, needle: string): boolean {
+    if (!needle) return false;
+    const pattern = new RegExp(`(?:^|[^a-z0-9])${escapeRegExp(needle)}(?:$|[^a-z0-9])`, 'i');
+    return pattern.test(haystack);
+}
+
+/**
+ * Computes binomial coefficient ratio `C(passed, k) / C(executed, k)` for `pass^k`
+ * reliability when `executed >= k`, avoiding factorial overflow via multiplicative terms.
+ */
+function computeSingleTestPassK(passed: number, executed: number, k: number): number {
+    if (executed < k || passed < k || k <= 0) return 0;
+    let ratio = 1;
+    for (let i = 0; i < k; i++) {
+        ratio *= (passed - i) / (executed - i);
+    }
+    return ratio * 100;
+}
+
+/**
+ * Derives the effective `kTrials` count from actual executed non-skipped trials per test
+ * (using the mode; breaking ties in favor of the larger count). Never hardcodes `1` when
+ * repeated trials exist.
+ */
+export function DeriveKTrialCount(suiteResults: readonly TestSuiteRunResult[]): number {
+    const countsByTest = new Map<string, number>();
+    for (const suite of suiteResults) {
+        for (const tr of suite.testResults) {
+            if (tr.status === 'Skipped') continue;
+            const key = `${tr.testId || tr.testName.trim().toLowerCase()}`;
+            countsByTest.set(key, (countsByTest.get(key) ?? 0) + 1);
+        }
+    }
+    if (countsByTest.size === 0) return 1;
+
+    const frequency = new Map<number, number>();
+    for (const count of countsByTest.values()) {
+        frequency.set(count, (frequency.get(count) ?? 0) + 1);
+    }
+
+    let bestK = 1;
+    let bestFreq = 0;
+    for (const [k, freq] of frequency) {
+        if (freq > bestFreq || (freq === bestFreq && k > bestK)) {
+            bestK = k;
+            bestFreq = freq;
+        }
+    }
+    return Math.max(1, bestK);
+}
+
+/**
+ * Resolves a test run result to a benchmark target with strict priority:
+ * 1. Explicit `targetId` or `target.suiteName` match (exact normalized)
+ * 2. Exact normalized `target.name` or `target.id` match
+ * 3. Longest word-boundary match across all targets (never matching substrings inside words
+ *    or preferring `"Research Agent"` over `"File Research Agent"`).
+ */
+export function MatchBenchmarkTarget(
+    testName: string,
+    suiteName: string,
+    targets: readonly BenchmarkTargetDefinition[],
+    explicitTargetId?: string,
+): BenchmarkTargetDefinition | undefined {
+    const normalizedExplicit = explicitTargetId?.trim().toLowerCase();
+    if (normalizedExplicit) {
+        const byId = targets.find((t) => t.id.trim().toLowerCase() === normalizedExplicit);
+        if (byId) return byId;
+    }
+
+    const normalizedSuite = suiteName.trim().toLowerCase();
+    if (normalizedSuite) {
+        const bySuite = targets.find((t) => t.suiteName && t.suiteName.trim().toLowerCase() === normalizedSuite);
+        if (bySuite) return bySuite;
+    }
+
+    const normalizedTest = testName.trim().toLowerCase();
+    if (!normalizedTest) return undefined;
+
+    const exact = targets.find(
+        (t) =>
+            t.id.trim().toLowerCase() === normalizedTest ||
+            t.name.trim().toLowerCase() === normalizedTest,
+    );
+    if (exact) return exact;
+
+    let best: BenchmarkTargetDefinition | undefined;
+    let bestLength = 0;
+    for (const target of targets) {
+        const candidateName = target.name.trim().toLowerCase();
+        if (candidateName.length > bestLength && matchesWordBoundary(normalizedTest, candidateName)) {
+            best = target;
+            bestLength = candidateName.length;
+        }
+    }
+    return best;
+}
+
 /**
  * Maps suite run results into normalized per-target scores aligned with the benchmark definition.
+ * Computes `pass^k` per test (requiring `k` executed non-skipped trials; marking a target
+ * `incomplete` if any test ran fewer than `k` non-skipped trials) and averages across the
+ * target's tests. Also reports unmatched test names.
  */
 export function BuildTargetScoresFromSuiteResults(
     definition: BenchmarkDefinition,
     suiteResults: readonly TestSuiteRunResult[],
-): TargetScoreInput[] {
-    const targetsByName = new Map<string, BenchmarkDefinition['pillars'][number]['targets'][number]>();
-    for (const pillar of definition.pillars) {
-        for (const target of pillar.targets) {
-            targetsByName.set(target.name.trim().toLowerCase(), target);
-        }
-    }
+    requiredK: number = 1,
+): BuildTargetScoresResult {
+    const k = Math.max(1, Math.floor(requiredK));
+    const allTargets = definition.pillars.flatMap((p) => p.targets);
+    const grouped = new Map<string, TrialRecord[]>();
+    const unmatchedSet = new Set<string>();
 
-    const grouped = new Map<string, Array<{ score: number; passed: boolean; durationMs: number; cost: number; runId: string }>>();
     for (const suite of suiteResults) {
         for (const tr of suite.testResults) {
-            const normalizedName = tr.testName.trim().toLowerCase();
-            const matchedTarget = matchTarget(normalizedName, targetsByName);
-            if (!matchedTarget) continue;
+            if (tr.status === 'Skipped') continue;
+            const matchedTarget = MatchBenchmarkTarget(tr.testName, suite.suiteName, allTargets);
+            if (!matchedTarget) {
+                if (tr.testName.trim()) {
+                    unmatchedSet.add(tr.testName.trim());
+                }
+                continue;
+            }
             const list = grouped.get(matchedTarget.id) ?? [];
+            const testKey = tr.testId?.trim() || tr.testName.trim().toLowerCase();
             list.push({
+                testKey,
                 score: tr.score * 100,
                 passed: tr.status === 'Passed',
                 durationMs: tr.durationMs,
@@ -204,38 +343,60 @@ export function BuildTargetScoresFromSuiteResults(
         }
     }
 
-    const out: TargetScoreInput[] = [];
+    const targetScores: TargetScoreInput[] = [];
+    const incompleteTargets: string[] = [];
+
     for (const [targetId, trials] of grouped) {
         if (trials.length === 0) continue;
+
+        const byTest = new Map<string, TrialRecord[]>();
+        for (const trial of trials) {
+            const list = byTest.get(trial.testKey) ?? [];
+            list.push(trial);
+            byTest.set(trial.testKey, list);
+        }
+
+        let incomplete = false;
+        const perTestPassK: number[] = [];
+        for (const testTrials of byTest.values()) {
+            if (testTrials.length < k) {
+                incomplete = true;
+                perTestPassK.push(0);
+            } else {
+                const testPassed = testTrials.filter((t) => t.passed).length;
+                perTestPassK.push(computeSingleTestPassK(testPassed, testTrials.length, k));
+            }
+        }
+        if (incomplete) {
+            incompleteTargets.push(targetId);
+        }
+
         const avgScore = trials.reduce((acc, t) => acc + t.score, 0) / trials.length;
+        const avgPassK = perTestPassK.length > 0
+            ? perTestPassK.reduce((acc, v) => acc + v, 0) / perTestPassK.length
+            : 0;
         const passedCount = trials.filter((t) => t.passed).length;
-        const allPassed = passedCount === trials.length;
         const durations = trials.map((t) => t.durationMs);
-        out.push({
+
+        targetScores.push({
             targetId,
             score: avgScore,
-            passK: allPassed ? 100 : 0,
+            passK: avgPassK,
             latencyP50Ms: percentile(durations, 50),
             latencyP95Ms: percentile(durations, 95),
             totalCostUsd: trials.reduce((acc, t) => acc + t.cost, 0),
             trialsExecuted: trials.length,
             trialsPassed: passedCount,
+            ...(incomplete ? { incomplete: true } : {}),
             testRunIds: trials.map((t) => t.runId),
         });
     }
-    return out;
-}
 
-function matchTarget(
-    testNameLower: string,
-    targetsByName: Map<string, BenchmarkDefinition['pillars'][number]['targets'][number]>,
-): BenchmarkDefinition['pillars'][number]['targets'][number] | undefined {
-    const exact = targetsByName.get(testNameLower);
-    if (exact) return exact;
-    for (const [name, target] of targetsByName) {
-        if (testNameLower.includes(name)) return target;
-    }
-    return undefined;
+    return {
+        targetScores,
+        unmatchedTests: [...unmatchedSet].sort((a, b) => a.localeCompare(b)),
+        incompleteTargets,
+    };
 }
 
 /**
@@ -286,6 +447,9 @@ export function FormatComparisonReport(comparison: BenchmarkComparison): string 
         `  Delta:     ${sign}${comparison.headlineDeltaPoints.toFixed(2)} pts (max drop: ${comparison.maxHeadlineDropPoints} pts)`,
         `  Tier-1 Critical Regressions: ${comparison.tier1CriticalRegressions.length}`,
     ];
+    if (comparison.missingTargets && comparison.missingTargets.length > 0) {
+        lines.push(`  Missing Targets: ${comparison.missingTargets.join(', ')}`);
+    }
     if (comparison.failureReasons.length > 0) {
         lines.push('  Failures:');
         for (const reason of comparison.failureReasons) {
@@ -297,6 +461,7 @@ export function FormatComparisonReport(comparison: BenchmarkComparison): string 
 
 /**
  * Loads either a `BenchmarkRunArtifact` or a `Leaderboard` entry from a JSON file path.
+ * Never falls back to an unrelated configuration when `configSlug` is not found in a leaderboard.
  */
 export function LoadComparableRun(
     filePath: string,
@@ -306,13 +471,41 @@ export function LoadComparableRun(
         | BenchmarkRunArtifact
         | Leaderboard;
     if ('entries' in parsed) {
-        const entry = FindBaselineInLeaderboard(parsed, configSlug ?? '');
-        if (!entry) {
+        if (parsed.entries.length === 0) {
             throw new Error(`Leaderboard '${filePath}' contains no entries to compare against.`);
+        }
+        const slug = configSlug?.trim() ?? '';
+        if (!slug) {
+            throw new Error(`No baseline found for config '': specify --config-slug when comparing against a leaderboard.`);
+        }
+        const entry = FindBaselineInLeaderboard(parsed, slug);
+        if (!entry) {
+            throw new Error(`No baseline found for config '${slug}' in '${filePath}'.`);
         }
         return entry;
     }
     return parsed;
+}
+
+function collectCriticalTargetIds(definition: BenchmarkDefinition): string[] {
+    const ids: string[] = [];
+    for (const pillar of definition.pillars) {
+        for (const target of pillar.targets) {
+            if (target.critical || pillar.tier === 1) {
+                if (target.critical) {
+                    ids.push(target.id);
+                }
+            }
+        }
+    }
+    return ids;
+}
+
+function parseModelNameArray(raw: string | null): string[] {
+    if (!raw) return [];
+    const parsed = SafeJSONParse<unknown>(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
 }
 
 /**
@@ -347,6 +540,15 @@ export class MJBenchCommand {
             await engine.Config(false, user);
 
             const resolvedConfigs = await this.resolveAIConfigurations(configNames, repoRoot, user);
+            const judgeConfig = await this.resolveJudgeConfiguration(
+                options.JudgeConfig,
+                definition.judgeConfigName,
+                user,
+            );
+            const declaredModelsByConfig = await this.loadDeclaredModelsByConfig(
+                resolvedConfigs.map((c) => c.ID),
+                user,
+            );
             const matchingSuites = engine.TestSuites.filter((s) =>
                 s.Name.toLowerCase().startsWith(suitePrefix.toLowerCase()),
             );
@@ -355,6 +557,8 @@ export class MJBenchCommand {
             }
 
             const benchmarkRunId = `mjb-${Date.now()}`;
+            const writtenArtifacts: string[] = [];
+
             for (const cfg of resolvedConfigs) {
                 const suiteResults: TestSuiteRunResult[] = [];
                 for (const suite of matchingSuites) {
@@ -363,13 +567,16 @@ export class MJBenchCommand {
                         {
                             aiConfigurationId: cfg.ID,
                             aiConfigurationName: cfg.Name,
+                            ...(judgeConfig
+                                ? { judgeConfigurationId: judgeConfig.ID, judgeConfigurationName: judgeConfig.Name }
+                                : {}),
                             mjVersion,
                             gitSha,
                             benchmarkRunId,
                             repeatCountOverride: options.K,
                             budgetCapUSD: options.MaxCostUsd,
                             passAtKValues: [1, options.K],
-                            configOverride: options.TimeoutMs ? { maxExecutionTime: options.TimeoutMs } : undefined,
+                            configOverride: options.TimeoutMs ? { maxExecutionTimeMs: options.TimeoutMs } : undefined,
                         },
                         user,
                     );
@@ -377,10 +584,31 @@ export class MJBenchCommand {
                 }
 
                 if (!options.SkipExport) {
-                    const computed = ComputeBenchmarkIndices(
-                        definition,
-                        BuildTargetScoresFromSuiteResults(definition, suiteResults),
-                    );
+                    const mapped = BuildTargetScoresFromSuiteResults(definition, suiteResults, options.K);
+                    const computed = ComputeBenchmarkIndices(definition, mapped.targetScores);
+                    const resolvedModels = [...new Set(
+                        suiteResults.flatMap((s) => s.resolvedModels ?? []).map((m) => m.trim()).filter(Boolean),
+                    )];
+                    const declared = declaredModelsByConfig.get(cfg.ID.toLowerCase());
+                    const verification = VerifyBenchmarkConfigMatch({
+                        aiConfigurationName: cfg.Name,
+                        primaryModels: declared?.primaryModels,
+                        fallbackModels: declared?.fallbackModels,
+                        resolvedModels,
+                    });
+
+                    if (!verification.verified) {
+                        for (const warning of verification.warnings) {
+                            console.warn(`[MJ Bench WARNING] ${warning}`);
+                        }
+                    }
+                    if (mapped.unmatchedTests.length > 0) {
+                        console.warn(
+                            `[MJ Bench WARNING] ${mapped.unmatchedTests.length} unmatched test(s) for ${cfg.Name}: ${mapped.unmatchedTests.join(', ')}`,
+                        );
+                    }
+
+                    const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
                     const artifact: BenchmarkRunArtifact = {
                         schemaVersion: MJ_BENCH_SCHEMA_VERSION,
                         benchmarkRunId: `${benchmarkRunId}-${BuildBenchmarkConfigSlug(cfg.Name)}`,
@@ -391,7 +619,14 @@ export class MJBenchCommand {
                         configSlug: BuildBenchmarkConfigSlug(cfg.Name),
                         aiConfigurationId: cfg.ID,
                         aiConfigurationName: cfg.Name,
-                        judgeConfigName: definition.judgeConfigName,
+                        judgeConfigName: judgeConfig?.Name ?? definition.judgeConfigName,
+                        ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
+                        configMatchVerified: verification.verified,
+                        ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
+                        status: incompleteTargets.length === 0 ? computed.status : 'partial',
+                        coverageRatio: computed.coverageRatio,
+                        ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
+                        ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
                         kTrials: options.K,
                         suiteRunIds: suiteResults.map((s) => s.suiteRunId),
                         indices: computed.indices,
@@ -399,11 +634,22 @@ export class MJBenchCommand {
                         targetScores: computed.targetScores,
                     };
                     const exported = ExportBenchmarkRun(repoRoot, artifact);
-                    console.log(`Exported ${cfg.Name} -> ${exported.relativePath}`);
+                    writtenArtifacts.push(exported.relativePath);
+                    console.log(`Exported ${cfg.Name} -> ${exported.relativePath} (status=${artifact.status}, coverage=${(computed.coverageRatio * 100).toFixed(1)}%)`);
                 }
             }
 
-            if (!options.SkipExport) {
+            if (options.ManifestPath) {
+                const manifestAbs = path.resolve(options.ManifestPath);
+                fs.mkdirSync(path.dirname(manifestAbs), { recursive: true });
+                fs.writeFileSync(
+                    manifestAbs,
+                    `${JSON.stringify({ benchmarkRunId, artifacts: writtenArtifacts }, null, 2)}\n`,
+                    'utf8',
+                );
+            }
+
+            if (!options.SkipExport && !options.SkipLeaderboard) {
                 const regen = RegenerateLeaderboards(repoRoot);
                 console.log(FormatLeaderboardTable(regen.latest));
             }
@@ -415,7 +661,8 @@ export class MJBenchCommand {
 
     /**
      * Exports existing database benchmark suite runs carrying `aiConfigurationId`
-     * in `RunContextDetails` JSON into `mj-bench/runs/<mjVersion>/`.
+     * in `RunContextDetails` JSON, grouping by `(benchmarkRunId, aiConfigurationId)` so
+     * each matrix cell produces a single merged `BenchmarkRunArtifact` with derived `kTrials`.
      */
     public async Export(options: MJBenchExportOptions): Promise<number> {
         const repoRoot = ResolveBenchRepoRoot(options.OutputDir);
@@ -450,6 +697,19 @@ export class MJBenchCommand {
                 throw new Error(suiteRunsRes.ErrorMessage || 'Failed to query MJ: Test Suite Runs.');
             }
 
+            const groups = new Map<string, {
+                benchmarkRunId: string;
+                aiConfigurationId: string;
+                aiConfigurationName: string;
+                judgeConfigName: string;
+                mjVersion: string;
+                gitSha: string;
+                runDate: string;
+                suiteRunIds: string[];
+                resolvedModels: Set<string>;
+                suites: TestSuiteRunResult[];
+            }>();
+
             for (const suiteRun of suiteRunsRes.Results) {
                 const ctx = SafeJSONParse<RunContextDetails>(suiteRun.RunContextDetails ?? '');
                 if (!ctx?.aiConfigurationId || !ctx.aiConfigurationName) continue;
@@ -457,7 +717,7 @@ export class MJBenchCommand {
                 const testRunsRes = await rv.RunView<TestRunRow>(
                     {
                         EntityName: 'MJ: Test Runs',
-                        Fields: ['ID', 'TestSuiteRunID', 'Test', 'Status', 'Score', 'DurationSeconds', 'CostUSD', 'TargetType'],
+                        Fields: ['ID', 'TestID', 'TestSuiteRunID', 'Test', 'Status', 'Score', 'DurationSeconds', 'CostUSD', 'TargetType'],
                         ExtraFilter: `TestSuiteRunID='${EscapeSQLString(suiteRun.ID)}'`,
                         ResultType: 'simple',
                     },
@@ -480,7 +740,7 @@ export class MJBenchCommand {
                     completedAt: new Date(suiteRun.StartedAt ?? Date.now()),
                     testResults: testRunsRes.Results.map((r) => ({
                         testRunId: r.ID,
-                        testId: r.ID,
+                        testId: r.TestID ?? r.ID,
                         testName: r.Test ?? '',
                         status: (r.Status as TestSuiteRunResult['testResults'][number]['status']) ?? 'Failed',
                         score: r.Score ?? 0,
@@ -497,30 +757,82 @@ export class MJBenchCommand {
                     })),
                 };
 
-                const computed = ComputeBenchmarkIndices(
-                    definition,
-                    BuildTargetScoresFromSuiteResults(definition, [syntheticSuite]),
-                );
+                const runIdKey = ctx.benchmarkRunId ?? suiteRun.ID;
+                const groupKey = `${runIdKey}::${ctx.aiConfigurationId.toLowerCase()}`;
+                const runDateIso = new Date(suiteRun.StartedAt ?? Date.now()).toISOString();
+                let group = groups.get(groupKey);
+                if (!group) {
+                    group = {
+                        benchmarkRunId: `${runIdKey}-${BuildBenchmarkConfigSlug(ctx.aiConfigurationName)}`,
+                        aiConfigurationId: ctx.aiConfigurationId,
+                        aiConfigurationName: ctx.aiConfigurationName,
+                        judgeConfigName: ctx.judgeConfigurationName ?? definition.judgeConfigName,
+                        mjVersion: ctx.mjVersion ?? defaultMjVersion,
+                        gitSha: ctx.gitSha ?? ResolveBenchGitSha(),
+                        runDate: runDateIso,
+                        suiteRunIds: [],
+                        resolvedModels: new Set<string>(),
+                        suites: [],
+                    };
+                    groups.set(groupKey, group);
+                }
+                if (runDateIso.localeCompare(group.runDate) > 0) {
+                    group.runDate = runDateIso;
+                }
+                group.suiteRunIds.push(suiteRun.ID);
+                for (const m of ctx.resolvedModels ?? []) {
+                    if (m?.trim()) group.resolvedModels.add(m.trim());
+                }
+                group.suites.push(syntheticSuite);
+            }
+
+            const declaredByConfig = await this.loadDeclaredModelsByConfig(
+                [...new Set([...groups.values()].map((g) => g.aiConfigurationId))],
+                user,
+            );
+
+            for (const group of groups.values()) {
+                const derivedK = DeriveKTrialCount(group.suites);
+                const mapped = BuildTargetScoresFromSuiteResults(definition, group.suites, derivedK);
+                const computed = ComputeBenchmarkIndices(definition, mapped.targetScores);
+                const resolvedModels = [...group.resolvedModels];
+                const declared = declaredByConfig.get(group.aiConfigurationId.toLowerCase());
+                const verification = VerifyBenchmarkConfigMatch({
+                    aiConfigurationName: group.aiConfigurationName,
+                    primaryModels: declared?.primaryModels,
+                    fallbackModels: declared?.fallbackModels,
+                    resolvedModels,
+                });
+                const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
+
                 const artifact: BenchmarkRunArtifact = {
                     schemaVersion: MJ_BENCH_SCHEMA_VERSION,
-                    benchmarkRunId: ctx.benchmarkRunId ?? suiteRun.ID,
+                    benchmarkRunId: group.benchmarkRunId,
                     benchmarkVersion: definition.benchmarkVersion,
-                    mjVersion: ctx.mjVersion ?? defaultMjVersion,
-                    gitSha: ctx.gitSha ?? ResolveBenchGitSha(),
-                    runDate: new Date(suiteRun.StartedAt ?? Date.now()).toISOString(),
-                    configSlug: BuildBenchmarkConfigSlug(ctx.aiConfigurationName),
-                    aiConfigurationId: ctx.aiConfigurationId,
-                    aiConfigurationName: ctx.aiConfigurationName,
-                    judgeConfigName: definition.judgeConfigName,
-                    ...(ctx.resolvedModels ? { resolvedModels: ctx.resolvedModels } : {}),
-                    kTrials: 1,
-                    suiteRunIds: [suiteRun.ID],
+                    mjVersion: group.mjVersion,
+                    gitSha: group.gitSha,
+                    runDate: group.runDate,
+                    configSlug: BuildBenchmarkConfigSlug(group.aiConfigurationName),
+                    aiConfigurationId: group.aiConfigurationId,
+                    aiConfigurationName: group.aiConfigurationName,
+                    judgeConfigName: group.judgeConfigName,
+                    ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
+                    configMatchVerified: verification.verified,
+                    ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
+                    status: incompleteTargets.length === 0 ? computed.status : 'partial',
+                    coverageRatio: computed.coverageRatio,
+                    ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
+                    ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
+                    kTrials: derivedK,
+                    suiteRunIds: group.suiteRunIds,
                     indices: computed.indices,
                     pillarScores: computed.pillarScores,
                     targetScores: computed.targetScores,
                 };
                 const exported = ExportBenchmarkRun(repoRoot, artifact);
-                console.log(`Exported ${suiteRun.ID} -> ${exported.relativePath}`);
+                console.log(
+                    `Exported ${group.aiConfigurationName} (${group.suiteRunIds.length} suite run(s), k=${derivedK}) -> ${exported.relativePath}`,
+                );
                 exportedCount += 1;
             }
 
@@ -538,7 +850,7 @@ export class MJBenchCommand {
      */
     public Leaderboard(options: MJBenchLeaderboardOptions): Leaderboard {
         const repoRoot = ResolveBenchRepoRoot(options.OutputDir);
-        const result = RegenerateLeaderboards(repoRoot);
+        const result = RegenerateLeaderboards(repoRoot, undefined, { includePartial: options.IncludePartial });
         if (options.Format === 'json') {
             console.log(JSON.stringify(result.latest, null, 2));
         } else {
@@ -558,7 +870,8 @@ export class MJBenchCommand {
 
         const candidate = LoadComparableRun(options.Candidate, options.ConfigSlug);
         const baseline = LoadComparableRun(options.Baseline, options.ConfigSlug ?? candidate.configSlug);
-        const comparison = CompareBenchmarkRuns(baseline, candidate, definition.thresholds);
+        const criticalTargetIds = collectCriticalTargetIds(definition);
+        const comparison = CompareBenchmarkRuns(baseline, candidate, definition.thresholds, { criticalTargetIds });
 
         if (options.Format === 'json') {
             console.log(JSON.stringify(comparison, null, 2));
@@ -580,7 +893,7 @@ export class MJBenchCommand {
         const totalTargets = definition.pillars.reduce((sum, p) => sum + p.targets.length, 0);
         return [
             `MJ Bench Dry Run — ${definition.name} (v${definition.benchmarkVersion})`,
-            `  Judge Config:  ${definition.judgeConfigName}`,
+            `  Judge Config:  ${options.JudgeConfig ?? definition.judgeConfigName}`,
             `  MJ Version:    ${mjVersion}`,
             `  Git SHA:       ${gitSha.slice(0, 7)}`,
             `  Suite Prefix:  ${suitePrefix}`,
@@ -589,7 +902,77 @@ export class MJBenchCommand {
             ...(options.MaxCostUsd !== undefined ? [`  Max Cost USD:  $${options.MaxCostUsd.toFixed(2)}`] : []),
             ...(options.TimeoutMs !== undefined ? [`  Timeout (ms):  ${options.TimeoutMs}`] : []),
             `  Skip Export:   ${Boolean(options.SkipExport)}`,
+            `  Skip Board:    ${Boolean(options.SkipLeaderboard)}`,
         ].join('\n');
+    }
+
+    private async resolveJudgeConfiguration(
+        explicitJudgeName: string | undefined,
+        defaultJudgeName: string,
+        user: UserInfo,
+    ): Promise<AIConfigRow | null> {
+        const nameToLookup = explicitJudgeName?.trim() || defaultJudgeName.trim();
+        if (!nameToLookup) return null;
+
+        const provider = GetMJProvider();
+        const rv = RunView.FromMetadataProvider(provider);
+        const res = await rv.RunView<AIConfigRow>(
+            {
+                EntityName: 'MJ: AI Configurations',
+                Fields: ['ID', 'Name', 'Status'],
+                ExtraFilter: `Name='${EscapeSQLString(nameToLookup)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        if (!res.Success) {
+            throw new Error(res.ErrorMessage || `Failed to query MJ: AI Configurations for judge '${nameToLookup}'.`);
+        }
+        const row = res.Results?.[0] ?? null;
+        if (!row) {
+            if (explicitJudgeName?.trim()) {
+                throw new Error(`Judge configuration '${explicitJudgeName.trim()}' not found in MJ: AI Configurations.`);
+            }
+            console.warn(`[MJ Bench WARNING] Default judge configuration '${nameToLookup}' not found in MJ: AI Configurations; judges will use prompt defaults.`);
+            return null;
+        }
+        return row;
+    }
+
+    private async loadDeclaredModelsByConfig(
+        configIds: readonly string[],
+        user: UserInfo,
+    ): Promise<Map<string, { primaryModels: string[]; fallbackModels: string[] }>> {
+        const map = new Map<string, { primaryModels: string[]; fallbackModels: string[] }>();
+        const uniqueIds = [...new Set(configIds.map((id) => id.trim()).filter(Boolean))];
+        if (uniqueIds.length === 0) return map;
+
+        const provider = GetMJProvider();
+        const rv = RunView.FromMetadataProvider(provider);
+        const quoted = uniqueIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        const res = await rv.RunView<AIConfigParamRow>(
+            {
+                EntityName: 'MJ: AI Configuration Params',
+                Fields: ['ConfigurationID', 'Name', 'Value'],
+                ExtraFilter: `ConfigurationID IN (${quoted}) AND Name IN ('MJBench.PrimaryModels', 'PreferredModelNames', 'MJBench.FallbackModels')`,
+                ResultType: 'simple',
+            },
+            user,
+        );
+        if (!res.Success) return map;
+
+        for (const row of res.Results) {
+            const key = row.ConfigurationID.toLowerCase();
+            const entry = map.get(key) ?? { primaryModels: [], fallbackModels: [] };
+            if (row.Name === 'MJBench.FallbackModels') {
+                entry.fallbackModels = parseModelNameArray(row.Value);
+            } else if (entry.primaryModels.length === 0) {
+                entry.primaryModels = parseModelNameArray(row.Value);
+            }
+            map.set(key, entry);
+        }
+        return map;
     }
 
     private async resolveAIConfigurations(

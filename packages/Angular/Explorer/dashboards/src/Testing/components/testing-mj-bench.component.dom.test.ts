@@ -180,6 +180,60 @@ describe('TestingMJBenchComponent (DOM) & pixel regression guards', () => {
     expect(fixture.componentInstance.TrendMetric).toBe('reliabilityPassK');
   });
 
+  it('shows live unexported DB runs honestly without inventing zero indices or Pareto ranks', () => {
+    TestBed.configureTestingModule({
+      declarations: [TestingMJBenchComponent],
+      imports: [CommonModule, FormsModule, StubLoading, StubEmptyState, StubAlert, StubMJButton],
+    });
+    const fixture = TestBed.createComponent(TestingMJBenchComponent);
+    fixture.componentInstance.LiveDbRuns = [
+      {
+        SuiteRunId: 'sr-live-1',
+        SuiteName: 'MJ Bench Flagship',
+        AiConfigurationName: 'MJ Bench: Claude Frontier',
+        MjVersion: '6.2.0',
+        Status: 'Completed',
+        StartedAt: '2026-12-22T12:00:00Z',
+        PassedTests: 4,
+        FailedTests: 1,
+        TotalTests: 5,
+        TotalCostUsd: 0.425,
+      },
+    ];
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[data-testid="mj-bench-leaderboard-table"]')).toBeNull();
+    const liveTable = fixture.nativeElement.querySelector('[data-testid="mj-bench-live-runs-table"]') as HTMLElement;
+    expect(liveTable).not.toBeNull();
+    expect(liveTable.textContent).toContain('MJ Bench: Claude Frontier');
+    expect(liveTable.textContent).toContain('4/5');
+    expect(liveTable.textContent).toContain('$0.425');
+    expect(liveTable.textContent).toContain('Not yet exported');
+    expect(liveTable.textContent).not.toContain('Rank 1');
+  });
+
+  it('sorts MJ versions semantically on the regression trendline (6.10.0 after 6.2.0)', () => {
+    TestBed.configureTestingModule({
+      declarations: [TestingMJBenchComponent],
+      imports: [CommonModule, FormsModule, StubLoading, StubEmptyState, StubAlert, StubMJButton],
+    });
+    const fixture = TestBed.createComponent(TestingMJBenchComponent);
+    const lb = makeLeaderboard();
+    fixture.componentInstance.LeaderboardPayload = lb;
+    fixture.componentInstance.HistoryPayload = {
+      version: '1.0.0',
+      generatedAt: '2026-12-22T12:00:00Z',
+      latestMjVersion: '6.10.0',
+      entries: [
+        { ...lb.entries[0], benchmarkRunId: 'r-610', mjVersion: '6.10.0', intelligenceIndex: 93 },
+        { ...lb.entries[0], benchmarkRunId: 'r-62', mjVersion: '6.2.0', intelligenceIndex: 90 },
+        { ...lb.entries[0], benchmarkRunId: 'r-61', mjVersion: '6.1.0', intelligenceIndex: 88 },
+      ],
+    };
+    fixture.detectChanges();
+    expect(fixture.componentInstance.TrendVersions).toEqual(['6.1.0', '6.2.0', '6.10.0']);
+  });
+
   it('preserves CSS pixel fixes for Eval Architect drawer clearance and Runs Evaluation pill clipping', () => {
     const drawerCss = fs.readFileSync(
       path.resolve(__dirname, '../testing-dashboard.component.css'),

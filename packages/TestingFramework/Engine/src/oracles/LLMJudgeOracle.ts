@@ -8,6 +8,7 @@ import { BuildJudgeTrace, ReadJudgeCriteria, ReadJudgeTimeoutMS } from './judge-
 import { InlineOracleResult, InlineVersion, ScoreInline } from './inline-rubric';
 import { OracleInput, OracleConfig, OracleResult } from '../types';
 import { Metadata } from '@memberjunction/core';
+import type { AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     BuildSubjectMessage, DEFAULT_RUBRIC_JUDGE_PROMPT, PromptData, ProviderPromptService, RenderCriteriaText,
@@ -124,7 +125,10 @@ export class LLMJudgeOracle implements IOracle {
             if (!provider) {
                 return this.failed('No metadata provider is available to run the judge prompt.');
             }
-            const prompts = ProviderPromptService(provider, input.contextUser);
+            const scope: AIPromptExecutionScope | undefined = input.judgeConfigurationId
+                ? { contextUser: input.contextUser, configurationId: input.judgeConfigurationId }
+                : undefined;
+            const prompts = ProviderPromptService(provider, input.contextUser, scope);
             const criteriaData = await RenderCriteriaText(version, prompts, { Name: RUBRIC_CRITERION_PROMPT });
             const judgeName = typeof config.judgePrompt === 'string' && config.judgePrompt.trim() ? config.judgePrompt.trim() : DEFAULT_RUBRIC_JUDGE_PROMPT;
             const result = await prompts.Run({

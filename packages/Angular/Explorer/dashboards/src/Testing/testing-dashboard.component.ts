@@ -207,7 +207,6 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
   // Unified workbench persisted preferences & filters (strictly UserInfoEngine.Instance)
   public WorkbenchPrefs: TestingWorkbenchPrefs = CreateDefaultWorkbenchPrefs();
   public WorkbenchFilters: TestingWorkbenchFilters = CreateDefaultWorkbenchFilters();
-  public PrefsSyncLabel = 'Saved via UserInfoEngine';
 
   // Worksurface state (loaded from real RunView / RouteOperation calls — zero placeholder rows)
   public EvidenceView: 'tape' | 'diff' | 'promote' = 'tape';
@@ -466,7 +465,6 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     this.persistWorkbenchPrefs();
     SaveTestingWorkbenchFilters(this.WorkbenchFilters);
     this.OnTabChange('dashboard');
-    this.PrefsSyncLabel = 'Layout reset · UserInfoEngine';
     this.cdr.markForCheck();
   }
 
@@ -603,7 +601,6 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
     }
     this.WorkbenchFilters.Calibration.Threshold = Math.max(0, Math.min(1, threshold));
     SaveTestingWorkbenchFilters(this.WorkbenchFilters);
-    this.PrefsSyncLabel = 'Saved via UserInfoEngine';
     this.cdr.markForCheck();
   }
 
@@ -740,7 +737,6 @@ export class TestingDashboardComponent extends BaseDashboard implements AfterVie
 
   private persistWorkbenchPrefs(): void {
     SaveTestingWorkbenchPrefs(this.WorkbenchPrefs);
-    this.PrefsSyncLabel = 'Saved via UserInfoEngine';
   }
 
   /** @deprecated Use {@link OnTabChange}. */

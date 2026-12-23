@@ -163,6 +163,7 @@ export class PromptEvalDriver extends BaseTestDriver {
         const oracleResults = await this.runOracles(config, actualOutput, result, expected, context);
 
         const passedChecks = oracleResults.filter((r) => r.passed).length;
+        const resolvedModel = result.promptRun?.Model?.trim() || result.modelInfo?.modelName?.trim();
         return {
             targetType: 'AI Prompt',
             targetLogEntityId: this.getPromptRunsEntityId() ?? undefined,
@@ -177,7 +178,8 @@ export class PromptEvalDriver extends BaseTestDriver {
             expectedOutput: expected,
             actualOutput,
             totalCost: result.promptRun?.TotalCost ?? 0,
-            durationMs
+            durationMs,
+            ...(resolvedModel ? { resolvedModels: [resolvedModel] } : {})
         };
     }
 
@@ -231,7 +233,7 @@ export class PromptEvalDriver extends BaseTestDriver {
             configurationId: context.options.aiConfigurationId ?? config.configurationId,
             effortLevel: config.effortLevel,
             systemPromptOverride: config.systemPromptOverride,
-            timeoutMS: this.getEffectiveTimeout(context.test, config)
+            timeoutMS: this.getEffectiveTimeout(context.test, config, context.options.configOverride)
         };
         if (config.modelId || config.vendorId) {
             built.override = { modelId: config.modelId, vendorId: config.vendorId };
@@ -287,7 +289,7 @@ export class PromptEvalDriver extends BaseTestDriver {
         } as ExecuteAgentParams);
 
         params.TestRunID = context.testRun?.ID;
-        params.timeoutMS = this.getEffectiveTimeout(context.test, config);
+        params.timeoutMS = this.getEffectiveTimeout(context.test, config, context.options.configOverride);
         if (config.systemPromptOverride) {
             params.systemPromptOverride = config.systemPromptOverride;
         }
@@ -459,7 +461,8 @@ export class PromptEvalDriver extends BaseTestDriver {
                 expectedOutput: expected,
                 actualOutput,
                 targetEntity: result.promptRun,
-                contextUser: context.contextUser
+                contextUser: context.contextUser,
+                judgeConfigurationId: context.options.judgeConfigurationId,
             };
             try {
                 results.push(await oracle.evaluate(oracleInput, oracleConfig.config ?? {}));

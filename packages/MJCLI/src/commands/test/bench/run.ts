@@ -16,6 +16,7 @@ export default class TestBenchRun extends Command {
     k: Flags.integer({
       description: 'Number of trials per target for pass^k reliability',
       default: 3,
+      min: 1,
     }),
     definition: Flags.string({
       description: 'Path to benchmark definition manifest JSON (default: mj-bench/definitions/mj-bench-v1.0.json)',
@@ -37,9 +38,19 @@ export default class TestBenchRun extends Command {
       description: 'Prefix used to discover MJ Bench test suites in the database',
       default: 'MJ Bench',
     }),
+    'judge-config': Flags.string({
+      description: 'AI configuration name for judge oracles (defaults to definition judgeConfigName)',
+    }),
     'skip-export': Flags.boolean({
       description: 'Skip writing canonical run JSONs and regenerating leaderboards',
       default: false,
+    }),
+    'skip-leaderboard': Flags.boolean({
+      description: 'Export run JSON artifacts without regenerating leaderboard/{latest,history}.json',
+      default: false,
+    }),
+    manifest: Flags.string({
+      description: 'Write a JSON manifest listing every run artifact exported by this invocation',
     }),
     'mj-version': Flags.string({
       description: 'Override MemberJunction version stamped into exported run artifacts',
@@ -70,7 +81,10 @@ export default class TestBenchRun extends Command {
         TimeoutMs: flags['timeout-ms'],
         MaxCostUsd: parsedMaxCost,
         SuitePrefix: flags['suite-prefix'],
+        JudgeConfig: flags['judge-config'],
         SkipExport: flags['skip-export'],
+        SkipLeaderboard: flags['skip-leaderboard'],
+        ManifestPath: flags.manifest,
         MjVersion: flags['mj-version'],
         GitSha: flags['git-sha'],
       });

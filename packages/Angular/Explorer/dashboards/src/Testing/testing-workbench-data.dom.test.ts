@@ -588,11 +588,9 @@ describe('TestingDashboardComponent wiring, bindings, deep-links, PR-1, PR-2, PR
     const comp = Object.assign(Object.create(TestingDashboardComponent.prototype) as TestingDashboardComponent, {
       cdr,
       WorkbenchFilters: CreateDefaultWorkbenchFilters(),
-      PrefsSyncLabel: '',
     });
     comp.OnCalibrationThresholdChange(0.82);
     expect(comp.WorkbenchFilters.Calibration.Threshold).toBe(0.82);
-    expect(comp.PrefsSyncLabel).toBe('Saved via UserInfoEngine');
     const restored = LoadTestingWorkbenchFilters();
     expect(restored.Calibration.Threshold).toBe(0.82);
   });

@@ -4,7 +4,7 @@
  */
 
 import { UserInfo, Metadata, EntityInfo, IMetadataProvider, RunView } from '@memberjunction/core';
-import { MJLruCache, RegisterClass, SafeJSONParse } from '@memberjunction/global';
+import { EscapeSQLString, MJLruCache, RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessage } from '@memberjunction/ai';
@@ -409,6 +409,11 @@ export class AgentEvalDriver extends BaseTestDriver {
             }, 0);
             const totalCost = turnCost + externalCost + oracleCost;
             const durationMs = turnResults.reduce((sum, tr) => sum + (tr.durationMs || 0), 0);
+            const resolvedModels = await this.collectResolvedModelsFromAgentRuns(
+                agentRuns.map(ar => ar.ID),
+                context.contextUser,
+                context.provider ?? this.Provider ?? undefined
+            );
 
             // Build result
             const result: DriverExecutionResult = {
@@ -430,7 +435,8 @@ export class AgentEvalDriver extends BaseTestDriver {
                 // Multi-turn specific fields
                 totalTurns: isMultiTurn ? turns.length : undefined,
                 turnResults: isMultiTurn ? turnResults : undefined,
-                allAgentRunIds: isMultiTurn ? agentRuns.map(ar => ar.ID) : undefined
+                allAgentRunIds: isMultiTurn ? agentRuns.map(ar => ar.ID) : undefined,
+                ...(resolvedModels.length > 0 ? { resolvedModels } : {})
             };
 
             this.logToTestRun(context, 'info', `Agent evaluation completed: ${status} (Score: ${score})`);
@@ -604,9 +610,9 @@ export class AgentEvalDriver extends BaseTestDriver {
         const agentRuns: MJAIAgentRunEntity[] = [];
         const turnResults: TurnResult[] = [];
 
-        // Get effective timeout using priority: config JSON > entity field > default
+        // Get effective timeout using priority: runtime configOverride > config JSON > entity field > default
         const config = this.parseConfig<AgentEvalConfig>(test);
-        const effectiveTimeout = this.getEffectiveTimeout(test, config);
+        const effectiveTimeout = this.getEffectiveTimeout(test, config, context.options.configOverride);
 
         // Create AbortController for cancellation
         const abortController = new AbortController();
@@ -1198,6 +1204,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     contextUser: context.contextUser,
                     testRunId: context.testRun.ID,
                     provider: context.provider ?? this.Provider ?? undefined,
+                    judgeConfigurationId: context.options.judgeConfigurationId,
                     judgeEvidence,
                 };
 
@@ -1263,6 +1270,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     contextUser: context.contextUser,
                     testRunId: context.testRun.ID,
                     provider: context.provider ?? this.Provider ?? undefined,
+                    judgeConfigurationId: context.options.judgeConfigurationId,
                     judgeEvidence,
                 };
 
@@ -1303,6 +1311,55 @@ export class AgentEvalDriver extends BaseTestDriver {
      * Never throws; a failure is logged and judging proceeds on the bare output.
      * @private
      */
+    /**
+     * Collects unique executed model names for the given agent runs by walking
+     * `MJ: AI Agent Run Steps` (`StepType IN ('Prompt', 'Compaction', 'Tool')`) to
+     * `MJ: AI Prompt Runs`. Best-effort so unit-test mocks without RunView stay safe.
+     */
+    private async collectResolvedModelsFromAgentRuns(
+        agentRunIds: readonly string[],
+        contextUser: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<string[]> {
+        const cleanIds = agentRunIds.map(id => id?.trim()).filter((id): id is string => Boolean(id));
+        if (cleanIds.length === 0) return [];
+        const viewProvider = provider ?? this.Provider;
+        if (!viewProvider || typeof (viewProvider as { RunView?: unknown }).RunView !== 'function') {
+            return [];
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(viewProvider);
+            const inList = cleanIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+            const stepsRes = await rv.RunView<{ StepType: string | null; TargetLogID: string | null }>({
+                EntityName: 'MJ: AI Agent Run Steps',
+                Fields: ['StepType', 'TargetLogID'],
+                ExtraFilter: `AgentRunID IN (${inList}) AND StepType IN ('Prompt', 'Compaction', 'Tool')`,
+                ResultType: 'simple',
+            }, contextUser);
+            if (!stepsRes.Success || !stepsRes.Results?.length) return [];
+
+            const promptRunIds = [...new Set(
+                stepsRes.Results.map(s => s.TargetLogID?.trim()).filter((id): id is string => Boolean(id))
+            )];
+            if (promptRunIds.length === 0) return [];
+
+            const prInList = promptRunIds.map(id => `'${EscapeSQLString(id)}'`).join(',');
+            const prRes = await rv.RunView<{ Model: string | null }>({
+                EntityName: 'MJ: AI Prompt Runs',
+                Fields: ['Model'],
+                ExtraFilter: `ID IN (${prInList})`,
+                ResultType: 'simple',
+            }, contextUser);
+            if (!prRes.Success || !prRes.Results?.length) return [];
+
+            return [...new Set(
+                prRes.Results.map(r => r.Model?.trim()).filter((m): m is string => Boolean(m))
+            )];
+        } catch {
+            return [];
+        }
+    }
+
     private async buildJudgeEvidence(
         config: AgentEvalConfig,
         turnResult: TurnResult | undefined,

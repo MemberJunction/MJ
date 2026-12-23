@@ -94,6 +94,7 @@ export interface TargetScore {
   totalCostUsd: number;
   trialsExecuted: number;
   trialsPassed: number;
+  incomplete?: boolean;
   testRunIds?: string[];
 }
 
@@ -110,6 +111,12 @@ export interface BenchmarkRunArtifact {
   aiConfigurationName: string;
   judgeConfigName: string;
   resolvedModels?: string[];
+  configMatchVerified?: boolean;
+  configMatchWarnings?: string[];
+  status?: 'complete' | 'partial';
+  coverageRatio?: number;
+  unmatchedTests?: string[];
+  incompleteTargets?: string[];
   kTrials: number;
   suiteRunIds?: string[];
   indices: BenchmarkIndices;
@@ -128,6 +135,9 @@ export interface LeaderboardEntry {
   gitSha: string;
   runDate: string;
   runPath?: string;
+  status?: 'complete' | 'partial';
+  coverageRatio?: number;
+  configMatchVerified?: boolean;
   intelligenceIndex: number;
   reliabilityPassK: number;
   latencyP50Ms: number;
@@ -178,6 +188,7 @@ export interface BenchmarkComparison {
   maxHeadlineDropPoints: number;
   failOnTier1Critical: boolean;
   tier1CriticalRegressions: BenchmarkTargetDelta[];
+  missingTargets?: string[];
   perTargetDeltas: BenchmarkTargetDelta[];
   failureReasons: string[];
   passed: boolean;

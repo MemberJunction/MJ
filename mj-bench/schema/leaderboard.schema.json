@@ -45,6 +45,9 @@
           "gitSha": { "type": "string" },
           "runDate": { "type": "string" },
           "runPath": { "type": "string" },
+          "status": { "type": "string", "enum": ["complete", "partial"] },
+          "coverageRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+          "configMatchVerified": { "type": "boolean" },
           "intelligenceIndex": { "type": "number", "minimum": 0, "maximum": 100 },
           "reliabilityPassK": { "type": "number", "minimum": 0, "maximum": 100 },
           "latencyP50Ms": { "type": "number", "minimum": 0 },
@@ -90,7 +93,8 @@
                 "latencyP95Ms": { "type": "number" },
                 "totalCostUsd": { "type": "number" },
                 "trialsExecuted": { "type": "integer" },
-                "trialsPassed": { "type": "integer" }
+                "trialsPassed": { "type": "integer" },
+                "incomplete": { "type": "boolean" }
               }
             }
           }

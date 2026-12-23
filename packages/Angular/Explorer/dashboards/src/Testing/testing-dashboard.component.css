@@ -19,23 +19,6 @@
   flex-wrap: wrap;
 }
 
-.uie-sync-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: var(--mj-text-secondary);
-  background: var(--mj-bg-surface-card);
-  border: 1px solid var(--mj-border-default);
-}
-
-.uie-sync-pill i {
-  color: var(--mj-status-success);
-  font-size: 10px;
-}
-
 .workbench-actions {
   display: flex;
   align-items: center;

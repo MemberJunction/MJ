@@ -48,12 +48,49 @@ export interface MJBenchTrendSeries {
   Polyline: string;
 }
 
+export interface MJBenchLiveDbRun {
+  SuiteRunId: string;
+  SuiteName: string;
+  AiConfigurationName: string;
+  MjVersion: string;
+  Status: string;
+  StartedAt: string;
+  PassedTests: number;
+  FailedTests: number;
+  TotalTests: number;
+  TotalCostUsd: number | null;
+}
+
 interface DBSuiteRunRow {
   ID: string;
   SuiteID: string;
   Suite: string | null;
+  Status: string | null;
   StartedAt: string | Date | null;
+  PassedTests: number | null;
+  FailedTests: number | null;
+  TotalTests: number | null;
+  TotalCostUSD: number | null;
   RunContextDetails: string | null;
+}
+
+function parseSemverParts(version: string): number[] {
+  const clean = version.trim().replace(/^v/i, '').split('-')[0];
+  return clean.split('.').map((part) => {
+    const parsed = Number.parseInt(part, 10);
+    return Number.isFinite(parsed) ? parsed : 0;
+  });
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
 }
 
 const CHART_WIDTH = 640; // ViewBox width for the MJ Version regression SVG trendline
@@ -110,7 +147,7 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
 
   public IsLoading = false;
   public LoadError: string | null = null;
-  public LiveDbEntries: LeaderboardEntry[] = [];
+  public LiveDbRuns: MJBenchLiveDbRun[] = [];
   public SortColumn: MJBenchSortColumn = 'rank';
   public SortDirection: 'asc' | 'desc' = 'asc';
   public SelectedPillar = 'all';
@@ -139,7 +176,7 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
     if (this._leaderboardPayload && this._leaderboardPayload.entries.length > 0) {
       return this._leaderboardPayload.entries;
     }
-    return this.LiveDbEntries;
+    return [];
   }
 
   public get EffectiveHistoryEntries(): LeaderboardEntry[] {
@@ -153,8 +190,8 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
     if (this._leaderboardPayload && this._leaderboardPayload.entries.length > 0) {
       return `mj-bench leaderboard v${this._leaderboardPayload.version}`;
     }
-    if (this.LiveDbEntries.length > 0) {
-      return 'Live DB benchmark runs';
+    if (this.LiveDbRuns.length > 0) {
+      return 'Live DB runs · not yet exported';
     }
     return 'No runs loaded';
   }
@@ -170,7 +207,7 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const res = await rv.RunView<DBSuiteRunRow>({
         EntityName: 'MJ: Test Suite Runs',
-        Fields: ['ID', 'SuiteID', 'Suite', 'StartedAt', 'RunContextDetails'],
+        Fields: ['ID', 'SuiteID', 'Suite', 'Status', 'StartedAt', 'PassedTests', 'FailedTests', 'TotalTests', 'TotalCostUSD', 'RunContextDetails'],
         ExtraFilter: "RunContextDetails LIKE '%aiConfigurationId%'",
         OrderBy: 'StartedAt DESC',
         MaxRows: 100,
@@ -180,7 +217,7 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
         this.LoadError = res.ErrorMessage || 'Could not load benchmark suite runs.';
         return;
       }
-      this.LiveDbEntries = this.buildEntriesFromDbRows(res.Results ?? []);
+      this.LiveDbRuns = this.buildLiveDbRuns(res.Results ?? []);
       this.recomputeViewModels();
     } catch (error) {
       this.LoadError = error instanceof Error ? error.message : 'Failed to load live benchmark runs.';
@@ -286,35 +323,25 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
     return CHART_PAD_X + (innerWidth * index) / (this.TrendVersions.length - 1);
   }
 
-  private buildEntriesFromDbRows(rows: readonly DBSuiteRunRow[]): LeaderboardEntry[] {
-    const seen = new Map<string, LeaderboardEntry>();
+  private buildLiveDbRuns(rows: readonly DBSuiteRunRow[]): MJBenchLiveDbRun[] {
+    const out: MJBenchLiveDbRun[] = [];
     for (const row of rows) {
       const ctx = SafeJSONParse<RunContextDetails>(row.RunContextDetails ?? '');
       if (!ctx?.aiConfigurationId || !ctx.aiConfigurationName) continue;
-      const slug = ctx.aiConfigurationName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      if (seen.has(slug)) continue;
-      seen.set(slug, {
-        rank: seen.size + 1,
-        benchmarkRunId: ctx.benchmarkRunId ?? row.ID,
-        configSlug: slug,
-        aiConfigurationId: ctx.aiConfigurationId,
-        aiConfigurationName: ctx.aiConfigurationName,
-        mjVersion: ctx.mjVersion ?? 'live-db',
-        gitSha: ctx.gitSha ?? '0000000',
-        runDate: new Date(row.StartedAt ?? Date.now()).toISOString(),
-        intelligenceIndex: 0,
-        reliabilityPassK: 0,
-        latencyP50Ms: 0,
-        latencyP95Ms: 0,
-        totalCostUsd: 0,
-        valueScore: 0,
-        paretoOptimal: false,
-        paretoRank: 1,
-        pillarScores: [],
-        targetScores: [],
+      out.push({
+        SuiteRunId: row.ID,
+        SuiteName: row.Suite ?? 'Unknown Suite',
+        AiConfigurationName: ctx.aiConfigurationName,
+        MjVersion: ctx.mjVersion ?? '—',
+        Status: row.Status ?? 'Unknown',
+        StartedAt: new Date(row.StartedAt ?? Date.now()).toISOString(),
+        PassedTests: row.PassedTests ?? 0,
+        FailedTests: row.FailedTests ?? 0,
+        TotalTests: row.TotalTests ?? 0,
+        TotalCostUsd: typeof row.TotalCostUSD === 'number' && Number.isFinite(row.TotalCostUSD) ? row.TotalCostUSD : null,
       });
     }
-    return [...seen.values()];
+    return out;
   }
 
   private recomputeViewModels(): void {
@@ -385,7 +412,7 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
 
   private recomputeTrendline(): void {
     const history = this.EffectiveHistoryEntries;
-    const versions = [...new Set(history.map((e) => e.mjVersion))].sort();
+    const versions = [...new Set(history.map((e) => e.mjVersion))].sort(compareSemver);
     this.TrendVersions = versions;
     if (versions.length === 0) {
       this.TrendSeries = [];

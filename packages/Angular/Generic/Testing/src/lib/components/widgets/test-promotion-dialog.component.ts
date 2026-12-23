@@ -374,7 +374,7 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
       if (typeof parsed.DefaultWeight === 'number' && Number.isFinite(parsed.DefaultWeight) && parsed.DefaultWeight > 0) {
         this.SelectedWeight = parsed.DefaultWeight;
       }
-      this.PrefsStatusLabel = 'Prefs loaded via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences loaded';
     } catch {
       // Ignore malformed stored preferences and retain defaults.
     }
@@ -392,7 +392,7 @@ export class TestPromotionDialogComponent extends BaseAngularComponent implement
         TEST_PROMOTION_DIALOG_PREFS_KEY,
         JSON.stringify(payload),
       );
-      this.PrefsStatusLabel = 'Saved via UserInfoEngine';
+      this.PrefsStatusLabel = 'Preferences saved';
     } catch {
       // Keep UI responsive when settings storage is unavailable in isolated contexts.
     }

@@ -24,7 +24,8 @@ import {
 import {
   MJGlobal,
   UUIDsEqual,
-  NormalizeUUID
+  NormalizeUUID,
+  SafeJSONParse
 } from '@memberjunction/global';
 import {
   MJAIPromptModelEntity,
@@ -824,11 +825,21 @@ export abstract class BaseModelRunner {
     return candidates;
   }
 
+  /** Priority base for configuration-declared primary models (e.g. `MJBench.PrimaryModels`). */
+  private static readonly CONFIG_PRIMARY_MODEL_PRIORITY_BASE = 5000; // Matches addPromptSpecificCandidates tier, exceeding +1000 vendor boost
+
+  /** Priority base for configuration-declared fallback models (e.g. `MJBench.FallbackModels`). */
+  private static readonly CONFIG_FALLBACK_MODEL_PRIORITY_BASE = 3000; // Strictly below primary (5000) and above universal fallback (1000)
+
+  /** Priority base for universal (null-config) fallback rows beneath configuration-declared models. */
+  private static readonly UNIVERSAL_FALLBACK_PRIORITY_BASE = 1000; // Matches addConfigurationFallbackCandidates universal tier
+
   /**
    * PHASE 2: Build candidates for 'Specific' selection strategy.
    * Uses AIPromptModel configuration with clean ranking:
    * 1. Config-matching models first (by priority DESC)
-   * 2. Then universal (null config) models (by priority DESC)
+   * 2. Configuration-declared preferred models (when no config-scoped prompt models exist)
+   * 3. Universal (null config) models (by priority DESC)
    */
   private buildCandidatesForSpecificStrategy(
     prompt: MJAIPromptEntityExtended,
@@ -849,8 +860,43 @@ export abstract class BaseModelRunner {
     // Sort: config-specific before universal, then by priority DESC within each group
     const sortedPromptModels = this.sortPromptModelsForSpecificStrategy(promptModels, configurationId);
 
-    // Build candidates maintaining order
-    const candidates = this.buildCandidatesFromPromptModels(sortedPromptModels, prompt, vendorPreference, preferredVendorId);
+    // When no prompt-model row explicitly targets this configuration (or its inheritance chain),
+    // honor configuration-level preferred model params (e.g. MJBench.PrimaryModels / PreferredModelNames
+    // and MJBench.FallbackModels) ahead of universal bindings.
+    const candidates: ModelVendorCandidate[] = [];
+    const preferredModelResult = this.tryBuildConfiguredPreferredCandidates(
+      prompt,
+      allPromptModels,
+      configurationId,
+      vendorPreference,
+      preferredVendorId
+    );
+    if (preferredModelResult) {
+      candidates.push(...preferredModelResult.candidates);
+      const remainingUniversal = sortedPromptModels.filter(
+        pm => !preferredModelResult.usedModelIds.has(NormalizeUUID(pm.ModelID))
+      );
+      if (remainingUniversal.length > 0) {
+        this.appendPromptModelTierCandidates(
+          candidates,
+          remainingUniversal,
+          BaseModelRunner.UNIVERSAL_FALLBACK_PRIORITY_BASE,
+          preferredVendorId,
+          prompt,
+          vendorPreference
+        );
+      }
+      candidates.sort((a, b) => b.priority - a.priority);
+      if (verbose) {
+        LogStatus(
+          `Using configured preferred models (${preferredModelResult.usedModelIds.size} model(s)) ` +
+          `for prompt "${prompt.Name}" under configuration "${configurationId}"`
+        );
+      }
+    } else {
+      // Build candidates maintaining order
+      candidates.push(...this.buildCandidatesFromPromptModels(sortedPromptModels, prompt, vendorPreference, preferredVendorId));
+    }
 
     // If RequireSpecificModels is true (or no candidates at all), enforce strict behavior
     if (candidates.length === 0 && prompt.RequireSpecificModels) {
@@ -876,11 +922,11 @@ export abstract class BaseModelRunner {
       );
     }
 
-    if (verbose) {
+    if (verbose && !preferredModelResult) {
       LogStatus(`Using SelectionStrategy='Specific' with ${sortedPromptModels.length} AIPromptModel entries, generated ${candidates.length} candidates`);
     }
 
-    return candidates;
+    return preferredModelResult ? this.deduplicateCandidates(candidates) : candidates;
   }
 
   /**
@@ -1003,8 +1049,41 @@ export abstract class BaseModelRunner {
     const promptModels = this.getPromptModelsForConfiguration(prompt, configurationId);
 
     const candidates: ModelVendorCandidate[] = [];
+    const allActivePromptModels = this.getPromptModelsForPromptId(prompt.ID).filter(
+      pm => pm.Status === 'Active' || pm.Status === 'Preview'
+    );
+    const hasBindings = this.hasAnyPromptModelBindings(prompt);
+    const canApplyConfiguredPreferred = promptModels.length > 0 || !hasBindings;
+    const preferredModelResult = canApplyConfiguredPreferred
+      ? this.tryBuildConfiguredPreferredCandidates(
+          prompt,
+          allActivePromptModels,
+          configurationId,
+          vendorPreference,
+          preferredVendorId
+        )
+      : null;
 
-    if (promptModels.length > 0) {
+    if (preferredModelResult) {
+      candidates.push(...preferredModelResult.candidates);
+      if (promptModels.length > 0) {
+        const remainingUniversal = promptModels.filter(
+          pm => !preferredModelResult.usedModelIds.has(NormalizeUUID(pm.ModelID))
+        );
+        if (remainingUniversal.length > 0) {
+          this.appendPromptModelTierCandidates(
+            candidates,
+            remainingUniversal,
+            BaseModelRunner.UNIVERSAL_FALLBACK_PRIORITY_BASE,
+            preferredVendorId,
+            prompt,
+            vendorPreference
+          );
+        }
+      } else {
+        this.addStrategyBasedCandidates(candidates, prompt, preferredVendorId, preferredVendorName, vendorPreference);
+      }
+    } else if (promptModels.length > 0) {
       // Use prompt-specific models with blended priorities
       this.addPromptSpecificCandidates(candidates, promptModels, preferredVendorId, prompt, vendorPreference);
 
@@ -1020,7 +1099,7 @@ export abstract class BaseModelRunner {
           new Set(promptModels)
         );
       }
-    } else if (this.hasAnyPromptModelBindings(prompt)) {
+    } else if (hasBindings) {
       // Bindings exist for this prompt but none are Active/Preview (e.g. deliberately deactivated) —
       // do NOT silently fall back to the global model pool, which would mask an intentional
       // "no model available for this prompt" state. Leave candidates empty so the caller surfaces
@@ -1033,7 +1112,7 @@ export abstract class BaseModelRunner {
     // Sort all candidates by priority (highest first)
     candidates.sort((a, b) => b.priority - a.priority);
 
-    if (vendorPreference?.OverridePinnedVendors) {
+    if (vendorPreference?.OverridePinnedVendors || preferredModelResult) {
       return this.deduplicateCandidates(candidates);
     }
 
@@ -1636,6 +1715,174 @@ export abstract class BaseModelRunner {
       return null;
     }
     return AIEngine.Instance.GetVendorPreferenceConfig?.(configurationId) ?? null;
+  }
+
+  /**
+   * Checks whether any active/preview `AIPromptModel` binding explicitly targets a configuration
+   * in `configurationId`'s inheritance chain.
+   */
+  private hasConfigScopedPromptModels(
+    promptModels: ReadonlyArray<MJAIPromptModelEntity>,
+    configurationId: string
+  ): boolean {
+    const chain = AIEngine.Instance.GetConfigurationChain?.(configurationId) ?? [];
+    if (chain.length === 0) {
+      return promptModels.some(pm => Boolean(pm.ConfigurationID && UUIDsEqual(pm.ConfigurationID, configurationId)));
+    }
+    const chainIds = new Set(chain.map(c => NormalizeUUID(c.ID)));
+    return promptModels.some(pm => Boolean(pm.ConfigurationID && chainIds.has(NormalizeUUID(pm.ConfigurationID))));
+  }
+
+  /**
+   * Parses a string-array AI configuration parameter value (supporting either JSON string
+   * or pre-parsed array shapes).
+   */
+  private parseStringArrayConfigParam(rawValue: unknown): string[] {
+    let candidate: unknown = rawValue;
+    if (typeof rawValue === 'string') {
+      const trimmed = rawValue.trim();
+      if (!trimmed) return [];
+      candidate = SafeJSONParse<unknown>(trimmed);
+    }
+    if (!Array.isArray(candidate)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of candidate) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(trimmed);
+    }
+    return out;
+  }
+
+  /**
+   * Resolves `MJBench.PrimaryModels` (or `PreferredModelNames`) and `MJBench.FallbackModels`
+   * by walking the configuration inheritance chain (nearest ancestor wins per key).
+   */
+  private resolveConfiguredPreferredModels(
+    configurationId: string
+  ): { primaryModels: string[]; fallbackModels: string[] } | null {
+    const getChain = AIEngine.Instance.GetConfigurationChain;
+    const getParam = AIEngine.Instance.GetConfigurationParam;
+    if (typeof getParam !== 'function') {
+      return null;
+    }
+    const chain = typeof getChain === 'function' ? getChain.call(AIEngine.Instance, configurationId) : [];
+    const configIds = chain.length > 0 ? chain.map(c => c.ID) : [configurationId];
+
+    let primaryModels: string[] | null = null;
+    let fallbackModels: string[] | null = null;
+
+    for (const cfgId of configIds) {
+      if (primaryModels === null) {
+        const primaryParam =
+          getParam.call(AIEngine.Instance, cfgId, 'MJBench.PrimaryModels') ??
+          getParam.call(AIEngine.Instance, cfgId, 'PreferredModelNames');
+        if (primaryParam?.Value != null) {
+          primaryModels = this.parseStringArrayConfigParam(primaryParam.Value);
+        }
+      }
+      if (fallbackModels === null) {
+        const fallbackParam = getParam.call(AIEngine.Instance, cfgId, 'MJBench.FallbackModels');
+        if (fallbackParam?.Value != null) {
+          fallbackModels = this.parseStringArrayConfigParam(fallbackParam.Value);
+        }
+      }
+      if (primaryModels !== null && fallbackModels !== null) {
+        break;
+      }
+    }
+
+    const resolvedPrimary = primaryModels ?? [];
+    const resolvedFallback = fallbackModels ?? [];
+    if (resolvedPrimary.length === 0 && resolvedFallback.length === 0) {
+      return null;
+    }
+    return { primaryModels: resolvedPrimary, fallbackModels: resolvedFallback };
+  }
+
+  /**
+   * Builds ranked candidates from configuration-declared preferred models when NO prompt-specific
+   * `MJ: AI Prompt Models` row exists for `configurationId` (or its inheritance chain).
+   */
+  private tryBuildConfiguredPreferredCandidates(
+    prompt: MJAIPromptEntityExtended,
+    allActivePromptModels: ReadonlyArray<MJAIPromptModelEntity>,
+    configurationId: string | undefined,
+    vendorPreference: ResolvedVendorPreferenceConfig | null,
+    preferredVendorId?: string
+  ): { candidates: ModelVendorCandidate[]; usedModelIds: Set<string> } | null {
+    if (!configurationId) {
+      return null;
+    }
+    if (this.hasConfigScopedPromptModels(allActivePromptModels, configurationId)) {
+      return null;
+    }
+    const preferred = this.resolveConfiguredPreferredModels(configurationId);
+    if (!preferred) {
+      return null;
+    }
+
+    const requiredTypeId = this.RequiredModelTypeID();
+    const modelsByNameOrApi = new Map<string, MJAIModelEntityExtended>();
+    for (const model of AIEngine.Instance.Models) {
+      if (!model.IsActive || !UUIDsEqual(model.AIModelTypeID, requiredTypeId)) {
+        continue;
+      }
+      const nameKey = (model.Name ?? '').trim().toLowerCase();
+      if (nameKey && !modelsByNameOrApi.has(nameKey)) {
+        modelsByNameOrApi.set(nameKey, model);
+      }
+      const apiKey = (model.APIName ?? '').trim().toLowerCase();
+      if (apiKey && !modelsByNameOrApi.has(apiKey)) {
+        modelsByNameOrApi.set(apiKey, model);
+      }
+    }
+
+    const usedModelIds = new Set<string>();
+    const candidates: ModelVendorCandidate[] = [];
+
+    const appendTier = (modelNames: readonly string[], basePriority: number): void => {
+      let tierIdx = 0;
+      for (const requestedName of modelNames) {
+        const model = modelsByNameOrApi.get(requestedName.toLowerCase());
+        if (!model) {
+          continue;
+        }
+        const modelKey = NormalizeUUID(model.ID);
+        if (usedModelIds.has(modelKey)) {
+          continue;
+        }
+        usedModelIds.add(modelKey);
+        const modelCandidates = this.createCandidatesForModel(
+          model,
+          basePriority - tierIdx,
+          'prompt-model',
+          preferredVendorId,
+          undefined,
+          vendorPreference
+        );
+        candidates.push(...modelCandidates);
+        tierIdx += 1;
+      }
+    };
+
+    appendTier(preferred.primaryModels, BaseModelRunner.CONFIG_PRIMARY_MODEL_PRIORITY_BASE);
+    appendTier(preferred.fallbackModels, BaseModelRunner.CONFIG_FALLBACK_MODEL_PRIORITY_BASE);
+
+    if (candidates.length === 0) {
+      LogStatus(
+        `Configured preferred models for configuration "${configurationId}" did not match any active ` +
+        `"${this.RequiredModelType}" models for prompt "${prompt.Name}"; falling back to default bindings.`
+      );
+      return null;
+    }
+
+    return { candidates, usedModelIds };
   }
 
   /**

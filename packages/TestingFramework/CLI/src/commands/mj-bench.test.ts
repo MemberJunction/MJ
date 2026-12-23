@@ -6,9 +6,11 @@ import type { BenchmarkDefinition, BenchmarkRunArtifact } from '@memberjunction/
 import { ComputeBenchmarkIndices, ExportBenchmarkRun, RegenerateLeaderboards } from '@memberjunction/testing-engine';
 import {
     BuildTargetScoresFromSuiteResults,
+    DeriveKTrialCount,
     FormatComparisonReport,
     FormatLeaderboardTable,
     LoadComparableRun,
+    MatchBenchmarkTarget,
     MJBenchCommand,
     ParseBenchConfigList,
     ResolveBenchRepoRoot,
@@ -160,11 +162,73 @@ describe('MJBenchCommand & helpers', () => {
             },
         ]);
 
-        expect(scores).toHaveLength(1);
-        expect(scores[0].targetId).toBe('agent-sage');
-        expect(scores[0].score).toBe(90);
-        expect(scores[0].passK).toBe(100);
-        expect(scores[0].totalCostUsd).toBeCloseTo(0.3);
+        expect(scores.targetScores).toHaveLength(1);
+        expect(scores.targetScores[0].targetId).toBe('agent-sage');
+        expect(scores.targetScores[0].score).toBe(90);
+        expect(scores.targetScores[0].passK).toBe(100);
+        expect(scores.targetScores[0].totalCostUsd).toBeCloseTo(0.3);
+        expect(scores.unmatchedTests).toEqual([]);
+        expect(scores.incompleteTargets).toEqual([]);
+    });
+
+    it('matches targets by longest word-boundary match and reports unmatched tests', () => {
+        const targets = [
+            { id: 'agent-research', name: 'Research Agent', kind: 'agent' as const, weight: 0.25 },
+            { id: 'agent-file-research', name: 'File Research Agent', kind: 'agent' as const, weight: 0.25 },
+            { id: 'agent-sage', name: 'Sage', kind: 'agent' as const, weight: 0.25 },
+            { id: 'prompt-check-sage-intent', name: 'Check Sage Intent', kind: 'prompt' as const, weight: 0.25 },
+        ];
+
+        expect(MatchBenchmarkTarget('File Research Agent — PDF synthesis', '', targets)?.id).toBe('agent-file-research');
+        expect(MatchBenchmarkTarget('Research Agent — citations', '', targets)?.id).toBe('agent-research');
+        expect(MatchBenchmarkTarget('Check Sage Intent', '', targets)?.id).toBe('prompt-check-sage-intent');
+        expect(MatchBenchmarkTarget('Check Sage Intent — route billing', '', targets)?.id).toBe('prompt-check-sage-intent');
+        expect(MatchBenchmarkTarget('Sage — Greeting', '', targets)?.id).toBe('agent-sage');
+        expect(MatchBenchmarkTarget('Message Handling Test', '', targets)).toBeUndefined();
+    });
+
+    it('computes pass^k per test, excludes skipped trials, marks incomplete targets, and derives k', () => {
+        const def = makeDefinition();
+        const suiteResults = [
+            {
+                suiteRunId: 'sr-k',
+                suiteId: 's-1',
+                suiteName: 'MJ Bench Flagship',
+                status: 'Completed' as const,
+                passedTests: 3,
+                failedTests: 1,
+                totalTests: 5,
+                averageScore: 0.75,
+                durationMs: 4000,
+                totalCost: 0.4,
+                startedAt: new Date(),
+                completedAt: new Date(),
+                testResults: [
+                    // Test 1: 2/2 passed (pass^2 = 100%)
+                    { testRunId: 'r1', testId: 't-1', testName: 'Sage — T1', status: 'Passed' as const, score: 1, passedChecks: 1, failedChecks: 0, totalChecks: 1, oracleResults: [], targetType: 'Agent', targetLogId: 'a1', durationMs: 1000, totalCost: 0.1, startedAt: new Date(), completedAt: new Date() },
+                    { testRunId: 'r2', testId: 't-1', testName: 'Sage — T1', status: 'Passed' as const, score: 1, passedChecks: 1, failedChecks: 0, totalChecks: 1, oracleResults: [], targetType: 'Agent', targetLogId: 'a2', durationMs: 1000, totalCost: 0.1, startedAt: new Date(), completedAt: new Date() },
+                    // Test 2: 1/2 passed (pass^2 = 0%)
+                    { testRunId: 'r3', testId: 't-2', testName: 'Sage — T2', status: 'Passed' as const, score: 1, passedChecks: 1, failedChecks: 0, totalChecks: 1, oracleResults: [], targetType: 'Agent', targetLogId: 'a3', durationMs: 1000, totalCost: 0.1, startedAt: new Date(), completedAt: new Date() },
+                    { testRunId: 'r4', testId: 't-2', testName: 'Sage — T2', status: 'Failed' as const, score: 0, passedChecks: 0, failedChecks: 1, totalChecks: 1, oracleResults: [], targetType: 'Agent', targetLogId: 'a4', durationMs: 1000, totalCost: 0.1, startedAt: new Date(), completedAt: new Date() },
+                    // Skipped trial must be excluded from pass^k and k derivation
+                    { testRunId: 'r5', testId: 't-2', testName: 'Sage — T2', status: 'Skipped' as const, score: 0, passedChecks: 0, failedChecks: 0, totalChecks: 0, oracleResults: [], targetType: 'Agent', targetLogId: '', durationMs: 0, totalCost: 0, startedAt: new Date(), completedAt: new Date() },
+                    // Unmatched test must be recorded
+                    { testRunId: 'r6', testId: 't-u', testName: 'Unrelated Helper Check', status: 'Passed' as const, score: 1, passedChecks: 1, failedChecks: 0, totalChecks: 1, oracleResults: [], targetType: 'Agent', targetLogId: 'a6', durationMs: 500, totalCost: 0.05, startedAt: new Date(), completedAt: new Date() },
+                ],
+            },
+        ];
+
+        expect(DeriveKTrialCount(suiteResults)).toBe(2);
+
+        const complete = BuildTargetScoresFromSuiteResults(def, suiteResults, 2);
+        expect(complete.targetScores).toHaveLength(1);
+        expect(complete.targetScores[0].passK).toBe(50); // avg(100, 0)
+        expect(complete.targetScores[0].incomplete).toBeUndefined();
+        expect(complete.unmatchedTests).toEqual(['Unrelated Helper Check']);
+
+        const incomplete = BuildTargetScoresFromSuiteResults(def, suiteResults, 3);
+        expect(incomplete.targetScores[0].incomplete).toBe(true);
+        expect(incomplete.incompleteTargets).toEqual(['agent-sage']);
     });
 
     it('prints dry-run plan without hitting the database', async () => {
@@ -203,6 +267,9 @@ describe('MJBenchCommand & helpers', () => {
 
         const loadedFromLb = LoadComparableRun(path.join(repo, 'mj-bench', 'leaderboard', 'latest.json'), 'standard');
         expect(loadedFromLb.configSlug).toBe('standard');
+        expect(() =>
+            LoadComparableRun(path.join(repo, 'mj-bench', 'leaderboard', 'latest.json'), 'missing-slug'),
+        ).toThrow(/No baseline found for config 'missing-slug'/);
 
         const code = cmd.Compare({
             Baseline: baseFile,

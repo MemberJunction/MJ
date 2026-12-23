@@ -1,20 +1,30 @@
 name: MJ Bench Release Gate
 
-# Triggered on published releases or manual dispatch — intentionally NOT per-PR.
+# Triggered manually via workflow_dispatch only for now.
+# Re-enable the `release: { types: [published] }` trigger once MJB-2 benchmark
+# suites are authored in metadata and required DB_* / AI_VENDOR_API_KEY__*
+# repository secrets are provisioned in GitHub Actions.
+#
+# Required repository secrets when running non-dry-run evaluations:
+#   - DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME, DB_PASSWORD
+#   - AI_VENDOR_API_KEY__ANTHROPIC, AI_VENDOR_API_KEY__GOOGLE, AI_VENDOR_API_KEY__OPENAI
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       configs:
         description: 'Comma-separated AI configuration names or slugs'
         required: false
-        default: 'Fast,Standard,High Power'
+        default: 'gemini-frontier,claude-frontier,gemini-fast'
         type: string
       k_trials:
         description: 'Number of trials per target (pass^k)'
         required: false
         default: '3'
+        type: string
+      judge_config:
+        description: 'AI configuration name for cross-vendor judge oracles'
+        required: false
+        default: 'MJ Bench Judge'
         type: string
       baseline_path:
         description: 'Path to baseline leaderboard or run JSON'
@@ -27,14 +37,13 @@ on:
         default: false
         type: boolean
       open_pr:
-        description: 'Optional: open a PR with the new run JSON and regenerated leaderboards'
+        description: 'Optional: document PR steps for newly generated run JSON and leaderboards'
         required: false
         default: false
         type: boolean
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   mj-bench-gate:
@@ -60,47 +69,79 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build MJ Bench engine and CLI packages
+      - name: Build MJ Bench engine, CLI, and workspace dependencies
         run: |
-          pnpm --filter @memberjunction/testing-engine-base build
-          pnpm --filter @memberjunction/testing-engine build
-          pnpm --filter @memberjunction/testing-cli build
-          pnpm --filter @memberjunction/cli build
+          pnpm turbo run build \
+            --filter=@memberjunction/cli... \
+            --filter=@memberjunction/testing-engine...
 
-      - name: Run MJ Bench matrix
+      - name: Snapshot committed baseline before running candidates
         env:
-          CONFIGS: ${{ inputs.configs || 'Fast,Standard,High Power' }}
+          BASELINE_PATH: ${{ inputs.baseline_path || 'mj-bench/leaderboard/latest.json' }}
+        run: |
+          BASELINE_SNAPSHOT="${RUNNER_TEMP}/baseline-latest.json"
+          if [ -f "$BASELINE_PATH" ]; then
+            cp "$BASELINE_PATH" "$BASELINE_SNAPSHOT"
+            echo "Copied baseline $BASELINE_PATH -> $BASELINE_SNAPSHOT"
+          else
+            echo "Baseline $BASELINE_PATH not present; snapshot skipped."
+          fi
+
+      - name: Run MJ Bench matrix (skipping leaderboard overwrite until after compare)
+        env:
+          CONFIGS: ${{ inputs.configs || 'gemini-frontier,claude-frontier,gemini-fast' }}
           K_TRIALS: ${{ inputs.k_trials || '3' }}
+          JUDGE_CONFIG: ${{ inputs.judge_config || 'MJ Bench Judge' }}
           DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
         run: |
-          ARGS=(--configs "$CONFIGS" --k "$K_TRIALS")
+          MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
+          ARGS=(--configs "$CONFIGS" --k "$K_TRIALS" --judge-config "$JUDGE_CONFIG" --skip-leaderboard --manifest "$MANIFEST_PATH")
           if [ "$DRY_RUN" = "true" ]; then
             ARGS+=(--dry-run)
           fi
           node packages/MJCLI/bin/run.js test bench run "${ARGS[@]}"
 
-      - name: Compare candidate runs against baseline
+      - name: Compare every candidate artifact produced in this run against snapshotted baseline
         if: ${{ !inputs.dry_run }}
-        env:
-          BASELINE_PATH: ${{ inputs.baseline_path || 'mj-bench/leaderboard/latest.json' }}
         run: |
-          if [ ! -f "$BASELINE_PATH" ]; then
-            echo "Baseline file $BASELINE_PATH not found; skipping compare."
+          BASELINE_SNAPSHOT="${RUNNER_TEMP}/baseline-latest.json"
+          MANIFEST_PATH="${RUNNER_TEMP}/mj-bench-manifest.json"
+          if [ ! -f "$BASELINE_SNAPSHOT" ]; then
+            echo "No baseline snapshot found; skipping compare."
             exit 0
           fi
-          ENTRY_COUNT=$(node -e "const d = JSON.parse(require('fs').readFileSync(process.env.BASELINE_PATH,'utf8')); console.log(Array.isArray(d.entries) ? d.entries.length : 1);")
+          ENTRY_COUNT=$(node -e "const d = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); console.log(Array.isArray(d.entries) ? d.entries.length : 1);" "$BASELINE_SNAPSHOT")
           if [ "$ENTRY_COUNT" -eq 0 ]; then
             echo "Baseline leaderboard has 0 entries; skipping regression gate on initial seed run."
             exit 0
           fi
-          CANDIDATE=$(find mj-bench/runs -name '*.json' -type f | sort | tail -n 1)
-          if [ -z "$CANDIDATE" ]; then
-            echo "No candidate run JSON found under mj-bench/runs/."
+          if [ ! -f "$MANIFEST_PATH" ]; then
+            echo "Run manifest $MANIFEST_PATH not found."
             exit 1
           fi
-          node packages/MJCLI/bin/run.js test bench compare \
-            --baseline "$BASELINE_PATH" \
-            --candidate "$CANDIDATE"
+          mapfile -t CANDIDATES < <(node -e "
+            const m = JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));
+            for (const p of (m.artifacts || [])) console.log(p);
+          " "$MANIFEST_PATH")
+          if [ "${#CANDIDATES[@]}" -eq 0 ]; then
+            echo "No candidate artifacts were produced by this invocation."
+            exit 1
+          fi
+          FAILED=0
+          for CANDIDATE in "${CANDIDATES[@]}"; do
+            echo "Comparing candidate: $CANDIDATE"
+            if ! node packages/MJCLI/bin/run.js test bench compare \
+              --baseline "$BASELINE_SNAPSHOT" \
+              --candidate "$CANDIDATE"; then
+              FAILED=1
+            fi
+          done
+          exit "$FAILED"
+
+      - name: Regenerate leaderboards after comparison gate completes
+        if: ${{ !inputs.dry_run && success() }}
+        run: |
+          node packages/MJCLI/bin/run.js test bench leaderboard
 
       - name: Upload MJ Bench run artifacts
         if: always()
@@ -113,8 +154,6 @@ jobs:
           if-no-files-found: warn
           retention-days: 90
 
-      # Optional automated PR creation when running release cuts with open_pr=true:
-      # Configure contents: write on the job or use a bot token secret when enabling.
       - name: Document optional PR update
         if: ${{ inputs.open_pr && !inputs.dry_run }}
         run: |

@@ -333,6 +333,11 @@ export interface DriverExecutionResult {
    * Absent on pure-LLM runs.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Actual model names observed from executed `MJ: AI Prompt Runs` for this test run.
+   */
+  resolvedModels?: string[];
 }
 
 /**
@@ -375,6 +380,12 @@ export interface OracleInput {
    * to participate in the same transaction/connection as the calling test run.
    */
   provider?: IMetadataProvider;
+
+  /**
+   * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) forwarded to
+   * judge oracles (`LLMJudgeOracle`, `RubricOracle`, `DecisionJudgeOracle`).
+   */
+  judgeConfigurationId?: string;
 
   /**
    * Labeled, size-bounded evidence for judge oracles: the agent's final message, its final payload

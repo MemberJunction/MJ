@@ -84,6 +84,8 @@ export function BuildBenchmarkContextExtras(options?: TestRunOptions): Record<st
     const extras: Record<string, unknown> = base ? { ...base } : {};
     if (options?.aiConfigurationId) extras['aiConfigurationId'] = options.aiConfigurationId;
     if (options?.aiConfigurationName) extras['aiConfigurationName'] = options.aiConfigurationName;
+    if (options?.judgeConfigurationId) extras['judgeConfigurationId'] = options.judgeConfigurationId;
+    if (options?.judgeConfigurationName) extras['judgeConfigurationName'] = options.judgeConfigurationName;
     if (options?.mjVersion) extras['mjVersion'] = options.mjVersion;
     if (options?.gitSha) extras['gitSha'] = options.gitSha;
     if (options?.benchmarkRunId) extras['benchmarkRunId'] = options.benchmarkRunId;
@@ -498,6 +500,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 }))
             );
 
+            const resolvedModels = [...new Set(
+                testResults.flatMap(r => r.resolvedModels ?? []).map(m => m.trim()).filter(Boolean)
+            )];
             const result: TestSuiteRunResult = {
                 suiteRunId: suiteRun.ID,
                 suiteId: suite.ID,
@@ -515,6 +520,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 completedAt: suiteRun.CompletedAt!,
                 ...(tracker.truncated ? { truncated: true, truncationReason: tracker.truncationReason } : {}),
                 ...(Object.keys(tracker.trialSummaries).length > 0 ? { trialSummaries: tracker.trialSummaries } : {}),
+                ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
             };
 
             this.log(
@@ -1377,6 +1383,18 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         suiteRun.CompletedAt = new Date();
         suiteRun.Score = MeanExecutedScore(testResults);
 
+        const resolvedModels = [...new Set(
+            testResults.flatMap(r => r.resolvedModels ?? []).map(m => m.trim()).filter(Boolean)
+        )];
+        if (resolvedModels.length > 0 && typeof suiteRun.RunContextDetails === 'string') {
+            try {
+                const parsedCtx = JSON.parse(suiteRun.RunContextDetails) as Record<string, unknown>;
+                suiteRun.RunContextDetails = JSON.stringify({ ...parsedCtx, resolvedModels });
+            } catch {
+                // Leave existing RunContextDetails intact if non-JSON
+            }
+        }
+
         const saved = await suiteRun.Save();
         if (!saved) {
             this.logError('Failed to update TestSuiteRun entity', new Error(suiteRun.LatestResult?.Message));
@@ -1942,6 +1960,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
             if (driverResult.replay !== undefined) {
                 result.replay = driverResult.replay;
+            }
+            if (driverResult.resolvedModels && driverResult.resolvedModels.length > 0) {
+                result.resolvedModels = [...driverResult.resolvedModels];
             }
             if (trialMetadata) {
                 result.trial = trialMetadata;

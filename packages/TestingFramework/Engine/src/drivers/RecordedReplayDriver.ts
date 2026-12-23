@@ -471,6 +471,7 @@ export class RecordedReplayDriver extends BaseTestDriver {
                 targetEntity: tape,
                 contextUser: context.contextUser,
                 provider: context.provider ?? this.Provider,
+                judgeConfigurationId: context.options.judgeConfigurationId,
             };
             try {
                 const outcome = await oracle.evaluate(oracleInput, oracleCfg.config ?? {});

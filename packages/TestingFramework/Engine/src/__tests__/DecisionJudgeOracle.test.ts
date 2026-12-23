@@ -300,6 +300,17 @@ describe('DecisionJudgeOracle', () => {
             });
         });
 
+        it('forwards judgeConfigurationId to AIDecisionParams.configurationId', async () => {
+            executeDecision.mockResolvedValue(answered(0.9));
+            const input = { ...oracleInput(expecting('A')), judgeConfigurationId: 'judge-config-123' };
+
+            await new DecisionJudgeOracle().evaluate(input, {});
+
+            expect(executeDecision).toHaveBeenCalledTimes(1);
+            const calledParams = executeDecision.mock.calls[0][0] as { configurationId?: string };
+            expect(calledParams.configurationId).toBe('judge-config-123');
+        });
+
     });
 
     describe('failure', () => {
