@@ -6,11 +6,11 @@ vi.mock('cosmiconfig', () => ({
     cosmiconfig: () => ({ search: async () => ({ config: h.config }) })
 }));
 
-import { LoadDbConfig, LoadClientConfig } from '../config';
+import { LoadDbConfig, LoadClientConfig, LoadTestRequestTimeout } from '../config';
 
 const ENV_KEYS = [
     'DB_HOST', 'DB_PORT', 'DB_USERNAME', 'DB_PASSWORD', 'DB_DATABASE', 'DB_PLATFORM',
-    'MJ_API_KEY', 'GRAPHQL_PORT', 'GRAPHQL_ROOT_PATH', 'MJAPI_URL', 'MJAPI_WS_URL'
+    'MJ_API_KEY', 'GRAPHQL_PORT', 'GRAPHQL_ROOT_PATH', 'MJAPI_URL', 'MJAPI_WS_URL', 'MJ_TEST_REQUEST_TIMEOUT'
 ];
 let saved: Record<string, string | undefined>;
 
@@ -93,6 +93,14 @@ describe('LoadDbConfig', () => {
         process.env.DB_DATABASE = 'd';
         process.env.DB_PLATFORM = 'mysql';
         await expect(LoadDbConfig()).rejects.toThrow(/DB_PLATFORM/);
+    });
+});
+
+describe('LoadTestRequestTimeout', () => {
+    // The mssql driver replaces NaN with its own 15 second default, so a bad value must not reach it.
+    it.each(['2m', '-1', '1.5', 'Infinity'])('throws on MJ_TEST_REQUEST_TIMEOUT=%s', (value) => {
+        process.env.MJ_TEST_REQUEST_TIMEOUT = value;
+        expect(() => LoadTestRequestTimeout()).toThrow(/MJ_TEST_REQUEST_TIMEOUT/);
     });
 });
 
