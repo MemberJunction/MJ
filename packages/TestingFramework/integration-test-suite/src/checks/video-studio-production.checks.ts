@@ -1305,6 +1305,11 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         f.VideoGen?.restore();
         f.Tts?.restore();
         f.RestoreApiKeys?.();
+        // Evict the in-memory storage driver from FileStorageEngine's cache in ResourceTeardown
+        // so it never leaks across bundles, even when noTeardown preserves the DB rows.
+        // DB row deletion (f.Storage.restore) stays in Teardown because DeleteTrackedFixtureFiles
+        // reads f.Storage.Driver.Keys and preserved MJ: Files rows still reference f.Storage.Provider.
+        f.Storage?.restoreDriver();
         if (ctx.PreserveData) {
             productionFixture = undefined;
         }

@@ -325,9 +325,16 @@ export class IntegrationTestDriver extends BaseTestDriver {
             return;
         }
 
+        // Look up lifecycle early so fail-safe PreserveData reflects whether this bundle
+        // explicitly separates data cleanup (ResourceTeardown or SupportsPreserveData: true).
+        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle(bundleType);
+        const supportsPreserveData = Boolean(
+            lifecycle && (lifecycle.ResourceTeardown || lifecycle.SupportsPreserveData === true)
+        );
+
         // Expose the selector's opaque config bag and active data-preservation policy to the bundle.
         checkCtx.Config = selConfig as Record<string, unknown> | undefined;
-        checkCtx.PreserveData = noTeardown.NoTeardown;
+        checkCtx.PreserveData = noTeardown.NoTeardown && supportsPreserveData;
 
         // The rls-isolation bundles need the discovered two-user fixture (suite-scoped via
         // SetupSuite, or lazily discovered for the no-suite `mj test run` path).
@@ -349,7 +356,6 @@ export class IntegrationTestDriver extends BaseTestDriver {
         // context so far (lifecycle Setups publish their fixture handle up-front and append created
         // IDs as they go). A Setup failure short-circuits the bundle with one failing 'fixtures'
         // oracle and skips the checks — but never re-throws and never leaves the fixture orphaned.
-        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle(bundleType);
         // This bundle's slice of the shared result arrays: the context and arrays are reused across
         // bundles, so "every outcome skipped" and "which checks reported" are judged on this slice.
         const firstOutcome = outcomes.length;
@@ -431,6 +437,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 // Non-data resource and state restoration (timers, LLM/API stubs, env vars,
                 // StartupManager mode, role/FLS resets, harnesses) MUST ALWAYS run — even in
                 // noTeardown mode when DB row deletion is skipped.
+                const hasResourceTeardown = Boolean(lifecycle.ResourceTeardown);
                 if (lifecycle.ResourceTeardown) {
                     try {
                         await lifecycle.ResourceTeardown(checkCtx);
@@ -438,9 +445,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         this.logToTestRun(context, 'warn', `${bundleType} resource teardown warning: ${(rtErr as Error).message}`);
                     }
                 }
-                if (noTeardown.NoTeardown) {
+                if (noTeardown.NoTeardown && supportsPreserveData) {
                     skippedTeardownBundles.push(bundleType);
-                    const hasResourceTeardown = Boolean(lifecycle.ResourceTeardown);
                     this.logToTestRun(
                         context,
                         'info',
@@ -456,6 +462,13 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         };
                     }
                 } else {
+                    if (noTeardown.NoTeardown && !supportsPreserveData) {
+                        this.logToTestRun(
+                            context,
+                            'info',
+                            `${bundleType}: running combined Teardown despite noTeardown (${noTeardown.Reason}) — bundle does not declare ResourceTeardown or SupportsPreserveData`,
+                        );
+                    }
                     // Best-effort — a teardown failure must never mask a check result or leave TestRun 'Running'.
                     try {
                         await lifecycle.Teardown(checkCtx);
@@ -836,7 +849,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
             skippedChecks: skipped.length,
             durationMs: Date.now() - startTime
         };
-        if (noTeardown.NoTeardown || skippedTeardownBundles.length > 0) {
+        if (skippedTeardownBundles.length > 0) {
             result.actualOutput = {
                 teardownSkipped: true,
                 teardownSkippedReason: noTeardown.Reason,

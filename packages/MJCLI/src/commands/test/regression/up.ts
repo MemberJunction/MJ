@@ -27,6 +27,13 @@ export default class TestRegressionUp extends Command {
 
   static flags = {
     detach: Flags.boolean({ char: 'd', description: 'Run containers in the background (docker compose up -d).', default: false }),
+    'abort-on-container-exit': Flags.boolean({
+      description: 'Stop all containers when any container exits (docker compose up --abort-on-container-exit). Cannot be combined with --detach.',
+      default: false,
+    }),
+    'exit-code-from': Flags.string({
+      description: 'Return the exit code of the named service container (docker compose up --exit-code-from <service>).',
+    }),
     bacpac: Flags.string({ description: 'Path to a .bacpac of a real MJ database to import and test against.' }),
     'bacpac-no-upgrade': Flags.boolean({
       description: 'Import the bacpac as-is — skip migrate/codegen. Only safe at the current MJ version. Requires --bacpac.',
@@ -83,8 +90,13 @@ export default class TestRegressionUp extends Command {
       this.log(`  Tests: ${testNames.join(', ')}`);
     }
 
+    if (flags.detach && flags['abort-on-container-exit']) {
+      this.error('--detach cannot be combined with --abort-on-container-exit.');
+    }
     const composeArgs = DockerComposeArgs('full', ['up'], overlays);
     if (flags.detach) composeArgs.push('-d');
+    if (flags['abort-on-container-exit']) composeArgs.push('--abort-on-container-exit');
+    if (flags['exit-code-from']) composeArgs.push('--exit-code-from', flags['exit-code-from'] as string);
     const code = await SpawnInherit('docker', composeArgs, { env: childEnv });
     if (code !== 0) this.exit(code);
   }

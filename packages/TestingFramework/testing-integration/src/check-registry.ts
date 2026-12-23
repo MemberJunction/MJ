@@ -141,10 +141,11 @@ export class IntegrationCheckRegistry extends BaseSingleton<IntegrationCheckRegi
             && a.Fn.toString() === b.Fn.toString();
     }
 
-    /** True when two lifecycles have the same Setup, Teardown, and ResourceTeardown source. */
+    /** True when two lifecycles have the same Setup, Teardown, ResourceTeardown, and SupportsPreserveData contract. */
     private static isSameLifecycle(a: BundleLifecycle, b: BundleLifecycle): boolean {
         return a.Setup.toString() === b.Setup.toString()
             && a.Teardown.toString() === b.Teardown.toString()
-            && (a.ResourceTeardown?.toString() ?? '') === (b.ResourceTeardown?.toString() ?? '');
+            && (a.ResourceTeardown?.toString() ?? '') === (b.ResourceTeardown?.toString() ?? '')
+            && (a.SupportsPreserveData ?? false) === (b.SupportsPreserveData ?? false);
     }
 }

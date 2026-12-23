@@ -62,8 +62,8 @@ prepare_metadata_dir() {
     local src_dir="$1"
     if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
         local out_dir
-        out_dir="$(mktemp -d -p "$WORLD_SUB_TMP")"
-        node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --dir "$src_dir" --out-dir "$out_dir" >/dev/null
+        out_dir="$(mktemp -d -p "$WORLD_SUB_TMP")" || return 1
+        node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --dir "$src_dir" --out-dir "$out_dir" >/dev/null || return 1
         echo "$out_dir"
     else
         echo "$src_dir"

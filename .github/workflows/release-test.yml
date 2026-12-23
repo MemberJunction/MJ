@@ -40,10 +40,6 @@ on:
         description: 'Also run the Playwright e2e tier (requires E2E_* secrets)'
         default: false
         type: boolean
-      run_estate_cert:
-        description: 'Opt-in: run layered estate certification dry-run/plan gate (inert unless vars.ESTATE_CERT_ENABLED == true)'
-        default: false
-        type: boolean
   workflow_call:
     inputs:
       branch:
@@ -637,8 +633,9 @@ jobs:
             }
           done
 
-  # Opt-in estate certification gate (inert by default until vars.ESTATE_CERT_ENABLED == 'true'
-  # or explicitly dispatched with run_estate_cert=true).
+  # Opt-in estate certification gate (placeholder — commented out until armed).
+  # When arming this job, also add a `run_estate_cert` boolean input under `on.workflow_dispatch.inputs`
+  # and set repository variable `vars.ESTATE_CERT_ENABLED = 'true'`.
   # estate-cert:
   #   name: Estate Certification (opt-in)
   #   if: (github.event_name == 'workflow_dispatch' && inputs.run_estate_cert) && vars.ESTATE_CERT_ENABLED == 'true'

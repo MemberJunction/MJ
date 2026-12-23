@@ -414,8 +414,15 @@ export function GetWorldModule(id: string): WorldModuleDescriptor | undefined {
 }
 
 /**
- * Execute (or dry-run plan) a registered world module with `IntegrationTestDriver`
+ * Descriptor-based runner for registered Core MJ world modules with `IntegrationTestDriver`
  * `noTeardown` semantics and structured record output metadata.
+ *
+ * Because the 26 `packages/IntegrationTests/world/*.mjs` modules export heterogeneous data
+ * fixtures and helper functions rather than a uniform runnable entrypoint, this helper is
+ * **descriptor-only unless an explicit `options.Executor` is supplied**:
+ * - When `options.DryRun` is `true`, returns `Status: 'Planned'`.
+ * - When no `options.Executor` is provided, returns `Status: 'Skipped'` with an explanatory
+ *   `ErrorMessage` (it never invokes a module implicitly or shells out).
  */
 export async function RunWorldModule(
     id: string,
@@ -448,6 +455,9 @@ export async function RunWorldModule(
             TeardownSkippedReason: noTeardown.Reason,
             RecordCount: 0,
             Records: [],
+            ...(options.DryRun
+                ? {}
+                : { ErrorMessage: `World module '${descriptor.Id}' is descriptor-only; supply options.Executor to execute it.` }),
         };
     }
 

@@ -425,14 +425,14 @@ Key contracts:
   `TEST_NAMES`, and temp copies of synced regression/extra metadata directories without mutating the
   host bind mount).
 - **`noTeardown` throwaway DBs**: Setting `MJ_ESTATE_CERTIFICATION=1` (or `MJ_IT_NO_TEARDOWN=1`, or
-  `Configuration.noTeardown: true`) causes `IntegrationTestDriver` to set `ctx.PreserveData = true`
-  and skip `BundleLifecycle.Teardown` (data row deletion) so seeded and mutated records persist for
-  downstream BizApp integration suites and UI regression, while recording `teardownSkipped: true` +
-  reason in result metadata. Non-data resource and state restoration placed in
-  `BundleLifecycle.ResourceTeardown` (timers, LLM/API stubs, env vars, `StartupManager` mode,
-  role/FLS resets, disposable harnesses) **always** runs even when `noTeardown` is active; bundles
-  that have not yet separated resource restoration into `ResourceTeardown` have their combined
-  `Teardown` skipped.
+  `Configuration.noTeardown: true`) enables `noTeardown` mode. Fail-safe default: `IntegrationTestDriver`
+  only sets `ctx.PreserveData = true` and skips `BundleLifecycle.Teardown` (data row deletion) for
+  bundles that explicitly separate data cleanup via `BundleLifecycle.ResourceTeardown` or opt in with
+  `SupportsPreserveData: true`, recording `teardownSkipped: true` + reason in result metadata.
+  Non-data resource and state restoration placed in `BundleLifecycle.ResourceTeardown` (timers,
+  LLM/API stubs, env vars, `StartupManager` mode, role/FLS resets, disposable harnesses) **always**
+  runs even when `noTeardown` is active; bundles with only a combined `Teardown` continue to run it
+  so stubs, timers, and security state never leak.
 - **Unchanged-app canary rule**: When comparing each layer against its prior edge tag, apps with no
   new commits receive `ReleaseAction: 'skip-release'` while **always** retaining
   `TestAction: 'run-full-tests'`. An unchanged app is never skipped during certification testing.
@@ -444,9 +444,9 @@ Key contracts:
   unless every planned layer and step actually ran and passed; a missing runner or any `'skipped'`
   step produces `OverallStatus: 'failed'` and a non-zero exit. Written even on partial failure.
 
-CI gating is opt-in and inert by default: `.github/workflows/release-test.yml` exposes a
-`run_estate_cert` dispatch input (default `false`) and commented `ESTATE_CERT_ENABLED` job template,
-and `.github/workflows/publish.yml` documents the `ESTATE_CERT_ENABLED` repo variable hook.
+CI gating is opt-in and inert by default: `.github/workflows/release-test.yml` contains a commented
+`estate-cert` job template (add a `run_estate_cert` dispatch input and set `vars.ESTATE_CERT_ENABLED = 'true'`
+when arming it), and `.github/workflows/publish.yml` documents the `ESTATE_CERT_ENABLED` repo variable hook.
 
 ---
 

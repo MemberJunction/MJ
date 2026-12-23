@@ -232,4 +232,30 @@ describe('PlaywrightTestDriver', () => {
         expect(badVar.failureClass).toBe('invalid-config');
         expect(badVar.errorMessage).toContain('world.records.nonexistent');
     });
+
+    it('always includes json reporter and treats exit 0 with unparsable stdout as Error', async () => {
+        expect(
+            BuildPlaywrightArgs({
+                SpecPath: 'e2e/specs/omnibar.spec.ts',
+                Reporter: 'list',
+            })
+        ).toEqual([
+            'playwright',
+            'test',
+            'e2e/specs/omnibar.spec.ts',
+            '--reporter=list,json',
+        ]);
+
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: 'Running 1 test using 1 worker\n(no json emitted)\n',
+            Stderr: '',
+        }));
+        const unparsable = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(unparsable.status).toBe('Error');
+        expect(unparsable.failureClass).toBe('infra-error');
+        expect(unparsable.errorMessage).toContain('Unable to parse Playwright JSON output');
+    });
 });

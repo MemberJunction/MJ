@@ -36,7 +36,10 @@ describe('IntegrationTestDriver noTeardown mode', () => {
     const teardownSpy = vi.fn(async () => { /* no-op */ });
     const splitSetupSpy = vi.fn(async () => { /* no-op */ });
     const splitDataTeardownSpy = vi.fn(async () => { /* no-op */ });
+    const optInSetupSpy = vi.fn(async () => { /* no-op */ });
+    const optInTeardownSpy = vi.fn(async () => { /* no-op */ });
     const observedPreserveData: Array<boolean | undefined> = [];
+    const combinedObservedPreserveData: Array<boolean | undefined> = [];
     const splitResourceTeardownSpy = vi.fn(async (ctx: { PreserveData?: boolean }) => {
         observedPreserveData.push(ctx.PreserveData);
     });
@@ -49,14 +52,33 @@ describe('IntegrationTestDriver noTeardown mode', () => {
         splitSetupSpy.mockClear();
         splitDataTeardownSpy.mockClear();
         splitResourceTeardownSpy.mockClear();
+        optInSetupSpy.mockClear();
+        optInTeardownSpy.mockClear();
         observedPreserveData.length = 0;
+        combinedObservedPreserveData.length = 0;
 
         const reg = IntegrationCheckRegistry.Instance;
         if (!reg.Get('unitnotd.A')) {
-            reg.Register({ Id: 'unitnotd.A', Name: 'noTeardown check A', Fn: async () => { /* pass */ } });
+            reg.Register({
+                Id: 'unitnotd.A',
+                Name: 'noTeardown combined-only check A',
+                Fn: async (ctx) => { combinedObservedPreserveData.push(ctx.PreserveData); },
+            });
             reg.RegisterLifecycle('unitnotd', {
                 Setup: setupSpy,
                 Teardown: teardownSpy,
+            });
+        }
+        if (!reg.Get('unitnotdoptin.A')) {
+            reg.Register({
+                Id: 'unitnotdoptin.A',
+                Name: 'noTeardown explicit opt-in check A',
+                Fn: async (ctx) => { observedPreserveData.push(ctx.PreserveData); },
+            });
+            reg.RegisterLifecycle('unitnotdoptin', {
+                Setup: optInSetupSpy,
+                Teardown: optInTeardownSpy,
+                SupportsPreserveData: true,
             });
         }
         if (!reg.Get('unitnotdsplit.A')) {
@@ -109,47 +131,71 @@ describe('IntegrationTestDriver noTeardown mode', () => {
         expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBeUndefined();
     });
 
-    it('skips BundleLifecycle.Teardown when Configuration.noTeardown is true and records metadata', async () => {
+    it('fail-safe: still runs combined Teardown in noTeardown mode when bundle lacks ResourceTeardown and SupportsPreserveData', async () => {
+        for (const runConfig of [
+            { env: {}, config: { checks: [{ type: 'unitnotd' }], noTeardown: true } },
+            { env: { MJ_ESTATE_CERTIFICATION: '1' }, config: { checks: [{ type: 'unitnotd' }] } },
+            { env: { MJ_IT_NO_TEARDOWN: '1' }, config: { checks: [{ type: 'unitnotd' }] } },
+        ]) {
+            delete process.env.MJ_ESTATE_CERTIFICATION;
+            delete process.env.MJ_IT_NO_TEARDOWN;
+            Object.assign(process.env, runConfig.env);
+            setupSpy.mockClear();
+            teardownSpy.mockClear();
+            combinedObservedPreserveData.length = 0;
+
+            const result = await new IntegrationTestDriver().Execute(makeContext(runConfig.config));
+            expect(result.status).toBe('Passed');
+            expect(setupSpy).toHaveBeenCalledTimes(1);
+            expect(teardownSpy).toHaveBeenCalledTimes(1);
+            expect(combinedObservedPreserveData).toEqual([false]);
+            expect(result.actualOutput).toBeUndefined();
+            expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBeUndefined();
+        }
+    });
+
+    it('skips BundleLifecycle.Teardown when bundle explicitly sets SupportsPreserveData: true', async () => {
         const result = await new IntegrationTestDriver().Execute(makeContext({
-            checks: [{ type: 'unitnotd' }],
+            checks: [{ type: 'unitnotdoptin' }],
             noTeardown: true,
         }));
         expect(result.status).toBe('Passed');
-        expect(setupSpy).toHaveBeenCalledTimes(1);
-        expect(teardownSpy).not.toHaveBeenCalled();
+        expect(optInSetupSpy).toHaveBeenCalledTimes(1);
+        expect(optInTeardownSpy).not.toHaveBeenCalled();
+        expect(observedPreserveData).toEqual([true]);
         expect(result.actualOutput).toEqual({
             teardownSkipped: true,
             teardownSkippedReason: 'Configuration.noTeardown=true',
-            teardownSkippedBundles: ['unitnotd'],
+            teardownSkippedBundles: ['unitnotdoptin'],
         });
         expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkipped).toBe(true);
         expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.teardownSkippedReason).toBe('Configuration.noTeardown=true');
+        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.resourceTeardownRan).toBeUndefined();
     });
 
-    it('defaults noTeardown=true when MJ_ESTATE_CERTIFICATION=1', async () => {
+    it('defaults noTeardown=true when MJ_ESTATE_CERTIFICATION=1 for opt-in bundles', async () => {
         process.env.MJ_ESTATE_CERTIFICATION = '1';
         const result = await new IntegrationTestDriver().Execute(makeContext({
-            checks: [{ type: 'unitnotd' }],
+            checks: [{ type: 'unitnotdoptin' }],
         }));
         expect(result.status).toBe('Passed');
-        expect(setupSpy).toHaveBeenCalledTimes(1);
-        expect(teardownSpy).not.toHaveBeenCalled();
+        expect(optInSetupSpy).toHaveBeenCalledTimes(1);
+        expect(optInTeardownSpy).not.toHaveBeenCalled();
         expect(result.actualOutput).toEqual({
             teardownSkipped: true,
             teardownSkippedReason: 'MJ_ESTATE_CERTIFICATION=1',
-            teardownSkippedBundles: ['unitnotd'],
+            teardownSkippedBundles: ['unitnotdoptin'],
         });
     });
 
-    it('defaults noTeardown=true when MJ_IT_NO_TEARDOWN=1', async () => {
+    it('defaults noTeardown=true when MJ_IT_NO_TEARDOWN=1 for opt-in bundles', async () => {
         process.env.MJ_IT_NO_TEARDOWN = '1';
         const result = await new IntegrationTestDriver().Execute(makeContext({
-            checks: [{ type: 'unitnotd' }],
+            checks: [{ type: 'unitnotdoptin' }],
         }));
         expect(result.status).toBe('Passed');
-        expect(teardownSpy).not.toHaveBeenCalled();
+        expect(optInTeardownSpy).not.toHaveBeenCalled();
         expect((result.actualOutput as Record<string, unknown>)?.teardownSkippedReason).toBe('MJ_IT_NO_TEARDOWN=1');
-        expect((result.oracleResults[0].details as Record<string, unknown> | undefined)?.resourceTeardownRan).toBeUndefined();
     });
 
     it('always runs ResourceTeardown while skipping data Teardown in noTeardown mode', async () => {

@@ -81,7 +81,7 @@ export default class TestEstateCertify extends Command {
       default: false,
     }),
     'dag-config': Flags.string({
-      description: 'Path to an EstateDagConfig JSON file overriding the built-in core-mj + bizapps-common DAG',
+      description: 'Path to an EstateDagConfig JSON file overriding the built-in core-mj DAG (required for external OpenApp/BizApp layers)',
     }),
   };
 

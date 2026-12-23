@@ -818,6 +818,8 @@ interface MemoryStorageHandle {
     Fixture: AccountFixture;
     Provider: MJFileStorageProviderEntity;
     DriverKey: string;
+    /** Evicts the in-memory fixture driver from FileStorageEngine's cache without deleting DB rows. */
+    restoreDriver: () => void;
     restore: () => Promise<void>;
 }
 
@@ -880,7 +882,16 @@ export async function UseMemoryStorage(
     );
 
     let fixture: AccountFixture | null = null;
+    const restoreDriver = (): void => {
+        const driverCache = (
+            storageEngine as unknown as { _driverCache?: Map<string, FileStorageBase> }
+        )._driverCache;
+        if (fixture) {
+            driverCache?.delete(fixture.Account.ID);
+        }
+    };
     const restore = async (): Promise<void> => {
+        restoreDriver();
         memoryDriver.Clear();
         if (fixture) {
             for (const perm of fixture.Permissions) {
@@ -962,6 +973,7 @@ export async function UseMemoryStorage(
         Fixture: fixture,
         Provider: provider,
         DriverKey: driverKey,
+        restoreDriver,
         restore,
     };
 }

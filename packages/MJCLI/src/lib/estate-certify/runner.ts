@@ -68,20 +68,23 @@ function runExecFile(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
   cwd: string | undefined,
+  timeoutMs: number | undefined,
 ): Promise<{ ExitCode: number; ErrorMessage?: string }> {
   return new Promise((res) => {
     execFile(
       command,
       [...args],
-      { env, cwd, maxBuffer: EXEC_MAX_BUFFER_BYTES },
+      { env, cwd, timeout: timeoutMs, maxBuffer: EXEC_MAX_BUFFER_BYTES },
       (error, _stdout, stderr) => {
         if (!error) {
           res({ ExitCode: 0 });
           return;
         }
-        const errObj = error as NodeJS.ErrnoException & { code?: number | string };
+        const errObj = error as NodeJS.ErrnoException & { code?: number | string; killed?: boolean };
         const code = typeof errObj.code === 'number' ? errObj.code : 1;
-        const detail = stderr.trim() || errObj.message;
+        const detail = errObj.killed && timeoutMs
+          ? `Step timed out after ${timeoutMs}ms`
+          : (stderr.trim() || errObj.message);
         res({ ExitCode: code, ErrorMessage: detail });
       },
     );
@@ -106,7 +109,7 @@ export function CreateDefaultEstateStepRunner(
     const repetitions = Math.max(1, step.Repetitions ?? 1);
 
     for (let attempt = 1; attempt <= repetitions; attempt += 1) {
-      const outcome = await runExecFile(command, args, env, options.Cwd);
+      const outcome = await runExecFile(command, args, env, options.Cwd, step.TimeoutMs);
       if (outcome.ExitCode !== 0) {
         return {
           Status: 'failed',
@@ -330,20 +333,28 @@ export async function ExecuteEstateCertPlan(
     });
   }
 
-  const overallStatus: EstateCertReceipt['OverallStatus'] = options.DryRun
+  let overallStatus: EstateCertReceipt['OverallStatus'] = options.DryRun
     ? 'planned'
     : (allStepsPassed && !failed ? 'passed' : 'failed');
+  let manifestError: string | undefined;
+
+  if (options.ManifestOutPath) {
+    try {
+      const manifest = await composeManifestFromPlan(plan, options.LayerManifestPaths);
+      await WriteWorldManifestFile(options.ManifestOutPath, manifest);
+    } catch (error) {
+      manifestError = error instanceof Error ? error.message : String(error);
+      overallStatus = 'failed';
+    }
+  }
+
   const receipt = BuildEstateCertReceipt(
     plan,
     layerReceipts,
     computeUiRegressionStatus(layerReceipts, options.DryRun),
     overallStatus,
+    manifestError,
   );
-
-  if (options.ManifestOutPath) {
-    const manifest = await composeManifestFromPlan(plan, options.LayerManifestPaths);
-    await WriteWorldManifestFile(options.ManifestOutPath, manifest);
-  }
   if (options.ReceiptOutPath) {
     await writeJsonFile(options.ReceiptOutPath, receipt);
   }

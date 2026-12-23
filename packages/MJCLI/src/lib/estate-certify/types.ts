@@ -43,6 +43,8 @@ export interface EstateLayerConfig {
   RegressionSuiteName?: string;
   /** UI regression tags exercised for this layer. */
   RegressionTags?: string[];
+  /** Optional per-step execution timeout override in milliseconds. */
+  StepTimeoutMs?: number;
 }
 
 /** On-disk DAG config JSON consumed via `--dag-config`. */
@@ -51,6 +53,8 @@ export interface EstateDagConfig {
   Layers: EstateLayerConfig[];
   /** Optional per-dialect database connection environment overrides. */
   DialectEnv?: Partial<Record<EstateDialect, Record<string, string>>>;
+  /** Optional default per-step execution timeout in milliseconds. */
+  DefaultStepTimeoutMs?: number;
 }
 
 /** Benchmark execution configuration derived from `--bench` and `--tier`. */
@@ -76,6 +80,8 @@ export interface EstatePlannedStep {
   Args: string[];
   /** Optional repetition count (e.g., `k=2`/`k=3` for tiered benchmarks). */
   Repetitions?: number;
+  /** Optional execution timeout in milliseconds passed to `execFile`. */
+  TimeoutMs?: number;
   CommandPreview: string;
   Env: Record<string, string>;
 }
@@ -145,6 +151,8 @@ export interface EstateCertReceipt {
   BenchEnabled: boolean;
   BenchRunsPerTier: number;
   UiRegressionStatus: 'passed' | 'failed' | 'skipped' | 'planned';
+  /** Present when loading, composing, or writing `world-manifest.json` failed. */
+  ManifestError?: string;
   GeneratedAt: string;
   ReceiptHash: string;
 }

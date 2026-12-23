@@ -27,7 +27,13 @@ export const LTS_BENCH_RUNS = 3; // Locked LTS tier bench sample count
 
 const VALID_DIALECTS: ReadonlySet<string> = new Set<EstateDialect>(['mssql', 'postgres']);
 
-/** Built-in baseline DAG (Layer 0: core-mj, Layer 1: bizapps-common). */
+/** Default per-step timeout when neither layer nor DAG config specifies one (60 minutes). */
+export const DEFAULT_STEP_TIMEOUT_MS = 60 * 60 * 1000; // 60m fallback prevents hung certification steps
+
+/**
+ * Built-in baseline DAG containing ONLY suites shipped in core MJ metadata.
+ * External OpenApp / BizApp layers (e.g. `bizapps-common`) MUST be supplied via `--dag-config`.
+ */
 export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
   SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
   Layers: [
@@ -37,19 +43,8 @@ export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
       DependsOn: [],
       Repo: 'MemberJunction/MJ',
       SuiteNames: ['Integration Tests — Deterministic'],
-      BenchmarkSuiteName: 'Performance Benchmarks',
       RegressionSuiteName: 'MJ Explorer Regression Suite',
       RegressionTags: ['regression'],
-    },
-    {
-      AppSlug: 'bizapps-common',
-      Layer: 1,
-      DependsOn: ['core-mj'],
-      Repo: 'MemberJunction/MJ-BizApps-Common',
-      SuiteNames: ['BizApps Common Integration Tests'],
-      BenchmarkSuiteName: 'BizApps Common Performance Benchmarks',
-      RegressionSuiteName: 'BizApps Common Regression Suite',
-      RegressionTags: ['app:Common'],
     },
   ],
 };
@@ -73,6 +68,8 @@ export interface BuildEstateCertPlanInput {
   HasNewCommitsResolver?: (layer: EstateLayerConfig) => boolean;
   /** Optional deterministic timestamp override (for repeatable tests/receipts). */
   GeneratedAt?: string;
+  /** Optional default per-step timeout override in milliseconds. */
+  StepTimeoutMs?: number;
 }
 
 /** Parses and validates `--dialects` (defaults to `['mssql', 'postgres']`). */
@@ -218,19 +215,28 @@ function buildLayerSteps(
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
   dialectEnvOverrides?: EstateDagConfig['DialectEnv'],
+  defaultStepTimeoutMs?: number,
 ): EstatePlannedStep[] {
+  const timeoutMs = layer.StepTimeoutMs ?? defaultStepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
+  const manifestEnv: Record<string, string> = layer.WorldManifestPath
+    ? {
+        WORLD_MANIFEST_PATH: layer.WorldManifestPath,
+        MJ_WORLD_MANIFEST_PATH: layer.WorldManifestPath,
+      }
+    : {};
   const baseEnv: Record<string, string> = {
     MJ_ESTATE_CERTIFICATION: '1',
     MJ_IT_NO_TEARDOWN: '1',
     MJ_ESTATE_LAYER: layer.AppSlug,
     MJ_ESTATE_TIER: tier,
+    ...manifestEnv,
   };
   const steps: EstatePlannedStep[] = [];
   const suiteNames = layer.SuiteNames && layer.SuiteNames.length > 0
     ? layer.SuiteNames
-    : [`${layer.AppSlug} Integration Tests`];
-  const benchSuite = layer.BenchmarkSuiteName ?? `${layer.AppSlug} Performance Benchmarks`;
-  const regressionSuite = layer.RegressionSuiteName ?? `${layer.AppSlug} Regression Suite`;
+    : [];
+  const benchSuite = layer.BenchmarkSuiteName;
+  const regressionSuite = layer.RegressionSuiteName;
 
   for (const dialect of dialects) {
     const dbPlatform = DialectToDbPlatform(dialect);
@@ -249,6 +255,7 @@ function buildLayerSteps(
         NoTeardown: true,
         Command: process.execPath,
         Args: seedArgs,
+        TimeoutMs: timeoutMs,
         CommandPreview: formatCommandPreview('node', seedArgs),
         Env: dialectEnv,
       });
@@ -266,11 +273,12 @@ function buildLayerSteps(
         NoTeardown: true,
         Command: 'mj',
         Args: suiteArgs,
+        TimeoutMs: timeoutMs,
         CommandPreview: formatCommandPreview('mj', suiteArgs),
-        Env: dialectEnv,
+        Env: { ...dialectEnv, MJ_INTEGRATION_TEST: '1' },
       });
     }
-    if (benchConfig.Enabled) {
+    if (benchConfig.Enabled && benchSuite) {
       const benchArgs = ['test', 'benchmark', '--suite', benchSuite, '--db-engine', dbPlatform, '--format', 'json'];
       steps.push({
         StepId: `${layer.AppSlug}:${dialect}:benchmark`,
@@ -281,22 +289,39 @@ function buildLayerSteps(
         Command: 'mj',
         Args: benchArgs,
         Repetitions: benchConfig.RunsPerTier,
+        TimeoutMs: timeoutMs,
         CommandPreview: formatCommandPreview('mj', benchArgs),
-        Env: { ...dialectEnv, MJ_BENCH_RUNS: String(benchConfig.RunsPerTier) },
+        Env: {
+          ...dialectEnv,
+          MJ_INTEGRATION_TEST: '1',
+          MJ_BENCH_RUNS: String(benchConfig.RunsPerTier),
+        },
       });
     }
   }
-  const regressionArgs = ['test', 'regression', 'up', '--suite', regressionSuite];
-  steps.push({
-    StepId: `${layer.AppSlug}:ui-regression`,
-    Kind: 'ui-regression',
-    AppSlug: layer.AppSlug,
-    NoTeardown: true,
-    Command: 'mj',
-    Args: regressionArgs,
-    CommandPreview: formatCommandPreview('mj', regressionArgs),
-    Env: baseEnv,
-  });
+  if (regressionSuite) {
+    const regressionArgs = [
+      'test',
+      'regression',
+      'up',
+      '--suite',
+      regressionSuite,
+      '--abort-on-container-exit',
+      '--exit-code-from',
+      'test-runner',
+    ];
+    steps.push({
+      StepId: `${layer.AppSlug}:ui-regression`,
+      Kind: 'ui-regression',
+      AppSlug: layer.AppSlug,
+      NoTeardown: true,
+      Command: 'mj',
+      Args: regressionArgs,
+      TimeoutMs: timeoutMs,
+      CommandPreview: formatCommandPreview('mj', regressionArgs),
+      Env: baseEnv,
+    });
+  }
   return steps;
 }
 
@@ -328,9 +353,16 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       Dialects: [...input.Dialects],
       NoTeardown: true,
       BenchConfig: { ...benchConfig },
-      UiRegressionEnabled: true,
+      UiRegressionEnabled: Boolean(layer.RegressionSuiteName),
       WorldManifestPath: layer.WorldManifestPath,
-      Steps: buildLayerSteps(layer, input.Dialects, benchConfig, input.Tier, input.Dag.DialectEnv),
+      Steps: buildLayerSteps(
+        layer,
+        input.Dialects,
+        benchConfig,
+        input.Tier,
+        input.Dag.DialectEnv,
+        input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
+      ),
     };
   });
 
@@ -373,6 +405,7 @@ export function BuildEstateCertReceipt(
   layerReceipts: EstateLayerReceipt[],
   uiRegressionStatus: EstateCertReceipt['UiRegressionStatus'],
   overallStatus: EstateCertReceipt['OverallStatus'],
+  manifestError?: string,
 ): EstateCertReceipt {
   const withoutHash: Omit<EstateCertReceipt, 'ReceiptHash'> = {
     SchemaVersion: ESTATE_CERT_SCHEMA_VERSION,
@@ -385,6 +418,7 @@ export function BuildEstateCertReceipt(
     BenchEnabled: plan.BenchEnabled,
     BenchRunsPerTier: plan.BenchRunsPerTier,
     UiRegressionStatus: uiRegressionStatus,
+    ...(manifestError ? { ManifestError: manifestError } : {}),
     GeneratedAt: plan.GeneratedAt,
   };
   return {

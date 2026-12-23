@@ -859,7 +859,9 @@ export interface BundleLifecycle {
     Setup(ctx: IntegrationCheckContext): Promise<void>;
     /**
      * Data cleanup hook (deleting created/mutated DB rows in FK-safe order).
-     * Skipped when `noTeardown` mode is active (`ctx.PreserveData === true`).
+     * Skipped in `noTeardown` mode (`ctx.PreserveData === true`) ONLY when the bundle
+     * explicitly declares separable data cleanup via {@link ResourceTeardown} or
+     * {@link SupportsPreserveData}: `true`.
      */
     Teardown(ctx: IntegrationCheckContext): Promise<void>;
     /**
@@ -869,4 +871,11 @@ export interface BundleLifecycle {
      * ALWAYS executed inside `finally`, even when `noTeardown` mode skips `Teardown`.
      */
     ResourceTeardown?(ctx: IntegrationCheckContext): Promise<void>;
+    /**
+     * Explicit opt-in declaring that `Teardown` performs only DB data cleanup and may safely
+     * be skipped in `noTeardown` mode without a separate `ResourceTeardown` hook.
+     * Defaults to `false` (fail-safe): bundles with only a combined `Teardown` keep running
+     * `Teardown` in `noTeardown` mode so stubs, timers, env vars, and security state never leak.
+     */
+    SupportsPreserveData?: boolean;
 }

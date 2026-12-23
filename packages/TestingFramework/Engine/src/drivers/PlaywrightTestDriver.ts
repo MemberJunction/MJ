@@ -366,15 +366,29 @@ export function ParsePlaywrightJsonReport(stdout: string): ParsedPlaywrightRepor
     return report;
 }
 
+function resolveReporterArg(reporter?: string): string {
+    const trimmed = reporter?.trim();
+    if (!trimmed) {
+        return DEFAULT_PLAYWRIGHT_REPORTER;
+    }
+    const parts = trimmed.split(',').map((p) => p.trim()).filter(Boolean);
+    if (!parts.includes(DEFAULT_PLAYWRIGHT_REPORTER)) {
+        parts.push(DEFAULT_PLAYWRIGHT_REPORTER);
+    }
+    return parts.join(',');
+}
+
 /**
  * Builds the Playwright CLI argument vector without any shell string interpolation.
+ * Always includes the `json` reporter so structured results can be parsed.
  */
 export function BuildPlaywrightArgs(
     config: PlaywrightTestConfiguration,
     grep?: string,
     configPath?: string,
 ): string[] {
-    const args = ['playwright', 'test', config.SpecPath, `--reporter=${config.Reporter ?? DEFAULT_PLAYWRIGHT_REPORTER}`];
+    const reporter = resolveReporterArg(config.Reporter);
+    const args = ['playwright', 'test', config.SpecPath, `--reporter=${reporter}`];
     const resolvedConfigPath = configPath ?? config.ConfigPath;
     if (resolvedConfigPath) {
         args.push('--config', resolvedConfigPath);
@@ -571,8 +585,8 @@ export class PlaywrightTestDriver extends BaseTestDriver {
             return this.buildFailureResult(
                 context,
                 startedAt,
-                proc.ExitCode === 0 ? 'Passed' : 'Error',
-                proc.ExitCode === 0 ? undefined : 'infra-error',
+                'Error',
+                'infra-error',
                 `Unable to parse Playwright JSON output: ${detail}`
             );
         }

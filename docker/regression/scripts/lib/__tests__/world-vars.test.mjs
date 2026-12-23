@@ -128,4 +128,52 @@ describe('docker/regression/scripts/lib/world-vars.mjs', () => {
             ),
         ).toThrow();
     });
+
+    it('prepare_metadata_dir in both Docker entrypoints fails closed under set -e on unknown {{world.*}} keys', () => {
+        const dir = mkdtempSync(join(tmpdir(), 'mj-world-vars-sh-'));
+        tempDirs.push(dir);
+        const manifestPath = join(dir, 'world-manifest.json');
+        const srcDir = join(dir, 'meta');
+        const subTmp = join(dir, 'tmp');
+        mkdirSync(srcDir, { recursive: true });
+        mkdirSync(subTmp, { recursive: true });
+        writeFileSync(manifestPath, JSON.stringify(SAMPLE_MANIFEST), 'utf8');
+        writeFileSync(
+            join(srcDir, '.bad-test.json'),
+            JSON.stringify({ fields: { Configuration: { goal: '{{world.records.missing.key}}' } } }),
+            'utf8',
+        );
+
+        const entrypoints = [
+            fileURLToPath(new URL('../../../test-runner-entrypoint.sh', import.meta.url)),
+            fileURLToPath(new URL('../../../test-runner-remote-entrypoint.sh', import.meta.url)),
+        ];
+
+        for (const entrypoint of entrypoints) {
+            const script = readFileSync(entrypoint, 'utf8');
+            const fnMatch = script.match(/prepare_metadata_dir\(\) \{[\s\S]*?\n\}/);
+            expect(fnMatch, `prepare_metadata_dir not found in ${entrypoint}`).not.toBeNull();
+            const harness = [
+                'set -e',
+                `WORLD_VARS_HELPER=${JSON.stringify(HELPER_PATH)}`,
+                `WORLD_MANIFEST_PATH=${JSON.stringify(manifestPath)}`,
+                `WORLD_SUB_TMP=${JSON.stringify(subTmp)}`,
+                fnMatch[0],
+                `OUT="$(prepare_metadata_dir ${JSON.stringify(srcDir)})"`,
+                'echo "UNEXPECTED_SUCCESS:$OUT"',
+            ].join('\n');
+
+            let failed = false;
+            let combinedOutput = '';
+            try {
+                execFileSync('bash', ['-c', harness], { encoding: 'utf8', stdio: 'pipe' });
+            } catch (error) {
+                failed = true;
+                combinedOutput = `${error.stdout ?? ''}\n${error.stderr ?? ''}`;
+            }
+            expect(failed, `${entrypoint} must exit non-zero on unknown {{world.*}} key`).toBe(true);
+            expect(combinedOutput).not.toContain('UNEXPECTED_SUCCESS:');
+            expect(combinedOutput).toContain('Unresolved world manifest variable');
+        }
+    });
 });
