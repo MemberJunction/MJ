@@ -85,22 +85,13 @@ export * from './lib/view-types';
 
 // View-type renderer plug-ins (dynamic-mounted by the container) + their per-view config shapes.
 // Exported so downstream apps can strongly type a view's `config` blob or register custom view types.
-export * from './lib/view-types/renderers/grid-view-renderer.component';
-export * from './lib/view-types/renderers/cards-view-renderer.component';
 export * from './lib/view-types/renderers/cards-view-prop-sheet.component';
-export * from './lib/view-types/renderers/timeline-view-renderer.component';
 export * from './lib/view-types/renderers/timeline-view-prop-sheet.component';
-export * from './lib/view-types/renderers/map-view-renderer.component';
 export * from './lib/view-types/renderers/map-view-prop-sheet.component';
-export * from './lib/view-types/renderers/calendar-view-renderer.component';
 export * from './lib/view-types/renderers/calendar-view-prop-sheet.component';
-export * from './lib/view-types/renderers/kanban-view-renderer.component';
 export * from './lib/view-types/renderers/kanban-view-prop-sheet.component';
-export * from './lib/view-types/renderers/chart-view-renderer.component';
 export * from './lib/view-types/renderers/chart-view-prop-sheet.component';
-export * from './lib/view-types/renderers/pivot-view-renderer.component';
 export * from './lib/view-types/renderers/pivot-view-prop-sheet.component';
-export * from './lib/view-types/renderers/tag-cloud-view-renderer.component';
 export * from './lib/view-types/renderers/tag-cloud-view-prop-sheet.component';
 export * from './lib/view-types/renderers/drilldown-tabs.helper';
 export * from './lib/view-types/renderers/drilldown-tabs-pane.component';

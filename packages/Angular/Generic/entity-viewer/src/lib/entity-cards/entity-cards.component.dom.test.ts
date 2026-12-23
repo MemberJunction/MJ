@@ -1,25 +1,30 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { EntityInfo } from '@memberjunction/core';
-
-// jsdom does not implement scrollIntoView; the component calls it from a deferred
-// setTimeout (scrollToSelectedCard), which otherwise fires AFTER a test completes and
-// surfaces as an unhandled TypeError when the worker lives long enough.
-Element.prototype.scrollIntoView = vi.fn();
-import { renderComponentFixture, query, queryAll, text, capture, StubEmptyStateComponent } from '@memberjunction/ng-test-utils';
+import { MJCardGalleryComponent } from '@memberjunction/ng-card-gallery';
+import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
 import { EntityCardsComponent } from './entity-cards.component';
 import type { CardTemplate } from '../types';
 import { BuildPkString } from '@memberjunction/viewing-core';
 
 /**
- * DOM coverage for <mj-entity-cards> — the card view of an entity's records (~9×). When `records` is
- * provided it renders from them directly (no standalone RunView), and an explicit `cardTemplate` skips
- * metadata inference — so these drive the real buildCardViewModels path with a minimal entity + records
- * + template and verify: one card per record, the title from titleFields, the display-field values, the
- * selected-card highlight, click → recordSelected / open-button → recordOpened (with stopPropagation),
- * and the empty state.
+ * DOM coverage for thinned <mj-entity-cards> delegating to pure L1A <mj-card-gallery>.
+ * Verifies: card rendering from template titleFields & displayFields, selection highlighting,
+ * click -> recordSelected, dblclick -> recordOpened, quick-action CopyLinkRequested,
+ * and entity-named empty state.
  */
 
-const ENTITY = { Name: 'Accounts', PrimaryKeys: [{ Name: 'ID' }] } as unknown as EntityInfo;
+const ENTITY = {
+  ID: 'E-ACCOUNTS',
+  Name: 'Accounts',
+  DisplayNamePlural: 'Accounts',
+  PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true }],
+  FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true },
+  Fields: [
+    { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+    { Name: 'Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+    { Name: 'Status', Type: 'nvarchar', DefaultInView: true, Sequence: 3 },
+  ],
+} as unknown as EntityInfo;
 
 const TEMPLATE: CardTemplate = {
   titleFields: ['Name'],
@@ -37,69 +42,79 @@ const RECORDS = [
 
 const render = (inputs: Record<string, unknown> = {}) =>
   renderComponentFixture(EntityCardsComponent, {
-    imports: [StubEmptyStateComponent],
+    imports: [MJCardGalleryComponent],
     declarations: [EntityCardsComponent],
     inputs: { entity: ENTITY, records: RECORDS, cardTemplate: TEMPLATE, ...inputs },
   });
-type Fx = ReturnType<typeof render>;
-const cardEls = (f: Fx) => queryAll(f, '.data-card') as HTMLElement[];
 
-describe('EntityCardsComponent (DOM)', () => {
-  it('renders one card per provided record', () => {
-    expect(cardEls(render()).length).toBe(2);
+type Fx = ReturnType<typeof render>;
+const cardEls = (f: Fx) => queryAll(f, '[role="option"]') as HTMLElement[];
+
+describe('EntityCardsComponent (DOM — thin wrapper over <mj-card-gallery>)', () => {
+  it('mounts <mj-card-gallery> and renders one card per provided record', () => {
+    const f = render();
+    expect(query(f, 'mj-card-gallery')).not.toBeNull();
+    expect(cardEls(f).length).toBe(2);
   });
 
   it('renders each card title from the template titleFields', () => {
     const f = render();
-    const titles = queryAll(f, '.card-title').map((el) => el.textContent?.trim());
+    const titles = queryAll(f, '.mj-card-title').map((el) => el.textContent?.trim());
     expect(titles).toEqual(['Acme', 'Globex']);
   });
 
   it('renders the configured display field values', () => {
     const f = render();
-    const values = queryAll(f, '.field-text-value').map((el) => el.textContent?.trim());
-    expect(values).toEqual(['Active', 'Inactive']);
+    const textContent = f.nativeElement.textContent ?? '';
+    expect(textContent).toContain('Active');
+    expect(textContent).toContain('Inactive');
   });
 
   it('marks only the card matching selectedRecordId as selected', () => {
     const key2 = BuildPkString(RECORDS[1], ENTITY);
     const cards = cardEls(render({ selectedRecordId: key2 }));
-    expect(cards[0].classList.contains('selected')).toBe(false);
-    expect(cards[1].classList.contains('selected')).toBe(true);
+    expect(cards[0].getAttribute('aria-selected')).toBe('false');
+    expect(cards[1].getAttribute('aria-selected')).toBe('true');
   });
 
-  it('emits recordSelected with the clicked record when a card is clicked', () => {
+  it('emits recordSelected with the clicked record and CompositeKey when a card is clicked', () => {
     const f = render();
     const out = capture(f.componentInstance.recordSelected);
     cardEls(f)[0].click();
     expect(out.length).toBe(1);
     expect(out[0].record).toBe(RECORDS[0]);
+    expect(out[0].entity).toBe(ENTITY);
   });
 
-  it('emits recordOpened (not recordSelected) when the open button is clicked', () => {
+  it('emits recordOpened when a card is double-clicked', () => {
     const f = render();
     const opened = capture(f.componentInstance.recordOpened);
-    const selected = capture(f.componentInstance.recordSelected);
-    (cardEls(f)[1].querySelector('.card-open-btn') as HTMLElement).click();
+    cardEls(f)[1].dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
     expect(opened.length).toBe(1);
     expect(opened[0].record).toBe(RECORDS[1]);
-    // stopPropagation prevents the card click from also firing recordSelected
-    expect(selected.length).toBe(0);
   });
 
-  it('renders the empty state when there are no records', () => {
+  it('emits CopyLinkRequested when a copy-link action fires', () => {
+    const f = render();
+    const copied = capture(f.componentInstance.CopyLinkRequested);
+    const key1 = BuildPkString(RECORDS[0], ENTITY);
+    f.componentInstance.OnGalleryCardAction({
+      Source: null,
+      CardKey: key1,
+      Record: RECORDS[0],
+      ActionName: 'copy-link',
+    } as never);
+    expect(copied).toEqual([{ Record: RECORDS[0], PkString: key1 }]);
+  });
+
+  it('renders the empty message naming the entity when there are no records', () => {
     const f = render({ records: [] });
-    expect(query(f, '.data-card')).toBeNull();
-    expect(query(f, 'mj-empty-state')).not.toBeNull();
+    expect(cardEls(f).length).toBe(0);
+    expect(f.nativeElement.textContent).toContain('No Accounts to display');
   });
 
-  // Pinned because a broken template expression still type-checks and would pass the presence check above.
-  it('names the entity in the empty-state title', () => {
-    const named = { ...ENTITY, DisplayNamePlural: 'Accounts' } as unknown as EntityInfo;
-    expect(text(render({ records: [], entity: named }), '.stub-empty-title')).toBe('No Accounts to display');
-  });
-
-  it('falls back to the generic empty-state title when no entity is set', () => {
-    expect(text(render({ records: [], entity: null }), '.stub-empty-title')).toBe('No records to display');
+  it('falls back to the generic empty message when no entity is set', () => {
+    const f = render({ records: [], entity: null });
+    expect(f.nativeElement.textContent).toContain('No records to display');
   });
 });

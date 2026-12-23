@@ -106,8 +106,7 @@
         [Title]="NoRecordsTitle" />
     }
 
-    <!-- Unified L2A <mj-data-viewer> host (active for Gantt, Graph, Hierarchy, Timeline Gantt delegation,
-         or all 13 built-in modalities when DataViewerMode='always'). -->
+    <!-- Unified L2A <mj-data-viewer> host (routes all 13 built-in modalities through L2A -> L1A -> L1 -> L0). -->
     @if (UseDataViewerHost && EffectiveEntity && !IsResolvingViewType && !((IsLoading || IsInitialLoadPending) && FilteredRecords.length === 0)) {
       <div class="dynamic-view-host data-viewer-host" data-testid="entity-data-viewer-host">
         <mj-data-viewer
@@ -132,6 +131,7 @@
           (DrilldownRequested)="OnDataViewerDrilldownRequested($event)"
           (DataRequest)="OnDataViewerDataRequest($event)"
           (SelectionChange)="OnDataViewerSelectionChange($event)"
+          (ConfigureRequested)="ConfigureRequested.emit()"
           (CreateRecordRequested)="CreateRecordRequested.emit()">
         </mj-data-viewer>
       </div>

@@ -1,4 +1,4 @@
-<!-- Query Viewer Component (L3A over <mj-data-viewer> + SavedQueryDataSource) -->
+<!-- Query Viewer Component (L3A over <mj-data-viewer> + SavedQueryDataSource — ALL 13 modalities including Grid) -->
 <div class="query-viewer-container" role="region" [attr.aria-label]="QueryInfo?.Name || AriaLabel">
   <div class="mj-qv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
 
@@ -41,6 +41,92 @@
             <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
             Save view
           </button>
+        }
+        <!-- Unified Export & Open in Excel control -->
+        @if (ShowToolbar) {
+          @if (CanOpenInExcel) {
+            <div
+              class="qv-excel-dropdown"
+              (click)="$event.stopPropagation()"
+              (keydown.escape)="OnExcelMenuEscape($event)">
+              <button
+                #excelMenuTrigger
+                mjButton
+                Variant="outline"
+                Size="sm"
+                type="button"
+                class="qv-excel-trigger"
+                [disabled]="IsPreparingExport || IsOpeningInExcel"
+                [attr.aria-expanded]="ShowExcelMenu"
+                [attr.aria-controls]="ExcelMenuId"
+                title="Excel &amp; export options"
+                aria-label="Export options"
+                (click)="ToggleExcelMenu()">
+                <i
+                  class="fa-solid"
+                  [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
+                  [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
+                  [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"
+                  aria-hidden="true"></i>
+                Export
+                <i class="fa-solid fa-chevron-down qv-excel-caret" [class.rotated]="ShowExcelMenu" aria-hidden="true"></i>
+              </button>
+              @if (ShowExcelMenu) {
+                <div class="qv-excel-menu" [id]="ExcelMenuId">
+                  <button
+                    type="button"
+                    class="qv-excel-item qv-open-in-excel-btn"
+                    [disabled]="IsOpeningInExcel"
+                    [title]="OpenInExcelTooltip"
+                    (click)="OnOpenInExcelFromMenu()">
+                    <span class="qv-excel-icon qv-excel-icon-live">
+                      <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                    </span>
+                    <span class="qv-excel-copy">
+                      <span class="qv-excel-title">
+                        <span>Open in Excel</span>
+                        <span class="qv-excel-live-pill">Live</span>
+                      </span>
+                      <span class="qv-excel-desc">Connected workbook — sign in &amp; refresh this query live</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="qv-excel-item qv-export-snapshot-btn"
+                    [disabled]="QueryData.length === 0 || IsPreparingExport"
+                    title="Download a static Excel, CSV, or JSON file"
+                    (click)="OnExportSnapshotFromMenu()">
+                    <span class="qv-excel-icon">
+                      <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i>
+                    </span>
+                    <span class="qv-excel-copy">
+                      <span class="qv-excel-title">Export Snapshot…</span>
+                      <span class="qv-excel-desc">Download a static Excel, CSV, or JSON file</span>
+                    </span>
+                  </button>
+                </div>
+              }
+            </div>
+          } @else {
+            <button
+              mjButton
+              Variant="outline"
+              Size="sm"
+              type="button"
+              class="qv-export-snapshot-btn"
+              [disabled]="QueryData.length === 0 || IsPreparingExport"
+              title="Export data"
+              aria-label="Export data"
+              (click)="OpenExportDialog()">
+              <i
+                class="fa-solid"
+                [class.fa-file-excel]="!IsPreparingExport"
+                [class.fa-spinner]="IsPreparingExport"
+                [class.fa-spin]="IsPreparingExport"
+                aria-hidden="true"></i>
+              {{ IsPreparingExport ? 'Preparing…' : 'Export' }}
+            </button>
+          }
         }
         <!-- Info button -->
         <button
@@ -112,72 +198,69 @@
       </div>
     }
 
-    <!-- Grid uses full-featured <mj-query-data-grid>; non-Grid modalities use <mj-data-viewer> -->
+    <!-- Unified <mj-data-viewer> rendering path for ALL 13 modalities — including Grid -->
     @if (QueryInfo) {
-      @if (IsGridViewActive) {
-        <mj-query-data-grid
-          [Provider]="Provider"
-          [QueryInfo]="QueryInfo"
-          [Data]="QueryData"
-          [ExportDataProvider]="FetchAllRowsForExport"
-          [ParameterValues]="LastRunParameters"
-          [TotalRowCount]="QueryTotalRowCount"
-          [PageNumber]="CurrentPageNumber"
-          [PageSize]="PageSize"
-          [SelectionMode]="SelectionMode"
-          [ShowToolbar]="ShowToolbar"
-          [VisualConfig]="VisualConfig"
-          [IsLoading]="IsLoading"
-          (PageChange)="OnPageChange($event)"
-          (EntityLinkClick)="OnEntityLinkClick($event)"
-          (RowDoubleClick)="OnRowDoubleClick($event)"
-          (SelectionChange)="OnSelectionChange($event)"
-          (GridStateChange)="OnGridStateChange($event)"
-          (RefreshRequest)="OnRefreshRequest()">
-        </mj-query-data-grid>
-      } @else {
-        <mj-data-viewer
-          [Provider]="Provider"
-          [Schema]="QuerySchema"
-          [Data]="DisplayRows"
-          [DisplayConfiguration]="ActiveDisplayConfig"
-          [ActiveViewType]="ActiveViewType"
-          [ViewTypes]="ViewTypes"
-          [SelectedKeys]="SelectedKeys"
-          [ReadOnly]="true"
-          [Loading]="IsLoading"
-          [TotalRowCount]="QueryTotalRowCount"
-          [ShowToolbar]="ShowToolbar"
-          [ShowViewSwitcher]="false"
-          [ShowSearchBar]="ShowSearchBar"
-          [AllowViewSwitch]="AllowViewSwitch"
-          [AriaLabel]="QueryInfo.Name || AriaLabel"
-          (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
-          (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
-          (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
-          (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
-          (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
-          (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
-          (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
-          (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
-          (SelectionChange)="OnDataViewerSelectionChange($event)"
-          (DataRequest)="OnDataViewerDataRequest($event)"
-          (RefreshRequested)="OnRefreshRequest()">
-        </mj-data-viewer>
+      <mj-data-viewer
+        [Provider]="Provider"
+        [Schema]="QuerySchema"
+        [Data]="DisplayRows"
+        [DisplayConfiguration]="ActiveDisplayConfig"
+        [ActiveViewType]="ActiveViewType"
+        [ViewTypes]="ViewTypes"
+        [SelectedKeys]="SelectedKeys"
+        [ReadOnly]="true"
+        [Loading]="IsLoading"
+        [TotalRowCount]="QueryTotalRowCount"
+        [ShowToolbar]="ShowToolbar"
+        [ShowViewSwitcher]="false"
+        [ShowSearchBar]="ShowSearchBar"
+        [AllowViewSwitch]="AllowViewSwitch"
+        [AriaLabel]="QueryInfo.Name || AriaLabel"
+        (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
+        (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
+        (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
+        (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
+        (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
+        (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
+        (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
+        (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
+        (SelectionChange)="OnDataViewerSelectionChange($event)"
+        (DataRequest)="OnDataViewerDataRequest($event)"
+        (RefreshRequested)="OnRefreshRequest()">
+      </mj-data-viewer>
 
-        @if (ShowPager) {
-          <div class="mj-qv-pager">
-            <mj-pagination
-              [TotalRowCount]="QueryTotalRowCount"
-              [PageSize]="PageSize"
-              [PageNumber]="CurrentPageNumber"
-              (PageChange)="OnPageChange($event)">
-            </mj-pagination>
-          </div>
-        }
+      @if (ShowPager) {
+        <div class="mj-qv-pager">
+          <mj-pagination
+            [TotalRowCount]="QueryTotalRowCount"
+            [PageSize]="PageSize"
+            [PageNumber]="CurrentPageNumber"
+            (PageChange)="OnPageChange($event)">
+          </mj-pagination>
+        </div>
       }
     }
   </div>
+
+  <!-- Export dialog -->
+  <mj-export-dialog
+    [visible]="ShowExportDialog"
+    [config]="ExportDialogConfig"
+    (closed)="OnExportDialogClosed($event)">
+  </mj-export-dialog>
+
+  <!-- Row detail drawer -->
+  <mj-query-row-detail
+    [RowData]="RowDetailData"
+    [Columns]="RowDetailColumns"
+    [QueryInfo]="QueryInfo"
+    [Visible]="ShowRowDetailPanel"
+    [RowIndex]="RowDetailIndex"
+    [TotalRows]="QueryData.length"
+    (Close)="CloseRowDetailPanel()"
+    (EntityLinkClick)="OnRowDetailEntityLinkClick($event)"
+    (NavigateRow)="NavigateRowDetail($event)">
+  </mj-query-row-detail>
 
   <!-- Parameter form panel -->
   <mj-query-parameter-form

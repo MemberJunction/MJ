@@ -231,6 +231,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
     role: 'option',
     'aria-selected': String(isSelected),
     'aria-label': title,
+    'data-testid': 'cg-card',
     'data-card-key': cardKey,
     'data-selected': String(isSelected),
   });

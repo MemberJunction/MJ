@@ -766,3 +766,94 @@ describe('EntityViewerComponent — Gantt/Graph/Hierarchy <mj-data-viewer> mount
   });
 });
 
+
+describe('EntityViewerComponent — unified 13-modality <mj-data-viewer> routing (Phase 3)', () => {
+  it('defaults DataViewerMode to always, routes ALL 13 built-in modalities through <mj-data-viewer>, and keeps custom plugins on #dynamicViewHost', () => {
+    const taskEntity = new EntityInfo({
+      ID: 'EEEE2222-2222-4222-8222-222222222222',
+      Name: 'Tasks',
+      DisplayName: 'Tasks',
+      BaseTable: 'Task',
+      BaseView: 'vwTasks',
+      Fields: [
+        { ID: 'F1', Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+        { ID: 'F2', Name: 'Name', Type: 'nvarchar', IsNameField: true, DefaultInView: true, Sequence: 2 },
+        { ID: 'F3', Name: 'StartDate', Type: 'datetime', DefaultInView: true, Sequence: 3 },
+        { ID: 'F4', Name: 'EndDate', Type: 'datetime', DefaultInView: true, Sequence: 4 },
+      ],
+    });
+
+    const modalities: Array<[string, string, string, boolean]> = [
+      ['10000000-0000-4000-8000-000000000001', 'GridViewType', 'Grid', false],
+      ['10000000-0000-4000-8000-000000000002', 'CardsViewType', 'Cards', false],
+      ['10000000-0000-4000-8000-000000000003', 'KanbanViewType', 'Kanban', false],
+      ['10000000-0000-4000-8000-000000000004', 'PivotViewType', 'Pivot', true],
+      ['10000000-0000-4000-8000-000000000005', 'ChartViewType', 'Chart', true],
+      ['10000000-0000-4000-8000-000000000006', 'TimelineViewType', 'Timeline', false],
+      ['10000000-0000-4000-8000-000000000007', 'GanttViewType', 'Gantt', true],
+      ['10000000-0000-4000-8000-000000000008', 'CalendarViewType', 'Calendar', false],
+      ['10000000-0000-4000-8000-000000000009', 'MapViewType', 'Map', false],
+      ['10000000-0000-4000-8000-000000000010', 'ClusterViewType', 'Cluster', true],
+      ['10000000-0000-4000-8000-000000000011', 'TagCloudViewType', 'TagCloud', true],
+      ['10000000-0000-4000-8000-000000000012', 'GraphViewType', 'Graph', true],
+      ['10000000-0000-4000-8000-000000000013', 'HierarchyViewType', 'Hierarchy', true],
+    ];
+    const customId = '10000000-0000-4000-8000-000000000099';
+    const makeViewType = (id: string): MJViewTypeEntity => ({ ID: id } as unknown as MJViewTypeEntity);
+
+    vi.spyOn(ViewTypeEngine.Instance, 'GetAvailableViewTypeRows').mockReturnValue([
+      ...modalities.map(([id, driver, display, requiresAll]) => ({
+        ViewType: makeViewType(id),
+        Descriptor: {
+          Name: driver,
+          DisplayName: display,
+          Icon: 'fa-solid fa-shapes',
+          RendererComponent: LifecycleRenderer,
+          RequiresAllRecords: requiresAll,
+        } as unknown as IViewTypeDescriptor,
+      })),
+      {
+        ViewType: makeViewType(customId),
+        Descriptor: new LifecycleDescriptor(),
+      },
+    ]);
+
+    const f = render({ entity: taskEntity, records: [{ ID: 't1', Name: 'Task 1' }] });
+    const comp = f.componentInstance;
+    expect(comp.DataViewerMode).toBe('always');
+
+    const priv = comp as unknown as {
+      _initialized: boolean;
+      _loadAllRecords: boolean;
+      refreshAvailableViewTypes(forceReselect?: boolean): void;
+      deferReload(): void;
+      IsResolvingViewType: boolean;
+    };
+    vi.spyOn(priv, 'deferReload').mockImplementation(() => undefined);
+    priv._initialized = true;
+    priv.IsResolvingViewType = false;
+    priv.refreshAvailableViewTypes(true);
+
+    // Every single one of the 13 built-in modalities mounts in <mj-data-viewer>
+    for (const [id, _driver, expectedViewType, requiresAll] of modalities) {
+      comp.SelectViewTypeById(id);
+      f.detectChanges();
+      expect(comp.UseDataViewerHost).toBe(true);
+      expect(comp.DataViewerActiveViewType).toBe(expectedViewType);
+      expect(priv._loadAllRecords).toBe(requiresAll);
+    }
+
+    // SelectedRecordID syncs DataViewerSelectedKeys
+    comp.SelectedRecordID = 'ID|t1';
+    expect(comp.DataViewerSelectedKeys).toEqual(['ID|t1']);
+    comp.SelectedRecordID = null;
+    expect(comp.DataViewerSelectedKeys).toEqual([]);
+
+    // Custom non-built-in plugin falls back cleanly to #dynamicViewHost
+    comp.SelectViewTypeById(customId);
+    f.detectChanges();
+    expect(comp.UseDataViewerHost).toBe(false);
+    const legacyHost = query(f, '[data-testid="dynamic-view-host"]') as HTMLElement | null;
+    expect(legacyHost?.hidden).toBe(false);
+  });
+});

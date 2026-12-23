@@ -1,7 +1,7 @@
 import { Type } from '@angular/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { GridViewRendererComponent } from '../renderers/grid-view-renderer.component';
+import { GridDataRendererComponent } from '@memberjunction/ng-data-viewer';
 
 /**
  * Grid view type — the classic tabular AG-Grid renderer. Available for every entity.
@@ -14,7 +14,7 @@ export class GridViewType extends BaseViewTypeDescriptor {
   readonly Name = 'GridViewType';
   readonly DisplayName = 'Grid';
   readonly Icon = 'fa-solid fa-table';
-  readonly RendererComponent: Type<unknown> = GridViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = GridDataRendererComponent;
 
   /**
    * The grid renders the view's canonical columns, so its `config.gridState` is backed by the

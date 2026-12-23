@@ -35,20 +35,31 @@ function makeTestEntity(): EntityInfo {
 }
 
 describe('entity-viewer-data-bridge.helper', () => {
-  it('routes Gantt, Graph, Hierarchy, and delegated Timeline(gantt) to <mj-data-viewer> in auto mode', () => {
-    expect(ShouldMountInDataViewer({ key: 'GanttViewType' }, {}, 'auto')).toBe(true);
-    expect(ShouldMountInDataViewer({ key: 'GraphViewType' }, {}, 'auto')).toBe(true);
-    expect(ShouldMountInDataViewer({ key: 'HierarchyViewType' }, {}, 'auto')).toBe(true);
-    expect(ShouldMountInDataViewer({ key: 'TimelineViewType' }, { layoutMode: 'gantt' }, 'auto')).toBe(true);
-    expect(ShouldMountInDataViewer({ key: 'TimelineViewType' }, { layoutMode: 'timeline' }, 'auto')).toBe(false);
-    expect(ShouldMountInDataViewer({ key: 'GridViewType' }, {}, 'auto')).toBe(false);
-  });
-
-  it('routes all 13 built-in modalities in always mode and none in off mode', () => {
-    expect(ShouldMountInDataViewer({ key: 'GridViewType' }, {}, 'always')).toBe(true);
-    expect(ShouldMountInDataViewer({ key: 'CardsViewType' }, {}, 'always')).toBe(true);
+  it('routes ALL 13 built-in modalities to <mj-data-viewer> by default (always and auto) and only custom plugins fall back', () => {
+    const allBuiltInKeys = [
+      'GridViewType',
+      'CardsViewType',
+      'KanbanViewType',
+      'PivotViewType',
+      'ChartViewType',
+      'TimelineViewType',
+      'GanttViewType',
+      'CalendarViewType',
+      'MapViewType',
+      'ClusterViewType',
+      'TagCloudViewType',
+      'GraphViewType',
+      'HierarchyViewType',
+    ];
+    for (const key of allBuiltInKeys) {
+      expect(ShouldMountInDataViewer({ key }, {})).toBe(true);
+      expect(ShouldMountInDataViewer({ key }, {}, 'always')).toBe(true);
+      expect(ShouldMountInDataViewer({ key }, {}, 'auto')).toBe(true);
+      expect(ShouldMountInDataViewer({ key }, {}, 'off')).toBe(false);
+    }
+    expect(ShouldMountInDataViewer({ key: 'TimelineViewType' }, { layoutMode: 'gantt' }, 'always')).toBe(true);
     expect(ShouldMountInDataViewer({ key: 'CustomWidgetViewType' }, {}, 'always')).toBe(false);
-    expect(ShouldMountInDataViewer({ key: 'GanttViewType' }, {}, 'off')).toBe(false);
+    expect(ShouldMountInDataViewer({ key: 'CustomWidgetViewType' }, {}, 'auto')).toBe(false);
   });
 
   it('delegates Timeline with layoutMode=gantt to Gantt active view type', () => {

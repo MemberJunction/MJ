@@ -54,7 +54,7 @@ describe('EntityTimelineComponent & CreateTimelineEntityLoader (L2A)', () => {
           ResultType: 'entity_object',
         }),
       );
-      const titles = Array.from(fixture.nativeElement.querySelectorAll('.mj-timeline__card-title')).map((el) =>
+      const titles = Array.from(fixture.nativeElement.querySelectorAll('.mj-tl-card-title')).map((el) =>
         (el as HTMLElement).textContent?.trim(),
       );
       expect(titles).toContain('Task One');

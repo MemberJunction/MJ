@@ -400,6 +400,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
   set SelectedRecordID(value: string | null) {
     this._selectedRecordId = value;
+    this.DataViewerSelectedKeys = value ? [value] : [];
     this.pushDynamicRendererInputs();
   }
   private _selectedRecordId: string | null = null;
@@ -906,11 +907,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /**
    * Controls when `<mj-entity-viewer>` delegates rendering to L2A `<mj-data-viewer>`:
-   * - `'auto'` (default): mounts `Gantt`, `Graph`, `Hierarchy`, and legacy `Timeline` (`layoutMode: 'gantt'`) via `<mj-data-viewer>`.
-   * - `'always'`: mounts all 13 built-in modalities via `<mj-data-viewer>`.
-   * - `'off'`: always uses legacy dynamic `IViewRenderer` plugins.
+   * - `'always'` (default) & `'auto'`: mounts all 13 built-in modalities via `<mj-data-viewer>`;
+   *   only custom third-party `IViewRenderer` plugins fall back to `#dynamicViewHost`.
+   * - `'off'`: forces legacy `#dynamicViewHost` (for custom-plugin harnesses).
    */
-  @Input() DataViewerMode: EntityViewerDataViewerMode = 'auto';
+  @Input() DataViewerMode: EntityViewerDataViewerMode = 'always';
 
   /**
    * Enriched `IMJDatasetSchema` passed to `<mj-data-viewer>`.
@@ -1465,6 +1466,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       if (!this.UseDataViewerHost) {
         this.selectDynamicRenderer(active);
       }
+    } else if (active && this.UseDataViewerHost) {
+      this.syncDataViewerState(active);
+      this.DataViewer?.Refresh();
     } else if (active && this.dynamicRendererRef && !this.UseDataViewerHost) {
       // Re-assert visibility (force display:block) + re-push inputs so the mounted renderer re-renders.
       this.setRendererVisible(this.dynamicRendererRef, true);
@@ -2961,8 +2965,12 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * all of them, so each `setInput` is wrapped in try/catch (Angular throws on undeclared inputs).
    */
   private pushDynamicRendererInputs(): void {
-    const ref = this.dynamicRendererRef;
     const option = this.ActiveDynamicOption;
+    if (this.UseDataViewerHost && option) {
+      this.syncDataViewerState(option);
+      return;
+    }
+    const ref = this.dynamicRendererRef;
     if (!ref || !option) {
       return;
     }
@@ -3093,9 +3101,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
    * unaffected. Pushing a fresh `config` object reference triggers the renderer's input-change path.
    */
   private refreshCanonicalGridStateRenderer(): void {
-    const ref = this.dynamicRendererRef;
     const option = this.ActiveDynamicOption;
-    if (!ref || !option?.descriptor.UsesCanonicalGridState) {
+    if (!option?.descriptor.UsesCanonicalGridState) {
+      return;
+    }
+    if (this.UseDataViewerHost) {
+      this.syncDataViewerState(option);
+      return;
+    }
+    const ref = this.dynamicRendererRef;
+    if (!ref) {
       return;
     }
     this.setDynamicInput(ref, 'config', this.effectiveRendererConfig(option));
@@ -3274,10 +3289,20 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const storedConfig = option ? this.resolveStoredConfigForOption(option) : {};
     const existingDisplayState = this._viewEntity?.DisplayStateObject as unknown as IDisplayConfiguration | null | undefined;
     const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
+    const serializedConfigs = this.serializeViewTypeConfigs();
+    if (option) {
+      const effectiveConfig = this.effectiveRendererConfig(option);
+      const idx = serializedConfigs.findIndex((entry) => UUIDsEqual(entry.viewTypeId, option.viewTypeId));
+      if (idx >= 0) {
+        serializedConfigs[idx] = { viewTypeId: option.viewTypeId, config: effectiveConfig };
+      } else {
+        serializedConfigs.push({ viewTypeId: option.viewTypeId, config: effectiveConfig });
+      }
+    }
     // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
     // the rows before passing them to <mj-data-viewer>, so forwarding searchText double-filters them.
     this.CanonicalDisplayConfig = BuildCanonicalDisplayConfiguration({
-      ViewTypeConfigs: this.serializeViewTypeConfigs(),
+      ViewTypeConfigs: serializedConfigs,
       EnabledViewTypeIds: sanitizedExisting?.enabledViewTypeIds,
       SortState: this.InternalSortState,
       ExistingUniversal: sanitizedExisting?.universalSettings ?? null,
@@ -3291,7 +3316,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         this.CanonicalDisplayConfig,
         this.ViewTypeRowsForDataViewer,
       );
-      this._loadAllRecords = true;
+      if (option?.descriptor.RequiresAllRecords === true || this.DataViewerActiveViewType === 'Gantt') {
+        this._loadAllRecords = true;
+      }
     }
   }
 

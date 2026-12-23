@@ -6,7 +6,6 @@ import {
 } from '@memberjunction/core';
 import {
   NormalizeBuiltInViewTypeName,
-  type BuiltInViewTypeName,
   type DisplayRecord,
   type IDisplayConfiguration,
   type IUniversalDisplaySettings,
@@ -51,13 +50,6 @@ export interface CreateEntityViewDataSourceOptions {
   DisplayConfiguration?: IDisplayConfiguration | null;
   OnSaveDisplayConfiguration?: (config: IDisplayConfiguration) => Promise<boolean>;
 }
-
-/** Newly promoted L2A modalities always hosted by `<mj-data-viewer>` in `'auto'` mode. */
-const DATA_VIEWER_FIRST_MODALITIES: ReadonlySet<BuiltInViewTypeName> = new Set<BuiltInViewTypeName>([
-  'Gantt',
-  'Graph',
-  'Hierarchy',
-]);
 
 /**
  * Constructs a multi-provider-safe L3 `EntityViewDataSource` using `RunView.FromMetadataProvider`
@@ -176,28 +168,22 @@ export function StripUniversalSearchText(
 
 /**
  * Determines whether `<mj-entity-viewer>` should mount `option` inside L2A `<mj-data-viewer>`.
- * - `'off'`: always uses legacy dynamic `IViewRenderer` host.
- * - `'always'`: uses `<mj-data-viewer>` for any built-in modality.
- * - `'auto'` (default): uses `<mj-data-viewer>` for `Gantt`, `Graph`, `Hierarchy`, and delegated
- *   legacy `Timeline` views with `layoutMode: 'gantt'`.
+ * - `'always'` (default) & `'auto'`: routes ALL 13 built-in modalities (`Grid`, `Cards`,
+ *   `Kanban`, `Pivot`, `Chart`, `Timeline`, `Gantt`, `Calendar`, `Map`, `Cluster`,
+ *   `Tag Cloud`, `Graph`, `Hierarchy`) through `<mj-data-viewer>`; only custom third-party
+ *   non-built-in `IViewRenderer` plugins fall back to `#dynamicViewHost`.
+ * - `'off'`: forces `#dynamicViewHost` for custom-renderer test harnesses.
  */
 export function ShouldMountInDataViewer(
   option: ViewTypeOptionLike | null | undefined,
   config: Record<string, unknown> | null | undefined,
-  mode: EntityViewerDataViewerMode,
+  mode: EntityViewerDataViewerMode = 'always',
 ): boolean {
   if (!option || mode === 'off') {
     return false;
   }
   const key = option.descriptor?.Name ?? option.key ?? option.label ?? '';
-  const normalized = NormalizeBuiltInViewTypeName(key);
-  if (mode === 'always') {
-    return normalized !== null;
-  }
-  if (normalized && DATA_VIEWER_FIRST_MODALITIES.has(normalized)) {
-    return true;
-  }
-  return ShouldDelegateTimelineToGantt(key, config);
+  return NormalizeBuiltInViewTypeName(key) !== null || ShouldDelegateTimelineToGantt(key, config);
 }
 
 /** Resolves the effective `<mj-data-viewer>` ViewType name for `option` (delegating Timeline Gantt mode). */

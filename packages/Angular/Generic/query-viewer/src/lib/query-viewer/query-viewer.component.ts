@@ -14,7 +14,7 @@ import {
     inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
-import { IMetadataProvider, IRunQueryProvider, LogError, RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { IMetadataProvider, IRunQueryProvider, IsDateOnlySQLType, LogError, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntity, MJQueryEntityExtended, QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
@@ -38,13 +38,15 @@ import {
     type DataViewerRowEventArgs,
     type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
-import { ExportService } from '@memberjunction/ng-export-service';
-import type { ExportData } from '@memberjunction/export-engine';
+import { ExcelAddinClient } from '@memberjunction/excel-addin';
+import { ExportService, type ExportDialogConfig, type ExportDialogResult } from '@memberjunction/ng-export-service';
+import type { ExportColumn, ExportData } from '@memberjunction/export-engine';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
-import { QueryDataGridComponent } from '../query-data-grid/query-data-grid.component';
 import {
+    BuildColumnsForResult,
+    QueryGridColumnConfig,
     QueryGridSelectionMode,
     QueryGridState,
     QueryGridVisualConfig,
@@ -56,6 +58,8 @@ import {
     GetQueryGridStateKey,
     GetQueryParamsKey
 } from '../query-data-grid/models/query-grid-types';
+import { CanOpenQueryInExcel, OPEN_QUERY_IN_EXCEL_TOOLTIP, ToExcelParameterValues } from '../query-data-grid/open-in-excel';
+import type { RowDetailEntityLinkEvent } from '../query-row-detail/query-row-detail.component';
 import {
     BuildQueryDatasetSchemaSafe,
     BuildQueryDisplayConfigFromLegacyGridState,
@@ -312,9 +316,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     // View Children
     // ========================================
 
+    private static _nextExcelMenuInstanceId = 0;
+
     @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;
-    @ViewChild(QueryDataGridComponent) DataGrid!: QueryDataGridComponent;
     @ViewChild('viewTypeSelect') private viewTypeSelectRef?: ElementRef<HTMLSelectElement>;
+    @ViewChild('excelMenuTrigger') private excelMenuTriggerRef?: ElementRef<HTMLButtonElement>;
 
     // ========================================
     // Internal State
@@ -342,6 +348,18 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     public IsSavingView: boolean = false;
     public ShowParamsPanel: boolean = false;
     public ShowInfoPanel: boolean = false;
+    public ShowExportDialog: boolean = false;
+    public ExportDialogConfig: ExportDialogConfig | null = null;
+    public IsPreparingExport: boolean = false;
+    public ShowExcelMenu: boolean = false;
+    public IsOpeningInExcel: boolean = false;
+    public readonly ExcelMenuId = `mj-qv-excel-menu-${++QueryViewerComponent._nextExcelMenuInstanceId}`;
+    public readonly OpenInExcelTooltip = OPEN_QUERY_IN_EXCEL_TOOLTIP;
+    public ShowRowDetailPanel: boolean = false;
+    public RowDetailData: Record<string, unknown> | null = null;
+    public RowDetailIndex: number = 0;
+    public RowDetailColumns: QueryGridColumnConfig[] = [];
+    private _excelAddinEnabled: boolean = false;
     public HasRun: boolean = false;
     public LastError: string | null = null;
     public ExecutionTimeMs: number | null = null;
@@ -400,6 +418,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     ngOnDestroy(): void {
         this.destroyed = true;
         this.clearPersistDebounce();
+        document.removeEventListener('click', this.handleExcelMenuOutsideClick);
         this.destroy$.next();
         this.destroy$.complete();
     }
@@ -446,8 +465,10 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         if (!info) {
             this.QuerySchema = null;
             this.QueryDataSource = null;
+            this.RowDetailColumns = [];
             return;
         }
+        void this.resolveExcelAddinAvailability();
         const provider = this.Provider ?? null;
         const user = provider?.CurrentUser ?? null;
         const cfg = this._displayConfigurationInput ?? ParseQueryDisplayState(info.DisplayState);
@@ -932,6 +953,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
                 if (result.Success) {
                     this.QueryData = result.Results || [];
+                    this.RowDetailColumns = this.QueryData.length > 0
+                        ? BuildColumnsForResult(this.QueryData, this.QueryInfo?.QueryFields ?? [], this.ProviderToUse)
+                        : [];
                     this.LastRunParameters = runValues;
                     this.HasRun = true;
                     this.ShowParamsPanel = false;
@@ -1075,6 +1099,9 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     public OnDataViewerAfterRowSelect(args: DataViewerRowEventArgs): void {
         this.AfterRowSelect.emit(args);
+        if (this.IsGridViewActive && args.Row && Object.keys(args.Row).length > 0 && args.RowIndex >= 0) {
+            this.OpenRowDetailPanel(args.Row as Record<string, unknown>, args.RowIndex);
+        }
     }
 
     public OnDataViewerBeforeRowOpen(args: DataViewerRowEventArgs): void {
@@ -1156,9 +1183,16 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     // Public API
     // ========================================
 
-    /** True when the active modality is the classic Grid (`<mj-query-data-grid>`). */
+    /** True when the active modality is Grid (rendered through `<mj-data-viewer>`). */
     public get IsGridViewActive(): boolean {
         return this.NormalizedActiveViewType === 'Grid';
+    }
+
+    /** True when the Excel add-in is available and all required query parameters have values. */
+    public get CanOpenInExcel(): boolean {
+        const query = this._queryInfo;
+        if (!query) return false;
+        return CanOpenQueryInExcel(true, query.ID, this._excelAddinEnabled, this.LastRunParameters ?? this.SavedParams, query.QueryParameters ?? []);
     }
 
     /** Canonical built-in name for the active ViewType (`'Grid'` fallback). */
@@ -1175,7 +1209,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
     }
 
-    /** Programmatically switches the active ViewType across `<mj-query-data-grid>` (Grid) and `<mj-data-viewer>` (all other modalities). */
+    /** Programmatically switches the active ViewType across all 13 modalities through `<mj-data-viewer>`. */
     public SwitchViewType(viewType: string): boolean {
         const target = NormalizeBuiltInViewTypeName(viewType) ?? viewType;
         const from = this.NormalizedActiveViewType;
@@ -1183,14 +1217,14 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             return true;
         }
 
-        const wasGrid = from === 'Grid';
-        const nextIsGrid = target === 'Grid';
-        if (!wasGrid && !nextIsGrid && this.DataViewer) {
+        if (this.DataViewer) {
             // Delegate solely to DataViewer.SwitchViewType so BeforeViewTypeSwitch fires once
-            // via OnDataViewerBeforeViewTypeSwitch rather than double-emitting.
+            // via OnDataViewerBeforeViewTypeSwitch for all 13 modalities including Grid.
             return this.DataViewer.SwitchViewType(target);
         }
 
+        const wasAnalytical = IsAnalyticalQueryViewType(from);
+        const nextIsAnalytical = IsAnalyticalQueryViewType(target);
         const beforeArgs: BeforeViewTypeSwitchEventArgs = {
             Source: this,
             FromViewType: from,
@@ -1216,7 +1250,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         if (this.PersistState) {
             void this.persistDisplayState(target, this.ActiveDisplayConfig, false);
         }
-        if (this.HasRun && this.PageSize > 0 && wasGrid !== nextIsGrid) {
+        if (this.HasRun && this.PageSize > 0 && wasAnalytical !== nextIsAnalytical) {
             void this.RunQuery(this.SavedParams, 1);
         }
         this.cdr.markForCheck();
@@ -1247,17 +1281,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         }
     }
 
-    /** Exports the active renderer's data via `<mj-query-data-grid>` (Grid), full-set `ExportService` (csv/excel/json), or `<mj-data-viewer>` (svg/png). */
+    /** Exports the active renderer's data uniformly across all 13 modalities (including Grid): full-set `ExportService` for csv/excel/json, or `<mj-data-viewer>` for svg/png. */
     public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png', fileName?: string): Promise<boolean> {
-        if (this.IsGridViewActive && this.DataGrid) {
-            const gridFormat: 'csv' | 'excel' | 'json' =
-                format === 'csv' || format === 'json' || format === 'excel' ? format : 'excel';
-            const res = await this.DataGrid.Export(
-                { format: gridFormat, ...(fileName ? { fileName } : {}) },
-                true,
-            );
-            return res.success;
-        }
         if (format === 'svg' || format === 'png') {
             return this.DataViewer ? this.DataViewer.Export(format) : false;
         }
@@ -1274,6 +1299,193 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             exportSvc.DownloadResult(result);
         }
         return result.success;
+    }
+
+    // ========================================
+    // Export Dialog, Open in Excel & Row Detail Drawer
+    // ========================================
+
+    public ToggleExcelMenu(): void {
+        this.ShowExcelMenu = !this.ShowExcelMenu;
+        this.cdr.detectChanges();
+        if (this.ShowExcelMenu) {
+            setTimeout(() => {
+                document.addEventListener('click', this.handleExcelMenuOutsideClick);
+            }, 0);
+        } else {
+            document.removeEventListener('click', this.handleExcelMenuOutsideClick);
+        }
+    }
+
+    public CloseExcelMenu(restoreFocus = false): void {
+        if (!this.ShowExcelMenu) {
+            document.removeEventListener('click', this.handleExcelMenuOutsideClick);
+            return;
+        }
+        this.ShowExcelMenu = false;
+        document.removeEventListener('click', this.handleExcelMenuOutsideClick);
+        this.cdr.detectChanges();
+        if (restoreFocus) {
+            this.excelMenuTriggerRef?.nativeElement?.focus();
+        }
+    }
+
+    public OnExcelMenuEscape(event: Event): void {
+        if (!this.ShowExcelMenu) return;
+        event.stopPropagation();
+        this.CloseExcelMenu(true);
+    }
+
+    public OnOpenInExcelFromMenu(): void {
+        this.CloseExcelMenu();
+        void this.OpenInExcel();
+    }
+
+    public OnExportSnapshotFromMenu(): void {
+        this.CloseExcelMenu();
+        void this.OpenExportDialog();
+    }
+
+    private handleExcelMenuOutsideClick = (): void => {
+        this.CloseExcelMenu();
+    };
+
+    private async resolveExcelAddinAvailability(): Promise<void> {
+        const provider = this.ProviderToUse;
+        if (!this._queryInfo || this._excelAddinEnabled || !provider) return;
+        try {
+            this._excelAddinEnabled = await ExcelAddinClient.Instance.IsEnabled(provider);
+            if (this._excelAddinEnabled && !this.destroyed) {
+                this.cdr.markForCheck();
+            }
+        } catch (e) {
+            LogError(`QueryViewer: Excel add-in status check failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+    }
+
+    public async OpenInExcel(): Promise<void> {
+        const query = this._queryInfo;
+        if (!query || this.IsOpeningInExcel) return;
+        this.IsOpeningInExcel = true;
+        this.cdr.markForCheck();
+        try {
+            const parameters = ToExcelParameterValues(this.LastRunParameters ?? this.SavedParams, query.QueryParameters ?? []);
+            const result = await ExcelAddinClient.Instance.OpenInExcel(
+                [{ Kind: 'Query', ID: query.ID, Parameters: parameters }],
+                this.ProviderToUse,
+            );
+            if (result.Success) {
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    `Downloaded ${result.FileName}. Open it in Excel and sign in to load the data.`,
+                    'success',
+                    5000,
+                );
+            } else {
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    result.ErrorMessage || 'The workbook could not be built.',
+                    'error',
+                    6000,
+                );
+            }
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            LogError(`QueryViewer: Open in Excel failed: ${message}`);
+            MJNotificationService.Instance?.CreateSimpleNotification(`Open in Excel failed: ${message}`, 'error', 6000);
+        } finally {
+            this.IsOpeningInExcel = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    public async OpenExportDialog(): Promise<void> {
+        if (!this.QueryData.length) return;
+        this.IsPreparingExport = true;
+        this.cdr.markForCheck();
+        let data: ExportData;
+        try {
+            data = (await this.FetchAllRowsForExport()) as ExportData;
+        } finally {
+            this.IsPreparingExport = false;
+        }
+        const cols = this.RowDetailColumns.length > 0
+            ? this.RowDetailColumns
+            : BuildColumnsForResult(this.QueryData, this._queryInfo?.QueryFields ?? [], this.ProviderToUse);
+        const exportColumns: ExportColumn[] = cols
+            .filter(c => c.visible)
+            .map(c => ({
+                name: c.field,
+                displayName: c.title,
+                dataType: this.mapSqlTypeToExportType(c.sqlBaseType),
+            }));
+        this.ExportDialogConfig = {
+            data,
+            columns: exportColumns,
+            defaultFileName: this._queryInfo?.Name || 'query-export',
+            availableFormats: ['excel', 'csv', 'json'],
+            defaultFormat: 'excel',
+            showSamplingOptions: true,
+            defaultSamplingMode: 'all',
+            dialogTitle: `Export ${this._queryInfo?.Name || 'Query Results'}`,
+        };
+        this.ShowExportDialog = true;
+        this.cdr.markForCheck();
+    }
+
+    public OnExportDialogClosed(_result: ExportDialogResult): void {
+        this.ShowExportDialog = false;
+        this.ExportDialogConfig = null;
+        this.cdr.markForCheck();
+    }
+
+    private mapSqlTypeToExportType(sqlType: string): ExportColumn['dataType'] {
+        const base = sqlType.toLowerCase();
+        if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(base)) {
+            return 'number';
+        }
+        if (base === 'bit') return 'boolean';
+        if (IsDateOnlySQLType(base)) return 'dateonly';
+        if (['datetime', 'datetime2', 'smalldatetime', 'datetimeoffset'].includes(base)) {
+            return 'date';
+        }
+        return 'string';
+    }
+
+    public OpenRowDetailPanel(rowData: Record<string, unknown>, rowIndex: number): void {
+        if (this.RowDetailColumns.length === 0 && this.QueryData.length > 0) {
+            this.RowDetailColumns = BuildColumnsForResult(this.QueryData, this._queryInfo?.QueryFields ?? [], this.ProviderToUse);
+        }
+        this.RowDetailData = rowData;
+        this.RowDetailIndex = rowIndex;
+        this.ShowRowDetailPanel = true;
+        this.cdr.markForCheck();
+    }
+
+    public CloseRowDetailPanel(): void {
+        this.ShowRowDetailPanel = false;
+        this.RowDetailData = null;
+        this.cdr.markForCheck();
+    }
+
+    public NavigateRowDetail(direction: 'prev' | 'next'): void {
+        if (!this.QueryData.length) return;
+        if (direction === 'prev' && this.RowDetailIndex > 0) {
+            this.RowDetailIndex--;
+            this.RowDetailData = this.QueryData[this.RowDetailIndex];
+        } else if (direction === 'next' && this.RowDetailIndex < this.QueryData.length - 1) {
+            this.RowDetailIndex++;
+            this.RowDetailData = this.QueryData[this.RowDetailIndex];
+        }
+        this.cdr.markForCheck();
+    }
+
+    public OnRowDetailEntityLinkClick(event: RowDetailEntityLinkEvent): void {
+        const column = this.RowDetailColumns.find(c => c.field === event.fieldName) ?? null;
+        this.EntityLinkClick.emit({
+            entityName: event.entityName,
+            recordId: event.recordId,
+            column,
+            rowData: this.RowDetailData || {},
+        });
     }
 
     public OpenParametersPanel(): void {

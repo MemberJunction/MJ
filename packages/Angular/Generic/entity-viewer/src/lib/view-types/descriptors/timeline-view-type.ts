@@ -2,7 +2,7 @@ import { Type } from '@angular/core';
 import { EntityInfo, EntityFieldTSType, IMetadataProvider } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseViewTypeDescriptor } from '../view-type.contracts';
-import { TimelineViewRendererComponent } from '../renderers/timeline-view-renderer.component';
+import { TimelineDataRendererComponent } from '@memberjunction/ng-data-viewer';
 import { TimelineViewPropSheetComponent } from '../renderers/timeline-view-prop-sheet.component';
 
 /**
@@ -19,7 +19,7 @@ export class TimelineViewType extends BaseViewTypeDescriptor {
   readonly Name = 'TimelineViewType';
   readonly DisplayName = 'Timeline';
   readonly Icon = 'fa-solid fa-timeline';
-  readonly RendererComponent: Type<unknown> = TimelineViewRendererComponent;
+  readonly RendererComponent: Type<unknown> = TimelineDataRendererComponent;
   override readonly PropSheetComponent: NonNullable<BaseViewTypeDescriptor['PropSheetComponent']> =
     TimelineViewPropSheetComponent;
 
