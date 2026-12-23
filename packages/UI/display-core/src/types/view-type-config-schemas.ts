@@ -68,6 +68,7 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
     Properties: [
       { Name: 'density', Type: 'string', Enum: ['compact', 'comfortable', 'spacious'], Description: 'Row height density preset.' },
       { Name: 'showToolbar', Type: 'boolean', Description: 'Show grid action toolbar.' },
+      { Name: 'showColumnFilters', Type: 'boolean', Description: 'Show AG Grid per-column header filter controls (default false).' },
       { Name: 'showPager', Type: 'boolean', Description: 'Show grid pagination controls.' },
       { Name: 'pageSize', Type: 'number', Min: 1, Max: 10_000, Integer: true, Description: 'Default page size.' },
       { Name: 'rowHeight', Type: 'number', Min: 16, Max: 500, Integer: true, Description: 'Explicit row height in pixels.' },

@@ -19,6 +19,7 @@ import type {
   DisplayRecord,
   GridColumnSummaryOp,
   GridConditionalFormatRule,
+  GridMasterDetailSlotConfig,
   GridViewConfigSpec,
   IDataFieldSchema,
   IDatasetSchema,
@@ -71,6 +72,7 @@ const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default expanded master-detail pane
 @Component({
   standalone: true,
   selector: 'mj-data-grid',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-data-grid' },
   templateUrl: './data-grid.component.html',
   styleUrls: ['./data-grid.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -96,6 +98,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   private rowHeightOverride: number | null = null;
   private headerHeight = DEFAULT_HEADER_HEIGHT_PX;
   private showToolbar = false;
+  private showColumnFilters = false;
   private showSearch = true;
   private showFooterTotals = false;
   private loading = false;
@@ -112,6 +115,8 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   private allowMultipleExpanded = true;
   private detailRowHeight = DEFAULT_DETAIL_ROW_HEIGHT_PX;
   private expandedRowKeys: string[] = [];
+  private masterDetailConfig: GridMasterDetailSlotConfig | null = null;
+  private nestingDepth = 0;
 
   private detailRowTemplate: TemplateRef<DataGridDetailRowContext> | null = null;
   private cellTemplate: TemplateRef<DataGridCellTemplateContext> | null = null;
@@ -339,6 +344,45 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
   }
   public get KeyboardNavigation(): boolean {
     return this.keyboardNavigation;
+  }
+
+  /** Opt-in AG Grid per-column header filter controls (default `false` to stay crisp next to server-side "Just Ask"). */
+  @Input()
+  public set ShowColumnFilters(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.showColumnFilters) return;
+    this.showColumnFilters = next;
+    this.syncController();
+  }
+  public get ShowColumnFilters(): boolean {
+    return this.showColumnFilters;
+  }
+
+  /** Optional declarative master-detail configuration forwarded to `MJGridController`. */
+  @Input()
+  public set MasterDetailConfig(value: GridMasterDetailSlotConfig | null | undefined) {
+    this.masterDetailConfig = value ?? null;
+    if (value?.enabled !== undefined) {
+      this.rowExpandable = Boolean(value.enabled);
+    }
+    this.syncController();
+  }
+  public get MasterDetailConfig(): GridMasterDetailSlotConfig | null {
+    return this.masterDetailConfig;
+  }
+
+  /** Zero-based nesting depth for recursive master-detail grids (0 = root grid). */
+  @Input()
+  public set NestingDepth(value: number) {
+    const next = Math.max(0, Math.floor(Number(value) || 0));
+    if (next === this.nestingDepth) return;
+    this.nestingDepth = next;
+    if (this.controller && this.isMounted) {
+      this.controller.Depth = next;
+    }
+  }
+  public get NestingDepth(): number {
+    return this.nestingDepth;
   }
 
   @Input()
@@ -623,6 +667,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       KeyboardNavigation: this.keyboardNavigation,
       EmptyMessage: this.emptyMessage,
       RowExpandable: this.rowExpandable,
+      Depth: this.nestingDepth,
       SortField: primarySort?.field ?? null,
       SortDirection: (primarySort?.direction ?? null) as SortDirection,
       QuickFilterText: this.searchText,
@@ -688,6 +733,7 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       density: this.density,
       ...(this.rowHeightOverride !== null ? { rowHeight: this.rowHeightOverride } : {}),
       showToolbar: this.showToolbar,
+      showColumnFilters: this.showColumnFilters,
       showTotalsFooter: this.showFooterTotals,
       columnSummaries: mergedSummaries,
       conditionalFormatRules: [...this.conditionalFormatRules],
@@ -695,10 +741,14 @@ export class MJDataGridComponent implements AfterViewInit, OnDestroy {
       pinnedRightFields: pinnedRight,
       enableInlineEdit: !this.readOnly && (this.editable || anyColEditable),
       masterDetail: {
+        ...(this.masterDetailConfig ?? {}),
         enabled: this.rowExpandable,
-        allowMultipleExpanded: this.allowMultipleExpanded,
-        detailHeightPx: this.detailRowHeight,
-        defaultExpandedKeys: [...this.expandedRowKeys],
+        allowMultipleExpanded: this.masterDetailConfig?.allowMultipleExpanded ?? this.allowMultipleExpanded,
+        detailHeightPx: this.masterDetailConfig?.detailHeightPx ?? this.masterDetailConfig?.detailHeight ?? this.detailRowHeight,
+        defaultExpandedKeys:
+          this.expandedRowKeys.length > 0
+            ? [...this.expandedRowKeys]
+            : [...(this.masterDetailConfig?.defaultExpandedKeys ?? [])],
       },
     };
   }

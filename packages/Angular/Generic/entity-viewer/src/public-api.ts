@@ -82,6 +82,7 @@ export * from './lib/recycle-bin/events/recycle-bin-events';
 
 // View-Type Plugin Architecture (contracts, engine, built-in descriptors)
 export * from './lib/view-types';
+export * from './lib/view-types/renderers/grid-view-prop-sheet.component';
 
 // View-type renderer plug-ins (dynamic-mounted by the container) + their per-view config shapes.
 // Exported so downstream apps can strongly type a view's `config` blob or register custom view types.

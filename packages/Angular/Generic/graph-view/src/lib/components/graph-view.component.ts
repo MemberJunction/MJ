@@ -88,6 +88,7 @@ export const DEFAULT_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
  */
 @Component({
     selector: 'mj-graph-view',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-graph-view' },
     standalone: true,
     template: `<div #l1Host class="mj-ng-l1-host"></div>`,
     styles: [

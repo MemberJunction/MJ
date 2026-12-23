@@ -162,6 +162,7 @@
         "pinnedRightFields",
         "rowHeight",
         "showBulkActionBar",
+        "showColumnFilters",
         "showDensitySelector",
         "showPager",
         "showToolbar",

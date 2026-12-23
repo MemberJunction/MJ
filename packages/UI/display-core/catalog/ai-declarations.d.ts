@@ -142,6 +142,7 @@ export interface MJGridDisplayKeys {
   'pinnedRightFields': true;
   'rowHeight': true;
   'showBulkActionBar': true;
+  'showColumnFilters': true;
   'showDensitySelector': true;
   'showPager': true;
   'showToolbar': true;

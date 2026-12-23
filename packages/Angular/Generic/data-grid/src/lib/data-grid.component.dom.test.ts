@@ -214,4 +214,24 @@ describe('MJDataGridComponent (L1A Thin Containment over MJGridController)', () 
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.mj-ng-l1-loading')).toBeNull();
   });
+
+  it('defaults AG Grid column filters to false and enables them only when ShowColumnFilters is true', () => {
+    const { fixture, comp } = createGrid();
+    expect(comp.ShowColumnFilters).toBe(false);
+    const defaultCols = comp.Controller!.BuildAgGridCompatibleOptions().columnDefs;
+    expect(defaultCols.length).toBeGreaterThan(0);
+    expect(defaultCols.every((c) => c.filter === false)).toBe(true);
+
+    comp.ShowColumnFilters = true;
+    fixture.detectChanges();
+    const enabledCols = comp.Controller!.BuildAgGridCompatibleOptions().columnDefs;
+    expect(enabledCols.every((c) => c.filter === true)).toBe(true);
+  });
+
+  it('stamps passive L1A Layer X-Ray host attributes without polluting inputs', () => {
+    const { fixture } = createGrid();
+    const hostEl = fixture.nativeElement as HTMLElement;
+    expect(hostEl.getAttribute('data-mj-ui-layer')).toBe('L1A');
+    expect(hostEl.getAttribute('data-mj-ui-name')).toBe('mj-data-grid');
+  });
 });

@@ -1,4 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
+import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
   MJCancellableEventArgs,
   type BuiltInViewTypeName,
@@ -35,6 +36,7 @@ import {
   WordCloud,
   type GridDetailRowContext,
 } from '@memberjunction/display-react';
+import { GridRowDetailComposer } from './GridRowDetailComposer.js';
 import type { HierarchyRenderMode } from './ModalityTabs.js';
 
 export interface ShowcaseEventRecord {
@@ -53,6 +55,7 @@ export interface DisplayStageProps {
   Rows: readonly DisplayRecord[];
   Schema: IDatasetSchema;
   ViewConfig: Record<string, unknown>;
+  Provider?: GraphQLDataProvider | null;
   CancelBeforeEvents: boolean;
   OnRecordEvent: (entry: ShowcaseEventRecord) => void;
 }
@@ -61,46 +64,7 @@ function makeEventId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function formatDetailValue(value: unknown): string {
-  if (value === null || value === undefined || value === '') return '—';
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value === 'object') return JSON.stringify(value);
-  return String(value);
-}
 
-function renderGridDetailRow(context: GridDetailRowContext): ReactNode {
-  const entries = Object.entries(context.Record);
-  return (
-    <div
-      className="showcase-detail-panel"
-      role="region"
-      aria-label={`Details for row ${context.RowKey}`}
-      data-testid="grid-detail-panel"
-    >
-      <div className="showcase-detail-header">
-        <h3 className="showcase-detail-title">
-          Master-Detail Row Slot · Row #{context.RowIndex + 1} ({context.RowKey})
-        </h3>
-        <button
-          type="button"
-          className="showcase-btn showcase-btn-sm"
-          onClick={context.Collapse}
-        >
-          Collapse
-        </button>
-      </div>
-      <div className="showcase-detail-grid">
-        {entries.map(([key, value]) => (
-          <div key={key} className="showcase-detail-cell">
-            <div className="showcase-detail-key">{key}</div>
-            <div className="showcase-detail-val">{formatDetailValue(value)}</div>
-          </div>
-        ))}
-      </div>
-      <pre className="showcase-detail-json">{JSON.stringify(context.Record, null, 2)}</pre>
-    </div>
-  );
-}
 
 function stableSerialize(value: unknown): string {
   if (value === null || value === undefined) return 'null';
@@ -132,6 +96,7 @@ export function DisplayStage(props: DisplayStageProps) {
     Rows,
     Schema,
     ViewConfig,
+    Provider,
     CancelBeforeEvents,
     OnRecordEvent,
   } = props;
@@ -170,21 +135,34 @@ export function DisplayStage(props: DisplayStageProps) {
     switch (ActiveViewType) {
       case 'Grid': {
         const gridConfig = ViewConfig as GridViewConfigSpec;
+        const effectiveMasterDetail = {
+          ...(gridConfig.masterDetail ?? {}),
+          enabled: gridConfig.masterDetail?.enabled ?? true,
+        };
         return (
           <DataGrid
             Data={Rows}
             Schema={Schema}
             Config={{
               ...gridConfig,
-              masterDetail: {
-                ...(gridConfig.masterDetail ?? {}),
-                enabled: true,
-              },
+              masterDetail: effectiveMasterDetail,
             }}
             AriaLabel={ariaLabel}
             TestId="active-widget-Grid"
-            RowExpandable
-            RenderDetailRow={renderGridDetailRow}
+            RowExpandable={effectiveMasterDetail.enabled}
+            RenderDetailRow={
+              effectiveMasterDetail.enabled
+                ? (ctx: GridDetailRowContext) => (
+                    <GridRowDetailComposer
+                      Context={ctx}
+                      Schema={Schema}
+                      AllRows={Rows}
+                      MasterDetail={effectiveMasterDetail}
+                      Provider={Provider}
+                    />
+                  )
+                : undefined
+            }
             OnBeforeRowExpand={(args) =>
               emitCancelable('DataGrid', 'BeforeRowExpand', args, `Row ${args.RowKey} → ${args.Expanding ? 'expand' : 'collapse'}`)
             }

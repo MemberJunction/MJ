@@ -107,6 +107,7 @@ const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 @Component({
   standalone: false,
   selector: 'mj-data-explorer-dashboard',
+  host: { 'data-mj-ui-layer': 'L5', 'data-mj-ui-name': 'Data Explorer' },
   templateUrl: './data-explorer-dashboard.component.html',
   styleUrls: ['./data-explorer-dashboard.component.css'],
   animations: [

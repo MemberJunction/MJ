@@ -218,6 +218,9 @@ export function UseL1Controller<
     const host = hostRef.current;
     if (!host) return;
 
+    host.setAttribute('data-mj-ui-layer', 'L1R');
+    host.setAttribute('data-mj-ui-name', sourceName);
+
     mountedRef.current = true;
     portalListRef.current = [];
 

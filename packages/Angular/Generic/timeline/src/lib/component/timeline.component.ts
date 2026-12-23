@@ -61,6 +61,7 @@ import { TimelineGroup, type TimelineGroupDataLoader } from '../timeline-group';
  */
 @Component({
   selector: 'mj-timeline',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-timeline' },
   standalone: false,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `<div #l1Host class="mj-ng-l1-host"></div>`,

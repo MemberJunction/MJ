@@ -54,6 +54,7 @@ const MAX_PERCENT = 100; // Upper clamp bound for card progress percentage
  */
 @Component({
     selector: 'mj-kanban-board',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-kanban-board' },
     standalone: true,
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `<div #l1Host class="mj-ng-l1-host"></div>`,

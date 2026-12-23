@@ -45,6 +45,7 @@ import { FilterBuilderDialogComponent } from './lib/view-workspace/filter-builde
 import { FilterPillBarComponent } from './lib/view-workspace/filter-pill-bar/filter-pill-bar.component';
 import { AiFilterBarComponent } from './lib/view-workspace/ai-filter-bar/ai-filter-bar.component';
 import { ViewTypeSwitcherComponent } from './lib/view-type-switcher/view-type-switcher.component';
+import { GridViewPropSheetComponent } from './lib/view-types/renderers/grid-view-prop-sheet.component';
 import { CardsViewPropSheetComponent } from './lib/view-types/renderers/cards-view-prop-sheet.component';
 import { TimelineViewPropSheetComponent } from './lib/view-types/renderers/timeline-view-prop-sheet.component';
 import { MapViewPropSheetComponent } from './lib/view-types/renderers/map-view-prop-sheet.component';
@@ -113,6 +114,7 @@ LoadEntityActionUX();
     FilterPillBarComponent,
     AiFilterBarComponent,
     ViewTypeSwitcherComponent,
+    GridViewPropSheetComponent,
     CardsViewPropSheetComponent,
     TimelineViewPropSheetComponent,
     MapViewPropSheetComponent,

@@ -13,6 +13,8 @@ import {
   QueryList,
   ViewChild,
   ViewChildren,
+  reflectComponentType,
+  Type,
   ViewContainerRef,
   ViewEncapsulation,
   inject,
@@ -68,6 +70,7 @@ import {
   UpsertViewTypeConfigEntry,
 } from '../helpers/display-config.helper';
 import { ProjectRowsForFLS } from '../helpers/fls-fk.helper';
+import { MJ_DATA_VIEWER_COMPONENT_TOKEN } from '../contracts/data-viewer-nesting.token';
 import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 
 /**
@@ -84,6 +87,8 @@ import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 @Component({
   standalone: true,
   selector: 'mj-data-viewer',
+  host: { 'data-mj-ui-layer': 'L2A', 'data-mj-ui-name': 'mj-data-viewer' },
+  providers: [{ provide: MJ_DATA_VIEWER_COMPONENT_TOKEN, useFactory: () => MJDataViewerComponent }],
   imports: [CommonModule, FormsModule],
   templateUrl: './data-viewer.component.html',
   styleUrls: ['./data-viewer.component.css'],
@@ -114,6 +119,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private readOnly = false;
   private loading = false;
   private totalRowCount = 0;
+  private nestingDepth = 0;
+  private ancestorKeys: readonly string[] = [];
   private extraDescriptors: IDataViewTypeDescriptor[] = [];
   private isInitialized = false;
   private destroyed = false;
@@ -250,6 +257,28 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get TotalRowCount(): number {
     return this.totalRowCount;
+  }
+
+  /** Zero-based nesting depth when mounted inside a master-detail row expansion. */
+  @Input()
+  public set NestingDepth(value: number) {
+    const next = Math.max(0, Math.floor(Number(value) || 0));
+    if (next === this.nestingDepth) return;
+    this.nestingDepth = next;
+    this.syncRendererInputs();
+  }
+  public get NestingDepth(): number {
+    return this.nestingDepth;
+  }
+
+  /** Ancestor row keys propagated into recursive master-detail children for UUID cycle protection. */
+  @Input()
+  public set AncestorKeys(value: readonly string[] | null | undefined) {
+    this.ancestorKeys = value ? [...value] : [];
+    this.syncRendererInputs();
+  }
+  public get AncestorKeys(): readonly string[] {
+    return this.ancestorKeys;
   }
 
   @Input()
@@ -727,6 +756,20 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.cdr.markForCheck();
   }
 
+  private static readonly rendererInputCache = new WeakMap<Type<unknown>, ReadonlySet<string>>();
+
+  /** Returns true when the dynamically created renderer component declares the given @Input() name (avoids NG0303 on third-party ExtraDescriptors). */
+  private rendererDeclaresInput(ref: ComponentRef<IDataRenderer<unknown>>, inputName: string): boolean {
+    const compType = ref.componentType as Type<unknown>;
+    let declared = MJDataViewerComponent.rendererInputCache.get(compType);
+    if (!declared) {
+      const mirror = reflectComponentType(compType);
+      declared = new Set<string>(mirror ? mirror.inputs.map((i) => i.templateName) : []);
+      MJDataViewerComponent.rendererInputCache.set(compType, declared);
+    }
+    return declared.has(inputName);
+  }
+
   private syncRendererInputs(): void {
     const ref = this.activeRendererRef;
     if (!ref) return;
@@ -739,6 +782,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     ref.setInput('ReadOnly', this.readOnly);
     ref.setInput('Loading', this.loading);
     ref.setInput('TotalRowCount', this.totalRowCount || this.RefinedData.length);
+    if (this.rendererDeclaresInput(ref, 'NestingDepth')) {
+      ref.setInput('NestingDepth', this.nestingDepth);
+    }
+    if (this.rendererDeclaresInput(ref, 'AncestorKeys')) {
+      ref.setInput('AncestorKeys', this.ancestorKeys);
+    }
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
   }
 

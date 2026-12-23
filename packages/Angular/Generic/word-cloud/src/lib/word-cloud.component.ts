@@ -41,6 +41,7 @@ const FALLBACK_VIEWBOX = '0 0 100 100'; // Initial placeholder viewBox before L1
  */
 @Component({
   selector: 'mj-word-cloud',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-word-cloud' },
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `<div #l1Host class="mj-ng-l1-host"></div>`,

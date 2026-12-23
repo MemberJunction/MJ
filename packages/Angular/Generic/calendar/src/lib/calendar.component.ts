@@ -62,6 +62,7 @@ const DEFAULT_MAX_VISIBLE_LANES = 3; // Standard month cell visible event rows b
 @Component({
   standalone: true,
   selector: 'mj-calendar',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-calendar' },
   templateUrl: './calendar.component.html',
   styleUrls: ['./calendar.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,

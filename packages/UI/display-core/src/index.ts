@@ -21,6 +21,7 @@ export * from './utils/field-formatter.engine.js';
 
 // All 13 pure projection & layout engines
 export * from './engines/grid-formatting.engine.js';
+export * from './engines/master-detail.engine.js';
 export * from './engines/card-template.engine.js';
 export * from './engines/kanban-grouping.engine.js';
 export * from './engines/kanban-board-state.engine.js';

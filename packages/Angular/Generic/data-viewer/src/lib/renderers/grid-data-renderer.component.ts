@@ -32,6 +32,10 @@ import {
   ResolveRelatedRecordTarget,
 } from '../helpers';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
+import {
+  GridRowDetailComposerComponent,
+  type DetailOpenRecordEvent,
+} from './grid-row-detail-composer.component';
 
 /**
  * L2A Grid renderer (`GridViewType`) powered strictly by pure L1A `<mj-data-grid>`
@@ -42,9 +46,23 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
 @Component({
   standalone: true,
   selector: 'mj-grid-data-renderer',
-  imports: [MJDataGridComponent],
+  imports: [MJDataGridComponent, GridRowDetailComposerComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
+    <ng-template #rowDetailSlot let-record="record" let-rowKey="rowKey">
+      <mj-grid-row-detail-composer
+        [Provider]="Provider"
+        [Record]="record"
+        [RowKey]="rowKey"
+        [Schema]="Schema"
+        [MasterDetail]="Config.masterDetail ?? null"
+        [NestingDepth]="NestingDepth"
+        [AncestorKeys]="AncestorKeys"
+        [ReadOnly]="ReadOnly"
+        (OpenRecordRequested)="OnDetailOpenRecord($event)"
+        (RelatedRecordOpenRequested)="OnDetailRelatedRecordOpen($event)">
+      </mj-grid-row-detail-composer>
+    </ng-template>
     <mj-data-grid
       [Rows]="SafeRows"
       [Columns]="ColumnDefs"
@@ -53,12 +71,16 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [Density]="Config.density ?? 'comfortable'"
       [RowHeight]="Config.rowHeight ?? null"
       [ShowToolbar]="Config.showToolbar ?? false"
+      [ShowColumnFilters]="Config.showColumnFilters ?? false"
       [ShowFooterTotals]="Config.showTotalsFooter ?? false"
       [ColumnSummaries]="Config.columnSummaries ?? {}"
       [ConditionalFormatRules]="MergedFormatRules"
       [SearchText]="UniversalSettings?.searchText ?? ''"
       [SortState]="UniversalSort"
       [RowExpandable]="Config.masterDetail?.enabled ?? false"
+      [MasterDetailConfig]="Config.masterDetail ?? null"
+      [NestingDepth]="NestingDepth"
+      [DetailRowTemplate]="Config.masterDetail?.enabled ? rowDetailSlot : null"
       [ReadOnly]="ReadOnly"
       [Editable]="(Config.enableInlineEdit ?? false) && !ReadOnly"
       [Loading]="Loading"
@@ -247,6 +269,21 @@ export class GridDataRendererComponent extends BaseDataRendererComponent<GridVie
       if (a[i]?.field !== b[i]?.field || a[i]?.direction !== b[i]?.direction) return false;
     }
     return true;
+  }
+
+  public OnDetailOpenRecord(event: DetailOpenRecordEvent): void {
+    const before = new DataViewerRowEventArgs(this, event.Record, event.RowKey, -1);
+    this.BeforeRowOpen.emit(before);
+    if (!before.Cancel) {
+      this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, event.Record, event.RowKey, -1));
+    }
+  }
+
+  public OnDetailRelatedRecordOpen(event: DataViewerRelatedRecordEventArgs): void {
+    this.BeforeRelatedRecordOpen.emit(event);
+    if (!event.Cancel) {
+      this.AfterRelatedRecordOpen.emit(event);
+    }
   }
 
   public override Refresh(): void {

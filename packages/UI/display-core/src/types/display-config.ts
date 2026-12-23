@@ -162,12 +162,77 @@ export interface GridConditionalFormatRule {
 /** Summary aggregation shown per column in the Grid sticky totals footer. */
 export type GridColumnSummaryOp = 'none' | 'count' | 'sum' | 'avg' | 'min' | 'max';
 
+/** Layout arrangement for multiple declarative panels inside an expanded Grid detail row. */
+export type GridDetailPanelLayout = 'stacked' | 'tabbed';
+
+/** Built-in display modalities supported inside a nested `related-view` detail panel. */
+export type GridDetailNestedViewType = 'Grid' | 'Cards' | 'Timeline' | 'Kanban' | 'Chart' | 'Pivot';
+
+/** Presentation mode for a `record-overview` detail panel. */
+export type GridDetailRecordOverviewMode = 'summary' | 'form-section';
+
+/** Declarative panel displaying a curated record summary or form-section overview. */
+export interface GridDetailRecordOverviewPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'record-overview'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  fields?: readonly string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  columns?: 2 | 3 | 4; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showOpenRecordButton?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  mode?: GridDetailRecordOverviewMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Declarative panel embedding a live nested viewer filtered to a related entity. */
+export interface GridDetailRelatedViewPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'related-view'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  relatedEntityName: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  foreignKeyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentKeyField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  savedViewId?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  viewType?: GridDetailNestedViewType; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  displayConfig?: Record<string, unknown>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  maxRows?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  masterDetail?: GridMasterDetailSlotConfig; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Declarative panel recursively expanding child rows of a self-referencing entity. */
+export interface GridDetailSelfHierarchyPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'self-hierarchy'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  parentKeyField: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  keyField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showEmptyChildrenState?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  maxRows?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Declarative placeholder panel delegating to a programmatic host slot (`TemplateRef` / React portal / DOM callback). */
+export interface GridDetailCustomSlotPanelConfig {
+  id: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  type: 'custom-slot'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  title?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Discriminated union of all declarative master-detail row panel configurations. */
+export type GridDetailPanelConfig =
+  | GridDetailRecordOverviewPanelConfig
+  | GridDetailRelatedViewPanelConfig
+  | GridDetailSelfHierarchyPanelConfig
+  | GridDetailCustomSlotPanelConfig;
+
 /** Persisted configuration slot for Grid master-detail nested row expansion. */
 export interface GridMasterDetailSlotConfig {
   enabled?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  layout?: GridDetailPanelLayout; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  defaultExpandedDepth?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  maxDepth?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  panels?: readonly GridDetailPanelConfig[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   defaultExpandedKeys?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   detailViewType?: BuiltInViewTypeName | 'form'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   detailHeightPx?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  detailHeight?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   allowMultipleExpanded?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
 }
 
@@ -175,6 +240,7 @@ export interface GridMasterDetailSlotConfig {
 export interface GridViewConfigSpec {
   density?: 'compact' | 'comfortable' | 'spacious'; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showToolbar?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  showColumnFilters?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   showPager?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   pageSize?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   rowHeight?: number; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

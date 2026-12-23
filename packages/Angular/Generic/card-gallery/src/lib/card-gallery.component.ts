@@ -54,6 +54,7 @@ const SYNTHETIC_CARD_KEY_FIELD = '__mjNgCardKey';
 @Component({
   standalone: true,
   selector: 'mj-card-gallery',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-card-gallery' },
   templateUrl: './card-gallery.component.html',
   styleUrls: ['./card-gallery.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,

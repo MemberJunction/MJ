@@ -164,7 +164,9 @@ export type ViewPersistenceTarget = 'record' | 'user-settings' | 'none';
   templateUrl: './entity-viewer.component.html',
   styleUrls: ['./entity-viewer.component.css'],
   host: {
-    'style': 'display: block; height: 100%;'
+    'style': 'display: block; height: 100%;',
+    'data-mj-ui-layer': 'L3A',
+    'data-mj-ui-name': 'mj-entity-viewer'
   }
 })
 export class EntityViewerComponent extends BaseAngularComponent implements OnInit, OnDestroy, AfterViewInit  {

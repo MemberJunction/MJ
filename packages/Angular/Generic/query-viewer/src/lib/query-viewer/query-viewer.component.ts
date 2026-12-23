@@ -104,6 +104,7 @@ import {
 @Component({
   standalone: false,
     selector: 'mj-query-viewer',
+    host: { 'data-mj-ui-layer': 'L3A', 'data-mj-ui-name': 'mj-query-viewer' },
     templateUrl: './query-viewer.component.html',
     styleUrls: ['./query-viewer.component.css'],
     changeDetection: ChangeDetectionStrategy.OnPush
