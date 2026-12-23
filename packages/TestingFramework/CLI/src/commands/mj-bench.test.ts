@@ -75,7 +75,7 @@ function makeArtifact(score: number, slug = 'standard', mjVersion = '6.2.0'): Be
         kTrials: 3,
         indices: computed.indices,
         pillarScores: computed.pillarScores,
-        targetScores: computed.TargetScores,
+        targetScores: computed.targetScores,
     };
 }
 
@@ -296,7 +296,7 @@ describe('MJBenchCommand & helpers', () => {
             [{ id: 'agent-sage', name: 'Sage', kind: 'agent', weight: 1 }],
             'agent-sage',
         );
-        expect(explicitMatch?.source).toBe('explicit-id');
+        expect(explicitMatch?.Source).toBe('explicit-id');
     });
 
     it('prints dry-run plan without hitting the database', async () => {
@@ -449,7 +449,7 @@ describe('MJBenchCommand & helpers', () => {
         const written = JSON.parse(fs.readFileSync(path.join(repo, expectedRel), 'utf8')) as BenchmarkRunArtifact;
         expect(written.status).toBe('partial');
         expect(written.kTrials).toBe(3);
-        expect(written.IncompleteTargets).toEqual(['agent-sage']);
+        expect(written.incompleteTargets).toEqual(['agent-sage']);
         expect(written.configMatchVerified).toBe(true);
         expect(written.resolvedDecisionModels).toEqual(['LLM Decision']);
 
