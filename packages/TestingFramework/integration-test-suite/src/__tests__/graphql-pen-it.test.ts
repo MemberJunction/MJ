@@ -53,7 +53,6 @@ import {
     RunSqliRunViewMatrix,
     RunXssOutputSafetyMatrix,
     SQLI_RUNVIEW_VECTORS,
-    SYSTEM_USER_ANTI_LOCKOUT_MESSAGE,
     XSS_PAYLOAD_VECTORS,
 } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 
@@ -919,7 +918,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
 
     it('DeleteSnapshotPermissionRows tolerates exact anti-lockout message only after FLS is disabled and keeps reporting unexpected errors (Sonnet F-1)', async () => {
         const antiLockoutMsg =
-            `This change would ${SYSTEM_USER_ANTI_LOCKOUT_MESSAGE} read field 'Email' on 'MJ: Employees'.`;
+            "This change would leave the MJ system user unable to read field 'Email' on 'MJ: Employees'. The server runs background work as that account and shares one engine cache across all users, so restricting it would let partially loaded records reach everyone. Field security has no exempt user — the system user's access comes from these rows — so at least one role it holds must keep 'Allow' here. Apply this rule to a different role, or remove the role from the system user first.";
         expect(IsSystemUserAntiLockoutError(antiLockoutMsg)).toBe(true);
         expect(IsSystemUserAntiLockoutError('FK constraint violation')).toBe(false);
         expect(IsSystemUserAntiLockoutError(undefined)).toBe(false);
@@ -980,7 +979,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         );
         expect(errorsWithoutDisable).toHaveLength(1);
         expect(errorsWithoutDisable[0]).toContain('perm-system-lockout');
-        expect(errorsWithoutDisable[0]).toContain(SYSTEM_USER_ANTI_LOCKOUT_MESSAGE);
+        expect(errorsWithoutDisable[0]).toContain(antiLockoutMsg);
     });
 
     it.each(['sqlserver', 'postgresql'] as const)(

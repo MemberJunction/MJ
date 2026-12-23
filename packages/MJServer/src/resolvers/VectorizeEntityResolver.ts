@@ -4,11 +4,8 @@ import { IMetadataProvider, LogError, LogStatus, UserInfo } from '@memberjunctio
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { EntityVectorSyncer, VectorizeEntityParams, VectorizeProgressUpdate } from '@memberjunction/ai-vector-sync';
 import { PubSubManager } from '../generic/PubSubManager.js';
-import {
-    ClearPipelineRunOwner,
-    RegisterPipelineRunOwner,
-    type PipelineProgressTopicPayload,
-} from './PipelineProgressResolver.js';
+import { ClearPipelineRunOwner, RegisterPipelineRunOwner } from './pipelineRunOwnerRegistry.js';
+import type { PipelineProgressTopicPayload } from './PipelineProgressResolver.js';
 import { v4 as uuidv4 } from 'uuid';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';

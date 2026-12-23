@@ -6,11 +6,8 @@ import { MJContentProcessRunEntity } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { PubSubManager } from '../generic/PubSubManager.js';
-import {
-    ClearPipelineRunOwner,
-    RegisterPipelineRunOwner,
-    type PipelineProgressTopicPayload,
-} from './PipelineProgressResolver.js';
+import { ClearPipelineRunOwner, RegisterPipelineRunOwner } from './pipelineRunOwnerRegistry.js';
+import type { PipelineProgressTopicPayload } from './PipelineProgressResolver.js';
 import { v4 as uuidv4 } from 'uuid';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
