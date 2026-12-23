@@ -111,6 +111,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'Post-build tasks for MJ Explorer (service worker verification and public page HTML generation).',
     Runtime: { class: 'fast' },
   },
+  harbor: {
+    Summary: 'Inertly validate, import, export, and parse rewards for Harbor task bundles (zero untrusted code execution).',
+    Runtime: { class: 'fast', note: 'local schema validation, SHA-256 digesting, and safe reward parsing only' },
+  },
   harness: {
     Summary: 'Manage multi-account CLI subscription pools, balancing strategies, and cooldown controls for external agent harnesses.',
     Runtime: { class: 'fast', note: 'local pool operations are instant; interactive login awaits user sign-in' },

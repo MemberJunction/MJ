@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "T191 - Integrated Testing Workbench Overview and Layout",
+    "Description": "Open the Testing app from the home page or app switcher. Pages can take 10-30s to load — wait, do not navigate away. Confirm the Testing Workbench header shows the Evaluation Mode toggle, the Saved via UserInfoEngine indicator, the Eval Architect button, and the Reset Layout button. On Overview, click the Executive Loop View button as the only action of that step and confirm the 5-stage Loop Integrity topology expands. On the next step, verify the Cost vs Accuracy Pareto Frontier card, Canary Health card, Judge Calibration card, and Eval Architect Proposal Queue card are all visible. Click the Eval Architect button in the header as the only action of that step and confirm the right-side Eval Architect drawer opens. On the next step, click Reset Layout as the only action of that step and confirm the drawer closes and Overview remains active.",
+    "InputDefinition": "{\n  \"goal\": \"Open the Testing app from the home page or app switcher. Pages can take 10-30s to load — wait, do not navigate away. Confirm the Testing Workbench header shows the Evaluation Mode toggle, the Saved via UserInfoEngine indicator, the Eval Architect button, and the Reset Layout button. On Overview, click the Executive Loop View button as the only action of that step and confirm the 5-stage Loop Integrity topology expands. On the next step, verify the Cost vs Accuracy Pareto Frontier card, Canary Health card, Judge Calibration card, and Eval Architect Proposal Queue card are all visible. Click the Eval Architect button in the header as the only action of that step and confirm the right-side Eval Architect drawer opens. On the next step, click Reset Layout as the only action of that step and confirm the drawer closes and Overview remains active.\",\n  \"startUrl\": \"http://localhost:4200\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-t191@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 30,\n  \"judgeValidationCriteria\": [\n    \"The Testing Workbench Overview displays the closed-loop flywheel pill bar and expands the 5-stage Executive Topology with Loop Integrity percentage\",\n    \"Overview displays the Pareto Frontier, Canary Health, Judge Calibration, and Eval Architect Proposal Queue cards\",\n    \"Clicking Eval Architect opens the right-side copilot drawer and clicking Reset Layout restores Overview with the drawer closed\",\n    \"No error messages, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 30,
+      "maxExecutionTime": 360000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "goal-completion",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        },
+        {
+          "type": "step-count",
+          "weight": 0.4,
+          "config": {
+            "maxSteps": 30
+          }
+        }
+      ],
+      "scoringWeights": {
+        "goal-completion": 0.6,
+        "step-count": 0.4
+      }
+    },
+    "Status": "Active",
+    "Tags": "P1,regression,testing,workbench,dashboard",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "8D89A64A-A418-4103-8501-E9A266A58BC4"
+  }
+}

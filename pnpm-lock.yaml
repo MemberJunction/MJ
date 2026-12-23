@@ -6536,6 +6536,9 @@ importers:
       '@memberjunction/ng-rubrics':
         specifier: 6.3.0-edge.7
         version: link:../rubrics
+      '@memberjunction/ng-shared-generic':
+        specifier: 6.3.0-edge.7
+        version: link:../shared
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.7
         version: link:../ui-components
@@ -18527,6 +18530,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.7
         version: link:../testing-integration
@@ -18577,6 +18583,9 @@ importers:
       '@memberjunction/ai':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Core
+      '@memberjunction/ai-agent-harness':
+        specifier: 6.3.0-edge.7
+        version: link:../../AI/AgentHarness
       '@memberjunction/ai-agents':
         specifier: 6.3.0-edge.7
         version: link:../../AI/Agents
@@ -18601,6 +18610,9 @@ importers:
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.7
         version: link:../../Credentials/Engine
+      '@memberjunction/diagnostics':
+        specifier: 6.3.0-edge.7
+        version: link:../../Diagnostics/Core
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
@@ -18616,6 +18628,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       debug:
         specifier: ^4.4.3
         version: 4.4.3(supports-color@5.5.0)
@@ -18669,6 +18684,22 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/TestingFramework/Harbor:
+    dependencies:
+      '@memberjunction/core-entities':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCoreEntities
+    devDependencies:
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/TestingFramework/integration-test-suite:
     dependencies:
@@ -18939,6 +18970,9 @@ importers:
       '@memberjunction/testing-engine-base':
         specifier: 6.3.0-edge.7
         version: link:../EngineBase
+      '@memberjunction/testing-harbor':
+        specifier: 6.3.0-edge.7
+        version: link:../Harbor
       '@memberjunction/testing-integration':
         specifier: 6.3.0-edge.7
         version: link:../testing-integration

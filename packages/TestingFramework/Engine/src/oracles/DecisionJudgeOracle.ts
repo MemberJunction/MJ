@@ -154,6 +154,9 @@ export class DecisionJudgeOracle implements IOracle {
         params.prompt = prompt;
         params.contextUser = input.contextUser;
         params.timeoutMS = timeoutMS;
+        if (input.judgeConfigurationId) {
+            params.configurationId = input.judgeConfigurationId;
+        }
         params.State = this.buildState(BuildJudgeTrace(input));
         params.Questions = this.buildQuestions(criteria);
         return params;
@@ -266,7 +269,7 @@ export class DecisionJudgeOracle implements IOracle {
     }
 
     private failed(message: string, details?: DecisionRunDetails): OracleResult {
-        const result: OracleResult = { oracleType: this.type, passed: false, score: 0, message };
+        const result: OracleResult = { oracleType: this.type, passed: false, score: 0, message, evaluationFailed: true };
         if (details) {
             result.details = details;
         }

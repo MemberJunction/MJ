@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://memberjunction.org/schemas/mj-bench/leaderboard.schema.json",
+  "title": "MJ Bench Leaderboard",
+  "description": "Generated leaderboard snapshot (latest.json) or time-series history (history.json).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "generatedAt", "entries"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "generatedAt": { "type": "string" },
+    "latestMjVersion": { "type": ["string", "null"] },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rank",
+          "benchmarkRunId",
+          "configSlug",
+          "aiConfigurationName",
+          "mjVersion",
+          "gitSha",
+          "runDate",
+          "intelligenceIndex",
+          "reliabilityPassK",
+          "latencyP50Ms",
+          "latencyP95Ms",
+          "totalCostUsd",
+          "valueScore",
+          "paretoOptimal",
+          "paretoRank",
+          "pillarScores",
+          "targetScores"
+        ],
+        "properties": {
+          "rank": { "type": "integer", "minimum": 1 },
+          "benchmarkRunId": { "type": "string" },
+          "configSlug": { "type": "string" },
+          "aiConfigurationId": { "type": "string" },
+          "aiConfigurationName": { "type": "string" },
+          "mjVersion": { "type": "string" },
+          "gitSha": { "type": "string" },
+          "runDate": { "type": "string" },
+          "runPath": { "type": "string" },
+          "status": { "type": "string", "enum": ["complete", "partial"] },
+          "coverageRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+          "configMatchVerified": { "type": "boolean" },
+          "intelligenceIndex": { "type": "number", "minimum": 0, "maximum": 100 },
+          "reliabilityPassK": { "type": "number", "minimum": 0, "maximum": 100 },
+          "latencyP50Ms": { "type": "number", "minimum": 0 },
+          "latencyP95Ms": { "type": "number", "minimum": 0 },
+          "totalCostUsd": { "type": "number", "minimum": 0 },
+          "valueScore": { "type": "number", "minimum": 0 },
+          "paretoOptimal": { "type": "boolean" },
+          "paretoRank": { "type": "integer", "minimum": 1 },
+          "pillarScores": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["pillarId", "pillarName", "weight", "tier", "intelligenceIndex", "reliabilityPassK"],
+              "properties": {
+                "pillarId": { "type": "string" },
+                "pillarName": { "type": "string" },
+                "weight": { "type": "number" },
+                "tier": { "type": "integer" },
+                "intelligenceIndex": { "type": "number" },
+                "reliabilityPassK": { "type": "number" },
+                "latencyP50Ms": { "type": "number" },
+                "latencyP95Ms": { "type": "number" },
+                "totalCostUsd": { "type": "number" },
+                "targetCount": { "type": "integer" },
+                "evaluatedCount": { "type": "integer" }
+              }
+            }
+          },
+          "targetScores": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["targetId", "targetName", "pillarId", "kind", "score", "passK"],
+              "properties": {
+                "targetId": { "type": "string" },
+                "targetName": { "type": "string" },
+                "pillarId": { "type": "string" },
+                "kind": { "type": "string", "enum": ["agent", "prompt", "service"] },
+                "critical": { "type": "boolean" },
+                "score": { "type": "number" },
+                "passK": { "type": "number" },
+                "latencyP50Ms": { "type": "number" },
+                "latencyP95Ms": { "type": "number" },
+                "totalCostUsd": { "type": "number" },
+                "trialsExecuted": { "type": "integer" },
+                "trialsPassed": { "type": "integer" },
+                "incomplete": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
