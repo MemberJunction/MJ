@@ -9,7 +9,7 @@
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
-    "maxMissingAuthNegative": 361,
+    "maxMissingAuthNegative": 365,
     "operations": [
       "AcceptHandoffOffer",
       "AcceptListInvitation",
@@ -60,6 +60,7 @@
       "CreateUploadStageToken",
       "CreateVersionLabel",
       "CurrentDatabasePlatform",
+      "CurrentUser",
       "CurrentUserDefaultViewByEntityID",
       "CurrentUserTenantContext",
       "CurrentUserUserViewsByEntityID",
@@ -721,10 +722,9 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
     "UpdateClientToolDefinitions": {
       "resolverFile": "ClientToolRequestResolver.ts",
@@ -1512,10 +1512,9 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
     "GetMyPendingIdentityClaims": {
       "resolverFile": "IdentityClaimRedemptionResolver.ts",
@@ -1523,10 +1522,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
     "RedeemIdentityClaim": {
       "resolverFile": "IdentityClaimRedemptionResolver.ts",
@@ -3829,10 +3827,9 @@
         "IT-MJ-0352",
         "IT-MJ-0353"
       ],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0352"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "Only probed anonymously (HTTP 401 middleware) or via auth-layer token rejection; resolver-level negative probe pending."
     },
     "UserByEmail": {
       "resolverFile": "UserResolver.ts",

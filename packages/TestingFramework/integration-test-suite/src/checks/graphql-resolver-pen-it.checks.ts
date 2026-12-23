@@ -67,12 +67,9 @@ const ECHO_AGENT_NAME = 'Echo Test Agent';
 export const GR_COVERAGE_MANIFEST_CLAIMS = {
     happyPath: ['CurrentUser', 'Info', 'colors', 'RunDynamicView'],
     authNegative: [
-        'RespondToClientToolRequest',
         'UpdateClientToolDefinitions',
         'PublishPipelineProgress',
-        'GetMyPendingIdentityClaims',
         'RedeemIdentityClaim',
-        'AutoClaimPendingIdentityClaims',
         'SearchKnowledgeAsSystemUser',
         'PreviewSearchAsSystemUser',
         'CacheStats',

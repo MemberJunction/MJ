@@ -80,7 +80,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             }
 
             LogStatus(`RunAutotagPipeline: starting pipeline ${pipelineRunID}`);
-            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID);
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID, { ServerGenerated: clientPipelineRunID == null });
 
             // Fire-and-forget: start the pipeline in the background and return immediately
             this.runPipelineInBackground(pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
@@ -113,7 +113,6 @@ export class AutotagPipelineResolver extends ResolverBase {
         forceReprocess?: boolean
     ): Promise<void> {
         const startTime = Date.now();
-        RegisterPipelineRunOwner(pipelineRunID, currentUser.ID);
         const processRun = await this.createProcessRun(pipelineRunID, currentUser, provider, contentSourceIDs);
 
         try {
@@ -368,13 +367,22 @@ export class AutotagPipelineResolver extends ResolverBase {
                 return { Success: false, Status: 'Error', ErrorMessage: `Run is not paused (Status: ${run.Status})` };
             }
 
+            // Register the owner BEFORE transitioning status to Running so capacity or validation
+            // failures return cleanly instead of leaving the process run stuck in 'Running'.
+            const pipelineRunID = uuidv4();
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID, { ServerGenerated: true });
+
             // Reset cancellation flag and set status back to Running
             run.CancellationRequested = false;
             run.Status = 'Running';
-            await run.Save();
+            try {
+                await run.Save();
+            } catch (saveError) {
+                ClearPipelineRunOwner(pipelineRunID);
+                throw saveError;
+            }
 
             // Fire-and-forget: resume pipeline in background from the last offset
-            const pipelineRunID = uuidv4();
             LogStatus(`ResumeClassificationPipeline: Resuming run ${processRunID} from offset ${run.LastProcessedOffset}`);
 
             this.runPipelineInBackground(pipelineRunID, currentUser, md as unknown as IMetadataProvider, undefined, undefined);

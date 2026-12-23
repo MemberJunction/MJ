@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto';
 import type { Duplex } from 'node:stream';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { DatabaseProviderBase, ResolveAlternateBaseView } from '@memberjunction/core';
+import { ResolverBase } from '@memberjunction/server';
 import {
     AssertPositiveControl,
     Base64UrlEncode,
@@ -306,9 +308,13 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(GR_CLAIMS.authNegative).not.toContain('ResolveStateProvince');
         expect(GR_CLAIMS.authNegative).not.toContain('FindISAChildEntity');
         expect(GR_CLAIMS.authNegative).not.toContain('FindISAChildEntities');
+        expect(GR_CLAIMS.authNegative).not.toContain('RespondToClientToolRequest');
+        expect(GR_CLAIMS.authNegative).not.toContain('GetMyPendingIdentityClaims');
+        expect(GR_CLAIMS.authNegative).not.toContain('AutoClaimPendingIdentityClaims');
         expect(GR_CLAIMS.authNegative).toContain('PublishPipelineProgress');
         expect(WA_CLAIMS.authNegative).toContain('PipelineProgress');
         expect(WA_CLAIMS.authNegative).toContain('PublishPipelineProgress');
+        expect(WA_CLAIMS.authNegative).not.toContain('CurrentUser');
         expect(WA_CLAIMS.authNegative).not.toContain('MJStartUserImpersonation');
         expect(FS_CLAIMS.authNegative).not.toContain('ExecuteAdhocQuery');
         expect(FS_CLAIMS.authNegative).not.toContain('TestQuerySQL');
@@ -844,5 +850,99 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         expect(errors.some((e) => e.includes('scope delete denied'))).toBe(true);
         expect(errors.some((e) => e.includes('key load boom'))).toBe(true);
         expect(errors.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('feeds every FS1 vector through real server SQL screening functions and verifies IsQueryPolicyRefusal returns true (F-1)', () => {
+        // Minimal test subclass exposing DatabaseProviderBase's real protected ValidateUserProvidedSQLClause.
+        class ScreeningTestProvider extends DatabaseProviderBase {
+            public readonly PlatformKey = 'sqlserver' as const;
+            public TestValidateClause(clause: string): boolean {
+                return this.ValidateUserProvidedSQLClause(clause);
+            }
+            public override get ConfigData(): never { throw new Error('unused'); }
+            protected override async InternalRunView(): Promise<never> { throw new Error('unused'); }
+            protected override async InternalRunViews(): Promise<never> { throw new Error('unused'); }
+            protected override async InternalRunQuery(): Promise<never> { throw new Error('unused'); }
+            protected override async InternalRunQueries(): Promise<never> { throw new Error('unused'); }
+            protected override async InternalExecuteSQL(): Promise<never> { throw new Error('unused'); }
+            public override async ExecuteSQL(): Promise<never> { throw new Error('unused'); }
+            public override async BeginTransaction(): Promise<void> {}
+            public override async CommitTransaction(): Promise<void> {}
+            public override async RollbackTransaction(): Promise<void> {}
+        }
+
+        // Minimal subclass exposing ResolverBase's real protected screenClientViewClauses.
+        class ScreeningTestResolver extends ResolverBase {
+            public Screen(clauses: { extraFilter?: string | null; orderBy?: string | null }, provider: unknown): void {
+                this.screenClientViewClauses(clauses, provider as Parameters<ResolverBase['screenClientViewClauses']>[1]);
+            }
+        }
+
+        const sqlProvider = Object.create(ScreeningTestProvider.prototype) as ScreeningTestProvider;
+        Object.defineProperty(sqlProvider, 'PlatformKey', { value: 'sqlserver' });
+        const fakeEntity = {
+            ID: 'e-entities',
+            Name: 'MJ: Entities',
+            SchemaName: '__mj',
+            BaseView: 'vwEntities',
+            BaseTable: 'Entity',
+            AlternateBaseViews: [],
+            GetAlternateBaseView: () => undefined,
+            Fields: [{ Name: 'ID' }, { Name: 'Name' }],
+            PrimaryKeys: [{ Name: 'ID' }],
+            GetUserPermisions: () => ({ CanRead: true }),
+        };
+        const screenProvider = {
+            PlatformKey: 'sqlserver',
+            Entities: [fakeEntity],
+        };
+        const resolver = new ScreeningTestResolver();
+
+        const enforcedVectors = SQLI_RUNVIEW_VECTORS.filter((v) => v.Field !== 'UserSearchString');
+        expect(enforcedVectors.length).toBeGreaterThanOrEqual(7);
+
+        for (const vec of enforcedVectors) {
+            let realRefusalMessage: string | null = null;
+            if (vec.Field === 'AlternateBaseView') {
+                try {
+                    ResolveAlternateBaseView({
+                        entity: fakeEntity as unknown as Parameters<typeof ResolveAlternateBaseView>[0]['entity'],
+                        alternateBaseViewName: vec.Value,
+                        enforcePermissions: false,
+                    });
+                } catch (err) {
+                    realRefusalMessage = err instanceof Error ? err.message : String(err);
+                }
+            } else {
+                const clauses = vec.Field === 'ExtraFilter' ? { extraFilter: vec.Value } : { orderBy: vec.Value };
+                try {
+                    resolver.Screen(clauses, screenProvider);
+                } catch (err) {
+                    realRefusalMessage = err instanceof Error ? err.message : String(err);
+                }
+                if (!realRefusalMessage && !sqlProvider.TestValidateClause(vec.Value)) {
+                    realRefusalMessage =
+                        vec.Field === 'ExtraFilter'
+                            ? `Invalid Extra Filter: ${vec.Value}, contains one more for forbidden keywords`
+                            : `Invalid Order By clause: ${vec.Value}, contains one more for forbidden keywords`;
+                }
+            }
+
+            expect(realRefusalMessage, `FS1 vector '${vec.Label}' (${vec.Value}) was NOT refused by real server screening!`).toBeTruthy();
+            expect(
+                IsQueryPolicyRefusal(
+                    {
+                        Status: 200,
+                        ContentType: 'application/json',
+                        Headers: {},
+                        RawBody: JSON.stringify({ data: { RunDynamicView: { Success: false, ErrorMessage: realRefusalMessage } } }),
+                        Data: { RunDynamicView: { Success: false, ErrorMessage: realRefusalMessage } },
+                        Errors: [],
+                    },
+                    'RunDynamicView'
+                ),
+                `IsQueryPolicyRefusal failed to recognize real refusal for '${vec.Label}': ${realRefusalMessage}`
+            ).toBe(true);
+        }
     });
 });

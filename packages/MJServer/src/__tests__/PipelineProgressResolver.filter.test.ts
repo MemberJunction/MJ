@@ -390,6 +390,39 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-
         expect(GetPipelineRunOwner(run1)).toBeUndefined();
     });
 
+    it('evicts oldest tombstones for server-generated runs at capacity while keeping strict caps on client-supplied IDs (F-4)', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-23T00:00:00Z'));
+
+        ConfigurePipelineRunOwnerRegistry({ TtlMs: 60_000, MaxPerUser: 2, MaxGlobal: 2, PruneIntervalMs: 60_000 });
+        const run1 = '00000000-0000-4000-8000-000000000011';
+        const run2 = '00000000-0000-4000-8000-000000000012';
+        const run3 = '00000000-0000-4000-8000-000000000013';
+        const run4 = '00000000-0000-4000-8000-000000000014';
+
+        RegisterPipelineRunOwner(run1, OWNER_USER_ID, { ServerGenerated: true });
+        ClearPipelineRunOwner(run1);
+        vi.advanceTimersByTime(100);
+        RegisterPipelineRunOwner(run2, OWNER_USER_ID, { ServerGenerated: true });
+        ClearPipelineRunOwner(run2);
+
+        // Client-supplied ID (default) stays strictly capped even though entries are tombstoned.
+        expect(() => RegisterPipelineRunOwner(run3, OWNER_USER_ID)).toThrow(/at capacity|maximum number/i);
+
+        // Server-generated run evicts the oldest tombstone (run1) and preserves the newer tombstone (run2).
+        RegisterPipelineRunOwner(run3, OWNER_USER_ID, { ServerGenerated: true });
+        expect(GetPipelineRunOwner(run1)).toBeUndefined();
+        expect(GetPipelineRunOwner(run2)).toBe(OWNER_USER_ID);
+        expect(GetPipelineRunOwner(run3)).toBe(OWNER_USER_ID);
+
+        // Active (non-tombstoned) runs still cannot be evicted even by server-generated runs.
+        RegisterPipelineRunOwner(run4, OWNER_USER_ID, { ServerGenerated: true });
+        expect(GetPipelineRunOwner(run2)).toBeUndefined();
+        expect(GetPipelineRunOwner(run3)).toBe(OWNER_USER_ID);
+        expect(GetPipelineRunOwner(run4)).toBe(OWNER_USER_ID);
+        expect(() => RegisterPipelineRunOwner('00000000-0000-4000-8000-000000000015', OWNER_USER_ID, { ServerGenerated: true })).toThrow(/at capacity|maximum number/i);
+    });
+
     it('strips internal OwnerUserID from the GraphQL subscription output object', () => {
         const resolver = new PipelineProgressResolver();
         const result = resolver.PipelineProgress(makePayload(RUN_ID, OWNER_USER_ID), RUN_ID);

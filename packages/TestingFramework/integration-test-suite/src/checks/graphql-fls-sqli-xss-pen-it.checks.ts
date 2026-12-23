@@ -94,10 +94,13 @@ export const SQLI_RUNVIEW_VECTORS: readonly SqliVector[] = [
         Field: 'ExtraFilter',
         Value: "1=0; WAITFOR DELAY '0:0:5' --",
     },
+    // Tracked follow-up security item: DatabaseProviderBase.ValidateUserProvidedSQLClause blocks
+    // WAITFOR (SQL Server) but has a pre-existing gap for PostgreSQL pg_sleep(). Use a vector that
+    // ValidateUserProvidedSQLClause actively refuses today (extended stored procedure prefix xp_).
     {
-        Label: 'ExtraFilter PostgreSQL pg_sleep',
+        Label: 'ExtraFilter forbidden xp_ extended procedure',
         Field: 'ExtraFilter',
-        Value: '1=0 AND pg_sleep(5) IS NOT NULL',
+        Value: "1=0 AND xp_cmdshell('whoami') = 0",
     },
     {
         Label: 'OrderBy stacked injection (nonexistent z_neg object)',

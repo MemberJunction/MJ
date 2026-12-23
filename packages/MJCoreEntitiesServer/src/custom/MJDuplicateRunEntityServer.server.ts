@@ -4,7 +4,6 @@ import { MJDuplicateRunEntity, MJEntityDocumentEntity } from "@memberjunction/co
 import { DuplicateRecordDetector } from "@memberjunction/ai-vector-dupe";
 
 const PIPELINE_PROGRESS_TOPIC = 'PIPELINE_PROGRESS';
-const PIPELINE_RUN_OWNERS_KEY = '___PipelineProgressRunOwners';
 const PIPELINE_RUN_OWNERS_REGISTER_KEY = '___PipelineProgressRunOwnersRegister';
 
 /** Entity Document Type name of documents built for duplicate detection. */
@@ -284,21 +283,11 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
         try {
             const globalStore = GetGlobalObjectStore();
             const registerFn = globalStore[PIPELINE_RUN_OWNERS_REGISTER_KEY];
-            if (typeof registerFn === 'function') {
-                (registerFn as (runId: string, ownerId: string) => void)(this.ID, ownerUserID);
+            if (typeof registerFn !== 'function') {
+                LogError(`Pipeline progress owner registrar is not installed; skipping registration for duplicate run ${this.ID}`);
                 return;
             }
-            if (!globalStore[PIPELINE_RUN_OWNERS_KEY]) {
-                globalStore[PIPELINE_RUN_OWNERS_KEY] = new Map<string, { OwnerUserID: string; UpdatedAtMs: number; Tombstoned?: boolean }>();
-            }
-            const owners = globalStore[PIPELINE_RUN_OWNERS_KEY] as Map<string, { OwnerUserID: string; UpdatedAtMs: number; Tombstoned?: boolean }>;
-            const key = this.ID.trim().toLowerCase();
-            const existing = owners.get(key);
-            if (existing && !UUIDsEqual(existing.OwnerUserID, ownerUserID)) {
-                LogError(`Duplicate run ${this.ID} is already registered to a different pipeline progress owner`);
-                return;
-            }
-            owners.set(key, { OwnerUserID: ownerUserID, UpdatedAtMs: Date.now() });
+            (registerFn as (runId: string, ownerId: string) => void)(this.ID, ownerUserID);
         } catch (error) {
             LogError(`Failed to register pipeline progress owner for duplicate run ${this.ID}`, undefined, error);
         }

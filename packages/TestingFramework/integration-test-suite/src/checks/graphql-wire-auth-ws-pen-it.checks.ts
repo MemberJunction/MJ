@@ -66,7 +66,7 @@ const EXPIRED_TEST_SECRET = 'rf-mj-2-ephemeral-expired-jwt-signing-key';
  */
 export const WA_COVERAGE_MANIFEST_CLAIMS = {
     happyPath: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress'],
-    authNegative: ['CurrentUser', 'PipelineProgress', 'PublishPipelineProgress'],
+    authNegative: ['PipelineProgress', 'PublishPipelineProgress'],
 } as const;
 
 export interface SubscriptionIsolationTarget {

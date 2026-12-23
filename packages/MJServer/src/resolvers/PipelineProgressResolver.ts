@@ -28,12 +28,22 @@ export const DEFAULT_MAX_PIPELINE_RUN_OWNERS_GLOBAL = 10_000; // 10k total entri
 /** Fallback minimum interval (60s) between periodic prune sweeps so inserts stay O(1) amortized. */
 export const DEFAULT_PIPELINE_RUN_PRUNE_INTERVAL_MS = 60_000; // 60s sweep cadence fallback when PIPELINE_PROGRESS_PRUNE_INTERVAL_MS is unset
 
-/** Configuration overrides for the pipeline run owner registry bounds. */
+/** Configuration overrides for the single-process pipeline run owner registry bounds. */
 export interface PipelineRunOwnerRegistryConfig {
     TtlMs: number;
     MaxPerUser: number;
     MaxGlobal: number;
     PruneIntervalMs: number;
+}
+
+/** Options controlling capacity/tombstone enforcement when registering a pipeline run owner. */
+export interface RegisterPipelineRunOwnerOptions {
+    /**
+     * When true, the run ID was generated server-side (e.g. `VectorizeEntity`, `RunAutotagPipeline`).
+     * Completed tombstones may be evicted oldest-first at capacity so historical runs never block
+     * legitimate server-initiated pipelines, while client-supplied IDs stay strictly capped.
+     */
+    ServerGenerated?: boolean;
 }
 
 interface PipelineRunOwnerRecord {
@@ -119,6 +129,39 @@ function pruneExpiredRunOwners(
     meta.LastPruneAtMs = nowMs;
 }
 
+function evictOldestTombstones(
+    owners: Map<string, PipelineRunOwnerRecord>,
+    meta: PipelineRunOwnersMeta,
+    countNeeded: number,
+    ownerUserID?: string
+): number {
+    if (countNeeded <= 0) {
+        return 0;
+    }
+    const candidates: Array<{ key: string; updatedAtMs: number; ownerUserID: string }> = [];
+    for (const [key, entry] of owners.entries()) {
+        if (!entry.Tombstoned) {
+            continue;
+        }
+        if (ownerUserID && !UUIDsEqual(entry.OwnerUserID, ownerUserID)) {
+            continue;
+        }
+        candidates.push({ key, updatedAtMs: entry.UpdatedAtMs, ownerUserID: entry.OwnerUserID });
+    }
+    candidates.sort((a, b) => a.updatedAtMs - b.updatedAtMs);
+    let evicted = 0;
+    for (const candidate of candidates) {
+        if (evicted >= countNeeded) {
+            break;
+        }
+        if (owners.delete(candidate.key)) {
+            decrementUserCount(meta, candidate.ownerUserID);
+            evicted++;
+        }
+    }
+    return evicted;
+}
+
 /**
  * Configures runtime bounds for the single-process pipeline run owner registry.
  */
@@ -136,7 +179,11 @@ export function ConfigurePipelineRunOwnerRegistry(overrides: Partial<PipelineRun
  * registered on replica A is not visible on replica B; route sticky traffic or back this registry
  * with shared state for multi-instance enforcement.
  */
-export function RegisterPipelineRunOwner(pipelineRunID: string, ownerUserID: string): void {
+export function RegisterPipelineRunOwner(
+    pipelineRunID: string,
+    ownerUserID: string,
+    options?: RegisterPipelineRunOwnerOptions
+): void {
     const trimmedRunID = typeof pipelineRunID === 'string' ? pipelineRunID.trim() : '';
     const trimmedOwner = typeof ownerUserID === 'string' ? ownerUserID.trim() : '';
     if (!trimmedRunID || !IsValidUUID(trimmedRunID)) {
@@ -180,9 +227,15 @@ export function RegisterPipelineRunOwner(pipelineRunID: string, ownerUserID: str
         }
     }
 
-    // Enforce global and per-user caps (pruning once on saturation before refusing).
+    const allowTombstoneEviction = options?.ServerGenerated === true;
+
+    // Enforce global and per-user caps (pruning expired entries first; for server-generated run IDs,
+    // evict oldest tombstones before refusing so completed runs never starve legitimate pipelines).
     if (owners.size >= cfg.MaxGlobal) {
         pruneExpiredRunOwners(owners, meta, nowMs, cfg.TtlMs);
+        if (owners.size >= cfg.MaxGlobal && allowTombstoneEviction) {
+            evictOldestTombstones(owners, meta, owners.size - cfg.MaxGlobal + 1);
+        }
         if (owners.size >= cfg.MaxGlobal) {
             throw new GraphQLError('Pipeline progress owner registry is at capacity; retry later', {
                 extensions: { code: 'TOO_MANY_REQUESTS' },
@@ -193,7 +246,11 @@ export function RegisterPipelineRunOwner(pipelineRunID: string, ownerUserID: str
     const currentUserCount = meta.UserCounts.Get(trimmedOwner) ?? 0;
     if (currentUserCount >= cfg.MaxPerUser) {
         pruneExpiredRunOwners(owners, meta, nowMs, cfg.TtlMs);
-        const refreshedCount = meta.UserCounts.Get(trimmedOwner) ?? 0;
+        let refreshedCount = meta.UserCounts.Get(trimmedOwner) ?? 0;
+        if (refreshedCount >= cfg.MaxPerUser && allowTombstoneEviction) {
+            evictOldestTombstones(owners, meta, refreshedCount - cfg.MaxPerUser + 1, trimmedOwner);
+            refreshedCount = meta.UserCounts.Get(trimmedOwner) ?? 0;
+        }
         if (refreshedCount >= cfg.MaxPerUser) {
             throw new GraphQLError('Caller has reached the maximum number of active or tombstoned pipeline run registrations', {
                 extensions: { code: 'TOO_MANY_REQUESTS' },

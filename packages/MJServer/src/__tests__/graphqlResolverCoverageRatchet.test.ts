@@ -377,7 +377,7 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
         for (const sqlOp of ['ExecuteAdhocQuery', 'TestQuerySQL', 'GetQueryDataByName']) {
             expect(manifest.operations[sqlOp].authNegativeCovered, sqlOp).toBe(false);
         }
-        // F-8: operations gated only by CreateUnifiedAuthMiddleware HTTP 401 (and unowned DeleteFileCategory) stay honest.
+        // F-8 / F-2: operations gated only by CreateUnifiedAuthMiddleware HTTP 401 or auth-layer token rejection stay honest.
         for (const mwOp of [
             'CreateVersionLabel',
             'ResolveCountry',
@@ -388,6 +388,10 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
             'Info',
             'colors',
             'DeleteFileCategory',
+            'RespondToClientToolRequest',
+            'GetMyPendingIdentityClaims',
+            'AutoClaimPendingIdentityClaims',
+            'CurrentUser',
         ]) {
             expect(manifest.operations[mwOp].authNegativeCovered, mwOp).toBe(false);
             expect(manifest.operations[mwOp].uncoveredReason, mwOp).toMatch(/401|middleware/i);

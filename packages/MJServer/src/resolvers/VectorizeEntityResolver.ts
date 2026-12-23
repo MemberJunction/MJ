@@ -50,7 +50,7 @@ export class VectorizeEntityResolver extends ResolverBase {
             // same connection the caller used. It is also the colocated vector host (#4910).
             const provider = GetReadWriteProvider(providers, { allowFallbackToReadOnly: true }) ?? undefined;
             const pipelineRunID = uuidv4();
-            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID);
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID, { ServerGenerated: true });
             LogStatus(`VectorizeEntity: starting pipeline ${pipelineRunID} for entity document ${entityDocumentID}`);
 
             // Fire-and-forget: start the pipeline in the background and return immediately.
