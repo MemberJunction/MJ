@@ -680,12 +680,15 @@ export function BuildCalibrationReportRelativePath(
     report: Pick<BenchmarkCalibrationReport, 'generatedAt' | 'configSlug' | 'gitSha'>,
 ): string {
     const datePart = report.generatedAt.slice(0, 10).replace(/[^0-9-]/g, '') || '1970-01-01';
-    const slug =
-        report.configSlug
-            .trim()
-            .toLowerCase()
-            .replace(/[^a-z0-9]+/g, '-')
-            .replace(/^-+|-+$/g, '') || 'unknown-config';
+    const rawSlug = report.configSlug
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-');
+    let start = 0;
+    let end = rawSlug.length;
+    while (start < end && rawSlug[start] === '-') start += 1;
+    while (end > start && rawSlug[end - 1] === '-') end -= 1;
+    const slug = rawSlug.slice(start, end) || 'unknown-config';
     const sha7 =
         report.gitSha
             .trim()

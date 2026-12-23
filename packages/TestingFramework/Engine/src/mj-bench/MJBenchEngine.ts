@@ -171,13 +171,22 @@ function clampScore(value: number): number {
 /**
  * Converts a config display name or slug into a safe kebab-case filename slug.
  */
+
+function trimEdgeChar(value: string, ch: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value[start] === ch) start += 1;
+    while (end > start && value[end - 1] === ch) end -= 1;
+    return value.slice(start, end);
+}
+
 export function BuildBenchmarkConfigSlug(nameOrSlug: string): string {
-    return nameOrSlug
+    const normalized = nameOrSlug
         .trim()
         .toLowerCase()
         .replace(/^mj\s+bench:\s*/i, '')
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '') || 'unknown-config';
+        .replace(/[^a-z0-9]+/g, '-');
+    return trimEdgeChar(normalized, '-') || 'unknown-config';
 }
 
 /**
@@ -520,7 +529,7 @@ export function BuildBenchmarkRunRelativePath(
         .update((artifact.benchmarkRunId || `${datePart}-${slug}-${sha7}`).trim())
         .digest('hex')
         .slice(0, RUN_ID_SHORT_LENGTH);
-    const cleanSubDir = subDir.replace(/^[\/]+|[\/]+$/g, '') || 'runs';
+    const cleanSubDir = trimEdgeChar(subDir, '/') || 'runs';
     return path.posix.join(MJ_BENCH_DIR_NAME, cleanSubDir, safeVersion, `${datePart}_${slug}_${sha7}_${runId8}.json`);
 }
 
