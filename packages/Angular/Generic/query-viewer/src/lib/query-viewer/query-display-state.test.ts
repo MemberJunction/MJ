@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChangeDetectorRef } from '@angular/core';
 import type { IMetadataProvider } from '@memberjunction/core';
-import { MJQueryEntity, UserInfoEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { MJQueryEntity, QueryEngine, UserInfoEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
+import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import type { MJDataViewerComponent } from '@memberjunction/ng-data-viewer';
 import {
   BuildQueryDisplayConfigFromLegacyGridState,
   GetQueryDisplayStateKey,
@@ -53,10 +55,11 @@ describe('query-display-state.helper', () => {
     expect(cfg?.viewTypeConfigs?.[0].viewTypeId).toBe('Grid');
   });
 
-  it('resolves initial ViewType with explicit > record ViewTypeID > user setting > Grid precedence', () => {
+  it('resolves initial ViewType with explicit > user setting > record ViewTypeID > Grid precedence', () => {
     const qInfo = { ID: 'q1', Name: 'Q', ViewTypeID: VIEW_TYPES[1].ID } as unknown as MJQueryEntityExtended;
     expect(ResolveQueryInitialViewType(qInfo, VIEW_TYPES[2].ID, VIEW_TYPES[0].ID, VIEW_TYPES)).toBe('Gantt');
-    expect(ResolveQueryInitialViewType(qInfo, null, VIEW_TYPES[0].ID, VIEW_TYPES)).toBe('Chart');
+    expect(ResolveQueryInitialViewType(qInfo, null, VIEW_TYPES[0].ID, VIEW_TYPES)).toBe('Grid');
+    expect(ResolveQueryInitialViewType(qInfo, null, null, VIEW_TYPES)).toBe('Chart');
     expect(ResolveQueryInitialViewType({ ID: 'q2', Name: 'Q2', ViewTypeID: null } as unknown as MJQueryEntityExtended, null, VIEW_TYPES[2].ID, VIEW_TYPES)).toBe('Gantt');
     expect(ResolveQueryInitialViewType({ ID: 'q3', Name: 'Q3', ViewTypeID: null } as unknown as MJQueryEntityExtended, null, null, VIEW_TYPES)).toBe('Grid');
   });
@@ -316,5 +319,86 @@ describe('QueryViewerComponent DisplayState persistence', () => {
     viewer.OnDataViewerAfterViewTypeSwitch(new AfterViewTypeSwitchEventArgs(viewer, 'Grid', 'Gantt'));
     expect(viewer.ActiveViewType).toBe('Gantt');
     expect(ids).toEqual([VIEW_TYPES[2].ID]);
+  });
+
+  it('F-5: prefers per-user ViewTypeID and DisplayState over shared query record on reload', async () => {
+    const settings = new Map<string, string>([
+      [GetQueryViewTypeIdKey('q-pref'), VIEW_TYPES[2].ID],
+      [
+        GetQueryDisplayStateKey('q-pref'),
+        JSON.stringify({ viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[2].ID, config: { zoomLevel: 'week' } }] }),
+      ],
+    ]);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: (k: string) => settings.get(k),
+      SetSetting: vi.fn().mockResolvedValue(true),
+    } as unknown as UserInfoEngine);
+
+    const sharedQuery = {
+      ID: 'q-pref',
+      Name: 'Shared Query',
+      ViewTypeID: VIEW_TYPES[1].ID,
+      DisplayState: JSON.stringify({ viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[1].ID, config: { chartType: 'bar' } }] }),
+      QueryParameters: [],
+    } as unknown as MJQueryEntityExtended;
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      Queries: [sharedQuery],
+    } as unknown as QueryEngine);
+
+    const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() } as unknown as ChangeDetectorRef;
+    const viewer = new QueryViewerComponent(cdr);
+    viewer.Provider = {
+      CurrentUser: { ID: 'u1' },
+      RunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [], TotalRowCount: 0 }),
+    } as unknown as IMetadataProvider;
+    viewer.ViewTypes = VIEW_TYPES;
+    viewer.PersistState = true;
+    viewer.QueryId = 'q-pref';
+    for (let i = 0; i < 30; i++) {
+      await Promise.resolve();
+    }
+
+    expect(viewer.ActiveViewType).toBe('Gantt');
+    expect(viewer.ActiveDisplayConfig).toEqual({
+      viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[2].ID, config: { zoomLevel: 'week' } }],
+    });
+  });
+
+  it('F-6: matches SelectionChange keys using BuildRowKey for composite-key, keyless, and RefinedData rows', () => {
+    const cdr = { markForCheck: vi.fn(), detectChanges: vi.fn() } as unknown as ChangeDetectorRef;
+    const viewer = new QueryViewerComponent(cdr);
+    const emitted: Array<{ selectedIndices: number[]; selectedRows: Record<string, unknown>[] }> = [];
+    viewer.SelectionChange.subscribe((e) => emitted.push(e));
+
+    // Composite key query + RefinedData ordering differing from QueryData
+    const rowA = { TenantID: 't1', OrderID: '100', Name: 'Alpha' };
+    const rowB = { TenantID: 't2', OrderID: '200', Name: 'Beta' };
+    viewer.QuerySchema = {
+      KeyFields: ['TenantID', 'OrderID'],
+      Fields: [
+        { Name: 'TenantID', DataType: 'string', IsKey: true },
+        { Name: 'OrderID', DataType: 'string', IsKey: true },
+        { Name: 'Name', DataType: 'string', IsKey: false },
+      ],
+    } as unknown as IMJDatasetSchema;
+    viewer.QueryData = [rowA, rowB];
+    viewer.DataViewer = { RefinedData: [rowB, rowA] } as unknown as MJDataViewerComponent;
+
+    viewer.OnDataViewerSelectionChange(['TenantID|t1||OrderID|100']);
+    expect(emitted[0]).toEqual({ selectedIndices: [1], selectedRows: [rowA] });
+
+    // Keyless query (no KeyFields and no ID column)
+    const keyless0 = { Label: 'First' };
+    const keyless1 = { Label: 'Second' };
+    viewer.QuerySchema = {
+      KeyFields: [],
+      Fields: [{ Name: 'Label', DataType: 'string', IsKey: false }],
+    } as unknown as IMJDatasetSchema;
+    viewer.QueryData = [keyless0, keyless1];
+    viewer.DataViewer = { RefinedData: [keyless0, keyless1] } as unknown as MJDataViewerComponent;
+
+    viewer.OnDataViewerSelectionChange(['row-1']);
+    expect(emitted[1]).toEqual({ selectedIndices: [1], selectedRows: [keyless1] });
   });
 });

@@ -7,6 +7,7 @@ import {
     OnDestroy,
     ChangeDetectorRef,
     ChangeDetectionStrategy,
+    ElementRef,
     ViewChild,
     NgZone,
     Optional,
@@ -22,10 +23,13 @@ import {
     type DisplayRecord,
     type IDisplayConfiguration,
 } from '@memberjunction/display-core';
-import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import { SavedQueryDataSource } from '@memberjunction/viewing-core/datasources';
 import {
+    BuildRowKey,
     BUILTIN_DATA_VIEW_DESCRIPTORS,
+    DataViewTypeRegistry,
+    IsViewTypeEnabled,
     MJDataViewerComponent,
     type AfterViewTypeSwitchEventArgs,
     type BeforeViewTypeSwitchEventArgs,
@@ -34,6 +38,8 @@ import {
     type DataViewerRowEventArgs,
     type ViewTypeRowLike,
 } from '@memberjunction/ng-data-viewer';
+import { ExportService } from '@memberjunction/ng-export-service';
+import type { ExportData } from '@memberjunction/export-engine';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CompositionTokenClickEvent } from '@memberjunction/ng-code-editor';
@@ -115,9 +121,21 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** Debounce window coalescing rapid non-transient display config updates into a single per-user save. */
     private static readonly DISPLAY_STATE_PERSIST_DEBOUNCE_MS = 400; // 400ms debounce before persisting display config
 
-    /** Ordered built-in view-type options exposed by the unified header switcher across Grid and L2A modalities. */
-    public readonly ViewTypeOptions: ReadonlyArray<{ Key: string; Label: string }> =
-        BUILTIN_DATA_VIEW_DESCRIPTORS.map((d) => ({ Key: d.ViewTypeName, Label: d.DisplayName }));
+    /** Ordered available and enabled view-type options exposed by the unified header switcher across Grid and L2A modalities. */
+    public get ViewTypeOptions(): ReadonlyArray<{ Key: string; Label: string }> {
+        const enabledIds = this.ActiveDisplayConfig?.enabledViewTypeIds;
+        if (this.QuerySchema) {
+            return DataViewTypeRegistry.GetAvailableOptions(this.QuerySchema, {
+                Provider: this.ProviderToUse,
+                EnabledViewTypeIds: enabledIds,
+                ViewTypes: this.ViewTypes,
+            }).map((opt) => ({ Key: opt.ViewTypeName, Label: opt.DisplayName }));
+        }
+        return BUILTIN_DATA_VIEW_DESCRIPTORS.filter((desc) => {
+            const resolvedId = ResolveQueryViewTypeIdForPersistence(desc.ViewTypeName, this.ViewTypes);
+            return IsViewTypeEnabled(enabledIds, resolvedId, desc.ViewTypeName, desc.DriverClass, this.ViewTypes);
+        }).map((desc) => ({ Key: desc.ViewTypeName, Label: desc.DisplayName }));
+    }
 
     // ========================================
     // Inputs
@@ -286,6 +304,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
     @ViewChild(MJDataViewerComponent) DataViewer?: MJDataViewerComponent;
     @ViewChild(QueryDataGridComponent) DataGrid!: QueryDataGridComponent;
+    @ViewChild('viewTypeSelect') private viewTypeSelectRef?: ElementRef<HTMLSelectElement>;
 
     // ========================================
     // Internal State
@@ -310,6 +329,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
     public SelectedKeys: string[] = [];
     public IsLoading: boolean = false;
+    public IsSavingView: boolean = false;
     public ShowParamsPanel: boolean = false;
     public ShowInfoPanel: boolean = false;
     public HasRun: boolean = false;
@@ -352,10 +372,16 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     private destroyed = false;
     private userInfoEngine = UserInfoEngine.Instance;
     private readonly ngZone: NgZone | null;
+    private readonly exportService: ExportService | null;
 
-    constructor(private cdr: ChangeDetectorRef, @Optional() ngZone?: NgZone) {
+    constructor(
+        private cdr: ChangeDetectorRef,
+        @Optional() ngZone?: NgZone,
+        @Optional() exportService?: ExportService,
+    ) {
         super();
         this.ngZone = ngZone ?? tryInjectNgZone();
+        this.exportService = exportService ?? tryInjectExportService();
     }
 
     ngOnInit(): void {}
@@ -505,6 +531,11 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             return;
         }
 
+        await this.ensureViewTypesLoaded();
+        if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
+            return;
+        }
+
         await this.loadSavedState();
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return;
@@ -535,6 +566,25 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.runInZoneAndMarkForCheck(() => {
             // Ensure OnPush view reflects final post-await query load state
         });
+    }
+
+    /**
+     * Loads `MJ: View Types` metadata via `ViewTypeRegistryCore` when no caller supplied `[ViewTypes]`,
+     * ensuring UUID `ViewTypeID` values resolve properly even before `<mj-data-viewer>` mounts.
+     */
+    private async ensureViewTypesLoaded(): Promise<void> {
+        if (this.ViewTypes?.length || ViewTypeRegistryCore.Instance.ViewTypes?.length) {
+            return;
+        }
+        const provider = this.ProviderToUse;
+        if (!provider) {
+            return;
+        }
+        try {
+            await ViewTypeRegistryCore.Instance.Config(false, provider.CurrentUser, provider);
+        } catch {
+            // Optional when ViewType metadata is unavailable (e.g. isolated unit tests with minimal provider stubs).
+        }
     }
 
     private canAutoRunWithSavedParams(): boolean {
@@ -580,8 +630,8 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
                 const resolvedConfig =
                     this._displayConfigurationInput ??
-                    recordDisplayConfig ??
                     userDisplayConfig ??
+                    recordDisplayConfig ??
                     BuildQueryDisplayConfigFromLegacyGridState(this.SavedGridState);
                 this.runInZoneAndMarkForCheck(() => {
                     this.ActiveDisplayConfig = resolvedConfig;
@@ -626,6 +676,7 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         if (!this._queryId || !this.PersistState) {
             return false;
         }
+        await this.ensureViewTypesLoaded();
         const resolvedViewTypeId = ResolveQueryViewTypeIdForPersistence(viewTypeKey, this.ViewTypes);
         const persistableConfig = StripTransientUniversalSettings(displayConfig);
         const serialized = SerializeQueryDisplayState(persistableConfig);
@@ -950,11 +1001,25 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     }
 
     /** Handles view-type changes triggered by the unified header switcher. */
-    public OnViewTypeSelectChange(nextViewType: string): void {
+    public OnViewTypeSelectChange(eventOrValue: string | Event): void {
+        const selectEl =
+            eventOrValue instanceof Event
+                ? (eventOrValue.target as HTMLSelectElement | null)
+                : (this.viewTypeSelectRef?.nativeElement ?? null);
+        const nextViewType = eventOrValue instanceof Event ? (selectEl?.value ?? '') : eventOrValue;
         if (!nextViewType || !this.AllowViewSwitch) {
+            if (selectEl) {
+                selectEl.value = this.NormalizedActiveViewType;
+            }
             return;
         }
-        this.SwitchViewType(nextViewType);
+        const switched = this.SwitchViewType(nextViewType);
+        if (!switched) {
+            if (selectEl) {
+                selectEl.value = this.NormalizedActiveViewType;
+            }
+            this.cdr.markForCheck();
+        }
     }
 
     public OnDataViewerBeforeRelatedRecordOpen(args: DataViewerRelatedRecordEventArgs): void {
@@ -983,12 +1048,12 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         const keySet = new Set(keys);
         const selectedIndices: number[] = [];
         const selectedRows: Record<string, unknown>[] = [];
-        const pkField = this.QuerySchema?.Fields.find((f) => f.IsKey)?.Name ?? 'ID';
-        this.QueryData.forEach((row, idx) => {
-            const candidate = String(row[pkField] ?? idx);
+        const rows = (this.DataViewer?.RefinedData ?? this.DisplayRows) as readonly DisplayRecord[];
+        rows.forEach((row, idx) => {
+            const candidate = BuildRowKey(row, this.QuerySchema, idx);
             if (keySet.has(candidate)) {
                 selectedIndices.push(idx);
-                selectedRows.push(row);
+                selectedRows.push(row as Record<string, unknown>);
             }
         });
         this.SelectionChange.emit({ selectedIndices, selectedRows });
@@ -1058,6 +1123,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return NormalizeBuiltInViewTypeName(this.ActiveViewType) ?? 'Grid';
     }
 
+    /** True when the current user has Update permission on the loaded query and can persist the shared view. */
+    public get CanSaveView(): boolean {
+        if (!this._queryId || !this._queryInfo || !this.PersistState || !this.PersistQueryRecord) {
+            return false;
+        }
+        const provider = this.ProviderToUse;
+        return CanPersistQueryDisplayToRecord(this._queryInfo, provider?.CurrentUser ?? null, provider);
+    }
+
     /** Programmatically switches the active ViewType across `<mj-query-data-grid>` (Grid) and `<mj-data-viewer>` (all other modalities). */
     public SwitchViewType(viewType: string): boolean {
         const target = NormalizeBuiltInViewTypeName(viewType) ?? viewType;
@@ -1065,6 +1139,15 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         if (target === from) {
             return true;
         }
+
+        const wasGrid = from === 'Grid';
+        const nextIsGrid = target === 'Grid';
+        if (!wasGrid && !nextIsGrid && this.DataViewer) {
+            // Delegate solely to DataViewer.SwitchViewType so BeforeViewTypeSwitch fires once
+            // via OnDataViewerBeforeViewTypeSwitch rather than double-emitting.
+            return this.DataViewer.SwitchViewType(target);
+        }
+
         const beforeArgs: BeforeViewTypeSwitchEventArgs = {
             Source: this,
             FromViewType: from,
@@ -1075,12 +1158,6 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         this.BeforeViewTypeSwitch.emit(beforeArgs);
         if (beforeArgs.Cancel) {
             return false;
-        }
-
-        const wasGrid = from === 'Grid';
-        const nextIsGrid = target === 'Grid';
-        if (!wasGrid && !nextIsGrid && this.DataViewer) {
-            return this.DataViewer.SwitchViewType(target);
         }
 
         this.ActiveViewType = target;
@@ -1106,10 +1183,19 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     /** Explicitly saves the active `ViewTypeID` and canonical `DisplayState` (stripping transient search/filter) to `MJ: Queries` when permitted. */
     public async SaveDisplayState(): Promise<boolean> {
         this.clearPersistDebounce();
-        return this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig, true);
+        this.IsSavingView = true;
+        this.cdr.markForCheck();
+        try {
+            const ok = await this.persistDisplayState(this.ActiveViewType, this.ActiveDisplayConfig, true);
+            this.LiveAnnouncement = ok ? 'View saved.' : 'Unable to save view.';
+            return ok;
+        } finally {
+            this.IsSavingView = false;
+            this.cdr.markForCheck();
+        }
     }
 
-    /** Exports the active renderer's data via `<mj-query-data-grid>` (Grid) or `<mj-data-viewer>` (other modalities). */
+    /** Exports the active renderer's data via `<mj-query-data-grid>` (Grid), full-set `ExportService` (csv/excel/json), or `<mj-data-viewer>` (svg/png). */
     public async Export(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png', fileName?: string): Promise<boolean> {
         if (this.IsGridViewActive && this.DataGrid) {
             const gridFormat: 'csv' | 'excel' | 'json' =
@@ -1120,10 +1206,22 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
             );
             return res.success;
         }
-        if (this.DataViewer) {
-            return this.DataViewer.Export(format);
+        if (format === 'svg' || format === 'png') {
+            return this.DataViewer ? this.DataViewer.Export(format) : false;
         }
-        return false;
+        const dataFormat: 'csv' | 'excel' | 'json' =
+            format === 'csv' || format === 'json' || format === 'excel' ? format : 'excel';
+        const rows = await this.FetchAllRowsForExport();
+        const exportSvc = this.exportService ?? new ExportService();
+        const result = await exportSvc.Export(rows as ExportData, {
+            format: dataFormat,
+            fileName: fileName || this._queryInfo?.Name || 'query-export',
+            includeHeaders: true,
+        });
+        if (result.success) {
+            exportSvc.DownloadResult(result);
+        }
+        return result.success;
     }
 
     public OpenParametersPanel(): void {
@@ -1236,6 +1334,18 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 function tryInjectNgZone(): NgZone | null {
     try {
         return inject(NgZone, { optional: true });
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolves `ExportService` when constructed inside an injection context, returning null
+ * when instantiated directly in stripped class-level unit tests (`new QueryViewerComponent(cdr)`).
+ */
+function tryInjectExportService(): ExportService | null {
+    try {
+        return inject(ExportService, { optional: true });
     } catch {
         return null;
     }

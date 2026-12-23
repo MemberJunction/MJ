@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChangeDetectorRef } from '@angular/core';
-import type { DataTable } from '@memberjunction/core';
+import type { DataTable, RunQueryResult } from '@memberjunction/core';
 import type { QueryViewerComponent } from '@memberjunction/ng-query-viewer';
 import { DataArtifactViewerComponent } from './data-artifact-viewer.component';
 
@@ -58,5 +58,46 @@ describe('DataArtifactViewerComponent — synced saved-query export & multi-tabl
     viewer.SyncedQueryViewer = { Export: vi.fn().mockResolvedValue(false) } as unknown as QueryViewerComponent;
 
     await expect(viewer.RunExport('csv')).rejects.toThrow('The csv export failed.');
+  });
+
+  it('F-8: updates GridData, IsLive, and GetCurrentStateSnapshot from embedded QueryComplete without executing SQL twice', () => {
+    const viewer = createViewer();
+    viewer.QuerySyncState = 'synced';
+    viewer.spec = {
+      title: 'Live Sales',
+      savedQueryId: 'sq-live',
+      metadata: { sql: 'SELECT ID, Total FROM Sales', rowCount: 0 },
+    };
+    viewer.ResolvedTables = [
+      { name: 'Sales', columns: [], rows: [], metadata: { sql: 'SELECT ID, Total FROM Sales' } } as unknown as DataTable,
+    ];
+
+    expect(viewer.IsLive).toBe(false);
+    expect(viewer.GridData).toEqual([]);
+
+    const liveRows = [
+      { ID: '1', Total: 250 },
+      { ID: '2', Total: 400 },
+    ];
+    viewer.OnSyncedQueryComplete({
+      Success: true,
+      Results: liveRows,
+      RowCount: 2,
+      TotalRowCount: 15,
+      ExecutionTime: 48,
+      PageNumber: 1,
+      ErrorMessage: '',
+      CacheHit: false,
+    } as unknown as RunQueryResult);
+
+    expect(viewer.IsLive).toBe(true);
+    expect(viewer.GridData).toEqual(liveRows);
+
+    const snapshot = viewer.GetCurrentStateSnapshot();
+    expect(snapshot).not.toBeNull();
+    expect(snapshot!.tables[0].rows).toEqual(liveRows);
+    expect(snapshot!.tables[0].metadata?.rowCount).toBe(2);
+    expect(snapshot!.tables[0].metadata?.totalAvailableRows).toBe(15);
+    expect(snapshot!.tables[0].metadata?.executionTimeMs).toBe(48);
   });
 });

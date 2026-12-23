@@ -1,7 +1,7 @@
 import { Component, OnInit, ChangeDetectorRef, Output, EventEmitter, Type, ViewChild } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
-import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo } from '@memberjunction/core';
+import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo, type RunQueryResult } from '@memberjunction/core';
 import { QueryEngine, ArtifactMetadataEngine, ParseQuerySaveMessage, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { DataLoadedEvent, EntityViewerComponent, EntityViewerConfig, RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import type { MJArtifactVersionEntity, MJQueryEntity, MJQueryParameterEntity, QueryDiagnosticLine } from '@memberjunction/core-entities';
@@ -518,6 +518,30 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
       this.HasError = true;
       this.ErrorMessage = error instanceof Error ? error.message : 'Failed to load data';
     }
+  }
+
+  /**
+   * Mirrors rows and run stats produced by the embedded `<mj-query-viewer>` into `GridData` / `IsLive`
+   * so `GetCurrentStateSnapshot` (Analyze / agent context) stays live without executing the query twice.
+   */
+  public OnSyncedQueryComplete(result: RunQueryResult): void {
+    if (!result?.Success) {
+      return;
+    }
+    const rows = Array.isArray(result.Results) ? result.Results : [];
+    this.GridData = rows;
+    this.IsLive = true;
+    this.liveRowCount = typeof result.RowCount === 'number' ? result.RowCount : rows.length;
+    if (typeof result.ExecutionTime === 'number') {
+      this.liveExecutionTime = result.ExecutionTime;
+    }
+    if (typeof result.TotalRowCount === 'number') {
+      this.PagerTotalRowCount = result.TotalRowCount;
+    }
+    if (typeof result.PageNumber === 'number' && result.PageNumber > 0) {
+      this.PagerPageNumber = result.PageNumber;
+    }
+    this.cdr.markForCheck();
   }
 
   /**

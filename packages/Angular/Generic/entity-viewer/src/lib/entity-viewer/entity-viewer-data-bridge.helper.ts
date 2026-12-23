@@ -144,6 +144,37 @@ export function BuildCanonicalDisplayConfiguration(options: {
 }
 
 /**
+ * Returns a copy of `config` with transient `searchText` removed from `universalSettings`
+ * so `<mj-entity-viewer>` never double-filters `<mj-data-viewer>` or persists search text.
+ */
+export function StripUniversalSearchText(
+  config: IDisplayConfiguration | null | undefined,
+): IDisplayConfiguration | null {
+  if (!config) {
+    return null;
+  }
+  const result: IDisplayConfiguration = {
+    ...(config.enabledViewTypeIds ? { enabledViewTypeIds: [...config.enabledViewTypeIds] } : {}),
+    ...(config.viewTypeConfigs
+      ? { viewTypeConfigs: config.viewTypeConfigs.map((entry) => ({ ...entry })) }
+      : {}),
+  };
+  if (config.universalSettings) {
+    const rest: IUniversalDisplaySettings = { ...config.universalSettings };
+    delete rest.searchText;
+    const hasRemaining =
+      Boolean(rest.clientFilter) ||
+      Boolean(rest.sort?.length) ||
+      Boolean(rest.fieldOverrides?.length) ||
+      Boolean(rest.conditionalFormatRules?.length);
+    if (hasRemaining) {
+      result.universalSettings = rest;
+    }
+  }
+  return result;
+}
+
+/**
  * Determines whether `<mj-entity-viewer>` should mount `option` inside L2A `<mj-data-viewer>`.
  * - `'off'`: always uses legacy dynamic `IViewRenderer` host.
  * - `'always'`: uses `<mj-data-viewer>` for any built-in modality.

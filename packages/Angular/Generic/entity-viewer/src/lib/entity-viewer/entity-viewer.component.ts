@@ -47,6 +47,7 @@ import {
 } from './viewer-query-planner.util';
 import {
   BuildCanonicalDisplayConfiguration,
+  StripUniversalSearchText,
   BuildEntityDatasetSchemaSafe,
   ResolveDataViewerActiveViewType,
   ShouldMountInDataViewer,
@@ -3272,12 +3273,14 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const provider = this.ProviderToUse;
     const storedConfig = option ? this.resolveStoredConfigForOption(option) : {};
     const existingDisplayState = this._viewEntity?.DisplayStateObject as unknown as IDisplayConfiguration | null | undefined;
+    const sanitizedExisting = StripUniversalSearchText(existingDisplayState);
+    // Do NOT copy FilterText into universalSettings.searchText: <mj-entity-viewer> already filters
+    // the rows before passing them to <mj-data-viewer>, so forwarding searchText double-filters them.
     this.CanonicalDisplayConfig = BuildCanonicalDisplayConfiguration({
       ViewTypeConfigs: this.serializeViewTypeConfigs(),
-      EnabledViewTypeIds: existingDisplayState?.enabledViewTypeIds,
-      FilterText: this._filterText,
+      EnabledViewTypeIds: sanitizedExisting?.enabledViewTypeIds,
       SortState: this.InternalSortState,
-      ExistingUniversal: existingDisplayState?.universalSettings ?? null,
+      ExistingUniversal: sanitizedExisting?.universalSettings ?? null,
     });
     this.EntitySchema = BuildEntityDatasetSchemaSafe(entity, provider?.CurrentUser ?? null);
 
@@ -3292,10 +3295,11 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     }
   }
 
-  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings. */
+  /** Persists canonical `IDisplayConfiguration` onto `MJ: User Views.DisplayState` or per-user settings, stripping transient `searchText`. */
   private async persistCanonicalDisplayConfig(config: IDisplayConfiguration): Promise<boolean> {
-    this.CanonicalDisplayConfig = config;
-    for (const entry of config.viewTypeConfigs ?? []) {
+    const sanitized = StripUniversalSearchText(config) ?? { viewTypeConfigs: [] };
+    this.CanonicalDisplayConfig = sanitized;
+    for (const entry of sanitized.viewTypeConfigs ?? []) {
       this.viewTypeConfigById.Set(entry.viewTypeId, {
         viewTypeId: entry.viewTypeId,
         config: entry.config,
@@ -3304,12 +3308,16 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     const target = this.persistenceTarget();
     if (target === 'record' && this._viewEntity) {
       const existing = (this._viewEntity.DisplayStateObject ?? { defaultMode: 'grid' }) as unknown as Record<string, unknown>;
-      const merged = {
+      const merged: Record<string, unknown> = {
         ...existing,
-        ...(config.enabledViewTypeIds ? { enabledViewTypeIds: config.enabledViewTypeIds } : {}),
-        ...(config.universalSettings ? { universalSettings: config.universalSettings } : {}),
-        ...(config.viewTypeConfigs ? { viewTypeConfigs: config.viewTypeConfigs } : {}),
+        ...(sanitized.enabledViewTypeIds ? { enabledViewTypeIds: sanitized.enabledViewTypeIds } : {}),
+        ...(sanitized.viewTypeConfigs ? { viewTypeConfigs: sanitized.viewTypeConfigs } : {}),
       };
+      if (sanitized.universalSettings) {
+        merged['universalSettings'] = sanitized.universalSettings;
+      } else {
+        delete merged['universalSettings'];
+      }
       this._viewEntity.DisplayStateObject = merged as unknown as MJUserViewEntityExtended['DisplayStateObject'];
       await this.saveViewEntity(this._viewEntity);
       return true;
@@ -3323,29 +3331,30 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
   /** Handles canonical `IDisplayConfiguration` updates emitted by `<mj-data-viewer>`. */
   public OnDataViewerDisplayConfigChange(config: IDisplayConfiguration): void {
+    const sanitized = StripUniversalSearchText(config) ?? config;
     const activeViewTypeId = this.ActiveViewTypeOption?.viewTypeId ?? this.DataViewerActiveViewType;
     const before: ViewTypeConfigChangeEventArgs = {
       ViewTypeID: activeViewTypeId,
-      Config: config as unknown as Record<string, unknown>,
+      Config: sanitized as unknown as Record<string, unknown>,
       Cancel: false,
     };
     this.BeforeViewTypeConfigChange.emit(before);
     if (before.Cancel) {
       return;
     }
-    this.CanonicalDisplayConfig = config;
-    for (const entry of config.viewTypeConfigs ?? []) {
+    this.CanonicalDisplayConfig = sanitized;
+    for (const entry of sanitized.viewTypeConfigs ?? []) {
       this.viewTypeConfigById.Set(entry.viewTypeId, {
         viewTypeId: entry.viewTypeId,
         config: entry.config,
       });
     }
     if (this.AutoSaveView) {
-      void this.persistCanonicalDisplayConfig(config);
+      void this.persistCanonicalDisplayConfig(sanitized);
     }
     this.AfterViewTypeConfigChange.emit({
       ViewTypeID: activeViewTypeId,
-      Config: config as unknown as Record<string, unknown>,
+      Config: sanitized as unknown as Record<string, unknown>,
       Cancel: false,
     });
   }

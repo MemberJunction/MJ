@@ -144,7 +144,7 @@ export function BuildQueryDisplayConfigFromLegacyGridState(
 
 /**
  * Resolves the initial active ViewType name/key for a query viewer in priority order:
- * explicit `ViewTypeID` input → `MJ: Queries.ViewTypeID` → per-user saved `ViewTypeID` → `'Grid'`.
+ * explicit `ViewTypeID` input → per-user saved `ViewTypeID` → `MJ: Queries.ViewTypeID` → `'Grid'`.
  */
 export function ResolveQueryInitialViewType(
   queryInfo: MJQueryEntityExtended | null | undefined,
@@ -152,7 +152,7 @@ export function ResolveQueryInitialViewType(
   savedViewTypeId: string | null | undefined,
   viewTypes?: readonly ViewTypeRowLike[] | null,
 ): string {
-  const candidates = [explicitViewTypeId, queryInfo?.ViewTypeID, savedViewTypeId];
+  const candidates = [explicitViewTypeId, savedViewTypeId, queryInfo?.ViewTypeID];
   for (const candidate of candidates) {
     const trimmed = candidate?.trim();
     if (!trimmed) {
@@ -197,7 +197,7 @@ export function CanPersistQueryDisplayToRecord(
     }
   }
   const md = provider ?? null;
-  const entityInfo = md?.EntityByName('MJ: Queries');
+  const entityInfo = typeof md?.EntityByName === 'function' ? md.EntityByName('MJ: Queries') : undefined;
   if (entityInfo && user) {
     const perms = entityInfo.GetUserPermisions(user);
     return Boolean(perms?.CanUpdate);

@@ -6,6 +6,7 @@ import {
   CreateEntityViewDataSource,
   ResolveDataViewerActiveViewType,
   ShouldMountInDataViewer,
+  StripUniversalSearchText,
   ToViewDataRequest,
   ToViewDrilldownFilterRequest,
   ToViewRelatedRecordNavigation,
@@ -101,5 +102,26 @@ describe('entity-viewer-data-bridge.helper', () => {
       pageSize: 50,
       loadAll: false,
     });
+  });
+
+  it('F-10: strips transient searchText while keeping durable universal settings', () => {
+    expect(
+      StripUniversalSearchText({
+        enabledViewTypeIds: [VIEW_TYPES[2].ID],
+        universalSettings: { searchText: 'alpha', sort: [{ field: 'Name', direction: 'asc' }] },
+        viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[2].ID, config: { zoomLevel: 'week' } }],
+      }),
+    ).toEqual({
+      enabledViewTypeIds: [VIEW_TYPES[2].ID],
+      universalSettings: { sort: [{ field: 'Name', direction: 'asc' }] },
+      viewTypeConfigs: [{ viewTypeId: VIEW_TYPES[2].ID, config: { zoomLevel: 'week' } }],
+    });
+
+    expect(
+      StripUniversalSearchText({
+        universalSettings: { searchText: 'only-search' },
+        viewTypeConfigs: [],
+      }),
+    ).toEqual({ viewTypeConfigs: [] });
   });
 });

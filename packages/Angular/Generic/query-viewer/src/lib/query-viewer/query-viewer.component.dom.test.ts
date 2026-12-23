@@ -1,9 +1,12 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { By } from '@angular/platform-browser';
 import type { IMetadataProvider } from '@memberjunction/core';
-import type { MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { MJQueryEntity, QueryEngine, UserInfoEngine, type MJQueryEntityExtended } from '@memberjunction/core-entities';
 import type { IDisplayConfiguration } from '@memberjunction/display-core';
+import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
+import { MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { ExportService } from '@memberjunction/ng-export-service';
 import { renderComponentFixture, query, text, capture } from '@memberjunction/ng-test-utils';
 import {
   DataViewerRelatedRecordEventArgs,
@@ -82,7 +85,30 @@ class DataViewerStub {
   @Output() DataRequest = new EventEmitter<DataViewerDataRequest>();
   @Output() RefreshRequested = new EventEmitter<void>();
 
-  public Export = vi.fn().mockResolvedValue(true);
+  public Export = vi.fn().mockResolvedValue(false);
+  public RefinedData: Record<string, unknown>[] = [];
+  public SwitchViewType = vi.fn((next: string): boolean => {
+    const before = {
+      Source: this,
+      FromViewType: this.ActiveViewType,
+      ToViewType: next,
+      DelegatedFromTimelineGantt: false,
+      Cancel: false,
+    } as BeforeViewTypeSwitchEventArgs;
+    this.BeforeViewTypeSwitch.emit(before);
+    if (before.Cancel) {
+      return false;
+    }
+    const prev = this.ActiveViewType;
+    this.ActiveViewType = next;
+    this.AfterViewTypeSwitch.emit({
+      Source: this,
+      FromViewType: prev,
+      ToViewType: next,
+      DelegatedFromTimelineGantt: false,
+    } as AfterViewTypeSwitchEventArgs);
+    return true;
+  });
 }
 
 @Component({ standalone: true, selector: 'mj-pagination', template: '' })
@@ -113,7 +139,7 @@ class InfoPanelStub {
   @Output() CompositionTokenClick = new EventEmitter<unknown>();
 }
 
-const CHILDREN = [QueryDataGridStub, DataViewerStub, PaginationStub, ParamFormStub, InfoPanelStub];
+const CHILDREN = [QueryDataGridStub, DataViewerStub, PaginationStub, ParamFormStub, InfoPanelStub, MJButtonDirective];
 const query_ = (params: unknown[] = []) =>
   ({ ID: 'q1', Name: 'Active Members', Category: 'Reports', QueryParameters: params } as unknown as MJQueryEntityExtended);
 const QUERY = query_();
@@ -121,12 +147,18 @@ const QUERY = query_();
 interface State {
   QueryInfo?: MJQueryEntityExtended | null;
   queryId?: string;
+  Provider?: IMetadataProvider | null;
+  ViewTypeID?: string | null;
+  ViewTypes?: readonly ViewTypeRowLike[] | null;
+  QuerySchema?: IMJDatasetSchema | null;
+  ActiveDisplayConfig?: IDisplayConfiguration | null;
   LastError?: string | null;
   HasRun?: boolean;
   QueryTotalRowCount?: number;
   ActiveViewType?: string;
   SelectionMode?: QueryGridSelectionMode;
   PersistState?: boolean;
+  PersistQueryRecord?: boolean;
 }
 const render = (state: State = {}) =>
   renderComponentFixture(QueryViewerComponent, {
@@ -134,14 +166,20 @@ const render = (state: State = {}) =>
     declarations: [QueryViewerComponent],
     setup: (c) => {
       const priv = c as unknown as { _queryId: string | null };
+      if (state.Provider !== undefined) c.Provider = state.Provider;
+      if (state.ViewTypes !== undefined) c.ViewTypes = state.ViewTypes;
       if (state.queryId !== undefined) priv._queryId = state.queryId;
       if (state.QueryInfo !== undefined) c.QueryInfo = state.QueryInfo;
+      if (state.QuerySchema !== undefined) c.QuerySchema = state.QuerySchema;
+      if (state.ActiveDisplayConfig !== undefined) c.ActiveDisplayConfig = state.ActiveDisplayConfig;
+      if (state.ViewTypeID !== undefined) c.ViewTypeID = state.ViewTypeID;
       if (state.LastError !== undefined) c.LastError = state.LastError;
       if (state.HasRun !== undefined) c.HasRun = state.HasRun;
       if (state.QueryTotalRowCount !== undefined) c.QueryTotalRowCount = state.QueryTotalRowCount;
       if (state.ActiveViewType !== undefined) c.ActiveViewType = state.ActiveViewType;
       if (state.SelectionMode !== undefined) c.SelectionMode = state.SelectionMode;
       if (state.PersistState !== undefined) c.PersistState = state.PersistState;
+      if (state.PersistQueryRecord !== undefined) c.PersistQueryRecord = state.PersistQueryRecord;
     },
   });
 type Fx = ReturnType<typeof render>;
@@ -150,6 +188,8 @@ const viewerStub = (f: Fx) => f.debugElement.query(By.directive(DataViewerStub))
 const actionBtns = (f: Fx) => Array.from(f.nativeElement.querySelectorAll('.query-actions .btn')) as HTMLElement[];
 
 describe('QueryViewerComponent (DOM)', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('shows the no-query state when no query is selected', () => {
     const f = render({});
     expect(query(f, '.no-query-state')).not.toBeNull();
@@ -206,9 +246,203 @@ describe('QueryViewerComponent (DOM)', () => {
     ]);
 
     f.componentInstance.DataViewer = dv as unknown as typeof f.componentInstance.DataViewer;
+    dv!.Export.mockResolvedValueOnce(true);
     const exported = await f.componentInstance.Export('svg');
     expect(exported).toBe(true);
     expect(dv!.Export).toHaveBeenCalledWith('svg');
+  });
+
+  it('F-4: exports full result set for csv, json, and excel in non-Grid views even when DataViewer.Export returns false', async () => {
+    const fullRows = [
+      { ID: '1', Name: 'Ada' },
+      { ID: '2', Name: 'Grace' },
+      { ID: '3', Name: 'Linus' },
+    ];
+    const runQuery = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: fullRows,
+      TotalRowCount: 3,
+      PageNumber: 1,
+    });
+    const provider = { CurrentUser: { ID: 'u1' }, RunQuery: runQuery } as unknown as IMetadataProvider;
+
+    const downloadSpy = vi.spyOn(ExportService.prototype, 'DownloadResult').mockImplementation(() => undefined);
+    const exportSpy = vi.spyOn(ExportService.prototype, 'Export');
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ActiveViewType: 'Chart',
+      PersistState: false,
+    });
+    const dv = viewerStub(f)!;
+    // Simulate real built-in renderer behavior: Export returns false
+    dv.Export.mockResolvedValue(false);
+    f.componentInstance.DataViewer = dv as unknown as typeof f.componentInstance.DataViewer;
+    // Only page 1 is in QueryData; Export must fetch the full set via FetchAllRowsForExport
+    f.componentInstance.QueryData = [fullRows[0]];
+
+    expect(await f.componentInstance.Export('csv', 'full-members')).toBe(true);
+    expect(await f.componentInstance.Export('json', 'full-members')).toBe(true);
+    expect(await f.componentInstance.Export('excel', 'full-members')).toBe(true);
+
+    expect(dv.Export).not.toHaveBeenCalled();
+    expect(runQuery).toHaveBeenCalledTimes(3);
+    expect(exportSpy).toHaveBeenCalledTimes(3);
+    expect(exportSpy.mock.calls[0][0]).toEqual(fullRows);
+    expect(exportSpy.mock.calls[0][1]).toMatchObject({ format: 'csv', fileName: 'full-members' });
+    expect(exportSpy.mock.calls[1][1]).toMatchObject({ format: 'json', fileName: 'full-members' });
+    expect(exportSpy.mock.calls[2][1]).toMatchObject({ format: 'excel', fileName: 'full-members' });
+    expect(downloadSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('F-7: loads ViewTypeRegistryCore when no [ViewTypes] input is provided and mounts non-Grid renderer for UUID ViewTypeID', async () => {
+    const chartUuid = '22222222-2222-4222-8222-222222222222';
+    const loadedRows: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: chartUuid, Name: 'Chart', DriverClass: 'ChartViewType' },
+    ];
+    let currentRows: ViewTypeRegistryCore['ViewTypes'] = [];
+    vi.spyOn(ViewTypeRegistryCore.Instance, 'ViewTypes', 'get').mockImplementation(() => currentRows);
+    const configSpy = vi.spyOn(ViewTypeRegistryCore.Instance, 'Config').mockImplementation(async () => {
+      currentRows = loadedRows as ViewTypeRegistryCore['ViewTypes'];
+    });
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: () => undefined,
+      SetSetting: vi.fn().mockResolvedValue(true),
+    } as unknown as UserInfoEngine);
+    const qInfo = {
+      ID: 'q-uuid',
+      Name: 'UUID Chart Query',
+      ViewTypeID: chartUuid,
+      QueryParameters: [],
+    } as unknown as MJQueryEntityExtended;
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      Queries: [qInfo],
+    } as unknown as QueryEngine);
+
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      RunQuery: vi.fn().mockResolvedValue({ Success: true, Results: [], TotalRowCount: 0 }),
+    } as unknown as IMetadataProvider;
+
+    const f = render({ Provider: provider, PersistState: true });
+    // Explicitly no [ViewTypes] input
+    expect(f.componentInstance.ViewTypes).toBeNull();
+    f.componentInstance.QueryId = 'q-uuid';
+    for (let i = 0; i < 30; i++) {
+      await Promise.resolve();
+    }
+    f.detectChanges();
+
+    expect(configSpy).toHaveBeenCalledWith(false, provider.CurrentUser, provider);
+    expect(f.componentInstance.ActiveViewType).toBe('Chart');
+    expect(viewerStub(f)).toBeTruthy();
+    expect(gridStub(f)).toBeUndefined();
+    const select = query(f, 'select.view-type-select') as HTMLSelectElement;
+    expect(select.value).toBe('Chart');
+  });
+
+  it('F-9: renders "Save view" button for editors and persists ViewTypeID + DisplayState without touching Configuration', async () => {
+    const record = {
+      ID: 'q-save',
+      ViewTypeID: null as string | null,
+      DisplayState: null as string | null,
+      Configuration: '{"aiPolicy":"preserve-me"}',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+    } as unknown as MJQueryEntity;
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      GetEntityObject: vi.fn().mockResolvedValue(record),
+    } as unknown as IMetadataProvider;
+    const editableQuery = {
+      ID: 'q-save',
+      Name: 'Editable Query',
+      Configuration: '{"aiPolicy":"preserve-me"}',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: editableQuery,
+      queryId: 'q-save',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Gantt',
+      ActiveDisplayConfig: { viewTypeConfigs: [{ viewTypeId: viewTypes[1].ID, config: { zoomLevel: 'month' } }] },
+      PersistState: true,
+      PersistQueryRecord: true,
+    });
+
+    const saveBtn = query(f, 'button[aria-label="Save view"]') as HTMLButtonElement | null;
+    expect(saveBtn).not.toBeNull();
+    expect(saveBtn!.textContent).toContain('Save view');
+    saveBtn!.click();
+    for (let i = 0; i < 20; i++) {
+      await Promise.resolve();
+    }
+    f.detectChanges();
+
+    expect(record.Save).toHaveBeenCalledTimes(1);
+    expect(record.ViewTypeID).toBe(viewTypes[1].ID);
+    expect(record.DisplayState).toContain('"zoomLevel":"month"');
+    expect(record.Configuration).toBe('{"aiPolicy":"preserve-me"}');
+  });
+
+  it('F-11: binds initial non-Grid select.value, filters options by enabledViewTypeIds, resets on cancel, and emits BeforeViewTypeSwitch once', () => {
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '22222222-2222-4222-8222-222222222222', Name: 'Chart', DriverClass: 'ChartViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+    const f = render({
+      QueryInfo: QUERY,
+      queryId: 'q1',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Chart',
+      ActiveDisplayConfig: { enabledViewTypeIds: [viewTypes[0].ID, viewTypes[1].ID, viewTypes[2].ID] },
+      PersistState: false,
+    });
+    const dv = viewerStub(f)!;
+    f.componentInstance.DataViewer = dv as unknown as typeof f.componentInstance.DataViewer;
+
+    const select = query(f, 'select.view-type-select') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['Grid', 'Gantt', 'Chart']);
+    expect(select.value).toBe('Chart');
+
+    // Reject switch from Chart -> Gantt: BeforeViewTypeSwitch fires ONCE and select.value resets to Chart
+    const beforeEvents: BeforeViewTypeSwitchEventArgs[] = [];
+    const sub1 = f.componentInstance.BeforeViewTypeSwitch.subscribe((e) => {
+      beforeEvents.push(e);
+      e.Cancel = true;
+    });
+    select.value = 'Gantt';
+    select.dispatchEvent(new Event('change'));
+    f.detectChanges();
+
+    expect(beforeEvents.length).toBe(1);
+    expect(f.componentInstance.ActiveViewType).toBe('Chart');
+    expect(select.value).toBe('Chart');
+    sub1.unsubscribe();
+
+    // Allowed switch between two non-Grid views (Chart -> Gantt): BeforeViewTypeSwitch fires ONCE
+    const allowedEvents: BeforeViewTypeSwitchEventArgs[] = [];
+    const sub2 = f.componentInstance.BeforeViewTypeSwitch.subscribe((e) => allowedEvents.push(e));
+    select.value = 'Gantt';
+    select.dispatchEvent(new Event('change'));
+    f.detectChanges();
+
+    expect(allowedEvents.length).toBe(1);
+    expect(f.componentInstance.ActiveViewType).toBe('Gantt');
+    expect(select.value).toBe('Gantt');
+    sub2.unsubscribe();
   });
 
   it('shows the load-error state with role="alert" when a query id has no resolvable query', () => {

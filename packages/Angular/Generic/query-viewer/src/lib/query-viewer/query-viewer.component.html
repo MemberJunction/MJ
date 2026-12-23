@@ -18,15 +18,29 @@
         @if (ShowViewSwitcher && AllowViewSwitch) {
           <label class="mj-qv-sr-only" for="mj-qv-view-type-select">View type</label>
           <select
+            #viewTypeSelect
             id="mj-qv-view-type-select"
             class="view-type-select"
             aria-label="View type"
-            [value]="NormalizedActiveViewType"
-            (change)="OnViewTypeSelectChange($any($event.target).value)">
+            (change)="OnViewTypeSelectChange($event)">
             @for (opt of ViewTypeOptions; track opt.Key) {
-              <option [value]="opt.Key">{{ opt.Label }}</option>
+              <option [value]="opt.Key" [selected]="opt.Key === NormalizedActiveViewType">{{ opt.Label }}</option>
             }
           </select>
+        }
+        @if (CanSaveView) {
+          <button
+            mjButton
+            Variant="outline"
+            Size="sm"
+            type="button"
+            (click)="SaveDisplayState()"
+            [disabled]="IsLoading || IsSavingView"
+            title="Save view layout to query"
+            aria-label="Save view">
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+            Save view
+          </button>
         }
         <!-- Info button -->
         <button

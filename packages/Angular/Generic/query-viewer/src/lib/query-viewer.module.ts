@@ -11,7 +11,7 @@ import { PaginationComponent } from '@memberjunction/ng-pagination';
 import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
-import { MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
 import { MJDataViewerComponent } from '@memberjunction/ng-data-viewer';
 
 // Query Viewer Components
@@ -47,6 +47,7 @@ import { QuerySqlViewerComponent } from './query-sql-viewer/query-sql-viewer.com
         CodeEditorModule,
         MJEmptyStateComponent,
         MJAccordionModule,
+        MJButtonDirective,
         MJDataViewerComponent,
         QueryDiagnosticsComponent,
         QueryRefreshReportComponent,
