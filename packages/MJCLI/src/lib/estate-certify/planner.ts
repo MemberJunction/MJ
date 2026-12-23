@@ -46,7 +46,6 @@ export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
       Repo: 'MemberJunction/MJ',
       SuiteNames: ['Integration Tests — Deterministic'],
       RegressionSuiteName: 'MJ Explorer Regression Suite',
-      RegressionTags: ['regression'],
     },
   ],
 };

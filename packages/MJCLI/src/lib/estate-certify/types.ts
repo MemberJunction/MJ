@@ -41,8 +41,6 @@ export interface EstateLayerConfig {
   BenchmarkSuiteName?: string;
   /** Optional UI regression suite name executed via `mj test regression up --suite`. */
   RegressionSuiteName?: string;
-  /** UI regression tags exercised for this layer. */
-  RegressionTags?: string[];
   /** Optional per-step execution timeout override in milliseconds. */
   StepTimeoutMs?: number;
 }

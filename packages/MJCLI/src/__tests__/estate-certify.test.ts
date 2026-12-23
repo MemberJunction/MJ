@@ -1,8 +1,10 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path, { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Writable } from 'node:stream';
 import { Config } from '@oclif/core';
 import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
@@ -22,7 +24,11 @@ import {
   type EstateDagConfig,
   type EstateStepRunner,
 } from '../lib/estate-certify/index.js';
-import { RunComposeWaitFor, type ComposeWaitForRunner } from '../lib/regression/docker-helpers.js';
+import {
+  RunComposeWaitFor,
+  type ComposeWaitForLifecycleHooks,
+  type ComposeWaitForRunner,
+} from '../lib/regression/docker-helpers.js';
 import TestEstateCertify, {
   ResolveGitCommit,
   VerifyRefAndWorkingTree,
@@ -574,27 +580,172 @@ describe('mj test estate-certify planner and runner', () => {
     });
     expect(timeoutRes.Status).toBe('failed');
     expect(timeoutRes.ErrorMessage).toContain('timed out after 400ms');
-    if (existsSync(childPidFile)) {
-      const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
-      await new Promise((r) => setTimeout(r, 150));
-      let alive = true;
+    expect(existsSync(childPidFile)).toBe(true);
+    const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
+    await new Promise((r) => setTimeout(r, 150));
+    let alive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) {
       try {
-        process.kill(grandchildPid, 0);
+        process.kill(grandchildPid, 'SIGKILL');
       } catch {
-        alive = false;
+        // ignore
       }
-      if (alive) {
-        try {
-          process.kill(grandchildPid, 'SIGKILL');
-        } catch {
-          // ignore
-        }
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('CreateDefaultEstateStepRunner returns ExitCode 124 and SIGKILLs process group when timed-out child exits 0 on SIGTERM', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigterm0-'));
+    tempDirs.push(dir);
+    const childPidFile = join(dir, 'stubborn-grandchild.pid');
+    const trapScript = join(dir, 'trap-sigterm-exit0.mjs');
+    await writeFile(
+      trapScript,
+      [
+        "import { spawn } from 'node:child_process';",
+        "import { writeFileSync } from 'node:fs';",
+        "const grandchild = spawn(process.execPath, ['-e', \"process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);\"], { stdio: 'ignore' });",
+        `writeFileSync(${JSON.stringify(childPidFile)}, String(grandchild.pid));`,
+        "process.on('SIGTERM', () => process.exit(0));",
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir, KillGraceMs: 5_000 });
+    const res = await runner({
+      StepId: 'core-mj:mssql:timeout-exit0',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [trapScript],
+      TimeoutMs: 400,
+      CommandPreview: `node ${trapScript}`,
+      Env: {},
+    });
+
+    expect(res.Status).toBe('failed');
+    expect(res.ExitCode).toBe(124);
+    expect(res.ErrorMessage).toContain('timed out after 400ms');
+    expect(existsSync(childPidFile)).toBe(true);
+    const grandchildPid = Number.parseInt((await readFile(childPidFile, 'utf8')).trim(), 10);
+    await new Promise((r) => setTimeout(r, 150));
+    let alive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) {
+      try {
+        process.kill(grandchildPid, 'SIGKILL');
+      } catch {
+        // ignore
       }
-      expect(alive).toBe(false);
+    }
+    expect(alive).toBe(false);
+  });
+
+  it('CreateDefaultEstateStepRunner forwards SIGTERM to child process group and removes signal listeners on completion', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-cert-sigfwd-'));
+    tempDirs.push(dir);
+    const noopScript = join(dir, 'noop.mjs');
+    await writeFile(noopScript, 'process.exit(0);\n', 'utf8');
+
+    const sigintBefore = process.listenerCount('SIGINT');
+    const sigtermBefore = process.listenerCount('SIGTERM');
+    const runner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const passRes = await runner({
+      StepId: 'core-mj:mssql:listener-cleanup',
+      Kind: 'world-seed',
+      AppSlug: 'core-mj',
+      Dialect: 'mssql',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [noopScript],
+      CommandPreview: `node ${noopScript}`,
+      Env: {},
+    });
+    expect(passRes.Status).toBe('passed');
+    expect(passRes.ExitCode).toBe(0);
+    expect(process.listenerCount('SIGINT')).toBe(sigintBefore);
+    expect(process.listenerCount('SIGTERM')).toBe(sigtermBefore);
+
+    // Verify SIGTERM forwarding in an isolated subprocess so Vitest itself is not signaled
+    const readyFile = join(dir, 'child-ready');
+    const markerFile = join(dir, 'child-got-sigterm');
+    const childScript = join(dir, 'wait-sigterm.mjs');
+    await writeFile(
+      childScript,
+      [
+        "import { writeFileSync } from 'node:fs';",
+        `process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(markerFile)}, 'sigterm'); process.exit(0); });`,
+        `writeFileSync(${JSON.stringify(readyFile)}, 'ready');`,
+        'setInterval(() => {}, 1000);',
+      ].join('\n'),
+      'utf8',
+    );
+    const runnerModuleUrl = pathToFileURL(
+      path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist/lib/estate-certify/runner.js'),
+    ).href;
+    const wrapperScript = join(dir, 'wrapper.mjs');
+    await writeFile(
+      wrapperScript,
+      [
+        `import { CreateDefaultEstateStepRunner } from ${JSON.stringify(runnerModuleUrl)};`,
+        `const runner = CreateDefaultEstateStepRunner({ Cwd: ${JSON.stringify(dir)} });`,
+        'await runner({',
+        "  StepId: 'sigfwd',",
+        "  Kind: 'world-seed',",
+        "  AppSlug: 'core-mj',",
+        '  NoTeardown: true,',
+        '  Command: process.execPath,',
+        `  Args: [${JSON.stringify(childScript)}],`,
+        "  CommandPreview: 'node wait-sigterm.mjs',",
+        '  Env: {},',
+        '});',
+      ].join('\n'),
+      'utf8',
+    );
+
+    const wrapper = spawn(process.execPath, [wrapperScript], { stdio: ['ignore', 'ignore', 'pipe'] });
+    let wrapperStderr = '';
+    wrapper.stderr?.on('data', (chunk: Buffer | string) => {
+      wrapperStderr += chunk.toString();
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!existsSync(readyFile) && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(existsSync(readyFile), `child did not become ready; wrapper stderr: ${wrapperStderr}`).toBe(true);
+      wrapper.kill('SIGTERM');
+
+      const closeSignal = await new Promise<NodeJS.Signals | null>((resolveClose) => {
+        wrapper.on('close', (_code, signal) => resolveClose(signal));
+      });
+      expect(closeSignal).toBe('SIGTERM');
+
+      const markerDeadline = Date.now() + 2_000;
+      while (!existsSync(markerFile) && Date.now() < markerDeadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(existsSync(markerFile)).toBe(true);
+    } finally {
+      if (wrapper.exitCode === null && wrapper.signalCode === null) {
+        wrapper.kill('SIGKILL');
+      }
     }
   });
 
-  it('RunComposeWaitFor follows down -v -> up -d -> ps -> logs -f -> wait -> down -v and propagates exit codes', async () => {
+  it('RunComposeWaitFor follows down -v -> up -d -> ps -> logs -f -> wait -> down -v, dumps logs on failure, and propagates exit codes', async () => {
     const calls: string[] = [];
     const stoppedLogs = vi.fn();
     const runner: ComposeWaitForRunner = {
@@ -627,21 +778,30 @@ describe('mj test estate-certify planner and runner', () => {
       'run:down -v',
     ]);
 
-    // Fails cleanly when test-runner was never created/started and still tears down
+    // Dumps compose logs before tearing down when test-runner was never created/started
     const noStartCalls: string[] = [];
     const noStartRunner: ComposeWaitForRunner = {
       Run: vi.fn(async (_cmd, args) => {
         noStartCalls.push(`run:${args.slice(-2).join(' ')}`);
         return 0;
       }),
-      Capture: vi.fn(async () => ({ code: 0, stdout: '' })),
+      Capture: vi.fn(async (_cmd, args) => {
+        noStartCalls.push(`capture:${args.slice(-1)[0]}`);
+        return { code: 0, stdout: '' };
+      }),
       StartLogs: vi.fn(() => ({ Stop: vi.fn() })),
     };
     const noStartCode = await RunComposeWaitFor(['compose'], 'test-runner', {}, noStartRunner);
     expect(noStartCode).toBe(1);
-    expect(noStartCalls).toEqual(['run:down -v', 'run:up -d', 'run:down -v']);
+    expect(noStartCalls).toEqual([
+      'run:down -v',
+      'run:up -d',
+      'capture:test-runner',
+      'run:logs --no-color',
+      'run:down -v',
+    ]);
 
-    // Still tears down when up -d fails
+    // Dumps compose logs before tearing down when up -d fails
     const upFailCalls: string[] = [];
     const upFailRunner: ComposeWaitForRunner = {
       Run: vi.fn(async (_cmd, args) => {
@@ -654,7 +814,74 @@ describe('mj test estate-certify planner and runner', () => {
     };
     const upFailCode = await RunComposeWaitFor(['compose'], 'test-runner', {}, upFailRunner);
     expect(upFailCode).toBe(2);
-    expect(upFailCalls).toEqual(['run:down -v', 'run:up -d', 'run:down -v']);
+    expect(upFailCalls).toEqual([
+      'run:down -v',
+      'run:up -d',
+      'run:logs --no-color',
+      'run:down -v',
+    ]);
+  });
+
+  it('RunComposeWaitFor handles SIGINT and SIGTERM by stopping logs and running down -v once before exiting', async () => {
+    for (const [signal, expectedExit] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+      const events: string[] = [];
+      const listeners = new Map<'SIGINT' | 'SIGTERM', () => void>();
+      let resolveWait!: (code: number) => void;
+      const hooks: ComposeWaitForLifecycleHooks = {
+        On: vi.fn((sig, listener) => {
+          listeners.set(sig, listener);
+        }),
+        Off: vi.fn((sig) => {
+          listeners.delete(sig);
+        }),
+        Exit: vi.fn((exitCode) => {
+          events.push(`exit:${exitCode}`);
+        }),
+      };
+      const runner: ComposeWaitForRunner = {
+        Run: vi.fn(async (_cmd, args) => {
+          const op = args.slice(-2).join(' ');
+          events.push(`run:${op}`);
+          if (args.includes('wait')) {
+            return await new Promise<number>((r) => {
+              resolveWait = r;
+            });
+          }
+          return 0;
+        }),
+        Capture: vi.fn(async () => ({ code: 0, stdout: 'container-id-123\n' })),
+        StartLogs: vi.fn(() => ({
+          Stop: vi.fn(() => {
+            events.push('logs:stop');
+          }),
+        })),
+      };
+
+      const runPromise = RunComposeWaitFor(['compose'], 'test-runner', {}, runner, hooks);
+      while (!resolveWait) {
+        await new Promise((r) => setTimeout(r, 5));
+      }
+
+      const handler = listeners.get(signal);
+      expect(handler).toBeDefined();
+      handler!();
+      await new Promise((r) => setTimeout(r, 10));
+
+      resolveWait(0);
+      await runPromise;
+
+      expect(events).toEqual([
+        'run:down -v',
+        'run:up -d',
+        'run:wait test-runner',
+        'logs:stop',
+        'run:down -v',
+        `exit:${expectedExit}`,
+      ]);
+      expect(listeners.size).toBe(0);
+      expect(hooks.Exit).toHaveBeenCalledTimes(1);
+      expect(hooks.Exit).toHaveBeenCalledWith(expectedExit);
+    }
   });
 
   it('verifies --ref against HEAD and requires a clean tracked tree for non-dry-run', async () => {

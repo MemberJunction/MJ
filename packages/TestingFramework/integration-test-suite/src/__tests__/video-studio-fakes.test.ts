@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { BaseImageGenerator, BaseVideoGenerator, GetAIAPIKeyGlobal } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { RunView } from '@memberjunction/core';
 import { CredentialEngine } from '@memberjunction/credentials';
 import { MJGlobal } from '@memberjunction/global';
@@ -403,8 +404,15 @@ describe('video-studio-fakes', () => {
         expect(lifecycle?.SupportsPreserveData).not.toBe(true);
 
         // Under MJ_ESTATE_CERTIFICATION=1, ResolveNoTeardown is true, so combined Teardown MUST run.
-        expect(ResolveNoTeardown(undefined, { MJ_ESTATE_CERTIFICATION: '1' }).NoTeardown).toBe(true);
+        const noTeardown = ResolveNoTeardown(undefined, { MJ_ESTATE_CERTIFICATION: '1' });
+        expect(noTeardown.NoTeardown).toBe(true);
+        const supportsPreserveData = Boolean(
+            lifecycle?.ResourceTeardown || lifecycle?.SupportsPreserveData === true,
+        );
+        expect(supportsPreserveData).toBe(false);
+
         const activeAccounts = new Set<string>();
+        const deleteOrder: string[] = [];
         const providerEntity = {
             ID: '00000000-0000-0000-0000-000000000601',
             Name: '',
@@ -417,7 +425,10 @@ describe('video-studio-fakes', () => {
             RequiresOAuth: false,
             NewRecord: vi.fn(),
             Save: vi.fn(async () => true),
-            Delete: vi.fn(async () => true),
+            Delete: vi.fn(async () => {
+                deleteOrder.push('provider');
+                return true;
+            }),
         };
         const accountEntity = {
             ID: '00000000-0000-0000-0000-000000000602',
@@ -432,9 +443,28 @@ describe('video-studio-fakes', () => {
             }),
             Delete: vi.fn(async () => {
                 activeAccounts.delete(accountEntity.ID);
+                deleteOrder.push('account');
                 return true;
             }),
         };
+        const relationshipEntity = {
+            ID: '00000000-0000-0000-0000-000000000609',
+            AgentID: '',
+            SubAgentID: '',
+            Status: '',
+            SubAgentInputMapping: '',
+            SubAgentOutputMapping: '',
+            SubAgentContextPaths: '',
+            ChatHandlingOption: '',
+            ConfigurationPresetID: '',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => true),
+            Delete: vi.fn(async () => true),
+        };
+        const videoStudioAgent = { ID: '00000000-0000-0000-0000-000000000604', Name: 'Video Studio' };
+        const callerAgent = { ID: '00000000-0000-0000-0000-000000000605', Name: 'IT: VS Data Caller' };
+        const queryBuilderAgent = { ID: '00000000-0000-0000-0000-000000000606', Name: 'Query Builder' };
+
         vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params) => {
             if (params.EntityName === 'MJ: Credentials') {
                 return { Success: true, Results: [{ ID: '00000000-0000-0000-0000-000000000603' }] } as never;
@@ -443,9 +473,32 @@ describe('video-studio-fakes', () => {
         });
         vi.spyOn(FileStorageEngine.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngineBase.Instance, 'Config').mockResolvedValue(undefined);
         vi.spyOn(AIEngine.Instance, 'Agents', 'get').mockReturnValue([
-            { ID: '00000000-0000-0000-0000-000000000604', Name: 'Video Studio' } as never,
-        ]);
+            videoStudioAgent,
+            callerAgent,
+            queryBuilderAgent,
+        ] as never);
+        vi.spyOn(AIEngine.Instance, 'AgentRelationships', 'get').mockReturnValue([
+            {
+                ID: '00000000-0000-0000-0000-000000000607',
+                AgentID: queryBuilderAgent.ID,
+                SubAgentID: videoStudioAgent.ID,
+                SubAgentInputMapping: '{}',
+                SubAgentOutputMapping: '{}',
+                SubAgentContextPaths: '[]',
+                ChatHandlingOption: 'Separate',
+                ConfigurationPresetID: '00000000-0000-0000-0000-000000000608',
+            },
+        ] as never);
+        vi.spyOn(AIEngine.Instance, 'AgentConfigurations', 'get').mockReturnValue([
+            {
+                AgentID: videoStudioAgent.ID,
+                Name: 'Standard',
+                Status: 'Active',
+                AIConfigurationID: '00000000-0000-0000-0000-000000000610',
+            },
+        ] as never);
         vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccountID').mockReturnValue(accountEntity.ID);
         vi.spyOn(AIEngine.Instance, 'ResolveAgentStorageAccount').mockReturnValue({
             AccountID: accountEntity.ID,
@@ -454,8 +507,12 @@ describe('video-studio-fakes', () => {
         });
         const ctx = {
             User: { ID: '00000000-0000-0000-0000-000000000999' },
+            PreserveData: noTeardown.NoTeardown && supportsPreserveData,
             Provider: {
                 GetEntityObject: vi.fn(async (entityName: string) => {
+                    if (entityName === 'MJ: AI Agent Relationships') {
+                        return relationshipEntity;
+                    }
                     if (entityName === 'MJ: File Storage Providers') {
                         return providerEntity;
                     }
@@ -468,13 +525,11 @@ describe('video-studio-fakes', () => {
         } as never;
 
         try {
-            const handle = await UseMemoryStorage(ctx);
-            if (typeof handle === 'string') {
-                throw new Error(`Expected MemoryStorageHandle, got skip: ${handle}`);
-            }
+            await lifecycle!.Setup!(ctx);
             expect(activeAccounts.has(accountEntity.ID)).toBe(true);
-            await handle.restore();
+            await lifecycle!.Teardown!(ctx);
             expect(activeAccounts.size).toBe(0);
+            expect(deleteOrder).toEqual(['account', 'provider']);
         } finally {
             vi.restoreAllMocks();
         }

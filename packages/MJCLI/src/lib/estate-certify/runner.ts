@@ -35,6 +35,7 @@ import type {
 export type EstateStepRunner = (step: EstatePlannedStep) => Promise<{
   Status: 'passed' | 'failed' | 'skipped';
   DurationMs: number;
+  ExitCode?: number;
   ErrorMessage?: string;
 }>;
 
@@ -123,11 +124,21 @@ function runSpawnedStep(
     let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
     let killGraceTimer: ReturnType<typeof setTimeout> | undefined;
 
+    const forwardedSignals: readonly NodeJS.Signals[] = ['SIGINT', 'SIGTERM'];
+    const signalHandlers = new Map<NodeJS.Signals, () => void>();
+    const cleanupSignalHandlers = (): void => {
+      for (const [sig, handler] of signalHandlers) {
+        process.off(sig, handler);
+      }
+      signalHandlers.clear();
+    };
+
     const finish = (outcome: { ExitCode: number; ErrorMessage?: string }): void => {
       if (settled) {
         return;
       }
       settled = true;
+      cleanupSignalHandlers();
       if (timeoutTimer) {
         clearTimeout(timeoutTimer);
       }
@@ -136,6 +147,23 @@ function runSpawnedStep(
       }
       res(outcome);
     };
+
+    const onParentSignal = (sig: NodeJS.Signals): void => {
+      cleanupSignalHandlers();
+      killProcessGroup(child.pid, sig);
+      try {
+        process.kill(process.pid, sig);
+      } catch {
+        // Process is already exiting.
+      }
+    };
+    for (const sig of forwardedSignals) {
+      const handler = (): void => {
+        onParentSignal(sig);
+      };
+      signalHandlers.set(sig, handler);
+      process.on(sig, handler);
+    }
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
       stdoutTarget.write(chunk);
@@ -165,9 +193,10 @@ function runSpawnedStep(
 
     child.on('close', (code, signal) => {
       if (timedOut) {
+        killProcessGroup(child.pid, 'SIGKILL');
         const tail = stderrTail.trim();
         finish({
-          ExitCode: code ?? 1,
+          ExitCode: code && code !== 0 ? code : 124,
           ErrorMessage: tail
             ? `Step timed out after ${timeoutMs}ms: ${tail}`
             : `Step timed out after ${timeoutMs}ms`,
@@ -221,6 +250,7 @@ export function CreateDefaultEstateStepRunner(
         return {
           Status: 'failed',
           DurationMs: Date.now() - startedAt,
+          ExitCode: outcome.ExitCode,
           ErrorMessage:
             repetitions > 1
               ? `Repetition ${attempt}/${repetitions} failed (exit ${outcome.ExitCode}): ${outcome.ErrorMessage ?? 'unknown error'}`
@@ -232,6 +262,7 @@ export function CreateDefaultEstateStepRunner(
     return {
       Status: 'passed',
       DurationMs: Date.now() - startedAt,
+      ExitCode: 0,
     };
   };
 }
