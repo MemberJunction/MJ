@@ -190,11 +190,8 @@ WHERE con.contype = 'f'
 
         const dpConfig = new PostgreSQLProviderConfigData(
             {
-                Host: pgConfig.Host,
+                ...pgConfig,
                 Port: pgConfig.Port ?? 5432,
-                Database: pgConfig.Database,
-                User: pgConfig.User,
-                Password: pgConfig.Password,
             },
             coreSchema,
             1, // checkRefreshIntervalSeconds: must be > 0 to trigger initial metadata load
@@ -321,7 +318,7 @@ WHERE con.contype = 'f'
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias);
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
 
         const selectParts = this.buildBaseViewSelectParts(context, alias);
         const fromParts = this.buildBaseViewFromParts(context, entity, alias);
@@ -3516,14 +3513,6 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         return entity.BaseView || `vw_${this.toSnakeCase(entity.CodeName)}`;
     }
 
-    /** Builds the WHERE clause for soft-delete filtering */
-    private buildSoftDeleteWhereClause(entity: EntityInfo, alias: string): string {
-        if (entity.DeleteType === 'Soft') {
-            return `WHERE\n    ${alias}.${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NULL\n`;
-        }
-        return '';
-    }
-
     /** Assembles the SELECT parts for a base view */
     private buildBaseViewSelectParts(context: BaseViewGenerationContext, alias: string): string {
         // parentFieldsSelect and rootFieldsSelect have leading commas (e.g. ",\n    Field AS Alias").
@@ -3684,7 +3673,11 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
 
         let deleteBody: string;
         if (entity.DeleteType === 'Hard') {
-            deleteBody = `    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM ${pgDialect.QuoteSchema(desc.SchemaName, desc.BaseTable)}\n    WHERE ${whereClause}\n        AND ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} IS NOT NULL;\n`;
+            }).join('');
+            deleteBody = `${softDescendantPurgeSQL}    DELETE FROM ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}\n    WHERE ${whereClause};`;
         } else {
             deleteBody = `    UPDATE ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)}
     SET ${pgDialect.QuoteIdentifier(EntityInfo.DeletedAtFieldName)} = NOW()

@@ -1,4 +1,4 @@
-import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { ActionResultSimple, AIDirective, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass } from '@memberjunction/global';
 import * as d3Force from 'd3-force';
@@ -148,7 +148,7 @@ export class CreateSVGNetworkAction extends BaseAction {
                     svg = await this.renderForceNetwork(params, viewBox, branding, title, seed, showLabels, showLegend, enableTooltips, enablePanZoom, showZoomControls, warnings);
                     break;
                 case 'tree':
-                    svg = await this.renderDecisionTree(params, viewBox, branding, title, showLabels, enableTooltips, enablePanZoom, showZoomControls);
+                    svg = await this.renderDecisionTree(params, viewBox, branding, title, showLabels, enableTooltips, enablePanZoom, showZoomControls, warnings);
                     break;
                 case 'radial':
                     svg = await this.renderRadialNetwork(params, viewBox, branding, title, seed, showLabels, enableTooltips, enablePanZoom, showZoomControls, warnings);
@@ -166,10 +166,20 @@ export class CreateSVGNetworkAction extends BaseAction {
                 svg = SVGUtils.wrapWithScrollContainer(svg, maxContainerWidth, maxContainerHeight);
             }
 
+            const aiDirectives: AIDirective[] | undefined =
+                warnings.length > 0
+                    ? warnings.map((warning) => ({
+                          Message: warning,
+                          Type: 'context',
+                          Priority: 'medium',
+                      }))
+                    : undefined;
+
             return {
                 Success: true,
                 ResultCode: 'SUCCESS',
                 Message: svg,
+                AIDirectives: aiDirectives,
                 svg,
                 width,
                 height,
@@ -363,20 +373,15 @@ export class CreateSVGNetworkAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
-        // Add interactivity features
+        // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
         if (enableTooltips) {
-            SVGUtils.addTooltipSupport(svg, doc);
+            SVGUtils.AddTooltipSupport(svg, doc);
         }
 
-        if (enablePanZoom) {
-            const panZoomScript = doc.createElementNS(ns, 'script');
-            panZoomScript.setAttribute('type', 'text/javascript');
-            panZoomScript.textContent = SVGUtils.GeneratePanZoomScriptBody('pan-zoom-container', 0.5, 3, showZoomControls);
-            svg.appendChild(panZoomScript);
-        }
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
 
         // Sanitize and return
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
     }
 
     /**
@@ -390,7 +395,8 @@ export class CreateSVGNetworkAction extends BaseAction {
         showLabels: boolean,
         enableTooltips: boolean,
         enablePanZoom: boolean,
-        showZoomControls: boolean
+        showZoomControls: boolean,
+        warnings: string[]
     ): Promise<string> {
         // Parse tree
         const nodesParam = this.getParamValue(params, 'Nodes');
@@ -433,10 +439,14 @@ export class CreateSVGNetworkAction extends BaseAction {
         const palette = GetPalette(branding.palette);
         const ns = svg.namespaceURI!;
 
-        // Create container group with offset for padding
+        // Create pan/zoom wrapper around the padded layout container
+        const contentContainer = doc.createElementNS(ns, 'g');
+        contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
+        svg.appendChild(contentContainer);
+
         const container = doc.createElementNS(ns, 'g');
         container.setAttribute('transform', `translate(${vb.x}, ${vb.y})`);
-        svg.appendChild(container);
+        contentContainer.appendChild(container);
 
         // Render links
         treeData.links().forEach((link) => {
@@ -461,6 +471,14 @@ export class CreateSVGNetworkAction extends BaseAction {
         treeData.descendants().forEach((node) => {
             const g = doc.createElementNS(ns, 'g');
             g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
+            g.setAttribute('data-node-id', node.data.id);
+
+            if (enableTooltips) {
+                const tooltipText = node.data.value != null
+                    ? `${node.data.label}: ${node.data.value}`
+                    : node.data.label;
+                g.setAttribute('data-tooltip', tooltipText);
+            }
 
             const colorIndex = node.depth % palette.categorical.length;
             const fillColor = palette.categorical[colorIndex];
@@ -530,8 +548,15 @@ export class CreateSVGNetworkAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
+        // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
+        if (enableTooltips) {
+            SVGUtils.AddTooltipSupport(svg, doc);
+        }
+
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
+
         // Sanitize and return
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
     }
 
     /**
@@ -633,10 +658,15 @@ export class CreateSVGNetworkAction extends BaseAction {
         const palette = GetPalette(branding.palette);
         const ns = svg.namespaceURI!;
 
+        // Wrap content in pan/zoom container if needed
+        const contentContainer = doc.createElementNS(ns, 'g');
+        contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
+        svg.appendChild(contentContainer);
+
         // Render edges
         const edgesGroup = doc.createElementNS(ns, 'g');
         edgesGroup.setAttribute('id', 'edges');
-        svg.appendChild(edgesGroup);
+        contentContainer.appendChild(edgesGroup);
 
         for (const edge of edges as any[]) {
             const sourceSim = simNodes.find((n) => n.id === edge.source.id || n.id === edge.source);
@@ -659,11 +689,17 @@ export class CreateSVGNetworkAction extends BaseAction {
         // Render nodes
         const nodesGroup = doc.createElementNS(ns, 'g');
         nodesGroup.setAttribute('id', 'nodes');
-        svg.appendChild(nodesGroup);
+        contentContainer.appendChild(nodesGroup);
 
         for (const node of simNodes) {
             const g = doc.createElementNS(ns, 'g');
             g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
+            g.setAttribute('data-node-id', node.id);
+
+            if (enableTooltips) {
+                const tooltipText = `${node.label || node.id}${node.group ? ' (' + node.group + ')' : ''}`;
+                g.setAttribute('data-tooltip', tooltipText);
+            }
 
             const radius = node.isCentral ? 20 : node.size || 12;
             const color = node.isCentral ? palette.categorical[4] : palette.categorical[0];
@@ -694,8 +730,41 @@ export class CreateSVGNetworkAction extends BaseAction {
             this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
         }
 
+        // Add interactivity features (script-free so they survive SVGUtils.SanitizeSVG)
+        if (enableTooltips) {
+            SVGUtils.AddTooltipSupport(svg, doc);
+        }
+
+        this.applyPanZoomMetadata(svg, enablePanZoom, showZoomControls, warnings);
+
         // Sanitize and return
-        return SVGUtils.sanitizeSVG(svg.outerHTML);
+        return SVGUtils.SanitizeSVG(svg.outerHTML);
+    }
+
+    /**
+     * Annotates the SVG with script-free pan/zoom metadata and records warnings explaining
+     * that inline scripts are stripped by SVG sanitization.
+     */
+    private applyPanZoomMetadata(
+        svg: SVGElement,
+        enablePanZoom: boolean,
+        showZoomControls: boolean,
+        warnings: string[]
+    ): void {
+        if (enablePanZoom) {
+            const warning = SVGUtils.AddPanZoomMetadata(svg, {
+                containerId: 'pan-zoom-container',
+                minScale: 0.5,
+                maxScale: 3,
+                showControls: showZoomControls,
+            });
+            warnings.push(warning);
+        } else if (showZoomControls) {
+            warnings.push(
+                'ShowZoomControls requires EnablePanZoom and a host-side viewer because ' +
+                'SVG sanitization strips <script> elements.'
+            );
+        }
     }
 
     /**

@@ -367,6 +367,7 @@ export * from './checks/guided-tours.checks';
 export * from './checks/ai-canary-scoring.checks';
 export * from './checks/document-structure.checks';
 export * from './checks/document-structure-world';
+export * from './checks/isa-soft-delete.checks';
 export * from './checks/credential-usage-stamps.checks';
 export * from './checks/eval-trials-pareto-calibration.checks';
 export * from './checks/eval-architect.checks';

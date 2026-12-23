@@ -164,6 +164,35 @@ export interface FailoverAttempt {
   errorType: string;
   duration: number;
   timestamp: Date;
+  /** Origin of the candidate that was attempted, when known (e.g. `'prompt-model'`, `'power-match-fallback'`). */
+  source?: ModelVendorCandidate['source'];
+}
+
+/**
+ * Serialized JSON shape stored in `MJ: AI Prompt Runs.ModelSelection`.
+ */
+interface SerializedModelSelection {
+  configurationId?: string;
+  configurationName?: string;
+  modelsConsidered?: Array<{
+    modelId: string;
+    modelName: string;
+    vendorId?: string;
+    vendorName: string;
+    driverClass?: string;
+    priority: number;
+    available: boolean;
+    unavailableReason?: string;
+  }>;
+  modelSelected?: string;
+  vendorSelected?: string;
+  selectionReason?: string;
+  fallbackUsed?: boolean;
+  unlistedFallbackUsed?: boolean;
+  failoverSource?: ModelVendorCandidate['source'];
+  failoverModelSelected?: string;
+  failoverVendorSelected?: string;
+  selectionStrategy?: string;
 }
 
 /**
@@ -2423,8 +2452,15 @@ export abstract class BaseModelRunner {
     promptRun: MJAIPromptRunEntityExtended,
     failoverAttempts: FailoverAttempt[],
     currentModel: MJAIModelEntityExtended,
-    currentVendorId: string | null
+    currentVendorId: string | null,
+    currentSource?: ModelVendorCandidate['source']
   ): void {
+    if (currentSource === 'power-match-fallback') {
+      this.logStatus(
+        `   ⚠️ Failover succeeded using unlisted power-match fallback model "${currentModel.Name}" (ID: ${currentModel.ID}${currentVendorId ? `, vendor: ${currentVendorId}` : ''})`,
+        false
+      );
+    }
     this.recordFailoverFields(promptRun, run => {
       this.applyFailoverAttempts(run, failoverAttempts);
       // Update ModelID if we ended up using a different model
@@ -2434,7 +2470,39 @@ export abstract class BaseModelRunner {
       if (currentVendorId && !UUIDsEqual(currentVendorId, run.VendorID)) {
         run.VendorID = currentVendorId;
       }
+      if (currentSource === 'power-match-fallback') {
+        this.markUnlistedFallbackInModelSelection(run, currentModel, currentVendorId);
+      }
     });
+  }
+
+  /**
+   * Records in `ModelSelection` that failover routed the run to an unlisted `power-match-fallback` model/vendor.
+   */
+  private markUnlistedFallbackInModelSelection(
+    promptRun: MJAIPromptRunEntityExtended,
+    currentModel: MJAIModelEntityExtended,
+    currentVendorId: string | null
+  ): void {
+    let parsed: SerializedModelSelection = {};
+    if (typeof promptRun.ModelSelection === 'string' && promptRun.ModelSelection.trim().length > 0) {
+      try {
+        const value: SerializedModelSelection = JSON.parse(promptRun.ModelSelection);
+        if (value && typeof value === 'object') {
+          parsed = value;
+        }
+      } catch {
+        parsed = {};
+      }
+    }
+    parsed.fallbackUsed = true;
+    parsed.unlistedFallbackUsed = true;
+    parsed.failoverSource = 'power-match-fallback';
+    parsed.failoverModelSelected = currentModel.ID;
+    if (currentVendorId) {
+      parsed.failoverVendorSelected = currentVendorId;
+    }
+    promptRun.ModelSelection = JSON.stringify(parsed);
   }
 
   /**
@@ -2468,7 +2536,8 @@ export abstract class BaseModelRunner {
       model: a.modelId,
       vendor: a.vendorId,
       error: redacted ? this.redactedRunLogMarker : a.error.message,
-      errorType: a.errorType
+      errorType: a.errorType,
+      ...(a.source === 'power-match-fallback' ? { source: a.source, unlistedModel: true } : {})
     })));
     promptRun.FailoverDurations = JSON.stringify(failoverAttempts.map(a => a.duration));
     promptRun.TotalFailoverDuration = failoverAttempts.reduce((sum, a) => sum + a.duration, 0);
@@ -2751,7 +2820,7 @@ export abstract class BaseModelRunner {
         // ModelID / VendorID to this candidate: a failed one did not answer the prompt.
         if (failoverAttempts.length > 0 && promptRun) {
           if (result.success) {
-            this.updatePromptRunWithFailoverSuccess(promptRun, failoverAttempts, candidate.model, candidate.vendorId || null);
+            this.updatePromptRunWithFailoverSuccess(promptRun, failoverAttempts, candidate.model, candidate.vendorId || null, candidate.source);
           } else {
             this.updatePromptRunWithFailoverFailure(promptRun, failoverAttempts);
           }
@@ -3153,6 +3222,55 @@ export abstract class BaseModelRunner {
   }
 
   /**
+   * Returns true when a failover error is a rate-limit (HTTP 429 / `RateLimit`)
+   * or quota/credit exhaustion (`NoCredit`, `insufficient_quota`, `quota_exceeded`) error.
+   */
+  private isRateLimitOrQuotaError(errorInfo: AIErrorInfo): boolean {
+    if (
+      errorInfo.errorType === 'RateLimit' ||
+      errorInfo.errorType === 'NoCredit' ||
+      errorInfo.httpStatusCode === 429
+    ) {
+      return true;
+    }
+    const code = errorInfo.providerErrorCode?.toLowerCase();
+    return code === 'insufficient_quota' || code === 'quota_exceeded';
+  }
+
+  /**
+   * On rate-limit (429) or quota errors, removes unlisted `power-match-fallback` candidates so
+   * failover stays within the prompt's listed `AIPromptModel` rows. Does not strip fallbacks if
+   * the failing candidate is already a `power-match-fallback` (e.g. initial selection fell back
+   * because no listed model had credentials).
+   */
+  private filterUnlistedFallbackCandidates(
+    errorInfo: AIErrorInfo,
+    currentCandidate: ModelVendorCandidate,
+    candidates: ModelVendorCandidate[],
+    prompt: MJAIPromptEntityExtended
+  ): ModelVendorCandidate[] {
+    if (
+      !this.isRateLimitOrQuotaError(errorInfo) ||
+      currentCandidate.source === 'power-match-fallback'
+    ) {
+      return candidates;
+    }
+    const hasFallbackCandidates = candidates.some(c => c.source === 'power-match-fallback');
+    const hasListedCandidates = candidates.some(c => c.source === 'prompt-model' || c.source === 'explicit');
+    if (!hasFallbackCandidates || !hasListedCandidates) {
+      return candidates;
+    }
+
+    const filtered = candidates.filter(c => c.source !== 'power-match-fallback');
+    const removedCount = candidates.length - filtered.length;
+    this.logStatus(
+      `   🛡️ ${errorInfo.errorType} error on prompt "${prompt.Name}" — excluding ${removedCount} unlisted power-match fallback candidate${removedCount === 1 ? '' : 's'} so failover stays within listed prompt models`,
+      true
+    );
+    return filtered;
+  }
+
+  /**
    * Filters out all candidates from a vendor when a vendor-level error occurs.
    * Vendor-level errors affect all models from that vendor:
    * - Authentication: Invalid API key
@@ -3280,7 +3398,8 @@ export abstract class BaseModelRunner {
       error,
       errorType,
       duration: Date.now() - attemptStartTime,
-      timestamp: new Date()
+      timestamp: new Date(),
+      source: candidate.source
     };
     failoverAttempts.push(failoverAttempt);
     return failoverAttempt;
@@ -3323,16 +3442,26 @@ export abstract class BaseModelRunner {
   }> {
     const failoverAttempt = this.recordFailoverAttempt(error, errorInfo.errorType, candidate, attemptStartTime, attemptIndex, failoverAttempts);
 
+    // Rate-limit (429) or quota errors: stay within listed prompt models instead of silently
+    // routing to unlisted power-match fallback models/vendors (#6402). Run before vendor filtering
+    // so a vendor-scoped quota error still recognizes the failing candidate's list membership.
+    const fallbackFilteredCandidates = this.filterUnlistedFallbackCandidates(
+      errorInfo,
+      candidate,
+      allCandidates,
+      prompt
+    );
+
     // Vendor-level errors: filter out all candidates from this vendor
     const vendorSkipped = this.shouldSkipVendorInFailover(errorInfo);
     const updatedCandidates = vendorSkipped
       ? this.filterVendorCandidates(
           errorInfo.errorType,
           candidate.vendorId,
-          allCandidates,
+          fallbackFilteredCandidates,
           true
         )
-      : allCandidates;
+      : fallbackFilteredCandidates;
 
     // The filter can remove candidates at or before the attempt index (this one included), which
     // shifts the survivors left. The next candidate sits after the survivors up to this attempt.

@@ -4,6 +4,7 @@
  */
 
 export * from './BaseScheduledJob';
+export * from './ScheduledJobChangeChannel';
 export * from './ScheduledJobEngine';
 export * from './CronExpressionHelper';
 export * from './MissedRunPolicy';

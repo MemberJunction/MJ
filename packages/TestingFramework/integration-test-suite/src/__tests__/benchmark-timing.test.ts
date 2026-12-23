@@ -18,6 +18,7 @@ import {
     RunCpuCalibrationLoop,
     SelectBaselineProfile,
     SettleCalibratedMetric,
+    ScaleLimitForRunnerSpeed,
     SettleTiming,
     type CalibratedMetricBaseline,
     type CalibratedTimingSample,
@@ -645,6 +646,37 @@ describe('PB18 runner-speed adjustment and re-measurement', () => {
         const slow = { ...good, SuiteMs: 1000 };
         expect(await settle(pb13, 1.6, slow, [{ ...good, CalibrationSamplesMs: [Number.NaN] }, good])).toMatchObject({ status: 'FAIL', taken: 1 });
         await expect(settle(pb13, 1.6, slow)).rejects.toThrow('unexpected re-measurement');
+    });
+});
+
+describe('ScaleLimitForRunnerSpeed', () => {
+    const scale = (ReferenceMs: number | null, TypicalReferenceMs = 50) =>
+        ScaleLimitForRunnerSpeed({ LimitMs: 300, ReferenceMs, TypicalReferenceMs, MaxLimitMs: 1000 });
+
+    it('raises the limit in proportion to a slow reference', () => {
+        expect(scale(75)).toBe(450);
+        expect(scale(100)).toBe(600);
+    });
+
+    it('keeps the normal limit on a typical or faster runner', () => {
+        expect(scale(50)).toBe(300);
+        expect(scale(10)).toBe(300);
+    });
+
+    it('never goes above the cap, so a slow runner cannot hide a large regression', () => {
+        expect(scale(5000)).toBe(1000);
+    });
+
+    it.each([['missing', null], ['zero', 0], ['negative', -5], ['not a number', Number.NaN], ['infinite', Number.POSITIVE_INFINITY]])(
+        'keeps the normal limit when the reference is %s',
+        (_label, referenceMs) => {
+            expect(scale(referenceMs)).toBe(300);
+        }
+    );
+
+    it('keeps the normal limit when no typical reference is known', () => {
+        expect(scale(100, 0)).toBe(300);
+        expect(scale(100, Number.NaN)).toBe(300);
     });
 });
 

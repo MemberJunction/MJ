@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/testing-harbor",
   "type": "module",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "Inert MemberJunction Harbor task bundle validator, importer, exporter, deterministic SHA-256 digest calculator, and safe reward parser (zero code/container execution).",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,7 +17,7 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "dependencies": {
-    "@memberjunction/core-entities": "6.3.0-edge.6"
+    "@memberjunction/core-entities": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@types/node": "24.10.11",

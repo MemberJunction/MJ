@@ -43,6 +43,8 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
     private static readonly MAX_NONCLUSTERED_INDEX_KEY_BYTES = 1700;
     /** SQL Server sysname identifier maximum character length. */
     private static readonly MAX_IDENTIFIER_LENGTH = 128; // SQL Server sysname identifier limit
+    /** Default SQL Server collation matching MJ's baseline and migration-string-collation standard (MJ#6111). */
+    private static readonly DEFAULT_STRING_COLLATION = 'SQL_Latin1_General_CP1_CI_AS';
     /** Safe SQL Server expression extracting `mj.user_id` as UNIQUEIDENTIFIER (NULL when unset/invalid). */
     private static readonly SESSION_USER_EXPRESSION =
         `TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(CONVERT(NVARCHAR(36), SESSION_CONTEXT(N'mj.user_id')), N''))`;
@@ -214,9 +216,7 @@ WHERE (${tableFilter})
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
@@ -262,7 +262,9 @@ ${whereClause}GO`;
         // untrusted source (e.g. an external entity's remote field names) can't break out of its quoting — the
         // same hardening the refresh path applies via escId. SQLType is metadata-controlled (not an identifier).
         const esc = (n: string) => n.replace(/\]/g, ']]');
-        const colLines = columns.map((c) => `        [${esc(c.Name)}] ${c.SQLType} ${c.Nullable ? 'NULL' : 'NOT NULL'}`);
+        const colLines = columns.map(
+            (c) => `        [${esc(c.Name)}] ${SQLServerCodeGenProvider.appendDefaultStringCollation(c.SQLType)} ${c.Nullable ? 'NULL' : 'NOT NULL'}`,
+        );
         const pkCols = columns.filter((c) => c.IsPrimaryKey).map((c) => c.Name);
         const pkClause = pkCols.length
             ? `,\n        CONSTRAINT [PK_${esc(tableName)}] PRIMARY KEY (${pkCols.map((n) => `[${esc(n)}]`).join(', ')})`
@@ -619,7 +621,12 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
-            deleteCode = `    DELETE FROM
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                const descWhere = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM\n        [${desc.SchemaName}].[${desc.BaseTable}]\n    WHERE\n        ${descWhere}\n        AND [${EntityInfo.DeletedAtFieldName}] IS NOT NULL;\n\n`;
+            }).join('');
+            deleteCode = `${softDescendantPurgeSQL}    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {
@@ -2028,8 +2035,25 @@ ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
 
     // ─── METADATA MANAGEMENT: DDL OPERATIONS ─────────────────────────
 
+    /**
+     * Appends `COLLATE SQL_Latin1_General_CP1_CI_AS` to SQL Server character-family column types
+     * (`NVARCHAR`, `VARCHAR`, `NCHAR`, `CHAR`) that do not already declare a `COLLATE` clause, so
+     * CodeGen-emitted DDL matches the baseline and the `migration-string-collation` standard (MJ#6111).
+     */
+    private static appendDefaultStringCollation(dataType: string): string {
+        const trimmed = dataType.trim();
+        if (!trimmed || /\bCOLLATE\b/i.test(trimmed)) {
+            return dataType;
+        }
+        if (/^\[?(?:N?VARCHAR|N?CHAR)\]?(?![\w])/i.test(trimmed)) {
+            return `${trimmed} COLLATE ${SQLServerCodeGenProvider.DEFAULT_STRING_COLLATION}`;
+        }
+        return dataType;
+    }
+
     /** @inheritdoc */
     addColumnSQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean, defaultExpression?: string): string {
+        const typedDataType = SQLServerCodeGenProvider.appendDefaultStringCollation(dataType);
         const nullClause = nullable ? 'NULL' : 'NOT NULL';
         const defaultClause = defaultExpression ? ` DEFAULT ${defaultExpression}` : '';
 
@@ -2042,20 +2066,21 @@ ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
             // to ensure CodeGen output is portable across environments.
             const constraintName = `DF_${schema}_${CodeNameFromString(tableName)}_${columnName}`;
             return [
-                `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${dataType} NULL`,
+                `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${typedDataType} NULL`,
                 `UPDATE [${schema}].[${tableName}] SET [${columnName}] = ${defaultExpression} WHERE [${columnName}] IS NULL`,
-                `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${dataType} NOT NULL`,
+                `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${typedDataType} NOT NULL`,
                 `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${constraintName}] DEFAULT ${defaultExpression} FOR [${columnName}]`,
             ].join(';\n');
         }
 
-        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${dataType} ${nullClause}${defaultClause}`;
+        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${typedDataType} ${nullClause}${defaultClause}`;
     }
 
     /** @inheritdoc */
     alterColumnTypeAndNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string {
+        const typedDataType = SQLServerCodeGenProvider.appendDefaultStringCollation(dataType);
         const nullClause = nullable ? 'NULL' : 'NOT NULL';
-        return `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${dataType} ${nullClause}`;
+        return `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${typedDataType} ${nullClause}`;
     }
 
     /** @inheritdoc */

@@ -3,7 +3,7 @@
  * Ported from Python classify_batch() function.
  */
 import type { StatementType } from './types.js';
-import { StripComments } from './ExpressionHelpers.js';
+import { ExtractCodeOnly, StripComments } from './ExpressionHelpers.js';
 
 /** Session SET commands that are SQL Server-specific and should be skipped */
 const SESSION_SETTINGS = [
@@ -122,10 +122,12 @@ export function ClassifyBatch(batch: string): StatementType {
     return 'CONDITIONAL_DDL';
   }
 
-  // User/role creation blocks (SQL Server-specific)
-  if (upper.includes('SERVERPROPERTY') || upper.replace(/\s/g, '').includes('SP_EXECUTESQL')) {
+  // User/role creation blocks (SQL Server-specific). Check code only so mentions inside
+  // comments or stored query literals (e.g. an mj-sync Queries save) do not skip the whole batch.
+  const codeUpper = ExtractCodeOnly(batch).toUpperCase();
+  if (codeUpper.includes('SERVERPROPERTY') || codeUpper.replace(/\s/g, '').includes('SP_EXECUTESQL')) {
     // A grant run through sp_executesql is converted (or reported as a gap) by GrantRule.
-    return !upper.includes('SERVERPROPERTY') && grantsInside(batch) ? 'GRANT' : 'SKIP_SQLSERVER';
+    return !codeUpper.includes('SERVERPROPERTY') && grantsInside(batch) ? 'GRANT' : 'SKIP_SQLSERVER';
   }
   if (/^DECLARE\s+@/i.test(upper)) {
     // DECLARE blocks with EXEC calls to schema procedures → convert as EXEC_BLOCK

@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/testing-cli",
   "type": "module",
-  "version": "6.3.0-edge.6",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction Testing Framework CLI - Command-line interface for test execution and management",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -16,40 +16,40 @@
   "author": "MemberJunction.com",
   "license": "BUSL-1.1",
   "devDependencies": {
-    "ts-node-dev": "^2.0.0",
-    "typescript": "^5.9.3",
     "@types/debug": "^4.1.12",
-    "@types/mssql": "^9.1.9"
+    "@types/mssql": "^9.1.9",
+    "ts-node-dev": "^2.0.0",
+    "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@memberjunction/global": "6.3.0-edge.6",
-    "@memberjunction/core": "6.3.0-edge.6",
-    "@memberjunction/dynamic-packages": "6.3.0-edge.6",
-    "@memberjunction/core-entities": "6.3.0-edge.6",
-    "@memberjunction/testing-engine": "6.3.0-edge.6",
-    "@memberjunction/testing-harbor": "6.3.0-edge.6",
-    "@memberjunction/ai-agents": "6.3.0-edge.6",
-    "@memberjunction/computer-use-engine": "6.3.0-edge.6",
-    "@memberjunction/rubrics": "6.3.0-edge.6",
-    "@memberjunction/rubrics-base": "6.3.0-edge.6",
-    "@memberjunction/testing-engine-base": "6.3.0-edge.6",
-    "@memberjunction/testing-integration": "6.3.0-edge.6",
-    "@memberjunction/generic-database-provider": "6.3.0-edge.6",
-    "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.6",
+    "@memberjunction/ai-agents": "6.3.0-edge.7",
+    "@memberjunction/computer-use-engine": "6.3.0-edge.7",
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/dynamic-packages": "6.3.0-edge.7",
+    "@memberjunction/generic-database-provider": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/rubrics": "6.3.0-edge.7",
+    "@memberjunction/rubrics-base": "6.3.0-edge.7",
+    "@memberjunction/sqlserver-dataprovider": "6.3.0-edge.7",
+    "@memberjunction/testing-engine": "6.3.0-edge.7",
+    "@memberjunction/testing-engine-base": "6.3.0-edge.7",
+    "@memberjunction/testing-harbor": "6.3.0-edge.7",
+    "@memberjunction/testing-integration": "6.3.0-edge.7",
     "@oclif/core": "^3.27.0",
-    "ora-classic": "^5.4.2",
     "chalk": "^5.6.2",
-    "rxjs": "^7.8.2",
-    "debug": "^4.4.3",
     "cosmiconfig": "9.0.0",
+    "debug": "^4.4.3",
     "dotenv": "17.2.4",
-    "mssql": "^12.2.0"
+    "mssql": "^12.2.0",
+    "ora-classic": "^5.4.2",
+    "rxjs": "^7.8.2"
   },
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
   "optionalDependencies": {
-    "@memberjunction/postgresql-dataprovider": "6.3.0-edge.6"
+    "@memberjunction/postgresql-dataprovider": "6.3.0-edge.7"
   }
 }

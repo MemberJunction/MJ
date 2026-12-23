@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/comms-confirm-subscription.html",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.215Z",
+          "checksum": "d8f88631db746083b2ff5b485e9d61b8f433043c98a8fc171c8f5f5cbe1127aa"
         }
       }
     ],
@@ -33,6 +37,10 @@
           "Name": "title",
           "Type": "Scalar",
           "Description": "Browser tab title (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.225Z",
+          "checksum": "38414c75920c01a62a798e9e8c954b293d4fe449382f5fe773c14a20f350cfda"
         }
       },
       {
@@ -44,6 +52,10 @@
           "Name": "cspNonce",
           "Type": "Scalar",
           "Description": "Per-response CSP nonce attribute value (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.234Z",
+          "checksum": "5411edfa0344027fd8576d0fee35de2a87242bbe69a58f8bbf69e86f44022856"
         }
       },
       {
@@ -55,6 +67,10 @@
           "Name": "pageCss",
           "Type": "Scalar",
           "Description": "Trusted static stylesheet content injected inside the nonce-protected style tag."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.244Z",
+          "checksum": "7cb93d8898ab35d263b350c986b814ea42a0b5ffb70f7a69a12f3853c283ab15"
         }
       },
       {
@@ -66,6 +82,10 @@
           "Name": "brandHeading",
           "Type": "Scalar",
           "Description": "Card heading or brand name (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.252Z",
+          "checksum": "3387f78b1d0537ee6b852757d31b7c9cf6c1ed258b2451a149bf7500482a27d8"
         }
       },
       {
@@ -78,6 +98,10 @@
           "Type": "Scalar",
           "DefaultValue": "false",
           "Description": "When true, renders the post-confirmation thank-you view."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.263Z",
+          "checksum": "c19fb5ae91b7687b293b9cfe16beba4cd6c99afb5cb6e9aaddb08f350db3e976"
         }
       },
       {
@@ -89,6 +113,10 @@
           "Name": "statusMessage",
           "Type": "Scalar",
           "Description": "Confirmation status message displayed when confirmed is true (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.272Z",
+          "checksum": "a56bb35fd60a9d6a82a98f22931bb48b14f8f363334eb6e887bfaf7cc7803bda"
         }
       },
       {
@@ -100,6 +128,10 @@
           "Name": "token",
           "Type": "Scalar",
           "Description": "Confirmation token stored in data-token attribute (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.281Z",
+          "checksum": "f17863077820082d557b8d120e992f9e988761b0d469ce6273f4d590d477da2e"
         }
       },
       {
@@ -111,6 +143,10 @@
           "Name": "apiRoot",
           "Type": "Scalar",
           "Description": "URL prefix for /comms endpoints stored in data-api-root attribute (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.292Z",
+          "checksum": "a64303bc4b6699dd40d18d25d30e5a7a34485a7c234d1704a85f7c8a5108b204"
         }
       },
       {
@@ -122,6 +158,10 @@
           "Name": "actionUrl",
           "Type": "Scalar",
           "Description": "Form POST action URL for confirming opt-in (auto-escaped)."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.301Z",
+          "checksum": "bd2b257c07ebaa59d622c252e79f787b10bed9516da3fc636f7c0634e276f6a1"
         }
       },
       {
@@ -133,8 +173,16 @@
           "Name": "confirmBootScript",
           "Type": "Scalar",
           "Description": "Trusted static inline boot script injected inside the nonce-protected script tag."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:02.312Z",
+          "checksum": "ebde20d800b42badf25c2aee2cd7f0cc246ba456ccb8847e6e43ae75b8b9a80c"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:00.593Z",
+    "checksum": "6b7fa4de44f0eb4c3a37e0e65f4c9af32851aecce5e1d6dc7f1abb9c99d87159"
   }
 }

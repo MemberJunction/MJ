@@ -28,6 +28,8 @@ import {
     ProjectRowsToFields,
     ProjectEntityValueRowsForUser,
     FieldSecurityError,
+    MarkClientSafeRefusal,
+    IsClientSafeRefusal,
     FieldSecuritySQLGate,
     ProviderBase,
     EntitySaveOptions,
@@ -6653,7 +6655,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
             const exceptionStopTime = new Date();
             LogError(e);
-            return {
+            const failed = {
                 RowCount: 0,
                 TotalRowCount: 0,
                 Results: [],
@@ -6662,6 +6664,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 Success: false,
                 ErrorMessage: e instanceof Error ? e.message : String(e),
             } as RunViewResult<T>;
+            // A read-permission refusal keeps its mark, so a client transport keeps its message.
+            return IsClientSafeRefusal(e) ? MarkClientSafeRefusal(failed) : failed;
         }
     }
 
@@ -7788,14 +7792,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
-    /** The message refusing `user` Read on `entityInfo`, or null when the user may read it. */
-    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): string | null {
+    /** The error refusing `user` Read on `entityInfo`, or null when the user may read it. */
+    private readPermissionError(entityInfo: EntityInfo, user: UserInfo): Error | null {
         try {
             this.CheckUserReadPermissions(entityInfo.Name, user);
             this.assertRecordAccessIndexEntityReadAllowed(entityInfo, user);
             return null;
         } catch (e) {
-            return e instanceof Error ? e.message : String(e);
+            return e instanceof Error ? e : new Error(String(e));
         }
     }
 
@@ -7833,7 +7837,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // Aggregates over denied fields as a live reconstruction channel on this path.
             // Rejection is per-item (the response shape has per-item error status), with
             // the same deliberately ambiguous message as every other rejection path.
-            const gateRejectedByIndex = new Map<number, string>();
+            const gateRejectedByIndex = new Map<number, unknown>();
             for (let i = 0; i < params.length; i++) {
                 // Shallow-clone: widening must never leak into the caller's objects
                 params[i] = { ...params[i], params: { ...params[i].params } };
@@ -7856,7 +7860,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 try {
                     this.AssertPredicatesRespectFieldSecurity(p, user);
                 } catch (gateError: unknown) {
-                    gateRejectedByIndex.set(i, gateError instanceof Error ? gateError.message : String(gateError));
+                    gateRejectedByIndex.set(i, gateError);
                     continue;
                 }
                 const widenEntity = p.EntityName ? this.EntityByName(p.EntityName) : null;
@@ -7898,16 +7902,13 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 const item = params[i];
                 // Field-security gate rejections short-circuit every leg for this item —
                 // no cache consult, no currency check, no execution.
-                const gateRejection = gateRejectedByIndex.get(i);
-                if (gateRejection !== undefined) {
-                    errorResults.push({ viewIndex: i, status: 'error', errorMessage: gateRejection });
+                if (gateRejectedByIndex.has(i)) {
+                    const gateError = gateRejectedByIndex.get(i);
+                    const rejected: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: gateError instanceof Error ? gateError.message : String(gateError) };
+                    errorResults.push(gateError instanceof Error && gateError.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(rejected) : rejected);
                     continue;
                 }
-                const entityInfo = item.params.EntityName
-                    ? this.EntityByName(item.params.EntityName)
-                    : (item.params.ViewEntity && (item.params.ViewEntity as MJUserViewEntityExtended).EntityID
-                        ? this.EntityByID((item.params.ViewEntity as MJUserViewEntityExtended).EntityID)
-                        : undefined);
+                const entityInfo = this.resolveEntityInfoForCacheCheck(item.params);
                 // Read-permission gate for EVERY item whose entity is known, before any leg can answer:
                 // an item with no cache status, and an external entity, are served from the server cache
                 // on a hit WITHOUT re-entering InternalRunView, so a CanRead check that lived only on the
@@ -7915,7 +7916,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                 if (entityInfo) {
                     const permissionError = this.readPermissionError(entityInfo, user);
                     if (permissionError !== null) {
-                        errorResults.push({ viewIndex: i, status: 'error', errorMessage: permissionError });
+                        const denied: RunViewWithCacheCheckResult<T> = { viewIndex: i, status: 'error', errorMessage: permissionError.message };
+                        errorResults.push(IsClientSafeRefusal(permissionError) ? MarkClientSafeRefusal(denied) : denied);
                         continue;
                     }
                     if (
@@ -7982,7 +7984,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             await this.readServerCacheSlots(itemsNeedingValidation, contextUser, ({ index, item, entityInfo }, slot) => {
                 const entityLabel = item.params.EntityName || 'unknown';
                 if (slot) {
-                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached);
+                    const requireLiveVerification = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
+                    const resolved = this.resolveFromServerCache(item, index, entityLabel, slot.cached, requireLiveVerification);
                     if (resolved.status === 'evict') {
                         serverCacheMissItems.push({ index, item, entityInfo });
                         return 'evict';
@@ -8063,7 +8066,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                             fingerprint,
                         });
                     } catch (e) {
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) });
+                        const failed: RunViewWithCacheCheckResult<T> = { viewIndex: index, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+                        errorResults.push(e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed);
                     }
                 }
 
@@ -8074,11 +8078,14 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!serverStatus || !serverStatus.success) {
                         const statusError = serverStatus?.errorMessage || 'Failed to get cache status';
                         const fieldSecurityError = FieldSecuritySQLGate.ErrorForInvalidColumn(statusError, entityInfo, user);
-                        errorResults.push({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError?.message ?? statusError });
+                        errorResults.push(fieldSecurityError
+                            ? MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex: index, status: 'error', errorMessage: fieldSecurityError.message })
+                            : { viewIndex: index, status: 'error', errorMessage: statusError });
                         continue;
                     }
 
                     const entityLabel = item.params.EntityName || 'unknown';
+                    const hasRLSScope = this.hasReadRowLevelSecurityScope(item.params, entityInfo, user);
                     if (serverCached && fingerprint) {
                         const cachedSlotStatus = {
                             maxUpdatedAt: serverCached.maxUpdatedAt,
@@ -8092,7 +8099,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                                 currentResults.push({ viewIndex: index, status: 'current' });
                             } else if (this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
                                 staleItemsNoTracking.push({ index, params: item.params });
-                            } else if (entityInfo.TrackRecordChanges) {
+                            } else if (entityInfo.TrackRecordChanges && !hasRLSScope) {
                                 queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                             } else {
                                 LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-VERIFIED-CACHE] "${entityLabel}" — server cache verified against DB, serving ${serverCached.rowCount} rows without full SQL query`, verboseOnly: true });
@@ -8116,21 +8123,33 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     if (!this.IsPostRunViewProtectedEntity(entityInfo.Name) && this.isCacheCurrent(item.cacheStatus!, serverStatus)) {
                         LogStatusEx({ message: `    ✅ [SmartCache CURRENT] "${entityLabel}" — client cache matches DB (server cache miss)`, verboseOnly: true });
                         currentResults.push({ viewIndex: index, status: 'current' });
-                    } else if (entityInfo.TrackRecordChanges && !this.IsPostRunViewProtectedEntity(entityInfo.Name)) {
+                    } else if (entityInfo.TrackRecordChanges && !this.IsPostRunViewProtectedEntity(entityInfo.Name) && !hasRLSScope) {
                         queueDifferential(index, item, entityInfo, whereSQL, serverStatus, queryParameters);
                     } else {
-                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking or PostRunView-protected)`, verboseOnly: true });
+                        LogStatusEx({ message: `    🔍 [SmartCache STALE] "${entityLabel}" — full refresh from DB (no change tracking, RLS-scoped, or PostRunView-protected)`, verboseOnly: true });
                         staleItemsNoTracking.push({ index, params: item.params });
                     }
                 }
             }
 
-            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB
+            // Phase 3: For items without cacheStatus (client has nothing), check server cache before hitting DB.
+            // RLS-scoped items bypass serving unverified server cache slots because access grants on related
+            // tables (e.g. attendee/membership/grant rows) do not invalidate this entity's slot or alter its
+            // filter text, so a previously cached empty result would otherwise be served indefinitely.
             const noCacheStatusServedFromCache: Array<{ index: number; params: RunViewParams; serverCached: CachedRunViewResult }> = [];
             const noCacheStatusNeedsDB: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
+            const noCacheStatusEligibleForCache: Array<{ index: number; item: RunViewWithCacheCheckParams }> = [];
+            for (const entry of itemsWithoutCacheCheck) {
+                const entryEntity = this.resolveEntityInfoForCacheCheck(entry.item.params);
+                if (this.hasReadRowLevelSecurityScope(entry.item.params, entryEntity, user)) {
+                    noCacheStatusNeedsDB.push(entry);
+                } else {
+                    noCacheStatusEligibleForCache.push(entry);
+                }
+            }
 
             // Phase 2 may have evicted a slot requested here, so read this group only now.
-            await this.readServerCacheSlots(itemsWithoutCacheCheck, user, (entry, slot) => {
+            await this.readServerCacheSlots(noCacheStatusEligibleForCache, user, (entry, slot) => {
                 if (slot) {
                     const entityLabel = entry.item.params.EntityName || 'unknown';
                     LogStatusEx({ message: `    📦 [SmartCache SERVE-FROM-CACHE] "${entityLabel}" — client has no cache, serving ${slot.cached.rowCount} rows from server cache, no DB hit`, verboseOnly: true });
@@ -8346,7 +8365,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             '',
             rlsBinder ?? undefined,
             undefined,
-            skipAppLayerRoleRLS ? { SkipRoleClause: true } : undefined
+            {
+                ...(skipAppLayerRoleRLS ? { SkipRoleClause: true } : {}),
+                HasNativePolicy: !isMaterializedRead && this.entityHasNativeRLSPolicy(entityInfo, 'Read'),
+            },
         );
         if (rawRlsWhereClause && rawRlsWhereClause.length > 0) {
             const targetView = rawRlsWhereClause.includes('.')
@@ -8458,7 +8480,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         } catch (e: unknown) {
             // A field-security refusal fails this item only, as the up-front gate does on this path.
             if (e instanceof Error && e.name === FieldSecurityError.ErrorName) {
-                return { viewIndex, status: 'error', errorMessage: e.message };
+                return MarkClientSafeRefusal<RunViewWithCacheCheckResult<T>>({ viewIndex, status: 'error', errorMessage: e.message });
             }
             throw e;
         }
@@ -8772,12 +8794,57 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
     }
 
+    /** Resolves the `EntityInfo` for a cache-check item from `EntityName` or a loaded `ViewEntity`. */
+    private resolveEntityInfoForCacheCheck(params: RunViewParams): EntityInfo | undefined {
+        if (params.EntityName) {
+            return this.EntityByName(params.EntityName);
+        }
+        const viewEntity = params.ViewEntity as MJUserViewEntityExtended | undefined;
+        return viewEntity?.EntityID ? this.EntityByID(viewEntity.EntityID) : undefined;
+    }
+
+    /**
+     * Returns true when `user`'s read access to `entityInfo` is narrowed by row-level security
+     * (a non-empty effective read filter clause, or `RecordAccessModel === 'RecordGrant'`).
+     *
+     * Row-level security predicates frequently depend on related tables (e.g. attendee,
+     * membership, or grant rows) whose mutations do not invalidate this entity's server cache
+     * slot and do not alter the predicate text, so the cache fingerprint remains identical.
+     */
+    private hasReadRowLevelSecurityScope(
+        params: RunViewParams,
+        entityInfo: EntityInfo | undefined,
+        user: UserInfo,
+    ): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        if (entityInfo.RecordAccessModel === 'RecordGrant') {
+            return true;
+        }
+        if (this.ComputeRunViewRLSWhereClause(params, user).length > 0) {
+            return true;
+        }
+        if (!params.EntityName && typeof entityInfo.GetEffectiveRowFilterWhereClause === 'function') {
+            return entityInfo.GetEffectiveRowFilterWhereClause(
+                user,
+                EntityPermissionType.Read,
+                '',
+                undefined,
+                undefined,
+                { HasNativePolicy: this.entityHasNativeRLSPolicy(entityInfo, 'Read') },
+            ).length > 0;
+        }
+        return false;
+    }
+
     /** Classify one server-cache hit against the client's status. */
     private resolveFromServerCache(
         item: RunViewWithCacheCheckParams,
         index: number,
         entityLabel: string,
         cached: CachedRunViewResult,
+        requireLiveVerification: boolean = false,
     ):
         | { status: 'current'; result: RunViewWithCacheCheckResult<never> }
         | { status: 'stale'; serverCached: CachedRunViewResult }
@@ -8806,14 +8873,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // 2. Bounded Server-Slot Freshness Window:
         // If the server slot has not been verified against SQL within ServerCacheVerificationTTLMs,
-        // route to Phase 2's batched SQL status check before trusting it.
+        // or the caller is subject to row-level security (whose predicates can depend on related
+        // tables whose mutations do not invalidate this entity's slot), route to Phase 2's batched
+        // SQL status check before trusting it.
         const verifiedAt = cached.lastVerifiedAt ?? cached.cachedAt;
         const needsVerification =
+            requireLiveVerification ||
             this.ServerCacheVerificationTTLMs <= 0 ||
             (verifiedAt !== undefined && (Date.now() - verifiedAt) > this.ServerCacheVerificationTTLMs);
         if (needsVerification) {
             LogStatusEx({
-                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot verification TTL expired, routing to batched DB status check`,
+                message: `    ⏱️ [SmartCache VERIFY-TTL] "${entityLabel}" — server cache slot requires live DB verification, routing to batched DB status check`,
                 verboseOnly: true,
             });
             return { status: 'needs_verification', serverCached: cached };
@@ -8954,7 +9024,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             };
         } catch (e) {
             LogError(e);
-            return { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            const failed: RunViewWithCacheCheckResult<T> = { viewIndex, status: 'error', errorMessage: e instanceof Error ? e.message : String(e) };
+            return e instanceof Error && e.name === FieldSecurityError.ErrorName ? MarkClientSafeRefusal(failed) : failed;
         }
     }
 
