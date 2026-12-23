@@ -1,6 +1,6 @@
 # Declarative virtual columns
 
-**Status:** design for review by AN-BC and RK. No code until it is approved.
+**Status:** approved by RK, waiting for AN-BC. No code until AN-BC approves.
 **Replaces:** the design in [#8224](https://github.com/MemberJunction/MJ/pull/8224), following the review there.
 
 **In short:** an entity can declare extra view columns, each defined by an SQL expression, in its own metadata. CodeGen adds them to the base view and creates their `EntityField` rows. Naming a record that has no name column becomes one such declaration with `IsNameField: true`, so `Entity` gets no new column and the framework gets nothing specific to record names.
@@ -11,7 +11,10 @@ All of it ships as one PR. [§10](#10-choices-the-reviews-left-open) lists the c
 |---|---|
 | Store the setting in `Configuration`, not a new column | §2, §3 |
 | Never set metadata values in a migration; use `/metadata` | §6 |
-| Declare virtual columns by any valid SQL expression, with language variants | §3, §4 |
+| Declare virtual columns by any valid SQL expression | §3, §4 |
+| State the SQL language of each expression, with an array of alternatives for other databases (AN-BC) | §3, §4 |
+| Put the expression inline in the view, with no second layer (AN-BC) | §4 |
+| Prefer IS-A for extending an entity you do not own (AN-BC) | §7 |
 | Put `additionalSchemaInfo` in `Configuration`, with the external file as fallback | §3, §7 |
 | `newColumns` can set any `EntityField` property | §3 |
 | Computed columns in SQL Server and PostgreSQL (AN-BC and RK) | §4 |
@@ -45,7 +48,12 @@ Declare the column in the entity's metadata file **[Proposed in review]**:
         "NewColumns": [
           {
             "Name": "RecordName",
-            "Expression": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Application), ''), NULLIF(TRIM(Role), '')), '')",
+            "Expressions": [
+              {
+                "Platform": "sqlserver",
+                "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Application), ''), NULLIF(TRIM(Role), '')), '')"
+              }
+            ],
             "Field": { "IsNameField": true, "Description": "The application's name, then the role's name." }
           }
         ]
@@ -60,7 +68,7 @@ The row is then named "Data Explorer · Developer". If one part is blank, its se
 
 `Configuration` fits because it is already typed, and CodeGen already reads it to shape the database (`TrackUserAuditColumns`, `manage-metadata.ts:6829`).
 
-**One cost.** `mj sync push` writes the whole `Configuration` field, so only one metadata file may set it for a given entity (`metadata/CLAUDE.md:436`, enforced by `ShippedCloneConfigurations.test.ts:174`). `MJ: User Roles` and `MJ: Task Dependencies` are already owned by `.clone-configurations.json`, so their declarations go there, beside `Clone`, as that rule says to.
+**One JSON file per entity [Proposed in review].** All of an entity's `Configuration` settings go in one metadata file. Two files would be confusing, and because `mj sync push` writes the whole field, one would overwrite the other. This is the existing rule (`metadata/CLAUDE.md:436`, enforced by `ShippedCloneConfigurations.test.ts:174`). The file holds normal, formatted JSON, and the push escapes it. `MJ: User Roles` and `MJ: Task Dependencies` are already in `.clone-configurations.json`, so their declarations go there, beside `Clone`.
 
 ## 3. Metadata shape
 
@@ -90,14 +98,20 @@ export interface IFieldSettings {
 
 export interface IDeclaredColumn {
     Name: string;
-    /** One expression for both engines, or one for each. */
-    Expression: string | { SQLServer: string; PostgreSQL: string };
+    /** The expression, with the SQL language it is written in. The first entry is the main one; the rest are alternatives for other databases. */
+    Expressions: IColumnExpression[];
     /** Make it a real computed column on the table instead of calculating it in the view (§4). */
     Computed?: boolean;
     /** What the expression reads. Needed only when CodeGen cannot work it out (§4). */
     Sources?: IColumnSource[];
     /** Any EntityField property. */
     Field?: IDeclaredColumnField;
+}
+
+export interface IColumnExpression {
+    /** The keys of MJ's DatabasePlatform. */
+    Platform: 'sqlserver' | 'postgresql';
+    SQL: string;
 }
 
 export interface IColumnSource {
@@ -107,7 +121,7 @@ export interface IColumnSource {
 
 // IEntityFieldConfiguration.DeclaredColumn: written by CodeGen on the generated field, never by hand
 export interface IDeclaredColumnRecord {
-    /** The entry as applied, unchanged. Each engine picks its own expression. Absent on a foreign-key name that copies a declared column. */
+    /** The entry as applied, unchanged. Each database picks its own entry from `Expressions`. Absent on a foreign-key name that copies a declared column. */
     Declaration?: IDeclaredColumn;
     /** Where the entry came from. Only that place can remove the column (§7). */
     DeclaredIn?: 'Metadata' | 'File';
@@ -140,40 +154,57 @@ Both interfaces are edited in `metadata/entities/JSONType-interfaces/`; the copi
 
 **Any valid SQL expression is accepted [Proposed in review].** There is no list of allowed functions, and subqueries are fine. The one condition is that MJ must know what the expression reads: where CodeGen cannot work that out, the author lists it. Most expressions need only columns the view already has, including foreign-key names such as `Application`: nine of the 11 entities from #8224 do. The other two need a setting in `Fields` first (§9). The database decides what is valid, and a rejected expression changes nothing (see "A failed view loses nothing").
 
+**Which expression runs [Proposed in review].** Every expression states its SQL language, using the platform keys that `PlatformVariants` already uses for queries and row filters.
+
+- CodeGen uses the entry for the database it is running on.
+- If there is none, it reads the first entry in that entry's own language and writes it out for this database. This works when every function and operator in it means the same on both, as in all 11 names, so those need one entry each. `+` between text values does not qualify: it joins text in SQL Server only. Use `CONCAT` or `CONCAT_WS`, or add an entry.
+- Otherwise it stops and says which `Platform` entry to add. It never runs SQL written for another database unchanged.
+- An empty list, or two entries for one platform, is an error.
+
 CodeGen's job is to know what each expression reads, because the security rule depends on it **[Added]**:
 
 | Expression | Sources | SQL that is used |
 |---|---|---|
 | The parser can read it, and it calls only functions known to read no tables | Worked out by CodeGen, including fields read in subqueries | Written out again from the parsed form, with column names quoted for each engine and the `N` prefix on SQL Server text. PostgreSQL needs the quotes for mixed-case names such as `Application`; without the prefix, SQL Server can lose characters such as `→` |
-| Anything else, such as a call to a custom function or syntax the parser does not know | Listed by the author in `Sources`, plus every column the parser can still see. A forgotten entry then hides too much, not too little | Exactly as written, so the author quotes names for the engine |
+| The parser can read it, but it calls a custom function or one CodeGen does not know | The columns CodeGen can see, plus what the function itself reads, listed by the author in `Sources` | Written out again from the parsed form, for its own database only |
+| The parser cannot read it | The columns the author marks as `{{Application}}`, plus anything else it reads, listed in `Sources` | As written, with each marker replaced, for its own database only |
+
+The author must list `Sources` in the last two cases, even as an empty list, to confirm that nothing else is read.
 
 This extends `StrictFragmentValidator` (`packages/SQLParser`), which already parses aggregate expressions, checks them against a list of known functions and writes them out again (`aggregateRenderer.ts:13`). Reading sources out of subqueries is new work, and `CONCAT_WS` joins the list.
 
 CodeGen stops before changing any view when a declaration cannot work:
 
 - the text is not an expression, such as a statement or a write;
-- it reads a field that does not exist, or its sources cannot be worked out and are not listed;
+- it reads a field that does not exist, or `Sources` is needed and missing;
+- no entry in `Expressions` can be used on this database;
 - its name matches an existing column (#8224 renamed it silently; this does not);
 - it would remove a column the view has today (see "An entity that links to itself");
 - the view is one CodeGen does not own, such as a custom view or a virtual entity. The message says to add the column to that view. Layered views work, because CodeGen writes the inner one.
 
 An expression may use a foreign-key name that is itself a declared column on the other entity. It then takes on that column's sources. SQL does not let it use another column declared on the same entity.
 
-**Where the expression goes.** An expression cannot use an alias defined in its own SELECT list, and `Application` is such an alias. There are two ways around that:
+**Where the expression goes [Proposed in review].** It goes straight into the view's SELECT list, so the view keeps one layer. SQL does not let an expression use an alias from its own SELECT list, and `Application` is one, so CodeGen replaces each column name with the SQL behind it:
 
-- **Wrap the view (chosen):** `SELECT g.*, <expr> AS RecordName FROM (<today's view body>) g`. Column names stay as they are.
-- **Inline (rejected):** replace `Application` with its source, `MJApplication_ApplicationID.[Name]`. This avoids the extra level, but CodeGen would have to map every name to its joined table.
+```sql
+NULLIF(CONCAT_WS(N' · ', NULLIF(TRIM(MJApplication_ApplicationID.[Name]), N''),
+                         NULLIF(TRIM(MJRole_RoleID.[Name]), N'')), N'') AS [RecordName]
+```
 
-Wrapping is the shape layered base views already use: `SELECT g.*, <computed>` over the generated view (`guides/ALTERNATE_BASE_VIEWS_GUIDE.md:158`). It costs nothing we could measure:
+CodeGen writes that SELECT list itself, so it can record the SQL behind every column as it goes: the table's own columns, foreign-key names, IS-A parent fields and the rest.
 
-- **SQL Server**, on `vwApplicationRoles`: a query that does not ask for the name makes the same reads with and without the wrapper, for one row and for all rows, and touches neither joined table. Asking for the name makes the same reads as asking for `Application` and `Role`.
-- **PostgreSQL**, on tables of the same shape: the plans match, and unused joins are removed. With `security_invoker` and `security_barrier` on, which CodeGen sets on views over row-secured tables (`PostgreSQLCodeGenProvider.ts:388`), a primary-key lookup still uses the index, and row security on a joined table still hides its names.
+- **Every column gets its table alias,** including the entity's own. A bare `Name` would be ambiguous once other tables are joined.
+- **Inside a subquery,** a bare name belongs to the subquery's own table if that table has it, as in SQL. If CodeGen does not know the table's columns, the name must be qualified, or CodeGen stops.
+- **Custom functions work.** `dbo.fnLabel(Application, 2)` parses, so its columns are replaced like any others.
+- **Where the parser cannot read the syntax,** the author marks each column as `{{Application}}`. Organic keys already use this kind of marker in `CustomNormalizationExpression`.
+
+We ran the inlined form on both engines, and it gives the right names.
 
 **View order [Added].** When an entity gains a name, every foreign key that points at it and has `IncludeRelatedEntityNameFieldInBaseView` on gains a name column too, so its view must be written after the target's. PostgreSQL orders by foreign key by default, though not with a batch size of 1 (`sql_codegen.ts:897`). SQL Server goes alphabetically (`:802`). CodeGen also looks for the name field only in rows that already exist (`:4387`), so it would miss a name declared in the same run. We use one order on both engines, built from the joins the views contain and the sources of their declared columns, and take the name field from the declaration as well. One run is then enough, and a second run changes nothing. The order follows chains of any length. If views need each other in a loop, CodeGen stops and names them all. In core, the four `EntityAction` columns in §9 need this.
 
 **An entity that links to itself (raised by RK).** Take an Employees table with a `SupervisorID`, whose name becomes a declared `FirstName + ' ' + LastName`. Its view cannot join to itself, and today CodeGen skips the join in that case (`sql_codegen.ts:4277`), so the existing `Supervisor` column would disappear along with its field and permission rules. Instead:
 
-- If the expression reads only the entity's own table, CodeGen joins that table and calculates the name there: `LEFT OUTER JOIN (SELECT t.*, <expr> AS FullName FROM Employee t) s ON e.SupervisorID = s.ID`. We ran this form on both engines and it returns the right names. The base table is also what CodeGen joins today when the name is a real column.
+- If the expression reads only the entity's own table, CodeGen joins that table, as it does today when the name is a real column, and calculates the name from it: `LEFT OUTER JOIN Employee s ON e.SupervisorID = s.ID`, with `CASE WHEN s.ID IS NULL THEN NULL ELSE <expr on s> END AS Supervisor`. The `CASE` is needed because functions such as `CONCAT_WS` turn missing values into an empty string, so an employee with no supervisor would get a blank name instead of NULL. We ran this on both engines.
 - Otherwise, if the view has that column today, CodeGen stops and names it. The author can accept the loss by turning off `IncludeRelatedEntityNameFieldInBaseView` on that foreign key in `Fields`.
 - Otherwise there is nothing to lose: CodeGen skips the join, as it does today, and logs it.
 
@@ -199,6 +230,8 @@ As RK noted, all 11 names read linked records, so they are calculated in the vie
 - a field on a related entity that they are denied.
 
 The third case hides the whole column from that user, not just the rows they cannot see. Blanking single rows would still leak: a filter, a sort or a search on the column could reveal the hidden text. #8224 made the same choice for its view column, and `UserReadsEveryRecord` (`recordReadability.ts:66`) already answers the question on `next`. The cost is that a user with a row filter on `MJ: AI Agents` sees no declared names built from agents. The record-name API follows the same rule. It answers a refusal with "no name", so the record is shown the way a nameless one is today, with no error and no Retry (§8). #8224's API could still show the permitted parts; that needed its template grammar, because an arbitrary expression cannot be split into parts.
+
+**What this means when you name an entity.** The rule also covers every entity that links to it. Say Accounts gets a declared name built from its own `Name` and `City`, and a salesperson has a row filter on Accounts. They no longer see the `Account` column on any entity that links to Accounts, even for accounts they can read. With a real name column, they see it today. CodeGen warns when it applies a declared name to an entity that has row filters, and the field-security guide will say so.
 
 **The rule follows every link.** A source can itself be a declared column, or a foreign-key name that copies one, on an entity that others point to in turn. Each such column has its own record of what it reads directly. The server follows those records to the end, however many links there are, and hides the column if anything along the way is closed. It hides the column from everyone if the chain loops or a record is missing. Following the records, instead of storing one flattened list, means a change in the middle of a chain takes effect everywhere once metadata refreshes. Cached results work the same way: saving or deleting a record clears cached results for every entity whose declared columns read it, through any number of links.
 
@@ -262,12 +295,18 @@ The sections of today's file become properties of `AdditionalSchemaInfo` (§3) *
 
 **When both declare something, they are merged entry by entry.** Entries match on their own key: column or field name, organic key name, index name, and the field a foreign key or value list belongs to. Entries that appear in only one place all apply. For the same entry in both, `Configuration` wins as a whole and CodeGen logs it. `PrimaryKey`, `ParentEntity` and `MaterializedBaseView` are single entries. An entry moved from the file to `Configuration` is still declared, so `retractRemovedSoftKeys` neither reports nor removes it.
 
-**Adding a column to an entity you do not own (raised by RK).** The file can also declare `NewColumns` and `Fields`, listed under the table as today's sections are. That is the way to extend a core entity. A release writes `Configuration` whole, so anything a customer added there would be overwritten, but it never touches their file.
+**Adding a column to an entity you do not own (raised by RK).**
+
+**Preferred: extend it with IS-A [Proposed in review].** An app that needs its own columns creates its own entity that IS-A the other one, such as `Cat` IS-A `Pet`. `Cat` inherits `Pet`'s fields, and its declarations live in the app's own metadata file, so no release can overwrite them. Its expressions can use the inherited fields. See `packages/MJCore/docs/isa-relationships.md`.
+
+`Cat` does not inherit a column that `Pet` declares in its view, because a child's view copies only the columns on its parents' tables (`InheritedParentColumns`, `sql_codegen.ts:321`). It does inherit one declared with `Computed: true`. Otherwise `Cat` declares its own.
+
+**Less common: the external file.** Use it when the column must be on the original entity itself. The file can also declare `NewColumns` and `Fields`, listed under the table as today's sections are. A release writes `Configuration` whole, so anything a customer added there would be overwritten, but it never touches their file.
 
 - **Each place removes only its own columns**, using `DeclaredIn`. A core release cannot drop a customer's column. A column gone from the file is reported, and removed only when `retractRemovedSoftKeys` is on.
 - **After an upgrade that rewrites the core view,** the customer's column is missing from it until they run CodeGen, as with any name column their own file adds to a core view today. CodeGen removes unmatched fields before it rebuilds views, which would delete the column's permission rules, so it must not remove a field that is still declared.
 - **If a core release later declares the same column name,** `Configuration` wins and CodeGen logs that the file's entry is no longer used.
-- **An Open App** declares columns on its own entities in its own metadata. For a core entity, whoever installs the app adds the entry to their file.
+- **An Open App** uses IS-A. Only if the column must be on the core entity itself does whoever installs the app add it to their file.
 
 ## 8. What we keep from #8224
 
@@ -293,14 +332,19 @@ One PR, which replaces #8224 and contains:
 - **The four `EntityAction` columns**, through `Fields`, on Entity Action Invocations, Entity Action Filters, Entity Action Params and Action Execution Logs.
 - **The rest of `additionalSchemaInfo`** (§7), read from `Configuration` first and the external file second.
 - **What we keep from #8224** (§8).
+- **Docs:** the IS-A pattern in `guides/BUILDING_APPS_ON_MJ.md`, and declared columns in the CodeGen README and the field-security guide.
 
 It must have these tests:
 
 - Each error in §4, a second pinned name, a `Field` value the view disagrees with, and two views that need each other.
-- Sources are right for plain columns, a subquery, and a foreign-key name that is a declared column. A custom function without listed `Sources` is an error, and with them it works.
+- Sources are right for plain columns, a subquery, and a foreign-key name that is a declared column. A custom function without listed `Sources` is an error, and with them it works. The same for syntax the parser cannot read, with `{{…}}` markers.
+- The entry for the running database is used. A missing one is written out from the first entry. One that cannot be, such as text joined with `+`, is refused, and the message names the missing platform. An empty list and duplicate platforms are refused.
+- A column name that two joined tables share, and a bare name inside a subquery, each resolve to the right table. The view still has one layer.
+- A child's declared column can read an inherited field. A parent's `Computed` column reaches the child, and its view-only one does not.
+- CodeGen warns when a declared name is applied to an entity with row filters.
 - One declaration gives the same names on both engines. Adding a name and the columns that point at it takes one run; a second run changes nothing.
 - SQL that parses but the database rejects leaves the old view, fields and permission rules in place.
-- A new database on both engines: migrate, CodeGen, push, CodeGen. For an entity with no released declaration, the column, its field ID and its permission rules survive each step. The same holds for settings made through `Fields`. One case uses separate expressions per engine, with the PostgreSQL migration converted from the SQL Server one.
+- A new database on both engines: migrate, CodeGen, push, CodeGen. For an entity with no released declaration, the column, its field ID and its permission rules survive each step. The same holds for settings made through `Fields`. One case has an entry for each database, with the PostgreSQL migration converted from the SQL Server one.
 - `Computed: true` creates the column on both engines, changes it when the expression changes, and is refused when the expression reads another table.
 - Each section in §7 gives the same result from `Configuration` as from the external file, and `Configuration` wins when both are set.
 - Leaving a column out of a present list drops it. A missing `NewColumns` does not.
@@ -308,7 +352,7 @@ It must have these tests:
 - Each closed source in §5, including a row filter on a related entity, through RunView (reading, filtering, sorting and searching) and the record-name API, with field security off on the declaring entity, and with an allowed user reading first so the cache is warm. The same for a foreign-key name that copies a declared column. A missing or unreadable record hides the column.
 - For an existing column: a crash between the view and the record, and a failed view whose new expression stops reading a restricted field. Neither shows a denied value.
 - A save outside a push is refused if it creates an entity with `AdditionalSchemaInfo`, adds it to an entity without one, or changes or removes any part of it, including `Fields` and an organic key's expression. A save that changes another setting succeeds.
-- An entity that links to itself: a name read from its own table keeps the `Supervisor` column, its field ID and its permission rules on both engines. A name that reads other records is refused when that column exists, and the message names it.
+- An entity that links to itself: a name read from its own table keeps the `Supervisor` column, its field ID and its permission rules on both engines, and is NULL for an employee with no supervisor. A name that reads other records is refused when that column exists, and the message names it.
 - Three linked entities, where the last one's name is built from the middle one's, which is built from the first one's: closing the first hides the name on all three, renaming a record in the first shows up in the third, and one CodeGen run is enough.
 - A user refused the linked entity sees a nameless record without Retry in the form field, the record link and the field link. A lookup that really failed shows Retry.
 - A column declared in the external file on a core entity: a release that sets `Configuration` on that entity and rewrites its view, followed by CodeGen, keeps the column, its field ID and its permission rules. The same column name in both places follows `Configuration`. An entry moved from the file to `Configuration` is not reported as removed.
@@ -319,9 +363,9 @@ It must have these tests:
 
 | Choice | Decision | Why |
 |---|---|---|
-| Wrap the view or inline the expression (§4) | Wrap | It is the shape layered base views already use, and it added no reads on SQL Server and no plan cost on PostgreSQL |
+| Wrap the view or inline the expression (§4) | Inline | AN-BC's preference: one layer is simpler and avoids problems with view selection |
 | Row filters on related records (§5) | A filtered source hides the column | RK asked that MJ withhold the name from anyone who cannot read its sources. AN-BC blocked [#7319](https://github.com/MemberJunction/MJ/pull/7319#issuecomment-7493704375) for a similar gap, where a linked record's own row filters were skipped |
 | Ordinary foreign-key names (§5) | Unchanged | Admins can already restrict them field by field |
 | Keeping columns on unreleased `next` (§6) | CodeGen's own record, with no version number | It covers every released database, and a push repairs the one remaining case |
-| Columns on an entity you do not own (§7) | Declare them in the external file, which can now hold `NewColumns` and `Fields` | A release overwrites `Configuration` on core entities, but never a customer's file |
-| Several settings in one `Configuration` (§2) | One metadata file per entity | It is the existing rule in `metadata/CLAUDE.md`, and a test enforces it for `metadata/entities` |
+| Columns on an entity you do not own (§7) | IS-A first; the external file when the column must be on that entity itself | AN-BC's preference: the app's changes stay in its own entity and metadata |
+| Several settings in one `Configuration` (§2) | One JSON file per entity | AN-BC confirmed it. It is the existing rule, and a test enforces it for `metadata/entities` |
