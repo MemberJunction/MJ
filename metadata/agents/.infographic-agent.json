@@ -6,16 +6,19 @@
       "Description": "Specialized visualization expert that creates publication-quality SVG infographics from data and instructions. Composes multi-panel visualizations using charts, diagrams, networks, and word clouds. Can iterate to refine visualizations and intelligently assemble them into comprehensive infographics with professional layouts.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
+      "DefaultArtifactTypeID": "@lookup:MJ: Artifact Types.Name=SVG Image",
+      "ArtifactCreationMode": "Always",
       "ModelSelectionMode": "Agent",
       "ExposeAsAction": true,
-      "InvocationMode": "Sub-Agent",
+      "InvocationMode": "Any",
       "IconClass": "fa-solid fa-chart-line",
       "PayloadDownstreamPaths": [
         "*"
       ],
       "PayloadUpstreamPaths": [
         "infographic.*",
-        "visualizations.*"
+        "visualizations.*",
+        "chart.*"
       ]
     },
     "relatedEntities": {
@@ -37,6 +40,20 @@
         }
       ],
       "MJ: AI Agent Actions": [
+        {
+          "fields": {
+            "AgentID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Interactive Chart",
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "7B91E4D2-3A58-4F6C-8E11-2D90A4C7E3B1"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:20.762Z",
+            "checksum": "0c6fcb5ac9fd54c4d882b92d64e928b58d232d54ca6cbc8fdca9c404f3108b59"
+          }
+        },
         {
           "fields": {
             "AgentID": "@parent:ID",
@@ -198,8 +215,8 @@
       "ID": "06F07CDD-5021-4737-A5CB-019204ADE8A8"
     },
     "sync": {
-      "lastModified": "2026-08-20T22:30:09.365Z",
-      "checksum": "47ac261901c788a1bc40a3db1aac084468767d05978c82ac98c5e995a4ebe096"
+      "lastModified": "2026-12-21T21:40:20.653Z",
+      "checksum": "2d39fed1c10882ae1d3b169e1550a3cbf80b52501622037d99fc5a89d12059de"
     }
   }
 ]

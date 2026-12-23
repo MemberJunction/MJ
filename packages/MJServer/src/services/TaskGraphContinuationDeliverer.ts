@@ -256,6 +256,12 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
 
             const enrichedParams = await this.enrichTasksWithOutputs(params, provider);
             const renderedContinuationMessage = this.renderMessage(enrichedParams);
+            const originalUserRequest = origin?.ConversationID
+                ? await this.lookupOriginalUserRequest(origin.ConversationID, origin.BranchID, provider)
+                : null;
+            const requestContextSection = originalUserRequest
+                ? `Original user request:\n${originalUserRequest}\n\n`
+                : '';
 
             const runner = new AgentRunner(provider);
             const result = await runner.RunAgent({
@@ -264,8 +270,8 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 conversationMessages: [{
                     role: ChatMessageRole.user,
                     content:
-                        `${renderedContinuationMessage}\n\n` +
-                        `Please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
+                        `${requestContextSection}${renderedContinuationMessage}\n\n` +
+                        `If your workflow requires follow-up actions using the created artifacts, queries, or views above (such as creating or updating a dashboard), execute those follow-up actions now before giving your final response. Otherwise, please synthesize ALL workflow steps above into a clear, direct, comprehensive final response for the user (covering every completed step's findings, SQL queries, data tables, strategic analysis, and report summaries, and briefly explaining any conditional steps that were skipped because their prerequisite condition was not met).`,
                 }],
                 // Prevent the continuation synthesis turn from auto-hydrating an unrelated artifact
                 // or prior scratch payload into payload, while still recording LastRunID lineage.
@@ -593,6 +599,46 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
     }
 
     /**
+     * Looks up the most recent user message on the originating conversation branch so a reinvoked
+     * agent remembers the original user goal when executing follow-up actions.
+     */
+    private async lookupOriginalUserRequest(
+        conversationId: string,
+        branchId: string | null,
+        provider: IMetadataProvider,
+    ): Promise<string | null> {
+        try {
+            const safeConvId = conversationId.replace(/'/g, "''");
+            const branchPredicate = branchId
+                ? `BranchID='${branchId.replace(/'/g, "''")}'`
+                : `BranchID IS NULL`;
+            const rv = RunView.FromMetadataProvider(provider);
+            const res = await rv.RunView<{ ID: string; Role?: string | null; Message?: string | null }>(
+                {
+                    EntityName: 'MJ: Conversation Details',
+                    ExtraFilter: `ConversationID='${safeConvId}' AND ${branchPredicate} AND Role='User' AND (HiddenToUser = 0 OR HiddenToUser IS NULL)`,
+                    Fields: ['ID', 'Role', 'Message'],
+                    OrderBy: '__mj_CreatedAt DESC',
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                this.contextUser,
+            );
+            if (res.Success && Array.isArray(res.Results) && res.Results.length > 0) {
+                const msg = res.Results[0]?.Message?.trim();
+                if (msg) {
+                    return msg.length > 1500 ? `${msg.slice(0, 1500)}…` : msg;
+                }
+            }
+        } catch {
+            // Optional context lookup; proceed without it on lightweight providers.
+        }
+        return null;
+    }
+
+    /**
      * Looks up the conversation owner's `UserID` from `MJ: Conversations` when the originating
      * `MJ: Conversation Details` row is an AI message (`detail.UserID === null`).
      */
@@ -846,6 +892,37 @@ export class TaskGraphContinuationDeliverer implements TaskContinuationDeliverer
                 const titleText = parsed.title ?? parsed.queryName ?? parsed.savedQueryName;
                 if (typeof titleText === 'string' && titleText.trim()) {
                     sections.push(`Title: ${titleText.trim()}`);
+                }
+
+                // Surface concrete resource identifiers (artifacts, queries, user views) for downstream follow-up actions
+                if (Array.isArray(parsed.createdArtifacts) && parsed.createdArtifacts.length > 0) {
+                    const artifactLines = parsed.createdArtifacts
+                        .filter((a): a is Record<string, unknown> => typeof a === 'object' && a !== null && typeof (a as Record<string, unknown>).artifactId === 'string')
+                        .map((a) => {
+                            const parts = [`artifactId=${a.artifactId}`];
+                            if (typeof a.versionNumber === 'number') parts.push(`version=${a.versionNumber}`);
+                            if (typeof a.name === 'string' && a.name.trim()) parts.push(`name="${a.name.trim()}"`);
+                            if (typeof a.typeName === 'string' && a.typeName.trim()) parts.push(`type=${a.typeName.trim()}`);
+                            return parts.join(', ');
+                        });
+                    if (artifactLines.length > 0) {
+                        sections.push(`Created Artifacts: ${artifactLines.join(' | ')}`);
+                    }
+                }
+                const refIds: string[] = [];
+                if (typeof parsed.artifactId === 'string' && parsed.artifactId.trim()) {
+                    refIds.push(`artifactId=${parsed.artifactId.trim()}`);
+                }
+                const queryIdVal = parsed.queryId ?? parsed.savedQueryId ?? parsed.QueryID;
+                if (typeof queryIdVal === 'string' && queryIdVal.trim()) {
+                    refIds.push(`queryId=${queryIdVal.trim()}`);
+                }
+                const viewIdVal = parsed.userViewId ?? parsed.viewId ?? parsed.ViewID;
+                if (typeof viewIdVal === 'string' && viewIdVal.trim()) {
+                    refIds.push(`userViewId=${viewIdVal.trim()}`);
+                }
+                if (refIds.length > 0) {
+                    sections.push(`Resource IDs: ${refIds.join(', ')}`);
                 }
                 if (typeof parsed.message === 'string' && parsed.message.trim()) {
                     sections.push(parsed.message.trim());

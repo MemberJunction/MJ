@@ -44,7 +44,16 @@ const CHILDREN = [GridStub, ParamFormStub, InfoPanelStub];
 const query_ = (params: unknown[] = []) => ({ ID: 'q1', Name: 'Active Members', Category: 'Reports', QueryParameters: params } as unknown as MJQueryEntityExtended);
 const QUERY = query_();
 
-interface State { QueryInfo?: MJQueryEntityExtended | null; queryId?: string; LastError?: string | null; HasRun?: boolean }
+interface State {
+  QueryInfo?: MJQueryEntityExtended | null;
+  queryId?: string;
+  LastError?: string | null;
+  HasRun?: boolean;
+  ShowHeader?: boolean;
+  ShowExecutionMetadata?: boolean;
+  ShowToolbar?: boolean;
+  ExecutionTimeMs?: number | null;
+}
 const render = (state: State = {}) =>
   renderComponentFixture(QueryViewerComponent, {
     imports: CHILDREN,
@@ -55,6 +64,12 @@ const render = (state: State = {}) =>
       if (state.QueryInfo !== undefined) c.QueryInfo = state.QueryInfo;
       if (state.LastError !== undefined) c.LastError = state.LastError;
       if (state.HasRun !== undefined) c.HasRun = state.HasRun;
+      if (state.ShowHeader !== undefined) (c as unknown as { ShowHeader: boolean }).ShowHeader = state.ShowHeader;
+      if (state.ShowExecutionMetadata !== undefined) {
+        (c as unknown as { ShowExecutionMetadata: boolean }).ShowExecutionMetadata = state.ShowExecutionMetadata;
+      }
+      if (state.ShowToolbar !== undefined) c.ShowToolbar = state.ShowToolbar;
+      if (state.ExecutionTimeMs !== undefined) c.ExecutionTimeMs = state.ExecutionTimeMs;
     },
   });
 type Fx = ReturnType<typeof render>;
@@ -103,5 +118,30 @@ describe('QueryViewerComponent (DOM)', () => {
 
   it('shows the parameters button when the query has parameters', () => {
     expect(actionBtns(render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1' })).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('hides the query header when ShowHeader is false and the query has no parameters', () => {
+    const f = render({ QueryInfo: query_([]), queryId: 'q1', ShowHeader: false, ExecutionTimeMs: 42 });
+    expect(query(f, '.query-header')).toBeNull();
+    expect(query(f, '.query-name')).toBeNull();
+    expect(query(f, '.execution-stats')).toBeNull();
+  });
+
+  it('shows only a compact parameters bar without the title when ShowHeader is false and the query has parameters', () => {
+    const f = render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1', ShowHeader: false, ShowToolbar: true });
+    expect(query(f, '.query-name')).toBeNull();
+    expect(query(f, '.query-header-compact-params')).not.toBeNull();
+  });
+
+  it('hides execution timing stats when ShowExecutionMetadata is false', () => {
+    const f = render({
+      QueryInfo: query_([]),
+      queryId: 'q1',
+      ShowHeader: true,
+      ShowExecutionMetadata: false,
+      ExecutionTimeMs: 82,
+    });
+    expect(query(f, '.query-header')).not.toBeNull();
+    expect(query(f, '.execution-stats')).toBeNull();
   });
 });

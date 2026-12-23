@@ -250,6 +250,90 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "XField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects to use for category labels or X coordinates (optional; defaults to label/x or auto-detected).",
+            "IsRequired": false,
+            "ValueSchema": {
+              "type": "string"
+            }
+          },
+          "primaryKey": {
+            "ID": "4884669D-97F3-4310-87EF-2ED2D92E4979"
+          },
+          "sync": {
+            "lastModified": "2026-12-18T22:05:03.484Z",
+            "checksum": "6e6cdee172b1eff3765b11b859fb083c634f179d2267132f235bd55df4772ea2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "YField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects to use for numeric Y values (optional; defaults to value/y or auto-detected).",
+            "IsRequired": false,
+            "ValueSchema": {
+              "type": "string"
+            }
+          },
+          "primaryKey": {
+            "ID": "C94A6AFB-640A-4984-8746-FD03CD2217D2"
+          },
+          "sync": {
+            "lastModified": "2026-12-18T22:05:03.494Z",
+            "checksum": "8c5f4d58b2622eace0c8d645d10a74b332ec027de5d9bd0c66e2bac7bd30e649"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThetaField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects to use for pie slice values (optional; defaults to value/y or auto-detected).",
+            "IsRequired": false,
+            "ValueSchema": {
+              "type": "string"
+            }
+          },
+          "primaryKey": {
+            "ID": "671E5709-A089-4FD3-9CF1-C6F002DCE357"
+          },
+          "sync": {
+            "lastModified": "2026-12-18T22:05:03.502Z",
+            "checksum": "d88fdb00a7993c98aa1ad7e476811cbee53413fbfe9866bbeebeebb25cc0e682"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ColorField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional property name in Data objects specifying per-point colors.",
+            "IsRequired": false,
+            "ValueSchema": {
+              "type": "string"
+            }
+          },
+          "primaryKey": {
+            "ID": "594520D7-C9CC-4ADC-95E4-394747302829"
+          },
+          "sync": {
+            "lastModified": "2026-12-18T22:05:03.510Z",
+            "checksum": "08560156e6e92c7099fcee582ce89d9feaa9dfede6fb8ef2a766130144235950"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "SVG",
             "Type": "Output",
             "ValueType": "Other",

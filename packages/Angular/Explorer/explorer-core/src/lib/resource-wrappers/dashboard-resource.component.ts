@@ -1627,7 +1627,11 @@ export class DashboardResource extends BaseResourceComponent {
             }
 
             await DashboardEngine.Instance.Config(false); // make sure it is configured, if already configured does nothing
-            const dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            let dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            if (!dashboard) {
+                await DashboardEngine.Instance.Config(true);
+                dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            }
             if (!dashboard) {
                 throw new Error(`Dashboard with ID ${data.ResourceRecordID} not found.`);
             }

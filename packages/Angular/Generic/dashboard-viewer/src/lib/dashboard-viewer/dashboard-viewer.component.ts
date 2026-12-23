@@ -747,6 +747,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.CancelActiveCardGridDrag();
         this.CancelActiveCardGridResize();
         this.clearCatalogDragState();
+        this.detachActiveInteractionListeners();
         this._destroy$.next();
         this._destroy$.complete();
         const generation = this._layoutInitGeneration;
@@ -1724,6 +1725,54 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
     private lastHandledPointerEvent: Event | null = null;
     /** Pending move-button focus target restored after DOM reordering completes. */
     private pendingCardMoveFocus: { placementId: string; direction: -1 | 1 } | null = null;
+    /** Whether global window/document listeners are currently attached for an in-flight Card Grid drag or resize. */
+    private interactionListenersAttached = false;
+    private readonly boundWindowPointerMove = (event: PointerEvent): void => this.OnWindowPointerMove(event);
+    private readonly boundWindowPointerUp = (event: PointerEvent): void => this.OnWindowPointerUp(event);
+    private readonly boundWindowPointerCancel = (event: PointerEvent): void => this.OnWindowPointerCancel(event);
+    private readonly boundWindowBlur = (): void => this.OnWindowBlur();
+    private readonly boundDocumentKeydown = (event: KeyboardEvent): void => this.OnDocumentKeydown(event);
+
+    /**
+     * Attaches global pointer/keyboard listeners only while a Card Grid drag, resize, or catalog drag is
+     * in flight, preventing Zone.js from running full change detection on every idle mouse move or keystroke.
+     */
+    private syncActiveInteractionListeners(): void {
+        const needsListeners =
+            this.pendingDragPointerId !== null
+            || this.DraggingPlacementId !== null
+            || this.ResizingPlacementId !== null
+            || this.CanvasWidgetDragOver;
+        if (needsListeners) {
+            this.attachActiveInteractionListeners();
+        } else {
+            this.detachActiveInteractionListeners();
+        }
+    }
+
+    private attachActiveInteractionListeners(): void {
+        if (this.interactionListenersAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+            return;
+        }
+        window.addEventListener('pointermove', this.boundWindowPointerMove);
+        window.addEventListener('pointerup', this.boundWindowPointerUp);
+        window.addEventListener('pointercancel', this.boundWindowPointerCancel);
+        window.addEventListener('blur', this.boundWindowBlur);
+        document.addEventListener('keydown', this.boundDocumentKeydown);
+        this.interactionListenersAttached = true;
+    }
+
+    private detachActiveInteractionListeners(): void {
+        if (!this.interactionListenersAttached || typeof window === 'undefined' || typeof document === 'undefined') {
+            return;
+        }
+        window.removeEventListener('pointermove', this.boundWindowPointerMove);
+        window.removeEventListener('pointerup', this.boundWindowPointerUp);
+        window.removeEventListener('pointercancel', this.boundWindowPointerCancel);
+        window.removeEventListener('blur', this.boundWindowBlur);
+        document.removeEventListener('keydown', this.boundDocumentKeydown);
+        this.interactionListenersAttached = false;
+    }
 
     public get EffectiveHasCardGridOverrides(): boolean {
         if (this.CardGridHasOverrides !== null) {
@@ -1967,7 +2016,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.cdr.markForCheck();
     }
 
-    @HostListener('window:pointermove', ['$event'])
     public OnWindowPointerMove(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerMove(event);
@@ -1977,7 +2025,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:pointerup', ['$event'])
     public OnWindowPointerUp(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerUp(event);
@@ -1987,7 +2034,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:pointercancel', ['$event'])
     public OnWindowPointerCancel(event: PointerEvent): void {
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
             this.OnCardDragPointerCancel(event);
@@ -1997,7 +2043,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('window:blur')
     public OnWindowBlur(): void {
         let handled = false;
         if (this.pendingDragPointerId !== null || this.DraggingPlacementId !== null) {
@@ -2017,7 +2062,6 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    @HostListener('document:keydown', ['$event'])
     public OnDocumentKeydown(event: KeyboardEvent): void {
         if (event.key !== 'Escape') return;
         let handled = false;
@@ -2066,6 +2110,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.CanvasWidgetDragOver) {
             this.LandingZoneRenderIndex = null;
         }
+        this.syncActiveInteractionListeners();
     }
 
     public CancelActiveCardGridResize(): void {
@@ -2085,6 +2130,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.ResizingPreviewColSpan = null;
         this.ResizingPreviewRowSpan = null;
         this.ResizingPreviewHeightPx = null;
+        this.syncActiveInteractionListeners();
     }
 
     public OnCardDragPointerDown(event: PointerEvent, placement: ResolvedCardGridPlacement): void {
@@ -2109,6 +2155,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.pendingDragStartY = event.clientY;
         this.activeDragCaptureEl = event.currentTarget as HTMLElement | null;
         this.dragSawNonZeroButtons = typeof event.buttons === 'number' && event.buttons > 0;
+        this.syncActiveInteractionListeners();
     }
 
     private activatePendingCardDrag(event: PointerEvent): boolean {
@@ -2430,6 +2477,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         } catch {
             // Window-level listeners guarantee resize moves & mouse-up always register
         }
+        this.syncActiveInteractionListeners();
         this.cdr.markForCheck();
     }
 
@@ -2621,6 +2669,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
             this.LandingZoneRenderIndex = renderIndex;
             this.LandingZoneColSpan = DEFAULT_CARD_GRID_COL_SPAN;
             this.LandingZoneRowSpan = DEFAULT_CARD_GRID_ROW_SPAN;
+            this.syncActiveInteractionListeners();
 
             if (changed) {
                 this.cdr.markForCheck();
@@ -2659,6 +2708,7 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         if (!this.DraggingPlacementId) {
             this.LandingZoneRenderIndex = null;
         }
+        this.syncActiveInteractionListeners();
     }
 
     private buildCurrentStartNewRowMap(): Record<string, boolean> {

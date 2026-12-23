@@ -759,13 +759,14 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (18 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -1844,6 +1845,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
     DocxArtifactViewerComponent,
+    EChartsArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
     JsonArtifactViewerComponent,
@@ -1946,11 +1948,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     MJRubricEvaluationFormComponentExtended,
     MJRubricEvaluationScoreFormComponentExtended,
     MJRubricFormComponentExtended,
-    MJRubricScaleFormComponentExtended,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    MJRubricScaleFormComponentExtended,
     MJRubricScaleLevelFormComponentExtended,
     MJRubricVersionFormComponentExtended,
     MJSplitTestFormComponentExtended,
@@ -2150,11 +2152,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     WebStudioPagesWidgetComponent,
     WebStudioSplitTestsWidgetComponent,
     WebStudioVisitorsWidgetComponent,
-    WorkQueueDashboardComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    WorkQueueDashboardComponent,
     WorkflowRunsResourceComponent,
     WorkflowsDashboardComponent,
     WorkflowsResourceComponent,
@@ -2186,7 +2188,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1015;
+export const CLASS_REGISTRATIONS_COUNT = 1016;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

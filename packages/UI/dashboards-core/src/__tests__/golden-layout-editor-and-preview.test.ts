@@ -17,6 +17,7 @@ import {
     ResizePanel,
     ResolveDashboardLayoutMode,
     SimplifyLayout,
+    SwapPanels,
     ValidateDashboardBindings,
     type DashboardPanel,
     type DashboardPartInterface,
@@ -150,5 +151,58 @@ describe('@memberjunction/dashboards-core: Golden Layout editor, preview, proper
             ]),
         });
         expect(bindingErrors).toEqual([]);
+    });
+
+    it('SwapPanels exchanges two panels in place while preserving container topology and split percentages', () => {
+        const vendors = makePanel('vendors', 'AI Vendors');
+        const models = makePanel('models', 'AI Models');
+        const count = makePanel('model_count', 'AI Models Count');
+
+        let layout = InsertPanel(CreateDefaultGoldenLayoutConfig(), vendors, { placement: 'end' });
+        layout = InsertPanel(layout, models, { relativeTo: 'vendors', placement: 'right' });
+        layout = InsertPanel(layout, count, { relativeTo: 'models', placement: 'below' });
+        layout = ResizePanel(layout, 'vendors', { widthPct: 40 });
+        layout = ResizePanel(layout, 'models', { heightPct: 65 });
+
+        const beforeSnapshot = JSON.stringify(layout);
+        const swapped = SwapPanels(layout, 'vendors', 'models');
+
+        // Original layout is untouched
+        expect(JSON.stringify(layout)).toBe(beforeSnapshot);
+
+        // Exact topology and proportions are preserved: row [ models (40%), column (60%) [ vendors (65%), model_count (35%) ] ]
+        expect(SimplifyLayout(swapped)).toEqual({
+            kind: 'row',
+            children: [
+                {
+                    kind: 'stack',
+                    sizePct: 40,
+                    children: [{ kind: 'panel', panelId: 'models', title: 'AI Models' }],
+                },
+                {
+                    kind: 'column',
+                    sizePct: 60,
+                    children: [
+                        {
+                            kind: 'stack',
+                            sizePct: 65,
+                            children: [{ kind: 'panel', panelId: 'vendors', title: 'AI Vendors' }],
+                        },
+                        {
+                            kind: 'stack',
+                            sizePct: 35,
+                            children: [{ kind: 'panel', panelId: 'model_count', title: 'AI Models Count' }],
+                        },
+                    ],
+                },
+            ],
+        });
+        expect(DescribePath(FindPanelPath(swapped, 'models')!)).toBe('row/0 › tab 0');
+        expect(DescribePath(FindPanelPath(swapped, 'vendors')!)).toBe('row/1 › column/0 › tab 0');
+        expect(DescribePath(FindPanelPath(swapped, 'model_count')!)).toBe('row/1 › column/1 › tab 0');
+
+        // Rejects swapping a panel with itself or with an unknown panel
+        expect(() => SwapPanels(layout, 'vendors', 'vendors')).toThrow(LayoutEditError);
+        expect(() => SwapPanels(layout, 'vendors', 'missing')).toThrow(LayoutEditError);
     });
 });

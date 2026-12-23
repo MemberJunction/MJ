@@ -7,8 +7,10 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { runAgentMock, agents } = vi.hoisted(() => ({
+const { runAgentMock, processAgentArtifactsMock, processFileArtifactsMock, agents } = vi.hoisted(() => ({
     runAgentMock: vi.fn(),
+    processAgentArtifactsMock: vi.fn(),
+    processFileArtifactsMock: vi.fn(),
     agents: [] as Array<Record<string, unknown>>,
 }));
 
@@ -24,7 +26,11 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
     LogError: vi.fn(),
 }));
 vi.mock('@memberjunction/ai-agents', () => ({
-    AgentRunner: class { RunAgent = (...a: unknown[]) => runAgentMock(...a); },
+    AgentRunner: class {
+        RunAgent = (...a: unknown[]) => runAgentMock(...a);
+        ProcessAgentArtifacts = (...a: unknown[]) => processAgentArtifactsMock(...a);
+        ProcessFileArtifacts = (...a: unknown[]) => processFileArtifactsMock(...a);
+    },
 }));
 vi.mock('@memberjunction/aiengine', () => ({
     AIEngine: { Instance: { Config: vi.fn().mockResolvedValue(undefined), get Agents() { return agents; } } },
@@ -263,5 +269,99 @@ describe("ExecuteAgentAction — inside an agent run, the nested run keeps the c
 
         expect(r).toMatchObject({ Success: false, ResultCode: 'AGENT_NOT_ACTIVE' });
         expect(runAgentMock).not.toHaveBeenCalled();
+    });
+
+    it('persists payload artifacts and exposes ArtifactID, ArtifactVersionNumber, and CreatedArtifacts outputs', async () => {
+        processAgentArtifactsMock.mockReset();
+        processFileArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockResolvedValue({
+            artifactId: 'ART-100',
+            versionId: 'VER-100',
+            versionNumber: 1,
+        });
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { title: 'Revenue Chart', svg: '<svg/>' },
+            artifactDirective: { name: 'Revenue Chart' },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                { Name: 'ConversationDetailID', Type: 'Input', Value: 'DETAIL-1' },
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r).toMatchObject({ Success: true });
+        expect(processAgentArtifactsMock).toHaveBeenCalledTimes(1);
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')?.Value).toBe('ART-100');
+        expect(params.Params.find((p) => p.Name === 'ArtifactVersionNumber')?.Value).toBe(1);
+        expect(params.Params.find((p) => p.Name === 'CreatedArtifacts')?.Value).toEqual([
+            expect.objectContaining({
+                artifactId: 'ART-100',
+                versionId: 'VER-100',
+                versionNumber: 1,
+                name: 'Revenue Chart',
+            }),
+        ]);
+    });
+
+    it('includes governed touchedArtifacts in CreatedArtifacts and sets ArtifactID even without payload artifact', async () => {
+        processAgentArtifactsMock.mockReset();
+        processAgentArtifactsMock.mockResolvedValue(undefined);
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: null,
+            touchedArtifacts: [
+                {
+                    ArtifactID: 'GOV-1',
+                    ArtifactVersionID: 'GVER-1',
+                    VersionNumber: 2,
+                    Name: 'Q4 Deck',
+                    ArtifactTypeName: 'Presentation',
+                    Operation: 'created',
+                },
+            ],
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [{ Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' }] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        const r = await run(new ExecuteAgentAction(), params);
+
+        expect(r).toMatchObject({ Success: true });
+        expect(params.Params.find((p) => p.Name === 'ArtifactID')?.Value).toBe('GOV-1');
+        expect(params.Params.find((p) => p.Name === 'ArtifactVersionNumber')?.Value).toBe(2);
+        expect(params.Params.find((p) => p.Name === 'CreatedArtifacts')?.Value).toEqual([
+            expect.objectContaining({ artifactId: 'GOV-1', versionNumber: 2, name: 'Q4 Deck', typeName: 'Presentation' }),
+        ]);
+    });
+
+    it('skips ProcessAgentArtifacts when PersistArtifacts is false', async () => {
+        processAgentArtifactsMock.mockReset();
+        runAgentMock.mockResolvedValue({
+            success: true,
+            payload: { done: true },
+            agentRun: circularAgentRun(),
+        });
+
+        const params = {
+            Params: [
+                { Name: 'AgentName', Type: 'Input', Value: 'Person Lifecycle Changed' },
+                { Name: 'PersistArtifacts', Type: 'Input', Value: false },
+            ] as Param[],
+            ContextUser: { ID: 'u-1' },
+        };
+
+        await run(new ExecuteAgentAction(), params);
+
+        expect(processAgentArtifactsMock).not.toHaveBeenCalled();
     });
 });

@@ -250,4 +250,40 @@ describe('ChatConversationsResource.handleActionableCommand (open:resource)', ()
 
     expect(openArtifactForCommand).toHaveBeenCalledWith(cmd);
   });
+
+  it('opens a Dashboard record via OpenDashboard instead of falling back to a conversation artifact when resourceId is a UUID', async () => {
+    const h = createHarness();
+    const openArtifactForCommand = vi.fn().mockReturnValue(true);
+    const openDashboard = vi.fn();
+    const refreshDashboardEngine = vi.fn(async () => undefined);
+    (h.resource as unknown as Record<string, unknown>)['ChatArea'] = {
+      OpenConversationArtifactForCommand: openArtifactForCommand,
+    };
+    (h.resource as unknown as Record<string, unknown>)['navigationService'] = {
+      OpenDashboard: openDashboard,
+    };
+    (h.resource as unknown as Record<string, unknown>)['openDashboardAfterRefresh'] = async (id: string, label: string) => {
+      await refreshDashboardEngine();
+      openDashboard(id, label);
+    };
+
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown> }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    const dashboardId = '313DEFC7-C420-428B-9FE5-FA21918C57CF';
+    handle({
+      command: {
+        type: 'open:resource',
+        label: 'Open "MJ: Actions & Entities Explorer" Dashboard',
+        resourceType: 'Dashboard',
+        resourceId: dashboardId,
+      },
+    });
+    await settle();
+
+    expect(openArtifactForCommand).not.toHaveBeenCalled();
+    expect(refreshDashboardEngine).toHaveBeenCalledTimes(1);
+    expect(openDashboard).toHaveBeenCalledWith(dashboardId, 'Open "MJ: Actions & Entities Explorer" Dashboard');
+  });
 });

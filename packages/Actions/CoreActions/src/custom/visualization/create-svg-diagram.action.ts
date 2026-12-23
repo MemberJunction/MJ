@@ -17,7 +17,7 @@ import {
     Branding,
 } from './shared/svg-types';
 import { SVGUtils } from './shared/svg-utils';
-import { GetPalette, GenerateCSS, GetFontSpec } from './shared/svg-theming';
+import { GetPalette, GenerateCSS, GetFontSpec, GetContrastingTextColor } from './shared/svg-theming';
 
 /**
  * Action that generates SVG diagrams including flowcharts, org charts, and ER diagrams.
@@ -212,7 +212,6 @@ export class CreateSVGDiagramAction extends BaseAction {
         dagre.layout(g);
 
         // Create SVG
-        const vb = SVGUtils.calculateViewBox(viewBox);
         const doc = SVGUtils.createSVG(viewBox.width, viewBox.height, 'flow');
         const svg = doc.querySelector('svg')!;
 
@@ -231,22 +230,39 @@ export class CreateSVGDiagramAction extends BaseAction {
         // Get palette for colors
         const palette = GetPalette(branding.palette);
 
-        // Render nodes
-        for (const nodeId of g.nodes()) {
-            const node = g.node(nodeId) as FlowNode & { x: number; y: number; width: number; height: number };
-            this.renderFlowNode(doc, svg, node, palette);
-        }
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
 
-        // Render edges
+        // Render edges first (behind nodes) and track edge bounds
         for (const edgeObj of g.edges()) {
             const edge = g.edge(edgeObj) as FlowEdge & { points: Array<{ x: number; y: number }> };
+            for (const p of edge.points || []) {
+                minX = Math.min(minX, p.x);
+                maxX = Math.max(maxX, p.x);
+                minY = Math.min(minY, p.y);
+                maxY = Math.max(maxY, p.y);
+            }
             this.renderFlowEdge(doc, svg, edge, palette);
         }
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
+        // Render nodes and track node bounds
+        for (const nodeId of g.nodes()) {
+            const node = g.node(nodeId) as FlowNode & { x: number; y: number; width: number; height: number };
+            minX = Math.min(minX, node.x - node.width / 2);
+            maxX = Math.max(maxX, node.x + node.width / 2);
+            minY = Math.min(minY, node.y - node.height / 2);
+            maxY = Math.max(maxY, node.y + node.height / 2);
+            this.renderFlowNode(doc, svg, node, palette);
         }
+
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Sanitize and return
         return SVGUtils.sanitizeSVG(svg.outerHTML);
@@ -261,7 +277,7 @@ export class CreateSVGDiagramAction extends BaseAction {
         switch (node.kind) {
             case 'start':
             case 'end':
-                return { width: 120, height: 60 };
+                return { width: Math.max(120, labelWidth + 44), height: 60 };
             case 'decision':
                 return { width: Math.max(160, labelWidth + 40), height: 100 };
             case 'process':
@@ -315,9 +331,10 @@ export class CreateSVGDiagramAction extends BaseAction {
                 break;
         }
 
-        // Add label
+        // Add label with WCAG-contrasting text fill
         const text = doc.createElementNS(ns, 'text');
         text.setAttribute('class', 'node-text');
+        text.setAttribute('fill', GetContrastingTextColor(fillColor));
         text.setAttribute('y', '0');
         text.textContent = node.label;
         g.appendChild(text);
@@ -338,7 +355,7 @@ export class CreateSVGDiagramAction extends BaseAction {
             output: 5,
             subprocess: 6,
         };
-        return kindMap[kind] || 2;
+        return kindMap[kind] ?? 2;
     }
 
     /**
@@ -441,14 +458,18 @@ export class CreateSVGDiagramAction extends BaseAction {
 
         const rootNode: OrgNode = this.parseJSON<OrgNode>(nodesParam, 'Nodes');
 
-        // Create hierarchy
+        // Create hierarchy and measure widest node so siblings never overlap or clip
         const hierarchy = d3Hierarchy.hierarchy(rootNode);
+        const boxHeight = 70;
+        const measureBoxWidth = (n: OrgNode): number =>
+            Math.max(
+                180,
+                SVGUtils.EstimateTextWidth(n.label || '', 14) + 32,
+                n.role ? SVGUtils.EstimateTextWidth(n.role, 12) + 32 : 0
+            );
+        const maxBoxWidth = Math.max(180, ...hierarchy.descendants().map((d) => measureBoxWidth(d.data)));
 
-        // Create tree layout
-        const vb = SVGUtils.calculateViewBox(viewBox);
-        const treeLayout = d3Hierarchy.tree<OrgNode>().size([vb.contentWidth, vb.contentHeight]);
-
-        // Calculate layout
+        const treeLayout = d3Hierarchy.tree<OrgNode>().nodeSize([maxBoxWidth + 32, boxHeight + 64]);
         const treeData = treeLayout(hierarchy);
 
         // Create SVG
@@ -470,25 +491,34 @@ export class CreateSVGDiagramAction extends BaseAction {
         // Get palette
         const palette = GetPalette(branding.palette);
 
-        // Create container group with offset for padding
         const container = doc.createElementNS(svg.namespaceURI!, 'g');
-        container.setAttribute('transform', `translate(${vb.x}, ${vb.y})`);
         svg.appendChild(container);
 
-        // Render links first (so they appear behind nodes)
+        // Render links first (behind nodes)
         treeData.links().forEach((link) => {
             this.renderOrgLink(doc, container, link, palette);
         });
 
-        // Render nodes
+        // Render nodes and compute exact bounds
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
         treeData.descendants().forEach((node) => {
-            this.renderOrgNode(doc, container, node, palette);
+            const boxWidth = measureBoxWidth(node.data);
+            minX = Math.min(minX, node.x - boxWidth / 2);
+            maxX = Math.max(maxX, node.x + boxWidth / 2);
+            minY = Math.min(minY, node.y - boxHeight / 2);
+            maxY = Math.max(maxY, node.y + boxHeight / 2);
+            this.renderOrgNode(doc, container, node, palette, boxWidth);
         });
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Sanitize and return
         return SVGUtils.sanitizeSVG(svg.outerHTML);
@@ -528,18 +558,20 @@ export class CreateSVGDiagramAction extends BaseAction {
         doc: Document,
         container: Element,
         node: d3Hierarchy.HierarchyPointNode<OrgNode>,
-        palette: { foreground: string; categorical: string[] }
+        palette: { foreground: string; categorical: string[] },
+        boxWidth: number = 180
     ): void {
         const ns = container.namespaceURI!;
         const g = doc.createElementNS(ns, 'g');
+        g.setAttribute('data-org-node', node.data.id);
         g.setAttribute('transform', `translate(${node.x}, ${node.y})`);
 
-        const boxWidth = 180;
         const boxHeight = 70;
 
         // Determine color based on depth
         const colorIndex = node.depth % palette.categorical.length;
         const fillColor = palette.categorical[colorIndex];
+        const textColor = GetContrastingTextColor(fillColor);
 
         // Render box
         const rect = doc.createElementNS(ns, 'rect');
@@ -576,7 +608,7 @@ export class CreateSVGDiagramAction extends BaseAction {
         nameText.setAttribute('text-anchor', 'middle');
         nameText.setAttribute('font-weight', 'bold');
         nameText.setAttribute('font-size', '14');
-        nameText.setAttribute('fill', '#FFF');
+        nameText.setAttribute('fill', textColor);
         nameText.textContent = node.data.label;
         g.appendChild(nameText);
 
@@ -586,7 +618,7 @@ export class CreateSVGDiagramAction extends BaseAction {
             roleText.setAttribute('y', node.data.avatarUrl ? '20' : '8');
             roleText.setAttribute('text-anchor', 'middle');
             roleText.setAttribute('font-size', '12');
-            roleText.setAttribute('fill', '#FFF');
+            roleText.setAttribute('fill', textColor);
             roleText.setAttribute('opacity', '0.9');
             roleText.textContent = node.data.role;
             g.appendChild(roleText);
@@ -629,12 +661,17 @@ export class CreateSVGDiagramAction extends BaseAction {
 
         // Add tables as nodes
         for (const table of tables) {
-            const height = 40 + table.attrs.length * 25; // Header + rows
-            const maxAttrWidth = Math.max(...table.attrs.map((a) => SVGUtils.estimateTextWidth(`${a.name}: ${a.type || ''}`, 12)));
+            const attrs = Array.isArray(table.attrs) ? table.attrs : [];
+            const height = 40 + attrs.length * 25; // Header + rows
+            const maxAttrWidth = Math.max(
+                SVGUtils.estimateTextWidth(table.name || '', 14),
+                ...attrs.map((a) => SVGUtils.estimateTextWidth(`${a.name}: ${a.type || ''}`, 12))
+            );
             const width = Math.max(200, maxAttrWidth + 80);
 
             g.setNode(table.id, {
                 ...table,
+                attrs,
                 width,
                 height,
             });
@@ -649,7 +686,6 @@ export class CreateSVGDiagramAction extends BaseAction {
         dagre.layout(g);
 
         // Create SVG
-        const vb = SVGUtils.calculateViewBox(viewBox);
         const doc = SVGUtils.createSVG(viewBox.width, viewBox.height, 'er');
         const svg = doc.querySelector('svg')!;
 
@@ -668,22 +704,39 @@ export class CreateSVGDiagramAction extends BaseAction {
         // Get palette
         const palette = GetPalette(branding.palette);
 
-        // Render tables
-        for (const tableId of g.nodes()) {
-            const table = g.node(tableId) as ERTable & { x: number; y: number; width: number; height: number };
-            this.renderERTable(doc, svg, table, palette);
-        }
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
 
-        // Render relations
+        // Render relations first and track bounds
         for (const edgeObj of g.edges()) {
             const rel = g.edge(edgeObj) as ERRelation & { points: Array<{ x: number; y: number }> };
+            for (const p of rel.points || []) {
+                minX = Math.min(minX, p.x);
+                maxX = Math.max(maxX, p.x);
+                minY = Math.min(minY, p.y);
+                maxY = Math.max(maxY, p.y);
+            }
             this.renderERRelation(doc, svg, rel, palette);
         }
 
-        // Add title if present
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
+        // Render tables and track bounds
+        for (const tableId of g.nodes()) {
+            const table = g.node(tableId) as ERTable & { x: number; y: number; width: number; height: number };
+            minX = Math.min(minX, table.x - table.width / 2);
+            maxX = Math.max(maxX, table.x + table.width / 2);
+            minY = Math.min(minY, table.y - table.height / 2);
+            maxY = Math.max(maxY, table.y + table.height / 2);
+            this.renderERTable(doc, svg, table, palette);
         }
+
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Sanitize and return
         return SVGUtils.sanitizeSVG(svg.outerHTML);

@@ -125,6 +125,28 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
             });
 
             const success = result?.success === true;
+            const createdArtifacts: Array<{
+                artifactId: string;
+                versionId?: string;
+                versionNumber?: number;
+                name?: string;
+                typeName?: string;
+            }> = [];
+            const seenArtifactIds = new Set<string>();
+            const pushArtifact = (entry: {
+                artifactId: string;
+                versionId?: string;
+                versionNumber?: number;
+                name?: string;
+                typeName?: string;
+            }) => {
+                if (!entry.artifactId) return;
+                const key = entry.artifactId.toLowerCase();
+                if (seenArtifactIds.has(key)) return;
+                seenArtifactIds.add(key);
+                createdArtifacts.push(entry);
+            };
+
             if (
                 success &&
                 result?.payload != null &&
@@ -145,18 +167,80 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                             behavior: 'create-new' as const,
                         },
                     };
-                    await runner.ProcessAgentArtifacts(
+                    const persisted = await runner.ProcessAgentArtifacts(
                         stepArtifactResult,
                         conversationDetailId,
                         undefined,
                         actingUser,
                         params.Provider,
                     );
+                    if (persisted?.artifactId) {
+                        const directiveName = result.artifactDirective?.name;
+                        const payloadTitle =
+                            typeof result.payload === 'object' && result.payload !== null && !Array.isArray(result.payload)
+                                ? (result.payload as Record<string, unknown>)['title']
+                                : undefined;
+                        pushArtifact({
+                            artifactId: persisted.artifactId,
+                            versionId: persisted.versionId,
+                            versionNumber: persisted.versionNumber,
+                            name: typeof directiveName === 'string' && directiveName.trim()
+                                ? directiveName.trim()
+                                : typeof payloadTitle === 'string' && payloadTitle.trim()
+                                  ? payloadTitle.trim()
+                                  : undefined,
+                        });
+                    }
                 } catch (artifactErr) {
                     LogError(
                         `[TaskGraphAgentRunner] Task ${params.TaskID}: artifact persistence failed (non-fatal): ` +
                         `${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
                     );
+                }
+            }
+
+            if (
+                success &&
+                result?.fileOutputs?.length &&
+                conversationDetailId &&
+                result.artifactDirective?.behavior !== 'suppress' &&
+                typeof runner.ProcessFileArtifacts === 'function'
+            ) {
+                try {
+                    const fileArtifacts = await runner.ProcessFileArtifacts(
+                        result.fileOutputs,
+                        conversationDetailId,
+                        actingUser,
+                        result.resolvedStorageAccountId,
+                        params.Provider,
+                    );
+                    for (const fa of fileArtifacts ?? []) {
+                        pushArtifact({
+                            artifactId: fa.artifactId,
+                            versionId: fa.versionId,
+                            versionNumber: fa.versionNumber,
+                        });
+                    }
+                } catch (artifactErr) {
+                    LogError(
+                        `[TaskGraphAgentRunner] Task ${params.TaskID}: file artifact persistence failed (non-fatal): ` +
+                        `${artifactErr instanceof Error ? artifactErr.message : String(artifactErr)}`,
+                    );
+                }
+            }
+
+            const touched = result?.touchedArtifacts;
+            if (success && Array.isArray(touched)) {
+                for (const item of touched) {
+                    if (item?.ArtifactID) {
+                        pushArtifact({
+                            artifactId: item.ArtifactID,
+                            versionId: item.ArtifactVersionID,
+                            versionNumber: item.VersionNumber,
+                            name: item.Name,
+                            typeName: item.ArtifactTypeName,
+                        });
+                    }
                 }
             }
 
@@ -180,7 +264,7 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
 
             return {
                 Success: success,
-                Output: this.extractOutput(result),
+                Output: this.extractOutput(result, createdArtifacts),
                 ErrorMessage: success ? undefined : (agentRun?.ErrorMessage ?? 'Agent execution failed'),
                 AgentRunID: agentRun?.ID,
                 // The run reports what it ingested, including the taint it was seeded with.
@@ -433,7 +517,16 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
      * property (e.g., when a sub-agent returns a clarification question or human-readable summary)
      * and normalizing `results` / `result` / `succeeded` for downstream condition evaluation.
      */
-    private extractOutput(result: unknown): unknown {
+    private extractOutput(
+        result: unknown,
+        createdArtifacts: ReadonlyArray<{
+            artifactId: string;
+            versionId?: string;
+            versionNumber?: number;
+            name?: string;
+            typeName?: string;
+        }> = [],
+    ): unknown {
         const r = result as {
             success?: boolean;
             payload?: unknown;
@@ -441,10 +534,11 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
         } | null;
         const runMessage = typeof r?.agentRun?.Message === 'string' ? r.agentRun.Message.trim() : '';
         const isChatStop = r?.agentRun?.FinalStep === 'Chat';
+        const artifactFields = createdArtifacts.length > 0 ? { createdArtifacts: [...createdArtifacts] } : {};
         if (r?.payload != null) {
             if (typeof r.payload === 'object' && !Array.isArray(r.payload)) {
                 const payloadObj = r.payload as Record<string, unknown>;
-                const enriched: Record<string, unknown> = { ...payloadObj };
+                const enriched: Record<string, unknown> = { ...payloadObj, ...artifactFields };
 
                 if (
                     enriched.results &&
@@ -473,12 +567,12 @@ export class TaskGraphAgentRunner implements TaskAgentRunner {
                 }
                 return enriched;
             }
-            return r.payload;
+            return createdArtifacts.length > 0 ? { value: r.payload, ...artifactFields } : r.payload;
         }
-        if (runMessage) {
+        if (runMessage || createdArtifacts.length > 0) {
             return isChatStop
-                ? { message: runMessage, finalStep: 'Chat' }
-                : { message: runMessage, succeeded: r?.success === true };
+                ? { ...(runMessage ? { message: runMessage } : {}), finalStep: 'Chat', ...artifactFields }
+                : { ...(runMessage ? { message: runMessage } : {}), succeeded: r?.success === true, ...artifactFields };
         }
         return null;
     }

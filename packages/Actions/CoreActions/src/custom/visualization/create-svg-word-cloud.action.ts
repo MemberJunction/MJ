@@ -5,7 +5,7 @@ import d3CloudModule from 'd3-cloud';
 import { JSDOM } from 'jsdom';
 import { WordItem, CloudLayout, SVGActionResult, ViewBox, Branding } from './shared/svg-types';
 import { SVGUtils } from './shared/svg-utils';
-import { GetPalette, GenerateCSS, GetFontSpec, GetColorForIndex } from './shared/svg-theming';
+import { GetPalette, GenerateCSS, GetFontSpec, GetColorForIndex, GetContrastingTextColor } from './shared/svg-theming';
 
 // Handle d3-cloud module export
 const d3Cloud = (d3CloudModule as any).default || d3CloudModule;
@@ -95,6 +95,13 @@ export class CreateSVGWordCloudAction extends BaseAction {
             }
 
             let words: WordItem[] = this.parseJSON<WordItem[]>(wordsParam, 'Words');
+            if (!Array.isArray(words) || words.length === 0) {
+                return {
+                    Success: false,
+                    Message: 'Words must be a non-empty array of {text, weight} objects',
+                    ResultCode: 'MISSING_PARAMETERS',
+                };
+            }
 
             // Parse common parameters
             const maxWords = parseInt(this.ensureString(this.getParamValue(params, 'MaxWords') || '50', 'MaxWords'));
@@ -216,11 +223,13 @@ export class CreateSVGWordCloudAction extends BaseAction {
                 }
             };
 
-            // Create d3-cloud layout
+            // Create d3-cloud layout with top headroom reserved when title is present
+            const titleHeadroom = title ? 40 : 0;
+            const cloudHeight = Math.max(100, vb.contentHeight - titleHeadroom);
             return new Promise<string>((resolve, reject) => {
                 try {
                     const layout = (d3Cloud as any)()
-                        .size([vb.contentWidth, vb.contentHeight])
+                        .size([vb.contentWidth, cloudHeight])
                         .words(wordsWithSize)
                         .padding(5)
                         .rotate(getRotation)
@@ -290,7 +299,10 @@ export class CreateSVGWordCloudAction extends BaseAction {
                                         throw new Error('SVG namespaceURI is null');
                                     }
                                     const container = doc.createElementNS(ns, 'g');
-                                    container.setAttribute('transform', `translate(${vb.x + vb.contentWidth / 2}, ${vb.y + vb.contentHeight / 2})`);
+                                    container.setAttribute(
+                                        'transform',
+                                        `translate(${vb.x + vb.contentWidth / 2}, ${vb.y + titleHeadroom + cloudHeight / 2})`
+                                    );
                                     svg.appendChild(container);
 
                                     // Render words - STEP 7
@@ -362,8 +374,18 @@ export class CreateSVGWordCloudAction extends BaseAction {
         // Calculate viewBox
         const vb = SVGUtils.calculateViewBox(viewBox);
 
+        // Calculate bar dimensions and expand SVG height so no bars are silently dropped
+        const barHeight = 36;
+        const spacing = 10;
+        const titleOffset = title ? 44 : 0;
+        const displayWords = words;
+        const requiredHeight = Math.max(
+            viewBox.height,
+            vb.y + titleOffset + displayWords.length * (barHeight + spacing) + 20
+        );
+
         // Create SVG
-        const doc = SVGUtils.createSVG(viewBox.width, viewBox.height, 'tagbar');
+        const doc = SVGUtils.createSVG(viewBox.width, requiredHeight, 'tagbar');
         const svg = doc.querySelector('svg')!;
 
         // Add accessibility
@@ -382,27 +404,25 @@ export class CreateSVGWordCloudAction extends BaseAction {
         const palette = GetPalette(branding.palette);
         const font = GetFontSpec(branding.font);
 
-        // Calculate bar dimensions
-        const barHeight = 40;
-        const spacing = 10;
-        const availableHeight = vb.contentHeight - (title ? 40 : 0);
-        const maxBars = Math.floor(availableHeight / (barHeight + spacing));
-        const displayWords = words.slice(0, maxBars);
-
-        // Normalize bar widths based on weights
-        const maxWeight = Math.max(...displayWords.map((w) => w.weight));
-        const minBarWidth = 100;
+        // Normalize bar widths safely (avoid division by zero when all weights are <= 0)
+        const positiveWeights = displayWords.map((w) => (Number.isFinite(w.weight) ? Math.max(0, w.weight) : 0));
+        const maxWeight = Math.max(0, ...positiveWeights);
+        const minBarWidth = Math.min(120, vb.contentWidth * 0.3);
 
         // Create container group
         const ns = svg.namespaceURI!;
         const container = doc.createElementNS(ns, 'g');
-        container.setAttribute('transform', `translate(${vb.x}, ${vb.y + (title ? 40 : 0)})`);
+        container.setAttribute('transform', `translate(${vb.x}, ${vb.y + titleOffset})`);
         svg.appendChild(container);
 
         // Render bars
         displayWords.forEach((word, i) => {
             const yPos = i * (barHeight + spacing);
-            const barWidth = minBarWidth + ((word.weight / maxWeight) * (vb.contentWidth - minBarWidth));
+            const weight = positiveWeights[i];
+            const ratio = maxWeight > 0 ? weight / maxWeight : 0.5;
+            const barWidth = Math.max(24, minBarWidth + ratio * Math.max(0, vb.contentWidth - minBarWidth));
+            const barColor = GetColorForIndex(i, branding.palette);
+            const insideTextColor = GetContrastingTextColor(barColor);
 
             const g = doc.createElementNS(ns, 'g');
             g.setAttribute('transform', `translate(0, ${yPos})`);
@@ -413,31 +433,35 @@ export class CreateSVGWordCloudAction extends BaseAction {
             rect.setAttribute('y', '0');
             rect.setAttribute('width', String(barWidth));
             rect.setAttribute('height', String(barHeight));
-            rect.setAttribute('fill', GetColorForIndex(i, branding.palette));
+            rect.setAttribute('fill', barColor);
             rect.setAttribute('rx', '5');
             g.appendChild(rect);
 
+            const labelTextWidth = SVGUtils.EstimateTextWidth(word.text, font.size);
+            const weightTextWidth = SVGUtils.EstimateTextWidth(String(word.weight), font.size - 2);
+            const fitsInside = labelTextWidth + weightTextWidth + 28 <= barWidth;
+
             // Label text
             const text = doc.createElementNS(ns, 'text');
-            text.setAttribute('x', '10');
+            text.setAttribute('x', fitsInside ? '10' : String(barWidth + 10));
             text.setAttribute('y', String(barHeight / 2));
             text.setAttribute('dominant-baseline', 'middle');
             text.setAttribute('font-family', font.family);
             text.setAttribute('font-size', String(font.size));
             text.setAttribute('font-weight', 'bold');
-            text.setAttribute('fill', '#FFF');
+            text.setAttribute('fill', fitsInside ? insideTextColor : palette.foreground);
             text.textContent = word.text;
             g.appendChild(text);
 
             // Weight text
             const weightText = doc.createElementNS(ns, 'text');
-            weightText.setAttribute('x', String(barWidth - 10));
+            weightText.setAttribute('x', fitsInside ? String(barWidth - 10) : String(Math.max(8, barWidth / 2)));
             weightText.setAttribute('y', String(barHeight / 2));
-            weightText.setAttribute('text-anchor', 'end');
+            weightText.setAttribute('text-anchor', fitsInside ? 'end' : 'middle');
             weightText.setAttribute('dominant-baseline', 'middle');
             weightText.setAttribute('font-family', font.family);
             weightText.setAttribute('font-size', String(font.size - 2));
-            weightText.setAttribute('fill', '#FFF');
+            weightText.setAttribute('fill', insideTextColor);
             weightText.setAttribute('opacity', '0.9');
             weightText.textContent = String(word.weight);
             g.appendChild(weightText);

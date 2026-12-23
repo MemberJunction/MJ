@@ -17,7 +17,7 @@ import {
     Branding,
 } from './shared/svg-types';
 import { SVGUtils } from './shared/svg-utils';
-import { GetPalette, GenerateCSS, GetFontSpec } from './shared/svg-theming';
+import { GetPalette, GenerateCSS, GetFontSpec, GetContrastingTextColor } from './shared/svg-theming';
 
 /**
  * Action that generates hand-drawn/sketch-style SVG diagrams using Rough.js.
@@ -256,12 +256,23 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
         svg.appendChild(contentContainer);
 
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+
         // Render edges first (so they appear behind nodes)
         for (const edgeObj of g.edges()) {
             const edge = g.edge(edgeObj) as FlowEdge & { points: Array<{ x: number; y: number }> };
 
             // Draw rough line through points
             if (edge.points && edge.points.length >= 2) {
+                for (const p of edge.points) {
+                    minX = Math.min(minX, p.x);
+                    maxX = Math.max(maxX, p.x);
+                    minY = Math.min(minY, p.y);
+                    maxY = Math.max(maxY, p.y);
+                }
                 const pathPoints: [number, number][] = edge.points.map(p => [p.x, p.y]);
 
                 const roughLine = rc.linearPath(pathPoints, {
@@ -291,6 +302,10 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         // Render nodes
         for (const nodeId of g.nodes()) {
             const node = g.node(nodeId) as FlowNode & { x: number; y: number; width: number; height: number };
+            minX = Math.min(minX, node.x - node.width / 2);
+            maxX = Math.max(maxX, node.x + node.width / 2);
+            minY = Math.min(minY, node.y - node.height / 2);
+            maxY = Math.max(maxY, node.y + node.height / 2);
 
             const g_elem = doc.createElementNS(ns, 'g');
             g_elem.setAttribute('data-node-id', node.id);
@@ -362,10 +377,12 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             contentContainer.appendChild(g_elem);
         }
 
-        // Add title
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity
         if (enableTooltips) {
@@ -404,14 +421,18 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
 
         const rootNode: OrgNode = this.parseJSON<OrgNode>(nodesParam, 'Nodes');
 
-        // Create hierarchy
+        // Create hierarchy and measure widest org card so siblings never overlap or clip
         const hierarchy = d3Hierarchy.hierarchy(rootNode);
+        const boxHeight = 70;
+        const measureBoxWidth = (n: OrgNode): number =>
+            Math.max(
+                180,
+                SVGUtils.EstimateTextWidth(n.label || '', 14) + 32,
+                n.role ? SVGUtils.EstimateTextWidth(n.role, 12) + 32 : 0
+            );
+        const maxBoxWidth = Math.max(180, ...hierarchy.descendants().map((d) => measureBoxWidth(d.data)));
 
-        // Create tree layout
-        const vb = SVGUtils.calculateViewBox(viewBox);
-        const treeLayout = d3Hierarchy.tree<OrgNode>().size([vb.contentWidth, vb.contentHeight]);
-
-        // Calculate layout
+        const treeLayout = d3Hierarchy.tree<OrgNode>().nodeSize([maxBoxWidth + 32, boxHeight + 64]);
         const treeData = treeLayout(hierarchy);
 
         // Create SVG
@@ -441,7 +462,6 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         // Create container
         const contentContainer = doc.createElementNS(ns, 'g');
         contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
-        contentContainer.setAttribute('transform', `translate(${vb.x}, ${vb.y})`);
         svg.appendChild(contentContainer);
 
         // Render links
@@ -463,11 +483,19 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             contentContainer.appendChild(roughPath);
         });
 
-        // Render nodes
-        const boxWidth = 180;
-        const boxHeight = 70;
+        // Render nodes and compute exact bounds
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
 
         treeData.descendants().forEach((node) => {
+            const boxWidth = measureBoxWidth(node.data);
+            minX = Math.min(minX, node.x - boxWidth / 2);
+            maxX = Math.max(maxX, node.x + boxWidth / 2);
+            minY = Math.min(minY, node.y - boxHeight / 2);
+            maxY = Math.max(maxY, node.y + boxHeight / 2);
+
             const g_elem = doc.createElementNS(ns, 'g');
             g_elem.setAttribute('data-node-id', node.data.id);
             if (enableTooltips) {
@@ -476,6 +504,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
 
             const colorIndex = node.depth % palette.categorical.length;
             const fillColor = palette.categorical[colorIndex];
+            const textColor = roughOptions.fillStyle === 'solid' ? GetContrastingTextColor(fillColor) : palette.foreground;
 
             // Draw sketchy box
             const box = rc.rectangle(
@@ -499,7 +528,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             nameText.setAttribute('text-anchor', 'middle');
             nameText.setAttribute('font-weight', 'bold');
             nameText.setAttribute('font-size', '14');
-            nameText.setAttribute('fill', '#FFF');
+            nameText.setAttribute('fill', textColor);
             nameText.textContent = node.data.label;
             g_elem.appendChild(nameText);
 
@@ -510,7 +539,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
                 roleText.setAttribute('y', String(node.y + 8));
                 roleText.setAttribute('text-anchor', 'middle');
                 roleText.setAttribute('font-size', '12');
-                roleText.setAttribute('fill', '#FFF');
+                roleText.setAttribute('fill', textColor);
                 roleText.setAttribute('opacity', '0.9');
                 roleText.textContent = node.data.role;
                 g_elem.appendChild(roleText);
@@ -519,10 +548,12 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             contentContainer.appendChild(g_elem);
         });
 
-        // Add title
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity
         if (enableTooltips) {
@@ -576,12 +607,17 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
 
         // Add tables as nodes
         for (const table of tables) {
-            const height = 40 + table.attrs.length * 25;
-            const maxAttrWidth = Math.max(...table.attrs.map((a) => SVGUtils.estimateTextWidth(`${a.name}: ${a.type || ''}`, 12)));
+            const attrs = Array.isArray(table.attrs) ? table.attrs : [];
+            const height = 40 + attrs.length * 25;
+            const maxAttrWidth = Math.max(
+                SVGUtils.estimateTextWidth(table.name || '', 14),
+                ...attrs.map((a) => SVGUtils.estimateTextWidth(`${a.name}: ${a.type || ''}`, 12))
+            );
             const width = Math.max(200, maxAttrWidth + 80);
 
             g.setNode(table.id, {
                 ...table,
+                attrs,
                 width,
                 height,
             });
@@ -625,11 +661,22 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         contentContainer.setAttribute('id', enablePanZoom ? 'pan-zoom-container' : 'content-container');
         svg.appendChild(contentContainer);
 
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+
         // Render relations
         for (const edgeObj of g.edges()) {
             const rel = g.edge(edgeObj) as ERRelation & { points: Array<{ x: number; y: number }> };
 
             if (rel.points && rel.points.length >= 2) {
+                for (const p of rel.points) {
+                    minX = Math.min(minX, p.x);
+                    maxX = Math.max(maxX, p.x);
+                    minY = Math.min(minY, p.y);
+                    maxY = Math.max(maxY, p.y);
+                }
                 const pathPoints: [number, number][] = rel.points.map(p => [p.x, p.y]);
 
                 const roughLine = rc.linearPath(pathPoints, {
@@ -658,6 +705,10 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         // Render tables
         for (const tableId of g.nodes()) {
             const table = g.node(tableId) as ERTable & { x: number; y: number; width: number; height: number };
+            minX = Math.min(minX, table.x - table.width / 2);
+            maxX = Math.max(maxX, table.x + table.width / 2);
+            minY = Math.min(minY, table.y - table.height / 2);
+            maxY = Math.max(maxY, table.y + table.height / 2);
 
             const g_elem = doc.createElementNS(ns, 'g');
             g_elem.setAttribute('data-node-id', table.id);
@@ -727,10 +778,12 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             contentContainer.appendChild(g_elem);
         }
 
-        // Add title
-        if (title) {
-            this.addTitle(doc, svg, title, vb.width, GetFontSpec(branding.font));
-        }
+        SVGUtils.FitViewBox(svg, { minX, minY, maxX, maxY }, {
+            padding: 36,
+            title,
+            font: GetFontSpec(branding.font),
+            titleColor: palette.foreground,
+        });
 
         // Add interactivity
         if (enableTooltips) {
@@ -756,7 +809,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
         switch (node.kind) {
             case 'start':
             case 'end':
-                return { width: 120, height: 60 };
+                return { width: Math.max(120, labelWidth + 44), height: 60 };
             case 'decision':
                 return { width: Math.max(160, labelWidth + 40), height: 100 };
             case 'process':
@@ -782,7 +835,7 @@ export class CreateSVGSketchDiagramAction extends BaseAction {
             output: 5,
             subprocess: 6,
         };
-        return kindMap[kind] || 2;
+        return kindMap[kind] ?? 2;
     }
 
     /**

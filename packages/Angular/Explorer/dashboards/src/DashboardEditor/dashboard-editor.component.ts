@@ -474,11 +474,15 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** The Config dashboard with this ID in DashboardEngine. Rejects when the engine has none, or it is a Code dashboard. */
+    /** The Config dashboard with this ID in DashboardEngine. Refreshes the engine once on a cache miss, and rejects when none exists or it is a Code dashboard. */
     private async findConfigDashboard(id: string): Promise<MJDashboardEntity> {
         const provider = this.ProviderToUse;
         await DashboardEngine.Instance.Config(false, provider.CurrentUser, provider);
-        const dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        let dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        if (!dashboard) {
+            await DashboardEngine.Instance.Config(true, provider.CurrentUser, provider);
+            dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        }
         if (!dashboard) throw new Error(`Dashboard with ID ${id} not found.`);
         if (dashboard.Type === 'Code') throw new Error(`"${dashboard.Name}" is a Code dashboard. The editor shows Config dashboards.`);
         return dashboard;

@@ -70,6 +70,7 @@ export class ExecuteAgentAction extends BaseAction {
             const conversationDetailId = this.getStringParam(params, 'conversationdetailid');
             const lastRunId = this.getStringParam(params, 'lastrunid');
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
+            const persistArtifacts = this.getBooleanParam(params, 'persistartifacts', true);
 
             const runner = new AgentRunner();
             // Never TrustReservedRunData: Data is caller- or model-authored (see the class doc).
@@ -89,10 +90,19 @@ export class ExecuteAgentAction extends BaseAction {
                 cancellationToken: params.AbortSignal
             });
 
+            const createdArtifacts = runResult.success
+                ? await this.collectAndPersistArtifacts(runner, runResult, conversationDetailId, persistArtifacts, params)
+                : [];
+
             // ---- Expose outputs for downstream action consumers ----
             this.setOutputParam(params, 'AgentRunID', runResult.agentRun?.ID ?? null);
             this.setOutputParam(params, 'Payload', runResult.payload ?? null);
             this.setOutputParam(params, 'AgentResult', this.toStorableAgentResult(runResult, params));
+            if (createdArtifacts.length > 0) {
+                this.setOutputParam(params, 'ArtifactID', createdArtifacts[0].artifactId);
+                this.setOutputParam(params, 'ArtifactVersionNumber', createdArtifacts[0].versionNumber ?? null);
+                this.setOutputParam(params, 'CreatedArtifacts', createdArtifacts);
+            }
 
             if (runResult.success) {
                 return {
@@ -282,6 +292,120 @@ export class ExecuteAgentAction extends BaseAction {
         if (value === undefined || value === null) return undefined;
         const num = Number(value);
         return Number.isFinite(num) ? num : undefined;
+    }
+
+    private getBooleanParam(params: RunActionParams, name: string, defaultValue: boolean): boolean {
+        const value = this.getParamValue(params, name);
+        if (value === undefined || value === null) return defaultValue;
+        if (typeof value === 'boolean') return value;
+        if (typeof value === 'string') {
+            const lower = value.trim().toLowerCase();
+            if (lower === 'false' || lower === '0' || lower === 'no') return false;
+            if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+        }
+        return defaultValue;
+    }
+
+    /** Persists payload/file artifacts when enabled and merges any governed artifacts touched mid-run. */
+    private async collectAndPersistArtifacts(
+        runner: AgentRunner,
+        runResult: ExecuteAgentResult,
+        conversationDetailId: string | undefined,
+        persistArtifacts: boolean,
+        params: RunActionParams
+    ): Promise<Array<{ artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }>> {
+        const collected: Array<{ artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }> = [];
+        const seenIds = new Set<string>();
+        const pushUnique = (entry: { artifactId: string; versionId?: string; versionNumber?: number; name?: string; typeName?: string }) => {
+            if (!entry.artifactId) return;
+            const key = entry.artifactId.toLowerCase();
+            if (seenIds.has(key)) return;
+            seenIds.add(key);
+            collected.push(entry);
+        };
+
+        const suppressed = runResult.artifactDirective?.behavior === 'suppress';
+        if (persistArtifacts && !suppressed) {
+            const hasPayload =
+                runResult.payload != null &&
+                (typeof runResult.payload !== 'object' ||
+                    Array.isArray(runResult.payload) ||
+                    Object.keys(runResult.payload as Record<string, unknown>).length > 0);
+            if (hasPayload && typeof runner.ProcessAgentArtifacts === 'function') {
+                try {
+                    const persisted = await runner.ProcessAgentArtifacts(
+                        {
+                            ...runResult,
+                            artifactDirective: {
+                                ...runResult.artifactDirective,
+                                behavior: 'create-new' as const,
+                            },
+                        },
+                        conversationDetailId,
+                        undefined,
+                        params.ContextUser,
+                        params.Provider
+                    );
+                    if (persisted?.artifactId) {
+                        const directiveName = runResult.artifactDirective?.name;
+                        const payloadTitle =
+                            typeof runResult.payload === 'object' && runResult.payload !== null && !Array.isArray(runResult.payload)
+                                ? (runResult.payload as Record<string, unknown>)['title']
+                                : undefined;
+                        pushUnique({
+                            artifactId: persisted.artifactId,
+                            versionId: persisted.versionId,
+                            versionNumber: persisted.versionNumber,
+                            name: typeof directiveName === 'string' && directiveName.trim()
+                                ? directiveName.trim()
+                                : typeof payloadTitle === 'string' && payloadTitle.trim()
+                                  ? payloadTitle.trim()
+                                  : undefined,
+                        });
+                    }
+                } catch (err) {
+                    LogError(`ExecuteAgentAction: payload artifact persistence failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+
+            if (runResult.fileOutputs?.length && conversationDetailId && typeof runner.ProcessFileArtifacts === 'function') {
+                try {
+                    const fileArtifacts = await runner.ProcessFileArtifacts(
+                        runResult.fileOutputs,
+                        conversationDetailId,
+                        params.ContextUser,
+                        runResult.resolvedStorageAccountId,
+                        params.Provider
+                    );
+                    for (const fa of fileArtifacts ?? []) {
+                        pushUnique({
+                            artifactId: fa.artifactId,
+                            versionId: fa.versionId,
+                            versionNumber: fa.versionNumber,
+                        });
+                    }
+                } catch (err) {
+                    LogError(`ExecuteAgentAction: file artifact persistence failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`);
+                }
+            }
+        }
+
+        const touched = runResult.touchedArtifacts;
+        if (Array.isArray(touched)) {
+            for (const item of touched) {
+                if (item?.ArtifactID) {
+                    pushUnique({
+                        artifactId: item.ArtifactID,
+                        versionId: item.ArtifactVersionID,
+                        versionNumber: item.VersionNumber,
+                        name: item.Name,
+                        typeName: item.ArtifactTypeName,
+                    });
+                }
+            }
+        }
+
+        return collected;
     }
 
     private setOutputParam(params: RunActionParams, name: string, value: unknown): void {

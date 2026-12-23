@@ -105,6 +105,17 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
     @Input() ShowToolbar: boolean = true;
 
     /**
+     * Whether to show the query header bar (title, category, info, parameters, timing).
+     * Standalone viewers default to true; embedded dashboard parts default to false because the panel tab shows the title.
+     */
+    @Input() ShowHeader: boolean = true;
+
+    /**
+     * Whether to show execution timing metadata in the query header bar.
+     */
+    @Input() ShowExecutionMetadata: boolean = true;
+
+    /**
      * Visual configuration for the grid
      */
     @Input() VisualConfig: QueryGridVisualConfig = {};

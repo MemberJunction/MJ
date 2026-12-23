@@ -850,6 +850,75 @@ describe('Reinvoke — on the fork of the message that started the graph', () =>
         expect(detailUsers[0]).toBe(SUBMITTER);
         expect(runAgent.mock.calls[0][0].contextUser).toBe(SUBMITTER);
     });
+
+    it('surfaces createdArtifacts, userViewId, and queryId in Reinvoke continuation prompt and allows follow-up actions', async () => {
+        const { RunView } = await import('@memberjunction/core');
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (rvParams: { EntityName: string }) => {
+                if (rvParams.EntityName === 'MJ: Tasks') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 't1',
+                                Name: 'Create Revenue Infographic',
+                                Status: 'Complete',
+                                OutputPayload: JSON.stringify({
+                                    summary: 'Built Q4 SVG infographic',
+                                    createdArtifacts: [
+                                        {
+                                            artifactId: 'ART-INF-1',
+                                            versionNumber: 1,
+                                            name: 'Q4 Revenue Infographic',
+                                            typeName: 'SVG Image',
+                                        },
+                                    ],
+                                }),
+                            },
+                            {
+                                ID: 't2',
+                                Name: 'Build Top Deals Query',
+                                Status: 'Complete',
+                                OutputPayload: JSON.stringify({
+                                    queryName: 'Top Deals Q4',
+                                    queryId: 'QRY-99',
+                                    userViewId: 'VIEW-88',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (rvParams.EntityName === 'MJ: Conversation Details') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'detail-1', Role: 'User', Message: 'Create a Q4 sales dashboard with an infographic and top deals query' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        await forkHarness(null).Reinvoke(
+            params({
+                WorkflowName: 'Dashboard Asset Preparation',
+                Tasks: [
+                    { TaskID: 't1', Name: 'Create Revenue Infographic', Status: 'Complete' },
+                    { TaskID: 't2', Name: 'Build Top Deals Query', Status: 'Complete' },
+                ],
+                Summary: '2 of 2 steps completed.',
+            }),
+        );
+
+        const sentContent = runAgent.mock.calls[0][0].conversationMessages[0].content as string;
+        expect(sentContent).toContain('ART-INF-1');
+        expect(sentContent).toContain('Q4 Revenue Infographic');
+        expect(sentContent).toContain('QRY-99');
+        expect(sentContent).toContain('VIEW-88');
+        expect(sentContent).toContain('follow-up actions');
+        expect(sentContent).toContain('Create a Q4 sales dashboard with an infographic and top deals query');
+    });
 });
 
 

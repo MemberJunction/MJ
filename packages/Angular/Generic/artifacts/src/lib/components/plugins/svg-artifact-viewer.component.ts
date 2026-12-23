@@ -17,22 +17,24 @@ import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExport
   standalone: false,
   selector: 'mj-svg-artifact-viewer',
   template: `
-    <div class="svg-artifact-viewer" [ngClass]="cssClass">
-      <div class="svg-toolbar">
-        <button class="btn-icon" [class.active]="ViewMode === 'preview'"
-                title="Preview" (click)="ViewMode = 'preview'">
-          <i class="fa-solid fa-eye"></i> Preview
-        </button>
-        <button class="btn-icon" [class.active]="ViewMode === 'source'"
-                title="Source" (click)="ViewMode = 'source'">
-          <i class="fa-solid fa-code"></i> Source
-        </button>
-        <button class="btn-icon" title="Copy SVG" (click)="OnCopy()">
-          <i class="fa-solid fa-copy"></i> Copy
-        </button>
-      </div>
+    <div class="svg-artifact-viewer" [class.is-embedded]="!ShowToolbar" [ngClass]="cssClass">
+      @if (ShowToolbar) {
+        <div class="svg-toolbar">
+          <button class="btn-icon" [class.active]="ViewMode === 'preview'"
+                  title="Preview" (click)="ViewMode = 'preview'">
+            <i class="fa-solid fa-eye"></i> Preview
+          </button>
+          <button class="btn-icon" [class.active]="ViewMode === 'source'"
+                  title="Source" (click)="ViewMode = 'source'">
+            <i class="fa-solid fa-code"></i> Source
+          </button>
+          <button class="btn-icon" title="Copy SVG" (click)="OnCopy()">
+            <i class="fa-solid fa-copy"></i> Copy
+          </button>
+        </div>
+      }
       <div class="svg-content-container">
-        @if (ViewMode === 'preview') {
+        @if (!ShowToolbar || ViewMode === 'preview') {
           <div #previewHost class="svg-preview"></div>
         } @else {
           <mj-code-editor
@@ -97,6 +99,18 @@ import { BaseArtifactViewerPluginComponent, FILE_EXPORT_KEY, type ArtifactExport
       box-sizing: border-box;
       background: var(--mj-bg-surface);
     }
+
+    .svg-artifact-viewer.is-embedded .svg-content-container {
+      overflow: hidden;
+    }
+
+    .svg-artifact-viewer.is-embedded .svg-preview {
+      height: 100%;
+      padding: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
   `]
 })
 @RegisterClass(BaseArtifactViewerPluginComponent, 'SvgArtifactViewerPlugin')
@@ -109,6 +123,27 @@ export class SvgArtifactViewerComponent extends BaseArtifactViewerPluginComponen
     this.destroyInteractiveViewer();
     if (ref) {
       this.viewerInstance = MountInteractiveDiagram(ref.nativeElement, this.SvgContent, (raw) => this.markdownService.SanitizeHtml(raw));
+      if (!this.ShowToolbar) {
+        const frame = ref.nativeElement.firstElementChild as HTMLElement | null;
+        if (frame) {
+          frame.style.width = '100%';
+          frame.style.height = '100%';
+          const isInteractiveDiagram = Boolean(frame.shadowRoot?.querySelector('.mjd-shell'));
+          const fitStyle = frame.ownerDocument.createElement('style');
+          if (isInteractiveDiagram) {
+            frame.style.display = 'block';
+            fitStyle.textContent =
+              '.mjd-shell{width:100%;height:100%;box-sizing:border-box;display:flex;flex-direction:column;border:none;border-radius:6px;}' +
+              '.mjd-stage{flex:1;align-items:center;justify-content:center;overflow:auto;}';
+          } else {
+            frame.style.display = 'flex';
+            frame.style.alignItems = 'center';
+            frame.style.justifyContent = 'center';
+            fitStyle.textContent = ':host>svg{width:100%;height:100%;max-width:100%;max-height:100%;display:block;border-radius:8px;}';
+          }
+          frame.shadowRoot?.appendChild(fitStyle);
+        }
+      }
     }
   }
 
@@ -145,7 +180,57 @@ export class SvgArtifactViewerComponent extends BaseArtifactViewerPluginComponen
   }
 
   ngOnInit(): void {
-    this.SvgContent = this.getContent();
+    this.SvgContent = this.unwrapSvgContent(this.getContent());
+  }
+
+  /**
+   * Extracts raw `<svg>...</svg>` markup when an SVG artifact's stored content is a JSON envelope
+   * (e.g., `{"chartSvg": "<svg..."}` or `{"actionsChart": {"svg": "<svg..."}}`).
+   */
+  private unwrapSvgContent(raw: string): string {
+    const trimmed = (raw || '').trim();
+    if (!trimmed || trimmed.startsWith('<svg') || trimmed.startsWith('<?xml')) {
+      return trimmed;
+    }
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+      return raw;
+    }
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const found = this.findSvgString(parsed, 0);
+      return found ?? raw;
+    } catch {
+      return raw;
+    }
+  }
+
+  private findSvgString(node: unknown, depth: number): string | null {
+    if (depth > 4 || node == null) {
+      return null;
+    }
+    if (typeof node === 'string') {
+      const s = node.trim();
+      return s.includes('<svg') && s.includes('</svg>') ? s : null;
+    }
+    if (typeof node !== 'object') {
+      return null;
+    }
+    const values = Array.isArray(node) ? node : Object.values(node as Record<string, unknown>);
+    for (const value of values) {
+      if (typeof value === 'string') {
+        const s = value.trim();
+        if (s.includes('<svg') && s.includes('</svg>')) {
+          return s;
+        }
+      }
+    }
+    for (const value of values) {
+      const nested = this.findSvgString(value, depth + 1);
+      if (nested) {
+        return nested;
+      }
+    }
+    return null;
   }
 
   ngOnDestroy(): void {

@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "Dashboards Expert - Main Prompt",
-      "Description": "System prompt for the Dashboards Expert: the agent that builds and changes the open Config dashboard through browser tools, in text chat and voice. Layout and composition only; persistence stays with the user.",
+      "Description": "System prompt for the Dashboards Expert: builds and updates Config dashboards both live in an open dashboard tab (via browser tools) and from conversations or Sage handoffs (via server-side Dashboard actions and specialist agent delegation for artifacts, queries, and views).",
       "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
       "TemplateText": "@file:templates/dashboards-expert/dashboards-expert.template.md",
       "Status": "Active",
@@ -82,6 +82,10 @@
     },
     "primaryKey": {
       "ID": "76A47F64-E9D6-40CD-937C-B2EE70BB09C2"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T05:18:43.246Z",
+      "checksum": "19b3631c996b1982a2e6fbc339e091c53891dbc1cef74724566b186bca147d94"
     }
   }
 ]

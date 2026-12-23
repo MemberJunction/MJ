@@ -204,6 +204,12 @@ export abstract class BaseArtifactViewerPluginComponent extends BaseAngularCompo
   ): void {}
 
   /**
+   * Whether plugin-local chrome toolbars (such as Preview/Source/Copy) should render.
+   * Defaults to true; embedded dashboard hosts pass false when tabs are hidden.
+   */
+  @Input() ShowToolbar: boolean = true;
+
+  /**
    * Inline-PREVIEW resolution does NOT live here.
    *
    * Plugins that want to drive an inline preview inside conversation message cards declare the

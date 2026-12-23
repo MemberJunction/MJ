@@ -611,6 +611,28 @@ describe('DashboardResource and its editor (DOM)', () => {
     expect(editorOf(fixture)).toBeNull();
   });
 
+  it('force-refreshes DashboardEngine when opening a dashboard ID not yet in the client cache', async () => {
+    const { fixture, engine } = await renderTab();
+    const serverCreated = {
+      ...createDashboard(),
+      ID: 'dash-server-new',
+      PrimaryKey: CompositeKey.FromID('dash-server-new'),
+      Name: 'Server Created Board',
+    };
+    engine.Config.mockImplementation(async (forceRefresh?: boolean) => {
+      if (forceRefresh && !engine.Dashboards.includes(serverCreated)) {
+        engine.Dashboards.push(serverCreated);
+      }
+    });
+
+    fixture.componentInstance.Data = dashboardTabData('dash-server-new');
+    await settle(fixture);
+
+    expect(engine.Config).toHaveBeenCalledWith(true);
+    expect(Query(fixture, '.error-state')).toBeNull();
+    expect(editor(fixture).Dashboard?.ID).toBe('dash-server-new');
+  });
+
   it('takes the openInEditMode request on Loaded and enters edit mode through the editor', async () => {
     const { fixture, navigation, releaseLayout } = await renderTab({ editRequest: true, holdLayout: true });
     const enterEditMode = vi.spyOn(editor(fixture), 'EnterEditMode');
@@ -949,6 +971,7 @@ describe('DashboardResource agent tools (DOM)', () => {
       'AddPanel',
       'RemovePanel',
       'MovePanel',
+      'SwapPanels',
       'ResizePanel',
       'UpdatePanelSettings',
       'GetDashboardScreenshot',

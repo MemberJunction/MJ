@@ -36,4 +36,26 @@ describe('QueryPartComponent teardown during async loadContent', () => {
         expect(open.autoRefreshTimer).toBeNull();
         expect(vi.getTimerCount()).toBe(0);
     });
+
+    it('hides the inner query header and execution metadata by default inside dashboard panels and honors explicit overrides', async () => {
+        const cdr = { detectChanges: vi.fn(), markForCheck: vi.fn() } as unknown as ChangeDetectorRef;
+        const part = new QueryPartComponent(cdr);
+        const open = part as unknown as Record<string, unknown>;
+        open.tryLoadQueryFromEngine = async () => ({ ID: 'q-1', Name: 'Summary' });
+        open.applyQueryInputs = async () => true;
+        Object.defineProperty(part, 'ProviderToUse', {
+            get: () => ({ CurrentUser: { ID: 'u-1' } }),
+            configurable: true,
+        });
+
+        open.getConfig = () => ({ queryId: 'q-1' });
+        await part.loadContent();
+        expect(open.ShowHeader).toBe(false);
+        expect(open.ShowExecutionMetadata).toBe(false);
+
+        open.getConfig = () => ({ queryId: 'q-1', showHeader: true, showExecutionMetadata: true });
+        await part.loadContent();
+        expect(open.ShowHeader).toBe(true);
+        expect(open.ShowExecutionMetadata).toBe(true);
+    });
 });

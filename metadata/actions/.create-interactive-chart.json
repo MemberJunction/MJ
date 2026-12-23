@@ -1,0 +1,381 @@
+[
+  {
+    "fields": {
+      "Name": "Create Interactive Chart",
+      "Description": "Generates an interactive Apache ECharts specification JSON payload for dashboards and chat artifacts. Renders natively in the browser with hover tooltips, responsive resizing, and automatic dark/light theme adaptation.",
+      "DriverClass": "__CreateInteractiveChart",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-chart-column",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Data"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChartType",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Type of chart to generate when Option is not provided: 'bar', 'line', 'pie', 'scatter', 'area'.",
+            "IsRequired": false,
+            "ValueSchema": {
+              "type": "string",
+              "enum": [
+                "bar",
+                "line",
+                "pie",
+                "scatter",
+                "area"
+              ]
+            }
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D41"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.420Z",
+            "checksum": "7d0a8be8c98de1c089aace85b2c3adb45170fa03c33e62522e8acd19d8389908"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Data",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": true,
+            "Description": "Array of data objects (or JSON string) used to build the interactive chart when Option is not provided.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D42"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.458Z",
+            "checksum": "67d77264eb98cbea29a36574d64158b04228c29f4bd4f5e837dcee26a6148560"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Title",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Chart title (optional). Keep concise; dashboard panels already show a title bar.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D43"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.485Z",
+            "checksum": "7ef7fd4482e38c705cccf481f68d42514dc1cbaa1b56f0482baae90b0821a2c3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "XField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects for category labels or X coordinates (optional; auto-detected if omitted).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D44"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.509Z",
+            "checksum": "95a372d54c1581c9cb83313e79d90eedbe9256718c779f5b9f08327d83250608"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "YField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects for numeric Y values (optional; auto-detected if omitted).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D45"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.533Z",
+            "checksum": "3f3f167aad8df6163fea41d93f447012df9ad374966e2f46d3aaa9fd1c27a5b4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThetaField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Property name in Data objects for pie slice values (optional; auto-detected if omitted).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D46"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.555Z",
+            "checksum": "4829a9de370b3a6406dbcf76448a032a778463b2b719f158c099a4f40c57dfd4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ColorField",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional property name in Data objects for per-point CSS colors or categorical color grouping.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D47"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.580Z",
+            "checksum": "e9aa38766a19ab3a07d1368206affe2338df4847eec6c80260f661ebd82d96fe"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "XAxisLabel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional X-axis label.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D48"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.606Z",
+            "checksum": "85a97a11dddaa5c3a27e4b83844bd05f4572caa333ed1d89790949ba0db9af5e"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "YAxisLabel",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional Y-axis label.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D49"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.631Z",
+            "checksum": "20f703c86c7ab41efa79876a2af637b5d39c415a89d221db8133e4767e975303"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Palette",
+            "DefaultValue": "mjDefault",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Color palette name: 'mjDefault', 'gray', 'pastel', 'highContrast'.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4A"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.667Z",
+            "checksum": "30346e0aeee92d2d3c4e668e8995399097e33cab160ba6ddd8ebc44f0e1d53d9"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ShowGrid",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Show vertical grid lines ('true' or 'false').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4B"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.699Z",
+            "checksum": "a8db0a4f2610dac770465d127711c9cbb6db0a39fa606ce60be5d89ad97412a2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ShowLegend",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Show chart legend ('true' or 'false').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4C"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.728Z",
+            "checksum": "ee6a142c712073de598e86a37db14c720c26d639e3026f6e314d6345f3b84a9a"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Option",
+            "Type": "Input",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Optional full Apache ECharts option JSON object (overrides ChartType/Data for advanced charts like stacked bars, multi-series, radar, gauge, funnel, treemap, heatmap).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4D"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.753Z",
+            "checksum": "f02994a383cc9cac9bfdecefbc73d038770ff837aedba4d1323858a851b42a02"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ChartSpec",
+            "Type": "Output",
+            "ValueType": "Other",
+            "IsArray": false,
+            "Description": "Generated interactive ECharts artifact specification ({ engine: 'echarts', title, option }).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D4E"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.774Z",
+            "checksum": "8ba62b53102b8c8855f2711a270561140d4a8fef344a3d054f7753f66fd8bb74"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Interactive chart specification generated successfully."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D51"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.841Z",
+            "checksum": "53dba12d74b781119424704bfcf156a1b2cf3fad987f10b3e54c47e5733bf25f"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISSING_PARAMETERS",
+            "IsSuccess": false,
+            "Description": "Provide either Option or both ChartType and Data."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D52"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.856Z",
+            "checksum": "c4c9493cdea1b438be0e2775595275954b9578c95a6464411e2559dd64384ff3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_CHART_TYPE",
+            "IsSuccess": false,
+            "Description": "ChartType must be one of: bar, line, pie, scatter, area."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D53"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.870Z",
+            "checksum": "af39f5e6649f2b7cce5bc5f96fb0841c49f29bcf726c4f1eed792bca93372055"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_DATA",
+            "IsSuccess": false,
+            "Description": "Data parameter must be a non-empty JSON array of objects."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D54"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.882Z",
+            "checksum": "729f362eab4fe5bf4e09ac3e9fa60b502c2b92fed3407c5c215367e9779a293d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_OPTION",
+            "IsSuccess": false,
+            "Description": "Option must be a valid ECharts JSON object containing a series field."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D55"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.895Z",
+            "checksum": "7d40ce48ce95e253ce4f4832268224d80fefedcaead4d419313277e1e509ca1d"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "CHART_GENERATION_FAILED",
+            "IsSuccess": false,
+            "Description": "Failed to generate interactive chart specification."
+          },
+          "primaryKey": {
+            "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D56"
+          },
+          "sync": {
+            "lastModified": "2026-12-21T21:40:18.908Z",
+            "checksum": "962c5e69b62c6012e170a8ab52aa16e7f8729b46a614b0e1a167024d44a3258e"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2B6F8C91-4E1A-4D72-9A03-8E5F1C7B2D40"
+    },
+    "sync": {
+      "lastModified": "2026-12-21T21:40:18.327Z",
+      "checksum": "671ba5ffd85009835a625f798d19a9f4a8abddf48aa3214a2299d1f615dcec5f"
+    }
+  }
+]

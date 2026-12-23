@@ -222,6 +222,19 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     return this.DriverClass;
   }
 
+  private _showToolbar = true;
+
+  @Input() set ShowToolbar(value: boolean) {
+    this._showToolbar = value !== false;
+    if (this.componentRef) {
+      this.componentRef.setInput('ShowToolbar', this._showToolbar);
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get ShowToolbar(): boolean {
+    return this._showToolbar;
+  }
+
   @Input() set ContentType(value: string | undefined) {
     this._contentType = value;
     if (this.componentRef && value !== undefined) {
@@ -814,6 +827,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     // Some plugins start a session synchronously in their version setter.
     componentRef.setInput('IsHistoricalVersion', this.IsHistoricalVersion);
     componentRef.setInput('readonly', this.IsHistoricalVersion || this.readonly);
+    componentRef.setInput('ShowToolbar', this._showToolbar);
     componentRef.setInput('artifactVersion', this.artifactVersion);
     if (this.Provider) {
       componentRef.setInput('Provider', this.Provider);

@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { NoopAnimationsModule } from '@angular/platform-browser/animations';
@@ -209,5 +209,24 @@ describe('QueryInfoPanelComponent (DOM)', () => {
     // assertion.)
     expect(f.componentInstance.IsSectionExpanded('fields')).toBe(false);
     expect(fieldsPanel!.querySelector('.mj-accordion-panel--expanded')).toBeNull();
+  });
+
+  it('does not handle document mousemove events when idle, and attaches/detaches resize listeners only during active resize', () => {
+    const f = render({ Visible: true, QueryInfo: queryInfo({ Name: 'Q' }) });
+    const comp = f.componentInstance;
+    const moveSpy = vi.spyOn(comp, 'OnMouseMove');
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
+
+    comp.OnResizeStart(new MouseEvent('mousedown', { clientX: 600 }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, bubbles: true }));
+    expect(moveSpy).toHaveBeenCalledTimes(1);
+
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    moveSpy.mockClear();
+
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 450, bubbles: true }));
+    expect(moveSpy).not.toHaveBeenCalled();
   });
 });
