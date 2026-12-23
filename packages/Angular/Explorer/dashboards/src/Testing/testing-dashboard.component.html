@@ -1,97 +1,141 @@
-<mj-page-layout>
+<mj-page-layout class="testing-dashboard" data-mj-tour-anchor="testing.tabs">
   <mj-page-header
-    Title="Testing"
+    Title="Testing Workbench"
     Icon="fa-solid fa-vial-circle-check"
-    Subtitle="Evaluate AI agents, workflows, and system components"
-    data-mj-tour-anchor="testing.header">
-    <div meta>
+    Subtitle="AI agent & prompt evaluation command center">
+    <div actions>
       @if (ActiveRuns.length > 0) {
         <mj-stat-badge
+          Variant="warning"
+          [Label]="ActiveRuns.length + ' running'"
           Icon="fa-solid fa-spinner fa-spin"
-          [Count]="ActiveRuns.length"
-          Label="running"
-          Variant="running">
+          data-testid="overview-active-runs-badge">
         </mj-stat-badge>
       }
-    </div>
-    <div actions data-mj-tour-anchor="testing.eval-mode">
-      <app-evaluation-mode-toggle></app-evaluation-mode-toggle>
-    </div>
-    <div toolbar data-mj-tour-anchor="testing.tabs">
-      <mj-tab-nav
-        [Tabs]="Tabs"
-        [ActiveKey]="activeTab"
-        (TabChange)="onTabChange($any($event))">
-      </mj-tab-nav>
+      @if (ArchitectDataAvailable) {
+        <button
+          type="button"
+          mjButton
+          size="sm"
+          [variant]="WorkbenchPrefs.CopilotOpen ? 'primary' : 'outline'"
+          [attr.aria-pressed]="WorkbenchPrefs.CopilotOpen"
+          data-testid="toggle-eval-architect-btn"
+          (click)="OnToggleCopilot()">
+          <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+          <span>Eval Architect</span>
+        </button>
+      }
+      <mj-refresh-button [Loading]="isLoading" (Clicked)="RefreshData()"></mj-refresh-button>
+      <button type="button" mjButton size="sm" variant="primary" (click)="OnRunNewTest()">
+        <i class="fa-solid fa-play" aria-hidden="true"></i>
+        <span>Run Test</span>
+      </button>
     </div>
   </mj-page-header>
 
-  <mj-page-body [Flex]="true">
-  @if (isLoading) {
-    <div class="loading-container">
-      <mj-loading text="Loading Testing Dashboard..." size="large"></mj-loading>
-    </div>
-  }
+  <mj-page-body [Flex]="true" [Padding]="false">
+    @if (isLoading) {
+      <div class="loading-overlay">
+        <mj-loading text="Loading Testing Workbench..."></mj-loading>
+      </div>
+    } @else {
+      <div class="workbench-shell" data-mj-tour-anchor="testing.workspace" [class.copilot-open]="ArchitectDataAvailable && WorkbenchPrefs.CopilotOpen">
+        <div class="workbench-main">
+          <div class="tab-content-inner">
+            @if (WorkbenchLoadError) {
+              <mj-alert Variant="error" Size="sm" [Message]="WorkbenchLoadError" data-testid="workbench-load-error"></mj-alert>
+            }
+            <app-testing-dashboard-tab
+              [HideToolbar]="true"
+              [ShowWorkbenchIntelligence]="true"
+              [initialState]="DashboardState"
+              [ArchitectDataAvailable]="ArchitectDataAvailable"
+              [FlywheelMetrics]="FlywheelMetrics"
+              [TopologyExpanded]="WorkbenchPrefs.TopologyExpanded"
+              [ParetoCandidates]="ParetoCandidates"
+              [ActiveCanaryReport]="ActiveCanaryReport"
+              [CanaryDenominatorPolicy]="WorkbenchFilters.Canary.DenominatorMode"
+              [ShowCanaryKillSwitch]="ActiveCanaryReport !== null"
+              [CalibrationSamples]="CalibrationSamples"
+              [CalibrationDecisionLabel]="CalibrationDecisionLabel"
+              [CalibrationReferenceLabel]="CalibrationReferenceLabel"
+              [ArchitectProposals]="ArchitectProposals"
+              (stateChange)="OnDashboardStateChange($event)"
+              (StageSelected)="OnFlywheelStageSelected($event)"
+              (TopologyExpandedChange)="OnTopologyExpandedChange($event)"
+              (CanaryDenominatorChange)="OnCanaryDenominatorChange($event)"
+              (CanaryControlRequested)="OnCanaryControlRequested($event)"
+              (PromoteCanaryRun)="OnPromoteCanaryRun($event)"
+              (ProposalOpened)="OnOpenProposal($event)">
+            </app-testing-dashboard-tab>
+          </div>
+        </div>
 
-  @if (!isLoading) {
-    <!-- Active Runs Banner (in-body so it doesn't crowd the page-header) -->
-    @if (ActiveRuns.length > 0) {
-      <div class="active-runs-banner">
-        <i class="fa-solid fa-spinner fa-spin"></i>
-        <span class="active-runs-count">{{ ActiveRuns.length }} test{{ ActiveRuns.length === 1 ? '' : 's' }} running</span>
-        <span class="active-runs-detail">{{ ActiveRuns[0].TestName }} &mdash; {{ ActiveRuns[0].Progress }}%</span>
-        <button class="active-runs-view-btn" (click)="OnViewActiveRun(ActiveRuns[0])">View</button>
+        @if (ArchitectDataAvailable && WorkbenchPrefs.CopilotOpen) {
+          <div
+            class="split-handle"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Eval Architect Copilot drawer"
+            [attr.aria-valuenow]="WorkbenchPrefs.CopilotWidthPx"
+            aria-valuemin="300"
+            aria-valuemax="680"
+            tabindex="0"
+            (pointerdown)="OnStartCopilotResize($event)"
+            (keydown)="OnCopilotHandleKeydown($event)">
+          </div>
+          <aside
+            class="copilot-drawer"
+            data-testid="eval-architect-drawer"
+            [style.width.px]="WorkbenchPrefs.CopilotWidthPx"
+            aria-label="Eval Architect Copilot">
+            <div class="copilot-header">
+              <div class="copilot-title">
+                <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                <h3>Eval Architect</h3>
+              </div>
+              <button
+                type="button"
+                mjButton
+                size="sm"
+                variant="flat"
+                aria-label="Close Eval Architect drawer"
+                (click)="OnToggleCopilot()">
+                <i class="fa-solid fa-times" aria-hidden="true"></i>
+              </button>
+            </div>
+            <div class="copilot-body">
+              <mj-eval-architect-queue-widget
+                [Proposals]="ArchitectProposals"
+                [SelectedProposalId]="SelectedProposalId"
+                (OpenProposal)="OnOpenProposal($event)"
+                (ProposalSelected)="OnProposalSelected($event)"
+                (ApproveBatch)="OnApproveProposalBatch($event)">
+              </mj-eval-architect-queue-widget>
+              <mj-eval-proposal-review
+                [Proposal]="SelectedProposal"
+                [ReadOnly]="!ArchitectDataAvailable"
+                (ReviewAction)="OnProposalReviewAction($event)">
+              </mj-eval-proposal-review>
+            </div>
+          </aside>
+        }
       </div>
     }
-
-    <div class="dashboard-content" data-mj-tour-anchor="testing.workspace">
-      @if (activeTab === 'dashboard' && hasVisited('dashboard')) {
-        <app-testing-dashboard-tab
-          [initialState]="dashboardState"
-          [HideToolbar]="true"
-          (stateChange)="onDashboardStateChange($event)"
-        ></app-testing-dashboard-tab>
-      }
-
-      @if (activeTab === 'runs' && hasVisited('runs')) {
-        <app-testing-runs
-          [initialState]="runsState"
-          [HideToolbar]="true"
-          (stateChange)="onRunsStateChange($event)"
-        ></app-testing-runs>
-      }
-
-      @if (activeTab === 'analytics' && hasVisited('analytics')) {
-        <app-testing-analytics
-          [initialState]="analyticsState"
-          [HideToolbar]="true"
-          (stateChange)="onAnalyticsStateChange($event)"
-        ></app-testing-analytics>
-      }
-
-      @if (activeTab === 'review' && hasVisited('review')) {
-        <app-testing-review
-          [initialState]="reviewState"
-          [HideToolbar]="true"
-          (stateChange)="onReviewStateChange($event)"
-        ></app-testing-review>
-      }
-    </div>
-  }
   </mj-page-body>
 
   <!-- Slide Panel for Test Execution -->
-  @if (testingDialogService.IsPanelOpen) {
+  @if (TestingDialogService.IsPanelOpen) {
     <mj-slide-panel
       Mode="slide"
-      [Title]="testingDialogService.PanelOptions?.testId ? 'Test Execution' : 'Run Test'"
+      [Title]="TestingDialogService.PanelOptions?.testId ? 'Test Execution' : 'Run Test'"
       [Resizable]="true"
       (Closed)="OnPanelClosed()">
       <app-test-run-dialog
         [PanelMode]="true"
-        [selectedTestId]="testingDialogService.PanelOptions?.testId ?? null"
-        [selectedSuiteId]="testingDialogService.PanelOptions?.suiteId ?? null"
-        [runMode]="testingDialogService.PanelOptions?.mode ?? 'test'"
+        [selectedTestId]="TestingDialogService.PanelOptions?.testId ?? null"
+        [selectedSuiteId]="TestingDialogService.PanelOptions?.suiteId ?? null"
+        [runMode]="TestingDialogService.PanelOptions?.mode ?? 'test'"
         (PanelClose)="OnPanelClosed()">
       </app-test-run-dialog>
     </mj-slide-panel>

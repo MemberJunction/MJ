@@ -2047,15 +2047,19 @@ import {
     UpdateScheduledJobAction,
 } from '@memberjunction/scheduling-actions';
 
-// @memberjunction/testing-engine (7 classes)
+// @memberjunction/testing-engine (11 classes)
 import {
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
 } from '@memberjunction/testing-engine';
 
 // @memberjunction/computer-use-engine (2 classes)
@@ -2423,8 +2427,9 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (46 classes)
+// @memberjunction/server (49 classes)
 import {
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
@@ -2470,6 +2475,8 @@ import {
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetBenchmarkLeaderboardOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
 } from '@memberjunction/server';
 
@@ -4064,11 +4071,15 @@ const CLASS_REGISTRATIONS_7: any[] = [
     UpdateScheduledJobAction,
     AgentEvalDriver,
     DecisionEvalDriver,
+    HarborTaskDriver,
     PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
+    TestingApplyProposalServerOperation,
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
+    TestingPreviewPromotionServerOperation,
     ComputerUseAction,
     ComputerUseTestDriver,
     DecisionFeaturePipelineDriver,
@@ -4135,13 +4146,13 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
     DuckDuckGoWebSearchProvider,
-    GoogleCustomSearchWebSearchProvider,
-    PerplexityWebSearchProvider,
-    TavilyWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    GoogleCustomSearchWebSearchProvider,
+    PerplexityWebSearchProvider,
+    TavilyWebSearchProvider,
     WebSearchQueryServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
@@ -4339,13 +4350,13 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunClusterAnalysisAction,
     RunDecisionAction,
     RunRecordProcessAction,
-    RunStoredQueryAction,
-    ScheduleNextAgentWakeAction,
-    ScheduledGeocodingAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RunStoredQueryAction,
+    ScheduleNextAgentWakeAction,
+    ScheduledGeocodingAction,
     ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
@@ -4402,6 +4413,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     WorkQueueListPartitionsServerOperation,
     WorkQueueReplayDeadLetterServerOperation,
     WorkQueueValidateBindingsServerOperation,
+    AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
     ArtifactComplianceAuditServerOperation,
     ArtifactEvaluateAiFormulaServerOperation,
@@ -4447,6 +4459,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     SynthesizeArtifactFromSourcesServerOperation,
     TestingControlCanaryOperation,
     TestingCreateCanaryDraftOperation,
+    TestingGetBenchmarkLeaderboardOperation,
+    TestingGetCanaryReportOperation,
     WorkflowEnrollmentWorkHandler,
     DiagnosticRetentionScheduledJobDriver,
     DiagnosticsBuildBundleServerOperation,
@@ -4484,7 +4498,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1918;
+export const CLASS_REGISTRATIONS_COUNT = 1925;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

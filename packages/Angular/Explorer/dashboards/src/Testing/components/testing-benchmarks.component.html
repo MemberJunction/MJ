@@ -1,0 +1,364 @@
+@if (HideToolbar) {
+  <ng-container *ngTemplateOutlet="benchmarksBody"></ng-container>
+} @else {
+  <mj-page-layout class="benchmarks-page">
+    <mj-page-header
+      Title="Benchmarks"
+      Icon="fa-solid fa-ranking-star"
+      Subtitle="Compare AI configurations, models, and versions across benchmark definitions and suites">
+      <div actions>
+        @if (Definitions.length > 0) {
+          <select
+            class="bench-select"
+            aria-label="Select benchmark definition"
+            data-testid="benchmark-definition-select"
+            [ngModel]="SelectedBenchmarkId"
+            (ngModelChange)="OnSelectBenchmark($event)">
+            @for (def of Definitions; track def.Id) {
+              <option [value]="def.Id">{{ def.Name }} ({{ def.TargetCount }} targets)</option>
+            }
+          </select>
+        }
+        <button type="button" mjButton size="sm" variant="outline" (click)="OnToggleJsonLoader()">
+          <i class="fa-solid fa-file-code" aria-hidden="true"></i> Import JSON
+        </button>
+        <mj-refresh-button [Loading]="IsLoading || SuiteLoading" (Clicked)="OnRefresh()"></mj-refresh-button>
+      </div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="benchmarksBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
+
+<ng-template #benchmarksBody>
+  <div class="bench-container" data-testid="benchmarks-workspace">
+    <!-- Section Switcher -->
+    <div class="bench-toolbar">
+      <div class="bench-view-pills" role="tablist" aria-label="Benchmark views">
+        <button
+          type="button"
+          role="tab"
+          class="bench-pill"
+          [attr.aria-selected]="ActiveSection === 'leaderboard'"
+          [class.active]="ActiveSection === 'leaderboard'"
+          data-testid="benchmarks-leaderboard-tab"
+          (click)="SetSection('leaderboard')">
+          <i class="fa-solid fa-trophy" aria-hidden="true"></i> Leaderboard &amp; Heatmap
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="bench-pill"
+          [attr.aria-selected]="ActiveSection === 'suite-matrix'"
+          [class.active]="ActiveSection === 'suite-matrix'"
+          data-testid="benchmarks-suite-matrix-tab"
+          (click)="SetSection('suite-matrix')">
+          <i class="fa-solid fa-table-cells" aria-hidden="true"></i> Suite Matrix &amp; Pareto
+        </button>
+      </div>
+
+      @if (ActiveSection === 'leaderboard' && ActiveDefinition) {
+        <div class="bench-meta-summary">
+          <span class="bench-chip"><i class="fa-solid fa-layer-group" aria-hidden="true"></i> {{ ActiveDefinition.Name }}</span>
+          <span class="bench-chip">v{{ ActiveDefinition.Version }}</span>
+          @if (LeaderboardPayload?.latestMjVersion) {
+            <span class="bench-chip">MJ {{ LeaderboardPayload!.latestMjVersion }}</span>
+          }
+        </div>
+      }
+
+      @if (ActiveSection === 'suite-matrix') {
+        <div class="bench-suite-picker">
+          <label for="bench-suite-select">Suite:</label>
+          <select
+            id="bench-suite-select"
+            class="bench-select"
+            data-testid="benchmark-suite-select"
+            [ngModel]="SelectedSuiteId"
+            (ngModelChange)="OnSelectSuite($event)">
+            @for (suite of SuiteOptions; track suite.ID) {
+              <option [value]="suite.ID">{{ suite.Name }}</option>
+            }
+          </select>
+        </div>
+      }
+    </div>
+
+    @if (JsonLoaderOpen) {
+      <section class="bench-card bench-json-drawer">
+        <div class="bench-card-head">
+          <h3><i class="fa-solid fa-file-import" aria-hidden="true"></i> Import Offline Benchmark JSON</h3>
+          <button type="button" mjButton size="sm" variant="flat" (click)="OnToggleJsonLoader()">
+            <i class="fa-solid fa-times" aria-hidden="true"></i>
+          </button>
+        </div>
+        <textarea
+          class="bench-textarea"
+          rows="5"
+          placeholder="Paste benchmark latest.json or history.json payload..."
+          [(ngModel)]="JsonDraft">
+        </textarea>
+        <div class="bench-json-actions">
+          <button type="button" mjButton size="sm" variant="primary" (click)="OnApplyJsonPayload()">
+            Load Artifact
+          </button>
+        </div>
+        @if (JsonParseError) {
+          <mj-alert Variant="error" Size="sm" [Message]="JsonParseError"></mj-alert>
+        }
+      </section>
+    }
+
+    @if (LoadError) {
+      <mj-alert Variant="error" Size="sm" [Message]="LoadError"></mj-alert>
+    }
+    @if (LeaderboardWarning) {
+      <mj-alert Variant="warning" Size="sm" [Message]="LeaderboardWarning"></mj-alert>
+    }
+
+    <!-- ================================================================= -->
+    <!-- VIEW 1: Benchmark Leaderboard, Target Heatmap & Version Trendline -->
+    <!-- ================================================================= -->
+    @if (ActiveSection === 'leaderboard') {
+      @if (IsLoading) {
+        <div class="bench-loading"><mj-loading text="Loading benchmark leaderboard..."></mj-loading></div>
+      } @else if (SortedEntries.length === 0) {
+        <mj-empty-state
+          Icon="fa-solid fa-ranking-star"
+          Title="No benchmark runs recorded yet"
+          Message="Run a benchmark suite via the CLI or select a live suite in Suite Matrix & Pareto." />
+      } @else {
+        <!-- 1. Overall Sortable Leaderboard -->
+        <section class="bench-card">
+          <div class="bench-card-head">
+            <div>
+              <h3><i class="fa-solid fa-trophy" aria-hidden="true"></i> Overall Leaderboard</h3>
+              @if (ActiveDefinition?.Description) {
+                <p class="bench-subtitle">{{ ActiveDefinition!.Description }}</p>
+              }
+            </div>
+            <span class="bench-source-pill">
+              {{ DataSource === 'artifact' ? 'Verified Baseline Artifact' : 'Live Database Aggregation' }}
+            </span>
+          </div>
+
+          <div class="bench-table-wrap">
+            <table class="bench-table" data-testid="benchmark-leaderboard-table">
+              <thead>
+                <tr>
+                  <th class="sortable num" (click)="OnSort('rank')">#</th>
+                  <th class="sortable" (click)="OnSort('aiConfigurationName')">AI Configuration</th>
+                  <th class="sortable" (click)="OnSort('mjVersion')">Version</th>
+                  <th class="sortable num" (click)="OnSort('intelligenceIndex')">Intelligence</th>
+                  <th class="sortable num" (click)="OnSort('reliabilityPassK')">Pass^k</th>
+                  <th class="sortable num" (click)="OnSort('latencyP50Ms')">p50 Latency</th>
+                  <th class="sortable num" (click)="OnSort('latencyP95Ms')">p95 Latency</th>
+                  <th class="sortable num" (click)="OnSort('totalCostUsd')">Total Cost</th>
+                  <th class="sortable num" (click)="OnSort('valueScore')">Value</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (entry of SortedEntries; track entry.benchmarkRunId) {
+                  <tr>
+                    <td class="num rank-cell">{{ entry.rank > 0 ? entry.rank : '—' }}</td>
+                    <td>
+                      <div class="config-cell">
+                        <span class="config-name">{{ entry.aiConfigurationName }}</span>
+                        @if (entry.paretoOptimal) {
+                          <span class="pareto-badge">Pareto Optimal</span>
+                        }
+                      </div>
+                    </td>
+                    <td><code>{{ entry.mjVersion }}</code></td>
+                    <td class="num score-strong">{{ FormatMetric(entry.intelligenceIndex, 1) }}</td>
+                    <td class="num">{{ FormatMetric(entry.reliabilityPassK, 1, '%') }}</td>
+                    <td class="num">{{ FormatLatency(entry.latencyP50Ms) }}</td>
+                    <td class="num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
+                    <td class="num">{{ FormatCost(entry.totalCostUsd) }}</td>
+                    <td class="num">{{ FormatMetric(entry.valueScore, 1) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- 2. AI Configuration × Target Heatmap -->
+        <section class="bench-card">
+          <div class="bench-card-head">
+            <h3><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> AI Configuration × Target Heatmap</h3>
+            @if (PillarOptions.length > 0) {
+              <select
+                class="bench-select"
+                aria-label="Filter heatmap by pillar"
+                [ngModel]="SelectedPillar"
+                (ngModelChange)="OnSelectPillar($event)">
+                <option value="all">All Pillars ({{ HeatmapRows.length }} targets)</option>
+                @for (pillar of PillarOptions; track pillar.Id) {
+                  <option [value]="pillar.Id">{{ pillar.Name }}</option>
+                }
+              </select>
+            }
+          </div>
+          @if (HeatmapRows.length === 0) {
+            <p class="bench-empty-inline">Target-level scores appear once benchmark runs complete.</p>
+          } @else {
+            <div class="bench-table-wrap bench-heatmap-scroll">
+              <table class="bench-heatmap" data-testid="benchmark-heatmap-table">
+                <thead>
+                  <tr>
+                    <th>Target</th>
+                    <th>Kind</th>
+                    @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                      <th class="num">{{ cfg.Name }}</th>
+                    }
+                  </tr>
+                </thead>
+                <tbody>
+                  @for (row of HeatmapRows; track row.TargetId) {
+                    <tr>
+                      <td class="target-name">{{ row.TargetName }}</td>
+                      <td><span class="kind-pill">{{ row.Kind }}</span></td>
+                      @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                        <td class="heat-cell" [ngStyle]="HeatCellStyle(row.ScoresByConfig[cfg.Slug])">
+                          {{ row.ScoresByConfig[cfg.Slug] !== null ? row.ScoresByConfig[cfg.Slug]!.toFixed(1) : '—' }}
+                        </td>
+                      }
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          }
+        </section>
+
+        <!-- 3. Version Regression Trendline -->
+        <section class="bench-card">
+          <div class="bench-card-head">
+            <h3><i class="fa-solid fa-chart-line" aria-hidden="true"></i> Version Regression Trendline</h3>
+            <div class="bench-metric-toggle">
+              <button
+                type="button"
+                mjButton
+                size="sm"
+                [variant]="TrendMetric === 'intelligenceIndex' ? 'primary' : 'outline'"
+                (click)="SetTrendMetric('intelligenceIndex')">
+                Intelligence
+              </button>
+              <button
+                type="button"
+                mjButton
+                size="sm"
+                [variant]="TrendMetric === 'reliabilityPassK' ? 'primary' : 'outline'"
+                (click)="SetTrendMetric('reliabilityPassK')">
+                Pass^k
+              </button>
+            </div>
+          </div>
+          @if (TrendSeries.length === 0) {
+            <p class="bench-empty-inline">Add runs across versions to render the regression trendline.</p>
+          } @else {
+            <div class="bench-chart-wrap">
+              <svg
+                class="bench-chart"
+                data-testid="benchmark-trend-svg"
+                [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
+                role="img"
+                aria-label="Benchmark version regression trendline">
+                @for (tick of [0, 25, 50, 75, 100]; track tick) {
+                  <line
+                    class="bench-grid-line"
+                    [attr.x1]="ChartPadX"
+                    [attr.x2]="ChartWidth - ChartPadX"
+                    [attr.y1]="AxisTickY(tick)"
+                    [attr.y2]="AxisTickY(tick)">
+                  </line>
+                  <text class="bench-axis-label" [attr.x]="ChartPadX - 8" [attr.y]="AxisTickY(tick) + 4" text-anchor="end">
+                    {{ tick }}
+                  </text>
+                }
+                @for (version of TrendVersions; track version; let idx = $index) {
+                  <text class="bench-axis-label" [attr.x]="VersionTickX(idx)" [attr.y]="ChartHeight - 6" text-anchor="middle">
+                    {{ version }}
+                  </text>
+                }
+                @for (series of TrendSeries; track series.ConfigSlug) {
+                  <polyline
+                    class="bench-trend-line"
+                    [attr.stroke]="series.Color"
+                    [attr.points]="series.Polyline">
+                  </polyline>
+                  @for (point of series.Points; track point.Version) {
+                    <circle
+                      [attr.cx]="point.X"
+                      [attr.cy]="point.Y"
+                      r="5"
+                      [attr.fill]="series.Color">
+                      <title>{{ series.ConfigName }} · {{ point.Version }}: {{ point.Value.toFixed(1) }}</title>
+                    </circle>
+                  }
+                }
+              </svg>
+              <div class="bench-legend">
+                @for (series of TrendSeries; track series.ConfigSlug) {
+                  <span class="bench-legend-item">
+                    <span class="bench-legend-swatch" [style.background]="series.Color"></span>
+                    <span>{{ series.ConfigName }}</span>
+                  </span>
+                }
+              </div>
+            </div>
+          }
+        </section>
+      }
+    }
+
+    <!-- ================================================================= -->
+    <!-- VIEW 2: Suite-Scoped Matrix & Cost-vs-Accuracy Pareto Frontier    -->
+    <!-- ================================================================= -->
+    @if (ActiveSection === 'suite-matrix') {
+      @if (SuiteLoadError) {
+        <mj-alert Variant="error" Size="sm" [Message]="SuiteLoadError"></mj-alert>
+      }
+      @if (SuiteLoading) {
+        <div class="bench-loading"><mj-loading text="Loading suite runs and Pareto frontier..."></mj-loading></div>
+      } @else {
+        <section class="bench-card" data-testid="suite-pareto-section">
+          <div class="bench-card-head">
+            <div>
+              <h3><i class="fa-solid fa-chart-area" aria-hidden="true"></i> Cost vs. Accuracy Pareto Frontier — {{ SelectedSuiteName }}</h3>
+              <p class="bench-subtitle">Compares AI configurations &amp; versions strictly within this suite.</p>
+            </div>
+          </div>
+          <mj-pareto-frontier-widget
+            [Candidates]="ParetoCandidates"
+            [TrialsCount]="SuiteTrialsCount"
+            [SelectedPassK]="SelectedPassK"
+            (PassKChange)="OnPassKChange($event)">
+          </mj-pareto-frontier-widget>
+        </section>
+
+        <section class="bench-card" data-testid="suite-matrix-section">
+          <div class="bench-card-head">
+            <div>
+              <h3><i class="fa-solid fa-table-cells" aria-hidden="true"></i> Execution Matrix — {{ SelectedSuiteName }}</h3>
+              <p class="bench-subtitle">Per-test pass/fail outcomes across AI configurations and suite runs.</p>
+            </div>
+          </div>
+          <mj-test-results-matrix
+            [Data]="MatrixData"
+            [Loading]="SuiteLoading"
+            [ShowTags]="true"
+            [ShowPassRate]="true"
+            [ShowTrialMetrics]="true"
+            [SelectedPassK]="SelectedPassK"
+            (CellClick)="OnMatrixCellClick($event)"
+            (RowClick)="OnMatrixRowClick($event)"
+            (ColumnClick)="OnMatrixColumnClick($event)">
+          </mj-test-results-matrix>
+        </section>
+      }
+    }
+  </div>
+</ng-template>

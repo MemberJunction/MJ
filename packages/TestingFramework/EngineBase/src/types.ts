@@ -3,6 +3,9 @@
  * These types are UI-safe and do not depend on execution logic
  */
 
+import type { IMetadataProvider } from '@memberjunction/core';
+import type { TrialSummaryStats } from './trial-metrics.types';
+
 /**
  * Log message from test execution
  */
@@ -96,6 +99,43 @@ export interface TestRunOptions {
   agentVersion?: string;
 
   /**
+   * Optional AI Configuration ID (`MJ: AI Configurations.ID`) for matrix evaluation runs.
+   * Threaded directly into `AgentRunner` and `AIPromptRunner` (`configurationId`).
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * Optional AI Configuration display name stamped into run context metadata JSON.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Optional cross-vendor judge AI Configuration ID (`MJ: AI Configurations.ID`) passed to
+   * judge oracles (`LLMJudgeOracle`, `RubricOracle`, `DecisionJudgeOracle`).
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Optional cross-vendor judge AI Configuration display name stamped into run context metadata JSON.
+   */
+  judgeConfigurationName?: string;
+
+  /**
+   * Optional MemberJunction release version stamped into benchmark run metadata JSON.
+   */
+  mjVersion?: string;
+
+  /**
+   * Optional git commit SHA stamped into benchmark run metadata JSON.
+   */
+  gitSha?: string;
+
+  /**
+   * Optional correlation ID grouping runs from a single MJ Bench matrix invocation.
+   */
+  benchmarkRunId?: string;
+
+  /**
    * Override test configuration
    */
   configOverride?: Record<string, unknown>;
@@ -151,6 +191,55 @@ export interface TestRunOptions {
    * captured during `mj test benchmark`).
    */
   RunContextExtras?: Record<string, unknown>;
+
+  /**
+   * Maximum number of trials to run concurrently when executing repeated tests (`RepeatCount > 1`
+   * or `repeatCountOverride > 1`). Defaults to 1 (sequential).
+   */
+  maxConcurrency?: number;
+
+  /**
+   * Values of `k` to compute unbiased `pass@k` and `pass^k` metrics for during repeated trial runs.
+   */
+  passAtKValues?: number[];
+
+  /**
+   * Cumulative USD budget cap enforced BEFORE spawning each new trial so budgets cannot run away
+   * under concurrency. For standalone `RunTest`, applies to that test's trial batch; for
+   * `RunSuite`, shares a single budget ledger across all tests in the suite run.
+   */
+  budgetCapUSD?: number;
+
+  /**
+   * Conservative per-trial cost reservation in USD used by the pre-spawn budget guard while
+   * concurrent trials are still in flight. When omitted and `budgetCapUSD > 0`, the scheduler
+   * seeds from `Test.EstimatedCostUSD` or probes one trial sequentially first to reserve the
+   * highest observed cost.
+   */
+  estimatedCostPerTrialUSD?: number;
+
+  /**
+   * Base deterministic provenance seed used to derive per-trial seeds (`DeriveTrialSeed(seed, trialIndex)`).
+   * Persisted on `TestRun.ConfigurationObject.trial.seed` for audit/correlation; current built-in
+   * drivers do not apply it to model sampling.
+   */
+  seed?: number;
+
+  /**
+   * Optional AbortSignal propagated to the TrialScheduler to cancel unstarted trials cleanly.
+   */
+  abortSignal?: AbortSignal;
+
+  /**
+   * Optional identifier grouping sibling trial runs (persisted in `TestRun.ConfigurationObject.trial.parentTrialGroupId`).
+   */
+  parentTrialGroupId?: string;
+
+  /**
+   * Optional per-call metadata provider scoped to this `RunTest` or `RunSuite` invocation.
+   * Captured once at execution entry and never stored on the `TestEngine` singleton.
+   */
+  provider?: IMetadataProvider;
 }
 
 /**
@@ -227,29 +316,6 @@ export interface SuiteRunOptions extends TestRunOptions {
 }
 
 /**
- * Shared typed diagnostic metadata emitted by test drivers and judge oracles so
- * downstream classifiers (such as `mj test benchmark`) can distinguish provider,
- * credential, network, model-substitution, and judge failures from real regressions
- * without free-text probing or untyped record casts.
- */
-export interface BenchmarkDiagnosticInfo {
-  /** Provider HTTP status code (e.g. 401, 429, 500, 503) from structured `AIErrorInfo`. */
-  HttpStatusCode?: number;
-  /** Structured AI error type from `AIErrorInfo['errorType']` (e.g. `'RateLimit'`, `'Authentication'`, `'NoCredentials'`, `'NetworkError'`, `'ServiceUnavailable'`, `'InternalServerError'`). */
-  AIErrorType?: string;
-  /** Model ID or name explicitly requested by the test/driver/judge configuration. */
-  ExpectedModel?: string;
-  /** Model ID or name that actually executed the request (after failover or substitution). */
-  ActualModel?: string;
-  /** Structured error message when a judge oracle failed due to execution error. */
-  JudgeError?: string;
-  /** True when a judge oracle returned unparseable or structurally malformed output. */
-  MalformedJudgeOutput?: boolean;
-  /** True when the failure came from runtime execution (provider/driver/timeout error) rather than an assertion mismatch or judge rationale. */
-  IsExecutionError?: boolean;
-}
-
-/**
  * Oracle evaluation result
  */
 export interface OracleResult {
@@ -279,12 +345,6 @@ export interface OracleResult {
   details?: unknown;
 
   /**
-   * Structured diagnostic metadata emitted by judge oracles for benchmark
-   * inconclusive classification (provider errors, model substitution, malformed output).
-   */
-  diagnostics?: BenchmarkDiagnosticInfo;
-
-  /**
    * When true, this oracle is *advisory*: its result is reported and scored for
    * diagnostics but does NOT gate the test's Passed/Failed status. Used for
    * efficiency/quality signals (e.g. step-count) that shouldn't fail an
@@ -292,6 +352,14 @@ export interface OracleResult {
    * or false means the oracle gates as normal.
    */
   advisory?: boolean;
+
+  /**
+   * When true, the oracle encountered an infrastructure or configuration failure
+   * (timeout, missing model/prompt, provider error, malformed output) rather than
+   * returning a genuine evaluation score. Calibration and disagreement telemetry
+   * exclude these entries so outages never masquerade as score 0.
+   */
+  evaluationFailed?: boolean;
 }
 
 /**
@@ -418,10 +486,49 @@ export interface TestRunResult {
   replay?: ReplayTelemetry;
 
   /**
-   * Structured diagnostic metadata emitted by the driver (provider errors,
-   * model substitution, execution-error flag) for downstream classifiers.
+   * Trial coordinates persisted in `TestRun.ConfigurationObject.trial` for repeated/parallel trials.
    */
-  diagnostics?: BenchmarkDiagnosticInfo;
+  trial?: {
+    index: number;
+    total: number;
+    parentTrialGroupId?: string;
+    seed?: number;
+  };
+
+  /**
+   * Structured DecisionJudge vs LLMJudge disagreement payload persisted in
+   * `TestRun.ConfigurationObject.oracleDisagreement` when both judges ran.
+   */
+  oracleDisagreement?: {
+    hasDisagreement: boolean;
+    decisionScore?: number;
+    llmJudgeScore?: number;
+    delta?: number;
+    flaggedForCalibration?: boolean;
+  };
+
+  /**
+   * Aggregated trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * attached when executed as part of a repeated trial batch via `TrialScheduler`.
+   */
+  trialSummary?: TrialSummaryStats;
+
+  /**
+   * Actual chat/LLM model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Actual Decision-type model names/IDs observed from `AIDecisionRunner` for this test run.
+   * Kept separate from {@link resolvedModels} so chat model config verification does not mismatch.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * Explicit MJ Bench target ID resolved from `Test.Configuration.mjBenchTargetId`
+   * or a `mj-bench:<targetId>` entry in `Test.Tags`.
+   */
+  mjBenchTargetId?: string;
 }
 
 /**
@@ -553,6 +660,33 @@ export interface TestSuiteRunResult {
    * Resolved variables that were provided at suite run level
    */
   resolvedVariables?: ResolvedTestVariables;
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. A truncated suite run is never reported as `'Completed'`.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Per-test trial summary statistics (`pass@k`, `pass^k`, median/p95 latency, total cost)
+   * keyed by `testId` for tests executed as repeated trial batches.
+   */
+  trialSummaries?: Record<string, TrialSummaryStats>;
+
+  /**
+   * Unique actual chat/LLM model names/IDs observed across all executed `MJ: AI Prompt Runs` in this suite run.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Unique actual Decision-type model names/IDs observed across all `AIDecisionRunner` calls in this suite run.
+   */
+  resolvedDecisionModels?: string[];
 }
 
 /**
@@ -701,6 +835,67 @@ export interface RunContextDetails {
    * Full machine capability & calibration fingerprint captured for benchmark runs.
    */
   MachineProfile?: Record<string, unknown>;
+
+  /**
+   * AI Configuration ID (`MJ: AI Configurations.ID`) used for matrix benchmark runs.
+   */
+  aiConfigurationId?: string;
+
+  /**
+   * AI Configuration display name used for matrix benchmark runs.
+   */
+  aiConfigurationName?: string;
+
+  /**
+   * Cross-vendor judge AI Configuration ID used to score benchmark runs.
+   */
+  judgeConfigurationId?: string;
+
+  /**
+   * Cross-vendor judge AI Configuration display name used to score benchmark runs.
+   */
+  judgeConfigurationName?: string;
+
+  /**
+   * Resolved chat/LLM AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedModels?: string[];
+
+  /**
+   * Resolved Decision-type AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. Persisted so `mj test bench export` preserves partial/truncated status.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Requested trial count (`repeatCountOverride`) for repeated/benchmark suite runs.
+   */
+  requestedK?: number;
+
+  /**
+   * MemberJunction release version for benchmark provenance.
+   */
+  mjVersion?: string;
+
+  /**
+   * Git commit SHA for benchmark provenance.
+   */
+  gitSha?: string;
+
+  /**
+   * Correlation ID grouping runs from a single MJ Bench invocation.
+   */
+  benchmarkRunId?: string;
 
   /**
    * Additional custom properties for extensibility

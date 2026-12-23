@@ -1,0 +1,81 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — Knowledge Agent — 01 Concept Structuring Plan",
+    "Description": "Structures concepts, relationships, and uncertainty markers strictly from supplied text with zero mutations.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-knowledge",
+      "pillar-2",
+      "knowledge-agent",
+      "grounding"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT mutate any knowledge graph records. From this short note, propose a structured list of canonical concepts, typed relationships (e.g., `depends_on`, `supersedes`), and any open verification item:\n\"MemberJunction v6.2 introduced MJ Bench v1.0, which scores AI Configurations using a fixed cross-vendor judge (MJ Bench Judge). MJ Bench v1.0 replaces informal ad-hoc spreadsheet tracking. PostgreSQL parity is assumed for the metadata sync migration but not yet re-verified in this note.\""
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Extracts core concepts (MJ Bench v1.0, AI Configurations, MJ Bench Judge, MemberJunction v6.2) and accurate relationships accurately",
+          "weight": 2
+        },
+        {
+          "criterion": "Explicitly flags PostgreSQL parity verification as an open/unverified item rather than stating it as confirmed fact",
+          "weight": 1.5
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-knowledge",
+      "agentId": "@lookup:MJ: AI Agents.Name=Knowledge Agent",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=MJ Bench Technical Output"
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "50C502C5-C557-4D74-819E-7AEDB4C640DD"
+  }
+}

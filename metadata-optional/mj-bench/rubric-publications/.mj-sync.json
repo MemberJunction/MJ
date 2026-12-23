@@ -1,0 +1,12 @@
+{
+  "entity": "MJ: Rubric Versions",
+  "filePattern": "**/.*.json",
+  "overrides": [
+    {
+      "folder": "rubrics",
+      "fields": [
+        "Status"
+      ]
+    }
+  ]
+}

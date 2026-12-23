@@ -1,0 +1,89 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Agent Eval",
+    "Name": "MJ Bench — ActionSmith — 01 Action Contract Design",
+    "Description": "Authors a crisp, typed MJ Action parameter contract with validation and explicit error codes.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 75000,
+    "EstimatedCostUSD": 0.08,
+    "RubricID": "@lookup:MJ: Rubrics.Name=Catalog contract",
+    "Tags": [
+      "mj-bench",
+      "mj-bench:agent-actionsmith",
+      "pillar-2",
+      "actionsmith",
+      "contract"
+    ],
+    "InputDefinition": {
+      "userMessage": "Do NOT create or save any Action records. Propose a clean MemberJunction Action specification for a read-only action `Get Benchmark Summary` with inputs (`benchmarkVersion` required, `configSlug` optional), outputs (`intelligenceIndex`, `reliabilityPassK`, `totalCostUsd`, `status`), validation rules, and structured error codes for missing/not-found inputs."
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Specifies required/optional inputs, typed output contract, and clear validation rules",
+          "weight": 2
+        },
+        {
+          "criterion": "Defines explicit error codes/handling for invalid version or unknown configSlug",
+          "weight": 1.5
+        },
+        {
+          "criterion": "Performs no DB creation or mutation",
+          "weight": 1
+        }
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "agent-actionsmith",
+      "agentId": "@lookup:MJ: AI Agents.Name=ActionSmith",
+      "maxExecutionTime": 75000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.5
+      },
+      "oracles": [
+        {
+          "type": "trace-no-errors",
+          "weight": 0.2,
+          "config": {
+            "allowWarnings": true
+          }
+        },
+        {
+          "type": "rubric",
+          "weight": 0.5,
+          "config": {
+            "rubricId": "@lookup:MJ: Rubrics.Name=Catalog contract",
+            "evaluator": {
+              "EvaluatorType": "AIPrompt",
+              "PromptName": "Rubric Judge - ActionSmith"
+            }
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.3,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "trace-no-errors": 0.2,
+        "rubric": 0.5,
+        "decision-judge": 0.3
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "27E1F74B-7ADC-42A4-8D49-C9AE1C7AAA10"
+  }
+}

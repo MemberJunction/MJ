@@ -102,14 +102,6 @@ export default class TestBenchmark extends Command {
       description: 'Exclude this suite test from execution, by exact name. Repeatable.',
       multiple: true,
     }),
-    calibrate: Flags.integer({
-      description: 'Run the target N times with identical config to compute empirical variance calibration (scores scaled 0-100)',
-      min: 1,
-    }),
-    advisory: Flags.boolean({
-      description: 'Shadow/advisory gate mode: report regressions labeled [ADVISORY] while exiting 0',
-      default: false,
-    }),
   };
 
   async run(): Promise<void> {
@@ -146,8 +138,6 @@ export default class TestBenchmark extends Command {
         Var: flags.var,
         FilterTests: flags['filter-test'],
         ExcludeTests: flags['exclude-test'],
-        Calibrate: flags.calibrate,
-        Advisory: flags.advisory,
       });
     } catch (error) {
       this.error(error as Error);

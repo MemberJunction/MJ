@@ -1,4 +1,4 @@
-import type { AIErrorInfo, ScoreAnswer, ScoreQuestion } from '@memberjunction/ai';
+import type { ScoreAnswer, ScoreQuestion } from '@memberjunction/ai';
 import type { MJRubricEvaluationEntity } from '@memberjunction/core-entities';
 import type { RubricVersionSnapshot } from '@memberjunction/rubrics-base';
 import type { EvaluationAgentRunner } from './AgentRubricEvaluator.js';
@@ -93,31 +93,6 @@ export interface RubricPromptOutput {
     PromptRunID?: string | null;
     /** What the call cost, when the runner reports it. */
     Cost?: number | null;
-    /** Model ID that actually executed the prompt, when reported by the runner. */
-    ModelID?: string | null;
-    /** Model name that actually executed the prompt, when reported by the runner. */
-    ModelName?: string | null;
-}
-
-/**
- * Error thrown by {@link ProviderPromptService} / {@link ProviderDecisionService} when
- * an underlying AI prompt or decision call fails, carrying structured provider diagnostics.
- */
-export class RubricPromptExecutionError extends Error {
-    public readonly ErrorInfo?: AIErrorInfo;
-    public readonly ExpectedModel?: string;
-    public readonly ActualModel?: string;
-
-    public constructor(
-        message: string,
-        details?: { ErrorInfo?: AIErrorInfo; ExpectedModel?: string; ActualModel?: string },
-    ) {
-        super(message);
-        this.name = 'RubricPromptExecutionError';
-        this.ErrorInfo = details?.ErrorInfo;
-        this.ExpectedModel = details?.ExpectedModel;
-        this.ActualModel = details?.ActualModel;
-    }
 }
 
 /**

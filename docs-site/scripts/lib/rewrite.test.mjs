@@ -1,8 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { transformRepoMarkdown, buildFrontmatter, extractDescription } from './markdown.mjs';
 import { rewriteHtmlValue, rewriteLinkTarget, rewriteImageTarget } from './rewrite.mjs';
-import { compareReleasesDesc, guideSlug, labelFromSlug, packageSlug, relativeSiteLink, releaseSlug, releaseVersion, resolveRepoPath } from './site-map.mjs';
+import { compareReleasesDesc, guideSlug, labelFromSlug, packageSlug, relativeSiteLink, relativeStaticLink, releaseSlug, releaseVersion, resolveRepoPath } from './site-map.mjs';
+import { copyStaticGuideFiles, discoverNestedGuideAssets, discoverNestedGuideEntries, discoverStaticHtmlGuides } from './guides.mjs';
 
 const SHA = 'abc1234';
 
@@ -208,4 +212,212 @@ test('description falls back when a TL;DR heading has no content', () => {
   const source = ['# A release', '', '## TL;DR', '', '## Bug Fixes', '', 'Fallback paragraph.'].join('\n');
   const { description } = transformRepoMarkdown(source, makeCtx({ srcRepoPath: 'releases/v5.52.0.md' }));
   assert.equal(description, 'Fallback paragraph.');
+});
+
+test('relativeStaticLink produces base-agnostic paths without trailing slashes', () => {
+  assert.equal(
+    relativeStaticLink('guides/testing-framework', 'guides/testing-framework/assets/overview.png'),
+    'assets/overview.png'
+  );
+  assert.equal(
+    relativeStaticLink('guides/testing-framework/workbench-and-ui', 'guides/testing-framework/assets/overview.png'),
+    '../assets/overview.png'
+  );
+  assert.equal(
+    relativeStaticLink('guides', 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'),
+    'MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'
+  );
+  assert.equal(
+    relativeStaticLink('guides/caching-and-pubsub', 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html', 'sec-2'),
+    '../MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html#sec-2'
+  );
+  assert.equal(
+    relativeStaticLink('overview', 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'),
+    '../guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'
+  );
+});
+
+test('nested guide README.md -> index.md and sibling links rewrite cleanly', () => {
+  const ctx = makeCtx({
+    srcRepoPath: 'guides/testing-framework/README.md',
+    currentSlug: 'guides/testing-framework',
+    siteMap: new Map([
+      ['guides/README.md', 'guides'],
+      ['guides/testing-framework/README.md', 'guides/testing-framework'],
+      ['guides/testing-framework/workbench-and-ui.md', 'guides/testing-framework/workbench-and-ui'],
+      ['guides/testing-framework/agent-evals-and-mj-bench.md', 'guides/testing-framework/agent-evals-and-mj-bench'],
+    ]),
+  });
+  assert.equal(rewriteLinkTarget('./workbench-and-ui.md', ctx), 'workbench-and-ui/');
+  assert.equal(rewriteLinkTarget('agent-evals-and-mj-bench.md#mj-bench', ctx), 'agent-evals-and-mj-bench/#mj-bench');
+  assert.equal(rewriteLinkTarget('../README.md', ctx), '../');
+
+  const subCtx = {
+    ...ctx,
+    srcRepoPath: 'guides/testing-framework/workbench-and-ui.md',
+    currentSlug: 'guides/testing-framework/workbench-and-ui',
+  };
+  assert.equal(rewriteLinkTarget('./README.md', subCtx), '../');
+  assert.equal(rewriteLinkTarget('./agent-evals-and-mj-bench.md', subCtx), '../agent-evals-and-mj-bench/');
+  assert.equal(ctx.warnings.length, 0);
+});
+
+test('nested guide relative assets/*.png images rewrite to copied public static paths', () => {
+  const staticAssets = new Map([
+    ['guides/testing-framework/assets/workbench-overview.png', 'guides/testing-framework/assets/workbench-overview.png'],
+  ]);
+  const hubCtx = makeCtx({
+    srcRepoPath: 'guides/testing-framework/README.md',
+    currentSlug: 'guides/testing-framework',
+    staticAssets,
+  });
+  assert.equal(rewriteImageTarget('assets/workbench-overview.png', hubCtx), 'assets/workbench-overview.png');
+
+  const subCtx = makeCtx({
+    srcRepoPath: 'guides/testing-framework/workbench-and-ui.md',
+    currentSlug: 'guides/testing-framework/workbench-and-ui',
+    staticAssets,
+  });
+  assert.equal(rewriteImageTarget('./assets/workbench-overview.png', subCtx), '../assets/workbench-overview.png');
+
+  // With currentOut set (ingest mode for Astro content-collection assets), paths are relative to the .md file.
+  const astroSubCtx = makeCtx({
+    srcRepoPath: 'guides/testing-framework/workbench-and-ui.md',
+    currentSlug: 'guides/testing-framework/workbench-and-ui',
+    currentOut: 'guides/testing-framework/workbench-and-ui.md',
+    staticAssets,
+  });
+  assert.equal(rewriteImageTarget('assets/workbench-overview.png', astroSubCtx), 'assets/workbench-overview.png');
+  assert.equal(hubCtx.warnings.length, 0);
+  assert.equal(subCtx.warnings.length, 0);
+  assert.equal(astroSubCtx.warnings.length, 0);
+});
+
+test('missing local images become pending placeholders when fallbackMissingImages is enabled', () => {
+  const ctx = makeCtx({
+    srcRepoPath: 'guides/testing-framework/workbench-and-ui.md',
+    currentSlug: 'guides/testing-framework/workbench-and-ui',
+    currentOut: 'guides/testing-framework/workbench-and-ui.md',
+    fallbackMissingImages: true,
+  });
+  const { body } = transformRepoMarkdown('![Workbench Overview](assets/workbench-overview.png)', ctx);
+  assert.match(body, /Screenshot pending: Workbench Overview \(`assets\/workbench-overview\.png`\)/);
+  assert.doesNotMatch(body, /!\[/);
+  assert.equal(ctx.warnings.length, 1);
+});
+
+test('static HTML guide links rewrite without trailing slashes and preserve anchors', () => {
+  const staticFiles = new Map([
+    ['guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html', 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'],
+    ['guides/interactive/demo.html', 'guides/interactive/demo.html'],
+  ]);
+  const guidesCtx = makeCtx({
+    srcRepoPath: 'guides/README.md',
+    currentSlug: 'guides',
+    staticFiles,
+  });
+  assert.equal(
+    rewriteLinkTarget('./MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html', guidesCtx),
+    'MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'
+  );
+  assert.equal(
+    rewriteLinkTarget('./interactive/demo.html#svg-map', guidesCtx),
+    'interactive/demo.html#svg-map'
+  );
+
+  const flatCtx = makeCtx({
+    srcRepoPath: 'guides/CACHING_AND_PUBSUB_GUIDE.md',
+    currentSlug: 'guides/caching-and-pubsub',
+    staticFiles,
+  });
+  assert.equal(
+    rewriteLinkTarget('./MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html#tokens', flatCtx),
+    '../MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html#tokens'
+  );
+
+  const htmlBlock = rewriteHtmlValue('<a href="./MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html">UI</a>', flatCtx);
+  assert.equal(htmlBlock, '<a href="../MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html">UI</a>');
+  assert.equal(guidesCtx.warnings.length, 0);
+  assert.equal(flatCtx.warnings.length, 0);
+});
+
+test('discoverNestedGuideEntries, discoverNestedGuideAssets, discoverStaticHtmlGuides, and copyStaticGuideFiles', () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'mj-docs-guides-'));
+  try {
+    const guidesDir = path.join(tmp, 'guides');
+    const publicDir = path.join(tmp, 'public');
+    const write = (rel, content = '') => {
+      const full = path.join(tmp, rel);
+      mkdirSync(path.dirname(full), { recursive: true });
+      writeFileSync(full, content);
+    };
+
+    // Valid nested topic folder
+    write('guides/testing-framework/README.md', '# Testing Framework');
+    write('guides/testing-framework/workbench-and-ui.md', '# Workbench');
+    write('guides/testing-framework/assets/overview.png', 'PNGDATA');
+    write('guides/testing-framework/assets/.gitkeep', '');
+    write('guides/testing-framework/assets/README.md', 'placeholder');
+
+    // Excluded directories
+    write('guides/complete/DRAFT.md', '# Draft');
+    write('guides/complete/old.html', '<html></html>');
+    write('guides/images/foo.md', '# Should ignore');
+    write('guides/assets/bar.md', '# Should ignore');
+
+    // Standalone HTML guides
+    write('guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html', '<h1>Standalone</h1>');
+    write('guides/testing-framework/interactive.html', '<h1>Interactive</h1>');
+
+    const nested = discoverNestedGuideEntries(guidesDir);
+    assert.deepEqual(
+      nested.map((e) => ({ src: e.src, slug: e.slug, out: e.out, sidebarLabel: e.sidebarLabel, sidebarOrder: e.sidebarOrder })),
+      [
+        {
+          src: 'guides/testing-framework/README.md',
+          slug: 'guides/testing-framework',
+          out: 'guides/testing-framework/index.md',
+          sidebarLabel: 'Overview',
+          sidebarOrder: 0,
+        },
+        {
+          src: 'guides/testing-framework/workbench-and-ui.md',
+          slug: 'guides/testing-framework/workbench-and-ui',
+          out: 'guides/testing-framework/workbench-and-ui.md',
+          sidebarLabel: 'Workbench And UI',
+          sidebarOrder: undefined,
+        },
+      ]
+    );
+
+    const assets = discoverNestedGuideAssets(guidesDir);
+    assert.deepEqual(assets, [
+      {
+        src: 'guides/testing-framework/assets/overview.png',
+        publicPath: 'guides/testing-framework/assets/overview.png',
+      },
+    ]);
+
+    const htmls = discoverStaticHtmlGuides(guidesDir);
+    assert.deepEqual(htmls, [
+      {
+        src: 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html',
+        publicPath: 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html',
+      },
+      {
+        src: 'guides/testing-framework/interactive.html',
+        publicPath: 'guides/testing-framework/interactive.html',
+      },
+    ]);
+
+    const copied = copyStaticGuideFiles(tmp, publicDir, [...assets, ...htmls]);
+    assert.equal(copied, 3);
+    assert.equal(readFileSync(path.join(publicDir, 'guides/testing-framework/assets/overview.png'), 'utf8'), 'PNGDATA');
+    assert.equal(readFileSync(path.join(publicDir, 'guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html'), 'utf8'), '<h1>Standalone</h1>');
+    assert.equal(readFileSync(path.join(publicDir, 'guides/testing-framework/interactive.html'), 'utf8'), '<h1>Interactive</h1>');
+    assert.equal(existsSync(path.join(publicDir, 'guides/complete/old.html')), false);
+    assert.equal(existsSync(path.join(publicDir, 'guides/testing-framework/assets/.gitkeep')), false);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

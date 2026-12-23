@@ -1,227 +1,145 @@
 # @memberjunction/ng-testing
 
-Angular components, widgets, and services for building testing and evaluation interfaces within MemberJunction applications. This package provides a comprehensive UI toolkit for running tests, reviewing results, providing feedback, and visualizing evaluation data.
+Reusable Angular UI widgets, dialogs, models, and root services for MemberJunction's Testing & Evaluation Platform (`mjUILayer: "widgets"`). Powers the `7`-view Explorer Testing Workbench, entity forms (`MJ: Tests`, `MJ: Test Suites`, `MJ: Test Runs`, `MJ: Test Suite Runs`), and any custom MJ application embedding test execution, Run Tape inspection, Pareto frontiers, judge calibration, live canaries, or Harbor bundle previews.
 
-## Overview
+> **UI Layering:** As a Generic `widgets` package, `@memberjunction/ng-testing` never imports `@angular/router` or Explorer packages; host surfaces handle routing and navigation. See the **[UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)** and **[Testing Workbench & UI Tour](../../../../guides/testing-framework/workbench-and-ui.md)**.  
+> **Related Packages:** [TestingFramework Root](../../../TestingFramework/README.md) · [`@memberjunction/testing-engine-base`](../../../TestingFramework/EngineBase/README.md) · [`@memberjunction/ng-rubrics`](../rubrics/README.md) · [`@memberjunction/rubrics-base`](../../../Rubrics/Base/README.md)
 
-The `@memberjunction/ng-testing` package delivers a full suite of Angular components purpose-built for MemberJunction's testing framework. It includes dialog components for executing tests and collecting feedback, a collection of reusable widget components for displaying scores, statuses, costs, and evaluation data, and services that orchestrate test execution and manage evaluation preferences.
+---
+
+## Architecture
 
 ```mermaid
-graph TD
-    A[TestingModule] --> B[Dialog Components]
-    A --> C[Widget Components]
-    A --> D[Services]
+flowchart TD
+    MOD["TestingModule (@memberjunction/ng-testing)"]
+    DLG["Dialogs: TestRunDialogComponent, TestFeedbackDialogComponent, TestPromotionDialogComponent"]
+    CORE["Core Badges & Results: Status, Score, Cost, Eval Badge/Mode, Review Status, Execution Context, Rubric Result, Results Matrix"]
+    EVAL["Eval & Replay Widgets: RunTapeViewer, ReplayDiffTimeline, ParetoFrontierWidget, JudgeCalibrationWidget, EvalFlywheelWidget, EvalProposalReview, EvalArchitectQueueWidget"]
+    OPS["Canaries & Harbor: AICanaryPanel, CanaryHealthWidget, HarborImportPreview"]
+    SVC["Root Services: TestingDialogService, TestingExecutionService, EvaluationPreferencesService, CanaryPreferencesService"]
 
-    B --> B1[TestRunDialogComponent]
-    B --> B2[TestFeedbackDialogComponent]
-
-    C --> C1[TestStatusBadgeComponent]
-    C --> C2[ScoreIndicatorComponent]
-    C --> C3[CostDisplayComponent]
-    C --> C4[TestResultsMatrixComponent]
-    C --> C5[EvaluationBadgeComponent]
-    C --> C6[EvaluationModeToggleComponent]
-    C --> C7[ReviewStatusIndicatorComponent]
-    C --> C8[ExecutionContextComponent]
-
-    D --> D1[TestingDialogService]
-    D --> D2[TestingExecutionService]
-    D --> D3[EvaluationPreferencesService]
-
-    style A fill:#2d6a9f,stroke:#1a4971,color:#fff
-    style B fill:#7c5295,stroke:#563a6b,color:#fff
-    style C fill:#2d8659,stroke:#1a5c3a,color:#fff
-    style D fill:#b8762f,stroke:#8a5722,color:#fff
+    MOD --> DLG
+    MOD --> CORE
+    MOD --> EVAL
+    MOD --> OPS
+    SVC --> MOD
+    MOD --> EB["@memberjunction/testing-engine-base"]
+    MOD --> RUB["@memberjunction/ng-rubrics & @memberjunction/rubrics-base"]
 ```
 
-## Installation
-
-```bash
-npm install @memberjunction/ng-testing
-```
+---
 
 ## Usage
 
-### Import the Module
+Import `TestingModule` (which declares/imports and exports all `22` components) or import standalone components directly:
 
 ```typescript
+import { NgModule } from '@angular/core';
 import { TestingModule } from '@memberjunction/ng-testing';
 
 @NgModule({
-  imports: [
-    TestingModule,
-    // ... other imports
-  ]
+    imports: [TestingModule],
 })
-export class YourModule { }
+export class MyFeatureModule {}
 ```
 
-### Dialog Components
+> [!NOTE]
+> All four services (`TestingDialogService`, `TestingExecutionService`, `EvaluationPreferencesService`, `CanaryPreferencesService`) are `providedIn: 'root'`. Do **not** re-provide them in feature modules or you will create duplicate state instances.
 
-#### Test Run Dialog
+---
 
-Opens a dialog for executing and monitoring test runs:
+## Exported Components
 
-```html
-<mj-test-run-dialog
-  [visible]="showTestRunDialog"
-  [testSuiteId]="selectedSuiteId"
-  (dialogClosed)="onTestRunClosed($event)">
-</mj-test-run-dialog>
-```
+### Dialogs & Promotion
 
-#### Test Feedback Dialog
+| Component Class | Selector | Standalone | Purpose |
+|---|---|---|---|
+| `TestRunDialogComponent` | `app-test-run-dialog` | No (`TestingModule`) | Slide-in panel / dialog for launching and live-monitoring single tests or test suites. |
+| `TestFeedbackDialogComponent` | `mj-test-feedback-dialog` | No (`TestingModule`) | Collects human reviewer ratings (1–10), correctness verdict, and correction notes for `MJ: Test Run Feedbacks`. |
+| `TestPromotionDialogComponent` | `mj-test-promotion-dialog` | Yes | Previews and applies Run Tape promotion into a reusable `MJ: Tests` record (`Testing.PreviewPromotion` / `Testing.ApplyProposal`). |
 
-Collects user feedback on individual test results:
+### Core Status, Evaluation & Matrix Widgets
 
-```html
-<mj-test-feedback-dialog
-  [visible]="showFeedbackDialog"
-  [testRunId]="selectedTestRunId"
-  (feedbackSubmitted)="onFeedbackSubmitted($event)">
-</mj-test-feedback-dialog>
-```
+| Component Class | Selector | Standalone | Purpose |
+|---|---|---|---|
+| `TestStatusBadgeComponent` | `app-test-status-badge` | No (`TestingModule`) | Color-coded badge for test/suite run statuses (`Passed`, `Failed`, `Running`, `Error`, `Skipped`, etc.). |
+| `ScoreIndicatorComponent` | `app-score-indicator` | No (`TestingModule`) | Visual indicator for normalized test scores (null-safe for in-progress runs). |
+| `CostDisplayComponent` | `app-cost-display` | No (`TestingModule`) | Formats USD execution costs with sensible precision. |
+| `EvaluationBadgeComponent` | `app-evaluation-badge` | No (`TestingModule`) | Displays automated vs. human evaluation summary badges. |
+| `EvaluationModeToggleComponent` | `app-evaluation-mode-toggle` | No (`TestingModule`) | `Show: Status \| Human \| Auto` segmented toggle backed by `EvaluationPreferencesService`. |
+| `ReviewStatusIndicatorComponent` | `app-review-status-indicator` | No (`TestingModule`) | Shows pending/reviewed human feedback status for a run. |
+| `ExecutionContextComponent` | `mj-execution-context` | No (`TestingModule`) | Displays `RunContextDetails` (machine, user, environment, git metadata, context JSON). |
+| `TestResultsMatrixComponent` | `mj-test-results-matrix` | No (`TestingModule`) | Cross-run / cross-configuration test outcome matrix with filtering, sorting, and CSV export. |
+| `TestingRubricResultComponent` | `mj-testing-rubric-result` | Yes | Renders stored versioned rubric evaluation breakdowns for a test run using `@memberjunction/ng-rubrics`. |
 
-### Widget Components
+### Replay, Pareto, Calibration & Eval Architect Widgets
 
-#### Test Status Badge
+| Component Class | Selector | Standalone | Purpose |
+|---|---|---|---|
+| `RunTapeViewerComponent` | `mj-run-tape-viewer` | Yes | Deterministic step-by-step `RunTape` inspector with Proof Mode / PII Redacted toggle, fidelity pills, Diff/Raw JSON views, fork, and promote triggers. |
+| `ReplayDiffTimelineComponent` | `mj-replay-diff-timeline` | Yes | Side-by-side decision-fork timeline comparing original vs. forked step outputs with model/prompt/policy/skill overrides (`Testing.ForkDecision`). |
+| `ParetoFrontierWidgetComponent` | `mj-pareto-frontier-widget` | Yes | Interactive Cost vs. Accuracy (`pass@k`, optional 3D Latency) Pareto frontier scatter chart powered by `ComputeParetoFrontier`. |
+| `JudgeCalibrationWidgetComponent` | `mj-judge-calibration-widget` | Yes | Judge calibration summary (`Balanced Agreement`, Cohen's κ, Pearson *r*, Spearman *ρ*, `Mean \|Δ\|`, confusion matrix, threshold slider) and disagreement list. |
+| `EvalFlywheelWidgetComponent` | `mj-eval-flywheel-widget` | Yes | Configured-only pipeline pill bar and expandable summary breakdown for the Testing Overview. |
+| `EvalProposalReviewComponent` | `mj-eval-proposal-review` | Yes | Feature-gated right-side drawer for reviewing, approving, or rejecting `Eval Architect` draft proposals. |
+| `EvalArchitectQueueWidgetComponent` | `mj-eval-architect-queue-widget` | Yes | Compact overview queue card for pending `Eval Architect` proposals. |
 
-Displays a color-coded badge indicating test status (passed, failed, running, etc.):
+### Live Canaries & Harbor Widgets
 
-```html
-<mj-test-status-badge [status]="testResult.Status"></mj-test-status-badge>
-```
+| Component Class | Selector | Standalone | Purpose |
+|---|---|---|---|
+| `AICanaryPanelComponent` | `mj-ai-canary-panel` | Yes | Full production A/B canary monitor (`MJ: Split Tests`) with kill-switch status, lifecycle controls, SRM alerts, `Evaluated` vs. `Full Cohort` denominator toggle, Bayesian `P(B > A)`, and losing-run promotion. |
+| `CanaryHealthWidgetComponent` | `mj-canary-health-widget` | Yes | Compact live canary health card embedded in the Testing Overview. |
+| `HarborImportPreviewComponent` | `mj-harbor-import-preview` | Yes | Inert Contract C/S-1 Harbor bundle preview panel (`harbor-import-preview.adapter.ts`) displaying `taskDigestSha256`, sandbox policy, validation findings, files, target `MJ: Tests` mapping, and reward parser preview. |
 
-#### Score Indicator
+---
 
-Visual indicator for numeric scores with color gradients:
+## Services (`providedIn: 'root'`)
 
-```html
-<mj-score-indicator [score]="testResult.Score"></mj-score-indicator>
-```
-
-#### Cost Display
-
-Formats and displays execution cost data:
-
-```html
-<mj-cost-display [cost]="testResult.Cost"></mj-cost-display>
-```
-
-#### Test Results Matrix
-
-Grid display comparing test results across multiple suite runs:
-
-```html
-<mj-test-results-matrix
-  [matrixData]="matrixData"
-  (cellClicked)="onMatrixCellClicked($event)">
-</mj-test-results-matrix>
-```
-
-#### Evaluation Badge and Mode Toggle
-
-```html
-<mj-evaluation-badge [evaluationType]="'automated'"></mj-evaluation-badge>
-<mj-evaluation-mode-toggle
-  [mode]="currentMode"
-  (modeChanged)="onModeChanged($event)">
-</mj-evaluation-mode-toggle>
-```
-
-#### Review Status Indicator and Execution Context
-
-```html
-<mj-review-status-indicator [status]="reviewStatus"></mj-review-status-indicator>
-<mj-execution-context [context]="executionContext"></mj-execution-context>
-```
-
-### Services
-
-#### TestingDialogService
-
-Programmatically open testing dialogs:
+| Service | Key Methods | Purpose |
+|---|---|---|
+| `TestingDialogService` | `OpenAsPanel`, `ClosePanel`, `OpenTestPanel`, `OpenTestMonitor`, `OpenSuitePanel`, `OpenTestDialog`, `OpenSuiteDialog`, `OpenTestRunDialog` | Programmatically opens the test/suite runner panel or monitor. |
+| `TestingExecutionService` | `ExecuteTest`, `ExecuteSuite`, `RerunTest`, `DismissRun`, `GetActiveRun`, `RegisterRun`, `UpdateRunProgress`, `AddRunLog`, `CompleteRun` | Coordinates GraphQL test/suite execution and tracks live progress and logs. |
+| `EvaluationPreferencesService` | `Load`, `UpdateAll`, `Toggle`, `Reset` | Persists `Status` / `Human` / `Auto` display preferences via `UserInfoEngine` (`MJ: User Settings`). |
+| `CanaryPreferencesService` | `Load`, `Update`, `Reset` | Persists canary UI preferences (such as denominator policy) via `UserInfoEngine`. |
 
 ```typescript
-import { TestingDialogService } from '@memberjunction/ng-testing';
+import { inject } from '@angular/core';
+import {
+    TestingDialogService,
+    TestingExecutionService,
+    EvaluationPreferencesService,
+} from '@memberjunction/ng-testing';
 
-constructor(private testingDialog: TestingDialogService) {}
+// Open the runner panel for a specific test or suite
+const dialogService = inject(TestingDialogService);
+dialogService.OpenTestPanel(testId);
+dialogService.OpenSuitePanel(suiteId);
 
-openTestRun() {
-  this.testingDialog.openTestRunDialog(testSuiteId);
-}
+// Load persisted Status / Human / Auto evaluation display preferences
+const evalPrefs = inject(EvaluationPreferencesService);
+await evalPrefs.Load();
 ```
 
-#### TestingExecutionService
+---
 
-Manages test execution lifecycle:
+## Exported Models & Helpers
 
-```typescript
-import { TestingExecutionService } from '@memberjunction/ng-testing';
+- `testing.models.ts` — `TestTag`, `TagsHelper`, analytics data points (`TestRunDataPoint`, `TestAnalyticsSummary`, `TestRunComparison`, `TestAnalyticsFilter`), and matrix cell/row/column interfaces.
+- `evaluation.types.ts` — Evaluation mode display preferences and badge models.
+- `testing-rubrics.ts` — Rubric snapshot loaders and comparison helpers for test runs and suites.
+- `canary-stats.ts` — Canary statistical formatting, lift calculations, and denominator policy models.
+- `harbor-import-preview.adapter.ts` — Adapter translating `mj harbor import --json` payloads for `HarborImportPreviewComponent`.
 
-constructor(private testExecution: TestingExecutionService) {}
+---
 
-async runTests() {
-  const result = await this.testExecution.executeTestSuite(suiteId);
-}
-```
-
-#### EvaluationPreferencesService
-
-Manages user preferences for evaluation settings:
-
-```typescript
-import { EvaluationPreferencesService } from '@memberjunction/ng-testing';
-
-constructor(private evalPrefs: EvaluationPreferencesService) {}
-
-getPreferences() {
-  return this.evalPrefs.getPreferences();
-}
-```
-
-## Models and Types
-
-The package exports several TypeScript interfaces for working with test data:
-
-- **TestTag** -- Tag metadata applied to test runs with optional category and color
-- **TagsHelper** -- Utility class for parsing, serializing, and managing test tags
-- **TestRunDataPoint** -- Analytics data point for charting test run results
-- **TestAnalyticsSummary** -- Aggregated analytics for a time period
-- **TestRunComparison** -- Comparison data between two test suite runs
-- **TestAnalyticsFilter** -- Filter options for test analytics queries
-- **MatrixCellData / MatrixColumnData / MatrixRowData** -- Data structures for the test results matrix component
-
-## Dependencies
-
-### Runtime Dependencies
-
-| Package | Description |
-|---------|-------------|
-| `@memberjunction/core` | Core MemberJunction framework |
-| `@memberjunction/core-entities` | Entity type definitions |
-| `@memberjunction/global` | Global utilities and event system |
-| `@memberjunction/graphql-dataprovider` | GraphQL data access |
-| `@memberjunction/ng-base-types` | Base Angular component types |
-| `@memberjunction/ng-code-editor` | Code editor component |
-| `@memberjunction/ng-container-directives` | Layout directives |
-| `@memberjunction/ng-notifications` | Notification system |
-| `@memberjunction/ng-shared` | Shared Angular utilities |
-| `@memberjunction/testing-engine-base` | Testing engine core |
-| `@memberjunction/ng-ui-components` | MJ UI components |
-
-### Peer Dependencies
-
-- `@angular/common` ^21.x
-- `@angular/core` ^21.x
-- `@angular/forms` ^21.x
-- `@angular/platform-browser` ^21.x
-
-## Build
+## Build & Test
 
 ```bash
 cd packages/Angular/Generic/Testing
-npm run build
+pnpm run build
+pnpm test
+pnpm run test:types
 ```
 
 ## License

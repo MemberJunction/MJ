@@ -67,20 +67,4 @@ describe('TestBenchmark CLI command (mj test benchmark)', () => {
     expect(target).toBe('Core Perf Suite');
     expect(passedFlags.Compare).toBe(false);
   });
-
-  it('declares and forwards --calibrate and --advisory flags', async () => {
-    expect(TestBenchmark.flags.calibrate).toBeDefined();
-    expect(TestBenchmark.flags.advisory).toBeDefined();
-
-    const executeSpy = vi.spyOn(BenchmarkCommand.prototype, 'Execute').mockResolvedValue(undefined);
-    const config = new Config({ root: process.cwd() });
-    vi.spyOn(config, 'runHook').mockResolvedValue({ successes: [], failures: [] });
-
-    const cmd = new TestBenchmark(['Core Perf Suite', '--calibrate=5', '--advisory'], config);
-    await cmd.run();
-
-    const [, passedFlags] = executeSpy.mock.calls[0];
-    expect(passedFlags.Calibrate).toBe(5);
-    expect(passedFlags.Advisory).toBe(true);
-  });
 });
