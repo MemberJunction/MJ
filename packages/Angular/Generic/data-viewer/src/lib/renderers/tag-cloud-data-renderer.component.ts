@@ -21,6 +21,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [ColorMode]="MappedColorMode"
       [MaxItems]="Config.maxTags ?? 60"
       [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (AfterWordSelect)="OnWordSelected($event)">
     </mj-word-cloud>
   `,

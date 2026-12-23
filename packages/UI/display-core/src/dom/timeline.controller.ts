@@ -735,7 +735,7 @@ export class MJTimelineController extends BaseDisplayController<
   private renderTodayMarker(doc: Document): HTMLElement {
     const markerRow = CreateHtmlElement(doc, 'li', {
       class: 'mj-tl-today-row',
-      role: 'separator',
+      role: 'listitem',
       'aria-label': 'Today',
       'data-mj-timeline-today': 'true',
     });

@@ -1,3 +1,4 @@
+import { FlushLiveAnnouncements, GetLastLiveAnnouncement } from '@memberjunction/ui-primitives-core/core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
@@ -92,7 +93,9 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(el.querySelector('[role="toolbar"]')).not.toBeNull();
     expect(el.querySelector('[role="tablist"]')).not.toBeNull();
     expect(el.querySelector('[role="tabpanel"]')).not.toBeNull();
-    expect(el.querySelector('[aria-live="polite"]')).not.toBeNull();
+    expect(el.querySelector('[aria-live]')).toBeNull();
+    FlushLiveAnnouncements(document);
+    expect(document.getElementById('mj-live-announcer-polite') || GetLastLiveAnnouncement('polite', document) !== undefined).toBeTruthy();
     const tabs = el.querySelectorAll('[role="tab"]');
     expect(tabs.length).toBeGreaterThanOrEqual(4);
     expect(component.ActiveRendererInstance).toBeInstanceOf(GridDataRendererComponent);

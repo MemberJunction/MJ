@@ -409,7 +409,7 @@ export class MJHierarchyController extends BaseDisplayController<
 
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-hc-svg',
-      role: 'img',
+      role: 'group',
       'aria-label': `${this.ariaLabel} (${layout.Nodes.length} nodes)`,
     });
 

@@ -33,3 +33,20 @@ Pure `L1A` standalone Angular data grid built on **MIT `ag-grid-community`** (**
 - `ExpandRow`, `CollapseRow`, `ToggleRow`, `ExpandAll`, `CollapseAll`, `IsRowExpanded`
 - `SelectRows`, `ClearSelection`, `ScrollToRow`, `Refresh`, `ResetColumns`, `ExportTsv`
 - `GetState`, `ApplyState`
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **Root Role:** `region` · **Collection Role:** `grid` · **Item Role:** `row`
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown / ArrowLeft / ArrowRight` | Move focus between grid cells and headers |
+| `Home / End` | Jump to first or last cell in the current row (Ctrl+Home/End for grid edges) |
+| `PageUp / PageDown` | Scroll grid by one page of rows |
+| `Enter / F2` | Activate row or begin inline cell editing when editable |
+| `Space` | Toggle row selection checkbox or expand/collapse detail panel |
+| `Escape` | Cancel active cell edit or close column menu and restore focus |
+| `Column menu button` | Move column left/right or adjust column width via stepper |
+
+<!-- WIDGET_KEYBOARD_MAP:END -->

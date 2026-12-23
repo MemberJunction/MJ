@@ -357,7 +357,7 @@ export class MJGraphController extends BaseDisplayController<
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-graph-svg-canvas',
       viewBox: `0 0 ${CANVAS_W} ${CANVAS_H}`,
-      role: 'img',
+      role: 'group',
       'aria-label': `${this.ariaLabel} (${simNodes.length} nodes, ${simLinks.length} edges)`,
     });
     this.appendArrowheadDefs(doc, svg);

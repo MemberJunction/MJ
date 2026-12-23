@@ -30,3 +30,19 @@ Pure `L1A` standalone Angular card gallery wrapping `@memberjunction/display-cor
 ## Imperative API (`@ViewChild(MJCardGalleryComponent)`)
 
 `Refresh()`, `SelectCard()`, `SelectCards()`, `ClearSelection()`, `OpenCard()`, `TriggerCardAction()`, `FocusCard()`, `ScrollToCard()`, `GetState()`, `ApplyState()`.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **Root Role:** `region` · **Collection Role:** `list` · **Item Role:** `listitem`
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight` | Move focus horizontally across cards in the visual row |
+| `ArrowUp / ArrowDown` | Move focus vertically across visual card rows |
+| `Home / End` | Jump to first or last card in the gallery |
+| `Space` | Toggle card selection (when selection is enabled) |
+| `Enter` | Activate the focused card |
+| `Tab` | Move to sibling controls inside the card or exit the card collection |
+
+<!-- WIDGET_KEYBOARD_MAP:END -->

@@ -420,6 +420,38 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
     this.minHeight = value;
   }
 
+  
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
   @Input()
   public get AriaLabel(): string {
     return this.ariaLabel;
@@ -538,6 +570,9 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
 
     this.controller = new MJHierarchyController({
       AriaLabel: this.ariaLabel,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
       EmptyMessage: this.emptyMessage,
       Config: this.buildControllerConfig(),
@@ -905,6 +940,9 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
       Records: records,
       KeyField: 'ID',
       AriaLabel: this.ariaLabel,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
       KeyboardNavigation: this.keyboardNavigation,
       EmptyMessage: this.emptyMessage,
       Config: this.buildControllerConfig(),

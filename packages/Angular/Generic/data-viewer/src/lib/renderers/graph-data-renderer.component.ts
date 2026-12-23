@@ -27,6 +27,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [FocalNodeId]="Config.focusNodeId ?? undefined"
       [SelectedNodeId]="SelectedKeys.length > 0 ? SelectedKeys[0] : undefined"
       [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (BeforeNodeSelect)="OnBeforeNodeSelect($event)"
       (NodeSelected)="OnNodeSelected($event)">
     </mj-graph-view>

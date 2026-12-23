@@ -231,7 +231,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
   const title = rawTitle || cardKey;
 
   const effectiveVariant = variant ?? (layout === 'compact' ? 'compact' : 'card');
-  const card = CreateHtmlElement(doc, 'article', {
+  const card = CreateHtmlElement(doc, 'div', {
     class: `mj-card mj-card--${effectiveVariant}${isSelected ? ' is-selected' : ''}`,
     role: 'listitem',
     'aria-label': title,
@@ -299,7 +299,7 @@ export function RenderRecordCardDom(doc: Document, options: RenderRecordCardDomO
     }
 
     const headerContent = CreateHtmlElement(doc, 'div', { class: 'mj-card-header-content' });
-    const titleEl = CreateHtmlElement(doc, 'h4', { class: 'mj-card-title', 'data-mj-card-title': 'true', title });
+    const titleEl = CreateHtmlElement(doc, 'div', { class: 'mj-card-title', 'data-mj-card-title': 'true', title });
     appendHighlightedText(doc, titleEl, title, searchTerm);
     headerContent.appendChild(titleEl);
 

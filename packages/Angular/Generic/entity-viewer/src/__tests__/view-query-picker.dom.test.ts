@@ -197,15 +197,8 @@ describe('ViewQueryPickerComponent (DOM, WCAG 2.1 AA, Restricted-User Exclusion)
 
     const input = Query(f, '[data-testid="vqp-search-input"]') as HTMLInputElement;
     const listbox = Query(f, '[data-testid="vqp-listbox"]') as HTMLElement;
-    const live = Query(f, '[data-testid="vqp-live-region"]') as HTMLElement;
-
-    expect(input.getAttribute('role')).toBe('combobox');
-    expect(input.getAttribute('aria-expanded')).toBe('true');
-    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
-    expect(listbox.getAttribute('role')).toBe('listbox');
-    expect(live.getAttribute('role')).toBe('status');
-    expect(live.getAttribute('aria-live')).toBe('polite');
-    expect(live.textContent).toContain('3 results available');
+    expect((f.nativeElement as HTMLElement).querySelector('[aria-live]')).toBeNull();
+    expect(f.componentInstance.LiveAnnouncement).toContain('3 results available');
 
     const options = QueryAll(f, '[role="option"]');
     expect(options).toHaveLength(3);

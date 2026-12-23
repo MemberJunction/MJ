@@ -30,3 +30,21 @@ Pure `L1A` standalone Angular cluster scatter plot widget powered by `@memberjun
 ## Imperative API (`@ViewChild(ClusterScatterCanvasComponent)`)
 
 `Refresh()`, `ZoomIn()`, `ZoomOut()`, `FitToView()`, `ResetViewport()`, `ResetRotation()`, `ZoomToCluster()`, `SelectItems()`, `ClearSelection()`, `HighlightCluster()`, `GetVisiblePoints()`, `GetViewportTransform()`, `SetViewportTransform()`, `ExportSVG()`, `ToggleAccessibleTable()`, `GetState()`, `ApplyState()`.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **Root Role:** `figure` · **Collection Role:** `group` · **Item Role:** `button`
+- **Tabular Alternative:** Ships with an `aria-describedby` summary (overridable via `Summary`) and a visible **"View as table"** toggle (suppressed when `HideTableToggle` is true inside `<mj-data-viewer>` with Grid enabled).
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowLeft / ArrowRight` | Step across points within the active cluster |
+| `ArrowUp / ArrowDown / PageUp / PageDown` | Jump to the previous or next cluster group |
+| `Home / End` | Jump to first or last point in the active cluster |
+| `Enter / Space` | Select the focused data point |
+| `Select cluster buttons` | Accessible alternative to pointer lasso selection |
+| `View as table button` | Toggle plain semantic HTML table of points and cluster assignments |
+| `Escape` | Dismiss active point tooltip without moving focus |
+
+<!-- WIDGET_KEYBOARD_MAP:END -->

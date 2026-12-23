@@ -135,7 +135,39 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
         return this.formatter;
     }
 
-    @Input()
+    
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.SyncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.SyncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.SyncController();
+  }
+
+  @Input()
     public set AriaLabel(value: string | null | undefined) {
         this.ariaLabel = value ?? '';
         this.SyncController();
@@ -309,6 +341,9 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
                 showDataLabels: this.showDataLabels,
             },
             AriaLabel: this.AriaLabelText,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
             EmptyMessage: this._emptyMessage,
         });
     }
@@ -328,6 +363,9 @@ export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
                 showDataLabels: this.showDataLabels,
             },
             AriaLabel: this.AriaLabelText,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
             EmptyMessage: this._emptyMessage,
         });
         this.controller = ctrl;

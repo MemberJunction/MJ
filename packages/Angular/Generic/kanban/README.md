@@ -45,3 +45,20 @@ Pure `L1A` generic Kanban board component for Angular applications. Zero `@membe
 - `ExpandAll()` / `CollapseAll()` — expand or collapse all columns and swimlanes.
 - `Refresh()` — trigger change detection refresh.
 - `GetState()` / `ApplyState(state)` — serialize or restore selected IDs and collapse states.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **Root Role:** `region` · **Collection Role:** `list` · **Item Role:** `listitem`
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Move focus between cards inside the current column (or reorder while grabbed) |
+| `ArrowLeft / ArrowRight` | Move focus between columns (or target column while grabbed) |
+| `Home / End` | Jump to first or last card in the current column |
+| `Space (on Grab control)` | Pick up card for keyboard move; press Space again to drop into target column |
+| `Escape` | Cancel active keyboard drag or close Move-to-column menu and restore focus |
+| `Move to column control` | Single-step menu to move card to any column with identical BeforeCardMove validation |
+| `Enter` | Activate the focused card |
+
+<!-- WIDGET_KEYBOARD_MAP:END -->

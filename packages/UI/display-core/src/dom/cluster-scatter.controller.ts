@@ -252,7 +252,7 @@ export class MJClusterScatterController extends BaseDisplayController<
       class: 'mj-cluster-svg',
       viewBox: `0 0 ${SCATTER_W} ${SCATTER_H}`,
       preserveAspectRatio: 'xMidYMid meet',
-      role: 'img',
+      role: 'group',
       'aria-label': `${this.ariaLabel} (${visiblePts.length} points in ${visibleHulls.length} clusters)`,
     });
 

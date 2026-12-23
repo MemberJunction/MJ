@@ -258,7 +258,39 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
     @Input() public NodeTooltipTemplate?: TemplateRef<GraphNodeTemplateContext>;
 
     private _ariaLabel?: string;
-    @Input()
+    
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncControllerConfig();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncControllerConfig();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncControllerConfig();
+  }
+
+  @Input()
     public get AriaLabel(): string | undefined {
         return this._ariaLabel;
     }
@@ -673,6 +705,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
             Edges: this.toL1Edges(),
             Config: this.buildL1Config(),
             AriaLabel: this._ariaLabel || this._title,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
             KeyboardNavigation: this._keyboardNavigation,
             Slots: this.buildSlotHooks(),
         });
@@ -774,6 +809,9 @@ export class GraphViewComponent implements AfterViewInit, OnDestroy {
         this.controller.Update({
             Config: this.buildL1Config(),
             AriaLabel: this._ariaLabel || this._title,
+      ...(this._ariaLabelledBy !== undefined ? { AriaLabelledBy: this._ariaLabelledBy } : {}),
+      ...(this._summary !== undefined ? { Summary: this._summary } : {}),
+      HideTableToggle: this._hideTableToggle,
             KeyboardNavigation: this._keyboardNavigation,
             Slots: this.buildSlotHooks(),
         });

@@ -32,7 +32,8 @@ describe('ClusterScatterCanvasComponent (L1A pure containment over MJClusterScat
     expect(comp.Controller!.IsMounted).toBe(true);
     expect(comp.ClusterHulls.length).toBe(2);
     expect(query(fixture, '.mj-ng-l1-host [data-mj-cluster="true"]')).not.toBeNull();
-    expect(query(fixture, 'svg[role="img"]')).not.toBeNull();
+    expect(query(fixture, '[role="figure"]')).not.toBeNull();
+    expect(query(fixture, 'svg[role="group"]')).not.toBeNull();
     expect(query(fixture, 'table')).not.toBeNull();
     expect(queryAll(fixture, '[data-point-id]').length).toBe(4);
 

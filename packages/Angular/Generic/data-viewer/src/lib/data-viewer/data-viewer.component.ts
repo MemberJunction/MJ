@@ -19,7 +19,9 @@ import {
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { DOCUMENT } from '@angular/common';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import { AnnounceLive, type StructuralDocument } from '@memberjunction/ui-primitives-core/core';
 import {
   type BuiltInViewTypeName,
   type CompositeFilterDescriptor,
@@ -92,6 +94,7 @@ import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 })
 export class MJDataViewerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly doc = inject(DOCUMENT, { optional: true });
   private static nextInstanceId = 0;
   private static readonly searchReloadDebounceMs = 250; // 250ms typing debounce before reloading DataSource
 
@@ -267,6 +270,8 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Input() public ShowSearchBar = true;
   @Input() public AllowViewSwitch = true;
   @Input() public AriaLabel = 'Data viewer';
+  @Input() public AriaLabelledBy?: string;
+  @Input() public Summary?: string;
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -398,7 +403,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.requestedViewType = nextViewType;
     this.activeViewType = target;
     this.DelegatedFromTimeline = resolution.DelegatedFromTimelineGantt;
+    const focusedKey = this.captureActiveItemKey();
     this.mountOrSyncRenderer();
+    this.restoreActiveItemKey(focusedKey);
     this.AfterViewTypeSwitch.emit(
       new AfterViewTypeSwitchEventArgs(this, previous, target, resolution.DelegatedFromTimelineGantt),
     );
@@ -740,6 +747,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     ref.setInput('Loading', this.loading);
     ref.setInput('TotalRowCount', this.totalRowCount || this.RefinedData.length);
     ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
+    ref.setInput('AriaLabelledBy', this.AriaLabelledBy);
+    ref.setInput('Summary', this.Summary);
+    const gridAvailable = this.AvailableViewTypes.some((o) =>
+      DoViewTypeKeysMatch(o.ViewTypeName, 'Grid', this.viewTypes),
+    );
+    ref.setInput('HideTableToggle', gridAvailable);
   }
 
   private wireRendererOutputs(inst: IDataRenderer<unknown>): void {
@@ -815,7 +828,24 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.activeRendererKey = '';
   }
 
+  private captureActiveItemKey(): string | null {
+    const active = this.doc?.activeElement;
+    if (!active || typeof active.closest !== 'function') return null;
+    const keyed = active.closest('[data-mj-item-key]');
+    return keyed?.getAttribute('data-mj-item-key') ?? this.selectedKeys[0] ?? null;
+  }
+
+  private restoreActiveItemKey(key: string | null): void {
+    if (!key || !this.doc) return;
+    const escaped = key.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const target = this.doc.querySelector<HTMLElement>(`[data-mj-item-key="${escaped}"]`);
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
   private announce(message: string): void {
     this.LiveAnnouncement = message;
+    AnnounceLive(message, 'polite', (this.doc as unknown as StructuralDocument | null) ?? undefined);
   }
 }

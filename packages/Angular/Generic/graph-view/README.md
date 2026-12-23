@@ -108,3 +108,22 @@ Call these directly via `@ViewChild(GraphViewComponent)`:
 - Keyboard navigation on every node (`Tab`, `Arrow` keys to traverse, `Enter`/`Space` to select, `E` to expand 1-hop, `F` to focus N-hop neighborhood, `O` to open record, `Escape` to clear focus/selection) and edge (`Enter`/`Space`).
 - Screen-reader data tables summarizing all visible nodes and edges plus an `aria-live="polite"` status announcer.
 - Full `@media (prefers-reduced-motion: reduce)` support disabling animations and simulation pre-tick jitter.
+
+<!-- WIDGET_KEYBOARD_MAP:START -->
+## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
+
+- **Root Role:** `region` · **Collection Role:** `group` · **Item Role:** `button`
+- **Tabular Alternative:** Ships with an `aria-describedby` summary (overridable via `Summary`) and a visible **"View as table"** toggle (suppressed when `HideTableToggle` is true inside `<mj-data-viewer>` with Grid enabled).
+
+| Key / Control | Action |
+| --- | --- |
+| `ArrowUp / ArrowDown` | Cycle ordered neighbors and incident edges of the active node |
+| `Enter` | Travel along the highlighted edge to the target neighbor node |
+| `Backspace / Alt+ArrowLeft` | Return to the previously visited node in traversal history |
+| `E / ArrowRight` | Expand neighbors of the focused node |
+| `Home / End` | Jump to first or last node in deterministic node order |
+| `Pause / Resume layout button` | Stop or resume force-directed simulation (auto-stopped under prefers-reduced-motion) |
+| `Legend toggle buttons` | Filter node categories (aria-pressed) |
+| `View as table button` | Toggle plain semantic HTML table of nodes and edges |
+
+<!-- WIDGET_KEYBOARD_MAP:END -->

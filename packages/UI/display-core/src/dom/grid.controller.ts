@@ -180,6 +180,7 @@ const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
 const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander column width
 const EXPANDER_COLUMN_ID = '__mjExpand';
+/** Minimum column width (px) ensuring AG Grid column header label, sort icon, and focus outline remain legible. */
 const MIN_COLUMN_WIDTH_PX = 80;
 const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
 
@@ -1873,6 +1874,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       colspan: String(colSpan),
       class: 'mj-grid-detail-panel',
       'data-mj-slot': 'detail-row',
+      id: buildDetailRegionId(rowKey),
+      'aria-label': `Details for row ${rowKey}`,
     });
     const clean = this.StripDeniedFields(rec);
     if (this.gridSlots.RenderDetailRow) {

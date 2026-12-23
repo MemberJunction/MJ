@@ -264,7 +264,7 @@ export class MJWordCloudController extends BaseDisplayController<
 
     const stage = CreateHtmlElement(doc, 'div', {
       class: 'mj-wc-stage',
-      role: 'region',
+      role: 'group',
       'aria-label': this.ariaLabel,
     });
 
@@ -424,18 +424,22 @@ export class MJWordCloudController extends BaseDisplayController<
     stage.appendChild(svg);
     wrap.appendChild(stage);
 
-    wrap.appendChild(
-      BuildAccessibleDataTable(
-        doc,
-        `${this.ariaLabel} tag frequencies`,
-        ['Tag', 'Weight', 'Records', 'Share'],
-        projection.Items.map((i) => {
-          const pct = totalMentions > 0 ? `${((i.RecordCount / totalMentions) * PERCENT_SCALE).toFixed(1)}%` : '0.0%';
-          return [i.Tag, String(i.Weight), String(i.RecordCount), pct];
-        }),
-      ),
-    );
-    content.appendChild(wrap);
+    const rows = projection.Items.map((i) => {
+      const pct = totalMentions > 0 ? `${((i.RecordCount / totalMentions) * PERCENT_SCALE).toFixed(1)}%` : '0.0%';
+      return [i.Tag, String(i.Weight), String(i.RecordCount), pct];
+    });
+    const topTag = projection.Items[0];
+    const summaryText = `${this.ariaLabel}: ${projection.Items.length} tags ordered by weight descending${topTag ? `; top tag: ${topTag.Tag} (${topTag.Weight})` : ''}.`;
+
+    this.RenderVisualA11yHost(doc, content, {
+      SummaryText: summaryText,
+      TableCaption: `${this.ariaLabel} tag frequencies`,
+      Headers: ['Tag', 'Weight', 'Records', 'Share'],
+      Rows: rows,
+      RenderVisual: (visualHost) => {
+        visualHost.appendChild(wrap);
+      },
+    });
   }
 
   private renderHeader(

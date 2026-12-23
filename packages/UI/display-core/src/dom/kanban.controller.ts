@@ -287,7 +287,7 @@ export class MJKanbanController extends BaseDisplayController<
 
     const board = CreateHtmlElement(doc, 'div', {
       class: `mj-kb-shell${this.config.compactMode ? ' mj-kb-shell--compact' : ''}`,
-      role: 'region',
+      role: 'group',
       'aria-label': this.ariaLabel,
       'data-mj-kanban': 'true',
     });
@@ -472,7 +472,7 @@ export class MJKanbanController extends BaseDisplayController<
         class: `mj-kb-stage-dot${col.IsUnassigned ? ' is-hollow' : ''}`,
         'aria-hidden': 'true',
       }));
-      titleGroup.appendChild(CreateHtmlElement(doc, 'h3', { class: 'mj-kb-col-title', title: col.Label }, col.Label));
+      titleGroup.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-title', title: col.Label }, col.Label));
       topRow.appendChild(titleGroup);
 
       const actions = CreateHtmlElement(doc, 'div', { class: 'mj-kb-col-actions' });
@@ -662,7 +662,7 @@ export class MJKanbanController extends BaseDisplayController<
     const draggable = this.config.allowCardDrag !== false;
 
     const isGrabbed = this.grabbedCardId !== null && IdsEqual(this.grabbedCardId, cardId);
-    const card = CreateHtmlElement(doc, 'article', {
+    const card = CreateHtmlElement(doc, 'div', {
       class: `mj-kb-card${isSelected ? ' is-selected' : ''}`,
       role: 'listitem',
       'data-selected': String(isSelected),

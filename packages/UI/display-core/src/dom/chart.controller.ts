@@ -256,6 +256,10 @@ export class MJChartController extends BaseDisplayController<
 
   private syncMarkFocusability(): void {
     const interactive = this.hasPointClickAction();
+    const svgEl = this.contentElement?.querySelector('svg.mj-chart-svg');
+    if (svgEl) {
+      svgEl.setAttribute('role', interactive ? 'group' : 'img');
+    }
     if (interactive) {
       for (const mark of this.currentFocusMarks) {
         mark.removeAttribute('aria-hidden');
@@ -366,7 +370,7 @@ export class MJChartController extends BaseDisplayController<
       class: 'mj-chart-svg',
       viewBox: `0 0 ${width} ${height}`,
       preserveAspectRatio: 'xMidYMid meet',
-      role: 'img',
+      role: this.hasPointClickAction() ? 'group' : 'img',
       'aria-label': `${this.ariaLabel} (${this.chartVariant} chart)`,
     });
     svg.appendChild(CreateSvgElement(doc, 'title', undefined, `${this.ariaLabel} (${this.chartVariant})`));

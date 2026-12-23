@@ -8395,6 +8395,9 @@ importers:
       '@memberjunction/ng-word-cloud':
         specifier: 6.3.0-edge.6
         version: link:../word-cloud
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.6
+        version: link:../../../UI/primitives-core
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/viewing-core
@@ -19662,6 +19665,12 @@ importers:
         specifier: ^1.9.4
         version: 1.9.4
     devDependencies:
+      '@axe-core/playwright':
+        specifier: ^4.10.2
+        version: 4.12.1(playwright-core@1.58.1)
+      '@playwright/test':
+        specifier: ^1.58.1
+        version: 1.58.1
       '@types/d3':
         specifier: ^7.4.3
         version: 7.4.3
@@ -19671,6 +19680,12 @@ importers:
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
+      axe-core:
+        specifier: 4.11.1
+        version: 4.11.1
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10
@@ -19686,6 +19701,9 @@ importers:
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.6
         version: link:../display-core
+      '@memberjunction/ui-primitives-core':
+        specifier: 6.3.0-edge.6
+        version: link:../primitives-core
     devDependencies:
       '@testing-library/react':
         specifier: ^16.3.3
@@ -19699,6 +19717,9 @@ importers:
       '@types/react-dom':
         specifier: ^19.2.3
         version: 19.2.3(@types/react@19.2.13)
+      axe-core:
+        specifier: 4.11.1
+        version: 4.11.1
       jsdom:
         specifier: 26.1.0
         version: 26.1.0

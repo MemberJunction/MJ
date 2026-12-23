@@ -47,7 +47,7 @@ class CustomCardHostComponent {
 }
 
 describe('MJCardGalleryComponent (L1A Thin Containment over MJCardGalleryController)', () => {
-  it('mounts MJCardGalleryController, groups cards, applies layouts, and renders WCAG listbox/option roles', () => {
+  it('mounts MJCardGalleryController, groups cards, applies layouts, and renders WCAG list/listitem roles', () => {
     const fixture = TestBed.createComponent(MJCardGalleryComponent);
     const comp = fixture.componentInstance;
     comp.Schema = SCHEMA;
@@ -59,9 +59,9 @@ describe('MJCardGalleryComponent (L1A Thin Containment over MJCardGalleryControl
     expect(comp.Controller).toBeInstanceOf(MJCardGalleryController);
     const groups = fixture.nativeElement.querySelectorAll('.mj-card-group-title');
     expect(groups).toHaveLength(2);
-    const listbox = fixture.nativeElement.querySelector('[role="listbox"]');
-    expect(listbox).not.toBeNull();
-    expect(fixture.nativeElement.querySelectorAll('[role="option"]')).toHaveLength(3);
+    const list = fixture.nativeElement.querySelector('[role="list"]');
+    expect(list).not.toBeNull();
+    expect(fixture.nativeElement.querySelectorAll('[role="listitem"]')).toHaveLength(3);
 
     const ctrl = comp.Controller!;
     fixture.destroy();
@@ -76,7 +76,7 @@ describe('MJCardGalleryComponent (L1A Thin Containment over MJCardGalleryControl
     comp.SelectionMode = 'multiple';
     fixture.detectChanges();
 
-    const cards = Array.from(fixture.nativeElement.querySelectorAll('[role="option"]')) as HTMLElement[];
+    const cards = Array.from(fixture.nativeElement.querySelectorAll('[role="listitem"]')) as HTMLElement[];
     expect(cards).toHaveLength(3);
     expect(cards[0]!.getAttribute('tabindex')).toBe('0');
     expect(cards[1]!.getAttribute('tabindex')).toBe('-1');

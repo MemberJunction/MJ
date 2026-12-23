@@ -41,6 +41,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('bar') {
           <mj-bar-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [Orientation]="Config.orientation ?? 'vertical'"
@@ -53,6 +56,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('line') {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             StackMode="none"
@@ -66,6 +72,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('area') {
           <mj-area-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [Series]="Model.BarSeries"
             [StackMode]="Config.stacked ? 'stacked' : 'none'"
@@ -78,6 +87,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('pie') {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="0"
             [ShowPercentLabels]="Config.showDataLabels ?? true"
@@ -88,6 +100,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('donut') {
           <mj-donut-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Slices]="Model.DonutSlices"
             [InnerRadiusRatio]="Model.InnerRadiusRatio"
             [CenterLabel]="Model.CenterLabel"
@@ -100,6 +115,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('combo') {
           <mj-combo-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Categories]="Model.Categories"
             [BarSeries]="Model.BarSeries"
             [LineSeries]="Model.LineSeries"
@@ -112,6 +130,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
         @case ('scatter') {
           <mj-scatter-chart
             [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
             [Points]="Model.ScatterPoints"
             [Trendline]="Model.Trendline"
             [ShowTrendline]="Config.showTrendline ?? false"

@@ -72,6 +72,11 @@ export interface CommonDisplayWidgetProps extends DisplayWidgetHostProps {
   GetRecordKey?: (record: DisplayRecord, index: number) => string;
   SelectedKeys?: readonly string[];
   AriaLabel?: string;
+  AriaLabelledBy?: string;
+  Summary?: string;
+  HideTableToggle?: boolean;
+  Loading?: boolean;
+  ErrorMessage?: string | null;
   ClassName?: string;
   Style?: CSSProperties;
   Id?: string;

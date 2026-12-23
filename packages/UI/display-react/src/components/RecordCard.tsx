@@ -33,6 +33,7 @@ export interface RecordCardProps extends RecordCardHostProps {
   ClassName?: string;
   Style?: CSSProperties;
   AriaLabel?: string;
+  AriaLabelledBy?: string;
   RenderCardBody?: (record: DisplayRecord, template: CardTemplate | null) => ReactNode;
   RenderCardActions?: (record: DisplayRecord, recordKey: string) => ReactNode;
   OnActivate?: (record: DisplayRecord, recordKey: string) => void;
@@ -114,7 +115,10 @@ export function RecordCard(props: RecordCardProps) {
       },
     });
 
-    if (props.AriaLabel) {
+    if (props.AriaLabelledBy) {
+      cardEl.setAttribute('aria-labelledby', props.AriaLabelledBy);
+      cardEl.removeAttribute('aria-label');
+    } else if (props.AriaLabel) {
       cardEl.setAttribute('aria-label', props.AriaLabel);
     }
 
@@ -136,6 +140,7 @@ export function RecordCard(props: RecordCardProps) {
     props.Selected,
     props.ShowQuickActions,
     props.AriaLabel,
+    props.AriaLabelledBy,
     props.DeniedFields,
     hasCustomBody,
     hasCustomActions,

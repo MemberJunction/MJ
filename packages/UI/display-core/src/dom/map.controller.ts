@@ -585,7 +585,7 @@ export class MJMapController extends BaseDisplayController<
         this.ZoomOut();
       } else if (ke.key === 'Enter' || ke.key === 'm' || ke.key === 'M') {
         ke.preventDefault();
-        const pins = Array.from(mapHost.querySelectorAll<HTMLElement | SVGElement>('[data-pin-key]'));
+        const pins = Array.from((this.mapStageEl ?? mapHost).querySelectorAll<HTMLElement | SVGElement>('[data-pin-key]'));
         if (pins.length > 0) {
           SetRovingTabIndex(pins, 0);
           FocusElementWithClearance(pins[0]);
@@ -691,7 +691,7 @@ export class MJMapController extends BaseDisplayController<
 
     const icon = L.divIcon({
       className: 'mj-map-pin-icon',
-      html: `<button type="button" class="${pinClass}" data-pin-key="${escapedKey}" aria-label="${escapedAria}">${innerGlyph}</button>`,
+      html: `<button type="button" tabindex="-1" class="${pinClass}" data-pin-key="${escapedKey}" aria-label="${escapedAria}">${innerGlyph}</button>`,
       iconSize,
       iconAnchor: [iconSize[0] / 2, iconSize[1] / 2],
     });
@@ -744,13 +744,13 @@ export class MJMapController extends BaseDisplayController<
   private renderFallbackSvg(doc: Document, host: HTMLElement, pins: readonly MappedPin[]): void {
     this.clearDynamicListeners();
     host.textContent = '';
+    this.mapStageEl?.querySelector('[data-mj-map-marker-list="true"]')?.remove();
 
-    const fallback = CreateHtmlElement(doc, 'div', { class: 'mj-map-fallback', 'data-mj-map-fallback': 'true' });
     const svg = CreateSvgElement(doc, 'svg', {
       class: 'mj-map-fallback-svg',
       viewBox: `0 0 ${FALLBACK_SVG_W} ${FALLBACK_SVG_H}`,
-      role: 'img',
-      'aria-label': `${this.ariaLabel} (${pins.length} pins)`,
+      'aria-hidden': 'true',
+      focusable: 'false',
     });
     svg.appendChild(
       CreateSvgElement(doc, 'rect', {
@@ -762,33 +762,77 @@ export class MJMapController extends BaseDisplayController<
       }),
     );
 
-    for (const pin of pins) {
+    const markerList = CreateHtmlElement(doc, 'div', {
+      class: 'mj-map-marker-list mj-a11y-sr-only',
+      role: 'list',
+      'aria-label': `${this.ariaLabel} markers`,
+      'data-mj-map-marker-list': 'true',
+    });
+
+    const pinEls: HTMLElement[] = [];
+    pins.forEach((pin, idx) => {
       const x = ((pin.Lng + 180) / 360) * FALLBACK_SVG_W;
       const y = ((90 - pin.Lat) / 180) * FALLBACK_SVG_H;
-      const circle = CreateSvgElement(doc, 'circle', {
-        cx: String(Number(x.toFixed(2))),
-        cy: String(Number(y.toFixed(2))),
-        r: this.renderMode === 'heatmap' ? '14' : '6',
-        fill: 'var(--mj-display-map-pin-bg)',
-        ...(this.renderMode === 'heatmap' ? { 'fill-opacity': '0.35' } : {}),
-        'data-pin-key': pin.Key,
-        tabindex: '0',
-        role: 'button',
-        'aria-label': `${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`,
-      });
-      this.listenDynamic(circle, 'click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
-      this.listenDynamic(circle, 'keydown', (ev) => {
-        const key = (ev as KeyboardEvent).key;
-        if (key === 'Enter' || key === ' ') {
-          ev.preventDefault();
+      svg.appendChild(
+        CreateSvgElement(doc, 'circle', {
+          cx: String(Number(x.toFixed(2))),
+          cy: String(Number(y.toFixed(2))),
+          r: this.renderMode === 'heatmap' ? '14' : '6',
+          fill: 'var(--mj-display-map-pin-bg)',
+          ...(this.renderMode === 'heatmap' ? { 'fill-opacity': '0.35' } : {}),
+        }),
+      );
+
+      const li = CreateHtmlElement(doc, 'div', { role: 'listitem' });
+      const pinBtn = CreateHtmlElement(
+        doc,
+        'button',
+        {
+          type: 'button',
+          class: `mj-map-pin-btn${this.IsKeySelected(pin.Key) ? ' selected' : ''}`,
+          tabindex: '-1',
+          'data-pin-key': pin.Key,
+          'aria-label': `${pin.Label} (${pin.Lat.toFixed(2)}, ${pin.Lng.toFixed(2)})`,
+        },
+        pin.Label,
+      );
+      this.listenDynamic(pinBtn, 'click', () => this.SelectPin(pin.Key, pin.Lat, pin.Lng));
+      this.listenDynamic(pinBtn, 'keydown', (ev) => {
+        if (!this.keyboardNavigation) return;
+        const ke = ev as KeyboardEvent;
+        if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+          ke.preventDefault();
+          const next = (idx + 1) % pinEls.length;
+          SetRovingTabIndex(pinEls, next);
+          FocusElementWithClearance(pinEls[next]);
+        } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+          ke.preventDefault();
+          const prev = (idx - 1 + pinEls.length) % pinEls.length;
+          SetRovingTabIndex(pinEls, prev);
+          FocusElementWithClearance(pinEls[prev]);
+        } else if (ke.key === 'Enter') {
+          ke.preventDefault();
           this.SelectPin(pin.Key, pin.Lat, pin.Lng);
+          this.openMarkerPopup(doc, pin, pinBtn);
+        } else if (ke.key === ' ') {
+          ke.preventDefault();
+          this.SelectPin(pin.Key, pin.Lat, pin.Lng);
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          for (const el of pinEls) el.setAttribute('tabindex', '-1');
+          this.closeMarkerPopup(true);
+          this.Announce('Exited marker mode back to map viewport.');
         }
       });
-      svg.appendChild(circle);
-    }
+      pinEls.push(pinBtn);
+      li.appendChild(pinBtn);
+      markerList.appendChild(li);
+    });
 
-    fallback.appendChild(svg);
-    host.appendChild(fallback);
+    host.appendChild(svg);
+    if (this.mapStageEl) {
+      this.mapStageEl.appendChild(markerList);
+    }
   }
 
   private fitLeafletToPins(pins: readonly MappedPin[]): void {
@@ -867,7 +911,7 @@ export class MJMapController extends BaseDisplayController<
 
   private syncSelectedPinClasses(): void {
     if (!this.mapHostEl) return;
-    this.mapHostEl.querySelectorAll<HTMLElement>('[data-pin-key]').forEach((el) => {
+    (this.mapStageEl ?? this.mapHostEl).querySelectorAll<HTMLElement>('[data-pin-key]').forEach((el) => {
       const key = el.getAttribute('data-pin-key') ?? '';
       el.classList.toggle('selected', this.IsKeySelected(key));
     });

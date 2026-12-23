@@ -28,6 +28,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [GetRecordId]="RecordIdFn"
       [GetRecordName]="RecordNameFn"
       [AriaLabel]="AriaLabel"
+      [AriaLabelledBy]="AriaLabelledBy"
+      [Summary]="Summary"
+      [HideTableToggle]="HideTableToggle"
       (BeforeMarkerSelect)="OnBeforeMarkerSelect($event)"
       (AfterMarkerSelect)="OnAfterMarkerSelect($event)">
     </mj-map>
