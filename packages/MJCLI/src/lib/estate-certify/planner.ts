@@ -968,6 +968,7 @@ export function BuildEstateCertReceipt(
   overallStatus: EstateCertReceipt['OverallStatus'],
   manifestError?: string,
   verificationError?: string,
+  dryRun?: boolean,
 ): EstateCertReceipt {
   const receiptBySlug = new Map(layerReceipts.map((r) => [r.AppSlug, r]));
   const levelReceipts: EstateLayerReceipt[][] = (plan.Levels ?? [])
@@ -981,6 +982,7 @@ export function BuildEstateCertReceipt(
     Tier: plan.Tier,
     Dialects: [...plan.Dialects],
     OverallStatus: overallStatus,
+    DryRun: Boolean(dryRun),
     Concurrency: plan.Concurrency ?? DEFAULT_ESTATE_CONCURRENCY,
     ProvisioningSkipped: Boolean(plan.SkipProvision),
     UsedLayerOverrides: Boolean(plan.UsedLayerOverrides),

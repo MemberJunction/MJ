@@ -5078,4 +5078,130 @@ describe('mj test estate-certify planner and runner', () => {
     expect(await readFile(parentConfigPath, 'utf8')).toBe(originalParentConfig);
     expect(await readFile(childConfigPath, 'utf8')).toBe(originalChildConfig);
   });
+
+  it('emits explicit DryRun boolean covered by ReceiptHash for dry-run, live, and early-exit CLI receipts', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-dryrun-flag-'));
+    tempDirs.push(dir);
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: DEFAULT_ESTATE_DAG,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    const dryReceipt = await ExecuteEstateCertPlan(plan, { DryRun: true });
+    expect(dryReceipt.OverallStatus).toBe('planned');
+    expect(dryReceipt.DryRun).toBe(true);
+    const { ReceiptHash: dryHash, ...dryWithoutHash } = dryReceipt;
+    expect(ComputeReceiptHash(dryWithoutHash)).toBe(dryHash);
+    expect(ComputeReceiptHash({ ...dryWithoutHash, DryRun: false })).not.toBe(dryHash);
+
+    const liveReceipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      StepRunner: async () => ({ Status: 'passed', DurationMs: 1 }),
+    });
+    expect(liveReceipt.OverallStatus).toBe('passed');
+    expect(liveReceipt.DryRun).toBe(false);
+    const { ReceiptHash: liveHash, ...liveWithoutHash } = liveReceipt;
+    expect(ComputeReceiptHash(liveWithoutHash)).toBe(liveHash);
+
+    // Early-exit verification failure paths preserve DryRun boolean on disk
+    const config = await Config.load();
+    class BadRefGitCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return () => {
+          throw new Error('unknown revision');
+        };
+      }
+    }
+
+    const dryFailReceiptPath = join(dir, 'dry-fail-receipt.json');
+    const dryFailCmd = new BadRefGitCmd(
+      ['--ref=does-not-exist', '--dry-run', `--receipt-out=${dryFailReceiptPath}`],
+      config,
+    );
+    vi.spyOn(dryFailCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(dryFailCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(dryFailCmd.run()).rejects.toThrow('EXIT_1');
+    const dryFailDisk = JSON.parse(await readFile(dryFailReceiptPath, 'utf8'));
+    expect(dryFailDisk.OverallStatus).toBe('failed');
+    expect(dryFailDisk.DryRun).toBe(true);
+
+    const liveFailReceiptPath = join(dir, 'live-fail-receipt.json');
+    const liveFailCmd = new BadRefGitCmd(
+      ['--ref=does-not-exist', `--receipt-out=${liveFailReceiptPath}`],
+      config,
+    );
+    vi.spyOn(liveFailCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(liveFailCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(liveFailCmd.run()).rejects.toThrow('EXIT_1');
+    const liveFailDisk = JSON.parse(await readFile(liveFailReceiptPath, 'utf8'));
+    expect(liveFailDisk.OverallStatus).toBe('failed');
+    expect(liveFailDisk.DryRun).toBe(false);
+  });
+
+  it('skips missing ENOENT layer manifests during --dry-run --manifest-out while still failing on malformed JSON', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-dryrun-manifest-'));
+    tempDirs.push(dir);
+    const missingManifestPath = join(dir, 'not-seeded-yet.json');
+    const manifestOutPath = join(dir, 'out-world-manifest.json');
+    const receiptPath = join(dir, 'dry-receipt.json');
+    const stderrWriteSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+    try {
+      const plan = BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            {
+              AppSlug: 'core-mj',
+              Layer: 0,
+              DependsOn: [],
+              SuiteNames: ['Integration Tests — Deterministic'],
+              WorldManifestPath: missingManifestPath,
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      });
+
+      const receipt = await ExecuteEstateCertPlan(plan, {
+        DryRun: true,
+        ManifestOutPath: manifestOutPath,
+        ReceiptOutPath: receiptPath,
+      });
+
+      expect(receipt.OverallStatus).toBe('planned');
+      expect(receipt.DryRun).toBe(true);
+      expect(receipt.ManifestError).toBeUndefined();
+      expect(existsSync(manifestOutPath)).toBe(false);
+      expect(stderrWriteSpy).toHaveBeenCalledWith(expect.stringContaining('Skipping world-manifest write'));
+
+      // Non-ENOENT errors (e.g., malformed JSON when a manifest exists) must still fail clearly
+      const malformedPath = join(dir, 'malformed-manifest.json');
+      await writeFile(malformedPath, '{ not valid json', 'utf8');
+      const badReceipt = await ExecuteEstateCertPlan(plan, {
+        DryRun: true,
+        ManifestOutPath: manifestOutPath,
+        LayerManifestPaths: { 'core-mj': malformedPath },
+      });
+      expect(badReceipt.OverallStatus).toBe('failed');
+      expect(badReceipt.DryRun).toBe(true);
+      expect(badReceipt.ManifestError).toContain('Failed to parse WorldManifest JSON');
+    } finally {
+      stderrWriteSpy.mockRestore();
+    }
+  });
 });

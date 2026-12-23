@@ -779,10 +779,19 @@ async function loadAndVerifyLayerManifest(
   return manifest;
 }
 
+function isEnoentError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as NodeJS.ErrnoException).code === 'ENOENT'
+  );
+}
+
 async function composeManifestFromPlan(
   plan: EstateCertPlan,
   layerManifestPaths?: Readonly<Record<string, string>>,
-): Promise<WorldManifest> {
+  dryRun = false,
+): Promise<WorldManifest | undefined> {
   if (plan.Layers.length === 0) {
     return {
       SchemaVersion: WORLD_MANIFEST_SCHEMA_VERSION,
@@ -806,10 +815,20 @@ async function composeManifestFromPlan(
   for (const layer of plan.Layers) {
     const manifestPath = layerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
     if (manifestPath) {
-      manifests.push(await loadAndVerifyLayerManifest(manifestPath, layer));
-    } else {
+      try {
+        manifests.push(await loadAndVerifyLayerManifest(manifestPath, layer));
+      } catch (error) {
+        if (dryRun && isEnoentError(error)) {
+          continue;
+        }
+        throw error;
+      }
+    } else if (!dryRun) {
       manifests.push(buildEmptyLayerManifest(plan, layer));
     }
+  }
+  if (manifests.length === 0) {
+    return undefined;
   }
   return ComposeWorldManifests(manifests);
 }
@@ -1344,6 +1363,8 @@ export async function ExecuteEstateCertPlan(
       computeUiRegressionStatus([], options.DryRun),
       'failed',
       collisionError,
+      undefined,
+      options.DryRun,
     );
     if (options.ReceiptOutPath) {
       await writeJsonFile(options.ReceiptOutPath, failedReceipt);
@@ -1430,8 +1451,14 @@ export async function ExecuteEstateCertPlan(
 
   if (options.DryRun && options.ManifestOutPath) {
     try {
-      const manifest = await composeManifestFromPlan(plan, options.LayerManifestPaths);
-      await WriteWorldManifestFile(options.ManifestOutPath, manifest);
+      const manifest = await composeManifestFromPlan(plan, options.LayerManifestPaths, true);
+      if (manifest) {
+        await WriteWorldManifestFile(options.ManifestOutPath, manifest);
+      } else {
+        process.stderr.write(
+          `Note: Skipping world-manifest write to '${options.ManifestOutPath}' during --dry-run because no layer manifests exist yet (world-seed steps have not executed).\n`,
+        );
+      }
     } catch (error) {
       manifestError = error instanceof Error ? error.message : String(error);
       overallStatus = 'failed';
@@ -1451,6 +1478,8 @@ export async function ExecuteEstateCertPlan(
     computeUiRegressionStatus(layerReceipts, options.DryRun),
     overallStatus,
     manifestError,
+    undefined,
+    options.DryRun,
   );
   if (options.ReceiptOutPath) {
     await writeJsonFile(options.ReceiptOutPath, receipt);

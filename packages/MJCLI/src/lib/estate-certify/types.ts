@@ -211,6 +211,8 @@ export interface EstateCertReceipt {
   Tier: EstateTier;
   Dialects: EstateDialect[];
   OverallStatus: 'passed' | 'failed' | 'planned';
+  /** True when produced by a `--dry-run` invocation (always emitted by `BuildEstateCertReceipt`). */
+  DryRun?: boolean;
   /** Maximum number of independent apps permitted concurrently within a topological level. */
   Concurrency: number;
   /** Explicit flag indicating `--skip-provision` was used (false for clean-room certification). */

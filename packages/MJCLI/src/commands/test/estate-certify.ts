@@ -377,7 +377,7 @@ export default class TestEstateCertify extends Command {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const failedPlan = makeFailedPlan(flags.ref);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
@@ -388,7 +388,7 @@ export default class TestEstateCertify extends Command {
 
     if (verification.ErrorMessage) {
       const failedPlan = makeFailedPlan(verification.GitSha);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, verification.ErrorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
@@ -410,7 +410,7 @@ export default class TestEstateCertify extends Command {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const failedPlan = makeFailedPlan(verification.GitSha);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
@@ -428,6 +428,7 @@ export default class TestEstateCertify extends Command {
         'failed',
         undefined,
         layerVerification.ErrorMessage,
+        dryRun,
       );
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
@@ -458,7 +459,7 @@ export default class TestEstateCertify extends Command {
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       const failedPlan = makeFailedPlan(verification.GitSha);
-      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage, dryRun);
       if (flags['receipt-out']) {
         await writeReceiptFile(flags['receipt-out'], failedReceipt);
       }
