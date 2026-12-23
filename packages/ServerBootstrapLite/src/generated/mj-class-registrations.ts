@@ -1520,7 +1520,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1639,6 +1639,7 @@ import {
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
+    MJQueryPermissionEntityServer,
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
@@ -3384,6 +3385,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
+    MJQueryPermissionEntityServer,
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
@@ -3485,11 +3487,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateUserViewAction,
     Create_Conversation_Record_Action,
     DataMapperAction,
-    DelayAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    DelayAction,
     DeleteDirectoryAction,
     DeleteObjectAction,
     DeleteRecordAction,
@@ -3689,11 +3691,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RubricCalibrationTestDriver,
     TestingInspectEvidenceServerOperation,
     DecisionFeaturePipelineDriver,
-    FeaturePipelineGoldenSetDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    FeaturePipelineGoldenSetDriver,
     LLMFeaturePipelineDriver,
     StewardFeaturePipelineVersionAction,
     DraftEvaluationProtocolAction,
@@ -3787,7 +3789,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1674;
+export const CLASS_REGISTRATIONS_COUNT = 1675;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

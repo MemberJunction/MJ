@@ -16,7 +16,7 @@
 import type { RequestHandler, ErrorRequestHandler, Application } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import type { GraphQLSchema } from 'graphql';
-import type { RunViewParams, UserInfo, BaseEntity, RunViewResult } from '@memberjunction/core';
+import { RegisterDataHook, type RunViewParams, type RunQueryParams, type UserInfo, type BaseEntity, type RunViewResult, type RunQueryResult } from '@memberjunction/core';
 
 /**
  * What the server hands each middleware at startup.
@@ -154,10 +154,49 @@ export abstract class BaseServerMiddleware {
     }
 
     /**
+     * Hook that runs before a RunQuery / RunQueries / RunQueriesWithCacheCheck operation.
+     * Can validate caller/tenant access, strip privileged parameters, or stamp `params.ServerParameters`
+     * before cache lookup and SQL execution. Throw to refuse the query.
+     */
+    PreRunQuery(params: RunQueryParams, contextUser: UserInfo | undefined): RunQueryParams | Promise<RunQueryParams> {
+        return params;
+    }
+
+    /**
+     * Hook that runs after a RunQuery / RunQueries / RunQueriesWithCacheCheck operation completes.
+     * Can mask, filter, or audit query results before returning to the caller.
+     *
+     * ⚠️ On cache hits, `results.Results` and its rows may be FROZEN shared cache state —
+     * never mutate rows in place; return a new result or reassign `results.Results` with copies.
+     */
+    PostRunQuery(params: RunQueryParams, results: RunQueryResult, contextUser: UserInfo | undefined): RunQueryResult | Promise<RunQueryResult> {
+        return results;
+    }
+
+    /**
      * Hook that runs before a Save operation on a BaseEntity.
      * Return true to allow, false to reject silently, or a string to reject with that error message.
      */
     PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {
         return true;
     }
+}
+
+/**
+ * Registers a {@link BaseServerMiddleware} instance's data hooks into the global MJCore hook store.
+ *
+ * `PreRunQuery` and `PostRunQuery` are registered ONLY when overridden on the subclass so
+ * middlewares relying on the default pass-through never defeat zero-hook fast paths or
+ * `RunQueriesWithCacheCheck` `'current'` smart-cache responses.
+ */
+export function RegisterMiddlewareDataHooks(mw: BaseServerMiddleware): void {
+    RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
+    RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
+    if (mw.PreRunQuery !== BaseServerMiddleware.prototype.PreRunQuery) {
+        RegisterDataHook('PreRunQuery', mw.PreRunQuery.bind(mw));
+    }
+    if (mw.PostRunQuery !== BaseServerMiddleware.prototype.PostRunQuery) {
+        RegisterDataHook('PostRunQuery', mw.PostRunQuery.bind(mw));
+    }
+    RegisterDataHook('PreSave', mw.PreSave.bind(mw));
 }

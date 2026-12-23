@@ -20,6 +20,7 @@ import type {
     MJDashboardEntity,
     MJQueryEntity,
     MJQueryParameterEntity,
+    MJQueryPermissionEntity,
     MJQuerySQLEntity,
     MJUserViewEntity
 } from '../generated/entity_subclasses';
@@ -38,7 +39,7 @@ export type ApprovalState = 'Current' | 'NotApproved' | 'Stale';
  * A query's material fields on its own row: what decides what it runs. The fingerprint covers
  * these with the query's dialect and parameter rows.
  */
-export const QUERY_DEFINITION_FIELD_NAMES = ['SQL', 'UsesTemplate', 'ExternalDataSourceID'] as const;
+export const QUERY_DEFINITION_FIELD_NAMES = ['SQL', 'UsesTemplate', 'ExternalDataSourceID', 'SecurityMode'] as const;
 
 /**
  * A query's fields that decide what other queries compose when they reference it. Composition
@@ -51,12 +52,25 @@ export const QUERY_DEFINITION_FIELD_NAMES = ['SQL', 'UsesTemplate', 'ExternalDat
 export const QUERY_COMPOSITION_FIELD_NAMES = ['Name', 'CategoryID', 'Reusable'] as const;
 
 /** A query's material fields. */
-export type QueryDefinitionFields = Pick<MJQueryEntity, typeof QUERY_DEFINITION_FIELD_NAMES[number]>;
+export type QueryDefinitionFields = Pick<MJQueryEntity, 'SQL' | 'UsesTemplate' | 'ExternalDataSourceID'> & {
+    /**
+     * Execution security context (`'Invoker'` default or `'Definer'` opt-in).
+     * Hashed only when `'Definer'` so existing `'Invoker'` query fingerprints remain byte-for-byte
+     * identical while any switch between `'Invoker'` and `'Definer'` invalidates prior approval.
+     */
+    SecurityMode?: MJQueryEntity['SecurityMode'] | null;
+};
 
-/** A query's child rows that are part of its definition: dialect variants and the parameter contract. */
+/** A query's child rows that are part of its definition: dialect variants, parameter contract, and (for Definer mode) role permissions. */
 export interface QueryDefinitionRows {
     SQLs: ReadonlyArray<Pick<MJQuerySQLEntity, 'SQLDialectID' | 'SQL'>>;
     Parameters: ReadonlyArray<Pick<MJQueryParameterEntity, 'Name' | 'Type' | 'IsRequired' | 'ValidationFilters' | 'IsServerSet'>>;
+    /**
+     * Role permissions granted on this query. Hashed ONLY when `query.SecurityMode === 'Definer'`
+     * so existing `'Invoker'` query fingerprints stay byte-for-byte unchanged while any role-list
+     * tampering on a `'Definer'` query invalidates its approval fingerprint.
+     */
+    Permissions?: ReadonlyArray<Pick<MJQueryPermissionEntity, 'RoleID'>>;
 }
 
 /** A user view's material fields: what decides which rows it returns. */
@@ -154,12 +168,23 @@ export async function ComputeQueryFingerprintAsync(query: QueryDefinitionFields,
             IsServerSet: !!p.IsServerSet
         }))
         .sort((a, b) => OrdinalCompare(a.Name, b.Name));
+    const definerPart = query.SecurityMode === 'Definer'
+        ? {
+            SecurityMode: 'Definer' as const,
+            Permissions: (rows.Permissions ?? [])
+                .map(p => normalizeID(p.RoleID))
+                .filter((id): id is string => id !== null)
+                .sort(OrdinalCompare),
+        }
+        : {};
     return ComputeContentHashAsync({
         Kind: 'MJ: Queries',
         ContextTokenContract: CONTEXT_TOKEN_CONTRACT_VERSION,
         SQL: text(query.SQL),
         UsesTemplate: !!query.UsesTemplate,
         ExternalDataSourceID: normalizeID(query.ExternalDataSourceID),
+        // Only when 'Definer', so every existing 'Invoker' query keeps the fingerprint it already had.
+        ...definerPart,
         SQLs: sqls,
         Parameters: parameters
     });
@@ -231,8 +256,9 @@ export async function ComputeComponentFingerprintAsync(component: ComponentDefin
 export function QueryDefinitionRowsFromEngine(queryID: string): QueryDefinitionRows {
     const engine = QueryEngine.Instance;
     return {
-        SQLs: engine.QuerySQLs.filter(s => UUIDsEqual(s.QueryID, queryID)),
-        Parameters: engine.GetQueryParameters(queryID)
+        SQLs: (engine.QuerySQLs ?? []).filter(s => UUIDsEqual(s.QueryID, queryID)),
+        Parameters: typeof engine.GetQueryParameters === 'function' ? engine.GetQueryParameters(queryID) : [],
+        Permissions: (engine.QueryPermissions ?? []).filter(p => UUIDsEqual(p.QueryID, queryID)),
     };
 }
 
@@ -392,6 +418,22 @@ export const QUERY_APPROVAL_REFUSAL =
  */
 export const QUERY_VALIDATION_SQL_REFUSAL =
     `Setting a query's cache validation SQL needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization. Save it without one, and someone who holds it can add it.`;
+
+/**
+ * Why the server refused a save that sets a query's `SecurityMode` to `'Definer'`.
+ * Definer mode allows an Approved, role-gated query to bypass PostRunView-protected entity and
+ * unrecognized-relation gates and execute under definer database context, so only a user who may
+ * approve queries may opt a query into it.
+ */
+export const QUERY_DEFINER_SECURITY_MODE_REFUSAL =
+    `Setting a query's SecurityMode to 'Definer' needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization. Save it as 'Invoker', and someone who holds it can switch it to 'Definer'.`;
+
+/**
+ * Why the server refused a save or delete of child rows (`MJ: Query SQLs`, `MJ: Query Parameters`,
+ * or `MJ: Query Permissions`) on a query whose `SecurityMode` is `'Definer'`.
+ */
+export const QUERY_DEFINER_CHILD_WRITE_REFUSAL =
+    `Modifying SQL variants, parameters, or role permissions on a query with SecurityMode = 'Definer' needs the '${APPROVE_QUERIES_AUTHORIZATION}' authorization.`;
 
 /** Why the server refused a save that changes who owns an existing query. */
 export const QUERY_OWNER_REFUSAL =

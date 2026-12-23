@@ -10,9 +10,14 @@
 import { RegisterClass } from '@memberjunction/global';
 import { BaseServerMiddleware } from './BaseServerMiddleware.js';
 import { configInfo } from '../config.js';
-import { CreateTenantMiddleware, CreateTenantPreRunViewHook, CreateTenantPreSaveHook } from '../multiTenancy/index.js';
+import {
+    CreateTenantMiddleware,
+    CreateTenantPreRunQueryHook,
+    CreateTenantPreRunViewHook,
+    CreateTenantPreSaveHook,
+} from '../multiTenancy/index.js';
 import type { RequestHandler } from 'express';
-import type { RunViewParams, UserInfo, BaseEntity } from '@memberjunction/core';
+import type { RunQueryParams, RunViewParams, UserInfo, BaseEntity } from '@memberjunction/core';
 
 @RegisterClass(BaseServerMiddleware, 'mj:tenantFilter')
 export class MJTenantFilterMiddleware extends BaseServerMiddleware {
@@ -31,6 +36,10 @@ export class MJTenantFilterMiddleware extends BaseServerMiddleware {
 
     PreRunView(params: RunViewParams, contextUser: UserInfo | undefined): RunViewParams | Promise<RunViewParams> {
         return CreateTenantPreRunViewHook(configInfo.multiTenancy!)(params, contextUser);
+    }
+
+    PreRunQuery(params: RunQueryParams, contextUser: UserInfo | undefined): RunQueryParams | Promise<RunQueryParams> {
+        return CreateTenantPreRunQueryHook(configInfo.multiTenancy!)(params, contextUser);
     }
 
     PreSave(entity: BaseEntity, contextUser: UserInfo | undefined): boolean | string | Promise<boolean | string> {

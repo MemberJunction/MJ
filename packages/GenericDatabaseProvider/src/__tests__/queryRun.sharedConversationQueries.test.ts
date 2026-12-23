@@ -113,7 +113,7 @@ function shippedQuery(file: string, platform: DatabasePlatform): MJQueryEntityEx
     const sql = readFileSync(join(SQL_DIR, platform === 'postgresql' ? `${file}.pg.sql` : `${file}.sql`), 'utf-8');
     const q = Object.create(MJQueryEntityExtended.prototype) as MJQueryEntityExtended;
     const own: Record<string, unknown> = {
-        ID: file, Name: file, SQL: sql, Status: 'Approved', Reusable: false, UsesTemplate: true, CacheEnabled: false,
+        ID: file, Name: file, SQL: sql, Status: 'Approved', SecurityMode: 'Invoker', Reusable: false, UsesTemplate: true, CacheEnabled: false,
         AuditQueryRuns: false, ExternalDataSourceID: null, CategoryID: null, CategoryPath: '', IsApproved: true,
         CacheValidationSQL: null, QueryPermissions: [], QueryEntities: [], QueryDependencies: [], QueryParameters: [], QueryFields: [],
     };

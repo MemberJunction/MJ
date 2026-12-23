@@ -1856,7 +1856,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1975,6 +1975,7 @@ import {
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
+    MJQueryPermissionEntityServer,
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
@@ -3999,6 +4000,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJProjectEntityServer,
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
+    MJQueryPermissionEntityServer,
     MJQuerySQLEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
@@ -4136,11 +4138,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
-    WebSearchQueryServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    WebSearchQueryServerOperation,
     APIRateLimiterAction,
     AcceptFieldSuggestionAction,
     AcceptSuggestionGroupAction,
@@ -4340,11 +4342,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,
-    ScopedSearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ScopedSearchAction,
     SearchAction,
     SearchEntityAction,
     SearchQueryCatalogAction,
@@ -4482,7 +4484,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1917;
+export const CLASS_REGISTRATIONS_COUNT = 1918;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

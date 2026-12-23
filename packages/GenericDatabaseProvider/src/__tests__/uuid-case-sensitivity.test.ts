@@ -99,6 +99,8 @@ const mockUser: UserInfo = {
 function mockQueryEngineQueries(queries: MJQueryEntityExtended[]): void {
     vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue({
         Queries: queries,
+        ResolveQuery: QueryEngine.prototype.ResolveQuery,
+        ResolveCategoryPath: QueryEngine.prototype.ResolveCategoryPath,
     } as unknown as QueryEngine);
 }
 

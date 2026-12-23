@@ -457,7 +457,7 @@ export * from './generated/generated.js';
 export * from './multiTenancy/index.js';
 export * from './middleware/index.js';
 
-import { RegisterDataHook, RLSSessionContext } from '@memberjunction/core';
+import { RLSSessionContext } from '@memberjunction/core';
 import { MetadataOverrideApplierService, SetRestrictedFieldClassifierDecisionMode } from '@memberjunction/core-entities-server';
 import { SetTagMatchDecisionMode } from '@memberjunction/tag-engine';
 import { RegisterArtifactPostRunViewProtectedEntities } from './generic/RegisterArtifactProtectedEntities.js';
@@ -527,7 +527,7 @@ MessagingAppServerContext.Instance.Configure({
 import type { RequestHandler, ErrorRequestHandler } from 'express';
 import type { ApolloServerPlugin } from '@apollo/server';
 import { execute, subscribe, type GraphQLSchema } from 'graphql';
-import { BaseServerMiddleware, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
+import { BaseServerMiddleware, RegisterMiddlewareDataHooks, ServerMiddlewareContext } from './middleware/BaseServerMiddleware.js';
 import { HumanTaskProviderDefaults, SuppressTaskGraphSubmission } from '@memberjunction/ai-core-plus';
 import { NotificationEngine } from '@memberjunction/notifications';
 
@@ -998,6 +998,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     pgConfigData.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfigData.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfigData.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfigData.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries ?? 5;
     pgConfigData.RLSEnforcementRolloutConfig = {
       Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
       EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
@@ -1244,6 +1245,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    config.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries ?? 5;
     config.RLSEnforcementRolloutConfig = {
       Mode: configInfo.rlsEnforcement?.mode ?? 'sensitive',
       EntityOverrides: configInfo.rlsEnforcement?.entityOverrides,
@@ -1517,9 +1519,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
       // Extract hook methods and register in the global hook store
       // (ProviderBase/BaseEntity will read these via GetDataHooks())
-      RegisterDataHook('PreRunView', mw.PreRunView.bind(mw));
-      RegisterDataHook('PostRunView', mw.PostRunView.bind(mw));
-      RegisterDataHook('PreSave', mw.PreSave.bind(mw));
+      RegisterMiddlewareDataHooks(mw);
   }
   RegisterArtifactPostRunViewProtectedEntities();
   EnsureImpersonationDataHooksRegistered();

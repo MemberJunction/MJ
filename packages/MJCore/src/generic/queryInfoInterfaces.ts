@@ -211,6 +211,14 @@ export interface IQueryInfoBase {
      */
     Status: 'Pending' | 'Approved' | 'Rejected' | 'Expired';
     /**
+     * Execution security context for this query:
+     * - `'Invoker'` (default): executes under the calling user's security context, subject to
+     *   PostRunView-protected entity gates, unrecognized-relation gates, and native DB RLS.
+     * - `'Definer'`: for Approved queries with explicit `MJ: Query Permissions`, executes under
+     *   the definer (system) security context after verifying the caller holds a permitted role.
+     */
+    SecurityMode?: 'Invoker' | 'Definer';
+    /**
      * Value indicating the quality of the query, higher values mean better quality
      */
     QualityRank: number;

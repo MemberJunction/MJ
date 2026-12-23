@@ -115,6 +115,12 @@ const databaseSettingsInfoSchema = z.object({
    */
   loadQueryMetadata: z.boolean().optional().default(false),
   typedQueryDrift: z.enum(['warn', 'throw']).optional().default('warn'),
+  /**
+   * Maximum number of saved queries executed concurrently within a single `RunQueries`
+   * or `RunQueriesWithCacheCheck` batch. Caps per-batch SQL pool burst against the
+   * connection pool while overlapping independent queries.
+   */
+  maxConcurrentBatchQueries: z.number().int().positive().optional().default(5),
   connectionPool: z.object({
     max: z.number().optional().default(50),
     min: z.number().optional().default(5),
@@ -162,6 +168,9 @@ const databaseSettingsInfoSchema = z.object({
     }).optional(),
   }).optional(),
 });
+
+/** Exported schema for `databaseSettings` configuration (PascalCase export per MJ naming standards). */
+export const DatabaseSettingsInfoSchema = databaseSettingsInfoSchema;
  
 const viewingSystemInfoSchema = z.object({
   enableSmartFilters: z.boolean().optional(),
@@ -1632,6 +1641,7 @@ export const DEFAULT_SERVER_CONFIG: Partial<ConfigInfo> = {
     deltaUpdates: true,
     loadQueryMetadata: false,
     typedQueryDrift: 'warn',
+    maxConcurrentBatchQueries: 5,
     connectionPool: {
       max: 50,
       min: 5,

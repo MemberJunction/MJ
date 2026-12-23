@@ -1272,6 +1272,7 @@ export function TryBuildLazyPostgresProviders(
     pgConfig.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     pgConfig.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     pgConfig.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    pgConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     const pgProvider = new PostgreSQLDataProvider();
     if (!pgProvider.ConfigureFromGlobalSync(pgConfig, primaryPool!)) {
       throw new Error('PostgreSQLDataProvider.ConfigureFromGlobalSync failed after readiness check');
@@ -1288,6 +1289,7 @@ export function TryBuildLazyPostgresProviders(
       undefined,
       false,
     );
+    roConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     const roProvider = new PostgreSQLDataProvider();
     if (!roProvider.ConfigureFromGlobalSync(roConfig, pool)) {
       throw new Error(`PostgreSQLDataProvider.ConfigureFromGlobalSync (${purpose}) failed after readiness check`);
@@ -1353,6 +1355,7 @@ function tryBuildLazySqlServerProviders(
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    config.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     const sqlProvider = new SQLServerDataProvider();
     if (!sqlProvider.ConfigureFromGlobalSync(config)) {
       return null;
@@ -1382,6 +1385,7 @@ function tryBuildLazySqlServerProviders(
       return null;
     }
     const rConfig = new SQLServerProviderConfigData(readOnlyPool, mj_core_schema, 0, undefined, undefined, false);
+    rConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     const roProvider = new SQLServerDataProvider();
     if (!roProvider.ConfigureFromGlobalSync(rConfig)) {
       return null;
@@ -1457,6 +1461,7 @@ async function createPerRequestProviders(
     config.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
     config.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
     config.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+    config.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     const sqlProvider = new SQLServerDataProvider();
     await sqlProvider.Config(config);
     p = sqlProvider as unknown as DatabaseProviderBase;
@@ -1515,6 +1520,7 @@ async function createPostgresProvider(): Promise<DatabaseProviderBase> {
   pgConfig.ConcurrencyCheck = configInfo.databaseSettings?.concurrencyCheck ?? 'off';
   pgConfig.DeltaUpdates = configInfo.databaseSettings?.deltaUpdates ?? true;
   pgConfig.LoadQueryMetadata = configInfo.databaseSettings?.loadQueryMetadata ?? false;
+  pgConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
 
   // Share the connection pool from the primary provider to avoid pool exhaustion
   const primaryProvider = Metadata.Provider as unknown as { DatabaseConnection?: import('pg').Pool }; // global-provider-ok: bootstrap (per-connection PG pool sharing)
@@ -1551,6 +1557,7 @@ async function tryCreatePostgresReadOnlyProvider(
       undefined,
       false,
     );
+    roConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
     await roProvider.ConfigWithSharedPool(roConfig, readOnlyPool);
     return roProvider;
   } catch (_err) {
@@ -1570,6 +1577,7 @@ async function tryCreateReadOnlyProvider(
     if (readOnlyDataSource) {
       const roProvider = new SQLServerDataProvider();
       const rConfig = new SQLServerProviderConfigData(readOnlyDataSource, mj_core_schema, 0, undefined, undefined, false);
+      rConfig.MaxConcurrentBatchQueries = configInfo.databaseSettings?.maxConcurrentBatchQueries;
       await roProvider.Config(rConfig);
       return roProvider as unknown as DatabaseProviderBase;
     }

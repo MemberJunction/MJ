@@ -15,9 +15,11 @@ import {
 } from "@memberjunction/core";
 import {
     ComputeQueryFingerprintAsync,
+    MJQueryEntity,
     MJQueryEntityEntity,
     MJQueryFieldEntity,
     MJQueryParameterEntity,
+    MJQueryPermissionEntity,
     MJQuerySQLEntity,
     MJQueryEntityExtended,
     MJSQLDialectEntity,
@@ -25,6 +27,7 @@ import {
     QueryEngine,
     QUERY_APPROVAL_REFUSAL,
     QUERY_COMPOSITION_FIELD_NAMES,
+    QUERY_DEFINER_SECURITY_MODE_REFUSAL,
     QUERY_DEFINITION_FIELD_NAMES,
     QUERY_DELETE_IN_USE_REFUSAL,
     QUERY_OWNER_REFUSAL,
@@ -66,11 +69,13 @@ import type {
 } from "./query-extraction";
 import { ApplyApprovalRulesAsync, ApprovalRefusalResult, AssertStoredColumnsPresent, RecordMissingApprovedFingerprintAsync, type StoredApprovalRow } from "./approvalStamp";
 import type { ApproverRule } from "./approvalStamp";
+import { AssertApproverCanReadDefinerQueryEntitiesAsync } from "./definerApprovalGate";
 
 type StoredQueryApproval = StoredApprovalRow & {
     SQL?: string | null;
     UsesTemplate?: boolean | null;
     ExternalDataSourceID?: string | null;
+    SecurityMode?: MJQueryEntity['SecurityMode'] | null;
 };
 
 /** The provider shape extraction reads and writes through. */
@@ -249,6 +254,41 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
     }
 
     /**
+     * Re-stamps both `DefinitionFingerprint` and `ApprovedFingerprint` after atomic child
+     * permission writes complete (e.g. `CreateQueryExtended` / `UpdateQueryExtended` writing
+     * `MJ: Query Permissions` immediately after saving an `Approved` `Definer` query).
+     *
+     * Reloads the parent row first because each `MJQueryPermissionEntityServer` write updates
+     * `DefinitionFingerprint` and `__mj_UpdatedAt`, avoiding optimistic-concurrency conflicts on
+     * the subsequent `super.Save()`. Throws on reload or save failure rather than swallowing so
+     * callers never report success with a stale or missing `ApprovedFingerprint`.
+     */
+    public async FinalizeApprovedPermissionsFingerprintAsync(): Promise<void> {
+        if (this.Status !== 'Approved' || this.SecurityMode !== 'Definer') {
+            return;
+        }
+        const user = this.ContextCurrentUser;
+        if (!user || !UserCanApproveQueries(user, this.extractionProvider)) {
+            throw new Error(QUERY_APPROVAL_REFUSAL);
+        }
+        if (this.ID && !(await this.Load(this.ID))) {
+            throw new Error(`Could not reload query '${this.Name}' (${this.ID}) to finalize its Definer approval fingerprint.`);
+        }
+        await this.assertApproverMayApproveDefinerEntitiesAsync();
+        const fingerprint = await ComputeQueryFingerprintAsync(this, await this.loadDefinitionRowsAsync());
+        this.DefinitionFingerprint = fingerprint;
+        this.ApprovedFingerprint = fingerprint;
+        if (!this.Dirty) {
+            return;
+        }
+        if (!(await super.Save())) {
+            throw new Error(
+                `Query '${this.Name}' (${this.ID}) permissions were saved, but finalizing its Definer ApprovedFingerprint failed: ${this.LatestResult?.CompleteMessage || this.LatestResult?.Message || 'unknown save error'}`,
+            );
+        }
+    }
+
+    /**
      * D55: records the fingerprint of this query when it is Approved with none on record (see
      * `RecordMissingApprovedFingerprintAsync`), from the definition as stored: the query row and its
      * dialect and parameter rows. Writes the row directly, without the extraction and approval rules in
@@ -267,7 +307,9 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         let approving: boolean;
         try {
             if (!options?.ReplayOnly) {
+                this.normalizeSecurityMode();
                 this.assertMayWriteValidationSQL();
+                this.assertMaySetDefinerSecurityMode();
                 this.applyOwnerRules();
                 this.returnEditedApprovalToPending();
             }
@@ -278,7 +320,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                 this.Status,
                 this.approverRule,
                 {
-                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID'],
+                    StoredFields: ['SQL', 'UsesTemplate', 'ExternalDataSourceID', 'SecurityMode'],
                     HasDefinitionChange: (stored) => this.hasDefinitionChangeAgainstStored(stored, options),
                     ComputeStoredFingerprint: async (stored) =>
                         ComputeQueryFingerprintAsync(
@@ -286,11 +328,15 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
                                 SQL: stored.SQL ?? null,
                                 UsesTemplate: Boolean(stored.UsesTemplate),
                                 ExternalDataSourceID: stored.ExternalDataSourceID ?? null,
+                                SecurityMode: stored.SecurityMode ?? 'Invoker',
                             },
-                            await this.loadDefinitionRowsAsync(),
+                            await this.loadDefinitionRowsAsync(stored.SecurityMode ?? 'Invoker'),
                         ),
                 },
             );
+            if (!options?.ReplayOnly && this.Status === 'Approved' && this.SecurityMode === 'Definer') {
+                await this.assertApproverMayApproveDefinerEntitiesAsync();
+            }
         } catch (e) {
             this.RegisterResultHistoryEntry(ApprovalRefusalResult(this, e));
             return false;
@@ -321,6 +367,7 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
             (this.SQL ?? '') !== (stored.SQL ?? '') ||
             Boolean(this.UsesTemplate) !== Boolean(stored.UsesTemplate) ||
             !UUIDsEqual(this.ExternalDataSourceID, stored.ExternalDataSourceID) ||
+            (this.SecurityMode ?? 'Invoker') !== (stored.SecurityMode ?? 'Invoker') ||
             this.GetFieldByName('SQL')?.Dirty === true ||
             (this.DeclaredParameters?.Items?.length ?? 0) > 0 ||
             this.ExtractionOverride === 'Force' ||
@@ -364,6 +411,68 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         if (user && !UserCanApproveQueries(user, this.extractionProvider)) {
             throw new Error(QUERY_VALIDATION_SQL_REFUSAL);
         }
+    }
+
+    /**
+     * Canonicalizes `SecurityMode` case-insensitively before authorization and persistence checks
+     * so mixed-case values (e.g. `'definer'` on SQL Server's `CI_AS` collation) cannot bypass
+     * {@link assertMaySetDefinerSecurityMode} or store inconsistent casing.
+     */
+    private normalizeSecurityMode(): void {
+        const raw = typeof this.SecurityMode === 'string' ? this.SecurityMode.trim().toLowerCase() : '';
+        if (raw === 'definer' && this.SecurityMode !== 'Definer') {
+            this.SecurityMode = 'Definer';
+        } else if (raw === 'invoker' && this.SecurityMode !== 'Invoker') {
+            this.SecurityMode = 'Invoker';
+        }
+    }
+
+    /**
+     * Refuses a save that sets `SecurityMode` to `'Definer'`, unless the user this save runs as
+     * may approve queries. Switching back to `'Invoker'` (or leaving an existing `'Definer'` row
+     * unchanged) is allowed; a non-approver editing the definition of an Approved query still
+     * returns it to `Pending` via {@link returnEditedApprovalToPending}. A save with no context
+     * user is not checked, like the fingerprint stamp.
+     */
+    private assertMaySetDefinerSecurityMode(): void {
+        if (this.SecurityMode !== 'Definer' || (this.IsSaved && !this.FieldIsDirty('SecurityMode'))) return;
+        const user = this.ContextCurrentUser;
+        if (user && !UserCanApproveQueries(user, this.extractionProvider)) {
+            throw new Error(QUERY_DEFINER_SECURITY_MODE_REFUSAL);
+        }
+    }
+
+    /**
+     * Refuses approving (or saving as `Approved`) a `SecurityMode = 'Definer'` query unless the
+     * acting user is an Owner or can read every entity touched by its SQL, dialect rows, and
+     * composed queries in full (Read permission, no Read RLS filter, no FLS denials, and not a
+     * PostRunView-protected or system-only entity).
+     */
+    private async assertApproverMayApproveDefinerEntitiesAsync(): Promise<void> {
+        const user = this.ContextCurrentUser;
+        if (!user) {
+            return;
+        }
+        const provider = this.extractionProvider;
+        if (!provider) {
+            if (user.Type?.trim().toLowerCase() === 'owner') {
+                return;
+            }
+            throw new Error(
+                `Approving SecurityMode = 'Definer' query '${this.Name}' was refused: no database metadata provider is available to verify entity read permissions.`,
+            );
+        }
+        await AssertApproverCanReadDefinerQueryEntitiesAsync({
+            QueryID: this.ID || null,
+            QueryName: this.Name || this.ID || '(unnamed query)',
+            SQL: this.SQL,
+            SQLDialectID: this.SQLDialectID ?? null,
+            ExternalDataSourceID: this.ExternalDataSourceID ?? null,
+            IsSaved: this.IsSaved,
+            Platform: this.extractionPlatform,
+            User: user,
+            Provider: provider,
+        });
     }
 
     /**
@@ -610,22 +719,37 @@ export class MJQueryEntityServer extends MJQueryEntityExtended {
         return !user || this.EntityInfo.GetUserPermisions(user)?.CanUpdate === true;
     }
 
-    /** This query's dialect and parameter rows as stored, bypassing every cache. */
-    private async loadDefinitionRowsAsync(): Promise<QueryDefinitionRows> {
+    /** This query's dialect, parameter, and (for Definer mode) permission rows as stored, bypassing every cache. */
+    private async loadDefinitionRowsAsync(securityModeOverride?: MJQueryEntity['SecurityMode'] | null): Promise<QueryDefinitionRows> {
+        const effectiveSecurityMode = securityModeOverride !== undefined ? securityModeOverride : this.SecurityMode;
+        const includePermissions = effectiveSecurityMode === 'Definer';
         type DefinitionRow = Pick<MJQuerySQLEntity, 'SQLDialectID' | 'SQL'> &
-            Pick<MJQueryParameterEntity, 'Name' | 'Type' | 'IsRequired' | 'ValidationFilters' | 'IsServerSet'>;
+            Pick<MJQueryParameterEntity, 'Name' | 'Type' | 'IsRequired' | 'ValidationFilters' | 'IsServerSet'> &
+            Pick<MJQueryPermissionEntity, 'RoleID'>;
         const filter = `QueryID='${EscapeSQLString(this.ID)}'`;
-        const [sqls, parameters] = await this.RunViewProviderToUse.RunViews<DefinitionRow>([
-            { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple', BypassCache: true },
-            { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple', BypassCache: true },
-        ], this.extractionUser);
-        if (!sqls?.Success || !parameters?.Success) {
-            throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage}`);
+        const views = [
+            { EntityName: 'MJ: Query SQLs', ExtraFilter: filter, Fields: ['SQLDialectID', 'SQL'], ResultType: 'simple' as const, BypassCache: true },
+            { EntityName: 'MJ: Query Parameters', ExtraFilter: filter, Fields: ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], ResultType: 'simple' as const, BypassCache: true },
+            ...(includePermissions
+                ? [{ EntityName: 'MJ: Query Permissions', ExtraFilter: filter, Fields: ['RoleID'], ResultType: 'simple' as const, BypassCache: true }]
+                : []),
+        ];
+        const results = await this.RunViewProviderToUse.RunViews<DefinitionRow>(views, this.extractionUser);
+        const [sqls, parameters, permissions] = results;
+        if (!sqls?.Success || !parameters?.Success || (includePermissions && !permissions?.Success)) {
+            throw new Error(`could not read the query's definition rows: ${sqls?.ErrorMessage || parameters?.ErrorMessage || permissions?.ErrorMessage}`);
         }
         // A column field security dropped would change the fingerprint without a definition change.
         for (const row of sqls.Results) AssertStoredColumnsPresent(row, ['SQLDialectID', 'SQL'], `dialect rows of query ${this.ID}`);
         for (const row of parameters.Results) AssertStoredColumnsPresent(row, ['Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'], `parameter rows of query ${this.ID}`);
-        return { SQLs: sqls.Results, Parameters: parameters.Results };
+        if (includePermissions && permissions) {
+            for (const row of permissions.Results) AssertStoredColumnsPresent(row, ['RoleID'], `permission rows of query ${this.ID}`);
+        }
+        return {
+            SQLs: sqls.Results,
+            Parameters: parameters.Results,
+            ...(permissions ? { Permissions: permissions.Results } : {}),
+        };
     }
 
     override async Delete(options?: EntitySaveOptions): Promise<boolean> {

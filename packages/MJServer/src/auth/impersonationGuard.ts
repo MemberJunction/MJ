@@ -29,21 +29,28 @@ import {
     type PlatformSQL,
     type PostRunViewHook,
     type PreDeleteHook,
+    type PreRunQueryHook,
     type PreRunViewHook,
     type PreSaveHook,
+    type RunQueryParams,
     type RunViewParams,
     type RunViewResult,
     type UserInfo,
 } from '@memberjunction/core';
-import { RunWithServerRequestCache, UserCache } from '@memberjunction/generic-database-provider';
+import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
+import { GenericDatabaseProvider, RunWithServerRequestCache, UserCache } from '@memberjunction/generic-database-provider';
 import {
     EscapeSQLString,
     GetGlobalObjectStore,
+    GroupByUUID,
     IndexByUUID,
     IsValidUUID,
     NormalizeUUID,
+    UUIDSet,
     UUIDsEqual,
 } from '@memberjunction/global';
+import { PostgreSQLDialect, SQLServerDialect, type ParserDialect } from '@memberjunction/sql-dialect';
+import { MatchCompositionPath, QueryTemplate } from '@memberjunction/sql-parser';
 import type { AppContext, UserPayload } from '../types.js';
 import {
     IsUserImpersonationEnabled,
@@ -2487,9 +2494,149 @@ export const ImpersonationPreDeleteHook: PreDeleteHook = async (
     );
 };
 
+const IMPERSONATION_SQL_SERVER_DIALECT = new SQLServerDialect();
+const IMPERSONATION_POSTGRES_DIALECT = new PostgreSQLDialect();
+
 /**
- * Registers the impersonation `PreRunView`, `PostRunView`, `PreSave`, and `PreDelete` data hooks
- * once per process (and protects `MJ: Conversations` / `MJ: Conversation Details` in `ClientClauseScreen`).
+ * `PreRunQuery` hook enforcing user impersonation boundaries for ALL in-process and GraphQL
+ * query executions — including code paths that re-resolve a fresh `UserInfo` from `UserCache`
+ * and rely on the `impersonationRequestStorage` AsyncLocalStorage fallback:
+ * - Refuses execution when user impersonation is disabled.
+ * - Refuses ad-hoc SQL (`params.SQL`) during impersonation sessions.
+ * - Walks the target query and every transitively composed dependency (via BOTH
+ *   `QueryEngine.Dependencies` metadata and canonical `SQLParser` composition tokens resolved
+ *   with `MatchCompositionPath`), refusing any `SecurityMode = 'Definer'` query, any query
+ *   touching a forbidden impersonation entity in metadata or raw SQL
+ *   (`IsSavedQueryForbiddenDuringImpersonation`), or any unparsed/unresolved composition.
+ */
+export const ImpersonationPreRunQueryHook: PreRunQueryHook = (
+    params: RunQueryParams,
+    contextUser: UserInfo | undefined,
+    provider?: IMetadataProvider
+): RunQueryParams => {
+    const session = GetImpersonationSession(contextUser);
+    if (!session) {
+        return params;
+    }
+    if (!IsUserImpersonationEnabled()) {
+        throw new AuthorizationError(
+            'User impersonation is disabled on this server (MJ_ENABLE_USER_IMPERSONATION is off).'
+        );
+    }
+    if (params.SQL) {
+        throw new AuthorizationError(
+            'Ad-hoc SQL queries are prohibited during user impersonation sessions.'
+        );
+    }
+    const engine = QueryEngine.Instance;
+    const matched = engine?.ResolveQuery(params);
+
+    if (matched) {
+        const effectiveProvider = provider ?? contextUser?.OwningProvider;
+        const allEntities = effectiveProvider?.Entities;
+        const allQueries = engine?.Queries ?? [];
+        const depsByQueryID = GroupByUUID(engine?.Dependencies ?? [], d => d.QueryID);
+        const queryEntitiesByQueryID = GroupByUUID(engine?.QueryEntities ?? [], qe => qe.QueryID);
+        const querySQLsByQueryID = GroupByUUID(engine?.QuerySQLs ?? [], s => s.QueryID);
+        const dialectsByID = IndexByUUID(engine?.SQLDialects ?? []);
+        const queriesByID = IndexByUUID(allQueries);
+        const visited = new UUIDSet([matched.ID]);
+        const queue: MJQueryEntityExtended[] = [matched];
+
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            const securityMode =
+                (Object.prototype.hasOwnProperty.call(current, 'SecurityMode') || Array.isArray(current.Fields))
+                    ? current.SecurityMode
+                    : 'Invoker';
+            if (securityMode === 'Definer') {
+                throw new AuthorizationError(
+                    `SecurityMode = 'Definer' query '${current.Name}' is prohibited during user impersonation sessions.`
+                );
+            }
+
+            const engineEntities = queryEntitiesByQueryID.Get(current.ID) ?? [];
+            const queryEntities = engineEntities.length > 0 ? engineEntities : (current.QueryEntities ?? []);
+            for (const qe of queryEntities) {
+                const entityName = qe.Entity?.trim();
+                if (entityName) {
+                    const entityMeta = effectiveProvider?.EntityByName?.(entityName);
+                    if (IsEntityForbiddenDuringImpersonation(entityName, contextUser, entityMeta)) {
+                        throw new AuthorizationError(
+                            `Saved query '${current.Name}' touches '${entityName}', which is prohibited during user impersonation sessions.`
+                        );
+                    }
+                }
+            }
+
+            const sqlEntries: Array<{ sql: string; dialect: ParserDialect }> = [];
+            if (current.SQL) {
+                const basePlatform = current.SQLDialectID
+                    ? dialectsByID.Get(current.SQLDialectID)?.PlatformKey?.toLowerCase()
+                    : undefined;
+                sqlEntries.push({
+                    sql: current.SQL,
+                    dialect: basePlatform === 'postgresql' ? IMPERSONATION_POSTGRES_DIALECT : IMPERSONATION_SQL_SERVER_DIALECT,
+                });
+            }
+            for (const qSql of querySQLsByQueryID.Get(current.ID) ?? []) {
+                if (qSql.SQL) {
+                    const variantPlatform = qSql.SQLDialectID
+                        ? dialectsByID.Get(qSql.SQLDialectID)?.PlatformKey?.toLowerCase()
+                        : undefined;
+                    sqlEntries.push({
+                        sql: qSql.SQL,
+                        dialect: variantPlatform === 'postgresql' ? IMPERSONATION_POSTGRES_DIALECT : IMPERSONATION_SQL_SERVER_DIALECT,
+                    });
+                }
+            }
+            for (const { sql, dialect } of sqlEntries) {
+                if (IsSavedQueryForbiddenDuringImpersonation({ SQL: sql, Entities: queryEntities }, allEntities)) {
+                    throw new AuthorizationError(
+                        `Saved query '${current.Name}' references a restricted entity or SQL object prohibited during user impersonation sessions.`
+                    );
+                }
+                if (sql.includes('{{')) {
+                    const compAnalysis = QueryTemplate.Parse(sql, dialect).CompositionReferences();
+                    if (!compAnalysis.Complete) {
+                        throw new AuthorizationError(
+                            `Saved query '${current.Name}' contains an unparsed composition tag and is prohibited during user impersonation sessions.`
+                        );
+                    }
+                    for (const ref of compAnalysis.Value) {
+                        const match = MatchCompositionPath(ref.CategoryPath, ref.Name, allQueries);
+                        if (match.Kind !== 'Exact' && match.Kind !== 'PartialPath') {
+                            throw new AuthorizationError(
+                                `Saved query '${current.Name}' composes unresolved query '${ref.FullPath}', which is prohibited during user impersonation sessions.`
+                            );
+                        }
+                        if (!visited.Has(match.Target.ID)) {
+                            visited.Add(match.Target.ID);
+                            queue.push(match.Target);
+                        }
+                    }
+                }
+            }
+
+            for (const dep of depsByQueryID.Get(current.ID) ?? []) {
+                if (!dep.DependsOnQueryID || visited.Has(dep.DependsOnQueryID)) continue;
+                const depQuery = queriesByID.Get(dep.DependsOnQueryID);
+                if (!depQuery) {
+                    throw new AuthorizationError(
+                        `Saved query '${current.Name}' references unresolved dependency '${dep.DependsOnQueryID}', which is prohibited during user impersonation sessions.`
+                    );
+                }
+                visited.Add(depQuery.ID);
+                queue.push(depQuery);
+            }
+        }
+    }
+    return params;
+};
+
+/**
+ * Registers the impersonation `PreRunView`, `PostRunView`, `PreRunQuery`, `PreSave`, and `PreDelete`
+ * data hooks once per process (and protects `MJ: Conversations` / `MJ: Conversation Details` in `ClientClauseScreen`).
  */
 export function EnsureImpersonationDataHooksRegistered(): void {
     const store = GetGlobalObjectStore();
@@ -2498,8 +2645,10 @@ export function EnsureImpersonationDataHooksRegistered(): void {
     }
     RegisterDataHook('PreRunView', ImpersonationPreRunViewHook);
     RegisterDataHook('PostRunView', ImpersonationPostRunViewHook);
+    RegisterDataHook('PreRunQuery', ImpersonationPreRunQueryHook);
     RegisterDataHook('PreSave', ImpersonationPreSaveHook);
     RegisterDataHook('PreDelete', ImpersonationPreDeleteHook);
+    GenericDatabaseProvider.RegisterDefinerConfinementCheck((user) => GetImpersonationSession(user) !== null);
     RegisterPostRunViewProtectedEntity('MJ: Conversations');
     for (const childEntity of IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES) {
         RegisterPostRunViewProtectedEntity(childEntity);

@@ -122095,6 +122095,24 @@ export class MJQueryEntity extends BaseEntity<MJQueryEntityType> {
     }
 
     /**
+    * * Field Name: SecurityMode
+    * * Display Name: Security Mode
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Invoker
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Definer
+    *   * Invoker
+    * * Description: Execution security mode for this saved query: Invoker (default — caller permissions and PostRunView/RLS gates apply) or Definer (approved queries with explicit MJ: Query Permissions execute with definer read privileges while PreRunQuery/PostRunQuery hooks enforce caller/tenant scoping).
+    */
+    get SecurityMode(): 'Definer' | 'Invoker' {
+        return this.Get('SecurityMode');
+    }
+    set SecurityMode(value: 'Definer' | 'Invoker') {
+        this.Set('SecurityMode', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(50)

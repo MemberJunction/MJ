@@ -140,6 +140,10 @@ const SharedFieldMapper = new FieldMapper();
  *
  * `mj: files`: its server entity guards the storage location fields of an existing row with a rule that decides on
  * `Dirty`, so the baseline must be the stored row.
+ *
+ * `mj: queries` and `mj: query permissions`: their server entities gate `SecurityMode = 'Definer'`, `CacheValidationSQL`,
+ * approval transitions, and Definer child permission edits on `Dirty` and stored values, so the baseline must always
+ * come from the stored row even if a host turns off change tracking for those entities.
  */
 const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: record changes',
@@ -174,6 +178,8 @@ const ENTITIES_THAT_ALWAYS_LOAD_STORED_ROW: ReadonlySet<string> = new Set([
   'mj: resource permissions',
   'mj: user routines',
   'mj: files',
+  'mj: queries',
+  'mj: query permissions',
 ]);
 
 interface ActiveEntitySessionListener {

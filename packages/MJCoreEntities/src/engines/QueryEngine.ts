@@ -38,15 +38,16 @@ import { MJQueryEntityExtended } from "../custom/MJQueryEntityExtended";
  * it is informational, never applied when the query runs (`QueryParameterProcessor`).
  */
 const RESULT_AFFECTING_COLUMNS: Readonly<Record<string, readonly string[] | 'all'>> = {
-    'mj: queries': ['SQL', 'SQLDialectID', 'UsesTemplate', 'ExternalDataSourceID', 'IsMaterialized', 'CacheValidationSQL', 'Name', 'CategoryID'],
+    'mj: queries': ['SQL', 'SQLDialectID', 'UsesTemplate', 'ExternalDataSourceID', 'IsMaterialized', 'CacheValidationSQL', 'Name', 'CategoryID', 'SecurityMode'],
     'mj: query sqls': 'all',
-    'mj: query parameters': ['QueryID', 'Name', 'Type', 'IsRequired', 'ValidationFilters'],
+    'mj: query parameters': ['QueryID', 'Name', 'Type', 'IsRequired', 'ValidationFilters', 'IsServerSet'],
     'mj: query dependencies': 'all',
     'mj: query fields': ['QueryID', 'Name', 'Sequence', 'SQLBaseType', 'SQLFullType', 'SourceEntityID', 'SourceFieldName', 'IsComputed', 'IsNullable', 'SourceEntityFieldID'],
+    'mj: query permissions': ['QueryID', 'RoleID'],
 };
 
 /** Engine properties a query definition is computed from. A change to any of them clears the memo. */
-const DEFINITION_PROPERTIES = new Set(['_queries', '_parameters', '_fields', '_dependencies', '_querySQLs', '_sqlDialects']);
+const DEFINITION_PROPERTIES = new Set(['_queries', '_parameters', '_fields', '_dependencies', '_querySQLs', '_sqlDialects', '_permissions']);
 
 /**
  * The facts of one Query Field row that are part of its query's definition signature, in hashed
@@ -77,6 +78,7 @@ interface DefinitionIndexes {
     DependenciesByQuery: UUIDMap<MJQueryDependencyEntity[]>;
     DependentsByQuery: UUIDMap<MJQueryDependencyEntity[]>;
     QuerySQLsByQuery: UUIDMap<MJQuerySQLEntity[]>;
+    PermissionsByQuery: UUIDMap<MJQueryPermissionEntity[]>;
 }
 
 @RegisterForStartup({ deferred: IsBrowser() })
@@ -240,6 +242,87 @@ export class QueryEngine extends BaseEngine<QueryEngine> {
         return this._categories.find(c => c.Name.trim().toLowerCase() === lower);
     }
 
+    /**
+     * Resolves a category path string (e.g. `"Analytics/Revenue"`) to a query category ID.
+     */
+    public ResolveCategoryPath(categoryPath: string): string | null {
+        if (!categoryPath) return null;
+        const segments = categoryPath.split('/').map(s => s.trim()).filter(s => s.length > 0);
+        if (segments.length === 0) return null;
+
+        const byParent = new Map<string, MJQueryCategoryEntity[]>();
+        for (const cat of this.QueryCategories) {
+            const parentKey = cat.ParentID ? cat.ParentID.trim().toLowerCase() : '';
+            const list = byParent.get(parentKey);
+            if (list) {
+                list.push(cat);
+            } else {
+                byParent.set(parentKey, [cat]);
+            }
+        }
+
+        let currentCategory: MJQueryCategoryEntity | null = null;
+        for (const segment of segments) {
+            const parentKey = currentCategory !== null ? currentCategory.ID.trim().toLowerCase() : '';
+            const segmentLower = segment.toLowerCase();
+            const siblings = byParent.get(parentKey);
+            currentCategory = siblings?.find(cat => cat.Name.trim().toLowerCase() === segmentLower) ?? null;
+            if (!currentCategory) return null;
+        }
+        return currentCategory?.ID || null;
+    }
+
+    /**
+     * Canonical saved-query lookup shared by `GenericDatabaseProvider.resolveQuery` and
+     * server `PreRunQuery` security hooks (`MJTenantFilterMiddleware`, `ImpersonationPreRunQueryHook`)
+     * so security hooks and execution always resolve the exact same query record.
+     */
+    public ResolveQuery(params: {
+        QueryID?: string;
+        QueryName?: string;
+        CategoryID?: string;
+        CategoryPath?: string;
+    }): MJQueryEntityExtended | undefined {
+        const engineQueries = this.Queries;
+        if (!engineQueries || engineQueries.length === 0) return undefined;
+
+        if (params.QueryID) {
+            return engineQueries.find(q => UUIDsEqual(q.ID, params.QueryID));
+        }
+
+        if (params.QueryName) {
+            const lowerName = params.QueryName.trim().toLowerCase();
+            const matches = engineQueries.filter(q => q.Name.trim().toLowerCase() === lowerName);
+            if (matches.length === 0) return undefined;
+            if (matches.length === 1) return matches[0];
+
+            if (params.CategoryPath) {
+                const normalizeCatPath = (p: string | null | undefined): string =>
+                    (p ?? '').split('/').map(s => s.trim().toLowerCase()).filter(Boolean).join('/');
+                const targetPath = normalizeCatPath(params.CategoryPath);
+                const byPath = matches.find(
+                    q => normalizeCatPath(q.CategoryPath ?? q.Category) === targetPath,
+                );
+                if (byPath) return byPath;
+
+                const resolvedCategoryId = this.ResolveCategoryPath(params.CategoryPath);
+                if (resolvedCategoryId) {
+                    const byResolvedPath = matches.find(q => UUIDsEqual(q.CategoryID, resolvedCategoryId));
+                    if (byResolvedPath) return byResolvedPath;
+                }
+            }
+
+            if (params.CategoryID) {
+                const byId = matches.find(q => UUIDsEqual(q.CategoryID, params.CategoryID));
+                if (byId) return byId;
+            }
+
+            return matches[0];
+        }
+
+        return undefined;
+    }
+
     // --- Query definition signatures ---
 
     /** Definition signatures by `queryID|platform`, cleared whenever a definition property changes. */
@@ -350,6 +433,9 @@ export class QueryEngine extends BaseEngine<QueryEngine> {
 
     /** The hashed text of one query's own definition, without its composed queries. */
     private definitionParts(query: MJQueryEntityExtended, platform: DatabasePlatform, indexes: DefinitionIndexes): string[] {
+        const securityMode = (Object.prototype.hasOwnProperty.call(query, 'SecurityMode') || Array.isArray(query.Fields))
+            ? query.SecurityMode
+            : 'Invoker';
         const parts = [
             `sql:${query.GetPlatformSQL(platform) ?? ''}`,
             `dialect:${(query.SQLDialectID ?? '').toLowerCase()}`,
@@ -357,11 +443,23 @@ export class QueryEngine extends BaseEngine<QueryEngine> {
             `external:${(query.ExternalDataSourceID ?? '').toLowerCase()}`,
             `materialized:${query.IsMaterialized ? 1 : 0}`,
             `validation:${query.CacheValidationSQL ?? ''}`,
+            // Only when 'Definer', so existing 'Invoker' definition hashes remain unchanged.
+            ...(securityMode === 'Definer' ? ['securityMode:Definer'] : []),
         ];
         const parameters = [...(indexes.ParametersByQuery.Get(query.ID) ?? [])]
             .sort((a, b) => a.Name.toLowerCase().localeCompare(b.Name.toLowerCase()));
         for (const p of parameters) {
-            parts.push(`param:${p.Name.toLowerCase()}\u0002${p.Type}\u0002${p.IsRequired ? 1 : 0}\u0002${p.ValidationFilters ?? ''}`);
+            const serverSetSuffix = p.IsServerSet ? '\u0002server:1' : '';
+            parts.push(`param:${p.Name.toLowerCase()}\u0002${p.Type}\u0002${p.IsRequired ? 1 : 0}\u0002${p.ValidationFilters ?? ''}${serverSetSuffix}`);
+        }
+        if (securityMode === 'Definer') {
+            const permissionRoleIDs = [...(indexes.PermissionsByQuery.Get(query.ID) ?? [])]
+                .map(p => (p.RoleID ?? '').toLowerCase())
+                .filter(Boolean)
+                .sort();
+            for (const roleID of permissionRoleIDs) {
+                parts.push(`perm:${roleID}`);
+            }
         }
         for (const field of QueryEngine.sortedFields(indexes.FieldsByQuery.Get(query.ID))) {
             parts.push(`field:${QUERY_FIELD_FACTS.map(fact => fact(field)).join('\u0002')}`);
@@ -392,6 +490,7 @@ export class QueryEngine extends BaseEngine<QueryEngine> {
                 DependenciesByQuery: GroupByUUID(this.Dependencies, d => d.QueryID),
                 DependentsByQuery: GroupByUUID(this.Dependencies, d => d.DependsOnQueryID),
                 QuerySQLsByQuery: GroupByUUID(this.QuerySQLs, q => q.QueryID),
+                PermissionsByQuery: GroupByUUID(this.Permissions, p => p.QueryID),
             };
         }
         return this._definitionIndexes;

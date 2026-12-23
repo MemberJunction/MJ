@@ -80371,6 +80371,10 @@ export class MJQuery_ {
     @MaxLength(36)
     OwnerUserID?: string;
         
+    @Field({nullable: true, description: "Execution security mode for this saved query: Invoker (default — caller permissions and PostRunView/RLS gates apply) or Definer (approved queries with explicit MJ: Query Permissions execute with definer read privileges while PreRunQuery/PostRunQuery hooks enforce caller/tenant scoping)."}) 
+    @MaxLength(20)
+    SecurityMode?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(50)
     Category?: string;
@@ -80510,6 +80514,9 @@ export class CreateMJQueryInput {
     @Field({ nullable: true })
     OwnerUserID?: string;
 
+    @Field({ nullable: true })
+    SecurityMode?: string;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -80624,6 +80631,9 @@ export class UpdateMJQueryInput {
 
     @Field({ nullable: true })
     OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    SecurityMode?: string;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
