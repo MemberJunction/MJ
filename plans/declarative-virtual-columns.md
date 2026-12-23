@@ -171,12 +171,15 @@ CodeGen's job is to know what each expression reads, because the security rule d
 
 The author must list `Sources` in the last two cases, even as an empty list, to confirm that nothing else is read.
 
+**A forgotten marker stops the run (raised by RK).** When the parser cannot read the text, CodeGen also searches it for the names of the view's columns, as whole words in any case. If it finds one that is neither marked nor covered by `Sources`, it stops and names it, because the SQL could still run while nothing protects that column. The search cannot tell a column from the same word inside quoted text, so it can stop on a harmless match. Listing the column in `Sources` clears it, and at worst hides the name from more users than needed.
+
 This extends `StrictFragmentValidator` (`packages/SQLParser`), which already parses aggregate expressions, checks them against a list of known functions and writes them out again (`aggregateRenderer.ts:13`). Reading sources out of subqueries is new work, and `CONCAT_WS` joins the list.
 
 CodeGen stops before changing any view when a declaration cannot work:
 
 - the text is not an expression, such as a statement or a write;
 - it reads a field that does not exist, or `Sources` is needed and missing;
+- the parser cannot read it, and it contains a column name that is neither marked nor listed;
 - no entry in `Expressions` can be used on this database;
 - its name matches an existing column (#8224 renamed it silently; this does not);
 - it would remove a column the view has today (see "An entity that links to itself");
@@ -234,6 +237,8 @@ The third case hides the whole column from that user, not just the rows they can
 **What this means when you name an entity.** The rule also covers every entity that links to it. Say Accounts gets a declared name built from its own `Name` and `City`, and a salesperson has a row filter on Accounts. They no longer see the `Account` column on any entity that links to Accounts, even for accounts they can read. With a real name column, they see it today. CodeGen warns when it applies a declared name to an entity that has row filters, and the field-security guide will say so.
 
 **The rule follows every link.** A source can itself be a declared column, or a foreign-key name that copies one, on an entity that others point to in turn. Each such column has its own record of what it reads directly. The server follows those records to the end, however many links there are, and hides the column if anything along the way is closed. It hides the column from everyone if the chain loops or a record is missing. Following the records, instead of storing one flattened list, means a change in the middle of a chain takes effect everywhere once metadata refreshes. Cached results work the same way: saving or deleting a record clears cached results for every entity whose declared columns read it, through any number of links.
+
+**IS-A children follow the parent's column (raised by RK).** A child's view includes a column its parent declares with `Computed: true` (§7). The child's copy needs no record of its own: if the column is hidden on the parent, it is hidden on every child below it. MJ already applies a parent's field rules to the child's copy of the same field (`guides/FIELD_LEVEL_SECURITY_GUIDE.md`, §1.6), and hiding by source joins that check, including the gate and the caches below. A child's declared column that reads an inherited field follows the parent's rules for that field in the same way.
 
 **What has to change.** `GetDeniedReadFields` looks only at the entity and its IS-A ancestors (`entityInfo.ts:4693`). A rule that hides `Name` on `MJ: AI Agents` therefore does not reach the `Agent` column on `MJ: AI Agent Skills`, and extending that method alone is not enough:
 
@@ -299,7 +304,7 @@ The sections of today's file become properties of `AdditionalSchemaInfo` (§3) *
 
 **Preferred: extend it with IS-A [Proposed in review].** An app that needs its own columns creates its own entity that IS-A the other one, such as `Cat` IS-A `Pet`. `Cat` inherits `Pet`'s fields, and its declarations live in the app's own metadata file, so no release can overwrite them. Its expressions can use the inherited fields. See `packages/MJCore/docs/isa-relationships.md`.
 
-`Cat` does not inherit a column that `Pet` declares in its view, because a child's view copies only the columns on its parents' tables (`InheritedParentColumns`, `sql_codegen.ts:321`). It does inherit one declared with `Computed: true`. Otherwise `Cat` declares its own.
+`Cat` does not inherit a column that `Pet` declares in its view, because a child's view copies only the columns on its parents' tables (`InheritedParentColumns`, `sql_codegen.ts:321`). It does inherit one declared with `Computed: true`, and that copy is hidden whenever the parent's is (§5). Otherwise `Cat` declares its own.
 
 **Less common: the external file.** Use it when the column must be on the original entity itself. The file can also declare `NewColumns` and `Fields`, listed under the table as today's sections are. A release writes `Configuration` whole, so anything a customer added there would be overwritten, but it never touches their file.
 
@@ -337,10 +342,10 @@ One PR, which replaces #8224 and contains:
 It must have these tests:
 
 - Each error in §4, a second pinned name, a `Field` value the view disagrees with, and two views that need each other.
-- Sources are right for plain columns, a subquery, and a foreign-key name that is a declared column. A custom function without listed `Sources` is an error, and with them it works. The same for syntax the parser cannot read, with `{{…}}` markers.
+- Sources are right for plain columns, a subquery, and a foreign-key name that is a declared column. A custom function without listed `Sources` is an error, and with them it works. The same for syntax the parser cannot read, with `{{…}}` markers. There, a column name that is neither marked nor listed is refused and named, and listing it clears the error.
 - The entry for the running database is used. A missing one is written out from the first entry. One that cannot be, such as text joined with `+`, is refused, and the message names the missing platform. An empty list and duplicate platforms are refused.
 - A column name that two joined tables share, and a bare name inside a subquery, each resolve to the right table. The view still has one layer.
-- A child's declared column can read an inherited field. A parent's `Computed` column reaches the child, and its view-only one does not.
+- A child's declared column can read an inherited field. A parent's `Computed` column reaches the child, and its view-only one does not. A user denied a field that the parent's `Computed` column reads cannot read that column on the child or on a grandchild, with field security off on both.
 - CodeGen warns when a declared name is applied to an entity with row filters.
 - One declaration gives the same names on both engines. Adding a name and the columns that point at it takes one run; a second run changes nothing.
 - SQL that parses but the database rejects leaves the old view, fields and permission rules in place.
