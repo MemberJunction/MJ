@@ -1,5 +1,110 @@
 # @memberjunction/scheduling-engine
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 22ac2f9: Prevent scheduled jobs from running twice for the same occurrence by advancing `NextRunAt` past early-dispatched slots, coalescing overlapping poll timer callbacks, re-arming the poll timer on run completion, and adding an optional `DueBefore` guard to `spAcquireScheduledJobLock`.
+
+### Patch Changes
+
+- ae3ac16: A scheduled job whose driver class is not registered on a server is left alone by that server: no lock, no failed run, no move of `NextRunAt`. It runs as soon as a server with the driver is live. If no server has run it after `scheduledJobs.missingDriverGraceMinutes` (default 6 hours), one failed run and its notification record the missing driver. "Execute Scheduled Job Now" refuses such a job. The deferred-message sweep no longer claims, and so no longer fails, messages whose principal driver is not registered; it checks the principals in the database first, so a change made by a migration counts. A blank principal `DriverClass` now means the default driver, not the last one registered. In addition, the activity worker logs a missing principal driver instead of skipping its hook silently.
+- 52d9ee3: Fix concurrency bugs in `SchedulingEngine`:
+  - `skipMissedRuns` now returns without advancing `NextRunAt` when another holder owns the job's lock, holds the acquired lock across `advancePastMissedRuns`, and persists `NextRunAt` through `spSetScheduledJobNextRunAt` instead of full-entity `Save()` so live lock columns are never overwritten.
+  - `StartPolling` now guards concurrent and re-entrant startup calls (such as `JobsChanged$` emitted by `initializeNextRunTimes`) and clears any existing polling timer before arming a new one, preventing leaked duplicate polling loops.
+  - `StopPolling({ waitForInflight: true })` now awaits in-progress `DispatchScheduledJobs` passes and in-flight jobs even if `isPolling` was already cleared, and `DispatchScheduledJobs` re-checks `acceptingDispatches` across its `await` points (releasing any newly acquired lock before exiting) so jobs cannot launch after shutdown drain returns.
+  - `StopPolling` during startup now cancels that startup completely: a later `StartPolling` begins a fresh one, and the cancelled one neither subscribes to job changes nor writes `NextRunAt`. A job-change notification that is still being handled at shutdown no longer restarts polling.
+  - `StartPolling` seeds `NextRunAt` for jobs activated while it is starting, so they do not wait for another change to become due.
+  - Missing-driver records are not written once shutdown has begun.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [8c84f53]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [300cb66]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [20453db]
+- Updated dependencies [7702655]
+- Updated dependencies [e87e567]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [40f3897]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [d374cd5]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ai-prompts@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/task-graph@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/notifications@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/rubrics@6.3.0-edge.7
+  - @memberjunction/integration-engine@6.3.0-edge.7
+  - @memberjunction/record-set-processor@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/health@6.3.0-edge.7
+  - @memberjunction/materialization@6.3.0-edge.7
+  - @memberjunction/record-set-processor-base@6.3.0-edge.7
+  - @memberjunction/sqlserver-dataprovider@6.3.0-edge.7
+  - @memberjunction/scheduling-engine-base@6.3.0-edge.7
+  - @memberjunction/scheduling-base-types@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Minor Changes

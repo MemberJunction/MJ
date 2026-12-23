@@ -30,6 +30,10 @@
           }
         }
       }
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:11.272Z",
+      "checksum": "7da051641b41a8cf30e08a2a46aa8ec6e1650cc315eaa21d18f4613df4ebd416"
     }
   },
   {
@@ -63,6 +67,10 @@
           }
         }
       }
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:11.280Z",
+      "checksum": "ea8266c333db004d737f5851f6ec8a41892f8445b829cb9f45d9797be0583135"
     }
   }
 ]

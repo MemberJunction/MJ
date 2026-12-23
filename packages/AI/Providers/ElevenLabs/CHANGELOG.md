@@ -1,5 +1,21 @@
 # @memberjunction/ai-elevenlabs
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [6866395]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/ai-openai@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+
 ## 6.3.0-edge.6
 
 ### Patch Changes
