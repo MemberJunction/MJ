@@ -135,8 +135,10 @@ export {
     DeleteAppDependencies,
     FindInstalledApp,
     ListInstalledApps,
-    FindDependentApps
+    FindDependentApps,
+    FindDependentAppRanges
 } from './install/history-recorder.js';
+export type { DependentAppInfo } from './install/history-recorder.js';
 
 // Orchestrator (main entry point for CLI)
 export {

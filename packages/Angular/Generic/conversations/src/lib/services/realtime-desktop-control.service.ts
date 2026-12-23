@@ -15,9 +15,10 @@ import { RealtimeSessionService } from './realtime-session.service';
 export const FALLBACK_DESKTOP_CONTROL_NOTE =
   'This user is running inside the MemberJunction Desktop app, which supports opt-in OS desktop control. ' +
   'Speak a brief natural acknowledgment FIRST or immediately upon starting any tool — never leave dead air waiting for a tool result. ' +
-  'Always invoke ContextTool with action "ControlDesktop" (no target field) and params.operation: ' +
+  'Always invoke ContextTool with action "ControlDesktop" (no target field) and params.operation (required, never pass empty {}): ' +
   'use the live Desktop state (ScreenShareActive, AccessibilityGranted, ActiveLease.Status) pushed on transitions instead of redundant pre-speech { operation: "status" } calls; ' +
-  'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." }. ' +
+  'open ScreenShare and request_accessibility if needed, call request_control only if ActiveLease.Status is not already "active", then prefer { operation: "run_goal", goal: "..." } when the user has asked for a specific desktop action. ' +
+  'Do NOT guess unrequested actions: after control is approved, if the user has not yet specified what they want to change, confirm control is ready and ask what they would like to do (and respect it if the user asks to start fresh). ' +
   'run_goal starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") and do NOT claim success yet — wait for the completion notification + fresh screen frame, visually verify the screen, and if it does not yet match the goal or reports failure/needs_user, call run_goal again with visualGuidance describing exactly what you see on screen and what was off. ' +
   'Calling ControlDesktop { operation: "run_goal", goal: "<new goal>" } automatically cancels any in-flight desktop task and starts the new one immediately — NEVER say "let me wait for the previous command to finish"; if the user changes direction, corrects you, or asks for a new task while a prior task is still running, immediately call run_goal with the new goal (or call cancel_goal if the user simply says to stop). ' +
   'ALWAYS favor what is visibly live on the shared screen RIGHT NOW as your primary source of truth — never narrate a step as "clicking now" or "in progress" if the live screen already shows the result, and never recite stale tool-step plans that contradict the current screen. ' +
@@ -30,6 +31,7 @@ const DESKTOP_CONTROL_TOOL = 'ControlDesktop';
 const DEFAULT_LEASE_DURATION_MS = 900_000; // Default 15-minute opt-in lease duration matching ADR-6 consent modal
 const MIN_LEASE_DURATION_MS = 60_000; // Minimum 1-minute selectable lease duration matching ADR-6 consent modal
 const MAX_LEASE_DURATION_MS = 1_800_000; // Maximum 30-minute selectable lease duration matching ADR-6 consent modal
+const DUPLICATE_GOAL_DEDUP_WINDOW_MS = 8_000; // Suppress identical rapid repeat run_goal calls within 8s so in-flight drags/clicks are not cancelled mid-execution
 
 type DesktopControlLevel = 'SeeOnly' | 'CoBrowseHighlight' | 'ActWithApproval' | 'ActSupervised';
 type DesktopMouseButton = 'left' | 'right' | 'middle';
@@ -76,20 +78,22 @@ const INPUT_OPERATIONS: ReadonlySet<string> = new Set([
   'double_click',
   'drag',
   'scroll',
+  'set_element_value',
   'type_text',
   'key_press',
 ]);
 
 const TOOL_DESCRIPTION =
   'Inspect and, only after explicit user consent via the Desktop Control modal, operate the user’s desktop OS while running inside the MemberJunction Desktop app. ' +
-  'Always include params.operation (never empty {}), never set target, and rely on live desktop state updates when already provided (only call operation "status" when current state is unknown). ' +
+  'REQUIRED: Always pass params.operation (never call with empty {}!), e.g. {"operation":"request_accessibility"}, {"operation":"request_control","level":"ActSupervised","reason":"..."}, {"operation":"run_goal","goal":"..."}, {"operation":"cancel_goal"}, or {"operation":"status"}. Never set target, and rely on live desktop state updates when already provided. ' +
+  'When control is approved, if the user has already asked for a specific desktop action, proceed with "run_goal"; if they have not yet specified what they want to change, confirm control is ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh). ' +
   'If accessibilityGranted is false, call operation "request_accessibility" inside ControlDesktop (not as a separate ContextTool action). ' +
   'When the user wants you to make changes directly, call operation "request_control" with level "ActSupervised" (ActWithApproval has no per-click prompt). ' +
   'Prefer keyboard shortcuts, get_active_window, and get_accessibility_tree over blind (x, y) guesses across multi-monitor setups. ' +
   'To request control, call "request_control" with level ("ActSupervised" | "SeeOnly"), durationMinutes (1–30, default 15), and a short reason — you cannot approve it yourself; wait for the user to click Allow in the desktop consent dialog. ' +
-  'Input operations (move_mouse, click, double_click, drag, scroll, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
+  'Input operations (move_mouse, click, double_click, drag, scroll, set_element_value, type_text, key_press) require BOTH screenShareActive and an active approved lease, and are blocked on sensitive apps (password managers, OS auth prompts, keychains). ' +
   'Operation "run_goal" starts asynchronously in the background and returns immediately: acknowledge briefly right away ("On it.") without claiming completion yet, then wait for the completion notification and fresh screen frame before visually verifying the result. If the visible screen does not match the goal yet, call run_goal again with visualGuidance describing exactly what is on screen and what was off. ' +
-  'Calling "run_goal" while a previous desktop task is still running automatically cancels the previous task and starts the new one immediately — NEVER tell the user to wait for the previous command to finish; immediately call run_goal with the new goal (or call "cancel_goal" if the user simply asks to stop). ' +
+  'Calling "run_goal" with a DIFFERENT goal or new visualGuidance while a previous desktop task is still running automatically cancels the previous task and starts the new one immediately — NEVER tell the user to wait for the previous command to finish; if the exact same goal is already running without new guidance, let it finish instead of re-sending it. ' +
   'Use operation "stop_screen_share" when the user asks to stop sharing or the task is complete. ' +
   'Coordinates are logical display pixels matching the primary screen.';
 
@@ -112,12 +116,14 @@ const TOOL_SCHEMA: JSONObject = {
         'double_click',
         'drag',
         'scroll',
+        'set_element_value',
         'type_text',
         'key_press',
         'stop',
         'stop_screen_share',
       ],
-      description: 'Desktop control operation to execute.',
+      description:
+        'REQUIRED desktop control operation (never omit or send empty {}). Examples: "request_accessibility", "request_control", "run_goal", "cancel_goal", "status", "set_element_value", "stop", "stop_screen_share".',
     },
     level: {
       type: 'string',
@@ -167,6 +173,10 @@ const TOOL_SCHEMA: JSONObject = {
     },
     deltaX: { type: 'number', description: 'Horizontal scroll delta.' },
     deltaY: { type: 'number', description: 'Vertical scroll delta (negative scrolls down).' },
+    role: { type: 'string', description: 'AX element role for set_element_value (e.g. "AXSlider").' },
+    name: { type: 'string', description: 'Optional AX element label/title for set_element_value (e.g. "Size").' },
+    value: { type: 'number', description: 'Numeric target value for set_element_value (0..1 fraction when normalized=true, else raw value clamped to [min, max]).' },
+    normalized: { type: 'boolean', description: 'When true, value is interpreted as a 0..1 fraction of the element range [min, max].' },
     text: { type: 'string', description: 'Text to type for type_text.' },
     key: { type: 'string', description: 'Key identifier for key_press (e.g. enter, tab, escape, c).' },
     modifiers: {
@@ -237,6 +247,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
   private goalRunning = false;
   private goalGeneration = 0;
   private activeGoalId: string | null = null;
+  private activeGoalNormalizedText: string | null = null;
+  private activeGoalNormalizedGuidance: string | null = null;
+  private activeGoalStartedAtMs = 0;
   private controlRequestInFlight = false;
   private activeGoalAbort: AbortController | null = null;
   private requestSeq = 0;
@@ -342,6 +355,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
       this.activeGoalAbort = null;
     }
     this.activeGoalId = null;
+    this.activeGoalNormalizedText = null;
+    this.activeGoalNormalizedGuidance = null;
+    this.activeGoalStartedAtMs = 0;
     this.goalRunning = false;
     return hadActive;
   }
@@ -411,7 +427,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
       this.lastNotifiedApprovedLeaseId = leaseKey;
       this.notifyLiveSession(
         `The user approved desktop control. ${this.formatDesktopStateSummary()} ` +
-          'No need to call status — proceed immediately with the requested desktop task using ContextTool action "ControlDesktop" and operation "run_goal", and acknowledge briefly right away.',
+          'No need to call status. If the user has already asked for a specific desktop action, proceed with ContextTool action "ControlDesktop" and operation "run_goal" and acknowledge briefly right away; if they have not yet specified what they want to change, confirm control is ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh).',
         'desktop-control-consent'
       );
       return;
@@ -451,7 +467,7 @@ export class RealtimeDesktopControlService implements OnDestroy {
     const nextStep = !accessibilityGranted
       ? 'Call ControlDesktop { operation: "request_accessibility" } directly (no status call needed).'
       : leaseStatus === 'active'
-        ? 'Proceed directly with ControlDesktop { operation: "run_goal", goal: "..." } (no status or request_control call needed) and acknowledge briefly right away.'
+        ? 'If the user has already asked for a specific desktop action, proceed with ControlDesktop { operation: "run_goal", goal: "..." } (no status or request_control call needed); if they have not yet specified what they want to change, briefly confirm screen sharing and control are ready and ask what they would like to do rather than guessing unrequested actions (and respect it if the user asks to start fresh).'
         : 'Call ControlDesktop { operation: "request_control", level: "ActSupervised", reason: "..." } directly if the user wants you to act on their desktop (no status call needed).';
     this.notifyLiveSession(
       `Screen sharing is now active and you can see the user's screen. ${this.formatDesktopStateSummary()} ${nextStep}`,
@@ -733,7 +749,28 @@ export class RealtimeDesktopControlService implements OnDestroy {
       return { Success: false, ErrorMessage: 'GraphQL AI provider is unavailable for desktop control planning.' };
     }
 
-    // Auto-preempt any in-flight goal immediately so the user's new request never waits behind a prior flow.
+    const visualGuidance = typeof params['visualGuidance'] === 'string' ? params['visualGuidance'].trim() : undefined;
+    const normalizedGoal = normalizeGoalKey(goal);
+    const normalizedGuidance = visualGuidance ? normalizeGoalKey(visualGuidance) : '';
+    const withinDedupWindow =
+      this.activeGoalStartedAtMs > 0 && Date.now() - this.activeGoalStartedAtMs <= DUPLICATE_GOAL_DEDUP_WINDOW_MS;
+    const isDuplicateInFlight =
+      this.goalRunning &&
+      this.activeGoalId !== null &&
+      withinDedupWindow &&
+      this.activeGoalNormalizedText === normalizedGoal &&
+      (normalizedGuidance.length === 0 || normalizedGuidance === this.activeGoalNormalizedGuidance);
+    if (isDuplicateInFlight) {
+      return {
+        Success: true,
+        AlreadyRunning: true,
+        GoalId: this.activeGoalId,
+        Message:
+          'This exact desktop goal is already actively running — let it complete; you will be notified as soon as it finishes.',
+      };
+    }
+
+    // Auto-preempt any in-flight goal immediately so the user's new request or guidance never waits behind a prior flow.
     const replacedPriorGoal = this.cancelActiveGoal();
     const generation = ++this.goalGeneration;
 
@@ -768,7 +805,6 @@ export class RealtimeDesktopControlService implements OnDestroy {
       };
     }
 
-    const visualGuidance = typeof params['visualGuidance'] === 'string' ? params['visualGuidance'].trim() : undefined;
     const rawMaxSteps = typeof params['maxSteps'] === 'number' && Number.isFinite(params['maxSteps']) ? params['maxSteps'] : undefined;
     const rawEffort = typeof params['effortLevel'] === 'string' ? params['effortLevel'] : undefined;
     const rawModels = Array.isArray(params['preferredModels'])
@@ -779,6 +815,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
     const controller = new AbortController();
     this.activeGoalAbort = controller;
     this.activeGoalId = goalId;
+    this.activeGoalNormalizedText = normalizedGoal;
+    this.activeGoalNormalizedGuidance = normalizedGuidance;
+    this.activeGoalStartedAtMs = Date.now();
     this.goalRunning = true;
 
     const guardedBridge: DesktopControlBridgeLike = {
@@ -923,6 +962,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
         if (this.activeGoalId === args.GoalId) {
           this.activeGoalId = null;
         }
+        this.activeGoalNormalizedText = null;
+        this.activeGoalNormalizedGuidance = null;
+        this.activeGoalStartedAtMs = 0;
         this.goalRunning = false;
       }
     }
@@ -989,6 +1031,9 @@ export class RealtimeDesktopControlService implements OnDestroy {
       if (this.activeGoalId === args.GoalId) {
         this.activeGoalId = null;
       }
+      this.activeGoalNormalizedText = null;
+      this.activeGoalNormalizedGuidance = null;
+      this.activeGoalStartedAtMs = 0;
       this.goalRunning = false;
     }
 
@@ -1000,6 +1045,10 @@ export class RealtimeDesktopControlService implements OnDestroy {
     }
     this.notifyLiveSession(wakeInstructions, 'desktop-control-goal-result');
   }
+}
+
+function normalizeGoalKey(raw: string): string {
+  return raw.trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 function formatActiveWindowLabel(win: Record<string, unknown> | undefined): string {
@@ -1110,6 +1159,22 @@ function buildActionPayload(op: string, params: Record<string, unknown>): Record
         : undefined;
       return { Kind: 'keyPress', Key: key.trim(), ...(modifiers && modifiers.length > 0 ? { Modifiers: modifiers } : {}) };
     }
+    case 'set_element_value': {
+      const role = typeof params['role'] === 'string' ? params['role'].trim() : '';
+      const value = finiteNumber(params['value']);
+      if (!role || value === null) {
+        return null;
+      }
+      const name = typeof params['name'] === 'string' && params['name'].trim() ? params['name'].trim() : undefined;
+      return {
+        Kind: 'setElementValue',
+        Role: role,
+        Value: value,
+        ...(name ? { Name: name } : {}),
+        ...(params['normalized'] === true ? { Normalized: true } : {}),
+        ...(space ? { CoordinateSpace: space } : {}),
+      };
+    }
     default:
       return null;
   }
@@ -1135,6 +1200,12 @@ function sanitizeOutcome(op: string, outcome: Record<string, unknown>): Record<s
   }
   if (outcome['SharedDisplayBounds']) {
     base['SharedDisplayBounds'] = outcome['SharedDisplayBounds'];
+  }
+  if (outcome['ValueUpdated'] !== undefined) {
+    base['ValueUpdated'] = outcome['ValueUpdated'];
+  }
+  if (outcome['AppliedValue'] !== undefined) {
+    base['AppliedValue'] = outcome['AppliedValue'];
   }
   if (op === 'get_accessibility_tree' && 'AccessibilityTree' in outcome) {
     base['AccessibilityTree'] = outcome['AccessibilityTree'];

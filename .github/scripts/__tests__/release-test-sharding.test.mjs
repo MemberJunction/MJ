@@ -1,0 +1,186 @@
+import { describe, it, expect } from 'vitest';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Contract tests for the sharded release validation unit-test lane (#6099).
+//
+// Deliberately hand-parses instead of importing `yaml`, matching ./lib/workflow.mjs and
+// turbo-remote-cache-coverage.test.mjs (.github/scripts is not an npm workspace).
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WORKFLOW_DIR = resolve(HERE, '..', '..', 'workflows');
+const RELEASE_WORKFLOW = resolve(WORKFLOW_DIR, 'release-test.yml');
+const PUBLISH_WORKFLOW = resolve(WORKFLOW_DIR, 'publish.yml');
+
+const RELEASE_TEXT = readFileSync(RELEASE_WORKFLOW, 'utf8');
+const PUBLISH_TEXT = readFileSync(PUBLISH_WORKFLOW, 'utf8');
+
+function readJobNames(text) {
+    const lines = text.split('\n');
+    const names = [];
+    let inJobs = false;
+    for (const line of lines) {
+        if (/^jobs:\s*$/.test(line)) {
+            inJobs = true;
+            continue;
+        }
+        if (!inJobs) continue;
+        if (/^\S/.test(line)) break;
+        const m = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+        if (m) names.push(m[1]);
+    }
+    return names;
+}
+
+function readJobBlock(text, jobName) {
+    const lines = text.split('\n');
+    const out = [];
+    let inJob = false;
+    for (const line of lines) {
+        const jobMatch = /^ {2}([A-Za-z0-9_-]+):\s*$/.exec(line);
+        if (jobMatch) {
+            if (inJob) break;
+            inJob = jobMatch[1] === jobName;
+            continue;
+        }
+        if (!inJob) continue;
+        if (/^\S/.test(line)) break;
+        out.push(line);
+    }
+    return out.join('\n');
+}
+
+function readJobNeeds(text, jobName) {
+    const block = readJobBlock(text, jobName);
+    const m = /^ {4}needs:\s*(.+?)\s*$/m.exec(block);
+    if (!m) return [];
+    const raw = m[1].trim();
+    return raw.startsWith('[')
+        ? raw.slice(1, -1).split(',').map((s) => s.trim()).filter(Boolean)
+        : [raw];
+}
+
+function readJobSteps(text, jobName) {
+    const lines = readJobBlock(text, jobName).split('\n');
+    const steps = [];
+    let current = null;
+    for (const line of lines) {
+        const stepMatch = /^ {6}- name: (.+?)\s*$/.exec(line);
+        if (stepMatch) {
+            if (current) steps.push(current);
+            current = { name: stepMatch[1], body: [] };
+            continue;
+        }
+        if (current) current.body.push(line);
+    }
+    if (current) steps.push(current);
+    return steps;
+}
+
+describe('release-test.yml — sharded unit-test graph (#6099)', () => {
+    const jobs = readJobNames(RELEASE_TEXT);
+
+    it('declares build, test, unit-tests gate, and cleanup jobs', () => {
+        for (const job of ['build', 'test', 'unit-tests', 'cleanup']) {
+            expect(jobs, `job "${job}"`).toContain(job);
+        }
+    });
+
+    it('does not run the full suite inside the monolithic unit-tests job', () => {
+        const gateBlock = readJobBlock(RELEASE_TEXT, 'unit-tests');
+        expect(gateBlock).not.toMatch(/npm test/);
+        expect(gateBlock).toMatch(/^ {4}name: Unit Tests \(Vitest\)$/m);
+        expect(gateBlock).toMatch(/if:\s*\$\{\{\s*always\(\) && !cancelled\(\) && github\.event_name != 'schedule'\s*\}\}/);
+        expect(readJobNeeds(RELEASE_TEXT, 'unit-tests')).toEqual(['build', 'test']);
+    });
+
+    it.each([
+        ['success', 'success', 0],
+        ['success', 'failure', 1],
+        ['success', 'cancelled', 1],
+        ['success', 'skipped', 1],
+        ['failure', 'skipped', 1],
+        ['cancelled', 'skipped', 1],
+    ])('evaluates unit-tests gate fail-closed for build=%s, test=%s', (build, test, expectedExit) => {
+        const step = readJobSteps(RELEASE_TEXT, 'unit-tests').find((s) => s.name === 'Collect lane results');
+        expect(step, 'unit-tests must have a "Collect lane results" step').toBeDefined();
+        const script = step.body.slice(step.body.indexOf('        run: |') + 1).join('\n');
+        const lanes = { build: { result: build }, test: { result: test } };
+        const dir = mkdtempSync(join(tmpdir(), 'release-verdict-'));
+        try {
+            const output = join(dir, 'result');
+            const res = spawnSync('bash', ['-e', '-c', script], {
+                encoding: 'utf8',
+                env: { ...process.env, GITHUB_OUTPUT: output, LANES: JSON.stringify(lanes) },
+            });
+            expect(res.status, res.stderr).toBe(expectedExit);
+            expect(readFileSync(output, 'utf8').trim()).toBe(`failed=${expectedExit === 1}`);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe('release-test.yml — build and shard fan-out (#6099)', () => {
+    it('builds once, type-checks specs, plans shards, and hands off artifacts + cache', () => {
+        const buildBlock = readJobBlock(RELEASE_TEXT, 'build');
+        expect(buildBlock).toMatch(/if:\s*github\.event_name != 'schedule'/);
+        expect(buildBlock).toMatch(/pnpm run build/);
+        expect(buildBlock).toMatch(/npx turbo run test:types/);
+        expect(buildBlock).toMatch(/node \.github\/scripts\/plan-test-shards\.mjs/);
+        expect(buildBlock).toMatch(/name:\s*generated-host-artifacts/);
+        expect(buildBlock).toMatch(/if-no-files-found:\s*error/);
+        expect(buildBlock).toMatch(/key:\s*turbo-run-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+
+        // Restore-only for shared caches: test.yml's next backstop is the canonical writer.
+        const saveBlocks = buildBlock.split('uses: actions/cache/save@').slice(1);
+        expect(saveBlocks).toHaveLength(1);
+        expect(saveBlocks[0]).toMatch(/key:\s*turbo-run-/);
+        expect(saveBlocks[0]).not.toMatch(/turbo-v1-|turbo-test-v1-|shard-timings-v1-/);
+    });
+
+    it('fans out test shards with fail-fast disabled and bounded per-shard timeout', () => {
+        const testBlock = readJobBlock(RELEASE_TEXT, 'test');
+        expect(readJobNeeds(RELEASE_TEXT, 'test')).toContain('build');
+        expect(testBlock).toMatch(/if:\s*needs\.build\.outputs\.has_tests == 'true'/);
+        expect(testBlock).toMatch(/fail-fast:\s*false/);
+        expect(testBlock).toMatch(/shard:\s*\$\{\{ fromJSON\(needs\.build\.outputs\.shards\) \}\}/);
+
+        const timeoutMatch = /^ {4}timeout-minutes:\s*(\d+)\s*$/m.exec(testBlock);
+        expect(timeoutMatch, 'test shard job must declare timeout-minutes').not.toBeNull();
+        expect(Number(timeoutMatch[1])).toBeLessThanOrEqual(60);
+
+        const runStep = readJobSteps(RELEASE_TEXT, 'test').find((s) => s.name === 'Run unit tests');
+        expect(runStep, 'test shard job must have a "Run unit tests" step').toBeDefined();
+        const body = runStep.body.join('\n');
+        expect(body).toMatch(/SHARD_PACKAGES:\s*\$\{\{ matrix\.shard\.packages \}\}/);
+        expect(body).toMatch(/read -ra PKGS <<< "\$SHARD_PACKAGES"/);
+        expect(body).toMatch(/FILTER_ARGS\[@\]\} -eq 0/);
+        expect(body).toMatch(/exit 1/);
+        expect(body).toMatch(/set -o pipefail/);
+        expect(body).toMatch(/--continue --concurrency=2/);
+
+        const stepNames = readJobSteps(RELEASE_TEXT, 'test').map((s) => s.name);
+        expect(stepNames).toContain('Download generated host artifacts');
+        expect(stepNames).toContain('Restore generated host artifacts');
+        expect(stepNames.indexOf('Restore generated host artifacts')).toBeLessThan(stepNames.indexOf('Run unit tests'));
+        expect(stepNames).toContain('Assert the Redis-gated suites really ran');
+        expect(testBlock).toMatch(/image:\s*redis:7-alpine/);
+    });
+
+    it('cleans up the run-scoped handoff cache and grants actions: write from publish.yml', () => {
+        const cleanupBlock = readJobBlock(RELEASE_TEXT, 'cleanup');
+        expect(readJobNeeds(RELEASE_TEXT, 'cleanup')).toEqual(['build', 'test', 'unit-tests']);
+        expect(cleanupBlock).toMatch(/if:\s*always\(\) && needs\.build\.result != 'skipped'/);
+        expect(cleanupBlock).toMatch(/actions:\s*write/);
+        expect(cleanupBlock).toMatch(/CACHE_KEY:\s*turbo-run-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+
+        const releaseValidationBlock = readJobBlock(PUBLISH_TEXT, 'release-validation');
+        expect(releaseValidationBlock).toMatch(/contents:\s*read/);
+        expect(releaseValidationBlock).toMatch(/actions:\s*write/);
+        expect(releaseValidationBlock).toMatch(/secrets:\s*inherit/);
+    });
+});
