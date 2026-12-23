@@ -22,6 +22,7 @@
 "@memberjunction/ng-core-entity-forms": minor
 "@memberjunction/ng-dashboards": minor
 "@memberjunction/ng-entity-viewer": minor
+"@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-react": minor
 "@memberjunction/postgresql-dataprovider": minor
 "@memberjunction/react-runtime": minor
@@ -43,3 +44,5 @@ Database providers now stop their timer-driven metadata refreshes in `Dispose()`
 `GetEntityRecordName` (the single-record call) now throws when the lookup itself failed; it still answers empty for a missing, withheld or unnamed record. Form fields, `<mj-record-link>` and `[mjFieldLink]` show the key with a Retry when a name could not be loaded.
 
 `MJ: User Roles` records are now named `user · role` instead of the user's name alone.
+
+A record tab no longer takes the title of a record it replaced when that record finishes loading late, for example when a record link is opened in a tab that is restoring another record.

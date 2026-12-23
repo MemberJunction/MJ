@@ -216,3 +216,34 @@ describe('records region — reload on in-place replacement', () => {
     });
   });
 });
+
+describe('records region — title of a replaced record', () => {
+  /** Runs the title update of `finishing` while `live` is the component the tab renders. */
+  async function titleAfter(finishing: object, live: object | null): Promise<ReturnType<typeof vi.fn>> {
+    const component = Object.create(TabContainerComponent.prototype) as TabContainerComponent;
+    const updateTitle = vi.fn();
+    Object.assign(component as unknown as Record<string, unknown>, {
+      componentRefs: new Map(live ? [['tab-1', { instance: live }]] : []),
+      recordsLayoutManager: { UpdateTabStyle: vi.fn() },
+      layoutManager: { UpdateTabStyle: vi.fn() },
+      workspaceManager: { GetTab: () => tabFor('Widgets', 'r2'), UpdateTabTitle: updateTitle },
+    });
+    await (component as unknown as { updateTabTitleFromResource(id: string, c: object, d: object): Promise<void> })
+      .updateTabTitleFromResource('tab-1', finishing, {});
+    return updateTitle;
+  }
+  const named = (name: string) => ({ GetResourceDisplayName: async () => name });
+
+  it('ignores a record that finishes loading after another record took over its tab', async () => {
+    expect(await titleAfter(named('Old record'), named('New record'))).not.toHaveBeenCalled();
+  });
+
+  it('writes the title of the record the tab shows', async () => {
+    const live = named('New record');
+    expect(await titleAfter(live, live)).toHaveBeenCalledWith('tab-1', 'New record');
+  });
+
+  it('writes the title when the tab has no tracked component', async () => {
+    expect(await titleAfter(named('Only record'), null)).toHaveBeenCalledWith('tab-1', 'Only record');
+  });
+});
