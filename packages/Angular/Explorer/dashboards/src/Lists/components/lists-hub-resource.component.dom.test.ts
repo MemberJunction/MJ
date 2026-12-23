@@ -416,4 +416,28 @@ describe('ListsHubResource (DOM)', () => {
     expect(Query(standaloneFixture, 'mj-page-header-interior')).toBeNull();
     expect(standaloneFixture.componentInstance.LoadComplete).toBe(true);
   });
+
+  it('renders the collapsed Lists strip as a semantic <nav> with aria-current="page" instead of an incomplete tablist', async () => {
+    const { fixture } = await renderHub();
+
+    Click(fixture, '[data-testid="lists-hub-collapse-btn"]');
+    fixture.detectChanges();
+
+    const nav = Query(fixture, 'nav.lists-hub-collapsed-pills');
+    expect(nav).not.toBeNull();
+    expect(nav?.getAttribute('aria-label')).toBe('Lists sections');
+    expect(nav?.getAttribute('role')).toBeNull();
+
+    const browseBtn = Query(fixture, '[data-testid="lists-hub-collapsed-nav-browse"]')!;
+    const sharedBtn = Query(fixture, '[data-testid="lists-hub-collapsed-nav-shared"]')!;
+    expect(browseBtn.getAttribute('role')).toBeNull();
+    expect(browseBtn.getAttribute('aria-selected')).toBeNull();
+    expect(browseBtn.getAttribute('aria-current')).toBe('page');
+    expect(sharedBtn.getAttribute('aria-current')).toBeNull();
+
+    Click(fixture, '[data-testid="lists-hub-collapsed-nav-shared"]');
+    fixture.detectChanges();
+    expect(browseBtn.getAttribute('aria-current')).toBeNull();
+    expect(sharedBtn.getAttribute('aria-current')).toBe('page');
+  });
 });

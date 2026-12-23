@@ -22,6 +22,7 @@
               data-testid="rail-entity-search"
               data-mj-tour-anchor="core.data-explorer.entity-search"
               [placeholder]="'Filter ' + Entities.length + ' entities or views...'"
+              [attr.aria-label]="'Filter ' + Entities.length + ' entities or views'"
               [(ngModel)]="EntitySearchTerm"
               (ngModelChange)="OnEntitySearchChanged()"
             />
@@ -39,6 +40,7 @@
                 class="rail-mode-btn"
                 data-testid="rail-mode-apps"
                 [class.active]="RailMode === 'apps'"
+                [attr.aria-pressed]="RailMode === 'apps'"
                 (click)="SelectRailMode('apps')">
                 By App
               </button>
@@ -47,6 +49,7 @@
                 class="rail-mode-btn"
                 data-testid="rail-mode-favs"
                 [class.active]="RailMode === 'favs'"
+                [attr.aria-pressed]="RailMode === 'favs'"
                 (click)="SelectRailMode('favs')">
                 Favs
               </button>
@@ -55,6 +58,7 @@
                 class="rail-mode-btn"
                 data-testid="rail-mode-flat"
                 [class.active]="RailMode === 'flat'"
+                [attr.aria-pressed]="RailMode === 'flat'"
                 (click)="SelectRailMode('flat')">
                 A–Z
               </button>
@@ -77,48 +81,42 @@
         <!-- Command Studio Workspace Shortcuts -->
         <div class="rail-section" data-testid="rail-workspace-section">
           <div class="rail-section-label"><span>Workspace</span></div>
-          <div
+          <button
+            type="button"
             class="rail-shortcut-item"
-            role="button"
-            tabindex="0"
             data-testid="rail-overview-btn"
             [class.active]="!SelectedEntityName && (!ActiveOverviewScope || ActiveOverviewScope === 'all' || ActiveOverviewScope === 'mine')"
-            (click)="OnRailOverviewClick()"
-            (keydown.enter)="OnRailOverviewClick()"
-            (keydown.space)="OnRailOverviewClick(); $event.preventDefault()">
+            [attr.aria-current]="!SelectedEntityName && (!ActiveOverviewScope || ActiveOverviewScope === 'all' || ActiveOverviewScope === 'mine') ? 'page' : null"
+            (click)="OnRailOverviewClick()">
             <i class="fa-solid fa-house ri-icon" aria-hidden="true"></i>
             <span class="ri-label">Overview</span>
-          </div>
-          <div
+          </button>
+          <button
+            type="button"
             class="rail-shortcut-item"
-            role="button"
-            tabindex="0"
             data-testid="rail-favorites-views-btn"
             [class.active]="!SelectedEntityName && ActiveOverviewScope === 'favorites'"
-            (click)="OnRailViewsShortcutClick('favorites')"
-            (keydown.enter)="OnRailViewsShortcutClick('favorites')"
-            (keydown.space)="OnRailViewsShortcutClick('favorites'); $event.preventDefault()">
+            [attr.aria-current]="!SelectedEntityName && ActiveOverviewScope === 'favorites' ? 'page' : null"
+            (click)="OnRailViewsShortcutClick('favorites')">
             <i class="fa-solid fa-star ri-icon ri-icon--warning" aria-hidden="true"></i>
             <span class="ri-label">Pinned Views</span>
             @if (PinnedViews.length > 0) {
               <span class="ri-meta">{{ PinnedViews.length }}</span>
             }
-          </div>
-          <div
+          </button>
+          <button
+            type="button"
             class="rail-shortcut-item"
-            role="button"
-            tabindex="0"
             data-testid="rail-shared-views-btn"
             [class.active]="!SelectedEntityName && ActiveOverviewScope === 'shared'"
-            (click)="OnRailViewsShortcutClick('shared')"
-            (keydown.enter)="OnRailViewsShortcutClick('shared')"
-            (keydown.space)="OnRailViewsShortcutClick('shared'); $event.preventDefault()">
+            [attr.aria-current]="!SelectedEntityName && ActiveOverviewScope === 'shared' ? 'page' : null"
+            (click)="OnRailViewsShortcutClick('shared')">
             <i class="fa-solid fa-users ri-icon" aria-hidden="true"></i>
             <span class="ri-label">Shared with Me</span>
             @if (SharedViewsCount > 0) {
               <span class="ri-meta">{{ SharedViewsCount }}</span>
             }
-          </div>
+          </button>
         </div>
 
         <!-- Pinned Saved Views Section -->
@@ -129,20 +127,18 @@
               <span>{{ FilteredPinnedViews.length }}</span>
             </div>
             @for (view of FilteredPinnedViews; track view.ID) {
-              <div
+              <button
+                type="button"
                 class="rail-view-item"
-                role="button"
-                tabindex="0"
                 data-testid="rail-pinned-view-item"
                 [class.active]="IsSavedViewActive(view)"
+                [attr.aria-current]="IsSavedViewActive(view) ? 'page' : null"
                 [title]="view.Name + ' — ' + view.EntityDisplayName"
-                (click)="OnRailSavedViewClick(view)"
-                (keydown.enter)="OnRailSavedViewClick(view)"
-                (keydown.space)="OnRailSavedViewClick(view); $event.preventDefault()">
+                (click)="OnRailSavedViewClick(view)">
                 <i [class]="view.ViewTypeIcon + ' ri-icon'" aria-hidden="true"></i>
                 <span class="ri-label">{{ view.Name }}</span>
                 <span class="ri-meta">{{ view.ViewTypeLabel }}</span>
-              </div>
+              </button>
             }
           </div>
         }
@@ -229,13 +225,11 @@
             } @else if (RailMode === 'apps' && AppEntityGroups.length > 0) {
               @for (group of FilteredRailAppGroups; track group.applicationId) {
                 <div class="nav-app-group">
-                  <div
+                  <button
+                    type="button"
                     class="nav-app-group-header"
-                    role="button"
-                    tabindex="0"
-                    (click)="ToggleRailAppGroup(group.applicationId)"
-                    (keydown.enter)="ToggleRailAppGroup(group.applicationId)"
-                    (keydown.space)="ToggleRailAppGroup(group.applicationId); $event.preventDefault()">
+                    [attr.aria-expanded]="group.isExpanded"
+                    (click)="ToggleRailAppGroup(group.applicationId)">
                     <i
                       class="fa-solid nav-app-group-chevron"
                       [class.fa-chevron-down]="group.isExpanded"
@@ -244,34 +238,38 @@
                     <i [class]="(group.applicationIcon || 'fa-solid fa-folder') + ' nav-app-group-icon'" aria-hidden="true"></i>
                     <span class="nav-app-group-name">{{ group.applicationName }}</span>
                     <span class="nav-app-group-count">{{ group.entities.length }}</span>
-                  </div>
+                  </button>
                   @if (group.isExpanded) {
                     <div class="nav-app-group-entities">
                       @for (entity of group.entities; track entity.ID) {
                         <div
                           class="rail-entity-item"
-                          role="button"
-                          tabindex="0"
                           data-testid="rail-entity-row"
-                          [class.active]="IsEntitySelected(entity)"
-                          [title]="entity.Description || entity.DisplayNameOrName"
-                          (click)="OnEntityClick(entity)"
-                          (keydown.enter)="OnEntityClick(entity)"
-                          (keydown.space)="OnEntityClick(entity); $event.preventDefault()">
-                          <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
-                          <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                          [class.active]="IsEntitySelected(entity)">
+                          <button
+                            type="button"
+                            class="rail-entity-select-btn"
+                            data-testid="rail-entity-select-btn"
+                            [attr.aria-current]="IsEntitySelected(entity) ? 'page' : null"
+                            [title]="entity.Description || entity.DisplayNameOrName"
+                            (click)="OnEntityClick(entity)">
+                            <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
+                            <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                            @if (GetEntityViewCount(entity) > 0) {
+                              <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
+                            }
+                          </button>
                           <button
                             type="button"
                             class="ri-star-btn"
+                            data-testid="rail-entity-star-btn"
                             [class.fav]="IsEntityFavoritedInRail(entity)"
+                            [attr.aria-pressed]="IsEntityFavoritedInRail(entity)"
                             [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                            [attr.aria-label]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                            [attr.aria-label]="'Favorite ' + entity.DisplayNameOrName"
                             (click)="OnToggleRailEntityFavorite(entity, $event)">
                             <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                           </button>
-                          @if (GetEntityViewCount(entity) > 0) {
-                            <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
-                          }
                         </div>
                       }
                     </div>
@@ -282,28 +280,32 @@
               @for (entity of FilteredRailEntities; track entity.ID) {
                 <div
                   class="rail-entity-item"
-                  role="button"
-                  tabindex="0"
                   data-testid="rail-entity-row"
-                  [class.active]="IsEntitySelected(entity)"
-                  [title]="entity.Description || entity.DisplayNameOrName"
-                  (click)="OnEntityClick(entity)"
-                  (keydown.enter)="OnEntityClick(entity)"
-                  (keydown.space)="OnEntityClick(entity); $event.preventDefault()">
-                  <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
-                  <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                  [class.active]="IsEntitySelected(entity)">
+                  <button
+                    type="button"
+                    class="rail-entity-select-btn"
+                    data-testid="rail-entity-select-btn"
+                    [attr.aria-current]="IsEntitySelected(entity) ? 'page' : null"
+                    [title]="entity.Description || entity.DisplayNameOrName"
+                    (click)="OnEntityClick(entity)">
+                    <i [class]="GetEntityIcon(entity) + ' ri-icon'" aria-hidden="true"></i>
+                    <span class="ri-label">{{ entity.DisplayNameOrName }}</span>
+                    @if (GetEntityViewCount(entity) > 0) {
+                      <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
+                    }
+                  </button>
                   <button
                     type="button"
                     class="ri-star-btn"
+                    data-testid="rail-entity-star-btn"
                     [class.fav]="IsEntityFavoritedInRail(entity)"
+                    [attr.aria-pressed]="IsEntityFavoritedInRail(entity)"
                     [title]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
-                    [attr.aria-label]="IsEntityFavoritedInRail(entity) ? 'Remove from favorites' : 'Add to favorites'"
+                    [attr.aria-label]="'Favorite ' + entity.DisplayNameOrName"
                     (click)="OnToggleRailEntityFavorite(entity, $event)">
                     <i [class]="IsEntityFavoritedInRail(entity) ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                   </button>
-                  @if (GetEntityViewCount(entity) > 0) {
-                    <span class="ri-meta" [title]="GetEntityViewCount(entity) + ' saved views'">{{ GetEntityViewCount(entity) }}</span>
-                  }
                 </div>
               }
             }
@@ -321,17 +323,18 @@
 
           <div class="entity-tree-container">
             <div class="entity-search">
-              <i class="fa-solid fa-search search-icon"></i>
+              <i class="fa-solid fa-search search-icon" aria-hidden="true"></i>
               <input
                 type="text"
                 class="search-input"
                 placeholder="Search entities..."
+                aria-label="Search entities"
                 [(ngModel)]="EntitySearchTerm"
                 (ngModelChange)="OnEntitySearchChanged()"
               />
               @if (EntitySearchTerm) {
-                <button type="button" class="clear-search" (click)="ClearEntitySearch()">
-                  <i class="fa-solid fa-times"></i>
+                <button type="button" class="clear-search" aria-label="Clear search" (click)="ClearEntitySearch()">
+                  <i class="fa-solid fa-times" aria-hidden="true"></i>
                 </button>
               }
             </div>
@@ -358,25 +361,40 @@
     <!-- Collapsed State - Show Icons Only -->
     <div class="collapsed-icons">
       @if (ShowWorkspaceNav) {
-        <button type="button" class="icon-btn" title="Overview" (click)="OnRailOverviewClick()">
+        <button type="button" class="icon-btn" title="Overview" aria-label="Overview" (click)="OnRailOverviewClick()">
           <i class="fa-solid fa-house" aria-hidden="true"></i>
         </button>
       }
-      <button type="button" class="icon-btn" title="Favorites" (click)="OnCollapsedIconClick('favorites')">
+      <button
+        type="button"
+        class="icon-btn"
+        title="Favorites"
+        [attr.aria-label]="'Favorites (' + (FavoriteRecords.length + FavoriteEntities.length) + ')'"
+        (click)="OnCollapsedIconClick('favorites')">
         <i class="fa-solid fa-star" aria-hidden="true"></i>
         @if (FavoriteRecords.length + FavoriteEntities.length > 0) {
-          <span class="collapsed-badge">{{ FavoriteRecords.length + FavoriteEntities.length }}</span>
+          <span class="collapsed-badge" aria-hidden="true">{{ FavoriteRecords.length + FavoriteEntities.length }}</span>
         }
       </button>
-      <button type="button" class="icon-btn" title="Recent" (click)="OnCollapsedIconClick('recent')">
+      <button
+        type="button"
+        class="icon-btn"
+        title="Recent"
+        [attr.aria-label]="'Recent (' + FilteredRecentItems.length + ')'"
+        (click)="OnCollapsedIconClick('recent')">
         <i class="fa-solid fa-clock" aria-hidden="true"></i>
         @if (FilteredRecentItems.length > 0) {
-          <span class="collapsed-badge">{{ FilteredRecentItems.length }}</span>
+          <span class="collapsed-badge" aria-hidden="true">{{ FilteredRecentItems.length }}</span>
         }
       </button>
-      <button type="button" class="icon-btn" title="Entities" (click)="OnCollapsedIconClick('entities')">
+      <button
+        type="button"
+        class="icon-btn"
+        title="Entities"
+        [attr.aria-label]="'Entities (' + Entities.length + ')'"
+        (click)="OnCollapsedIconClick('entities')">
         <i class="fa-solid fa-database" aria-hidden="true"></i>
-        <span class="collapsed-badge">{{ Entities.length }}</span>
+        <span class="collapsed-badge" aria-hidden="true">{{ Entities.length }}</span>
       </button>
     </div>
   }

@@ -312,6 +312,11 @@
   font-weight: 600;
 }
 
+.lists-collapsed-pill:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
 .lists-hub-section-host {
   flex: 1;
   display: flex;

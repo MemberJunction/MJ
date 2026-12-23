@@ -56,17 +56,17 @@
       </div>
       <div class="header-actions">
         @if (CanCreateQuery) {
-          <button type="button" class="icon-btn" (click)="OpenCreateDrawer()" title="New Query">
+          <button type="button" class="icon-btn" (click)="OpenCreateDrawer()" title="New Query" aria-label="New Query">
             <i class="fa-solid fa-plus" aria-hidden="true"></i>
           </button>
         }
-        <button type="button" class="icon-btn" (click)="expandAll()" title="Expand all">
+        <button type="button" class="icon-btn" (click)="expandAll()" title="Expand all" aria-label="Expand all categories">
           <i class="fa-solid fa-folder-open" aria-hidden="true"></i>
         </button>
-        <button type="button" class="icon-btn" (click)="collapseAll()" title="Collapse all">
+        <button type="button" class="icon-btn" (click)="collapseAll()" title="Collapse all" aria-label="Collapse all categories">
           <i class="fa-solid fa-folder" aria-hidden="true"></i>
         </button>
-        <button type="button" class="icon-btn" (click)="refresh()" title="Refresh">
+        <button type="button" class="icon-btn" (click)="refresh()" title="Refresh" aria-label="Refresh queries">
           <i class="fa-solid fa-refresh" aria-hidden="true"></i>
         </button>
         @if (CanRefreshAllQueries) {
@@ -81,30 +81,33 @@
     <!-- Search -->
     <div class="tree-search">
       <div class="search-input-wrapper">
-        <i class="fa-solid fa-search search-icon"></i>
+        <i class="fa-solid fa-search search-icon" aria-hidden="true"></i>
         <input type="text"
           class="search-input"
           [value]="searchText"
           placeholder="Search queries..."
+          aria-label="Search queries"
           (input)="onSearchChange($any($event.target).value)">
         @if (searchText) {
-          <button class="clear-btn" (click)="clearSearch()">
-            <i class="fa-solid fa-times"></i>
+          <button type="button" class="clear-btn" aria-label="Clear search" (click)="clearSearch()">
+            <i class="fa-solid fa-times" aria-hidden="true"></i>
           </button>
         }
       </div>
     </div>
 
     <!-- Status Filters -->
-    <div class="status-filter-bar">
+    <div class="status-filter-bar" role="group" aria-label="Filter queries by status">
       @for (status of AllStatuses; track status) {
         @if (getStatusCount(status) > 0) {
-          <button class="status-filter-chip"
+          <button type="button"
+            class="status-filter-chip"
             [class.active]="StatusFilters[status]"
+            [attr.aria-pressed]="!!StatusFilters[status]"
             [style.--chip-color]="getStatusColor(status)"
             (click)="toggleStatusFilter(status)"
             [title]="(StatusFilters[status] ? 'Hide' : 'Show') + ' ' + status + ' queries'">
-            <i class="fa-solid" [class]="getStatusIcon(status)"></i>
+            <i class="fa-solid" [class]="getStatusIcon(status)" aria-hidden="true"></i>
             <span>{{ status }}</span>
             <span class="chip-count">{{ getStatusCount(status) }}</span>
           </button>

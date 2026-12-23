@@ -341,4 +341,105 @@ describe('NavigationPanelComponent (DOM)', () => {
       }
     });
   });
+
+  describe('Accessibility semantics and keyboard independence', () => {
+    const makeEntity = (id: string, name: string): EntityInfo =>
+      ({
+        ID: id,
+        Name: name,
+        DisplayNameOrName: name,
+        SchemaName: 'crm',
+        Icon: 'fa-solid fa-table',
+      }) as unknown as EntityInfo;
+
+    it('renders rail entity rows with sibling select and star buttons (no nested role="button") and accurate ARIA states', () => {
+      const accounts = makeEntity('e0000000-0000-4000-8000-000000000001', 'Accounts');
+      const contacts = makeEntity('e0000000-0000-4000-8000-000000000002', 'Contacts');
+      const crmGroup: AppEntityGroup = {
+        applicationId: 'a0000000-0000-4000-8000-000000000001',
+        applicationName: 'CRM',
+        applicationIcon: 'fa-solid fa-briefcase',
+        applicationColor: null,
+        entities: [accounts, contacts],
+        isExpanded: true,
+      };
+      const favIds = new UUIDSet([accounts.ID]);
+
+      const fixture = render({
+        ShowWorkspaceNav: true,
+        entities: [accounts, contacts],
+        appEntityGroups: [crmGroup],
+        selectedEntityName: 'Accounts',
+        FavoriteEntityIds: favIds,
+        RailMode: 'apps',
+      });
+
+      // Rail mode buttons expose aria-pressed
+      expect(query(fixture, '[data-testid="rail-mode-apps"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(query(fixture, '[data-testid="rail-mode-favs"]')?.getAttribute('aria-pressed')).toBe('false');
+      expect(query(fixture, '[data-testid="rail-mode-flat"]')?.getAttribute('aria-pressed')).toBe('false');
+
+      // Workspace shortcuts are native buttons
+      expect(query(fixture, '[data-testid="rail-overview-btn"]')?.tagName).toBe('BUTTON');
+      expect(query(fixture, '[data-testid="rail-favorites-views-btn"]')?.tagName).toBe('BUTTON');
+      expect(query(fixture, '[data-testid="rail-shared-views-btn"]')?.tagName).toBe('BUTTON');
+
+      // Group header is a native button with aria-expanded
+      const groupHeader = query(fixture, '.nav-app-group-header') as HTMLButtonElement;
+      expect(groupHeader.tagName).toBe('BUTTON');
+      expect(groupHeader.getAttribute('aria-expanded')).toBe('true');
+
+      // Entity rows have NO role="button" or tabindex on the wrapper; select and star are sibling buttons
+      const rows = queryAll(fixture, '[data-testid="rail-entity-row"]');
+      expect(rows).toHaveLength(2);
+      const firstRow = rows[0];
+      expect(firstRow.getAttribute('role')).toBeNull();
+      expect(firstRow.getAttribute('tabindex')).toBeNull();
+
+      const selectBtn = firstRow.querySelector('[data-testid="rail-entity-select-btn"]') as HTMLButtonElement;
+      const starBtn = firstRow.querySelector('[data-testid="rail-entity-star-btn"]') as HTMLButtonElement;
+      expect(selectBtn.tagName).toBe('BUTTON');
+      expect(starBtn.tagName).toBe('BUTTON');
+      expect(selectBtn.contains(starBtn)).toBe(false);
+      expect(selectBtn.getAttribute('aria-current')).toBe('page');
+      expect(starBtn.getAttribute('aria-pressed')).toBe('true');
+      expect(starBtn.getAttribute('aria-label')).toBe('Favorite Accounts');
+
+      // Clicking or pressing Enter on the star button does NOT trigger entity selection
+      const selectedEmits = capture(fixture.componentInstance.entitySelected);
+      const favoriteEmits = capture(fixture.componentInstance.EntityFavoriteToggled);
+      starBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      starBtn.click();
+      expect(favoriteEmits).toHaveLength(1);
+      expect(selectedEmits).toHaveLength(0);
+
+      // Clicking the select button triggers entity selection cleanly
+      selectBtn.click();
+      expect(selectedEmits).toHaveLength(1);
+
+      // Switching to flat (A-Z) mode updates aria-pressed and preserves sibling button structure
+      (query(fixture, '[data-testid="rail-mode-flat"]') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      expect(query(fixture, '[data-testid="rail-mode-flat"]')?.getAttribute('aria-pressed')).toBe('true');
+      expect(query(fixture, '[data-testid="rail-mode-apps"]')?.getAttribute('aria-pressed')).toBe('false');
+      const flatRow = query(fixture, '[data-testid="rail-entity-row"]')!;
+      expect(flatRow.getAttribute('role')).toBeNull();
+      expect(flatRow.querySelector('[data-testid="rail-entity-select-btn"]')?.tagName).toBe('BUTTON');
+      expect(flatRow.querySelector('[data-testid="rail-entity-star-btn"]')?.tagName).toBe('BUTTON');
+      expect(flatRow.querySelector('[data-testid="rail-entity-star-btn"]')?.getAttribute('aria-label')).toMatch(/^Favorite /);
+    });
+
+    it('provides aria-label attributes on collapsed rail icon buttons and rail search input', () => {
+      const fixture = render({ ShowWorkspaceNav: true, collapsed: false });
+      expect(query(fixture, '[data-testid="rail-entity-search"]')?.getAttribute('aria-label')).toBe(
+        'Filter 0 entities or views'
+      );
+
+      fixture.componentRef.setInput('collapsed', true);
+      fixture.detectChanges();
+      const iconBtns = queryAll(fixture, '.collapsed-icons .icon-btn');
+      expect(iconBtns.length).toBeGreaterThan(0);
+      expect(iconBtns.every((btn) => Boolean(btn.getAttribute('aria-label')))).toBe(true);
+    });
+  });
 });

@@ -441,6 +441,11 @@
   color: var(--mj-brand-primary);
 }
 
+.studio-pill:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
 /* Jump Back In — Saved View Cards */
 .studio-views-grid {
   display: grid;
@@ -449,6 +454,7 @@
 }
 
 .studio-view-card {
+  position: relative;
   cursor: pointer;
   overflow: hidden;
   border: 1px solid var(--mj-border-default);
@@ -465,12 +471,18 @@
   box-shadow: var(--mj-shadow-md);
 }
 
+.studio-view-card:has(.svc-open-btn:focus-visible) {
+  border-color: var(--mj-border-focus);
+}
+
 .svc-preview {
   height: 108px;
   background: var(--mj-bg-surface-sunken);
   border-bottom: 1px solid var(--mj-border-subtle);
   padding: 8px 10px 10px;
   position: relative;
+  /* Keeps the badges' z-index inside the preview so .svc-open-btn::after still covers the whole card */
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -533,7 +545,34 @@
   white-space: nowrap;
 }
 
+.svc-open-btn {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.svc-open-btn::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.svc-open-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
 .svc-pin-btn {
+  position: relative;
+  z-index: 2;
   border: none;
   background: transparent;
   color: var(--mj-text-muted);
@@ -541,6 +580,12 @@
   padding: 2px 4px;
   font-size: 12px;
   flex-shrink: 0;
+  border-radius: 4px;
+}
+
+.svc-pin-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
 }
 
 .svc-pin-btn.pinned {
@@ -657,9 +702,19 @@
   border-bottom-color: var(--mj-brand-primary);
 }
 
+.wb-tab:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
+}
+
 .wb-tab-body {
   display: flex;
   flex-direction: column;
+}
+
+.wb-tab-body:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: -2px;
 }
 
 .wb-activity-row {

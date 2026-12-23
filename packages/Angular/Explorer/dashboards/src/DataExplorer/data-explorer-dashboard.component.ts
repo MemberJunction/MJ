@@ -97,6 +97,12 @@ import {
  */
 const DATA_EXPLORER_DEFAULT_PAGE_SIZE = 100;
 
+/** Ordered Workbench Activity tab keys for WAI-ARIA arrow-key navigation. */
+const WORKBENCH_TABS = ['recentRecords', 'recentEntities', 'favoriteRecords'] as const;
+type WorkbenchTabKey = (typeof WORKBENCH_TABS)[number];
+
+let nextWorkbenchInstanceId = 0;
+
 /**
  * Data Explorer Dashboard - Power user interface for exploring data across entities
  * Combines card-based browsing with grid views and relationship visualization
@@ -286,7 +292,10 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   public HomeViewsExpanded = false;
 
   /** Active tab in the Command Studio Home lower Workbench Activity card. */
-  public HomeWorkbenchTab: 'recentRecords' | 'recentEntities' | 'favoriteRecords' = 'recentRecords';
+  public HomeWorkbenchTab: WorkbenchTabKey = 'recentRecords';
+
+  /** Per-instance DOM ID prefix tying Workbench Activity tabs to their tabpanel. */
+  public readonly WorkbenchIdPrefix = `dx-wb-${++nextWorkbenchInstanceId}`;
 
   /** Current left-rail grouping mode (`apps` | `favs` | `flat`), persisted via `UserInfoEngine`. */
   public RailMode: ExplorerRailMode = 'apps';
@@ -2107,10 +2116,47 @@ export class DataExplorerDashboardComponent extends BaseDashboard implements OnI
   }
 
   /** Switches the active tab in the Command Studio Home lower Workbench Activity card. */
-  public SetHomeWorkbenchTab(tab: 'recentRecords' | 'recentEntities' | 'favoriteRecords'): void {
+  public SetHomeWorkbenchTab(tab: WorkbenchTabKey): void {
     this.HomeWorkbenchTab = tab;
     this.publishAgentContext();
     this.cdr.detectChanges();
+  }
+
+  /**
+   * Implements the WAI-ARIA Tabs keyboard pattern (Left/Right/Home/End) for the
+   * Command Studio Home Workbench Activity tablist, moving both selection and focus.
+   * Modified keys are left alone so shortcuts such as Cmd+Left (history back) keep working.
+   */
+  public OnWorkbenchTabKeydown(event: KeyboardEvent, currentTab: WorkbenchTabKey): void {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    const currentIndex = WORKBENCH_TABS.indexOf(currentTab);
+    let nextIndex = -1;
+    switch (event.key) {
+      case 'ArrowRight':
+        nextIndex = (currentIndex + 1) % WORKBENCH_TABS.length;
+        break;
+      case 'ArrowLeft':
+        nextIndex = (currentIndex - 1 + WORKBENCH_TABS.length) % WORKBENCH_TABS.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = WORKBENCH_TABS.length - 1;
+        break;
+      default:
+        return;
+    }
+
+    event.preventDefault();
+    const nextTab = WORKBENCH_TABS[nextIndex];
+    this.SetHomeWorkbenchTab(nextTab);
+    const nextButton = this.hostElement?.nativeElement.querySelector<HTMLButtonElement>(
+      `#${this.WorkbenchIdPrefix}-tab-${nextTab}`
+    );
+    nextButton?.focus();
   }
 
   /** Persists left-rail grouping mode (`apps` | `favs` | `flat`) via `UserInfoEngine`. */

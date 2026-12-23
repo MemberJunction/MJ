@@ -290,10 +290,10 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
     expect(QueryAll(fixture, '[data-testid="view-library-card"]')).toHaveLength(1);
   });
 
-  it('opens preview drawer on card click and routes Open in Data Explorer with entity + viewId', async () => {
+  it('opens preview drawer on card preview button activation and routes Open in Data Explorer with entity + viewId', async () => {
     const { fixture, navigation } = await renderLibrary();
 
-    Click(fixture, '[data-testid="view-library-card"]');
+    Click(fixture, '[data-testid="view-library-preview-btn"]');
     fixture.detectChanges();
 
     expect(Query(fixture, '[data-testid="views-preview-drawer"]')).not.toBeNull();
@@ -336,5 +336,64 @@ describe('UserViewsLibraryResourceComponent (DOM)', () => {
 
     expect(Query(fixture, '[data-testid="views-cards-grid"]')).toBeNull();
     expect(Query(fixture, '[data-testid="views-table"]')).not.toBeNull();
+  });
+
+  it('exposes accessible scope pills, non-nested card buttons, and semantic table without role="grid"', async () => {
+    const { fixture } = await renderLibrary();
+
+    // Scope pills expose aria-pressed
+    expect(Query(fixture, '[data-testid="scope-all"]')?.getAttribute('aria-pressed')).toBe('true');
+    expect(Query(fixture, '[data-testid="scope-mine"]')?.getAttribute('aria-pressed')).toBe('false');
+    Click(fixture, '[data-testid="scope-mine"]');
+    fixture.detectChanges();
+    expect(Query(fixture, '[data-testid="scope-all"]')?.getAttribute('aria-pressed')).toBe('false');
+    expect(Query(fixture, '[data-testid="scope-mine"]')?.getAttribute('aria-pressed')).toBe('true');
+    Click(fixture, '[data-testid="scope-all"]');
+    fixture.detectChanges();
+
+    // Cards use plain containers + native sibling buttons (no role="button" nesting)
+    const firstCard = Query(fixture, '[data-testid="view-library-card"]')!;
+    expect(firstCard.getAttribute('role')).toBeNull();
+    const previewBtn = firstCard.querySelector('[data-testid="view-library-preview-btn"]') as HTMLButtonElement;
+    const starBtn = firstCard.querySelector('[data-testid="view-pin-btn"]') as HTMLButtonElement;
+    expect(previewBtn.tagName).toBe('BUTTON');
+    expect(previewBtn.getAttribute('aria-current')).toBeNull();
+    expect(previewBtn.getAttribute('aria-pressed')).toBeNull();
+    expect(previewBtn.contains(starBtn)).toBe(false);
+    expect(starBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(starBtn.getAttribute('aria-label')).toBe('Favorite Active AI Models');
+
+    // Toggling the star changes aria-pressed only; the label never restates the state
+    starBtn.click();
+    fixture.detectChanges();
+    const toggledStar = Query(fixture, '[data-testid="view-pin-btn"][aria-pressed="true"]')!;
+    expect(toggledStar.getAttribute('aria-label')).toBe('Favorite Active AI Models');
+    (toggledStar as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    previewBtn.click();
+    fixture.detectChanges();
+    expect(previewBtn.getAttribute('aria-current')).toBe('true');
+    expect(Query(fixture, '[data-testid="views-preview-drawer"]')).not.toBeNull();
+
+    // Compact table uses semantic <table> (no role="grid"), labeled favorite header, and native preview button
+    fixture.componentInstance.ClosePreviewDrawer();
+    fixture.componentInstance.OnDisplayModeChanged('table');
+    fixture.detectChanges();
+
+    const table = Query(fixture, 'table.views-table')!;
+    expect(table).not.toBeNull();
+    expect(table.getAttribute('role')).toBeNull();
+    expect(table.querySelector('th.col-pin')?.textContent?.trim()).toBe('Favorite');
+
+    const tablePreviewBtn = Query(fixture, '[data-testid="views-table-preview-btn"]') as HTMLButtonElement;
+    expect(tablePreviewBtn.tagName).toBe('BUTTON');
+    expect(tablePreviewBtn.getAttribute('aria-current')).toBeNull();
+    expect(tablePreviewBtn.getAttribute('aria-pressed')).toBeNull();
+    expect(table.querySelector('.vlc-star-btn')?.getAttribute('aria-label')).toBe('Favorite Active AI Models');
+    tablePreviewBtn.click();
+    fixture.detectChanges();
+    expect(tablePreviewBtn.getAttribute('aria-current')).toBe('true');
+    expect(Query(fixture, '[data-testid="views-preview-drawer"]')).not.toBeNull();
   });
 });
