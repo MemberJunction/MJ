@@ -1463,26 +1463,32 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
     }
 
     /**
-     * Fallback set of internal virtual/composite driver classes whose billed cost rolls up from child
-     * prompt runs when the driver class itself is not yet loaded in the current process to declare
-     * `static readonly RollsUpCostFromChildRuns = true`.
+     * Case-insensitive (lowercased) fallback set of internal virtual/composite driver classes whose
+     * billed cost rolls up from child prompt runs when the driver class itself is not yet loaded in
+     * the current process to declare `static readonly RollsUpCostFromChildRuns = true`.
      */
     private static readonly VIRTUAL_COMPOSITE_DRIVER_CLASSES: ReadonlySet<string> = new Set([
-        'LLMDecision',
-        'DecisionReranker',
+        'llmdecision',
+        'decisionreranker',
+        'llmreranker',
     ]);
 
     /**
      * Returns `true` when the `(modelID, vendorID)` inference binding uses an internal virtual
-     * composite driver (such as `LLMDecision` or `DecisionReranker`) whose actual cost is
-     * recorded and rolled up from child prompt runs rather than priced on its own cost row.
+     * composite driver (such as `LLMDecision`, `DecisionReranker`, or `LLMReranker`) whose actual
+     * cost is recorded and rolled up from child prompt runs rather than priced on its own cost row.
      * Prefers the driver class's own `static readonly RollsUpCostFromChildRuns = true` flag when
      * loaded in `ClassFactory`, falling back to {@link VIRTUAL_COMPOSITE_DRIVER_CLASSES}.
      */
-    public IsVirtualCompositeModelVendor(modelID: string, vendorID: string): boolean {
+    public IsVirtualCompositeModelVendor(modelID: string, vendorID?: string | null): boolean {
+        if (!modelID) {
+            return false;
+        }
         const rows = this.ModelVendorsByModelID.get(NormalizeUUID(modelID)) ?? [];
-        const match = rows.find(row => UUIDsEqual(row.VendorID, vendorID) && this.IsInferenceProvider(row))
-            ?? rows.find(row => UUIDsEqual(row.VendorID, vendorID));
+        const match = vendorID
+            ? (rows.find(row => UUIDsEqual(row.VendorID, vendorID) && this.IsInferenceProvider(row))
+                ?? rows.find(row => UUIDsEqual(row.VendorID, vendorID)))
+            : (rows.find(row => this.IsInferenceProvider(row)) ?? rows[0]);
         const driverClass = match?.DriverClass;
         if (!driverClass) {
             return false;
@@ -1494,7 +1500,7 @@ export class AIEngineBase extends BaseEngine<AIEngineBase> {
         if (typeof flag === 'boolean') {
             return flag;
         }
-        return AIEngineBase.VIRTUAL_COMPOSITE_DRIVER_CLASSES.has(driverClass);
+        return AIEngineBase.VIRTUAL_COMPOSITE_DRIVER_CLASSES.has(driverClass.trim().toLowerCase());
     }
 
     /**

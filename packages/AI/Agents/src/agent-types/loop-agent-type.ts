@@ -420,12 +420,13 @@ export class LoopAgentType extends BaseAgentType {
             // in LoopAgentType" errors, while code fences or inline JSON objects still flow through
             // parseJSONResponse so payloads are never dropped.
             const isImplicitMode = TurnToolCallingMode(promptResult) === 'NativeImplicit';
+            const hasPreParsedObjectResult = typeof promptResult.result === 'object' && promptResult.result !== null;
             const implicitText = isImplicitMode
                 ? (typeof promptResult.result === 'string' ? promptResult.result.trim()
                     : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '')
                 : '';
             const hasPotentialJSON = MayContainJSONPayload(implicitText);
-            if (isImplicitMode && implicitText.length > 0 && !hasPotentialJSON) {
+            if (isImplicitMode && !hasPreParsedObjectResult && implicitText.length > 0 && !hasPotentialJSON) {
                 LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
                 return this.createSuccessStep({ message: implicitText });
             }

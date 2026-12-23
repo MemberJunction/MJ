@@ -56,10 +56,22 @@ describe('CreateRegisteredLLMInstance & AIPromptRunner prose JSON detection', ()
             canFailover: true,
             context: {
                 provider: 'MissingDriverLLM',
-                skipVendorInFailover: true,
                 immediateFailover: true,
             },
         });
+        expect(caught?.errorInfo?.context?.skipVendorInFailover).toBeUndefined();
+    });
+
+    it('fails fast even when a duplicate-copy BaseLLM prototype lacks nonStreamingChatCompletion', () => {
+        const factory = MJGlobal.Instance.ClassFactory;
+        class DuplicateCopyBaseLLM {}
+        Object.defineProperty(DuplicateCopyBaseLLM, 'name', { value: 'BaseLLM' });
+        vi.spyOn(factory, 'CreateInstance').mockReturnValue(new DuplicateCopyBaseLLM() as unknown as BaseLLM);
+        vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([]);
+
+        expect(() => CreateRegisteredLLMInstance('OpenAILLM', 'sk-test')).toThrow(
+            /Missing LLM provider registration for driver class 'OpenAILLM'/
+        );
     });
 
     it('parsesAsJSON returns false for plain Markdown prose without emitting CleanJSON warnings', () => {

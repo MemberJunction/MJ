@@ -672,8 +672,9 @@ export interface LoopAgentTypePromptParams {
     decisionDiscovery?: boolean;
 
     /**
-     * Optional timeout in milliseconds for pre-execution decision discovery. Falls back to
-     * `DECISION_DISCOVERY_TIMEOUT_MS` (10000ms) when unset or not a positive finite number.
+     * Optional timeout in milliseconds for pre-execution decision discovery. Clamped to
+     * `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]` (60000ms), falling back to
+     * `DECISION_DISCOVERY_TIMEOUT_MS` (4000ms) when unset or not a positive finite number.
      * Note: offline Decision Evals (`DecisionEvalDriver` and scorecard) evaluate against the
      * global `DECISION_DISCOVERY_TIMEOUT_MS` constant rather than per-agent overrides.
      */
@@ -739,11 +740,18 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
 
 /**
  * Default timeout in milliseconds for pre-execution decision discovery.
- * Raised from 1500ms to 10000ms so live `Calibrated Decision` / `LLM Decision` calls complete
- * without mid-flight cancellation (trade-off: agents with `decisionDiscovery: true` may wait
- * up to 10s before their first prompt when a decision call is slow or hangs).
+ * Raised from 1500ms to 4000ms so live `Calibrated Decision` / `LLM Decision` calls complete
+ * reliably without stalling every opening turn for 10s on a slow/hung decision model.
+ * Agents that need a different budget can set `decisionDiscoveryTimeoutMS` explicitly.
  */
-export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 10000; // 10s fallback when decisionDiscoveryTimeoutMS is unset
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 4000;
+
+/**
+ * Hard upper bound in milliseconds for per-agent `decisionDiscoveryTimeoutMS` overrides.
+ * Prevents both unbounded multi-minute opening-turn stalls and Node.js 32-bit timer overflow
+ * (`> 2147483647ms`, which otherwise coerces to 1ms with `TimeoutOverflowWarning`).
+ */
+export const MAX_DECISION_DISCOVERY_TIMEOUT_MS = 60_000;
 
 /**
  * Default values for LoopAgentTypePromptParams.

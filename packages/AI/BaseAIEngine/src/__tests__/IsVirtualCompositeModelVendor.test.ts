@@ -13,7 +13,8 @@ describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
         const engine = AIEngineBase.Instance;
         const modelVendors = new Map([
             ['model-llm-decision', [{ VendorID: 'vendor-mj', DriverClass: 'LLMDecision', Status: 'Active', TypeID: 'type-inf' }]],
-            ['model-decision-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'DecisionReranker', Status: 'Active', TypeID: 'type-inf' }]],
+            ['model-decision-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'decisionreranker', Status: 'Active', TypeID: 'type-inf' }]],
+            ['model-llm-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'LLMReranker', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-custom-composite', [{ VendorID: 'vendor-mj', DriverClass: 'CustomCompositeDecision', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-betty', [{ VendorID: 'vendor-mj', DriverClass: 'BettyLLM', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-openai', [{ VendorID: 'vendor-openai', DriverClass: 'OpenAILLM', Status: 'Active', TypeID: 'type-inf' }]],
@@ -31,18 +32,22 @@ describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
 
         expect(engine.IsVirtualCompositeModelVendor('MODEL-LLM-DECISION', 'VENDOR-MJ')).toBe(true);
         expect(engine.IsVirtualCompositeModelVendor('model-decision-reranker', 'vendor-mj')).toBe(true);
+        expect(engine.IsVirtualCompositeModelVendor('model-decision-reranker', null)).toBe(true);
+        expect(engine.IsVirtualCompositeModelVendor('model-llm-reranker', 'vendor-mj')).toBe(true);
         expect(engine.IsVirtualCompositeModelVendor('model-custom-composite', 'vendor-mj')).toBe(true);
         expect(engine.IsVirtualCompositeModelVendor('model-betty', 'vendor-mj')).toBe(false);
         expect(engine.IsVirtualCompositeModelVendor('model-openai', 'vendor-openai')).toBe(false);
         expect(engine.IsVirtualCompositeModelVendor('unknown-model', 'vendor-mj')).toBe(false);
     });
 
-    it('suppresses missing cost config LogError for LLMDecision while preserving it for external models', () => {
+    it('suppresses missing cost config LogError for LLMDecision, DecisionReranker, and LLMReranker while preserving it for external models', () => {
         const engine = AIEngineBase.Instance;
         const logErrorSpy = vi.spyOn(core, 'LogError').mockImplementation(() => undefined);
         vi.spyOn(engine, 'GetActiveModelCost').mockReturnValue(null);
         const modelVendors = new Map([
             ['model-llm-decision', [{ VendorID: 'vendor-mj', DriverClass: 'LLMDecision', Status: 'Active', TypeID: 'type-inf' }]],
+            ['model-decision-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'DecisionReranker', Status: 'Active', TypeID: 'type-inf' }]],
+            ['model-llm-reranker', [{ VendorID: 'vendor-mj', DriverClass: 'LLMReranker', Status: 'Active', TypeID: 'type-inf' }]],
             ['model-openai', [{ VendorID: 'vendor-openai', DriverClass: 'OpenAILLM', Status: 'Active', TypeID: 'type-inf' }]],
         ]);
         vi.spyOn(engine, 'ModelVendorsByModelID', 'get').mockReturnValue(modelVendors as never);
@@ -50,6 +55,8 @@ describe('AIEngineBase.IsVirtualCompositeModelVendor', () => {
 
         const usage = { promptTokens: 10, completionTokens: 5, totalInputTokens: 10, totalTokens: 15 };
         expect(engine.CalculateModelCost('model-llm-decision', 'vendor-mj', usage)).toBeNull();
+        expect(engine.CalculateModelCost('model-decision-reranker', 'vendor-mj', usage)).toBeNull();
+        expect(engine.CalculateModelCost('model-llm-reranker', 'vendor-mj', usage)).toBeNull();
         expect(logErrorSpy).not.toHaveBeenCalled();
 
         expect(engine.CalculateModelCost('model-openai', 'vendor-openai', usage)).toBeNull();

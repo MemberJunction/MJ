@@ -45,7 +45,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import type { EntitySearchResult, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS } from './agent-types/loop-agent-prompt-params';
+import { DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS, MAX_DECISION_DISCOVERY_TIMEOUT_MS } from './agent-types/loop-agent-prompt-params';
 
 /**
  * The most options the Choice ever offers. It always applies: the limit is this, or the decision
@@ -148,14 +148,17 @@ function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confide
  */
 export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Alias for DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS in loop-agent-prompt-params.ts
 
+export { MAX_DECISION_DISCOVERY_TIMEOUT_MS };
+
 /**
- * Clamps a candidate decision discovery timeout to a positive integer millisecond value
- * (at least 1ms so fractional overrides like `0.5` never floor to `0`), falling back to
+ * Clamps a candidate decision discovery timeout to `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]`
+ * (so fractional overrides like `0.5` never floor to `0` and huge values never trigger Node.js
+ * `TimeoutOverflowWarning` or multi-minute stalls), falling back to
  * {@link DECISION_DISCOVERY_TIMEOUT_MS} when invalid or non-positive.
  */
 export function ClampDecisionDiscoveryTimeoutMS(raw: unknown): number {
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
-        ? Math.max(1, Math.floor(raw))
+        ? Math.min(MAX_DECISION_DISCOVERY_TIMEOUT_MS, Math.max(1, Math.floor(raw)))
         : DECISION_DISCOVERY_TIMEOUT_MS;
 }
 

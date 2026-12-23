@@ -84,8 +84,9 @@ export class EntityAIActionParams extends AIActionParams {
  *   carries `Fatal` / `canFailover: false` so failover stops immediately instead of walking
  *   hundreds of candidates.
  * - When **other** `BaseLLM` drivers are registered, the error carries `Retriable` /
- *   `canFailover: true` with `skipVendorInFailover` and `immediateFailover` so failover skips this
- *   unregistered driver and proceeds to the next registered provider.
+ *   `canFailover: true` with `immediateFailover` (without `skipVendorInFailover`, so other
+ *   registered driver classes on the same vendor remain eligible) so failover skips this
+ *   unregistered candidate immediately and proceeds to the next candidate.
  */
 export function CreateRegisteredLLMInstance(
     driverClass: string,
@@ -96,7 +97,13 @@ export function CreateRegisteredLLMInstance(
         ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)
         : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
 
-    if (instance && instance.constructor !== BaseLLM) {
+    const isAbstractFallback = !instance
+        || instance.constructor === BaseLLM
+        || (
+            instance.constructor?.name === 'BaseLLM'
+            && typeof Reflect.get(instance, 'nonStreamingChatCompletion') !== 'function'
+        );
+    if (!isAbstractFallback) {
         return instance;
     }
 
@@ -123,7 +130,6 @@ export function CreateRegisteredLLMInstance(
                   provider: driverClass,
                   errorName: error.name,
                   errorConstructor: error.constructor.name,
-                  skipVendorInFailover: true,
                   immediateFailover: true,
               },
           };
