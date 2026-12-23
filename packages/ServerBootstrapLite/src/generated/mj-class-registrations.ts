@@ -3690,6 +3690,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     AgentEvalDriver,
     DecisionEvalDriver,
     HarborTaskDriver,
+    PlaywrightTestDriver,
     PromptEvalDriver,
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
