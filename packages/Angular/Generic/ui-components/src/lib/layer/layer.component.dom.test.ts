@@ -575,6 +575,10 @@ describe('MJLayerComponent phone presentation', () => {
     const close = panel?.querySelector<HTMLButtonElement>('.mj-layer-sheet-close');
     expect(close?.getAttribute('role')).toBe('menuitem');
     expect(close?.textContent?.trim()).toBe('Close');
+    // One button system: the generated Close is a full-width outline mjButton.
+    expect(close?.classList.contains('mj-btn')).toBe(true);
+    expect(close?.classList.contains('mj-btn--outline')).toBe(true);
+    expect(close?.classList.contains('mj-btn--full')).toBe(true);
     const trigger = document.getElementById('popover-trigger');
     expect(trigger?.getAttribute('aria-controls')).toBe(panel?.id);
 

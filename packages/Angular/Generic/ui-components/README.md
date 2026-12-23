@@ -337,6 +337,17 @@ While a modal layer, popover or menu is open, its `Anchor` gets `aria-expanded="
 
 Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself on browser back and forward, and emits `AfterClose`. It does not see a router link or a tab switch: set `Open` to false yourself when your view changes.
 
+If you cancel `(BeforeOpen)`, set your own `Open` back to false in that handler. The layer stays closed but your binding still says true, so setting it to true again changes nothing and the layer will not open on the next click.
+
+**Menus.** For an action menu, use [`mj-menu`](#mj-menu): it has `mj-menu-item`, submenus and the `--mj-menu-*` tokens. `Kind="menu"` gives you a `role="menu"` panel that you fill with your own `role="menuitem"` elements; it joins the layer stack and opens as a bottom sheet on a phone. The two do not share tokens or a phone presentation yet.
+
+**Component tokens** ([naming guide](../../../../plans/ui-foundation/NAMING.md)). All are unset by default and fall back to the overlay surface tier:
+- **Panel (`layer`)**: `--mj-layer-bg`, `--mj-layer-border` (color only), `--mj-layer-radius`, `--mj-layer-shadow`, `--mj-layer-padding`, `--mj-layer-max-width`
+- **Backdrop**: `--mj-layer-backdrop-bg`
+- **Phone bottom sheet**: `--mj-layer-sheet-max-width` (the width cap when a layer opens as a bottom sheet on a phone; a desktop `Kind="sheet"` reads `--mj-layer-max-width`)
+
+> A layer renders in an overlay outside your component's DOM, so a token set on an ancestor of `<mj-layer>` (below `body`) does not reach it. Set layer tokens on `:root` or `body`. `--mj-layer-padding` and `--mj-layer-max-width` are not sized yet: a value you set applies to every `Kind` and `Size`.
+
 ### `MJLayerService` — the shared overlay stack
 Orders open layers, sends Escape to the top one only, and holds the page scroll lock until the last modal closes. `mj-layer` uses it for you. An overlay that renders itself can join with `Register()` / `Unregister()` and keeps managing its own focus. `mj-dialog`, `mj-slide-panel` and `mj-bottom-sheet` do not join yet, so **do not open an `mj-dialog` (or `MJConfirmService`) over an `mj-layer`**: layers render in the browser's top layer, so the dialog draws underneath and Escape closes the layer first. The reverse, an `mj-layer` popover or menu inside an `mj-dialog`, works.
 

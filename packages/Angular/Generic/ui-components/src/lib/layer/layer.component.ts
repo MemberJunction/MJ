@@ -32,6 +32,7 @@ import {
   MJLayerSize,
   SanitizeLayerSlug,
 } from './layer-events';
+import { MJButtonDirective } from '../button/button.directive';
 import { MJLayerService } from './layer.service';
 import { MJLayerPhoneMode, MJPhonePresentation } from './phone-presentation';
 
@@ -141,6 +142,7 @@ export class MJLayerFooterDirective {}
 @Component({
   selector: 'mj-layer',
   standalone: true,
+  imports: [MJButtonDirective],
   encapsulation: ViewEncapsulation.None,
   changeDetection: ChangeDetectionStrategy.OnPush,
   styleUrls: ['./layer.component.css'],
@@ -163,6 +165,9 @@ export class MJLayerFooterDirective {}
         <ng-content />
         @if (ShowGeneratedClose()) {
           <button
+            mjButton
+            Variant="outline"
+            FullWidth
             type="button"
             class="mj-layer-sheet-close mj-layer-close"
             [attr.role]="SafeKind() === 'menu' ? 'menuitem' : null"
