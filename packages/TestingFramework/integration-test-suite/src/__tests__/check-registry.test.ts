@@ -182,6 +182,9 @@ import { ListsAndViewsGraphQLChecks } from '../checks/lists-and-views-graphql.ch
 import { AIConfigVendorRankingChecks } from '../checks/ai-config-vendor-ranking.checks';
 import { DocumentStructureChecks } from '../checks/document-structure.checks';
 import { CredentialUsageStampChecks } from '../checks/credential-usage-stamps.checks';
+import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.checks';
+import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
+import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -430,6 +433,9 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['ai-config-vendor-ranking', AIConfigVendorRankingChecks, 5], // VRF1-VRF5 AI Configuration VendorPreferenceOrder ranking, ParentID inheritance, OverridePinnedVendors, CLI not_installed + 429 quota failover to Cloud API, and effort-agnostic Priority-0 shipped CLI link audit (IT239)
         ['document-structure', DocumentStructureChecks, 10], // DS1-DS10 PDF + Word (.docx) extraction ON/OFF, Get Document Outline, Read Document Section, SearchAction + ScopedSearchAction Q3 hints + Audience suppression, per-source & multi-tenant Document Structure graphs, Section Summary coalescing/custom driver/TransientStageError, PDF prefix & MIME/XML gating, CWRS world questions/benchmark, and live-model smoke check (IT241)
         ['credential-usage-stamps', CredentialUsageStampChecks, 5], // CUS1-CUS5 a UI-only caller advances LastUsedAt/LastValidatedAt with no logged refusal, a stamp never reverts a rotated key, the caller still cannot edit credentials, the audit row names the caller (IT243)
+        ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
+        ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
+        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -614,6 +620,9 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 9,
         'graph-runtime': 9,
+        'graphql-fls-sqli-xss-pen-it': 4,
+        'graphql-resolver-pen-it': 4,
+        'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,
         'integration-schema-pipeline': 5,
         'jsontype-live-sync': 9,
@@ -863,7 +872,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(355);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(358);
     });
 });
 

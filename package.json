@@ -172,7 +172,9 @@
     "check:prompt-model-routes": "node .github/scripts/check-prompt-model-routes.mjs",
     "check:prompt-model-routes:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-prompt-model-routes",
     "check:test-ids": "node .github/scripts/check-test-ids.mjs",
-    "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids"
+    "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids",
+    "check:resolver-coverage": "node .github/scripts/check-graphql-resolver-coverage.mjs",
+    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage"
   },
   "repository": {
     "type": "git",

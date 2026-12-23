@@ -367,5 +367,8 @@ export * from './checks/guided-tours.checks';
 export * from './checks/document-structure.checks';
 export * from './checks/document-structure-world';
 export * from './checks/credential-usage-stamps.checks';
+export * from './checks/graphql-resolver-pen-it.checks';
+export * from './checks/graphql-wire-auth-ws-pen-it.checks';
+export * from './checks/graphql-fls-sqli-xss-pen-it.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';

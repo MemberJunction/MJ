@@ -1,0 +1,3256 @@
+{
+  "schemaVersion": 1,
+  "resolverDirectory": "packages/MJServer/src/resolvers",
+  "resolverFileCount": 81,
+  "operationCount": 369,
+  "operations": {
+    "RunAction": {
+      "resolverFile": "ActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunEntityAction": {
+      "resolverFile": "ActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteAdhocQuery": {
+      "resolverFile": "AdhocQueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "AgentSessionHeartbeat": {
+      "resolverFile": "AgentSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "CloseAgentSession": {
+      "resolverFile": "AgentSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartAgentSession": {
+      "resolverFile": "AgentSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateAPIKey": {
+      "resolverFile": "APIKeyResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RevokeAPIKey": {
+      "resolverFile": "APIKeyResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "ArtifactFileDownloadUrl": {
+      "resolverFile": "ArtifactFileResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PauseClassificationPipeline": {
+      "resolverFile": "AutotagPipelineResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResumeClassificationPipeline": {
+      "resolverFile": "AutotagPipelineResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunAutotagPipeline": {
+      "resolverFile": "AutotagPipelineResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "AvailableSearchProviders": {
+      "resolverFile": "AvailableSearchProvidersResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Audit note: read-only catalog of registered search provider driver class names; requires authenticated caller."
+    },
+    "CacheStats": {
+      "resolverFile": "CacheStatsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "CacheStatsDetail": {
+      "resolverFile": "CacheStatsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "EngineStateCensus": {
+      "resolverFile": "CacheStatsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "CanonBatchSettleReviewRequests": {
+      "resolverFile": "CanonStewardResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CanonCheckDocumentSoleSourceApprovedConcepts": {
+      "resolverFile": "CanonStewardResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CanonFleetView": {
+      "resolverFile": "CanonStewardResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CanonReviewQueueGroups": {
+      "resolverFile": "CanonStewardResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RespondToClientToolRequest": {
+      "resolverFile": "ClientToolRequestResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Hardened in RF-MJ-1a: enforces caller owner key match against pending request owner."
+    },
+    "UpdateClientToolDefinitions": {
+      "resolverFile": "ClientToolRequestResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Hardened in RF-MJ-1a: enforces caller owner key match, 1 MiB byte cap, and per-session tool limit."
+    },
+    "ClientToolRequest": {
+      "resolverFile": "ClientToolRequestResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Hardened in RF-MJ-1a: ClientToolRequestFilter enforces owner key match and scoped anonymous guest isolation."
+    },
+    "colors": {
+      "resolverFile": "ColorResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "public",
+        "justification": "Intentionally @Public() static demo query returning hardcoded color palette entries with no database access."
+      }
+    },
+    "colorSubscription": {
+      "resolverFile": "ColorResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "public",
+        "justification": "Intentionally @Public() static demo subscription returning non-sensitive color palette ping events."
+      }
+    },
+    "InvokeAgentInCommentThread": {
+      "resolverFile": "CommentAgentResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SendComponentFeedback": {
+      "resolverFile": "ComponentRegistryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRegistryComponent": {
+      "resolverFile": "ComponentRegistryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveComponentDependencies": {
+      "resolverFile": "ComponentRegistryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchRegistryComponents": {
+      "resolverFile": "ComponentRegistryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "TailConversationEvents": {
+      "resolverFile": "ConversationRunEventsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CurrentDatabasePlatform": {
+      "resolverFile": "CurrentUserContextResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CurrentUserTenantContext": {
+      "resolverFile": "CurrentUserContextResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetDatasetByName": {
+      "resolverFile": "DatasetResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetDatasetItemsByCode": {
+      "resolverFile": "DatasetResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetDatasetStatusByName": {
+      "resolverFile": "DatasetResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMultipleDatasetStatusByName": {
+      "resolverFile": "DatasetResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CommitArtifactInlineEdit": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateInlineDelegatedArtifact": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeleteArtifactLivingReportSchedule": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteAnchoredCommentAgentMention": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "FreezeDocumentLiveBlock": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "MintArtifactCollaborationTicket": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "RefreshLivingArtifact": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "RestoreArtifactVersion": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpsertArtifactLivingReportSchedule": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteDocumentLiveBlock": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetArtifactLivingReportSchedule": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveArtifactPermissions": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveArtifactUserPermissions": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "VerifyFrozenBlockSnapshot": {
+      "resolverFile": "DocumentCollaborationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "CheckDuplicateEntry": {
+      "resolverFile": "DuplicateEntryCheckResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunEntityCommunicationByViewID": {
+      "resolverFile": "EntityCommunicationsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CheckEntityPermissionsSystemUser": {
+      "resolverFile": "EntityPermissionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT220"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetEntityRecordName": {
+      "resolverFile": "EntityRecordNameResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT90",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetEntityRecordNames": {
+      "resolverFile": "EntityRecordNameResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT90",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "EntitiesBySchemas": {
+      "resolverFile": "EntityResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT92",
+        "IT134",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetEntityRecord": {
+      "resolverFile": "EntityResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT92",
+        "IT134",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteRemoteOperation": {
+      "resolverFile": "ExecuteRemoteOperationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RemoteOperationProgress": {
+      "resolverFile": "ExecuteRemoteOperationResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "ClassifyFeedback": {
+      "resolverFile": "FeedbackResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SubmitFeedback": {
+      "resolverFile": "FeedbackResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "FeedbackEnabled": {
+      "resolverFile": "FeedbackResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "FetchEntityVectors": {
+      "resolverFile": "FetchEntityVectorsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeleteFileCategory": {
+      "resolverFile": "FileCategoryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CopyObjectBetweenAccounts": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CopyStorageObject": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateDirectory": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateFile": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateMediaAccessToken": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreatePreAuthUploadUrl": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateUploadStageToken": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeleteFile": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeleteStorageObject": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "MoveStorageObject": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateFile": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "UploadStorageFile": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreatePreAuthDownloadUrl": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetFileContents": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "ListStorageObjects": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchAcrossAccounts": {
+      "resolverFile": "FileResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134"
+      ],
+      "authNegativeCovered": true
+    },
+    "GenerateSeedTaxonomy": {
+      "resolverFile": "GenerateSeedTaxonomyResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveCountry": {
+      "resolverFile": "GeoResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveStateProvince": {
+      "resolverFile": "GeoResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetDataContextData": {
+      "resolverFile": "GetDataContextDataResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT133",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetDataContextItemData": {
+      "resolverFile": "GetDataContextDataResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT133",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetAllEntities": {
+      "resolverFile": "GetDataResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "GetData": {
+      "resolverFile": "GetDataResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "AdmitAllWaitingRoom": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": true
+    },
+    "AdmitWaitingRoomEntry": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateMeetingGuestInvite": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": true
+    },
+    "DenyWaitingRoomEntry": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": true
+    },
+    "PostWaitingRoomLobbyMessage": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "preauth-guest",
+        "justification": "Intentionally @Public() pre-auth waiting room lobby message mutation gated by guest session token."
+      }
+    },
+    "RequestWaitingRoomAdmission": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "preauth-guest",
+        "justification": "Intentionally @Public() pre-auth waiting room admission request gated by guest session token."
+      }
+    },
+    "StartGuestMeetingSession": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "preauth-guest",
+        "justification": "Intentionally @Public() pre-auth guest meeting session bootstrap gated by invite/join token validation."
+      }
+    },
+    "ListWaitingRoomEntries": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": true
+    },
+    "PollGuestAdmissionStatus": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "preauth-guest",
+        "justification": "Intentionally @Public() pre-auth waiting room admission status poll gated by guest session token."
+      }
+    },
+    "ResolveGuestMeetingPreview": {
+      "resolverFile": "GuestMeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "preauth-guest",
+        "justification": "Intentionally @Public() pre-auth guest meeting preview gated by joinCode/invite token validation."
+      }
+    },
+    "ResolveOrCreateHomeConversation": {
+      "resolverFile": "HomeConversationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SetHomeConversation": {
+      "resolverFile": "HomeConversationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetHomeConversation": {
+      "resolverFile": "HomeConversationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "AcceptHandoffOffer": {
+      "resolverFile": "HumanHandoffResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeclineHandoffOffer": {
+      "resolverFile": "HumanHandoffResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "MyHandoffOffers": {
+      "resolverFile": "HumanHandoffResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "HandoffOfferChanges": {
+      "resolverFile": "HumanHandoffResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "AutoClaimPendingIdentityClaims": {
+      "resolverFile": "IdentityClaimRedemptionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RedeemIdentityClaim": {
+      "resolverFile": "IdentityClaimRedemptionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMyPendingIdentityClaims": {
+      "resolverFile": "IdentityClaimRedemptionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "Info": {
+      "resolverFile": "InfoResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": false,
+      "publicAllowlist": {
+        "category": "public",
+        "justification": "Intentionally @Public() server version/health probe; sensitive host fields are gated by @RequireSystemUser()."
+      }
+    },
+    "IntegrationApplyAll": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationApplyAllBatch": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationApplySchema": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationApplySchemaBatch": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationCancelSync": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationCreateConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationCreateEntityMaps": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationCreateSchedule": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDeactivateConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDeleteConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDeleteEntityMaps": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDeleteSchedule": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationEnqueueSync": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationGenerateAction": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationPromoteCustomColumns": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationReactivateConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationRefreshConnectorSchema": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationSchemaEvolution": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationSetSyncConfig": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationStartSchemaRefresh": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationStartSync": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationToggleSchedule": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationUpdateConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationUpdateEntityMaps": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationUpdateSchedule": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationWriteRecord": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationDiscoverConnectors": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDiscoverFields": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationDiscoverObjects": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetActiveOperations": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetConnectorCapabilities": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetConnectorSettingsSchema": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetDefaultConfig": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetResourcePressure": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "IntegrationGetRSUProgress": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetRun": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetStatus": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetSyncConfig": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetSyncHistory": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationGetSyncProgress": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListConnections": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListCustomColumnCandidates": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListEntityMaps": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListFieldMaps": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListRuns": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListSchedules": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationListSourceObjects": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationPreviewData": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationProbeCredentials": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationSchemaPreview": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationTailRunEvents": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationTestConnection": {
+      "resolverFile": "IntegrationDiscoveryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IntegrationProgress": {
+      "resolverFile": "IntegrationProgressResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Audit note: filter checks runID/companyIntegrationID/topic; covered by IT-MJ-0352 WS auth probe."
+    },
+    "FindISAChildEntities": {
+      "resolverFile": "ISAEntityResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "FindISAChildEntity": {
+      "resolverFile": "ISAEntityResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "AcceptListInvitation": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "AddRecordsToList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "AddViewResultsToList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ApplyListDelta": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ApplyListRefresh": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ApproveListSource": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ComposeLists": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "CopyRecordsToList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateListFromQuery": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateListFromRecords": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "DuplicateList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "InviteToList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "MaterializeListFromView": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "RefreshListFromSource": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "RemoveRecordsFromList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "RevokeListInvitation": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "SetListRecordStatus": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ShareList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "UnshareList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ListSharesForList": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ListsSharedWithMe": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "PreviewListDelta": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "PreviewListRefresh": {
+      "resolverFile": "ListOperationsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT238"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteMCPTool": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "InitiateMCPOAuth": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RefreshMCPOAuthToken": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RevokeMCPOAuth": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "SyncMCPTools": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMCPOAuthConnectionStatus": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMCPOAuthStatus": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMCPToolCounts": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetMCPToolsPage": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "onMCPOAuthEvent": {
+      "resolverFile": "MCPResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Audit note: @Subscription has no filter predicate; covered by IT-MJ-0352 wire/WS auth & isolation probe."
+    },
+    "CancelMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateInstantMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "EndMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "HostMuteAll": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "HostMuteParticipant": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "LockMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PromoteToCoHost": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ReclaimHost": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RemoveAndBanParticipant": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RequestParticipantUnmute": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RSVPMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SendMeetingChatMessage": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SetParticipantScreenSharePermission": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartMeetingCaptions": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopMeetingCaptions": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopParticipantVideo": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ToggleMeetingChatReaction": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateMeeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateMeetingChatPolicy": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateMeetingScreenSharePolicy": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "AvailableDialInPhoneNumbers": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "Meeting": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MeetingChatMessages": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MeetingParticipants": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MeetingRecordingSegments": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MyMeetings": {
+      "resolverFile": "MeetingResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MergeRecords": {
+      "resolverFile": "MergeRecordsResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetEntityDependencies": {
+      "resolverFile": "MergeRecordsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRecordDependencies": {
+      "resolverFile": "MergeRecordsResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ApplyMetadataOverrides": {
+      "resolverFile": "MetadataOverrideResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PublishPipelineProgress": {
+      "resolverFile": "PipelineProgressResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "PipelineProgress": {
+      "resolverFile": "PipelineProgressResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Audit note: filter checks pipelineRunID only without caller user ID; covered by IT-MJ-0352 WS auth probe."
+    },
+    "GetRecordDuplicates": {
+      "resolverFile": "PotentialDuplicateRecordResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ListArtifactGuestShareLinks": {
+      "resolverFile": "PublicGuestShareResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResolveGuestArtifactSnapshot": {
+      "resolverFile": "PublicGuestShareResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT171"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetQueryData": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetQueryDataByName": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetQueryDataByNameSystemUser": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "GetQueryDataSystemUser": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunQueries": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunQueriesSystemUser": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunQueriesWithCacheCheck": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunQueriesWithCacheCheckSystemUser": {
+      "resolverFile": "QueryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT135",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "CreateQueryExtended": {
+      "resolverFile": "QuerySystemUserResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "DeleteQueryExtended": {
+      "resolverFile": "QuerySystemUserResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateQueryExtended": {
+      "resolverFile": "QuerySystemUserResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "EndLiveKitRoom": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "InviteUsersToLiveKitRoom": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MintLiveKitClientToken": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PauseLiveKitRoomRecording": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResumeLiveKitRoomRecording": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SetLiveKitAgentVision": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartLiveKitAgentRoomSession": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartLiveKitRecording": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartLiveKitRoomRecording": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopLiveKitAgentRoomSession": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopLiveKitRecording": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetLiveKitRoomAgents": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetLiveKitRoomTurnState": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRealtimeModelVoices": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RecordingStorageStatus": {
+      "resolverFile": "RealtimeBridgeResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CancelRealtimeSessionTool": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteRealtimeSessionTool": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RefreshRealtimeClientSessionToken": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RelayRealtimeToolTurn": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RelayRealtimeTranscript": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RelayRealtimeUsage": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "SaveSessionChannelArtifact": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "SaveSessionChannelState": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartRealtimeClientSession": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "UploadRealtimeRecording": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "UploadRealtimeRecordingSegment": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "ValidateRealtimeCardLinks": {
+      "resolverFile": "RealtimeClientSessionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT156",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RealtimeSessionEvents": {
+      "resolverFile": "RealtimeSessionEventsResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RequestRealtimeSessionVerification": {
+      "resolverFile": "RealtimeSessionVerificationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "SubmitRealtimeSessionVerificationCode": {
+      "resolverFile": "RealtimeSessionVerificationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "RealtimeSessionVerificationStatus": {
+      "resolverFile": "RealtimeSessionVerificationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "EndRemoteBrowserSession": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteRemoteBrowserAction": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteRemoteBrowserGoal": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "InterpretRemoteBrowserPage": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RelayRemoteBrowserHumanInput": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ResizeRemoteBrowserViewport": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartRemoteBrowserAudioStream": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StartRemoteBrowserScreencast": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopRemoteBrowserAudioStream": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "StopRemoteBrowserScreencast": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRemoteBrowserGoalResult": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRemoteBrowserSelection": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RemoteBrowserSnapshot": {
+      "resolverFile": "RemoteBrowserActionResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PreviewRuntimeSchemaUpdate": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunRuntimeSchemaUpdate": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunRuntimeSchemaUpdateBatch": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RuntimeSchemaUpdateLogTail": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RuntimeSchemaUpdateQueueStatus": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RuntimeSchemaUpdateStatus": {
+      "resolverFile": "RSUResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ReassignAgentRequest": {
+      "resolverFile": "RunAIAgentResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RespondToAgentRequest": {
+      "resolverFile": "RunAIAgentResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunAIAgent": {
+      "resolverFile": "RunAIAgentResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunAIAgentFromConversationDetail": {
+      "resolverFile": "RunAIAgentResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunAIAgentSystemUser": {
+      "resolverFile": "RunAIAgentResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "EmbedText": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteSimplePrompt": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunAIPrompt": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "EmbedTextSystemUser": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "ExecuteSimplePromptSystemUser": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunAIPromptSystemUser": {
+      "resolverFile": "RunAIPromptResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "RunClusterAnalysis": {
+      "resolverFile": "RunClusterAnalysisResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunDecision": {
+      "resolverFile": "RunDecisionResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunTemplate": {
+      "resolverFile": "RunTemplateResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunTest": {
+      "resolverFile": "RunTestResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunTestSuite": {
+      "resolverFile": "RunTestResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "IsTestRunning": {
+      "resolverFile": "RunTestResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchEntities": {
+      "resolverFile": "SearchEntitiesResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT116",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "PreviewSearch": {
+      "resolverFile": "SearchKnowledgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT116",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchKnowledge": {
+      "resolverFile": "SearchKnowledgeResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT116",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchScopes": {
+      "resolverFile": "SearchKnowledgeResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT116",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "StreamScopedSearch": {
+      "resolverFile": "SearchKnowledgeStreamResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "SearchStreamEvents": {
+      "resolverFile": "SearchKnowledgeStreamResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Audit note: filter checks StreamID only without caller user ID; covered by IT-MJ-0352 WS auth probe."
+    },
+    "PreviewSearchAsSystemUser": {
+      "resolverFile": "SearchKnowledgeSystemUserResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "SearchKnowledgeAsSystemUser": {
+      "resolverFile": "SearchKnowledgeSystemUserResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "PreviewSmartFilter": {
+      "resolverFile": "SmartFilterPreviewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "startSqlLogging": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "stopAllSqlLogging": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "stopSqlLogging": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "updateSqlLoggingDefaults": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "activeSqlLoggingSessions": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "debugCurrentUserEmail": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "readSqlLogFile": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "sqlLoggingConfig": {
+      "resolverFile": "SqlLoggingConfigResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SyncData": {
+      "resolverFile": "SyncDataResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "SyncRoles": {
+      "resolverFile": "SyncRolesUsersResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "SyncRolesAndUsers": {
+      "resolverFile": "SyncRolesUsersResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "SyncUsers": {
+      "resolverFile": "SyncRolesUsersResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "notes": "Protected by @RequireSystemUser() directive."
+    },
+    "MergeTags": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "PromoteTagSuggestion": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RebuildTagEmbeddings": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RecomputeTagCoOccurrence": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RejectTagSuggestion": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "RunTagHealth": {
+      "resolverFile": "TagGovernanceResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "taskGraphFrames": {
+      "resolverFile": "TaskGraphFrameResolver.ts",
+      "kind": "Subscription",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryActiveEvents": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryDuplicates": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryEvents": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryInsights": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryPatterns": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetrySettings": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetServerTelemetryStats": {
+      "resolverFile": "TelemetryResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "TestQuerySQL": {
+      "resolverFile": "TestQuerySQLResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT142",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "ExecuteTransactionGroup": {
+      "resolverFile": "TransactionGroupResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT134",
+        "IT173"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateMyAvatar": {
+      "resolverFile": "UserAvatarResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "SetRecordFavoriteStatus": {
+      "resolverFile": "UserFavoriteResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "GetRecordFavoriteStatus": {
+      "resolverFile": "UserFavoriteResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserFavoritesByUserID": {
+      "resolverFile": "UserFavoriteResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserFavoriteSearchByParams": {
+      "resolverFile": "UserFavoriteResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "MJEndUserImpersonation": {
+      "resolverFile": "UserImpersonationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT194",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "MJStartUserImpersonation": {
+      "resolverFile": "UserImpersonationResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT194",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "MJCanImpersonateUsers": {
+      "resolverFile": "UserImpersonationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT194",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "MJListImpersonatableUsers": {
+      "resolverFile": "UserImpersonationResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT194",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "CurrentUser": {
+      "resolverFile": "UserResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserByEmail": {
+      "resolverFile": "UserResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserByEmployeeID": {
+      "resolverFile": "UserResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserByID": {
+      "resolverFile": "UserResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT-MJ-0352"
+      ],
+      "authNegativeCovered": true
+    },
+    "CurrentUserDefaultViewByEntityID": {
+      "resolverFile": "UserViewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT136",
+        "IT238",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "CurrentUserUserViewsByEntityID": {
+      "resolverFile": "UserViewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT136",
+        "IT238",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "DefaultViewByUserAndEntity": {
+      "resolverFile": "UserViewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT136",
+        "IT238",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "UpdateWhereClause": {
+      "resolverFile": "UserViewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT136",
+        "IT238",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "UserViewsByUserID": {
+      "resolverFile": "UserViewResolver.ts",
+      "kind": "Query",
+      "itTestIds": [
+        "IT-MJ-0351",
+        "IT136",
+        "IT238",
+        "IT-MJ-0353"
+      ],
+      "authNegativeCovered": true
+    },
+    "VectorizeEntity": {
+      "resolverFile": "VectorizeEntityResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    },
+    "CreateVersionLabel": {
+      "resolverFile": "VersionHistoryResolver.ts",
+      "kind": "Mutation",
+      "itTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true
+    }
+  }
+}

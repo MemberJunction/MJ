@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT-MJ-0351 - GraphQL Resolver Auth & IDOR Matrix",
+    "Description": "Adversarial live-wire GraphQL resolver security matrix covering unauthenticated refusal, public boundary isolation (InfoResolver, ColorResolver, AvailableSearchProvidersResolver), RequireSystemUser noGrant refusal, and cross-user IDOR / z_neg_* scratch-fixture probes across high-risk resolvers including ClientToolRequestResolver, IdentityClaimRedemptionResolver, SearchKnowledgeSystemUserResolver, CacheStatsResolver, VersionHistoryResolver, FileCategoryResolver, GeoResolver, and ISAEntityResolver.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All GR1-GR4 checks fail closed with zero unauthorized data disclosure, zero IDOR acceptance, and zero mutation of canonical world records."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "graphql-resolver-pen-it"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "5C49930F-F24A-43BD-A5E6-3CE90B75B7C8"
+  }
+}
