@@ -984,10 +984,10 @@ export class RecordNameTemplate {
      * every record of it, and no impersonation session keeps them out of it.
      */
     public static UserMayJoinUnfiltered(entity: EntityInfo, user: UserInfo): boolean {
-        return UserReadsEveryRecord(entity, user) && !RecordNameTemplate.IsForbiddenWhileImpersonating(entity, user);
+        return UserReadsEveryRecord(entity, user) && !RecordNameTemplate.isForbiddenWhileImpersonating(entity, user);
     }
 
-    private static IsForbiddenWhileImpersonating(entity: EntityInfo, user: UserInfo): boolean {
+    private static isForbiddenWhileImpersonating(entity: EntityInfo, user: UserInfo): boolean {
         return [entity, ...(entity.ParentChain ?? [])].some((e) => ImpersonationEntityPolicy.Instance.IsForbidden(e, user));
     }
 
@@ -999,7 +999,7 @@ export class RecordNameTemplate {
         if (!user) {
             return false;
         }
-        return RecordNameTemplate.IsForbiddenWhileImpersonating(target, user)
+        return RecordNameTemplate.isForbiddenWhileImpersonating(target, user)
             || [target, ...(target.ParentChain ?? [])].some((e) => !e.GetUserPermisions(user).CanRead);
     }
 
