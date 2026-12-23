@@ -20,6 +20,10 @@
           "TemplateText": "@file:templates/agent-skills-activation-refused.template.md",
           "Priority": 100,
           "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.868Z",
+          "checksum": "c1a81132d879d0f034534e048c368c45cbfa3e8ee0e94aee006c3e32b6bacad7"
         }
       }
     ],
@@ -33,6 +37,10 @@
           "Name": "skillNames",
           "Type": "Scalar",
           "Description": "Comma-separated names (or IDs) of the skills whose activation was dropped."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.914Z",
+          "checksum": "ba0f69250809fa4ecfbf41da894ec6b4ded0eeddcab5e27491034fa064b1c213"
         }
       },
       {
@@ -44,8 +52,16 @@
           "Name": "reason",
           "Type": "Scalar",
           "Description": "Human-readable explanation for why the skill activation was refused."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:52.925Z",
+          "checksum": "828978ed953a67a0231dced95fe229421e1cc08e379679f11d21fe61e510f8e5"
         }
       }
     ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:52.044Z",
+    "checksum": "0d41edfe8d02b35064b18647028d3667e5bd3902ee8683a089aa3838760a920b"
   }
 }
