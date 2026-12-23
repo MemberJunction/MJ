@@ -353,7 +353,7 @@ export interface IEntityDataProvider {
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string }[]>;
+    ): Promise<ISAChildDiscoveryResult[]>;
 
     /**
      * Batch-discovers IS-A child entity types for multiple parent primary keys in a single

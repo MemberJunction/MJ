@@ -2019,7 +2019,12 @@ export abstract class BaseEntity<T = unknown> {
             this.PrimaryKey.Values(),
             this._contextCurrentUser
         );
-        this._childEntities = results.map(r => ({ entityName: r.ChildEntityName }));
+        if (results.some(r => r.ChildAccessDenied)) {
+            this._hasUnreadableISAChild = true;
+        }
+        this._childEntities = results
+            .filter(r => Boolean(r.ChildEntityName))
+            .map(r => ({ entityName: r.ChildEntityName }));
     }
 
     /**
@@ -6925,18 +6930,41 @@ export abstract class BaseEntity<T = unknown> {
             let resolvedSubtypeForLevel: string | null = null;
 
             if (level.IsSaved) {
-                // Ensure any existing persisted child row is discovered before deciding subtype-change policy
-                if (!level._childEntity && !level._childEntityDiscoveryDone) {
+                // Ensure any existing persisted child row is discovered before deciding subtype-change policy.
+                // Re-check even when _childEntityDiscoveryDone is already true if no child was linked and
+                // _hasUnreadableISAChild is not yet set: RunView list hydration skips unreadable/RLS-filtered
+                // children without setting _hasUnreadableISAChild, and single-record Load() on a database
+                // provider runs discovery as the caller (so DB RLS can hide an existing child). Running
+                // unfiltered discovery (as System on the server, matching cascadeDeleteISAChildren) catches
+                // any persisted child before AutoEnsureOnSave could attempt a duplicate insert.
+                if (!level._childEntity && !level._hasUnreadableISAChild) {
                     level._childEntityDiscoveryDone = true;
-                    const childCheck = await level.CheckForChildRecords();
-                    if (childCheck.HasChildren) {
-                        if (childCheck.ChildEntityName) {
-                            const linked = await level.createAndLinkChildEntity(childCheck.ChildEntityName);
+                    const discoveryUser = await level.resolveUnfilteredDiscoveryUser();
+                    const runDiscovery = () => level.discoverLiveISAChildNames({ single: true, contextUser: discoveryUser });
+                    const discovered =
+                        discoveryUser && discoveryUser !== level._contextCurrentUser
+                            ? await RLSSessionContext.Instance.RunWithUser(discoveryUser, runDiscovery)
+                            : await runDiscovery();
+
+                    if (discovered.accessDenied) {
+                        level._hasUnreadableISAChild = true;
+                    } else if (discovered.names.length > 0) {
+                        const childName = discovered.names[0];
+                        const childInfo = level.EntityInfo.ChildEntities.find(c => sameEntityName(c.Name, childName));
+                        const callerUser =
+                            level._contextCurrentUser ??
+                            (BaseEntity.isMetadataProvider(level.ProviderToUse) ? level.ProviderToUse.CurrentUser : undefined);
+                        const canReadChild =
+                            !childInfo ||
+                            !callerUser ||
+                            childInfo.GetUserPermisions(callerUser)?.CanRead === true;
+                        if (!canReadChild) {
+                            level._hasUnreadableISAChild = true;
+                        } else {
+                            const linked = await level.createAndLinkChildEntity(childName);
                             if (!linked) {
                                 level._hasUnreadableISAChild = true;
                             }
-                        } else {
-                            level._hasUnreadableISAChild = true;
                         }
                     }
                 }
@@ -10164,8 +10192,9 @@ export abstract class BaseEntity<T = unknown> {
                 String(pkValue),
                 discoveryUser
             );
+            const accessDenied = matches.some(m => m.ChildAccessDenied === true);
             const names = matches.map(m => m.ChildEntityName).filter(Boolean);
-            return { names: single ? names.slice(0, 1) : names, accessDenied: false };
+            return { names: single ? names.slice(0, 1) : names, accessDenied };
         }
 
         if (typeof entityProvider?.FindISAChildEntity === 'function') {
@@ -10575,7 +10604,7 @@ export abstract class BaseEntity<T = unknown> {
                 String(pkValue),
                 this._contextCurrentUser
             );
-            const conflicting = matches.find(m => !sameEntityName(m.ChildEntityName, this.EntityInfo.Name));
+            const conflicting = matches.find(m => m.ChildEntityName && !sameEntityName(m.ChildEntityName, this.EntityInfo.Name));
             if (conflicting) {
                 throw new Error(
                     `Cannot create ${this.EntityInfo.Name} record: ID '${pkValue}' already exists as ${conflicting.ChildEntityName}. ` +

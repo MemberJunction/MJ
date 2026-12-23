@@ -6946,13 +6946,14 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
         entityInfo: EntityInfo,
         recordPKValue: string,
         contextUser?: UserInfo
-    ): Promise<{ ChildEntityName: string }[]> {
+    ): Promise<ISAChildDiscoveryResult[]> {
         if (!entityInfo.IsParentType) return [];
 
         const gql = `query FindISAChildEntities($EntityName: String!, $RecordID: String!) {
             FindISAChildEntities(EntityName: $EntityName, RecordID: $RecordID) {
                 Success
                 ChildEntityNames
+                ChildAccessDenied
                 ErrorMessage
             }
         }`;
@@ -6963,10 +6964,21 @@ export class GraphQLDataProvider extends ProviderBase implements IEntityDataProv
                 RecordID: recordPKValue
             });
 
-            if (result?.FindISAChildEntities?.Success && result.FindISAChildEntities.ChildEntityNames) {
-                return result.FindISAChildEntities.ChildEntityNames.map(
-                    (name: string) => ({ ChildEntityName: name })
-                );
+            const payload = result?.FindISAChildEntities;
+            if (!payload) return [];
+
+            const entries: ISAChildDiscoveryResult[] = Array.isArray(payload.ChildEntityNames)
+                ? payload.ChildEntityNames
+                    .filter((name: unknown): name is string => typeof name === 'string' && name.length > 0)
+                    .map((name: string) => ({ ChildEntityName: name }))
+                : [];
+
+            if (payload.ChildAccessDenied) {
+                entries.push({ ChildEntityName: '', ChildAccessDenied: true });
+                return entries;
+            }
+            if (payload.Success) {
+                return entries;
             }
             return [];
         }

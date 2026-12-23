@@ -7,8 +7,10 @@ import {
     EntityPermissionType,
     GetPostRunViewProtectedEntities,
     RegisterPostRunViewProtectedEntity,
+    RLSSessionContext,
     RowLevelSecurityFilterInfo,
     UserInfo,
+    WellKnownUserSource,
 } from '@memberjunction/core';
 import type {
     DeleteSQLResult,
@@ -366,5 +368,129 @@ describe('ISAEntityResolver', () => {
         expect(plural.Success).toBe(false);
         expect(plural.ErrorMessage).toBe("Failed to resolve IS-A child entities for 'Products'");
         expect(plural.ErrorMessage).not.toContain('internal_secret');
+    });
+
+    it('runs provider discovery as System inside RLSSessionContext while checking visibility as the caller', async () => {
+        const systemUser = new UserInfo(null, {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            IsActive: true,
+            UserRoles: [{ UserID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', RoleID: ADMIN_ROLE_ID, Role: 'System' }],
+        });
+        const getSystemSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        try {
+            const parent = makeEntity({
+                id: PARENT_ID,
+                name: 'Accounts',
+                isParentType: true,
+                canReadRoles: [USER_ROLE_ID],
+                readRowFilter: `OwnerID = '${USER_ID}'`,
+            });
+            const child = makeEntity({
+                id: CHILD_READABLE_ID,
+                name: 'VIPAccounts',
+                parentId: PARENT_ID,
+                canReadRoles: [USER_ROLE_ID],
+                readRowFilter: `OwnerID = '${USER_ID}'`,
+            });
+            const provider = new MockISAProvider([parent, child]);
+            const caller = makeUser([USER_ROLE_ID]);
+
+            const observedSingle: Array<{ explicit?: string; ambient?: string }> = [];
+            provider.FindSingleSpy.mockImplementationOnce(async (_ei, _pk, ctxUser?: UserInfo) => {
+                observedSingle.push({ explicit: ctxUser?.ID, ambient: RLSSessionContext.Instance.GetAmbientUser()?.ID });
+                return { ChildEntityName: 'VIPAccounts' };
+            });
+            provider.RunViewsSpy.mockResolvedValueOnce([
+                { Success: true, Results: [{ ID: RECORD_ID }] },
+                { Success: true, Results: [] },
+            ]);
+
+            const singleRes = await resolver.FindISAChildEntity('Accounts', RECORD_ID, makeContext(provider, caller));
+            expect(singleRes.Success).toBe(false);
+            expect(singleRes.ChildAccessDenied).toBe(true);
+            expect(observedSingle).toEqual([{ explicit: systemUser.ID, ambient: systemUser.ID }]);
+            // Visibility RunViews must run as the caller, never as System
+            expect(provider.RunViewsSpy.mock.calls[0][1]?.ID).toBe(caller.ID);
+
+            const observedPlural: Array<{ explicit?: string; ambient?: string }> = [];
+            provider.FindManySpy.mockImplementationOnce(async (_ei, _pk, ctxUser?: UserInfo) => {
+                observedPlural.push({ explicit: ctxUser?.ID, ambient: RLSSessionContext.Instance.GetAmbientUser()?.ID });
+                return [{ ChildEntityName: 'VIPAccounts' }];
+            });
+            provider.RunViewsSpy.mockResolvedValueOnce([
+                { Success: true, Results: [{ ID: RECORD_ID }] },
+                { Success: true, Results: [{ ID: RECORD_ID }] },
+            ]);
+
+            const pluralRes = await resolver.FindISAChildEntities('Accounts', RECORD_ID, makeContext(provider, caller));
+            expect(pluralRes).toEqual({ Success: true, ChildEntityNames: ['VIPAccounts'] });
+            expect(observedPlural).toEqual([{ explicit: systemUser.ID, ambient: systemUser.ID }]);
+            expect(provider.RunViewsSpy.mock.calls[1][1]?.ID).toBe(caller.ID);
+        } finally {
+            getSystemSpy.mockRestore();
+        }
+    });
+
+    it('enforces row-level visibility in plural FindISAChildEntities (unseen parent, partial denial, and full denial)', async () => {
+        const parent = makeEntity({
+            id: PARENT_ID,
+            name: 'Persons',
+            isParentType: true,
+            canReadRoles: [USER_ROLE_ID],
+            readRowFilter: `OwnerID = '${USER_ID}'`,
+        });
+        const childA = makeEntity({
+            id: CHILD_READABLE_ID,
+            name: 'Members',
+            parentId: PARENT_ID,
+            canReadRoles: [USER_ROLE_ID],
+            readRowFilter: `OwnerID = '${USER_ID}'`,
+        });
+        const childB = makeEntity({
+            id: CHILD_RESTRICTED_ID,
+            name: 'Donors',
+            parentId: PARENT_ID,
+            canReadRoles: [USER_ROLE_ID],
+            readRowFilter: `OwnerID = '${USER_ID}'`,
+        });
+        const provider = new MockISAProvider([parent, childA, childB]);
+        const user = makeUser([USER_ROLE_ID]);
+
+        // 1. Parent hidden by row filter -> returns empty Success=true without ChildAccessDenied
+        provider.FindManySpy.mockResolvedValueOnce([{ ChildEntityName: 'Members' }, { ChildEntityName: 'Donors' }]);
+        provider.RunViewsSpy.mockResolvedValueOnce([
+            { Success: true, Results: [] },
+            { Success: true, Results: [{ ID: RECORD_ID }] },
+            { Success: true, Results: [{ ID: RECORD_ID }] },
+        ]);
+        const hiddenParent = await resolver.FindISAChildEntities('Persons', RECORD_ID, makeContext(provider, user));
+        expect(hiddenParent).toEqual({ Success: true, ChildEntityNames: [] });
+        expect(hiddenParent.ChildAccessDenied).toBeUndefined();
+
+        // 2. Parent visible, Members visible, Donors hidden by row filter -> partial result + ChildAccessDenied
+        provider.FindManySpy.mockResolvedValueOnce([{ ChildEntityName: 'Members' }, { ChildEntityName: 'Donors' }]);
+        provider.RunViewsSpy.mockResolvedValueOnce([
+            { Success: true, Results: [{ ID: RECORD_ID }] },
+            { Success: true, Results: [{ ID: RECORD_ID }] },
+            { Success: true, Results: [] },
+        ]);
+        const partial = await resolver.FindISAChildEntities('Persons', RECORD_ID, makeContext(provider, user));
+        expect(partial).toEqual({ Success: true, ChildEntityNames: ['Members'], ChildAccessDenied: true });
+
+        // 3. Parent visible, all children hidden by row filters -> Success=false + ChildAccessDenied without leaking names
+        provider.FindManySpy.mockResolvedValueOnce([{ ChildEntityName: 'Members' }, { ChildEntityName: 'Donors' }]);
+        provider.RunViewsSpy.mockResolvedValueOnce([
+            { Success: true, Results: [{ ID: RECORD_ID }] },
+            { Success: true, Results: [] },
+            { Success: true, Results: [] },
+        ]);
+        const allHidden = await resolver.FindISAChildEntities('Persons', RECORD_ID, makeContext(provider, user));
+        expect(allHidden.Success).toBe(false);
+        expect(allHidden.ChildAccessDenied).toBe(true);
+        expect(allHidden.ChildEntityNames).toEqual([]);
+        expect(allHidden.ErrorMessage).not.toContain('Members');
+        expect(allHidden.ErrorMessage).not.toContain('Donors');
     });
 });

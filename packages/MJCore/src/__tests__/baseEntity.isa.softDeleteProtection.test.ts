@@ -1,12 +1,28 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BaseEntity } from '../generic/baseEntity';
+import { CompositeKey } from '../generic/compositeKey';
 import { EntityInfo } from '../generic/entityInfo';
 import { Metadata } from '../generic/metadata';
 import { ProviderBase } from '../generic/providerBase';
-import { ProviderType, type IEntityDataProvider } from '../generic/interfaces';
+import {
+    ProviderType,
+    type IEntityDataProvider,
+    type IMetadataProvider,
+    type RunViewParams,
+    type RunViewResult,
+} from '../generic/interfaces';
 import { RLSSessionContext } from '../generic/rlsSessionIdentity';
 import { UserInfo } from '../generic/securityInfo';
+import { TransformSimpleObjectToEntityObject } from '../generic/util';
 import { WellKnownUserSource } from '../generic/wellKnownUserSource';
+import {
+    ADMIN_ROLE_ID,
+    BuildLoadHintEntities,
+    InMemoryISAStore,
+    LIMITED_ROLE_ID,
+    LoadHintTestProvider,
+    MakeLoadHintUser,
+} from './mocks/ISALoadHintFixture';
 
 class TestISAEntity extends BaseEntity {
     public OverrideValidateRequiredSubtype?: (resolved: string | null) => boolean | Promise<boolean>;
@@ -756,5 +772,220 @@ describe('IS-A role-model cascade, RequireResolvedSubtype & unreadable-child han
         product.Set('ProductTypeID', 'type-publication');
         expect(await product.Save()).toBe(false);
         expect(product.LatestResult?.Message).toMatch(/not readable by the current user/i);
+    });
+
+    it('InitializeChildEntity sets HasUnreadableISAChild when discovery finds a child name whose row load comes back empty', async () => {
+        const id = '89999999-9999-9999-9999-999999999999';
+        const provider = {
+            ProviderType: ProviderType.Database,
+            CurrentUser: user,
+            Entities: [productInfo, meetingInfo, publicationInfo],
+            FindISAChildEntity: vi.fn().mockResolvedValue({ ChildEntityName: 'Meetings' }),
+            GetEntityObject: vi.fn().mockImplementation(async () => {
+                const child = new TestISAEntity(meetingInfo, provider as unknown as IEntityDataProvider);
+                child.ContextCurrentUser = user;
+                child.InnerLoad = vi.fn().mockResolvedValue(false);
+                return child;
+            }),
+            Save: vi.fn().mockResolvedValue({ ID: id }),
+        };
+
+        const product = new TestISAEntity(productInfo, provider as unknown as IEntityDataProvider);
+        product.ContextCurrentUser = user;
+        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+
+        await product.LoadFromData({ ID: id, ProductTypeID: 'type-meeting' });
+        expect(product.ISAChild).toBeNull();
+        expect(product.HasUnreadableISAChild).toBe(true);
+        // Saving parent fields succeeds without attempting to insert a duplicate child
+        expect(await product.Save({ IgnoreDirtyState: true })).toBe(true);
+        expect(provider.Save).toHaveBeenCalledTimes(1);
+        expect(provider.GetEntityObject).toHaveBeenCalledTimes(1); // only the single load attempt during LoadFromData
+    });
+});
+
+class RunViewSaveTestProvider extends LoadHintTestProvider {
+    public readonly SavedEntities: Array<{ EntityName: string; IsSaved: boolean; ID: string }> = [];
+    public readonly DiscoveryCalls: Array<{ EntityName: string; ExplicitUserID?: string; AmbientUserID?: string }> = [];
+    public HideDiscoveryFromUserID: string | null = null;
+
+    public override async FindISAChildEntity(
+        entityInfo: EntityInfo,
+        recordPKValue: string,
+        contextUser?: UserInfo
+    ): Promise<{ ChildEntityName: string } | null> {
+        this.DiscoveryCalls.push({
+            EntityName: entityInfo.Name,
+            ExplicitUserID: contextUser?.ID,
+            AmbientUserID: RLSSessionContext.Instance.GetAmbientUser()?.ID,
+        });
+        if (this.HideDiscoveryFromUserID && contextUser?.ID === this.HideDiscoveryFromUserID) {
+            return null;
+        }
+        return super.FindISAChildEntity(entityInfo, recordPKValue);
+    }
+
+    public async RunViews<T = Record<string, unknown>>(
+        params: RunViewParams[]
+    ): Promise<RunViewResult<T>[]> {
+        return params.map(p => {
+            const info = this.EntityByName(p.EntityName);
+            if (!info) {
+                return { Success: false, Results: [], UserViewRunID: '', RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: 'Not found' };
+            }
+            const idMatch = p.ExtraFilter?.match(/'([^']+)'/g)?.map(s => s.slice(1, -1)) ?? [];
+            const rows: Record<string, unknown>[] = [];
+            for (const id of idMatch) {
+                const row = this.Store.ViewRow(info, id);
+                if (row) rows.push(row);
+            }
+            return {
+                Success: true,
+                Results: rows as unknown as T[],
+                UserViewRunID: '',
+                RowCount: rows.length,
+                TotalRowCount: rows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+            };
+        });
+    }
+
+    public async Save(entity: BaseEntity): Promise<Record<string, unknown>> {
+        const id = String(entity.Get('ID'));
+        // Enforce PK uniqueness in the store, just like a real database table
+        if (!entity.IsSaved && this.Store.HasRow(entity.EntityInfo.Name, id)) {
+            throw new Error(`Violation of PRIMARY KEY constraint on ${entity.EntityInfo.Name}: duplicate key '${id}'`);
+        }
+        this.SavedEntities.push({ EntityName: entity.EntityInfo.Name, IsSaved: entity.IsSaved, ID: id });
+        const data = await entity.GetDataObject();
+        this.Store.Insert(entity.EntityInfo.Name, { ...data, ID: id });
+        return { ...data, ID: id };
+    }
+}
+
+describe('RunView list-load & server RLS save protection (reconcileISAChainBeforeSave)', () => {
+    const productId = 'a1000000-0000-0000-0000-000000000001';
+    const meetingTypeId = 'a2000000-0000-0000-0000-000000000001';
+    const pubTypeId = 'a2000000-0000-0000-0000-000000000002';
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    function setupFixture(roleId: string): {
+        provider: RunViewSaveTestProvider;
+        store: InMemoryISAStore;
+        user: UserInfo;
+        productsInfo: EntityInfo;
+    } {
+        const entities = BuildLoadHintEntities({ MirrorParentFields: true });
+        const productsInfo = entities.find(e => e.Name === 'Products')!;
+        Object.defineProperty(productsInfo, 'SubtypeSelector', {
+            value: JSON.stringify({
+                Path: 'ProductTypeID.ProductExtensionEntity',
+                UseForLoadedRecords: true,
+                AutoEnsureOnSave: true,
+                RequireResolvedSubtype: true,
+            }),
+            configurable: true,
+        });
+        const store = new InMemoryISAStore();
+        store.Insert('Product Types', { ID: meetingTypeId, Name: 'Meeting', ProductExtensionEntity: 'Meetings' });
+        store.Insert('Product Types', { ID: pubTypeId, Name: 'Publication', ProductExtensionEntity: 'Publications' });
+        store.Insert('Products', { ID: productId, Name: 'Original Name', ProductTypeID: meetingTypeId });
+        store.Insert('Meetings', { ID: productId, Venue: 'Room 101' });
+
+        const user = MakeLoadHintUser(roleId);
+        const provider = new RunViewSaveTestProvider(entities, store, user);
+        Metadata.Provider = provider as unknown as IMetadataProvider;
+        return { provider, store, user, productsInfo };
+    }
+
+    it('RunView list-loaded parent with row-filter hidden child saves parent rename without duplicate child insert', async () => {
+        const { provider, store, user, productsInfo } = setupFixture(ADMIN_ROLE_ID);
+        store.HideFromLoads('Meetings', productId);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+
+        const row = store.ViewRow(productsInfo, productId)!;
+        const [product] = await TransformSimpleObjectToEntityObject<BaseEntity>(
+            provider as unknown as IMetadataProvider,
+            'Products',
+            [row],
+            user
+        );
+
+        // List hydration ran discovery, saw no readable Meetings row, and left ISAChild null
+        expect(product.ISAChild).toBeNull();
+        expect(product.HasUnreadableISAChild).toBe(false);
+
+        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+        product.Set('Name', 'Renamed via RunView');
+
+        expect(await product.Save()).toBe(true);
+        expect(product.HasUnreadableISAChild).toBe(true);
+        expect(provider.SavedEntities).toEqual([{ EntityName: 'Products', IsSaved: true, ID: productId }]);
+
+        // Attempting to change the subtype selector FK is still refused cleanly
+        product.Set('ProductTypeID', pubTypeId);
+        expect(await product.Save()).toBe(false);
+        expect(product.LatestResult?.Message).toMatch(/not readable by the current user/i);
+    });
+
+    it('RunView list-loaded parent where caller lacks CanRead on child saves parent rename cleanly without permission error or duplicate insert', async () => {
+        const { provider, store, user, productsInfo } = setupFixture(LIMITED_ROLE_ID);
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+
+        const row = store.ViewRow(productsInfo, productId)!;
+        const [product] = await TransformSimpleObjectToEntityObject<BaseEntity>(
+            provider as unknown as IMetadataProvider,
+            'Products',
+            [row],
+            user
+        );
+
+        expect(product.ISAChild).toBeNull();
+        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+        product.Set('Name', 'Renamed by Limited User');
+
+        expect(await product.Save()).toBe(true);
+        expect(product.HasUnreadableISAChild).toBe(true);
+        expect(provider.SavedEntities).toEqual([{ EntityName: 'Products', IsSaved: true, ID: productId }]);
+
+        // Attempting to change the subtype selector FK is refused cleanly
+        product.Set('ProductTypeID', pubTypeId);
+        expect(await product.Save()).toBe(false);
+        expect(product.LatestResult?.Message).toMatch(/not readable by the current user/i);
+    });
+
+    it('server single-record Load() where DB RLS hides child re-runs save discovery as System inside RLSSessionContext and avoids duplicate insert', async () => {
+        const { provider, store, user } = setupFixture(ADMIN_ROLE_ID);
+        const systemUser = new UserInfo(null, {
+            ID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e',
+            Name: 'System',
+            Email: 'system@example.com',
+            IsActive: true,
+            UserRoles: [{ UserID: 'ecafccec-6a37-ef11-86d4-000d3a4e707e', RoleID: ADMIN_ROLE_ID, Role: 'System' }],
+        });
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+
+        // Simulate DB RLS hiding the Meetings row from caller during both Load() discovery and child InnerLoad()
+        provider.HideDiscoveryFromUserID = user.ID;
+        store.HideFromLoads('Meetings', productId);
+
+        const product = await provider.LoadRecord('Products', productId, user);
+        expect(product.ISAChild).toBeNull();
+        expect(product.HasUnreadableISAChild).toBe(false);
+
+        provider.DiscoveryCalls.length = 0;
+        vi.spyOn(product, 'ResolveSubtypeEntityName').mockResolvedValue('Meetings');
+        product.Set('Name', 'Renamed Under Server RLS');
+
+        expect(await product.Save()).toBe(true);
+        expect(product.HasUnreadableISAChild).toBe(true);
+        expect(provider.DiscoveryCalls).toEqual([
+            { EntityName: 'Products', ExplicitUserID: systemUser.ID, AmbientUserID: systemUser.ID },
+        ]);
+        expect(provider.SavedEntities).toEqual([{ EntityName: 'Products', IsSaved: true, ID: productId }]);
     });
 });

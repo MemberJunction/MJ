@@ -126,6 +126,13 @@ END $$;
 
 DO $$
 BEGIN
+  IF to_regclass('__mj."AgentChannel"') IS NOT NULL THEN
+    BEGIN REVOKE DELETE ON __mj."AgentChannel" FROM "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
+  END IF;
+END $$;
+
+DO $$
+BEGIN
   IF to_regclass('__mj."vwAgentChannels"') IS NOT NULL THEN
     BEGIN REVOKE SELECT, INSERT, UPDATE, DELETE ON __mj."vwAgentChannels" FROM PUBLIC; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;
     BEGIN REVOKE INSERT, UPDATE, DELETE ON __mj."vwAgentChannels" FROM "cdp_UI", "cdp_Developer", "cdp_Integration"; EXCEPTION WHEN undefined_object OR undefined_table THEN NULL; END;

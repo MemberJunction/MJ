@@ -7,7 +7,9 @@
 -- generated views to all roles with an EntityPermission row (including explicit
 -- CanRead = 0 rows for cdp_Developer / cdp_Integration on MJ: Comments and
 -- MJ: Field Suggestions). This follow-up migration reasserts the exact
--- post-V202612150620 role grants outside any CodeGen-generated section.
+-- post-V202612150620 role grants outside any CodeGen-generated section and
+-- revokes base-table DELETE on AgentChannel (granted by V202612220851 while
+-- AgentChannel was still DeleteType = 'Hard') from cdp_Developer / cdp_Integration.
 -- =============================================================================
 
 -- MJ: Comments
@@ -71,6 +73,11 @@ END;
 GO
 
 -- MJ: Agent Channels
+IF OBJECT_ID(N'[${flyway:defaultSchema}].[AgentChannel]', N'U') IS NOT NULL -- mj-standards-allow: existence-guard
+BEGIN
+    REVOKE DELETE ON [${flyway:defaultSchema}].[AgentChannel] FROM [cdp_Developer], [cdp_Integration];
+END;
+GO
 IF OBJECT_ID(N'[${flyway:defaultSchema}].[vwAgentChannels]', N'V') IS NOT NULL -- mj-standards-allow: existence-guard
 BEGIN
     REVOKE SELECT, INSERT, UPDATE, DELETE ON [${flyway:defaultSchema}].[vwAgentChannels] FROM PUBLIC;
