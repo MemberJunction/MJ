@@ -3675,17 +3675,21 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         const reloadedProperties: string[] = [];
         for (const mapping of mappings) {
             const propName = mapping.config.PropertyName;
-            if (seen.has(propName) || this.isConfigReadConstrained(propName)) {
+            if (seen.has(propName) || this._removedDynamicConfigs.has(propName) || this.isConfigReadConstrained(propName)) {
                 continue;
             }
             seen.add(propName);
             await this.LoadSingleDatasetConfig(mapping.config, this._contextUser, true);
-            reloadedProperties.push(propName);
+            if (!this._removedDynamicConfigs.has(propName)) {
+                reloadedProperties.push(propName);
+            }
         }
         if (reloadedProperties.length > 0 && !this._isPermissionConstrained) {
-            await this.runAdditionalLoading(this._contextUser);
+            await this.RebuildDerivedState(this._contextUser);
             for (const propName of reloadedProperties) {
-                this.emitPropertyChange(propName);
+                if (!this._removedDynamicConfigs.has(propName)) {
+                    this.emitPropertyChange(propName);
+                }
             }
         }
     }

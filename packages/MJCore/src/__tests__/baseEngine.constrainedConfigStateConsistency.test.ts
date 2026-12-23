@@ -66,6 +66,7 @@ class ConsistencyTestEngine extends BaseEngine<ConsistencyTestEngine> {
     public _dsSingle: Record<string, BaseEntity[]> = {};
     public _dsIndiv_Items: unknown[] = [];
     public AdditionalLoadingCalls = 0;
+    public OnAdditionalLoading?: () => Promise<void>;
     public TestConfigs: Partial<BaseEnginePropertyConfig>[] = [];
     public TestProvider!: IMetadataProvider;
     public ThrowInResolveUser = false;
@@ -83,6 +84,9 @@ class ConsistencyTestEngine extends BaseEngine<ConsistencyTestEngine> {
 
     protected override async AdditionalLoading(): Promise<void> {
         this.AdditionalLoadingCalls++;
+        if (this.OnAdditionalLoading) {
+            await this.OnAdditionalLoading();
+        }
     }
 
     public ReadConfig(prop: string): unknown[] {
@@ -740,5 +744,185 @@ describe('BaseEngine constrained config and dataset state consistency', () => {
         // The refreshed property keeps its timed refresh; the denied one is never read.
         await vi.advanceTimersByTimeAsync(1000);
         expect(runView.mock.calls.map(([params]) => params.EntityName)).toEqual(['Alpha', 'Alpha']);
+    });
+
+    it('serializes AdditionalLoading during reloadDatasetConfigsForEvent so an older rebuild cannot leave derived state stale', async () => {
+        const tplInfo = makeEntityInfo('Templates', { canRead: true, fields: ['ID', 'Name', 'SecretCol'] });
+        let datasetVersion = 'V1';
+        let notifyV2Fetched!: () => void;
+        const v2Fetched = new Promise<void>(resolve => {
+            notifyV2Fetched = resolve;
+        });
+
+        const buildDatasetResult = (): DatasetResultType => ({
+            DatasetID: 'ds-1',
+            DatasetName: 'Templates_DS',
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: new Date(),
+            Results: [{ Code: 'Items', EntityName: 'Templates', Results: [{ ID: 't1', Name: datasetVersion, SecretCol: `S-${datasetVersion}` }] }],
+        } as unknown as DatasetResultType);
+
+        const provider = {
+            ProviderType: ProviderType.Network,
+            CurrentUser: TEST_USER,
+            Entities: [tplInfo],
+            EntityByName: () => tplInfo,
+            GetAndCacheDatasetByName: vi.fn().mockImplementation(async () => buildDatasetResult()),
+            GetDatasetByName: vi.fn().mockImplementation(async () => {
+                const res = buildDatasetResult();
+                if (datasetVersion === 'V2-newer') {
+                    notifyV2Fetched();
+                }
+                return res;
+            }),
+            CacheDataset: vi.fn().mockResolvedValue(undefined),
+            GetEntityObject: vi.fn().mockImplementation(async () => makeRowEntity(tplInfo, { ID: '' })),
+        } as unknown as IMetadataProvider;
+
+        const engine = new ConsistencyTestEngine();
+        engine.TestProvider = provider;
+        engine.TestConfigs = [
+            {
+                Type: 'dataset',
+                DatasetName: 'Templates_DS',
+                DatasetResultHandling: 'single_property',
+                PropertyName: '_dsSingle',
+                AutoRefresh: true,
+            },
+        ];
+
+        let derivedName = '';
+        let activeAdditionalLoading = 0;
+        let maxConcurrentAdditionalLoading = 0;
+        let pauseNextRebuild = false;
+        let olderRebuildStarted!: () => void;
+        const olderRebuildStartedPromise = new Promise<void>(resolve => {
+            olderRebuildStarted = resolve;
+        });
+        let releaseOlderRebuild!: () => void;
+
+        engine.OnAdditionalLoading = async () => {
+            activeAdditionalLoading++;
+            maxConcurrentAdditionalLoading = Math.max(maxConcurrentAdditionalLoading, activeAdditionalLoading);
+            try {
+                const snapshot = String(engine._dsSingle['Items']?.[0]?.Get('Name') ?? '');
+                if (pauseNextRebuild) {
+                    pauseNextRebuild = false;
+                    olderRebuildStarted();
+                    await new Promise<void>(resolve => {
+                        releaseOlderRebuild = resolve;
+                    });
+                }
+                derivedName = snapshot;
+            } finally {
+                activeAdditionalLoading--;
+            }
+        };
+
+        await engine.Config(true, TEST_USER, provider);
+        expect(derivedName).toBe('V1');
+        expect(maxConcurrentAdditionalLoading).toBe(1);
+
+        // Trigger an in-flight derived-state rebuild via a complete save event and pause inside AdditionalLoading
+        pauseNextRebuild = true;
+        const completeSave = makeRowEntity(tplInfo, { ID: 't1', Name: 'V1-older', SecretCol: 'S-V1' }, true);
+        const olderEventPromise = engine.EmitEventForTest({
+            baseEntity: completeSave,
+            type: 'save',
+            payload: null,
+        } as BaseEntityEvent);
+        await olderRebuildStartedPromise;
+
+        // While the older rebuild is still running, fire an incomplete save event that triggers reloadDatasetConfigsForEvent
+        datasetVersion = 'V2-newer';
+        const incompleteSave = makeRowEntity(tplInfo, { ID: 't1', Name: 'PartialOnly' }, false);
+        const reloadEventPromise = engine.EmitEventForTest({
+            baseEntity: incompleteSave,
+            type: 'save',
+            payload: null,
+        } as BaseEntityEvent);
+
+        await v2Fetched;
+        for (let i = 0; i < 10; i++) {
+            await Promise.resolve();
+        }
+
+        releaseOlderRebuild();
+        await Promise.all([olderEventPromise, reloadEventPromise]);
+
+        expect(maxConcurrentAdditionalLoading).toBe(1);
+        expect(engine._dsSingle['Items'][0].Get('Name')).toBe('V2-newer');
+        expect(derivedName).toBe('V2-newer');
+    });
+
+    it('skips dynamically removed dataset configs during reloadDatasetConfigsForEvent', async () => {
+        const tplInfo = makeEntityInfo('Templates', { canRead: true, fields: ['ID', 'Name', 'SecretCol'] });
+        let releaseReloadFetch!: (res: DatasetResultType) => void;
+        let reloadFetchStarted!: () => void;
+        const reloadFetchStartedPromise = new Promise<void>(resolve => {
+            reloadFetchStarted = resolve;
+        });
+
+        const initialResult: DatasetResultType = {
+            DatasetID: 'ds-dyn',
+            DatasetName: 'Templates_DS',
+            Success: true,
+            Status: 'Success',
+            LatestUpdateDate: new Date(),
+            Results: [{ Code: 'Items', EntityName: 'Templates', Results: [{ ID: 't1', Name: 'V1', SecretCol: 'S1' }] }],
+        } as unknown as DatasetResultType;
+
+        const provider = {
+            ProviderType: ProviderType.Network,
+            CurrentUser: TEST_USER,
+            Entities: [tplInfo],
+            EntityByName: () => tplInfo,
+            GetAndCacheDatasetByName: vi.fn().mockResolvedValue(initialResult),
+            GetDatasetByName: vi.fn().mockImplementation(
+                () => new Promise<DatasetResultType>(resolve => {
+                    releaseReloadFetch = resolve;
+                    reloadFetchStarted();
+                })
+            ),
+            CacheDataset: vi.fn().mockResolvedValue(undefined),
+            GetEntityObject: vi.fn().mockImplementation(async () => makeRowEntity(tplInfo, { ID: '' })),
+        } as unknown as IMetadataProvider;
+
+        const engine = new ConsistencyTestEngine();
+        engine.TestProvider = provider;
+        engine.TestConfigs = [];
+        await engine.Config(true, TEST_USER, provider);
+
+        await engine.AddDynamicConfig(
+            new BaseEnginePropertyConfig({
+                Type: 'dataset',
+                DatasetName: 'Templates_DS',
+                DatasetResultHandling: 'single_property',
+                PropertyName: '_dsDynamic',
+                AutoRefresh: true,
+            }),
+            TEST_USER
+        );
+
+        const emissions: unknown[] = [];
+        engine.ObserveProperty('_dsDynamic').subscribe(val => emissions.push(val));
+        const callsBeforeReload = engine.AdditionalLoadingCalls;
+        const emissionsBeforeReload = emissions.length;
+
+        const incompleteSave = makeRowEntity(tplInfo, { ID: 't1', Name: 'PartialOnly' }, false);
+        const reloadPromise = engine.EmitEventForTest({
+            baseEntity: incompleteSave,
+            type: 'save',
+            payload: null,
+        } as BaseEntityEvent);
+
+        await reloadFetchStartedPromise;
+        engine.RemoveDynamicConfig('_dsDynamic');
+        releaseReloadFetch(initialResult);
+        await reloadPromise;
+
+        expect(engine.AdditionalLoadingCalls).toBe(callsBeforeReload);
+        expect(emissions.length).toBe(emissionsBeforeReload);
     });
 });
