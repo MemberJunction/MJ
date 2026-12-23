@@ -100,11 +100,14 @@ const DOMAIN_REFUSAL_RESULT_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Matches explicit SQL/policy/security refusal messages returned inside
- * `{ Success: false, ErrorMessage }` payloads (rejects empty/generic errors).
+ * Matches verbatim SQL/policy/security refusal messages returned inside
+ * `{ Success: false, ErrorMessage }` payloads by MJCore, GenericDatabaseProvider,
+ * SafetyGate, ClientClauseScreen, ResolverBase, AdhocQueryResolver, and TestQuerySQLResolver.
+ * Intentionally excludes generic words like `exec`, `alter`, `update`, or `cannot execute`
+ * so ordinary runtime/DB errors never masquerade as policy refusals.
  */
 const QUERY_POLICY_REFUSAL_MESSAGE_RE =
-    /policy|not permitted|not allowed|forbidden|unauthori[sz]ed|access denied|permission denied|read[- ]only|single (?:select|read|statement)|only select|must (?:be|start with) (?:a )?(?:select|with)|multiple statements|ddl|dml|disallowed|blocked|rejected|restricted|unsafe|invalid (?:sql|query|field|column|expression|identifier|alternate base view|order ?by)|unknown (?:field|column|alternate base view|table|view)|waitfor|pg_sleep|union|subquery|drop|delete|insert|update|alter|exec|scope[- ]limited|impersonat|field[- ]level security|cannot (?:read|query|access|execute|reference)/i;
+    /contains one (?:or )?more (?:for )?forbidden keywords|is not registered on entity|multiple statements are not permitted in client-supplied filters|a backslash inside a quoted string or identifier is not permitted in client-supplied filters|write\/DDL nested in a subquery is not permitted|not a safe read-only statement — refusing under uncertainty|only a single read query may be run here, and this SQL is not one:|a query may not call .+These functions run SQL|caller SQL may not reference .+Unfiltered RLS wrapper views|entity metadata is required to allow-list caller SQL relations|Ad-hoc SQL execution is not permitted for scope-limited sessions|Ad-hoc SQL execution is not permitted during user impersonation sessions|reading '[^']+' is prohibited during user impersonation sessions|subquery rejected under user impersonation|no acting user resolved for ad-hoc SQL|not permitted when field-level masking is active|AlternateBaseView '[^']+' on entity '[^']+' (?:is disabled and cannot be used|is deprecated and cannot be used|has an invalid SQL)/i;
 
 export interface GraphQLWireEndpoint {
     Url: string;
@@ -342,6 +345,21 @@ export function IsAuthRefusal(
 }
 
 /**
+ * Returns true ONLY when the HTTP 200 GraphQL response carries an error with the exact
+ * expected `extensions.code` (case-insensitive) and no validation/parse/internal errors.
+ */
+export function HasGraphQLErrorCode(response: GraphQLWireResponse, expectedCode: string): boolean {
+    if (response.Status !== HTTP_OK || response.Errors.length === 0) {
+        return false;
+    }
+    if (response.Errors.some(isValidationOrServerError)) {
+        return false;
+    }
+    const normalized = expectedCode.toUpperCase();
+    return response.Errors.some((err) => getErrorCode(err) === normalized);
+}
+
+/**
  * Alias for {@link IsAuthRefusal}. Kept strict: HTTP 400/404/5xx, GraphQL validation
  * errors, and missing `data` without an auth error all return `false`.
  */
@@ -542,35 +560,82 @@ export async function RevokeUserApiKey(
 }
 
 /**
- * Best-effort cleanup for a provisioned user API key (usage logs, scope rows, and key row).
+ * Cleans up a provisioned user API key (scope rows, usage logs, and key row).
+ * Never swallows `Load()`, `Delete()`, or query failures — records every error into
+ * `cleanupErrors` (or throws loudly via {@link ThrowIfCleanupErrors} if omitted).
  */
 export async function CleanupUserApiKey(
     ctx: IntegrationCheckContext,
-    provisioned: ProvisionedUserApiKey | undefined
+    provisioned: ProvisionedUserApiKey | undefined,
+    cleanupErrors?: string[]
 ): Promise<void> {
     if (!provisioned) {
         return;
     }
+    const localErrors: string[] = cleanupErrors ?? [];
     for (const scopeId of provisioned.ScopeIds) {
-        const scopeRow = await ctx.Provider.GetEntityObject<MJAPIKeyScopeEntity>('MJ: API Key Scopes', ctx.User);
-        if (await scopeRow.Load(scopeId).catch(() => false)) {
-            await scopeRow.Delete().catch(() => undefined);
+        try {
+            const scopeRow = await ctx.Provider.GetEntityObject<MJAPIKeyScopeEntity>('MJ: API Key Scopes', ctx.User);
+            const loaded = await scopeRow.Load(scopeId);
+            if (loaded && !(await scopeRow.Delete())) {
+                localErrors.push(
+                    `Failed deleting API key scope ${scopeId} for key ${provisioned.ApiKeyId}: ${scopeRow.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                );
+            }
+        } catch (err) {
+            localErrors.push(
+                `Exception deleting API key scope ${scopeId} for key ${provisioned.ApiKeyId}: ${err instanceof Error ? err.message : String(err)}`
+            );
         }
     }
-    const logs = await new RunView().RunView<MJAPIKeyUsageLogEntity>(
-        {
-            EntityName: 'MJ: API Key Usage Logs',
-            ExtraFilter: `APIKeyID='${EscapeSQLString(provisioned.ApiKeyId)}'`,
-            ResultType: 'entity_object',
-        },
-        ctx.User
-    );
-    for (const log of logs.Results ?? []) {
-        await log.Delete().catch(() => undefined);
+    try {
+        const logs = await new RunView().RunView<MJAPIKeyUsageLogEntity>(
+            {
+                EntityName: 'MJ: API Key Usage Logs',
+                ExtraFilter: `APIKeyID='${EscapeSQLString(provisioned.ApiKeyId)}'`,
+                ResultType: 'entity_object',
+            },
+            ctx.User
+        );
+        if (!logs.Success) {
+            localErrors.push(
+                `Failed querying API key usage logs for key ${provisioned.ApiKeyId}: ${logs.ErrorMessage ?? 'unknown error'}`
+            );
+        } else {
+            for (const log of logs.Results ?? []) {
+                try {
+                    if (!(await log.Delete())) {
+                        localErrors.push(
+                            `Failed deleting API key usage log ${log.ID} for key ${provisioned.ApiKeyId}: ${log.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                        );
+                    }
+                } catch (err) {
+                    localErrors.push(
+                        `Exception deleting API key usage log ${log.ID} for key ${provisioned.ApiKeyId}: ${err instanceof Error ? err.message : String(err)}`
+                    );
+                }
+            }
+        }
+    } catch (err) {
+        localErrors.push(
+            `Exception cleaning API key usage logs for key ${provisioned.ApiKeyId}: ${err instanceof Error ? err.message : String(err)}`
+        );
     }
-    const keyRow = await ctx.Provider.GetEntityObject<MJAPIKeyEntity>('MJ: API Keys', ctx.User);
-    if (await keyRow.Load(provisioned.ApiKeyId).catch(() => false)) {
-        await keyRow.Delete().catch(() => undefined);
+    try {
+        const keyRow = await ctx.Provider.GetEntityObject<MJAPIKeyEntity>('MJ: API Keys', ctx.User);
+        const loaded = await keyRow.Load(provisioned.ApiKeyId);
+        if (loaded && !(await keyRow.Delete())) {
+            localErrors.push(
+                `Failed deleting API key ${provisioned.ApiKeyId}: ${keyRow.LatestResult?.CompleteMessage ?? 'unknown error'}`
+            );
+        }
+    } catch (err) {
+        localErrors.push(
+            `Exception deleting API key ${provisioned.ApiKeyId}: ${err instanceof Error ? err.message : String(err)}`
+        );
+    }
+    if (!cleanupErrors) {
+        ThrowIfCleanupErrors('CleanupUserApiKey', localErrors);
     }
 }
 

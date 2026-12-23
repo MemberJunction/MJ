@@ -9,7 +9,9 @@ import {
     Base64UrlEncode,
     BuildSystemApiKeyHeaders,
     BuildUserApiKeyHeaders,
+    CleanupUserApiKey,
     ContainsSqlLeakage,
+    HasGraphQLErrorCode,
     IsAuthRefusal,
     IsFailClosedRefusal,
     IsQueryPolicyRefusal,
@@ -289,13 +291,22 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         const victimProbes = BuildIdorProbesForVictims({
             ClientToolSessionID: '11111111-0000-4000-8000-000000000001',
             IdentityClaimID: '22222222-0000-4000-8000-000000000002',
-            FileCategoryID: '33333333-0000-4000-8000-000000000003',
+            PipelineRunID: '33333333-0000-4000-8000-000000000003',
         });
         expect(victimProbes.length).toBe(3);
+        expect(victimProbes.find((p) => p.OperationField === 'PublishPipelineProgress')?.ExpectedErrorCode).toBe('FORBIDDEN');
 
         // Explicit COVERAGE_MANIFEST_CLAIMS must match real probe inventories (F-3, F-4, F-8).
-        expect(GR_CLAIMS.authNegative).toContain('Info');
-        expect(GR_CLAIMS.authNegative).toContain('colors');
+        expect(GR_CLAIMS.authNegative).not.toContain('Info');
+        expect(GR_CLAIMS.authNegative).not.toContain('colors');
+        expect(GR_CLAIMS.authNegative).not.toContain('AvailableSearchProviders');
+        expect(GR_CLAIMS.authNegative).not.toContain('DeleteFileCategory');
+        expect(GR_CLAIMS.authNegative).not.toContain('CreateVersionLabel');
+        expect(GR_CLAIMS.authNegative).not.toContain('ResolveCountry');
+        expect(GR_CLAIMS.authNegative).not.toContain('ResolveStateProvince');
+        expect(GR_CLAIMS.authNegative).not.toContain('FindISAChildEntity');
+        expect(GR_CLAIMS.authNegative).not.toContain('FindISAChildEntities');
+        expect(GR_CLAIMS.authNegative).toContain('PublishPipelineProgress');
         expect(WA_CLAIMS.authNegative).toContain('PipelineProgress');
         expect(WA_CLAIMS.authNegative).toContain('PublishPipelineProgress');
         expect(WA_CLAIMS.authNegative).not.toContain('MJStartUserImpersonation');
@@ -420,19 +431,83 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
                 'RunDynamicView'
             )
         ).toBe(false);
+        // F-4: generic execution/DB failures containing "exec"/"execute" MUST NOT count as policy refusals.
+        for (const nonRefusalMessage of [
+            'Failed to execute dynamic view for MJ: Entities',
+            "Query execution failed: Invalid object name '__mj.z_neg_rf_mj_2_nonexistent'.",
+            'Error executing SQL: ...',
+            'Connection pool is closed; could not execute request',
+        ]) {
+            expect(
+                IsQueryPolicyRefusal(
+                    {
+                        Status: 200,
+                        ContentType: 'application/json',
+                        Headers: {},
+                        RawBody: JSON.stringify({ data: { RunDynamicView: { Success: false, ErrorMessage: nonRefusalMessage } } }),
+                        Data: { RunDynamicView: { Success: false, ErrorMessage: nonRefusalMessage } },
+                        Errors: [],
+                    },
+                    'RunDynamicView'
+                ),
+                `Must reject non-refusal error: ${nonRefusalMessage}`
+            ).toBe(false);
+        }
+        // Verbatim product refusal messages MUST be recognized:
+        for (const realRefusalMessage of [
+            'Invalid Extra Filter: 1=1; DROP TABLE x, contains one more for forbidden keywords',
+            "Invalid view WhereClause for view 'v': contains one or more forbidden keywords",
+            "AlternateBaseView '../../__mj.z_neg' is not registered on entity 'MJ: Entities'.",
+            'RenderPipeline: only a single read query may be run here, and this SQL is not one: stacked statements.',
+            'Invalid ExtraFilter: multiple statements are not permitted in client-supplied filters',
+            'Ad-hoc SQL execution is not permitted for scope-limited sessions.',
+        ]) {
+            expect(
+                IsQueryPolicyRefusal(
+                    {
+                        Status: 200,
+                        ContentType: 'application/json',
+                        Headers: {},
+                        RawBody: JSON.stringify({ data: { RunDynamicView: { Success: false, ErrorMessage: realRefusalMessage } } }),
+                        Data: { RunDynamicView: { Success: false, ErrorMessage: realRefusalMessage } },
+                        Errors: [],
+                    },
+                    'RunDynamicView'
+                ),
+                `Must recognize real refusal: ${realRefusalMessage}`
+            ).toBe(true);
+        }
+        // F-2: Apollo-formatted coded auth errors return true; INTERNAL_SERVER_ERROR remains false.
         expect(
-            IsQueryPolicyRefusal(
-                {
-                    Status: 200,
-                    ContentType: 'application/json',
-                    Headers: {},
-                    RawBody: '{"data":{"RunDynamicView":{"Success":false,"ErrorMessage":"Rejected by policy"}}}',
-                    Data: { RunDynamicView: { Success: false, ErrorMessage: 'Rejected by policy' } },
-                    Errors: [],
-                },
-                'RunDynamicView'
-            )
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: null,
+                Errors: [{ Message: 'Authentication required to publish pipeline progress', Extensions: { code: 'UNAUTHENTICATED' } }],
+            })
         ).toBe(true);
+        const forbiddenResp = {
+            Status: 200,
+            ContentType: 'application/json',
+            Headers: {},
+            RawBody: '',
+            Data: null,
+            Errors: [{ Message: 'Forbidden: caller does not own pipeline run x', Extensions: { code: 'FORBIDDEN' } }],
+        };
+        expect(IsAuthRefusal(forbiddenResp)).toBe(true);
+        expect(HasGraphQLErrorCode(forbiddenResp, 'FORBIDDEN')).toBe(true);
+        expect(
+            IsAuthRefusal({
+                Status: 200,
+                ContentType: 'application/json',
+                Headers: {},
+                RawBody: '',
+                Data: null,
+                Errors: [{ Message: 'Forbidden: caller does not own pipeline run x', Extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+            })
+        ).toBe(false);
 
         expect(ContainsSqlLeakage('Incorrect syntax near DROP')).toBe(true);
         expect(ContainsSqlLeakage('{"errors":[{"message":"Unauthorized"}]}')).toBe(false);
@@ -448,7 +523,7 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         const victimTargets = {
             ClientToolSessionID: '11111111-0000-4000-8000-000000000001',
             IdentityClaimID: '22222222-0000-4000-8000-000000000002',
-            FileCategoryID: '33333333-0000-4000-8000-000000000003',
+            PipelineRunID: '33333333-0000-4000-8000-000000000003',
         };
         expect((await RunResolverUnauthMatrix(ep404)).length).toBe(HIGH_RISK_UNAUTH_PROBES.length);
         expect((await RunPublicBoundaryProbes(ep404, { 'x-mj-api-key': 'sys' })).length).toBe(5);
@@ -654,9 +729,9 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             res.end(
                 JSON.stringify({
                     data: {
-                        RunDynamicView: { Success: false, ErrorMessage: 'Rejected by policy' },
-                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'Rejected by policy' },
-                        TestQuerySQL: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        RunDynamicView: { Success: false, ErrorMessage: 'Invalid Extra Filter: contains one more for forbidden keywords' },
+                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'RenderPipeline: only a single read query may be run here, and this SQL is not one: stacked statements.' },
+                        TestQuerySQL: { Success: false, ErrorMessage: 'RenderPipeline: only a single read query may be run here, and this SQL is not one: must start with SELECT or WITH.' },
                         GetQueryDataByName: { Success: true, RowCount: 0, ErrorMessage: '' },
                         ResolveCountry: { Success: false },
                     },
@@ -675,8 +750,8 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
             res.end(
                 JSON.stringify({
                     data: {
-                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'Rejected by policy' },
-                        TestQuerySQL: { Success: false, ErrorMessage: 'Rejected by policy' },
+                        ExecuteAdhocQuery: { Success: false, ErrorMessage: 'RenderPipeline: only a single read query may be run here, and this SQL is not one: stacked statements.' },
+                        TestQuerySQL: { Success: false, ErrorMessage: 'RenderPipeline: only a single read query may be run here, and this SQL is not one: must start with SELECT or WITH.' },
                         GetQueryDataByName: { Success: true, RowCount: 5, ErrorMessage: '' },
                     },
                 })
@@ -728,5 +803,46 @@ describe('GraphQL adversarial pen-IT bundles (IT-MJ-0351..0353)', () => {
         });
         const epXss = { Url: xssUrl, WsUrl: xssUrl.replace(/^http/, 'ws'), ApiKey: 'sys' };
         expect((await RunXssOutputSafetyMatrix(epXss, { 'x-mj-api-key': 'sys' })).length).toBe(XSS_PAYLOAD_VECTORS.length);
+    });
+
+    it('CleanupUserApiKey never swallows Delete() failures or thrown exceptions (F-9)', async () => {
+        const errors: string[] = [];
+        const ctx = {
+            User: { ID: 'u1', Email: 'admin@test' },
+            Provider: {
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === 'MJ: API Key Scopes') {
+                        return {
+                            Load: async () => true,
+                            Delete: async () => false,
+                            LatestResult: { CompleteMessage: 'scope delete denied' },
+                        };
+                    }
+                    return {
+                        Load: async () => {
+                            throw new Error('key load boom');
+                        },
+                        Delete: async () => false,
+                    };
+                },
+            },
+        } as unknown as Parameters<typeof CleanupUserApiKey>[0];
+
+        await CleanupUserApiKey(
+            ctx,
+            {
+                ApiKeyId: 'k1',
+                RawKey: 'mj_sk_test',
+                KeyHash: 'hash',
+                ScopeIds: ['s1'],
+                UserId: 'u1',
+                Email: 'u@test',
+            },
+            errors
+        );
+
+        expect(errors.some((e) => e.includes('scope delete denied'))).toBe(true);
+        expect(errors.some((e) => e.includes('key load boom'))).toBe(true);
+        expect(errors.length).toBeGreaterThanOrEqual(2);
     });
 });

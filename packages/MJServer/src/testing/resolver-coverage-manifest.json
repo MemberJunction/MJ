@@ -9,7 +9,7 @@
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
-    "maxMissingAuthNegative": 352,
+    "maxMissingAuthNegative": 361,
     "operations": [
       "AcceptHandoffOffer",
       "AcceptListInvitation",
@@ -140,6 +140,7 @@
       "HandoffOfferChanges",
       "HostMuteAll",
       "HostMuteParticipant",
+      "Info",
       "InitiateMCPOAuth",
       "IntegrationApplyAll",
       "IntegrationApplyAllBatch",
@@ -377,6 +378,7 @@
       "activeSqlLoggingSessions",
       "cacheInvalidation",
       "colorSubscription",
+      "colors",
       "debugCurrentUserEmail",
       "onMCPOAuthEvent",
       "readSqlLogFile",
@@ -630,10 +632,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before AvailableSearchProvidersResolver runs (HTTP 401 boundary probed in GR2); resolver-level authNegative coverage is not yet implemented."
     },
     "CacheStats": {
       "resolverFile": "CacheStatsResolver.ts",
@@ -744,10 +745,9 @@
       "happyPathTestIds": [
         "IT-MJ-0351"
       ],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before ColorResolver runs (HTTP 401 boundary probed in GR2); resolver-level authNegative coverage is not yet implemented."
     },
     "colorSubscription": {
       "resolverFile": "ColorResolver.ts",
@@ -1117,10 +1117,9 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before FileCategoryResolver runs, and MJ: File Categories has no per-user owner (removed from GR4 IDOR matrix)."
     },
     "CopyObjectBetweenAccounts": {
       "resolverFile": "FileResolver.ts",
@@ -1281,10 +1280,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before GeoResolver runs; resolver-level authNegative coverage is not yet implemented."
     },
     "ResolveStateProvince": {
       "resolverFile": "GeoResolver.ts",
@@ -1292,10 +1290,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before GeoResolver runs; resolver-level authNegative coverage is not yet implemented."
     },
     "GetDataContextData": {
       "resolverFile": "GetDataContextDataResolver.ts",
@@ -1550,10 +1547,9 @@
       "happyPathTestIds": [
         "IT-MJ-0351"
       ],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before InfoResolver runs (HTTP 401 boundary probed in GR2); resolver-level authNegative coverage is not yet implemented."
     },
     "IntegrationApplyAll": {
       "resolverFile": "IntegrationDiscoveryResolver.ts",
@@ -2031,7 +2027,7 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": [],
-      "uncoveredReason": "IntegrationProgressResolver filter does not currently check subscriber identity and has no standalone GraphQL publish mutation."
+      "uncoveredReason": "Pre-existing missing caller user-ID filter in IntegrationProgressResolver (follow-up security hardening); no standalone publish mutation for WA4."
     },
     "FindISAChildEntities": {
       "resolverFile": "ISAEntityResolver.ts",
@@ -2039,10 +2035,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before ISAEntityResolver runs; resolver-level authNegative coverage is not yet implemented."
     },
     "FindISAChildEntity": {
       "resolverFile": "ISAEntityResolver.ts",
@@ -2050,10 +2045,9 @@
       "kind": "Query",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before ISAEntityResolver runs; resolver-level authNegative coverage is not yet implemented."
     },
     "AcceptListInvitation": {
       "resolverFile": "ListOperationsResolver.ts",
@@ -2664,6 +2658,7 @@
       ],
       "authNegativeCovered": true,
       "authNegativeTestIds": [
+        "IT-MJ-0351",
         "IT-MJ-0352"
       ]
     },
@@ -3444,7 +3439,7 @@
       "happyPathTestIds": [],
       "authNegativeCovered": false,
       "authNegativeTestIds": [],
-      "uncoveredReason": "SearchKnowledgeStreamResolver filter checks streamID only (no owner check); requires live search provider execution."
+      "uncoveredReason": "Pre-existing missing caller user-ID filter in SearchKnowledgeStreamResolver (follow-up security hardening); requires live search provider execution."
     },
     "StreamScopedSearch": {
       "resolverFile": "SearchKnowledgeStreamResolver.ts",
@@ -3926,10 +3921,9 @@
       "kind": "Mutation",
       "happyPathCovered": false,
       "happyPathTestIds": [],
-      "authNegativeCovered": true,
-      "authNegativeTestIds": [
-        "IT-MJ-0351"
-      ]
+      "authNegativeCovered": false,
+      "authNegativeTestIds": [],
+      "uncoveredReason": "CreateUnifiedAuthMiddleware returns HTTP 401 before VersionHistoryResolver runs; resolver-level authNegative coverage is not yet implemented."
     }
   }
 }

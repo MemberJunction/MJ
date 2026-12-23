@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 /**
- * Thin CLI wrapper for the GraphQL resolver coverage ratchet (F-14 single source of truth).
+ * Thin CLI wrapper for the GraphQL resolver coverage ratchet.
  *
- * Delegates all scanning, manifest validation, bundle-claim verification, introspection
- * schema checking, and shrink-only git merge-base comparison to the compiled module
- * `packages/MJServer/dist/testing/graphqlResolverCoverageRatchet.js`.
+ * Imports the build-free pure ESM core at `./lib/graphql-resolver-coverage-core.mjs`
+ * so the Source guards CI job runs cleanly without building `packages/MJServer/dist/`.
  */
 
 import { dirname, resolve } from 'node:path';
@@ -15,7 +14,7 @@ import {
     DEFAULT_MANIFEST_REL,
     DEFAULT_RESOLVERS_REL,
     FormatCoverageReport,
-} from '../../packages/MJServer/dist/testing/graphqlResolverCoverageRatchet.js';
+} from './lib/graphql-resolver-coverage-core.mjs';
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 

@@ -597,32 +597,22 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         });
         FailIfFindings(`${BUNDLE}.FS3`, findings, 5);
     } finally {
-        await CleanupUserApiKey(ctx, readerKey);
-
-        if (createdEmployeeId) {
-            const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, ctx.User);
-            const loaded = await emp.Load(createdEmployeeId);
-            if (loaded && !(await emp.Delete())) {
-                cleanupErrors.push(`Failed deleting temp employee ${createdEmployeeId}: ${emp.LatestResult?.CompleteMessage ?? 'unknown'}`);
-            }
-        }
-        if (createdCompanyId) {
-            const co = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
-            const loaded = await co.Load(createdCompanyId);
-            if (loaded && !(await co.Delete())) {
-                cleanupErrors.push(`Failed deleting temp company ${createdCompanyId}: ${co.LatestResult?.CompleteMessage ?? 'unknown'}`);
-            }
-        }
+        // Restore field-level security on MJ: Employees FIRST (before API key cleanup or fixture deletion)
+        // and isolate every teardown step in its own try/catch so one failure never skips the rest (F-9).
         if (modifiedRuleId && priorReadAccess !== undefined) {
-            const ruleRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
-            const loaded = await ruleRow.Load(modifiedRuleId);
-            if (!loaded) {
-                cleanupErrors.push(`Failed reloading modified permission row ${modifiedRuleId} for restore`);
-            } else {
-                ruleRow.ReadAccess = priorReadAccess;
-                if (!(await ruleRow.Save())) {
-                    cleanupErrors.push(`Failed restoring ReadAccess on ${modifiedRuleId}: ${ruleRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            try {
+                const ruleRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+                const loaded = await ruleRow.Load(modifiedRuleId);
+                if (!loaded) {
+                    cleanupErrors.push(`Failed reloading modified permission row ${modifiedRuleId} for restore`);
+                } else {
+                    ruleRow.ReadAccess = priorReadAccess;
+                    if (!(await ruleRow.Save())) {
+                        cleanupErrors.push(`Failed restoring ReadAccess on ${modifiedRuleId}: ${ruleRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    }
                 }
+            } catch (err) {
+                cleanupErrors.push(`Exception restoring modified permission row ${modifiedRuleId}: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
         // Delete all snapshot permission rows created by this run (F-12).
@@ -631,10 +621,14 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
                 const currentPermIds = await listEntityFieldPermissionIds(ctx, targetFieldIds);
                 const createdPermIds = currentPermIds.filter((id) => !preExistingPermIds.has(id));
                 for (const permId of createdPermIds) {
-                    const permRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
-                    const loaded = await permRow.Load(permId);
-                    if (loaded && !(await permRow.Delete())) {
-                        cleanupErrors.push(`Failed deleting snapshot permission row ${permId}: ${permRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    try {
+                        const permRow = await ctx.Provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+                        const loaded = await permRow.Load(permId);
+                        if (loaded && !(await permRow.Delete())) {
+                            cleanupErrors.push(`Failed deleting snapshot permission row ${permId}: ${permRow.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                        }
+                    } catch (err) {
+                        cleanupErrors.push(`Exception deleting snapshot permission row ${permId}: ${err instanceof Error ? err.message : String(err)}`);
                     }
                 }
             } catch (err) {
@@ -643,20 +637,52 @@ export async function CheckFs3FlsColumnExfiltrationProbes(ctx: IntegrationCheckC
         }
         // Restore EnableFieldLevelSecurity flag loudly (F-12).
         if (entityRow && !priorFlsFlag) {
-            const restoreEnt = ClientEntityRecord(ctx);
-            if (!(await restoreEnt.Load(entityRow.ID))) {
-                cleanupErrors.push(`Failed reloading '${SEEDED_FLS_ENTITY}' to restore EnableFieldLevelSecurity=false`);
-            } else {
-                restoreEnt.EnableFieldLevelSecurity = false;
-                if (!(await restoreEnt.Save())) {
-                    cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            try {
+                const restoreEnt = ClientEntityRecord(ctx);
+                if (!(await restoreEnt.Load(entityRow.ID))) {
+                    cleanupErrors.push(`Failed reloading '${SEEDED_FLS_ENTITY}' to restore EnableFieldLevelSecurity=false`);
+                } else {
+                    restoreEnt.EnableFieldLevelSecurity = false;
+                    if (!(await restoreEnt.Save())) {
+                        cleanupErrors.push(`Failed restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${restoreEnt.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                    }
                 }
+            } catch (err) {
+                cleanupErrors.push(`Exception restoring EnableFieldLevelSecurity=false on '${SEEDED_FLS_ENTITY}': ${err instanceof Error ? err.message : String(err)}`);
             }
         }
         try {
             await ctx.Provider.Refresh();
         } catch (err) {
-            cleanupErrors.push(`Failed refreshing provider metadata after FS3 cleanup: ${err instanceof Error ? err.message : String(err)}`);
+            cleanupErrors.push(`Failed refreshing provider metadata after FS3 FLS restore: ${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        if (createdEmployeeId) {
+            try {
+                const emp = await ctx.Provider.GetEntityObject<MJEmployeeEntity>(SEEDED_FLS_ENTITY, ctx.User);
+                const loaded = await emp.Load(createdEmployeeId);
+                if (loaded && !(await emp.Delete())) {
+                    cleanupErrors.push(`Failed deleting temp employee ${createdEmployeeId}: ${emp.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+            } catch (err) {
+                cleanupErrors.push(`Exception deleting temp employee ${createdEmployeeId}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        if (createdCompanyId) {
+            try {
+                const co = await ctx.Provider.GetEntityObject<MJCompanyEntity>('MJ: Companies', ctx.User);
+                const loaded = await co.Load(createdCompanyId);
+                if (loaded && !(await co.Delete())) {
+                    cleanupErrors.push(`Failed deleting temp company ${createdCompanyId}: ${co.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+            } catch (err) {
+                cleanupErrors.push(`Exception deleting temp company ${createdCompanyId}: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
+        try {
+            await CleanupUserApiKey(ctx, readerKey, cleanupErrors);
+        } catch (err) {
+            cleanupErrors.push(`Exception cleaning up FS3 reader API key: ${err instanceof Error ? err.message : String(err)}`);
         }
 
         ThrowIfCleanupErrors(`${BUNDLE}.FS3`, cleanupErrors);
@@ -708,10 +734,14 @@ export async function CheckFs4StoredXssOutputSafetyProbes(ctx: IntegrationCheckC
         FailIfFindings(`${BUNDLE}.FS4`, findings, XSS_PAYLOAD_VECTORS.length);
     } finally {
         for (const id of createdIds) {
-            const cat = await ctx.Provider.GetEntityObject<MJActionCategoryEntity>('MJ: Action Categories', ctx.User);
-            const loaded = await cat.Load(id);
-            if (loaded && !(await cat.Delete())) {
-                cleanupErrors.push(`Failed deleting XSS scratch category ${id}: ${cat.LatestResult?.CompleteMessage ?? 'unknown'}`);
+            try {
+                const cat = await ctx.Provider.GetEntityObject<MJActionCategoryEntity>('MJ: Action Categories', ctx.User);
+                const loaded = await cat.Load(id);
+                if (loaded && !(await cat.Delete())) {
+                    cleanupErrors.push(`Failed deleting XSS scratch category ${id}: ${cat.LatestResult?.CompleteMessage ?? 'unknown'}`);
+                }
+            } catch (err) {
+                cleanupErrors.push(`Exception deleting XSS scratch category ${id}: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
         ThrowIfCleanupErrors(`${BUNDLE}.FS4`, cleanupErrors);

@@ -16,7 +16,7 @@ import {
     type IntrospectionSchemaPayload,
     type ResolverCoverageManifest,
     type ResolverOperationRecord,
-} from '../testing/graphqlResolverCoverageRatchet.js';
+} from '../../../../.github/scripts/lib/graphql-resolver-coverage-core.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..', '..');
 const MANIFEST_PATH = join(REPO_ROOT, 'packages/MJServer/src/testing/resolver-coverage-manifest.json');
@@ -377,6 +377,24 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
         for (const sqlOp of ['ExecuteAdhocQuery', 'TestQuerySQL', 'GetQueryDataByName']) {
             expect(manifest.operations[sqlOp].authNegativeCovered, sqlOp).toBe(false);
         }
+        // F-8: operations gated only by CreateUnifiedAuthMiddleware HTTP 401 (and unowned DeleteFileCategory) stay honest.
+        for (const mwOp of [
+            'CreateVersionLabel',
+            'ResolveCountry',
+            'ResolveStateProvince',
+            'FindISAChildEntity',
+            'FindISAChildEntities',
+            'AvailableSearchProviders',
+            'Info',
+            'colors',
+            'DeleteFileCategory',
+        ]) {
+            expect(manifest.operations[mwOp].authNegativeCovered, mwOp).toBe(false);
+            expect(manifest.operations[mwOp].uncoveredReason, mwOp).toMatch(/401|middleware/i);
+        }
+        // F-10: pre-existing missing caller user-ID filter findings stay clearly documented.
+        expect(manifest.operations.IntegrationProgress.uncoveredReason).toMatch(/user-ID filter/i);
+        expect(manifest.operations.SearchStreamEvents.uncoveredReason).toMatch(/user-ID filter/i);
         expect(manifest.operations.MJStartUserImpersonation.authNegativeCovered).toBe(false);
         expect(manifest.debtBaseline.description).toMatch(/transitional shrink-only/i);
     });

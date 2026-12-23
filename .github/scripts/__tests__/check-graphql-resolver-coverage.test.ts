@@ -214,4 +214,38 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
         expect(result.violations.filter((v) => v.code === 'DEBT_BASELINE_GREW')).toHaveLength(2);
         expect(result.violations.some((v) => v.code === 'NEW_COVERAGE_DEBT' && v.operationName === 'NewDebtOp')).toBe(true);
     });
+
+    it('fails closed when explicit --base-ref cannot be resolved or when CI=1 has no resolvable base ref (F-5)', () => {
+        const missingRefResult = checkResolverCoverage({
+            rootDir: REPO_ROOT,
+            baseRef: 'origin/does-not-exist-rf-mj-2-sentinel',
+        });
+        expect(missingRefResult.ok).toBe(false);
+        expect(missingRefResult.violations.some((v) => v.code === 'BASE_REF_UNAVAILABLE')).toBe(true);
+
+        const prevCI = process.env.CI;
+        const prevBase = process.env.RESOLVER_COVERAGE_BASE_REF;
+        try {
+            process.env.CI = '1';
+            process.env.RESOLVER_COVERAGE_BASE_REF = 'origin/does-not-exist-in-ci-sentinel';
+            const ciResult = checkResolverCoverage({ rootDir: REPO_ROOT });
+            expect(ciResult.ok).toBe(false);
+            expect(ciResult.violations.some((v) => v.code === 'BASE_REF_UNAVAILABLE')).toBe(true);
+        } finally {
+            if (prevCI === undefined) delete process.env.CI;
+            else process.env.CI = prevCI;
+            if (prevBase === undefined) delete process.env.RESOLVER_COVERAGE_BASE_REF;
+            else process.env.RESOLVER_COVERAGE_BASE_REF = prevBase;
+        }
+    });
+
+    it('skips shrink-only diff cleanly only when base ref resolves and genuinely has no manifest yet (F-5)', () => {
+        const result = checkResolverCoverage({
+            rootDir: REPO_ROOT,
+            baseRef: 'origin/next',
+        });
+        expect(result.ok).toBe(true);
+        expect(result.baseComparisonRef).toBeTruthy();
+        expect(result.baseComparisonNote).toContain('skipping shrink-only git diff');
+    });
 });

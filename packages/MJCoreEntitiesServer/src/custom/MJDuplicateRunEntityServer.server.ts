@@ -1,9 +1,11 @@
 import { BaseEntity, DuplicateDetectionOptions, DuplicateDetectionProgress, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, PotentialDuplicateRequest, RunView } from "@memberjunction/core";
-import { RegisterClass, GetGlobalObjectStore, EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass, GetGlobalObjectStore, EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { MJDuplicateRunEntity, MJEntityDocumentEntity } from "@memberjunction/core-entities";
 import { DuplicateRecordDetector } from "@memberjunction/ai-vector-dupe";
 
 const PIPELINE_PROGRESS_TOPIC = 'PIPELINE_PROGRESS';
+const PIPELINE_RUN_OWNERS_KEY = '___PipelineProgressRunOwners';
+const PIPELINE_RUN_OWNERS_REGISTER_KEY = '___PipelineProgressRunOwnersRegister';
 
 /** Entity Document Type name of documents built for duplicate detection. */
 const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
@@ -159,7 +161,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             };
             request.Options = detectionOptions;
 
-            // Publish initial progress
+            // Publish initial progress (registers owner in the shared PipelineProgress registry).
+            this.registerPipelineRunOwner();
             this.publishPipelineNotification('extract', 0, 0, 0, startTime, 'Starting duplicate detection...');
 
             const response = await detector.GetDuplicateRecords(request, this.ContextCurrentUser);
@@ -268,6 +271,50 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
         return value;
     }
 
+    /**
+     * Registers this duplicate run's owner (`StartedByUserID`, falling back to `ContextCurrentUser.ID`)
+     * in the shared single-process PipelineProgress owner registry via the global object store so
+     * `@memberjunction/core-entities-server` stays decoupled from `@memberjunction/server`.
+     */
+    private registerPipelineRunOwner(): void {
+        const ownerUserID = this.resolveOwnerUserID();
+        if (!ownerUserID || !this.ID || !IsValidUUID(this.ID)) {
+            return;
+        }
+        try {
+            const globalStore = GetGlobalObjectStore();
+            const registerFn = globalStore[PIPELINE_RUN_OWNERS_REGISTER_KEY];
+            if (typeof registerFn === 'function') {
+                (registerFn as (runId: string, ownerId: string) => void)(this.ID, ownerUserID);
+                return;
+            }
+            if (!globalStore[PIPELINE_RUN_OWNERS_KEY]) {
+                globalStore[PIPELINE_RUN_OWNERS_KEY] = new Map<string, { OwnerUserID: string; UpdatedAtMs: number; Tombstoned?: boolean }>();
+            }
+            const owners = globalStore[PIPELINE_RUN_OWNERS_KEY] as Map<string, { OwnerUserID: string; UpdatedAtMs: number; Tombstoned?: boolean }>;
+            const key = this.ID.trim().toLowerCase();
+            const existing = owners.get(key);
+            if (existing && !UUIDsEqual(existing.OwnerUserID, ownerUserID)) {
+                LogError(`Duplicate run ${this.ID} is already registered to a different pipeline progress owner`);
+                return;
+            }
+            owners.set(key, { OwnerUserID: ownerUserID, UpdatedAtMs: Date.now() });
+        } catch (error) {
+            LogError(`Failed to register pipeline progress owner for duplicate run ${this.ID}`, undefined, error);
+        }
+    }
+
+    private resolveOwnerUserID(): string | undefined {
+        const startedBy = typeof this.StartedByUserID === 'string' && this.StartedByUserID.trim().length > 0
+            ? this.StartedByUserID.trim()
+            : undefined;
+        if (startedBy) {
+            return startedBy;
+        }
+        const ctxUserId = this.ContextCurrentUser?.ID;
+        return typeof ctxUserId === 'string' && ctxUserId.trim().length > 0 ? ctxUserId.trim() : undefined;
+    }
+
     private publishPipelineNotification(
         stage: string,
         totalItems: number,
@@ -283,7 +330,7 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             const pubSubManager = globalStore['___SINGLETON__PubSubManager'];
             if (pubSubManager && typeof pubSubManager.Publish === 'function') {
                 const elapsedMs = Date.now() - startTime;
-                const ownerUserID = this.ContextCurrentUser?.ID;
+                const ownerUserID = this.resolveOwnerUserID();
                 pubSubManager.Publish(PIPELINE_PROGRESS_TOPIC, {
                     PipelineRunID: this.ID,
                     Stage: stage,

@@ -1,5 +1,7 @@
 import 'reflect-metadata';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { ApolloServer } from '@apollo/server';
+import { GraphQLError } from 'graphql';
 
 vi.mock('type-graphql', () => {
     const noopDecorator = () => () => undefined;
@@ -27,6 +29,8 @@ import type { UserInfo } from '@memberjunction/core';
 import type { AppContext, UserPayload } from '../types.js';
 import {
     ClearPipelineRunOwner,
+    ConfigurePipelineRunOwnerRegistry,
+    DEFAULT_PIPELINE_RUN_OWNER_TTL_MS,
     GetPipelineRunOwner,
     PipelineProgressFilter,
     PipelineProgressResolver,
@@ -149,16 +153,21 @@ describe('PipelineProgressFilter (F-11)', () => {
     });
 });
 
-describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-11)', () => {
+describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-2, F-6, F-7)', () => {
     beforeEach(() => {
         ResetPipelineRunOwnersForTest();
     });
 
-    it('rejects unauthenticated callers explicitly', async () => {
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('rejects unauthenticated callers with coded GraphQLError UNAUTHENTICATED (F-2)', async () => {
         const resolver = new PipelineProgressResolver();
         const publish = vi.fn().mockResolvedValue(undefined);
-        await expect(
-            resolver.PublishPipelineProgress(
+        let caught: unknown;
+        try {
+            await resolver.PublishPipelineProgress(
                 RUN_ID,
                 'extract',
                 1,
@@ -168,12 +177,97 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-11)',
                 undefined,
                 { publish } as unknown as PubSubEngine,
                 makeContext(undefined, false)
-            )
-        ).rejects.toThrow(/Authentication required/i);
+            );
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(GraphQLError);
+        expect((caught as GraphQLError).extensions?.code).toBe('UNAUTHENTICATED');
+        expect((caught as GraphQLError).message).toMatch(/Authentication required/i);
         expect(publish).not.toHaveBeenCalled();
     });
 
-    it('registers owner on first publish, stamps OwnerUserID, and rejects cross-user publish', async () => {
+    it('surfaces UNAUTHENTICATED and FORBIDDEN (never INTERNAL_SERVER_ERROR) through Apollo executeOperation (F-2)', async () => {
+        const resolver = new PipelineProgressResolver();
+        const publish = vi.fn().mockResolvedValue(undefined);
+        const server = new ApolloServer<AppContext>({
+            typeDefs: `
+                type Query { _ok: Boolean }
+                type Mutation {
+                    PublishPipelineProgress(
+                        pipelineRunID: String!
+                        stage: String!
+                        totalItems: Int!
+                        processedItems: Int!
+                        currentItem: String
+                        elapsedMs: Float!
+                        estimatedRemainingMs: Float
+                    ): Boolean!
+                }
+            `,
+            resolvers: {
+                Query: { _ok: () => true },
+                Mutation: {
+                    PublishPipelineProgress: (
+                        _parent: unknown,
+                        args: {
+                            pipelineRunID: string;
+                            stage: string;
+                            totalItems: number;
+                            processedItems: number;
+                            currentItem?: string;
+                            elapsedMs: number;
+                            estimatedRemainingMs?: number;
+                        },
+                        ctx: AppContext
+                    ) =>
+                        resolver.PublishPipelineProgress(
+                            args.pipelineRunID,
+                            args.stage,
+                            args.totalItems,
+                            args.processedItems,
+                            args.currentItem,
+                            args.elapsedMs,
+                            args.estimatedRemainingMs,
+                            { publish } as unknown as PubSubEngine,
+                            ctx
+                        ),
+                },
+            },
+        });
+        await server.start();
+        try {
+            const mutation = `
+                mutation($id: String!) {
+                    PublishPipelineProgress(pipelineRunID: $id, stage: "extract", totalItems: 1, processedItems: 1, elapsedMs: 1)
+                }
+            `;
+            const unauthResp = await server.executeOperation(
+                { query: mutation, variables: { id: RUN_ID } },
+                { contextValue: makeContext(undefined, false) }
+            );
+            expect(unauthResp.body.kind).toBe('single');
+            if (unauthResp.body.kind === 'single') {
+                expect(unauthResp.body.singleResult.errors?.[0]?.extensions?.code).toBe('UNAUTHENTICATED');
+                expect(unauthResp.body.singleResult.errors?.[0]?.extensions?.code).not.toBe('INTERNAL_SERVER_ERROR');
+            }
+
+            RegisterPipelineRunOwner(RUN_ID, OWNER_USER_ID);
+            const forbiddenResp = await server.executeOperation(
+                { query: mutation, variables: { id: RUN_ID } },
+                { contextValue: makeContext(OTHER_USER_ID, false) }
+            );
+            expect(forbiddenResp.body.kind).toBe('single');
+            if (forbiddenResp.body.kind === 'single') {
+                expect(forbiddenResp.body.singleResult.errors?.[0]?.extensions?.code).toBe('FORBIDDEN');
+                expect(forbiddenResp.body.singleResult.errors?.[0]?.extensions?.code).not.toBe('INTERNAL_SERVER_ERROR');
+            }
+        } finally {
+            await server.stop();
+        }
+    });
+
+    it('registers owner on first publish, stamps OwnerUserID, and rejects cross-user publish with FORBIDDEN (F-2)', async () => {
         const resolver = new PipelineProgressResolver();
         const publish = vi.fn().mockResolvedValue(undefined);
 
@@ -199,8 +293,9 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-11)',
             })
         );
 
-        await expect(
-            resolver.PublishPipelineProgress(
+        let caught: unknown;
+        try {
+            await resolver.PublishPipelineProgress(
                 RUN_ID.toLowerCase(),
                 'error',
                 10,
@@ -210,12 +305,19 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-11)',
                 undefined,
                 { publish } as unknown as PubSubEngine,
                 makeContext(OTHER_USER_ID)
-            )
-        ).rejects.toThrow(/Forbidden/i);
+            );
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(GraphQLError);
+        expect((caught as GraphQLError).extensions?.code).toBe('FORBIDDEN');
         expect(publish).toHaveBeenCalledTimes(1);
     });
 
-    it('allows system user to publish to an owned run while preserving the registered OwnerUserID', async () => {
+    it('keeps owner entry as a tombstone until TTL expires so User B cannot hijack completed runs (F-6)', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-23T00:00:00Z'));
+
         RegisterPipelineRunOwner(RUN_ID, OWNER_USER_ID);
         const resolver = new PipelineProgressResolver();
         const publish = vi.fn().mockResolvedValue(undefined);
@@ -241,7 +343,51 @@ describe('PipelineProgressResolver.PublishPipelineProgress & projection (F-11)',
         );
 
         ClearPipelineRunOwner(RUN_ID);
+        // Tombstone remains owned until TTL expires!
+        expect(GetPipelineRunOwner(RUN_ID)).toBe(OWNER_USER_ID);
+        await expect(
+            resolver.PublishPipelineProgress(
+                RUN_ID,
+                'error',
+                1,
+                0,
+                'hijack',
+                10,
+                undefined,
+                { publish } as unknown as PubSubEngine,
+                makeContext(OTHER_USER_ID)
+            )
+        ).rejects.toMatchObject({ extensions: { code: 'FORBIDDEN' } });
+
+        // Once TTL elapses, tombstone expires and is evicted.
+        vi.advanceTimersByTime(DEFAULT_PIPELINE_RUN_OWNER_TTL_MS + 1);
         expect(GetPipelineRunOwner(RUN_ID)).toBeUndefined();
+    });
+
+    it('validates UUID format and enforces configurable per-user and global caps with periodic pruning (F-7)', () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-23T00:00:00Z'));
+
+        expect(() => RegisterPipelineRunOwner('not-a-uuid', OWNER_USER_ID)).toThrow(/valid UUID/i);
+
+        ConfigurePipelineRunOwnerRegistry({ TtlMs: 5_000, MaxPerUser: 2, MaxGlobal: 3, PruneIntervalMs: 1_000 });
+        const run1 = '00000000-0000-4000-8000-000000000001';
+        const run2 = '00000000-0000-4000-8000-000000000002';
+        const run3 = '00000000-0000-4000-8000-000000000003';
+        const run4 = '00000000-0000-4000-8000-000000000004';
+
+        RegisterPipelineRunOwner(run1, OWNER_USER_ID);
+        RegisterPipelineRunOwner(run2, OWNER_USER_ID);
+        expect(() => RegisterPipelineRunOwner(run3, OWNER_USER_ID)).toThrow(/maximum number/i);
+
+        RegisterPipelineRunOwner(run3, OTHER_USER_ID);
+        expect(() => RegisterPipelineRunOwner(run4, OTHER_USER_ID)).toThrow(/at capacity/i);
+
+        // After TTL expires, periodic prune reclaims slots so new runs register cleanly.
+        vi.advanceTimersByTime(6_000);
+        RegisterPipelineRunOwner(run4, OWNER_USER_ID);
+        expect(GetPipelineRunOwner(run4)).toBe(OWNER_USER_ID);
+        expect(GetPipelineRunOwner(run1)).toBeUndefined();
     });
 
     it('strips internal OwnerUserID from the GraphQL subscription output object', () => {

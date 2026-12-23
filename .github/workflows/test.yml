@@ -551,6 +551,15 @@ jobs:
           PR_BASE_REF: ${{ github.base_ref || 'next' }}
         run: node .github/scripts/check-dynamic-replace.mjs --base "origin/$PR_BASE_REF"
 
+      # GraphQL resolver coverage ratchet guard (RF-MJ-2). Pure ESM core (no dist/ build needed).
+      # Fails closed if PR_BASE_REF cannot be resolved; skips shrink-only diff only when the base
+      # ref resolves cleanly and genuinely has no resolver-coverage-manifest.json yet.
+      - name: GraphQL resolver coverage ratchet guard
+        if: ${{ !cancelled() }}
+        env:
+          PR_BASE_REF: ${{ github.base_ref || 'next' }}
+        run: node .github/scripts/check-graphql-resolver-coverage.mjs --base-ref "origin/$PR_BASE_REF"
+
       # API-root guard (#5674). MJAPI is often served under a prefix (MJAPI_BASE_PATH=/api, with
       # the CDN forwarding only /api/*), so an Express-app route mounted at a root-relative
       # literal works locally and 404s in every prefixed deployment. Flags `app.use('/x')` /
