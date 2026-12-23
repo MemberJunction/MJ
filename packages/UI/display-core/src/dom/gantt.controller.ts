@@ -52,6 +52,8 @@ import {
   ApplySrOnlyStyles,
   BuildAccessibleDataTable,
   CreateHtmlElement,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   CreateSvgElement,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -476,7 +478,6 @@ export class MJGanttController extends BaseDisplayController<
 
     const before = new BeforeTaskRescheduleEventArgs(this, taskId, prevStart, snappedNext, deltaDays);
     if (!this.EmitBefore('BeforeTaskReschedule', before)) {
-      this.Announce(`Reschedule canceled${before.CancelReason ? `: ${before.CancelReason}` : '.'}`);
       return false;
     }
 
@@ -620,6 +621,117 @@ export class MJGanttController extends BaseDisplayController<
     this.EmitAfter('AfterTaskProgressChange', new AfterTaskProgressChangeEventArgs(this, taskId, next));
     this.Announce(`Task ${taskId} progress set to ${next}%.`);
     return true;
+  }
+
+  /**
+   * Opens an accessible modal dialog for keyboard task reschedule, resize, progress, and
+   * predecessor editing, invoking the exact same `Before*` / `After*` methods as bar drag (D6).
+   */
+  public OpenTaskEditDialog(taskId: string, opener?: HTMLElement | null): void {
+    if (this.destroyed || !this.rootElement) return;
+    const node = this.lastWbsNodes.find((n) => IdsEqual(n.ID, taskId));
+    if (!node) return;
+    const doc = this.rootElement.ownerDocument;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: `Edit task: ${node.Name}`,
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const startId = NextA11yId('gantt-start');
+        const endId = NextA11yId('gantt-end');
+        const pctId = NextA11yId('gantt-pct');
+        const predId = NextA11yId('gantt-pred');
+
+        const startField = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        startField.appendChild(CreateHtmlElement(doc, 'label', { for: startId }, 'Start date'));
+        const startInput = CreateHtmlElement(doc, 'input', {
+          id: startId,
+          type: 'date',
+          'data-mj-gantt-edit-start': taskId,
+        });
+        startInput.value = FormatIsoDateLocal(node.StartDate);
+        if (!this.config.allowDragReschedule) startInput.disabled = true;
+        startField.appendChild(startInput);
+        body.appendChild(startField);
+
+        const endField = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        endField.appendChild(CreateHtmlElement(doc, 'label', { for: endId }, 'End date'));
+        const endInput = CreateHtmlElement(doc, 'input', {
+          id: endId,
+          type: 'date',
+          'data-mj-gantt-edit-end': taskId,
+        });
+        endInput.value = FormatIsoDateLocal(node.EndDate);
+        if (!this.config.allowDragResize) endInput.disabled = true;
+        endField.appendChild(endInput);
+        body.appendChild(endField);
+
+        const pctField = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        pctField.appendChild(CreateHtmlElement(doc, 'label', { for: pctId }, 'Progress (%)'));
+        const pctInput = CreateHtmlElement(doc, 'input', {
+          id: pctId,
+          type: 'number',
+          min: '0',
+          max: '100',
+          'data-mj-gantt-edit-progress': taskId,
+        });
+        pctInput.value = String(Math.round(node.ProgressPct));
+        if (!this.canEditProgress()) pctInput.disabled = true;
+        pctField.appendChild(pctInput);
+        body.appendChild(pctField);
+
+        const predField = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        predField.appendChild(CreateHtmlElement(doc, 'label', { for: predId }, 'Add predecessor link'));
+        const predSelect = CreateHtmlElement(doc, 'select', {
+          id: predId,
+          'data-mj-gantt-edit-predecessor': taskId,
+        });
+        predSelect.appendChild(CreateHtmlElement(doc, 'option', { value: '' }, '— None —'));
+        for (const candidate of this.lastWbsNodes) {
+          if (!IdsEqual(candidate.ID, taskId)) {
+            predSelect.appendChild(CreateHtmlElement(doc, 'option', { value: candidate.ID }, candidate.Name));
+          }
+        }
+        predField.appendChild(predSelect);
+        body.appendChild(predField);
+
+        const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+        const saveBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+          'data-mj-gantt-edit-save': taskId,
+        }, 'Save changes');
+        const cancelBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+        }, 'Cancel');
+
+        saveBtn.addEventListener('click', () => {
+          const nextStart = ParseGanttDate(startInput.value);
+          if (nextStart && FormatIsoDateLocal(nextStart) !== FormatIsoDateLocal(node.StartDate)) {
+            this.RescheduleTask(taskId, nextStart);
+          }
+          const nextEnd = ParseGanttDate(endInput.value);
+          if (nextEnd && FormatIsoDateLocal(nextEnd) !== FormatIsoDateLocal(node.EndDate)) {
+            this.ResizeTask(taskId, nextEnd);
+          }
+          const nextPct = Number(pctInput.value);
+          if (Number.isFinite(nextPct) && Math.round(nextPct) !== Math.round(node.ProgressPct)) {
+            this.SetTaskProgress(taskId, nextPct);
+          }
+          if (predSelect.value) {
+            this.CreateLink(predSelect.value, taskId, 'FS');
+          }
+          dismiss();
+        });
+        cancelBtn.addEventListener('click', dismiss);
+
+        footer.appendChild(saveBtn);
+        footer.appendChild(cancelBtn);
+        body.appendChild(footer);
+      },
+    });
+    this.TrackOverlayCleanup(close);
   }
 
   public override ResetViewport(): void {
@@ -816,6 +928,8 @@ export class MJGanttController extends BaseDisplayController<
       recordMap,
       cpmTaskMap,
     );
+    timelinePane.setAttribute('aria-hidden', 'true');
+    timelinePane.setAttribute('data-mj-gantt-visual-bars', 'true');
     this.timelineElement = timelinePane;
 
     body.appendChild(gridPane);
@@ -1159,6 +1273,8 @@ export class MJGanttController extends BaseDisplayController<
         class: rowClasses,
         role: 'row',
         'aria-level': String(node.Depth + 1),
+        'aria-posinset': String(globalIdx + 1),
+        'aria-setsize': String(totalRows),
         'aria-rowindex': String(globalIdx + 1),
         ...(node.IsSummary ? { 'aria-expanded': String(!isCollapsed) } : {}),
         ...(this.canEditProgress() ? { 'aria-keyshortcuts': '[ ]' } : {}),
@@ -1230,12 +1346,27 @@ export class MJGanttController extends BaseDisplayController<
         class: 'mj-gantt-row-icon mj-gantt-row-icon--milestone',
         'aria-hidden': 'true',
       }, '◆'));
+      treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
+        class: 'mj-a11y-status-pill',
+        'data-mj-gantt-milestone-badge': node.ID,
+      }, 'Milestone'));
     } else if (isCrit && !node.IsSummary) {
       treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
         class: 'mj-gantt-row-icon mj-gantt-row-icon--critical',
         'aria-hidden': 'true',
         'data-mj-gantt-critical-dot': node.ID,
       }, '●'));
+      treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
+        class: 'mj-a11y-status-pill',
+        'data-mj-gantt-critical-badge': node.ID,
+      }, 'Critical'));
+    }
+    const preds = this.links.filter((l) => IdsEqual(l.SuccessorID, node.ID)).map((l) => l.PredecessorID);
+    if (preds.length > 0) {
+      treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
+        class: 'mj-a11y-sr-only',
+        'data-mj-gantt-preds': node.ID,
+      }, `Predecessors: ${preds.join(', ')}`));
     }
     treeWrap.appendChild(CreateHtmlElement(doc, 'span', {
       class: 'mj-gantt-tree-label',

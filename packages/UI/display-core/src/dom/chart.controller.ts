@@ -20,6 +20,7 @@ import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
   CreateSvgElement,
+  FocusElementWithClearance,
   MoveRovingFocus,
   SetRovingTabIndex,
 } from './dom-a11y.js';
@@ -141,6 +142,7 @@ export class MJChartController extends BaseDisplayController<
   private measuredHeight: number = DEFAULT_HEIGHT;
   private resizeObserver: ResizeObserver | null = null;
   private tooltipElement: HTMLElement | null = null;
+  private currentFocusMarks: Array<HTMLElement | SVGElement> = [];
   private plotHostElement: HTMLElement | null = null;
 
   constructor(options: MJChartControllerOptions = {}) {
@@ -228,6 +230,92 @@ export class MJChartController extends BaseDisplayController<
     this.plotHostElement = null;
   }
 
+  protected override GetRootRole(): 'figure' {
+    return 'figure';
+  }
+
+  protected override OnEventSubscriptionChanged(eventName: keyof ChartEventMap): void {
+    if (
+      eventName === 'BeforeChartPointSelect' ||
+      eventName === 'AfterChartPointSelect' ||
+      eventName === 'BeforeItemActivate' ||
+      eventName === 'AfterItemActivate'
+    ) {
+      this.syncMarkFocusability();
+    }
+  }
+
+  private hasPointClickAction(): boolean {
+    return (
+      this.HasEventListeners('BeforeChartPointSelect') ||
+      this.HasEventListeners('AfterChartPointSelect') ||
+      this.HasEventListeners('BeforeItemActivate') ||
+      this.HasEventListeners('AfterItemActivate')
+    );
+  }
+
+  private syncMarkFocusability(): void {
+    const interactive = this.hasPointClickAction();
+    if (interactive) {
+      for (const mark of this.currentFocusMarks) {
+        mark.removeAttribute('aria-hidden');
+        mark.setAttribute('role', 'button');
+      }
+      SetRovingTabIndex(this.currentFocusMarks, 0);
+    } else {
+      for (const mark of this.currentFocusMarks) {
+        mark.removeAttribute('tabindex');
+        mark.setAttribute('aria-hidden', 'true');
+      }
+    }
+  }
+
+  private buildChartSummary(projection: ChartProjection): string {
+    const seriesList = projection.Series.map((s) => s.Name).join(', ');
+    return `${this.ariaLabel} (${this.chartVariant} chart): ${projection.TotalRecords} record(s) across ${projection.Categories.length} categories${seriesList ? `; series: ${seriesList}` : ''}.`;
+  }
+
+  private appendPatternDefs(svgEl: SVGSVGElement, doc: Document): void {
+    const defs = CreateSvgElement(doc, 'defs');
+    const patterns: ReadonlyArray<{ Id: string; Draw: (pat: SVGPatternElement) => void }> = [
+      {
+        Id: 'mj-chart-pat-0',
+        Draw: (p) => {
+          p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,8 L8,0', stroke: 'currentColor', 'stroke-width': '1.2', 'stroke-opacity': '0.35' }));
+        },
+      },
+      {
+        Id: 'mj-chart-pat-1',
+        Draw: (p) => {
+          p.appendChild(CreateSvgElement(doc, 'circle', { cx: '4', cy: '4', r: '1.6', fill: 'currentColor', 'fill-opacity': '0.35' }));
+        },
+      },
+      {
+        Id: 'mj-chart-pat-2',
+        Draw: (p) => {
+          p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,4 L8,4 M4,0 L4,8', stroke: 'currentColor', 'stroke-width': '1', 'stroke-opacity': '0.35' }));
+        },
+      },
+      {
+        Id: 'mj-chart-pat-3',
+        Draw: (p) => {
+          p.appendChild(CreateSvgElement(doc, 'path', { d: 'M0,0 L8,8', stroke: 'currentColor', 'stroke-width': '1.2', 'stroke-opacity': '0.35' }));
+        },
+      },
+    ];
+    for (const spec of patterns) {
+      const pat = CreateSvgElement(doc, 'pattern', {
+        id: spec.Id,
+        width: '8',
+        height: '8',
+        patternUnits: 'userSpaceOnUse',
+      });
+      spec.Draw(pat);
+      defs.appendChild(pat);
+    }
+    svgEl.appendChild(defs);
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     this.ensureResizeObserver(content);
     const { width, height } = this.measureDimensions(content);
@@ -298,9 +386,20 @@ export class MJChartController extends BaseDisplayController<
     });
     this.tooltipElement = tooltip;
 
+    this.appendPatternDefs(svg, doc);
     const focusMarks: Array<HTMLElement | SVGElement> = [];
     this.drawChartVariant(svg, projection, width, height, focusMarks);
-    SetRovingTabIndex(focusMarks, 0);
+    this.currentFocusMarks = focusMarks;
+    this.syncMarkFocusability();
+
+    // V4: Keep tooltip open while pointer hovers over tooltip itself
+    this.Listen(tooltip, 'mouseenter', () => {
+      tooltip.classList.add('visible');
+      tooltip.setAttribute('aria-hidden', 'false');
+    });
+    this.Listen(tooltip, 'mouseleave', () => {
+      this.hideTooltip();
+    });
 
     plotHost.appendChild(svg);
     plotHost.appendChild(tooltip);
@@ -310,8 +409,49 @@ export class MJChartController extends BaseDisplayController<
       wrap.appendChild(this.renderLegend(doc, projection));
     }
 
-    wrap.appendChild(this.renderAccessibleTable(doc, projection));
-    content.appendChild(wrap);
+    const headers = ['Category', ...projection.Series.map((s) => s.Name)];
+    const rows = projection.Categories.map((cat, idx) => [
+      cat,
+      ...projection.Series.map((s) => {
+        const v = s.Data[idx];
+        return v === null || v === undefined ? '0' : String(v);
+      }),
+    ]);
+
+    const zoomInBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-label': 'Zoom in chart',
+      'data-mj-chart-zoom-in': 'true',
+    }, 'Zoom in');
+    this.Listen(zoomInBtn, 'click', () => this.ZoomIn());
+
+    const zoomOutBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-label': 'Zoom out chart',
+      'data-mj-chart-zoom-out': 'true',
+    }, 'Zoom out');
+    this.Listen(zoomOutBtn, 'click', () => this.ZoomOut());
+
+    const resetBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-label': 'Reset chart zoom',
+      'data-mj-chart-zoom-reset': 'true',
+    }, 'Reset');
+    this.Listen(resetBtn, 'click', () => this.ResetViewport());
+
+    this.RenderVisualA11yHost(doc, content, {
+      SummaryText: this.buildChartSummary(projection),
+      TableCaption: `${this.ariaLabel} data table`,
+      Headers: headers,
+      Rows: rows,
+      ExtraActions: [zoomInBtn, zoomOutBtn, resetBtn],
+      RenderVisual: (visualHost) => {
+        visualHost.appendChild(wrap);
+      },
+    });
   }
 
   private drawChartVariant(
@@ -1076,8 +1216,27 @@ export class MJChartController extends BaseDisplayController<
       } else if (ke.key === 'End') {
         ke.preventDefault();
         SetRovingTabIndex(focusMarks, focusMarks.length - 1);
-        (focusMarks[focusMarks.length - 1] as HTMLElement | undefined)?.focus?.();
+        FocusElementWithClearance(focusMarks[focusMarks.length - 1]);
+      } else if (ke.key === 'Escape') {
+        ke.preventDefault();
+        this.hideTooltip();
       }
+    });
+    this.Listen(mark, 'focus', () => {
+      const tt = this.tooltipElement;
+      if (!tt) return;
+      const doc = tt.ownerDocument;
+      tt.textContent = '';
+      tt.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-chart-tooltip-title' }, category));
+      const rowEl = CreateHtmlElement(doc, 'div', { class: 'mj-chart-tooltip-row mj-chart-tooltip-row-active' });
+      rowEl.appendChild(CreateHtmlElement(doc, 'span', undefined, seriesName));
+      rowEl.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-chart-tooltip-value' }, value === null ? '0' : this.formatCompactNumber(value)));
+      tt.appendChild(rowEl);
+      tt.classList.add('visible');
+      tt.setAttribute('aria-hidden', 'false');
+    });
+    this.Listen(mark, 'blur', () => {
+      this.hideTooltip();
     });
     focusMarks.push(mark);
   }
@@ -1140,9 +1299,11 @@ export class MJChartController extends BaseDisplayController<
     const isLineStyle = this.chartVariant === 'line' || this.chartVariant === 'area';
     const buttons: HTMLButtonElement[] = [];
 
-    projection.AllSeriesNames.forEach((name) => {
+    const seriesSymbols = ['●', '■', '▲', '◆', '✚', '★'];
+    projection.AllSeriesNames.forEach((name, sIdx) => {
       const hidden = this.hiddenSeries.has(name);
       const color = seriesColorMap.get(name) ?? DEFAULT_SERIES_TOKENS[0]!;
+      const symbol = seriesSymbols[sIdx % seriesSymbols.length]!;
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
         class: `mj-chart-legend-btn${hidden ? ' mj-chart-legend-btn-muted' : ''}`,
@@ -1155,6 +1316,7 @@ export class MJChartController extends BaseDisplayController<
       });
       swatch.style.backgroundColor = color;
       btn.appendChild(swatch);
+      btn.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-chart-legend-symbol', 'aria-hidden': 'true' }, symbol));
       btn.appendChild(CreateHtmlElement(doc, 'span', undefined, name));
 
       this.Listen(btn, 'click', () => this.ToggleSeries(name));

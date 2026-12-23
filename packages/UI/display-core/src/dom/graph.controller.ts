@@ -23,6 +23,7 @@ import {
   BuildAccessibleDataTable,
   CreateHtmlElement,
   CreateSvgElement,
+  FocusElementWithClearance,
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
@@ -145,6 +146,9 @@ export class MJGraphController extends BaseDisplayController<
   private currentTransform: d3.ZoomTransform = d3.zoomIdentity;
   private simNodes: SimNode[] = [];
   private tooltipEl: HTMLElement | null = null;
+  private layoutPaused: boolean = false;
+  private traversalHistory: string[] = [];
+  private activeNeighborIndexByNode = new Map<string, number>();
   private wrapperEl: HTMLElement | null = null;
 
   constructor(options: MJGraphControllerOptions = {}) {
@@ -282,6 +286,22 @@ export class MJGraphController extends BaseDisplayController<
     this.CleanupBeforeRender();
   }
 
+  /** Pauses or resumes force-directed graph simulation (V6). Auto-paused under `prefers-reduced-motion`. */
+  public ToggleLayoutPause(paused?: boolean): boolean {
+    const next = paused !== undefined ? paused : !this.layoutPaused;
+    this.layoutPaused = next;
+    if (next) {
+      this.stopSimulation();
+    }
+    if (this.IsMounted) this.Refresh();
+    this.Announce(next ? 'Graph layout simulation paused.' : 'Graph layout simulation resumed.');
+    return this.layoutPaused;
+  }
+
+  public get LayoutPaused(): boolean {
+    return this.layoutPaused || this.reducedMotion;
+  }
+
   protected RenderContent(doc: Document, content: HTMLElement, records: readonly DisplayRecord[]): void {
     const sourceField = this.config.sourceField ?? 'SourceID';
     const targetField = this.config.targetField ?? 'TargetID';
@@ -377,9 +397,9 @@ export class MJGraphController extends BaseDisplayController<
       .join('g')
       .attr('class', (d) => `mj-node-group${this.IsKeySelected(d.ID) ? ' is-selected' : ''}`)
       .attr('role', 'button')
-      .attr('aria-label', (d) => `${d.Label} (${d.Degree} connections)`)
+      .attr('aria-label', (d) => `${d.Label}${d.Category ? `, ${d.Category}` : ''}, ${d.Degree} ${d.Degree === 1 ? 'connection' : 'connections'}`)
       .attr('data-node-id', (d) => d.ID)
-      .attr('aria-selected', (d) => String(this.IsKeySelected(d.ID)));
+      .attr('aria-pressed', (d) => String(this.IsKeySelected(d.ID)));
 
     nodeGroups
       .append('circle')
@@ -437,18 +457,98 @@ export class MJGraphController extends BaseDisplayController<
         this.clearNeighborHighlight(nodeGroups, edgeLines, edgeLabels);
         this.hideTooltip();
       });
+      this.Listen(groupEl, 'focus', () => {
+        this.applyNeighborHighlight(datum.ID, adjacency, nodeGroups, edgeLines, edgeLabels);
+        this.showNodeTooltip(datum);
+      });
+      this.Listen(groupEl, 'blur', () => {
+        this.clearNeighborHighlight(nodeGroups, edgeLines, edgeLabels);
+        this.hideTooltip();
+      });
       this.Listen(groupEl, 'keydown', (ev) => {
         if (!this.keyboardNavigation) return;
         const ke = ev as KeyboardEvent;
-        if (ke.key === 'ArrowRight' || ke.key === 'ArrowDown') {
+        const incidentEdges = simLinks.filter((l) => IdsEqual(l.SourceID, datum.ID) || IdsEqual(l.TargetID, datum.ID));
+        if (ke.key === 'ArrowDown' || ke.key === 'ArrowUp') {
           ke.preventDefault();
-          MoveRovingFocus(nodeEls, idx, 1);
-        } else if (ke.key === 'ArrowLeft' || ke.key === 'ArrowUp') {
+          if (incidentEdges.length > 0) {
+            const cur = this.activeNeighborIndexByNode.get(datum.ID) ?? -1;
+            const delta = ke.key === 'ArrowDown' ? 1 : -1;
+            const nextEdgeIdx = ((cur + delta) % incidentEdges.length + incidentEdges.length) % incidentEdges.length;
+            this.activeNeighborIndexByNode.set(datum.ID, nextEdgeIdx);
+            const edge = incidentEdges[nextEdgeIdx]!;
+            const isOutgoing = IdsEqual(edge.SourceID, datum.ID);
+            const neighborId = isOutgoing ? edge.TargetID : edge.SourceID;
+            const neighbor = simNodes.find((n) => IdsEqual(n.ID, neighborId));
+            if (!neighbor) return;
+            const edgeLabel = edge.Label ? ` (${edge.Label})` : '';
+            const dirText = isOutgoing
+              ? `${datum.Label} to ${neighbor.Label}${edgeLabel}`
+              : `${neighbor.Label} to ${datum.Label}${edgeLabel}`;
+            this.Announce(
+              `Neighbor ${nextEdgeIdx + 1} of ${incidentEdges.length}: ${neighbor.Label}${neighbor.Category ? `, ${neighbor.Category}` : ''}, edge ${dirText}. Press Enter to travel.`,
+            );
+          } else {
+            MoveRovingFocus(nodeEls, idx, ke.key === 'ArrowDown' ? 1 : -1);
+          }
+        } else if (ke.key === 'Enter') {
+          ke.preventDefault();
+          const chosenEdgeIdx = this.activeNeighborIndexByNode.get(datum.ID);
+          if (chosenEdgeIdx !== undefined && incidentEdges[chosenEdgeIdx]) {
+            const edge = incidentEdges[chosenEdgeIdx]!;
+            const neighborId = IdsEqual(edge.SourceID, datum.ID) ? edge.TargetID : edge.SourceID;
+            const targetIdx = simNodes.findIndex((n) => IdsEqual(n.ID, neighborId));
+            const neighbor = targetIdx >= 0 ? simNodes[targetIdx] : undefined;
+            if (!neighbor) return;
+            if (targetIdx >= 0 && nodeEls[targetIdx]) {
+              this.traversalHistory.push(datum.ID);
+              this.activeNeighborIndexByNode.delete(datum.ID);
+              SetRovingTabIndex(nodeEls, targetIdx);
+              FocusElementWithClearance(nodeEls[targetIdx]);
+              this.SelectNode(neighbor.ID);
+              this.Announce(`Traveled to ${neighbor.Label}${neighbor.Category ? `, ${neighbor.Category}` : ''}, ${neighbor.Degree} connections.`);
+              return;
+            }
+          }
+          this.SelectNode(datum.ID);
+        } else if (ke.key === 'Backspace' || (ke.altKey && ke.key === 'ArrowLeft')) {
+          ke.preventDefault();
+          const prevId = this.traversalHistory.pop();
+          if (prevId) {
+            const prevIdx = simNodes.findIndex((n) => IdsEqual(n.ID, prevId));
+            if (prevIdx >= 0 && nodeEls[prevIdx]) {
+              SetRovingTabIndex(nodeEls, prevIdx);
+              FocusElementWithClearance(nodeEls[prevIdx]);
+              this.SelectNode(prevId);
+              this.Announce(`Returned to ${simNodes[prevIdx]!.Label}.`);
+            }
+          }
+        } else if (ke.key === 'e' || ke.key === 'E' || ke.key === 'ArrowRight') {
+          ke.preventDefault();
+          if (ke.key === 'e' || ke.key === 'E') {
+            this.SetFocusNode(datum.ID, 1);
+            this.Announce(`Expanded ${incidentEdges.length} neighbor(s) of ${datum.Label}.`);
+          } else {
+            MoveRovingFocus(nodeEls, idx, 1);
+          }
+        } else if (ke.key === 'ArrowLeft') {
           ke.preventDefault();
           MoveRovingFocus(nodeEls, idx, -1);
-        } else if (ke.key === 'Enter' || ke.key === ' ') {
+        } else if (ke.key === 'Home') {
+          ke.preventDefault();
+          SetRovingTabIndex(nodeEls, 0);
+          FocusElementWithClearance(nodeEls[0]);
+        } else if (ke.key === 'End') {
+          ke.preventDefault();
+          SetRovingTabIndex(nodeEls, nodeEls.length - 1);
+          FocusElementWithClearance(nodeEls[nodeEls.length - 1]);
+        } else if (ke.key === ' ') {
           ke.preventDefault();
           this.SelectNode(datum.ID);
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          this.activeNeighborIndexByNode.delete(datum.ID);
+          this.hideTooltip();
         }
       });
 
@@ -478,7 +578,7 @@ export class MJGraphController extends BaseDisplayController<
       .on('start', (_event, d) => {
         d.fx = d.x;
         d.fy = d.y;
-        if (this.layoutMode === 'force' && this.simulation) {
+        if (this.layoutMode === 'force' && this.simulation && !this.LayoutPaused) {
           this.simulation.on('tick', syncPositions);
           this.simulation.alphaTarget(0.2).restart();
         }
@@ -524,16 +624,34 @@ export class MJGraphController extends BaseDisplayController<
       wrap.appendChild(this.renderLegend(doc, categories, categoryColors));
     }
 
-    wrap.appendChild(
-      BuildAccessibleDataTable(
-        doc,
-        `${this.ariaLabel} graph edges`,
-        ['Source', 'Target', 'Label'],
-        this.lastLayout.Edges.map((e) => [e.SourceID, e.TargetID, e.Label ?? '']),
-      ),
-    );
+    const pauseBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-pressed': String(this.LayoutPaused),
+      'data-mj-graph-pause': 'true',
+      ...(this.reducedMotion ? { disabled: 'true', title: 'Simulation paused due to prefers-reduced-motion' } : {}),
+    }, this.LayoutPaused ? 'Resume layout' : 'Pause layout');
+    this.Listen(pauseBtn, 'click', () => this.ToggleLayoutPause());
 
-    content.appendChild(wrap);
+    const nodeLabelMap = new Map(simNodes.map((n) => [n.ID, n.Label]));
+    const summaryText = `${this.ariaLabel} (${this.layoutMode} layout): ${simNodes.length} node(s) and ${simLinks.length} edge(s)${categories.length > 0 ? ` across ${categories.length} categories` : ''}.`;
+
+    this.RenderVisualA11yHost(doc, content, {
+      SummaryText: summaryText,
+      TableCaption: `${this.ariaLabel} graph connections`,
+      Headers: ['Source', 'Target', 'Relationship'],
+      Rows: this.lastLayout.Edges.length > 0
+        ? this.lastLayout.Edges.map((e) => [
+            nodeLabelMap.get(e.SourceID) ?? e.SourceID,
+            nodeLabelMap.get(e.TargetID) ?? e.TargetID,
+            e.Label ?? 'connected to',
+          ])
+        : simNodes.map((n) => [n.Label, '(isolated)', n.Category ?? '']),
+      ExtraActions: [pauseBtn],
+      RenderVisual: (visualHost) => {
+        visualHost.appendChild(wrap);
+      },
+    });
     this.applySearchHighlight();
     this.applyFitTransform();
   }
@@ -637,7 +755,8 @@ export class MJGraphController extends BaseDisplayController<
       'aria-label': 'Graph categories',
       'data-mj-graph-legend': 'true',
     });
-    for (const cat of categories) {
+    const catSymbols = ['●', '■', '▲', '◆', '✚', '★'];
+    categories.forEach((cat, cIdx) => {
       const isVisible = !this.hiddenCategories.has(cat);
       const btn = CreateHtmlElement(doc, 'button', {
         type: 'button',
@@ -648,10 +767,11 @@ export class MJGraphController extends BaseDisplayController<
       const dot = CreateHtmlElement(doc, 'span', { class: 'mj-graph-legend-dot', 'aria-hidden': 'true' });
       dot.style.backgroundColor = categoryColors.get(cat) ?? CATEGORY_COLOR_TOKENS[0]!;
       btn.appendChild(dot);
+      btn.appendChild(CreateHtmlElement(doc, 'span', { 'aria-hidden': 'true' }, catSymbols[cIdx % catSymbols.length]!));
       btn.appendChild(CreateHtmlElement(doc, 'span', undefined, cat));
       this.Listen(btn, 'click', () => this.ToggleCategory(cat));
       legend.appendChild(btn);
-    }
+    });
     return legend;
   }
 
@@ -918,7 +1038,7 @@ export class MJGraphController extends BaseDisplayController<
       .attr('aria-selected', (d) => String(this.IsKeySelected(d.ID)));
   }
 
-  private showNodeTooltip(node: SimNode, ev: MouseEvent): void {
+  private showNodeTooltip(node: SimNode, ev?: MouseEvent): void {
     if (!this.tooltipEl) return;
     const doc = this.tooltipEl.ownerDocument;
     this.tooltipEl.textContent = '';
@@ -928,7 +1048,7 @@ export class MJGraphController extends BaseDisplayController<
     this.tooltipEl.appendChild(CreateHtmlElement(doc, 'div', { class: 'mj-graph-tooltip-meta' }, parts.join(' • ')));
     this.tooltipEl.classList.add('visible');
     this.tooltipEl.setAttribute('aria-hidden', 'false');
-    this.positionTooltip(ev);
+    if (ev) this.positionTooltip(ev);
   }
 
   private positionTooltip(ev: MouseEvent): void {

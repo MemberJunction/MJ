@@ -53,6 +53,8 @@ import { FieldFormatterEngine } from '../utils/field-formatter.engine.js';
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
+  OpenAccessibleModalDialog,
   CreateSvgElement,
   MoveRovingFocus,
   ResolveRecordKey,
@@ -178,7 +180,13 @@ const DEFAULT_HEADER_HEIGHT_PX = 40; // Standard Quartz grid header row height
 const DEFAULT_DETAIL_ROW_HEIGHT_PX = 240; // Default master-detail panel height when unspecified
 const EXPANDER_COLUMN_WIDTH_PX = 44; // Compact pinned-left chevron expander column width
 const EXPANDER_COLUMN_ID = '__mjExpand';
-const MIN_COLUMN_WIDTH_PX = 80; // Minimum legible column width during user drag resize
+const MIN_COLUMN_WIDTH_PX = 80;
+const COLUMN_WIDTH_STEP_PX = 24; // Accessible column width stepper increment (K4/K5)
+
+function buildDetailRegionId(rowKey: string): string {
+  const safe = rowKey.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `mj-grid-detail-${safe}`;
+} // Minimum legible column width during user drag resize
 const SPARKLINE_WIDTH_PX = 64; // Inline SVG sparkline viewport width inside grid cells
 const SPARKLINE_HEIGHT_PX = 18; // Inline SVG sparkline viewport height fitting compact 32px rows
 const SPARKLINE_PAD_PX = 2; // Vertical padding preventing sparkline stroke clipping
@@ -287,6 +295,7 @@ class MjExpanderCellRenderer implements ICellRendererComp<GridRowEnvelope> {
     const expanded = this.ctx.Controller.ExpandedKeys.some((k) => IdsEqual(k, rowKey));
     this.button.setAttribute('data-mj-expand-btn', rowKey);
     this.button.setAttribute('aria-expanded', String(expanded));
+    this.button.setAttribute('aria-controls', buildDetailRegionId(rowKey));
     this.button.setAttribute('aria-label', `${expanded ? 'Collapse' : 'Expand'} details for row ${rowKey}`);
     this.button.classList.toggle('is-expanded', expanded);
     this.button.textContent = expanded ? '▼' : '▶';
@@ -326,6 +335,9 @@ class MjDetailFullWidthRenderer implements ICellRendererComp<GridRowEnvelope> {
     const rowKey = params.data?.__mjDetailForKey ?? '';
     const ctx = params.GridContext;
     const record = ctx.DetailRecords.get(rowKey) ?? {};
+    this.gui.id = buildDetailRegionId(rowKey);
+    this.gui.setAttribute('role', 'region');
+    this.gui.setAttribute('aria-label', `Details for row ${rowKey}`);
     this.gui.setAttribute('data-mj-detail-for', rowKey);
     this.gui.setAttribute('data-mj-detail-row', rowKey);
     this.gui.setAttribute('data-mj-slot', 'detail-row');
@@ -593,6 +605,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private activeContextMenuEl: HTMLElement | null = null;
   private contextMenuDismissHandler: ((ev: Event) => void) | null = null;
   private agRendererContext: GridRendererContext;
+  private customColumnOrder: string[] | null = null;
+  private customColumnWidths = new Map<string, number>();
 
   constructor(options: MJGridControllerOptions = {}) {
     super(DEFAULT_GRID_CONFIG, options);
@@ -663,6 +677,130 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   }
 
   /** Builds a MIT `ag-grid-community`-compatible options snapshot (zero AG Grid Enterprise). */
+  /** Moves a visible column left (-1) or right (+1) for keyboard column reordering (K4/K5). */
+  public MoveColumn(fieldName: string, delta: -1 | 1): boolean {
+    if (this.destroyed) return false;
+    const ordered = this.resolveOrderedFields().map((f) => f.Name);
+    const idx = ordered.findIndex((n) => n.toLowerCase() === fieldName.toLowerCase());
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ordered.length) return false;
+    const nextOrder = [...ordered];
+    const [moved] = nextOrder.splice(idx, 1);
+    if (!moved) return false;
+    nextOrder.splice(targetIdx, 0, moved);
+    this.customColumnOrder = nextOrder;
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Moved column ${moved} ${delta < 0 ? 'left' : 'right'} to position ${targetIdx + 1} of ${nextOrder.length}.`);
+    return true;
+  }
+
+  /** Adjusts a column's pixel width by `deltaPx` for keyboard column resizing (K4/K5). */
+  public StepColumnWidth(fieldName: string, deltaPx: number): number {
+    const field = this.resolveOrderedFields().find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
+    const key = (field?.Name ?? fieldName).toLowerCase();
+    const baseWidth = this.customColumnWidths.get(key) ?? (field ? ColumnLayoutEngine.EstimateColumnWidth(field) : 160);
+    const nextWidth = Math.max(MIN_COLUMN_WIDTH_PX, Math.round(baseWidth + deltaPx));
+    this.customColumnWidths.set(key, nextWidth);
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Resized column ${field?.DisplayName ?? fieldName} to ${nextWidth} pixels.`);
+    return nextWidth;
+  }
+
+  /** Opens an accessible column menu dialog with Move left / Move right / Width stepper controls (K4/K5). */
+  public OpenColumnMenu(focusField?: string | null, opener?: HTMLElement | null): void {
+    if (!this.rootElement) return;
+    const doc = this.rootElement.ownerDocument;
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: 'Column order and width',
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const renderList = (): void => {
+          body.textContent = '';
+          const fields = this.resolveOrderedFields();
+          const list = CreateHtmlElement(doc, 'div', { role: 'list', 'aria-label': 'Grid columns' });
+          fields.forEach((f, idx) => {
+            const row = CreateHtmlElement(doc, 'div', {
+              role: 'listitem',
+              class: 'mj-a11y-dialog-field',
+              'data-mj-col-menu-item': f.Name,
+            });
+            const width = this.customColumnWidths.get(f.Name.toLowerCase()) ?? ColumnLayoutEngine.EstimateColumnWidth(f);
+            row.appendChild(CreateHtmlElement(doc, 'span', undefined, `${f.DisplayName} (${width}px)`));
+            const controls = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-bar-actions' });
+
+            const leftBtn = CreateHtmlElement(doc, 'button', {
+              type: 'button',
+              class: 'mj-a11y-action-btn',
+              'aria-label': `Move ${f.DisplayName} left`,
+              'data-mj-col-move-left': f.Name,
+              ...(idx === 0 ? { disabled: 'true' } : {}),
+            }, 'Move left');
+            leftBtn.addEventListener('click', () => {
+              this.MoveColumn(f.Name, -1);
+              renderList();
+            });
+
+            const rightBtn = CreateHtmlElement(doc, 'button', {
+              type: 'button',
+              class: 'mj-a11y-action-btn',
+              'aria-label': `Move ${f.DisplayName} right`,
+              'data-mj-col-move-right': f.Name,
+              ...(idx === fields.length - 1 ? { disabled: 'true' } : {}),
+            }, 'Move right');
+            rightBtn.addEventListener('click', () => {
+              this.MoveColumn(f.Name, 1);
+              renderList();
+            });
+
+            const narrowBtn = CreateHtmlElement(doc, 'button', {
+              type: 'button',
+              class: 'mj-a11y-action-btn',
+              'aria-label': `Narrow ${f.DisplayName} column`,
+              'data-mj-col-narrow': f.Name,
+            }, 'Narrow');
+            narrowBtn.addEventListener('click', () => {
+              this.StepColumnWidth(f.Name, -COLUMN_WIDTH_STEP_PX);
+              renderList();
+            });
+
+            const widenBtn = CreateHtmlElement(doc, 'button', {
+              type: 'button',
+              class: 'mj-a11y-action-btn',
+              'aria-label': `Widen ${f.DisplayName} column`,
+              'data-mj-col-widen': f.Name,
+            }, 'Widen');
+            widenBtn.addEventListener('click', () => {
+              this.StepColumnWidth(f.Name, COLUMN_WIDTH_STEP_PX);
+              renderList();
+            });
+
+            controls.appendChild(leftBtn);
+            controls.appendChild(rightBtn);
+            controls.appendChild(narrowBtn);
+            controls.appendChild(widenBtn);
+            row.appendChild(controls);
+            list.appendChild(row);
+          });
+          body.appendChild(list);
+
+          const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+          const doneBtn = CreateHtmlElement(doc, 'button', { type: 'button', class: 'mj-a11y-action-btn' }, 'Done');
+          doneBtn.addEventListener('click', dismiss);
+          footer.appendChild(doneBtn);
+          body.appendChild(footer);
+
+          if (focusField) {
+            const target = body.querySelector<HTMLElement>(`[data-mj-col-menu-item="${focusField.replace(/"/g, '\\"')}"] button:not([disabled])`);
+            if (target) FocusElementWithClearance(target);
+          }
+        };
+        renderList();
+      },
+    });
+    this.TrackOverlayCleanup(close);
+  }
+
   public BuildAgGridCompatibleOptions(): AgGridCompatibleOptions {
     const density = this.config.density ?? 'comfortable';
     const baseRowHeight = this.config.rowHeight ?? DEFAULT_ROW_HEIGHT_BY_DENSITY[density];
@@ -673,7 +811,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const columnDefs: AgGridCompatibleColumnDef[] = this.resolveOrderedFields().map((f) => ({
       field: f.Name,
       headerName: f.DisplayName,
-      width: ColumnLayoutEngine.EstimateColumnWidth(f),
+      width: this.customColumnWidths.get(f.Name.toLowerCase()) ?? ColumnLayoutEngine.EstimateColumnWidth(f),
       sortable: f.Capabilities?.Sortable !== false,
       filter: f.Capabilities?.Filterable !== false,
       ...(pinnedLeft.has(f.Name.toLowerCase()) ? { pinned: 'left' as const } : {}),
@@ -1095,6 +1233,15 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       right.appendChild(seg);
     }
 
+    const colMenuBtn = CreateHtmlElement(doc, 'button', {
+      type: 'button',
+      class: 'mj-a11y-action-btn',
+      'aria-label': 'Column order and width options',
+      'data-mj-columns-menu': 'true',
+    }, 'Columns');
+    this.Listen(colMenuBtn, 'click', () => this.OpenColumnMenu(null, colMenuBtn));
+    right.appendChild(colMenuBtn);
+
     if (this.gridSlots.RenderToolbarRight) {
       const rightSlot = CreateHtmlElement(doc, 'div', { class: 'mj-grid-toolbar-slot', 'data-mj-slot': 'toolbar-right' });
       this.gridSlots.RenderToolbarRight(rightSlot);
@@ -1403,7 +1550,8 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     const sorted = this.buildSortedRecords(filtered);
     const rules = this.config.conditionalFormatRules ?? [];
     const bounds = rules.length > 0 ? GridFormattingEngine.ComputeFieldBounds(sorted, rules) : undefined;
-    const colCount = fields.length + (this.rowExpandable ? 1 : 0);
+    const showSelectCol = true;
+    const colCount = fields.length + (this.rowExpandable ? 1 : 0) + (showSelectCol ? 1 : 0);
     const density = this.config.density ?? 'comfortable';
 
     const shell = CreateHtmlElement(doc, 'div', {
@@ -1427,13 +1575,13 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
       'data-mj-grid': 'true',
     });
 
-    table.appendChild(this.renderHeaderRow(doc, fields));
+    table.appendChild(this.renderHeaderRow(doc, fields, sorted, showSelectCol));
     const rowElements: HTMLTableRowElement[] = [];
     const tbody = doc.createElement('tbody');
 
     sorted.forEach((rec, rowIdx) => {
       const rowKey = ResolveRecordKey(rec, this.keyField, rowIdx);
-      const tr = this.renderDataRow(doc, rec, rowKey, rowIdx, fields, rules, bounds, rowElements);
+      const tr = this.renderDataRow(doc, rec, rowKey, rowIdx, fields, rules, bounds, rowElements, showSelectCol);
       rowElements.push(tr);
       tbody.appendChild(tr);
 
@@ -1454,9 +1602,35 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     content.appendChild(shell);
   }
 
-  private renderHeaderRow(doc: Document, fields: readonly IDataFieldSchema[]): HTMLTableSectionElement {
+  private renderHeaderRow(
+    doc: Document,
+    fields: readonly IDataFieldSchema[],
+    sortedRecords: readonly DisplayRecord[] = [],
+    showSelectCol: boolean = false,
+  ): HTMLTableSectionElement {
     const thead = doc.createElement('thead');
     const tr = CreateHtmlElement(doc, 'tr', { role: 'row' });
+    if (showSelectCol) {
+      const selTh = CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col', class: 'mj-grid-select-col' });
+      const allKeys = sortedRecords.map((r, i) => ResolveRecordKey(r, this.keyField, i));
+      const allSelected = allKeys.length > 0 && allKeys.every((k) => this.IsKeySelected(k));
+      const selectAll = CreateHtmlElement(doc, 'input', {
+        type: 'checkbox',
+        'aria-label': `Select all ${allKeys.length} rows`,
+        'data-mj-select-all': 'true',
+      });
+      selectAll.checked = allSelected;
+      this.Listen(selectAll, 'change', () => {
+        if (selectAll.checked) {
+          this.SelectItems(allKeys);
+          this.Announce(`Selected all ${allKeys.length} rows.`);
+        } else {
+          this.ClearSelection();
+        }
+      });
+      selTh.appendChild(selectAll);
+      tr.appendChild(selTh);
+    }
     if (this.rowExpandable) {
       tr.appendChild(CreateHtmlElement(doc, 'th', { role: 'columnheader', scope: 'col', 'aria-label': 'Expand row' }));
     }
@@ -1476,8 +1650,19 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           ...(sortable ? { 'data-mj-sort-header': field.Name, 'data-mj-roving-group': 'grid-headers' } : {}),
           title: ColumnLayoutEngine.BuildHeaderTooltip(field),
         },
-        field.DisplayName,
       );
+      th.appendChild(CreateHtmlElement(doc, 'span', undefined, field.DisplayName));
+      const colBtn = CreateHtmlElement(doc, 'button', {
+        type: 'button',
+        class: 'mj-a11y-grab-btn',
+        'aria-label': `Column options for ${field.DisplayName}`,
+        'data-mj-col-menu': field.Name,
+      }, '⋮');
+      this.Listen(colBtn, 'click', (e) => {
+        e.stopPropagation();
+        this.OpenColumnMenu(field.Name, colBtn);
+      });
+      th.appendChild(colBtn);
       if (sortable) {
         const cycleSort = (): void => {
           const nextDir: SortDirection = !isSorted ? 'asc' : this.sortDirection === 'asc' ? 'desc' : null;
@@ -1517,6 +1702,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     rules: NonNullable<GridViewConfigSpec['conditionalFormatRules']>,
     bounds: Map<string, { Min: number; Max: number }> | undefined,
     rowElements: HTMLTableRowElement[],
+    showSelectCol: boolean = false,
   ): HTMLTableRowElement {
     const isSelected = this.IsKeySelected(rowKey);
     const isExpanded = this.IsKeyExpanded(rowKey);
@@ -1531,6 +1717,25 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
     });
     this.RegisterItemElement(rowKey, tr);
 
+    if (showSelectCol) {
+      const selTd = CreateHtmlElement(doc, 'td', { role: 'gridcell', class: 'mj-grid-select-col' });
+      const cb = CreateHtmlElement(doc, 'input', {
+        type: 'checkbox',
+        'aria-label': `Select row ${rowKey}`,
+        'data-mj-row-checkbox': rowKey,
+      });
+      cb.checked = isSelected;
+      this.Listen(cb, 'click', (e) => e.stopPropagation());
+      this.Listen(cb, 'change', () => {
+        const next = cb.checked
+          ? Array.from(new Set([...this.SelectedKeys, rowKey]))
+          : this.SelectedKeys.filter((k) => !IdsEqual(k, rowKey));
+        this.SelectItems(next);
+      });
+      selTd.appendChild(cb);
+      tr.appendChild(selTd);
+    }
+
     if (this.rowExpandable) {
       const td = CreateHtmlElement(doc, 'td', { role: 'gridcell', class: 'mj-grid-expander-col' });
       const btn = CreateHtmlElement(
@@ -1540,6 +1745,7 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
           type: 'button',
           class: `mj-grid-expand-btn${isExpanded ? ' is-expanded' : ''}`,
           'aria-expanded': String(isExpanded),
+          'aria-controls': buildDetailRegionId(rowKey),
           'aria-label': `${isExpanded ? 'Collapse' : 'Expand'} details for row ${rowKey}`,
           'data-mj-expand-btn': rowKey,
         },
@@ -1905,7 +2111,17 @@ export class MJGridController extends BaseDisplayController<GridViewConfigSpec, 
   private resolveOrderedFields(): IDataFieldSchema[] {
     const visible = this.GetVisibleFields().filter((f) => ColumnLayoutEngine.ShouldShowField(f));
     const list = visible.length > 0 ? visible : this.GetVisibleFields();
-    return ColumnLayoutEngine.SortFieldsByImportance(list);
+    const sorted = ColumnLayoutEngine.SortFieldsByImportance(list);
+    if (!this.customColumnOrder || this.customColumnOrder.length === 0) {
+      return sorted;
+    }
+    const orderIndex = new Map<string, number>();
+    this.customColumnOrder.forEach((name, idx) => orderIndex.set(name.toLowerCase(), idx));
+    return [...sorted].sort((a, b) => {
+      const ai = orderIndex.get(a.Name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+      const bi = orderIndex.get(b.Name.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+      return ai - bi;
+    });
   }
 
   private buildSortedRecords(records: readonly DisplayRecord[]): DisplayRecord[] {

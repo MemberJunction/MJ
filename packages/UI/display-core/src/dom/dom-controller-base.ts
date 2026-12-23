@@ -481,6 +481,7 @@ export abstract class BaseDisplayController<
       this.eventHandlers.set(eventName, set);
     }
     set.add(handler as DisplayEventHandler<MJEventArgs>);
+    this.OnEventSubscriptionChanged(eventName);
   }
 
   /** Unsubscribes a previously registered handler. */
@@ -494,6 +495,18 @@ export abstract class BaseDisplayController<
     if (set.size === 0) {
       this.eventHandlers.delete(eventName);
     }
+    this.OnEventSubscriptionChanged(eventName);
+  }
+
+  /** Returns true when at least one listener is registered for `eventName`. */
+  protected HasEventListeners<K extends keyof TEventMap>(eventName: K): boolean {
+    const set = this.eventHandlers.get(eventName);
+    return Boolean(set && set.size > 0);
+  }
+
+  /** Optional subclass hook invoked whenever a listener is added or removed. */
+  protected OnEventSubscriptionChanged(_eventName: keyof TEventMap): void {
+    // Optional subclass hook
   }
 
   /** Synchronously emits a `Before*` cancelable event; returns `false` when canceled. */

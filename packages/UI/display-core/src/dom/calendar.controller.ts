@@ -23,6 +23,9 @@ import { AddDays, CalendarDayDelta, DayKey, FormatIsoDateLocal, StartOfDay } fro
 import { IdsEqual } from '../utils/id-compare.util.js';
 import {
   CreateHtmlElement,
+  FocusElementWithClearance,
+  NextA11yId,
+  OpenAccessibleModalDialog,
   MoveRovingFocus,
   ResolveRecordKey,
   SetRovingTabIndex,
@@ -39,7 +42,9 @@ import {
   AfterItemActivateEventArgs,
   BeforeCalendarCreateEventArgs,
   BeforeCalendarModeChangeEventArgs,
+  AfterEventResizeEventArgs,
   BeforeEventMoveEventArgs,
+  BeforeEventResizeEventArgs,
   BeforeItemActivateEventArgs,
   type BaseDisplayEventMap,
 } from './dom-events.js';
@@ -54,6 +59,8 @@ export interface CalendarControllerState extends BaseDisplayControllerState<Cale
 export interface CalendarEventMap extends BaseDisplayEventMap<CalendarControllerState> {
   BeforeEventMove: BeforeEventMoveEventArgs;
   AfterEventMove: AfterEventMoveEventArgs;
+  BeforeEventResize: BeforeEventResizeEventArgs;
+  AfterEventResize: AfterEventResizeEventArgs;
   BeforeCalendarCreate: BeforeCalendarCreateEventArgs;
   AfterCalendarCreate: AfterCalendarCreateEventArgs;
   BeforeCalendarModeChange: BeforeCalendarModeChangeEventArgs;
@@ -195,6 +202,112 @@ export class MJCalendarController extends BaseDisplayController<
   }
 
   /** Requests quick creation on `date`; cancelable via `BeforeCalendarCreate`. */
+  /** Resizes an event's end date; cancelable via `BeforeEventResize`. */
+  public ResizeEvent(eventKey: string, nextEndDate: Date): boolean {
+    if (this.destroyed || !this.config.allowDragReschedule) return false;
+    const fields = CalendarPlacementEngine.ResolveFields(this.schema, this.config.startFieldName, this.config.endFieldName);
+    const startField = fields.Start ?? { Name: this.config.startFieldName ?? 'StartDate', DateOnly: true };
+    const endFieldName = fields.End?.Name ?? this.config.endFieldName ?? startField.Name;
+    const idx = this.records.findIndex((r, i) => IdsEqual(ResolveRecordKey(r, this.keyField, i), eventKey));
+    if (idx < 0) return false;
+    const target = this.records[idx]!;
+    const item = CalendarPlacementEngine.BuildItems([target], startField, fields.End)[0];
+    const start = item?.Start ?? StartOfDay(new Date());
+    const prevEnd = item?.LastDay ?? start;
+    const clampedEnd = StartOfDay(nextEndDate) < StartOfDay(start) ? StartOfDay(start) : StartOfDay(nextEndDate);
+
+    const before = new BeforeEventResizeEventArgs(this, eventKey, prevEnd, clampedEnd);
+    if (!this.EmitBefore('BeforeEventResize', before)) return false;
+
+    this.records[idx] = { ...target, [endFieldName]: FormatIsoDateLocal(clampedEnd) };
+    if (this.IsMounted) this.Refresh();
+    this.EmitAfter('AfterEventResize', new AfterEventResizeEventArgs(this, eventKey, prevEnd, clampedEnd));
+    this.Announce(`Resized event ${eventKey} to end on ${FormatIsoDateLocal(clampedEnd)}.`);
+    return true;
+  }
+
+  /**
+   * Opens an accessible event edit dialog (Start/End date inputs) invoking the exact same
+   * `MoveEvent` / `ResizeEvent` (`BeforeEventMove` / `BeforeEventResize`) path as pointer drag.
+   */
+  public OpenEventEditDialog(eventKey: string, opener?: HTMLElement | null): void {
+    if (this.destroyed || !this.rootElement) return;
+    const rec = this.records.find((r, i) => IdsEqual(ResolveRecordKey(r, this.keyField, i), eventKey));
+    if (!rec) return;
+    const fields = CalendarPlacementEngine.ResolveFields(this.schema, this.config.startFieldName, this.config.endFieldName);
+    const startField = fields.Start ?? { Name: this.config.startFieldName ?? 'StartDate', DateOnly: true };
+    const item = CalendarPlacementEngine.BuildItems([rec], startField, fields.End)[0];
+    const titleField = this.config.titleField ?? 'Name';
+    const title = this.GetAllowedFieldText(rec, titleField, eventKey);
+    const startDate = item?.Start ?? StartOfDay(new Date());
+    const endDate = item?.LastDay ?? startDate;
+    const doc = this.rootElement.ownerDocument;
+
+    const close = OpenAccessibleModalDialog(doc, {
+      Title: `Edit event: ${title}`,
+      MountTarget: this.rootElement,
+      OpenerElement: opener ?? (doc.activeElement as HTMLElement | null),
+      RenderBody: (body, dismiss) => {
+        const startId = NextA11yId('cal-start');
+        const endId = NextA11yId('cal-end');
+
+        const sf = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        sf.appendChild(CreateHtmlElement(doc, 'label', { for: startId }, 'Start date'));
+        const startInput = CreateHtmlElement(doc, 'input', {
+          id: startId,
+          type: 'date',
+          'data-mj-cal-edit-start': eventKey,
+        });
+        startInput.value = FormatIsoDateLocal(startDate);
+        sf.appendChild(startInput);
+        body.appendChild(sf);
+
+        const ef = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-field' });
+        ef.appendChild(CreateHtmlElement(doc, 'label', { for: endId }, 'End date'));
+        const endInput = CreateHtmlElement(doc, 'input', {
+          id: endId,
+          type: 'date',
+          'data-mj-cal-edit-end': eventKey,
+        });
+        endInput.value = FormatIsoDateLocal(endDate);
+        ef.appendChild(endInput);
+        body.appendChild(ef);
+
+        const footer = CreateHtmlElement(doc, 'div', { class: 'mj-a11y-dialog-footer' });
+        const saveBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+          'data-mj-cal-edit-save': eventKey,
+        }, 'Save');
+        const cancelBtn = CreateHtmlElement(doc, 'button', {
+          type: 'button',
+          class: 'mj-a11y-action-btn',
+        }, 'Cancel');
+
+        saveBtn.addEventListener('click', () => {
+          const parsedStart = startInput.value ? new Date(`${startInput.value}T00:00:00`) : null;
+          if (parsedStart && !Number.isNaN(parsedStart.getTime())) {
+            const deltaDays = CalendarDayDelta(StartOfDay(startDate), StartOfDay(parsedStart));
+            if (deltaDays !== 0) {
+              this.MoveEvent(eventKey, deltaDays);
+            }
+          }
+          const parsedEnd = endInput.value ? new Date(`${endInput.value}T00:00:00`) : null;
+          if (parsedEnd && !Number.isNaN(parsedEnd.getTime()) && FormatIsoDateLocal(parsedEnd) !== FormatIsoDateLocal(endDate)) {
+            this.ResizeEvent(eventKey, parsedEnd);
+          }
+          dismiss();
+        });
+        cancelBtn.addEventListener('click', dismiss);
+
+        footer.appendChild(saveBtn);
+        footer.appendChild(cancelBtn);
+        body.appendChild(footer);
+      },
+    });
+    this.TrackOverlayCleanup(close);
+  }
+
   public QuickCreate(date: Date): boolean {
     if (this.destroyed || !this.config.enableQuickCreate) return false;
     const normalized = StartOfDay(date);
@@ -395,12 +508,18 @@ export class MJCalendarController extends BaseDisplayController<
         const isToday = isSameCalendarDay(day, today);
         const isOtherMonth = day.getMonth() !== this.anchorDate.getMonth();
 
+        const daySegments = packed.VisibleSegments.filter((s) => s.StartCol <= dIdx && s.StartCol + s.SpanCols > dIdx);
+        const dayOverflowCount = packed.OverflowByDay.get(DayKey(day))?.length ?? 0;
+        const totalDayEvents = daySegments.length + dayOverflowCount;
+        const countText = `${totalDayEvents} ${totalDayEvents === 1 ? 'event' : 'events'}`;
+        const fullDayLabel = `${FULL_DAY_FMT.format(day)}, ${countText}`;
         const td = CreateHtmlElement(doc, 'td', {
           class: `mj-cal-day-cell${isToday ? ' mj-cal-day-today' : ''}${isOtherMonth ? ' mj-cal-day-other-month' : ''}`,
           role: 'gridcell',
+          ...(isToday ? { 'aria-current': 'date' } : {}),
           'aria-label': this.config.enableQuickCreate
-            ? `${dayIso}. Press Enter or double-click to create an event.`
-            : dayIso,
+            ? `${fullDayLabel}. Press Enter to create an event.`
+            : fullDayLabel,
           'data-date': dayIso,
           'data-mj-roving-group': 'calendar-days',
         });
@@ -451,6 +570,9 @@ export class MJCalendarController extends BaseDisplayController<
             {
               type: 'button',
               class: 'mj-cal-more-btn',
+              'aria-haspopup': 'dialog',
+              'aria-expanded': String(this.overflowPopoverDayIso === dayIso),
+              'aria-label': `Show ${overflow.length} more events on ${FULL_DAY_FMT.format(day)}`,
               'data-mj-cal-overflow': 'true',
               'data-overflow-date': dayIso,
             },
@@ -706,6 +828,8 @@ export class MJCalendarController extends BaseDisplayController<
     this.Listen(closeBtn, 'click', () => {
       this.overflowPopoverDayIso = null;
       this.Refresh();
+      const trigger = this.contentElement?.querySelector<HTMLElement>(`[data-overflow-date="${dayIso}"]`);
+      FocusElementWithClearance(trigger);
     });
     header.appendChild(closeBtn);
     popover.appendChild(header);
@@ -721,8 +845,11 @@ export class MJCalendarController extends BaseDisplayController<
 
     this.Listen(popover, 'keydown', (ev) => {
       if ((ev as KeyboardEvent).key === 'Escape') {
+        ev.preventDefault();
         this.overflowPopoverDayIso = null;
         this.Refresh();
+        const trigger = this.contentElement?.querySelector<HTMLElement>(`[data-overflow-date="${dayIso}"]`);
+        FocusElementWithClearance(trigger);
       }
     });
 
@@ -756,7 +883,7 @@ export class MJCalendarController extends BaseDisplayController<
       class: classes,
       'data-event-key': evKey,
       'data-span-cols': String(opts.SpanCols),
-      'aria-selected': String(this.IsKeySelected(evKey)),
+      'aria-pressed': String(this.IsKeySelected(evKey)),
       'aria-label': `${title} on ${FormatIsoDateLocal(item.Start)}. Use Alt+Arrow keys to reschedule.`,
       title,
       ...(this.config.allowDragReschedule ? { draggable: 'true' } : {}),
@@ -837,6 +964,22 @@ export class MJCalendarController extends BaseDisplayController<
       } else if (ke.key === 'ArrowUp' && this.mode !== 'day') {
         ke.preventDefault();
         MoveRovingFocus(dayCellEls, pos, -WEEK_DAYS_COUNT);
+      } else if (ke.key === 'Home') {
+        ke.preventDefault();
+        const weekStart = Math.floor(pos / WEEK_DAYS_COUNT) * WEEK_DAYS_COUNT;
+        SetRovingTabIndex(dayCellEls, weekStart);
+        FocusElementWithClearance(dayCellEls[weekStart]);
+      } else if (ke.key === 'End') {
+        ke.preventDefault();
+        const weekEnd = Math.min(dayCellEls.length - 1, Math.floor(pos / WEEK_DAYS_COUNT) * WEEK_DAYS_COUNT + WEEK_DAYS_COUNT - 1);
+        SetRovingTabIndex(dayCellEls, weekEnd);
+        FocusElementWithClearance(dayCellEls[weekEnd]);
+      } else if (ke.key === 'PageUp') {
+        ke.preventDefault();
+        this.Previous();
+      } else if (ke.key === 'PageDown') {
+        ke.preventDefault();
+        this.Next();
       }
     });
   }
@@ -857,6 +1000,11 @@ export class MJCalendarController extends BaseDisplayController<
       if (ev.key === 'ArrowUp') { ev.preventDefault(); this.MoveEvent(evKey, -WEEK_DAYS_COUNT); return; }
     }
     const pos = eventEls.indexOf(pill);
+    if (ev.key === 'Enter' && this.config.allowDragReschedule) {
+      ev.preventDefault();
+      this.OpenEventEditDialog(evKey, pill);
+      return;
+    }
     if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); MoveRovingFocus(eventEls, pos, 1); }
     else if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); MoveRovingFocus(eventEls, pos, -1); }
     else if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); this.SelectItems([evKey]); }
