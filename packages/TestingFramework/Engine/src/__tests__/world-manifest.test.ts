@@ -16,6 +16,8 @@ const ID_ADMIN = '11111111-1111-4111-8111-111111111111';
 const ID_VIEWER = '22222222-2222-4222-8222-222222222222';
 const ID_QUERY = '33333333-3333-4333-8333-333333333333';
 const ID_PERSON = '44444444-4444-4444-8444-444444444444';
+const CORE_GIT_SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
+const COMMON_GIT_SHA = 'DEADBEEF0123456789ABCDEF0123456789ABCDEF';
 
 function makeCoreManifest(overrides?: Partial<WorldManifest>): WorldManifest {
     return {
@@ -23,7 +25,7 @@ function makeCoreManifest(overrides?: Partial<WorldManifest>): WorldManifest {
         Layer: {
             AppSlug: 'core-mj',
             Version: '6.3.0-edge.7',
-            GitSha: 'abc1234',
+            GitSha: CORE_GIT_SHA,
             HasNewCommitsSincePriorEdge: true,
             DependsOn: [],
         },
@@ -66,7 +68,7 @@ function makeCommonManifest(overrides?: Partial<WorldManifest>): WorldManifest {
         Layer: {
             AppSlug: 'bizapps-common',
             Version: '1.2.0-edge.1',
-            GitSha: 'def5678',
+            GitSha: COMMON_GIT_SHA,
             HasNewCommitsSincePriorEdge: false,
             DependsOn: ['core-mj'],
         },
@@ -138,6 +140,69 @@ describe('WorldManifest schema, composition, variable resolution, and IO', () =>
             expect(result.Errors.some(e => e.includes('Operation'))).toBe(true);
             expect(result.Errors.some(e => e.includes('Expect'))).toBe(true);
             expect(result.Errors.some(e => e.includes('GeneratedAt'))).toBe(true);
+        });
+
+        it('rejects non-40-hex GitSha values and accepts lowercase and uppercase 40-hex SHAs', () => {
+            expect(ValidateWorldManifest(makeCoreManifest()).Valid).toBe(true);
+            expect(ValidateWorldManifest(makeCommonManifest()).Valid).toBe(true);
+
+            const invalidShas = [
+                '',
+                'abc',
+                'abc1234',
+                'HEAD',
+                'a'.repeat(39),
+                'a'.repeat(41),
+                'g'.repeat(40),
+                ` ${CORE_GIT_SHA}`,
+                `${CORE_GIT_SHA} `,
+            ];
+            for (const badSha of invalidShas) {
+                const candidate = makeCoreManifest();
+                candidate.Layer.GitSha = badSha;
+                const result = ValidateWorldManifest(candidate);
+                expect(result.Valid, `Expected GitSha '${badSha}' to be rejected`).toBe(false);
+                expect(result.Errors.some(e => e.includes('Layer.GitSha'))).toBe(true);
+            }
+        });
+
+        it('rejects non-canonical AppSlug values across Layer, DependsOn, Identities, and Records', () => {
+            const invalidSlugs = [
+                '',
+                'Core-MJ',
+                'core_mj',
+                'core mj',
+                'core/mj',
+                '-core-mj',
+                'core-mj-',
+                'core--mj',
+                ' core-mj',
+            ];
+            for (const badSlug of invalidSlugs) {
+                const badLayer = makeCoreManifest();
+                badLayer.Layer.AppSlug = badSlug;
+                const layerResult = ValidateWorldManifest(badLayer);
+                expect(layerResult.Valid, `Expected Layer.AppSlug '${badSlug}' to be rejected`).toBe(false);
+                expect(layerResult.Errors.some(e => e.includes('Layer.AppSlug'))).toBe(true);
+
+                const badDep = makeCoreManifest();
+                badDep.Layer.DependsOn = [badSlug];
+                const depResult = ValidateWorldManifest(badDep);
+                expect(depResult.Valid, `Expected Layer.DependsOn '${badSlug}' to be rejected`).toBe(false);
+                expect(depResult.Errors.some(e => e.includes('Layer.DependsOn'))).toBe(true);
+
+                const badIdentity = makeCoreManifest();
+                badIdentity.Identities.admin.AppSlug = badSlug;
+                const idResult = ValidateWorldManifest(badIdentity);
+                expect(idResult.Valid, `Expected Identities.admin.AppSlug '${badSlug}' to be rejected`).toBe(false);
+                expect(idResult.Errors.some(e => e.includes('Identities.admin.AppSlug'))).toBe(true);
+
+                const badRecord = makeCoreManifest();
+                badRecord.Records['world.mj.queries.revenueByRegion'].AppSlug = badSlug;
+                const recResult = ValidateWorldManifest(badRecord);
+                expect(recResult.Valid, `Expected Records AppSlug '${badSlug}' to be rejected`).toBe(false);
+                expect(recResult.Errors.some(e => e.includes('Records.world.mj.queries.revenueByRegion.AppSlug'))).toBe(true);
+            }
         });
     });
 

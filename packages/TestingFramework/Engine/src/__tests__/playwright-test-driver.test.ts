@@ -23,7 +23,7 @@ const SAMPLE_MANIFEST: WorldManifest = {
     Layer: {
         AppSlug: 'core-mj',
         Version: '6.3.0-edge.7',
-        GitSha: 'abc1234',
+        GitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
         HasNewCommitsSincePriorEdge: true,
         DependsOn: [],
     },
@@ -144,15 +144,22 @@ describe('PlaywrightTestDriver', () => {
         }));
 
         expect(report).not.toBeNull();
-        expect(report?.Passed).toBe(2);
+        expect(report?.Passed).toBe(1);
         expect(report?.Failed).toBe(1);
         expect(report?.Flaky).toBe(1);
+        expect(report?.FlakyCount).toBe(1);
         expect(report?.Skipped).toBe(1);
+        expect(report?.SkippedTitles).toEqual(['Explorer > skipped spec']);
+        expect(report?.FlakyTitles).toEqual(['Explorer > flaky reload']);
         expect(report?.DurationMs).toBe(1234);
         expect(report?.Outputs).toHaveLength(1);
         expect(report?.Outputs[0].metadata?.filePath).toBe('/tmp/fail.png');
         expect(report?.Outputs[0].outputTypeName).toBe('Screenshot');
         expect(report?.OracleResults.find(o => o.oracleType.includes('saves view'))?.message).toBe('Expected button to be visible');
+        expect(report?.OracleResults.find(o => o.oracleType.includes('skipped spec'))?.passed).toBe(false);
+        expect(report?.OracleResults.find(o => o.oracleType.includes('skipped spec'))?.score).toBe(0);
+        expect(report?.OracleResults.find(o => o.oracleType.includes('flaky reload'))?.passed).toBe(false);
+        expect(report?.OracleResults.find(o => o.oracleType.includes('flaky reload'))?.details?.RetryCount).toBe(1);
     });
 
     it('substitutes {{world.*}} variables into baseUrl, env, grep, configPath, and cwd and resolves specPath against cwd', async () => {
@@ -525,5 +532,227 @@ describe('PlaywrightTestDriver', () => {
             }
         }
         expect(alive).toBe(false);
+    });
+
+    it('fails closed when exit 0 reports 0 executed and 0 skipped tests', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 0, unexpected: 0, skipped: 0, flaky: 0, duration: 10 },
+                suites: [],
+            }),
+            Stderr: '',
+        }));
+
+        const result = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts', grep: 'no-such-test' }));
+        expect(result.status).toBe('Failed');
+        expect(result.failureClass).toBe('empty-run');
+        expect(result.passedChecks).toBe(0);
+        expect(result.totalChecks).toBe(0);
+        expect(result.skippedChecks).toBe(0);
+        expect(result.score).toBe(0);
+        expect(result.errorMessage).toContain('0 executed and 0 skipped');
+    });
+
+    it('fails on unallowlisted skips in strict/certification/LTS mode and reports honest counts', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 1, unexpected: 0, skipped: 1, flaky: 0, duration: 300 },
+                suites: [{
+                    title: 'Suite',
+                    specs: [
+                        {
+                            title: 'runs check',
+                            ok: true,
+                            tests: [{ status: 'expected', results: [{ status: 'passed', duration: 300 }] }],
+                        },
+                        {
+                            title: 'env gated check',
+                            ok: true,
+                            tests: [{ status: 'skipped', results: [{ status: 'skipped', duration: 0 }] }],
+                        },
+                    ],
+                }],
+            }),
+            Stderr: '',
+        }));
+
+        for (const modeConfig of [
+            { requireAllExecuted: true },
+            { certificationMode: true },
+            { tier: 'lts' },
+        ]) {
+            const failed = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts', ...modeConfig }));
+            expect(failed.status).toBe('Failed');
+            expect(failed.failureClass).toBe('unallowlisted-skip');
+            expect(failed.passedChecks).toBe(1);
+            expect(failed.skippedChecks).toBe(1);
+            expect(failed.totalChecks).toBe(1);
+            expect(failed.oracleResults.find(o => o.oracleType.includes('env gated check'))?.passed).toBe(false);
+            expect(failed.errorMessage).toContain('Suite > env gated check');
+        }
+
+        // Allowlisted skip passes cleanly with honest passed/skipped counts
+        const allowed = await driver.Execute(makeContext({
+            specPath: 'e2e/smoke.spec.ts',
+            tier: 'lts',
+            allowedSkippedTitles: ['Suite > env gated check'],
+        }));
+        expect(allowed.status).toBe('Passed');
+        expect(allowed.passedChecks).toBe(1);
+        expect(allowed.skippedChecks).toBe(1);
+        expect(allowed.totalChecks).toBe(1);
+        expect(allowed.oracleResults.find(o => o.oracleType.includes('env gated check'))?.passed).toBe(false);
+    });
+
+    it('fails stats-only unnamed skips in strict mode even when an allowlist is configured', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 1, unexpected: 0, skipped: 1, flaky: 0, duration: 100 },
+                suites: [],
+            }),
+            Stderr: '',
+        }));
+
+        const result = await driver.Execute(makeContext({
+            specPath: 'e2e/smoke.spec.ts',
+            certificationMode: true,
+            allowedSkippedTitles: ['Suite > known skip'],
+        }));
+        expect(result.status).toBe('Failed');
+        expect(result.failureClass).toBe('unallowlisted-skip');
+        expect(result.skippedChecks).toBe(1);
+    });
+
+    it('fails when flaky tests exceed MaxFlakyTests and reports FlakyCount accurately', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 1, duration: 500 },
+                suites: [{
+                    title: 'Suite',
+                    specs: [
+                        {
+                            title: 'stable check',
+                            ok: true,
+                            tests: [{ status: 'expected', results: [{ status: 'passed', duration: 200 }] }],
+                        },
+                        {
+                            title: 'flaky check',
+                            ok: true,
+                            tests: [{
+                                status: 'flaky',
+                                results: [
+                                    { status: 'failed', duration: 100 },
+                                    { status: 'passed', duration: 200 },
+                                ],
+                            }],
+                        },
+                    ],
+                }],
+            }),
+            Stderr: '',
+        }));
+
+        // Default fails closed (MaxFlakyTests defaults to 0)
+        const defaultFail = await driver.Execute(makeContext({ specPath: 'e2e/smoke.spec.ts' }));
+        expect(defaultFail.status).toBe('Failed');
+        expect(defaultFail.failureClass).toBe('flaky-limit-exceeded');
+        expect(defaultFail.passedChecks).toBe(1);
+        expect(defaultFail.totalChecks).toBe(2);
+        expect((defaultFail.actualOutput as Record<string, unknown>).FlakyCount).toBe(1);
+        expect((defaultFail.actualOutput as Record<string, unknown>).flakyCount).toBe(1);
+        expect(defaultFail.errorMessage).toContain('Suite > flaky check');
+
+        // Explicit MaxFlakyTests cap allows the run while still reporting FlakyCount honestly
+        const allowed = await driver.Execute(makeContext({
+            specPath: 'e2e/smoke.spec.ts',
+            maxFlakyTests: 1,
+        }));
+        expect(allowed.status).toBe('Passed');
+        expect(allowed.passedChecks).toBe(1);
+        expect(allowed.totalChecks).toBe(2);
+        expect(allowed.score).toBe(0.5);
+        expect((allowed.actualOutput as Record<string, unknown>).FlakyCount).toBe(1);
+    });
+
+    it('reports Skipped (never Passed) when all tests are allowlisted skips', async () => {
+        const driver = new PlaywrightTestDriver();
+        driver.SetPathChecker(() => true);
+        driver.SetSubprocessRunner(async () => ({
+            ExitCode: 0,
+            Stdout: JSON.stringify({
+                stats: { expected: 0, unexpected: 0, skipped: 1, flaky: 0, duration: 50 },
+                suites: [{
+                    title: 'Suite',
+                    specs: [{
+                        title: 'only skipped',
+                        ok: true,
+                        tests: [{ status: 'skipped', results: [{ status: 'skipped', duration: 0 }] }],
+                    }],
+                }],
+            }),
+            Stderr: '',
+        }));
+
+        const result = await driver.Execute(makeContext({
+            specPath: 'e2e/smoke.spec.ts',
+            certificationMode: true,
+            allowedSkippedTitles: ['Suite > only skipped'],
+        }));
+        expect(result.status).toBe('Skipped');
+        expect(result.passedChecks).toBe(0);
+        expect(result.skippedChecks).toBe(1);
+        expect(result.totalChecks).toBe(0);
+    });
+
+    it('validates AllowSkipped, AllowedSkippedTitles, RequireAllExecuted, CertificationMode, and MaxFlakyTests', async () => {
+        const driver = new PlaywrightTestDriver();
+        const makeTest = (config: Record<string, unknown>): MJTestEntity => ({
+            ID: 'test-pw-validate',
+            Name: 'Validate PW',
+            Configuration: JSON.stringify(config),
+            InputDefinition: '{}',
+            ExpectedOutcomes: '{}',
+            MaxExecutionTimeMS: 60000,
+        }) as Partial<MJTestEntity> as MJTestEntity;
+
+        const invalid = await driver.Validate(makeTest({
+            specPath: 'e2e/smoke.spec.ts',
+            allowSkipped: 'yes',
+            allowedSkippedTitles: [123],
+            requireAllExecuted: 'true',
+            certificationMode: 1,
+            maxFlakyTests: -1,
+        }));
+        expect(invalid.valid).toBe(false);
+        expect(invalid.errors.map(e => e.field)).toEqual(expect.arrayContaining([
+            'Configuration.allowSkipped',
+            'Configuration.allowedSkippedTitles',
+            'Configuration.requireAllExecuted',
+            'Configuration.certificationMode',
+            'Configuration.maxFlakyTests',
+        ]));
+
+        const valid = await driver.Validate(makeTest({
+            specPath: 'e2e/smoke.spec.ts',
+            allowSkipped: false,
+            allowedSkippedTitles: ['Suite > spec'],
+            requireAllExecuted: true,
+            certificationMode: true,
+            tier: 'lts',
+            maxFlakyTests: 0,
+        }));
+        expect(valid.valid).toBe(true);
     });
 });

@@ -82,7 +82,7 @@ function makeLayerManifest(appSlug: string, dependsOn: string[], recordKey: stri
     Layer: {
       AppSlug: appSlug,
       Version: '6.3.0-edge.7',
-      GitSha: 'abc1234',
+      GitSha: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
       HasNewCommitsSincePriorEdge: true,
       DependsOn: dependsOn,
     },
