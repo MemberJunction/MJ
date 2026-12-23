@@ -39,8 +39,8 @@ describe('DisplayStage', () => {
       />,
     );
 
-    expect(container.querySelector('.mj-card-gallery-grid--magazine')).toBeTruthy();
-    expect(container.querySelector('.mj-card-gallery-grid--compact')).toBeNull();
+    expect(container.querySelector('.mj-card-grid--magazine')).toBeTruthy();
+    expect(container.querySelector('.mj-card-grid--compact')).toBeNull();
     expect(screen.getByRole('button', { name: 'Magazine' }).getAttribute('aria-pressed')).toBe('true');
 
     rerender(
@@ -55,8 +55,8 @@ describe('DisplayStage', () => {
       />,
     );
 
-    expect(container.querySelector('.mj-card-gallery-grid--compact')).toBeTruthy();
-    expect(container.querySelector('.mj-card-gallery-grid--magazine')).toBeNull();
+    expect(container.querySelector('.mj-card-grid--compact')).toBeTruthy();
+    expect(container.querySelector('.mj-card-grid--magazine')).toBeNull();
     expect(screen.getByRole('button', { name: 'Compact' }).getAttribute('aria-pressed')).toBe('true');
   });
 

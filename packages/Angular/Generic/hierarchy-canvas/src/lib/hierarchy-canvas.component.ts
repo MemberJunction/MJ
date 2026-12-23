@@ -5,19 +5,27 @@ import {
   Component,
   ContentChild,
   ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
-  HostListener,
   Input,
   OnDestroy,
-  OnInit,
   Output,
   TemplateRef,
   ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
-import { FormsModule } from '@angular/forms';
-import { HierarchyLayoutEngine, type PositionedHierarchyLink } from '@memberjunction/display-core';
+import {
+  HierarchyLayoutEngine,
+  type DisplayRecord,
+  type HierarchyViewConfigSpec,
+  type PositionedHierarchyLink,
+  type PositionedHierarchyNode,
+} from '@memberjunction/display-core';
+import {
+  MJHierarchyController,
+  type HierarchySlotHooks,
+} from '@memberjunction/display-core/dom';
 import {
   AfterFocusChangeEventArgs,
   AfterHierarchyNodeCollapseEventArgs,
@@ -44,158 +52,394 @@ import type {
   HierarchyToolbarSlotContext,
 } from './hierarchy-canvas.types';
 
-const DEFAULT_NODE_WIDTH = 230; // Default org-chart card width in pixels
-const DEFAULT_NODE_HEIGHT = 90; // Default org-chart card height in pixels
-const DEFAULT_SIBLING_SPACING = 36; // Gap between sibling subtrees
-const DEFAULT_LEVEL_SPACING = 72; // Gap between hierarchy levels
-const DEFAULT_RADIAL_STEP_PX = 145; // Ring step radius in compact radial layout
-const MIN_ZOOM_SCALE = 0.15; // Minimum allowed canvas zoom factor
-const MAX_ZOOM_SCALE = 4.0; // Maximum allowed canvas zoom factor
-const ZOOM_IN_MULTIPLIER = 1.25; // Zoom in step multiplier
-const ZOOM_OUT_MULTIPLIER = 0.8; // Zoom out step multiplier
-const FIT_PADDING_PX = 48; // Margin around fitted hierarchy bounds
-const FALLBACK_VIEWPORT_W = 800; // Default viewport width before DOM measurement
-const FALLBACK_VIEWPORT_H = 520; // Default viewport height before DOM measurement
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEFAULT_NODE_WIDTH = 220; // Default node card width in SVG user space
+const DEFAULT_NODE_HEIGHT = 84; // Default node card height in SVG user space
+const DEFAULT_SIBLING_SPACING = 32; // Horizontal spacing between sibling nodes
+const DEFAULT_LEVEL_SPACING = 72; // Vertical/radial spacing between hierarchy levels
+const DEFAULT_RADIAL_STEP_PX = 160; // Radial ring step distance in radial mode
+const MIN_ZOOM = 0.2; // Minimum allowed canvas zoom scale
+const MAX_ZOOM = 2.5; // Maximum allowed canvas zoom scale
+const ZOOM_STEP = 1.25; // Multiplicative step for ZoomIn / ZoomOut
+const FALLBACK_VIEWPORT_WIDTH = 920; // Fallback viewport width when container has zero layout rect
+const FALLBACK_VIEWPORT_HEIGHT = 540; // Fallback viewport height when container has zero layout rect
+const FIT_PADDING_PX = 48; // Margin around tree bounds when fitting viewport
+const MAX_AUTO_FIT_ZOOM = 1.05; // Cap auto-fit zoom so small hierarchies never render oversized
 
-/** Case-insensitive UUID equality helper preserving exact matching for non-UUID IDs (zero `@memberjunction/global` dep). */
-function idsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return UUID_PATTERN.test(a) && UUID_PATTERN.test(b) && a.toLowerCase() === b.toLowerCase();
+function idsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (a == null && b == null) return true;
+  if (a == null || b == null) return false;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /**
- * Pure L1A standalone Angular interactive hierarchy and org-chart canvas (`<mj-hierarchy-canvas>`).
- * Zero MemberJunction runtime dependencies — powered by `HierarchyLayoutEngine` from
- * `@memberjunction/display-core`.
- *
- * Supports:
- * - Top-down org chart (`top-to-bottom`), left-to-right taxonomy (`left-to-right`), compact radial (`radial`)
- * - Real-time path search & ancestor auto-expansion
- * - Subtree focus & reset
- * - Cancelable pointer drag-to-reparent AND full keyboard move-to-reparent (`BeforeNodeReparent`)
- * - Zoom/pan persistence (`ZoomLevel` / `ZoomChange`)
- * - Custom `TemplateRef` slots (`NodeTemplate`, `NodeActionsTemplate`, `DetailDrawerTemplate`, etc.)
- * - WCAG 2.1 AA keyboard navigation, screen-reader accessible outline table, live region, reduced motion
+ * Pure L1A Angular thin containment shell over {@link MJHierarchyController}
+ * (`@memberjunction/display-core/dom`). Zero recreated SVG/canvas rendering or duplicated CSS.
  */
 @Component({
   selector: 'mj-hierarchy-canvas',
   standalone: true,
-  imports: [CommonModule, FormsModule],
-  templateUrl: './hierarchy-canvas.component.html',
-  styleUrls: ['./hierarchy-canvas.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  template: `<div #l1Host class="mj-ng-l1-host"></div>`,
+  styles: [`
+    :host {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .mj-ng-l1-host {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+      width: 100%;
+      height: 100%;
+      min-width: 0;
+      min-height: 0;
+    }
+  `],
 })
-export class HierarchyCanvasComponent<TData = Record<string, unknown>> implements OnInit, AfterViewInit, OnDestroy {
+export class HierarchyCanvasComponent<TData = Record<string, unknown>> implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly vcr = inject(ViewContainerRef);
 
-  @ViewChild('canvasContainer', { static: false })
-  private canvasContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild('l1Host', { static: true })
+  private l1HostRef!: ElementRef<HTMLDivElement>;
 
-  @ViewChild('svgElement', { static: false })
-  private svgRef?: ElementRef<SVGSVGElement>;
+  private controller: MJHierarchyController | null = null;
+  private readonly embeddedViews: EmbeddedViewRef<unknown>[] = [];
+  private readonly hostCleanups: Array<() => void> = [];
+  private nodeInputMap = new Map<string, HierarchyCanvasNode<TData>>();
+  private collapsedIds = new Set<string>();
+  private hasSeededInitialExpandDepth = false;
+  private hasCompletedInitialFit = false;
+  private hasExplicitZoomInput = false;
+  private syncingFromController = false;
 
-  // ---- Data & Layout Inputs ----
-  private _nodes: HierarchyCanvasNode<TData>[] = [];
+  private nodes: HierarchyCanvasNode<TData>[] = [];
+  private orientation: HierarchyCanvasOrientation = 'top-to-bottom';
+  private focusNodeId: string | null = null;
+  private selectedNodeId: string | null = null;
+  private zoomLevel = 1;
+  private panX = 0;
+  private panY = 0;
+  private nodeStyle: HierarchyCanvasNodeStyle = 'card';
+  private nodeWidth = DEFAULT_NODE_WIDTH;
+  private nodeHeight = DEFAULT_NODE_HEIGHT;
+  private siblingSpacing = DEFAULT_SIBLING_SPACING;
+  private levelSpacing = DEFAULT_LEVEL_SPACING;
+  private radialStepPx = DEFAULT_RADIAL_STEP_PX;
+  private initialExpandDepth = 0;
+  private defaultIcon = 'fa-solid fa-sitemap';
+  private defaultColor = 'var(--mj-brand-primary)';
+  private allowDragDropReparent = false;
+  private allowNodeActions = true;
+  private showSearch = true;
+  private showToolbar = true;
+  private showOrientationSwitcher = true;
+  private showDataTableAlternative = true;
+  private autoRootFocus = true;
+  private isLoading = false;
+  private errorMessage: string | null = null;
+  private emptyMessage = 'No hierarchy records found.';
+  private height = '100%';
+  private minHeight = '500px';
+  private ariaLabel = 'Interactive hierarchy canvas';
+  private keyboardNavigation = true;
+  private searchQuery = '';
+  private configOverride: Partial<HierarchyViewConfigSpec> | null = null;
+
+  // --------------- Inputs (setter pattern) ---------------
+
   @Input()
   public get Nodes(): HierarchyCanvasNode<TData>[] {
-    return this._nodes;
+    return this.nodes;
   }
   public set Nodes(value: HierarchyCanvasNode<TData>[]) {
-    this._nodes = value ?? [];
-    this.dataMap = new Map(this._nodes.map((n) => [n.ID, n]));
-    this.applyActiveAutoFocus();
-    if (this.ngInitialized) {
-      this.seedInitialExpandIfNeeded();
+    this.nodes = Array.isArray(value) ? [...value] : [];
+    if (this.nodes.length > 0 && !this.hasSeededInitialExpandDepth && this.initialExpandDepth > 0) {
+      this.seedCollapsedIdsFromInitialDepth();
     }
-    this.rebuildLayout();
-    this.maybeInitialAutoFit();
-    this.cdr.markForCheck();
+    if (this.controller) {
+      this.syncController();
+      if (!this.hasCompletedInitialFit && this.nodes.length > 0) {
+        this.applyInitialFit();
+      }
+    }
   }
 
-  private _orientation: HierarchyCanvasOrientation = 'top-to-bottom';
   @Input()
   public get Orientation(): HierarchyCanvasOrientation {
-    return this._orientation;
+    return this.orientation;
   }
   public set Orientation(value: HierarchyCanvasOrientation) {
-    if (this._orientation !== value) {
-      this._orientation = value;
-      this.rebuildLayout();
-      if (this.hasInitialAutoFit) {
-        this.fitToView(false, false);
-      }
-      this.cdr.markForCheck();
+    if (value && value !== this.orientation) {
+      this.orientation = value;
+      this.scheduleSync();
     }
   }
 
-  private _focusNodeId: string | null = null;
   @Input()
   public get FocusNodeId(): string | null {
-    return this._focusNodeId;
+    return this.focusNodeId;
   }
   public set FocusNodeId(value: string | null) {
-    if (this._focusNodeId !== value) {
-      this._focusNodeId = value;
-      this.rebuildLayout();
-      this.cdr.markForCheck();
-    }
+    this.focusNodeId = value ?? null;
+    this.scheduleSync();
   }
 
-  private _selectedNodeId: string | null = null;
   @Input()
   public get SelectedNodeId(): string | null {
-    return this._selectedNodeId;
+    return this.selectedNodeId;
   }
   public set SelectedNodeId(value: string | null) {
-    if (this._selectedNodeId !== value) {
-      this._selectedNodeId = value;
-      if (value) this.expandAncestorsForNode(value);
-      this.rebuildLayout();
-      this.cdr.markForCheck();
+    this.selectedNodeId = value ?? null;
+    if (this.controller) {
+      if (this.selectedNodeId) {
+        this.controller.SelectItems([this.selectedNodeId]);
+      } else {
+        this.controller.ClearSelection();
+      }
     }
   }
 
-  private _zoomLevel: number = 1;
   @Input()
   public get ZoomLevel(): number {
-    return this._zoomLevel;
+    return this.zoomLevel;
   }
   public set ZoomLevel(value: number | undefined) {
-    if (value !== undefined && Number.isFinite(value) && value > 0) {
-      this.hasExplicitZoom = true;
-      this._zoomLevel = this.clampZoom(value);
-      this.updateTransformString();
-      this.cdr.markForCheck();
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      this.hasExplicitZoomInput = true;
+      this.SetZoomLevel(value, false);
     }
   }
 
-  @Input() NodeStyle: HierarchyCanvasNodeStyle = 'card';
-  @Input() NodeWidth: number = DEFAULT_NODE_WIDTH;
-  @Input() NodeHeight: number = DEFAULT_NODE_HEIGHT;
-  @Input() SiblingSpacing: number = DEFAULT_SIBLING_SPACING;
-  @Input() LevelSpacing: number = DEFAULT_LEVEL_SPACING;
-  @Input() RadialStepPx: number = DEFAULT_RADIAL_STEP_PX;
-  @Input() InitialExpandDepth: number = 0;
-  @Input() DefaultIcon: string = 'fa-solid fa-sitemap';
-  @Input() DefaultColor: string = 'var(--mj-brand-primary)';
-  @Input() AllowDragDropReparent: boolean = false;
-  @Input() AllowNodeActions: boolean = true;
-  @Input() ShowSearch: boolean = true;
-  @Input() ShowToolbar: boolean = true;
-  @Input() ShowOrientationSwitcher: boolean = true;
-  @Input() ShowDataTableAlternative: boolean = true;
-  @Input() AutoRootFocus: boolean = true;
-  @Input() IsLoading: boolean = false;
-  @Input() ErrorMessage: string | null = null;
-  @Input() EmptyMessage: string = 'No hierarchy records found.';
-  @Input() Height: string = '100%';
-  @Input() MinHeight: string = '500px';
-  @Input() AriaLabel: string = 'Interactive hierarchy canvas';
-  @Input() KeyboardNavigation: boolean = true;
+  @Input()
+  public get SearchQuery(): string {
+    return this.searchQuery;
+  }
+  public set SearchQuery(value: string) {
+    this.Search(value ?? '');
+  }
 
-  // ---- TemplateRef Slots ----
+  @Input()
+  public get Config(): Partial<HierarchyViewConfigSpec> | null {
+    return this.configOverride;
+  }
+  public set Config(value: Partial<HierarchyViewConfigSpec> | null) {
+    this.configOverride = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get NodeStyle(): HierarchyCanvasNodeStyle {
+    return this.nodeStyle;
+  }
+  public set NodeStyle(value: HierarchyCanvasNodeStyle) {
+    this.nodeStyle = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get NodeWidth(): number {
+    return this.nodeWidth;
+  }
+  public set NodeWidth(value: number) {
+    this.nodeWidth = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get NodeHeight(): number {
+    return this.nodeHeight;
+  }
+  public set NodeHeight(value: number) {
+    this.nodeHeight = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get SiblingSpacing(): number {
+    return this.siblingSpacing;
+  }
+  public set SiblingSpacing(value: number) {
+    this.siblingSpacing = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get LevelSpacing(): number {
+    return this.levelSpacing;
+  }
+  public set LevelSpacing(value: number) {
+    this.levelSpacing = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get RadialStepPx(): number {
+    return this.radialStepPx;
+  }
+  public set RadialStepPx(value: number) {
+    this.radialStepPx = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get InitialExpandDepth(): number {
+    return this.initialExpandDepth;
+  }
+  public set InitialExpandDepth(value: number) {
+    this.initialExpandDepth = value;
+    if (this.nodes.length > 0 && !this.hasSeededInitialExpandDepth && value > 0) {
+      this.seedCollapsedIdsFromInitialDepth();
+      this.scheduleSync();
+    }
+  }
+
+  @Input()
+  public get DefaultIcon(): string {
+    return this.defaultIcon;
+  }
+  public set DefaultIcon(value: string) {
+    this.defaultIcon = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get DefaultColor(): string {
+    return this.defaultColor;
+  }
+  public set DefaultColor(value: string) {
+    this.defaultColor = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get AllowDragDropReparent(): boolean {
+    return this.allowDragDropReparent;
+  }
+  public set AllowDragDropReparent(value: boolean) {
+    this.allowDragDropReparent = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get AllowNodeActions(): boolean {
+    return this.allowNodeActions;
+  }
+  public set AllowNodeActions(value: boolean) {
+    this.allowNodeActions = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get ShowSearch(): boolean {
+    return this.showSearch;
+  }
+  public set ShowSearch(value: boolean) {
+    this.showSearch = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get ShowToolbar(): boolean {
+    return this.showToolbar;
+  }
+  public set ShowToolbar(value: boolean) {
+    this.showToolbar = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get ShowOrientationSwitcher(): boolean {
+    return this.showOrientationSwitcher;
+  }
+  public set ShowOrientationSwitcher(value: boolean) {
+    this.showOrientationSwitcher = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get ShowDataTableAlternative(): boolean {
+    return this.showDataTableAlternative;
+  }
+  public set ShowDataTableAlternative(value: boolean) {
+    this.showDataTableAlternative = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get AutoRootFocus(): boolean {
+    return this.autoRootFocus;
+  }
+  public set AutoRootFocus(value: boolean) {
+    this.autoRootFocus = value;
+  }
+
+  @Input()
+  public get IsLoading(): boolean {
+    return this.isLoading;
+  }
+  public set IsLoading(value: boolean) {
+    this.isLoading = value;
+  }
+
+  @Input()
+  public get ErrorMessage(): string | null {
+    return this.errorMessage;
+  }
+  public set ErrorMessage(value: string | null) {
+    this.errorMessage = value;
+  }
+
+  @Input()
+  public get EmptyMessage(): string {
+    return this.emptyMessage;
+  }
+  public set EmptyMessage(value: string) {
+    this.emptyMessage = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get Height(): string {
+    return this.height;
+  }
+  public set Height(value: string) {
+    this.height = value;
+  }
+
+  @Input()
+  public get MinHeight(): string {
+    return this.minHeight;
+  }
+  public set MinHeight(value: string) {
+    this.minHeight = value;
+  }
+
+  @Input()
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+  public set AriaLabel(value: string) {
+    this.ariaLabel = value;
+    this.scheduleSync();
+  }
+
+  @Input()
+  public get KeyboardNavigation(): boolean {
+    return this.keyboardNavigation;
+  }
+  public set KeyboardNavigation(value: boolean) {
+    this.keyboardNavigation = value;
+    this.scheduleSync();
+  }
+
+  // --------------- TemplateRef Slots ---------------
+
   @Input() NodeTemplate?: TemplateRef<HierarchyNodeSlotContext<TData>>;
   @Input() NodeActionsTemplate?: TemplateRef<HierarchyNodeSlotContext<TData>>;
   @Input() DetailDrawerTemplate?: TemplateRef<HierarchyNodeSlotContext<TData>>;
@@ -210,7 +454,8 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   @ContentChild('emptyTemplate') ContentEmptyTemplate?: TemplateRef<void>;
   @ContentChild('loadingTemplate') ContentLoadingTemplate?: TemplateRef<void>;
 
-  // ---- Canonical L0 Outputs ----
+  // --------------- Outputs ---------------
+
   @Output() NodeClick = new EventEmitter<HierarchyNodeInteractionEventArgs<TData, HierarchyCanvasComponent<TData>>>();
   @Output() NodeDoubleClick = new EventEmitter<HierarchyNodeInteractionEventArgs<TData, HierarchyCanvasComponent<TData>>>();
   @Output() BeforeNodeSelect = new EventEmitter<BeforeHierarchyNodeSelectEventArgs<TData, HierarchyCanvasComponent<TData>>>();
@@ -228,819 +473,827 @@ export class HierarchyCanvasComponent<TData = Record<string, unknown>> implement
   @Output() ZoomChange = new EventEmitter<number>();
   @Output() RefreshRequested = new EventEmitter<void>();
 
-  // ---- Public State ----
+  // --------------- Public state mirrored from L1 ---------------
+
   public RenderedNodes: HierarchyCanvasRenderedNode<TData>[] = [];
   public RenderedLinks: HierarchyCanvasLink[] = [];
-  public SearchQuery: string = '';
-  public MatchingNodeCount: number = 0;
-  public SelectedNode: HierarchyCanvasRenderedNode<TData> | null = null;
-  public FocusedRootNode: HierarchyCanvasRenderedNode<TData> | null = null;
-  public ShowDetailsDrawer: boolean = false;
-  public ShowAccessibleTable: boolean = false;
-  public CanvasTransform: string = 'translate(0, 0) scale(1)';
-  public LiveAnnouncement: string = '';
-
-  // Drag / keyboard reparent state
-  public DraggingNodeId: string | null = null;
-  public DropTargetNodeId: string | null = null;
+  public MatchingNodeCount = 0;
   public KeyboardMoveSourceId: string | null = null;
   public KeyboardMoveCandidateIds: Array<string | null> = [];
-  public KeyboardMoveCandidateIndex: number = 0;
+  public KeyboardMoveCandidateIndex = 0;
+  public ShowAccessibleTable = false;
+  public DetailDrawerNode: HierarchyCanvasRenderedNode<TData> | null = null;
+  public CanvasTransform = 'translate(0, 0) scale(1)';
 
-  private dataMap = new Map<string, HierarchyCanvasNode<TData>>();
-  private collapsedIds = new Set<string>();
-  private panX: number = 0;
-  private panY: number = 0;
-  private isPanning: boolean = false;
-  private panStartX: number = 0;
-  private panStartY: number = 0;
-  private panOriginX: number = 0;
-  private panOriginY: number = 0;
-  private resizeObserver: ResizeObserver | null = null;
-  private autoFocusApplied: boolean = false;
-  private ngInitialized: boolean = false;
-  private viewInitialized: boolean = false;
-  private hasInitialAutoFit: boolean = false;
-  private hasExplicitZoom: boolean = false;
-  private initialExpandSeeded: boolean = false;
+  /** Underlying L1 vanilla DOM controller instance. */
+  public get Controller(): MJHierarchyController | null {
+    return this.controller;
+  }
 
   public get EffectiveNodeTemplate(): TemplateRef<HierarchyNodeSlotContext<TData>> | undefined {
     return this.NodeTemplate ?? this.ContentNodeTemplate;
   }
+
   public get EffectiveNodeActionsTemplate(): TemplateRef<HierarchyNodeSlotContext<TData>> | undefined {
     return this.NodeActionsTemplate ?? this.ContentNodeActionsTemplate;
   }
+
   public get EffectiveDetailDrawerTemplate(): TemplateRef<HierarchyNodeSlotContext<TData>> | undefined {
     return this.DetailDrawerTemplate ?? this.ContentDetailDrawerTemplate;
   }
+
   public get EffectiveToolbarActionsTemplate(): TemplateRef<HierarchyToolbarSlotContext> | undefined {
     return this.ToolbarActionsTemplate ?? this.ContentToolbarActionsTemplate;
   }
+
   public get EffectiveEmptyTemplate(): TemplateRef<void> | undefined {
     return this.EmptyTemplate ?? this.ContentEmptyTemplate;
   }
+
   public get EffectiveLoadingTemplate(): TemplateRef<void> | undefined {
     return this.LoadingTemplate ?? this.ContentLoadingTemplate;
   }
+
   public get ToolbarContext(): HierarchyToolbarSlotContext {
     return {
-      Orientation: this._orientation,
-      ZoomLevel: this._zoomLevel,
-      NodeCount: this.RenderedNodes.length,
+      Orientation: this.orientation,
+      ZoomLevel: this.zoomLevel,
+      NodeCount: this.nodes.length,
       MatchedCount: this.MatchingNodeCount,
     };
   }
+
   public get ActiveMoveCandidateId(): string | null | undefined {
     if (!this.KeyboardMoveSourceId) return undefined;
     return this.KeyboardMoveCandidateIds[this.KeyboardMoveCandidateIndex];
   }
 
-  public ngOnInit(): void {
-    this.ngInitialized = true;
-    this.applyActiveAutoFocus();
-    this.seedInitialExpandIfNeeded();
-    this.rebuildLayout();
-  }
+  // --------------- Lifecycle ---------------
 
   public ngAfterViewInit(): void {
-    this.viewInitialized = true;
-    this.rebuildLayout();
-    this.maybeInitialAutoFit();
-    if (typeof ResizeObserver !== 'undefined' && this.canvasContainer?.nativeElement) {
-      this.resizeObserver = new ResizeObserver(() => {
-        if (this.RenderedNodes.length > 0) this.cdr.markForCheck();
-      });
-      this.resizeObserver.observe(this.canvasContainer.nativeElement);
+    const hostEl = this.l1HostRef.nativeElement;
+    if (this.nodes.length > 0 && !this.hasSeededInitialExpandDepth && this.initialExpandDepth > 0) {
+      this.seedCollapsedIdsFromInitialDepth();
+    }
+
+    this.controller = new MJHierarchyController({
+      AriaLabel: this.ariaLabel,
+      KeyboardNavigation: this.keyboardNavigation,
+      EmptyMessage: this.emptyMessage,
+      Config: this.buildControllerConfig(),
+      Slots: this.buildSlotHooks(),
+    });
+
+    this.wireControllerEvents();
+    this.attachHostListeners(hostEl);
+    this.controller.Mount(hostEl);
+    this.syncController();
+
+    if (this.nodes.length > 0) {
+      this.applyInitialFit();
     }
   }
 
   public ngOnDestroy(): void {
-    this.resizeObserver?.disconnect();
-    this.resizeObserver = null;
+    for (const cleanup of this.hostCleanups) {
+      cleanup();
+    }
+    this.hostCleanups.length = 0;
+    this.clearEmbeddedViews();
+    this.controller?.Destroy();
+    this.controller = null;
   }
 
-  // ---- Imperative Public API ----
+  // --------------- Imperative API ---------------
 
-  /** Recomputes layout and requests host refresh. */
   public Refresh(): void {
-    this.rebuildLayout();
     this.RefreshRequested.emit();
+    this.syncController();
     this.cdr.markForCheck();
   }
 
-  /** Switches layout orientation (`top-to-bottom`, `left-to-right`, `radial`). */
   public SetOrientation(next: HierarchyCanvasOrientation): void {
-    if (next === this._orientation) return;
-    const prev = this._orientation;
-    this._orientation = next;
+    if (next === this.orientation) return;
+    const prev = this.orientation;
+    this.orientation = next;
+    if (this.controller) {
+      this.controller.Orientation = next;
+      this.mirrorControllerLayout();
+    }
     this.OrientationChange.emit(new HierarchyOrientationChangeEventArgs(this, prev, next));
-    this.rebuildLayout();
-    this.FitToView();
-    this.announce(`Layout changed to ${next}.`);
     this.cdr.markForCheck();
   }
 
-  /** Expands all nodes. */
   public ExpandAll(): void {
     this.collapsedIds.clear();
-    this.rebuildLayout();
-    this.announce('Expanded all hierarchy nodes.');
-    this.cdr.markForCheck();
-  }
-
-  /** Collapses all non-root nodes. */
-  public CollapseAll(): void {
-    this.collapsedIds.clear();
-    for (const node of this._nodes) {
-      if (node.ParentID) this.collapsedIds.add(node.ID);
+    if (this.controller) {
+      this.controller.ExpandAll();
+      this.mirrorControllerLayout();
     }
-    this.rebuildLayout();
-    this.announce('Collapsed all sub-branches.');
     this.cdr.markForCheck();
   }
 
-  /** Expands a single node if permitted by `BeforeNodeExpand`. */
+  public CollapseAll(): void {
+    const parentIds = new Set<string>();
+    for (const node of this.nodes) {
+      if (node.ParentID) parentIds.add(node.ParentID);
+    }
+    this.collapsedIds = parentIds;
+    if (this.controller) {
+      this.controller.CollapseAll();
+      this.mirrorControllerLayout();
+    }
+    this.cdr.markForCheck();
+  }
+
   public ExpandNode(id: string): boolean {
-    const node = this.RenderedNodes.find((n) => idsEqual(n.ID, id));
-    if (!node || node.IsExpanded) return false;
-    const before = new BeforeHierarchyNodeExpandEventArgs(this, node);
-    this.BeforeNodeExpand.emit(before);
-    if (before.Cancel) return false;
-    this.collapsedIds.delete(node.ID);
-    this.rebuildLayout();
-    const updated = this.RenderedNodes.find((n) => idsEqual(n.ID, id)) ?? node;
-    this.AfterNodeExpand.emit(new AfterHierarchyNodeExpandEventArgs(this, updated));
-    this.announce(`Expanded ${node.Name}.`);
-    this.cdr.markForCheck();
-    return true;
+    if (!this.collapsedIds.has(id)) return false;
+    if (!this.controller) {
+      this.collapsedIds.delete(id);
+      return true;
+    }
+    const ok = this.controller.ToggleNode(id);
+    if (ok) {
+      this.collapsedIds.delete(id);
+      this.mirrorControllerLayout();
+    }
+    return ok;
   }
 
-  /** Collapses a single node if permitted by `BeforeNodeCollapse`. */
   public CollapseNode(id: string): boolean {
-    const node = this.RenderedNodes.find((n) => idsEqual(n.ID, id));
-    if (!node || !node.IsExpanded) return false;
-    const before = new BeforeHierarchyNodeCollapseEventArgs(this, node);
-    this.BeforeNodeCollapse.emit(before);
-    if (before.Cancel) return false;
-    this.collapsedIds.add(id);
-    this.rebuildLayout();
-    const updated = this.RenderedNodes.find((n) => idsEqual(n.ID, id)) ?? node;
-    this.AfterNodeCollapse.emit(new AfterHierarchyNodeCollapseEventArgs(this, updated));
-    this.announce(`Collapsed ${node.Name}.`);
-    this.cdr.markForCheck();
-    return true;
+    if (this.collapsedIds.has(id)) return false;
+    if (!this.controller) {
+      this.collapsedIds.add(id);
+      return true;
+    }
+    const ok = this.controller.ToggleNode(id);
+    if (ok) {
+      this.collapsedIds.add(id);
+      this.mirrorControllerLayout();
+    }
+    return ok;
   }
 
-  /** Toggles expand/collapse state for a node. */
   public ToggleNodeExpansion(node: HierarchyCanvasRenderedNode<TData>, event?: Event): void {
     event?.stopPropagation();
-    if (node.IsExpanded) this.CollapseNode(node.ID);
-    else this.ExpandNode(node.ID);
+    if (node.IsExpanded) {
+      this.CollapseNode(node.ID);
+    } else {
+      this.ExpandNode(node.ID);
+    }
   }
 
-  /** Expands every ancestor of `id` so it is visible in the layout. */
   public ExpandToNode(id: string): void {
-    this.expandAncestorsForNode(id);
-    this.rebuildLayout();
-    this.cdr.markForCheck();
+    let cursor = this.nodes.find((n) => idsMatch(n.ID, id))?.ParentID ?? null;
+    const visited = new Set<string>();
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      this.collapsedIds.delete(cursor);
+      cursor = this.nodes.find((n) => idsMatch(n.ID, cursor))?.ParentID ?? null;
+    }
+    this.syncController();
   }
 
-  /** Focuses the view on a single subtree rooted at `nodeId`, or clears focus when omitted. */
   public SetFocusRoot(nodeId?: string | null): boolean {
-    const nextId = nodeId ?? null;
-    if (nextId === this._focusNodeId) return true;
-    const before = new BeforeFocusChangeEventArgs(this, this._focusNodeId, nextId);
+    const next = nodeId ?? null;
+    if (next === this.focusNodeId) return true;
+    if (next !== null && !this.nodes.some((n) => idsMatch(n.ID, next))) {
+      return false;
+    }
+    const prev = this.focusNodeId;
+    const before = new BeforeFocusChangeEventArgs(this, prev, next);
     this.BeforeFocusChange.emit(before);
     if (before.Cancel) return false;
-    const prev = this._focusNodeId;
-    this._focusNodeId = nextId;
-    this.rebuildLayout();
-    this.FitToView();
-    this.AfterFocusChange.emit(new AfterFocusChangeEventArgs(this, prev, nextId));
-    this.announce(nextId ? `Focused subtree ${this.FocusedRootNode?.Name ?? nextId}.` : 'Showing full hierarchy.');
+
+    this.focusNodeId = next;
+    if (this.controller) {
+      this.controller.SetFocusNode(next);
+      this.mirrorControllerLayout();
+    }
+    this.AfterFocusChange.emit(new AfterFocusChangeEventArgs(this, prev, next));
     this.cdr.markForCheck();
     return true;
   }
 
-  /** Clears subtree focus and shows the full hierarchy. */
   public ResetFocus(): void {
     this.SetFocusRoot(null);
   }
 
-  /** Selects nodes by ID (uses the first ID for single-node selection). */
   public SelectItems(ids: string[]): void {
-    const targetId = ids[0] ?? null;
-    if (!targetId) {
+    const first = ids[0] ?? null;
+    if (!first) {
       this.ClearSelection();
       return;
     }
-    const node = this.RenderedNodes.find((n) => idsEqual(n.ID, targetId));
-    if (node) {
-      this.selectNode(node, false);
+    if (this.controller) {
+      this.controller.SelectNode(first);
     } else {
-      this._selectedNodeId = targetId;
-      this.expandAncestorsForNode(targetId);
-      this.rebuildLayout();
-      this.cdr.markForCheck();
+      this.selectedNodeId = first;
     }
   }
 
-  /** Clears active node selection and closes the detail drawer. */
   public ClearSelection(): void {
-    this._selectedNodeId = null;
-    this.SelectedNode = null;
-    this.ShowDetailsDrawer = false;
-    this.rebuildLayout();
+    this.selectedNodeId = null;
+    this.controller?.ClearSelection();
     this.cdr.markForCheck();
   }
 
-  /** Runs live path search and auto-expands ancestors of all matches. */
   public Search(query: string): void {
-    this.SearchQuery = query;
-    this.rebuildLayout();
-    const firstMatch = this.RenderedNodes.find((n) => n.IsMatched);
-    if (firstMatch) this.CenterOnNode(firstMatch.ID);
-    this.announce(
-      this.SearchQuery.trim()
-        ? `${this.MatchingNodeCount} matching node${this.MatchingNodeCount === 1 ? '' : 's'}.`
-        : 'Search cleared.',
-    );
+    this.searchQuery = query;
+    if (this.controller) {
+      this.controller.SetSearchQuery(query);
+      this.mirrorControllerLayout();
+    }
     this.cdr.markForCheck();
   }
 
-  /** Clears the active search query. */
   public ClearSearch(): void {
     this.Search('');
   }
 
-  /** Zooms in by one step and emits `ZoomChange`. */
   public ZoomIn(): void {
-    this.SetZoomLevel(this._zoomLevel * ZOOM_IN_MULTIPLIER, true);
+    this.SetZoomLevel(this.zoomLevel * ZOOM_STEP, true);
   }
 
-  /** Zooms out by one step and emits `ZoomChange`. */
   public ZoomOut(): void {
-    this.SetZoomLevel(this._zoomLevel * ZOOM_OUT_MULTIPLIER, true);
+    this.SetZoomLevel(this.zoomLevel / ZOOM_STEP, true);
   }
 
-  /** Sets zoom scale explicitly (clamped to `[0.15, 4.0]`). */
   public SetZoomLevel(scale: number, emit: boolean = true): void {
-    const next = this.clampZoom(scale);
-    const { Width, Height } = this.getViewportSize();
-    const cx = Width / 2;
-    const cy = Height / 2;
-    const ratio = next / (this._zoomLevel || 1);
-    this.panX = cx - (cx - this.panX) * ratio;
-    this.panY = cy - (cy - this.panY) * ratio;
-    this._zoomLevel = next;
-    this.updateTransformString();
-    if (emit) this.ZoomChange.emit(next);
+    const clamped = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, scale));
+    this.zoomLevel = clamped;
+    this.updateCanvasTransform(this.panX, this.panY, clamped);
+    if (emit) {
+      this.ZoomChange.emit(clamped);
+    }
     this.cdr.markForCheck();
   }
 
-  /** Fits the visible hierarchy cleanly inside the viewport. */
   public FitToView(): void {
-    this.fitToView(true, false);
+    this.fitViewport(true);
   }
 
-  /** Resets zoom and pan transform to fit all visible nodes. */
   public ResetViewport(): void {
-    this.FitToView();
-    this.announce('Hierarchy viewport reset.');
+    this.panX = 0;
+    this.panY = 0;
+    this.zoomLevel = 1;
+    this.updateCanvasTransform(0, 0, 1);
+    this.controller?.ResetViewport();
+    this.cdr.markForCheck();
   }
 
-  /** Centers the viewport on a specific node ID. */
   public CenterOnNode(nodeId: string): void {
-    const node = this.RenderedNodes.find((n) => idsEqual(n.ID, nodeId));
-    if (!node) return;
+    const found = this.RenderedNodes.find((n) => idsMatch(n.ID, nodeId));
+    if (!found) return;
     const { Width, Height } = this.getViewportSize();
-    const cx = node.X + this.NodeWidth / 2;
-    const cy = node.Y + this.NodeHeight / 2;
-    this.panX = Width / 2 - cx * this._zoomLevel;
-    this.panY = Height / 2 - cy * this._zoomLevel;
-    this.updateTransformString();
-    this.cdr.markForCheck();
+    const cx = found.X + this.nodeWidth / 2;
+    const cy = found.Y + this.nodeHeight / 2;
+    this.panX = Width / 2 - cx * this.zoomLevel;
+    this.panY = Height / 2 - cy * this.zoomLevel;
+    this.updateCanvasTransform(this.panX, this.panY, this.zoomLevel);
   }
 
-  /**
-   * Reparents `nodeId` under `newParentId` (or `null` to promote to root).
-   * Rejects self-parenting and ancestor cycles, and honors cancelable `BeforeNodeReparent`.
-   */
   public ReparentNode(nodeId: string, newParentId: string | null): boolean {
-    const node = this.RenderedNodes.find((n) => idsEqual(n.ID, nodeId));
-    const sourceNode = this.dataMap.get(nodeId);
-    if (!node || !sourceNode) return false;
-    const oldParentId = sourceNode.ParentID ?? null;
-    if (oldParentId === newParentId) return false;
-    if (newParentId && (newParentId === nodeId || this.isDescendant(nodeId, newParentId))) {
-      this.announce('Cannot move a node into itself or its own descendant.');
-      return false;
-    }
-
-    const newParentRendered = newParentId ? this.RenderedNodes.find((n) => idsEqual(n.ID, newParentId)) ?? null : null;
-    const before = new BeforeNodeReparentEventArgs(this, node, oldParentId, newParentId, newParentRendered);
-    this.BeforeNodeReparent.emit(before);
-    if (before.Cancel) {
-      this.announce(before.CancelReason || 'Reparent canceled.');
-      return false;
-    }
-
-    this._nodes = this._nodes.map((n) => (idsEqual(n.ID, nodeId) ? { ...n, ParentID: newParentId } : n));
-    this.dataMap = new Map(this._nodes.map((n) => [n.ID, n]));
-    if (newParentId) this.collapsedIds.delete(newParentId);
-    this.rebuildLayout();
-    const updated = this.RenderedNodes.find((n) => idsEqual(n.ID, nodeId)) ?? node;
-    this.AfterNodeReparent.emit(new AfterNodeReparentEventArgs(this, updated, oldParentId, newParentId, newParentRendered));
-    this.announce(`Moved ${node.Name} under ${newParentRendered ? newParentRendered.Name : 'top-level root'}.`);
-    this.cdr.markForCheck();
-    return true;
+    if (!this.allowDragDropReparent || !this.controller) return false;
+    return this.controller.ReparentNode(nodeId, newParentId);
   }
 
-  /** Opens keyboard reparent move mode for the given node (WCAG 2.1 AA drag alternative). */
   public StartKeyboardMove(nodeId: string): void {
-    if (!this.AllowDragDropReparent) return;
-    const validTargets: Array<string | null> = [null];
-    for (const n of this._nodes) {
-      if (!idsEqual(n.ID, nodeId) && !this.isDescendant(nodeId, n.ID)) {
-        validTargets.push(n.ID);
-      }
-    }
+    if (!this.allowDragDropReparent) return;
     this.KeyboardMoveSourceId = nodeId;
-    this.KeyboardMoveCandidateIds = validTargets;
+    this.KeyboardMoveCandidateIds = [
+      null,
+      ...this.nodes.filter((n) => !idsMatch(n.ID, nodeId)).map((n) => n.ID),
+    ];
     this.KeyboardMoveCandidateIndex = 0;
-    const src = this.dataMap.get(nodeId);
-    this.announce(`Move mode for ${src?.Name ?? nodeId}. Use Up and Down arrows to choose a new parent, Enter to confirm, Escape to cancel.`);
     this.cdr.markForCheck();
   }
 
-  /** Cancels active keyboard reparent move mode. */
   public CancelKeyboardMove(): void {
     this.KeyboardMoveSourceId = null;
     this.KeyboardMoveCandidateIds = [];
     this.KeyboardMoveCandidateIndex = 0;
-    this.announce('Move canceled.');
     this.cdr.markForCheck();
   }
 
-  /** Toggles the visible WCAG accessible outline data table alternative. */
   public ToggleAccessibleTable(): void {
     this.ShowAccessibleTable = !this.ShowAccessibleTable;
-    this.announce(this.ShowAccessibleTable ? 'Hierarchy outline table shown.' : 'Hierarchy outline table hidden.');
     this.cdr.markForCheck();
   }
 
-  /** Returns the current serialized SVG markup. */
   public ExportAsSVG(): string {
-    return this.svgRef?.nativeElement ? this.svgRef.nativeElement.outerHTML : '';
+    const svg = this.l1HostRef?.nativeElement.querySelector('svg.mj-hc-svg');
+    return svg ? svg.outerHTML : '';
   }
 
-  /** Returns serializable viewport, orientation, focus, expansion, and search state. */
   public GetState(): HierarchyCanvasState {
     return {
-      Orientation: this._orientation,
-      ZoomLevel: this._zoomLevel,
+      Orientation: this.orientation,
+      FocusNodeId: this.focusNodeId,
+      SelectedNodeId: this.selectedNodeId,
+      CollapsedNodeIds: Array.from(this.collapsedIds),
+      ZoomLevel: this.zoomLevel,
       PanX: this.panX,
       PanY: this.panY,
-      CollapsedNodeIds: [...this.collapsedIds],
-      FocusNodeId: this._focusNodeId,
-      SelectedNodeId: this._selectedNodeId,
-      SearchQuery: this.SearchQuery,
+      SearchQuery: this.searchQuery,
     };
   }
 
-  /** Applies a previously saved canvas state snapshot. */
   public ApplyState(state: Partial<HierarchyCanvasState>): void {
-    if (state.Orientation) this._orientation = state.Orientation;
-    if (state.CollapsedNodeIds) {
-      this.collapsedIds = new Set(state.CollapsedNodeIds);
-      this.initialExpandSeeded = true;
-    }
-    if (state.FocusNodeId !== undefined) this._focusNodeId = state.FocusNodeId;
-    if (state.SelectedNodeId !== undefined) this._selectedNodeId = state.SelectedNodeId;
-    if (state.SearchQuery !== undefined) this.SearchQuery = state.SearchQuery;
-    if (state.ZoomLevel !== undefined) {
-      this.hasExplicitZoom = true;
-      this._zoomLevel = this.clampZoom(state.ZoomLevel);
-    }
-    if (state.PanX !== undefined) {
-      this.panX = state.PanX;
-      this.hasInitialAutoFit = true;
-    }
-    if (state.PanY !== undefined) {
-      this.panY = state.PanY;
-      this.hasInitialAutoFit = true;
-    }
-    this.rebuildLayout();
-    this.updateTransformString();
+    if (state.Orientation) this.orientation = state.Orientation;
+    if (state.FocusNodeId !== undefined) this.focusNodeId = state.FocusNodeId;
+    if (state.SelectedNodeId !== undefined) this.selectedNodeId = state.SelectedNodeId;
+    if (state.CollapsedNodeIds) this.collapsedIds = new Set(state.CollapsedNodeIds);
+    if (state.SearchQuery !== undefined) this.searchQuery = state.SearchQuery;
+    if (state.PanX !== undefined) this.panX = state.PanX;
+    if (state.PanY !== undefined) this.panY = state.PanY;
+    if (state.ZoomLevel !== undefined) this.zoomLevel = state.ZoomLevel;
+    this.syncController();
+    this.updateCanvasTransform(this.panX, this.panY, this.zoomLevel);
     this.cdr.markForCheck();
   }
 
-  // ---- Template Interaction Handlers ----
-
   public OnNodeClick(node: HierarchyCanvasRenderedNode<TData>, event: MouseEvent): void {
-    event.stopPropagation();
     this.NodeClick.emit(new HierarchyNodeInteractionEventArgs(this, node, event));
-    this.selectNode(node, true);
+    if (this.controller) {
+      this.controller.SelectNode(node.ID);
+    }
   }
 
   public OnNodeDoubleClick(node: HierarchyCanvasRenderedNode<TData>, event: MouseEvent): void {
-    event.stopPropagation();
     this.NodeDoubleClick.emit(new HierarchyNodeInteractionEventArgs(this, node, event));
+    this.controller?.OpenDetailPanel(node.ID);
   }
 
   public OnNodeAction(node: HierarchyCanvasRenderedNode<TData>, action: string, event: Event): void {
     event.stopPropagation();
     this.NodeAction.emit(new HierarchyNodeActionEventArgs(this, node, action, event));
-    if (action === 'focus') {
-      this.SetFocusRoot(node.ID);
-    } else if (action === 'reset-focus') {
-      this.ResetFocus();
-    } else if (action === 'reparent') {
-      this.StartKeyboardMove(node.ID);
-    }
   }
 
   public CloseDetailsDrawer(): void {
-    this.ShowDetailsDrawer = false;
+    this.DetailDrawerNode = null;
+    this.controller?.OpenDetailPanel(null);
     this.cdr.markForCheck();
-  }
-
-  public OnDragStart(node: HierarchyCanvasRenderedNode<TData>, event: DragEvent): void {
-    if (!this.AllowDragDropReparent) {
-      event.preventDefault();
-      return;
-    }
-    this.DraggingNodeId = node.ID;
-    event.dataTransfer?.setData('text/plain', node.ID);
-  }
-
-  public OnDragOver(node: HierarchyCanvasRenderedNode<TData>, event: DragEvent): void {
-    if (!this.AllowDragDropReparent || !this.DraggingNodeId || idsEqual(this.DraggingNodeId, node.ID)) return;
-    if (this.isDescendant(this.DraggingNodeId, node.ID)) return;
-    event.preventDefault();
-    this.DropTargetNodeId = node.ID;
-  }
-
-  public OnDropOnNode(node: HierarchyCanvasRenderedNode<TData>, event: DragEvent): void {
-    event.preventDefault();
-    event.stopPropagation();
-    const sourceId = this.DraggingNodeId || event.dataTransfer?.getData('text/plain') || null;
-    this.DraggingNodeId = null;
-    this.DropTargetNodeId = null;
-    if (sourceId && !idsEqual(sourceId, node.ID)) {
-      this.ReparentNode(sourceId, node.ID);
-    }
-  }
-
-  public OnDragEnd(): void {
-    this.DraggingNodeId = null;
-    this.DropTargetNodeId = null;
-  }
-
-  public OnCanvasWheel(event: WheelEvent): void {
-    event.preventDefault();
-    const factor = event.deltaY > 0 ? ZOOM_OUT_MULTIPLIER : ZOOM_IN_MULTIPLIER;
-    this.SetZoomLevel(this._zoomLevel * factor, true);
-  }
-
-  public OnCanvasPointerDown(event: PointerEvent): void {
-    const target = event.target as HTMLElement | null;
-    if (event.button !== 0 || target?.closest('.mj-node-card') || target?.closest('.mj-details-drawer')) return;
-    this.isPanning = true;
-    this.panStartX = event.clientX;
-    this.panStartY = event.clientY;
-    this.panOriginX = this.panX;
-    this.panOriginY = this.panY;
-  }
-
-  public OnCanvasPointerMove(event: PointerEvent): void {
-    if (!this.isPanning) return;
-    this.panX = this.panOriginX + (event.clientX - this.panStartX);
-    this.panY = this.panOriginY + (event.clientY - this.panStartY);
-    this.updateTransformString();
-  }
-
-  public OnCanvasPointerUp(): void {
-    this.isPanning = false;
   }
 
   public BuildNodeSlotContext(node: HierarchyCanvasRenderedNode<TData>): HierarchyNodeSlotContext<TData> {
     return {
       $implicit: node,
       Node: node,
-      IsSelected: node.IsSelected,
-      IsFocusRoot: node.IsFocusRoot,
-      IsReparentTarget: idsEqual(this.DropTargetNodeId, node.ID) || idsEqual(this.ActiveMoveCandidateId ?? null, node.ID),
+      IsSelected: this.selectedNodeId !== null && idsMatch(this.selectedNodeId, node.ID),
+      IsFocusRoot: this.focusNodeId !== null && idsMatch(this.focusNodeId, node.ID),
+      IsReparentTarget: false,
     };
   }
 
   public GetMoveTargetLabel(candidateId: string | null): string {
-    if (!candidateId) return 'Top-level (Root)';
-    return this.dataMap.get(candidateId)?.Name ?? candidateId;
+    if (candidateId === null) return '(Top-Level Root)';
+    return this.nodes.find((n) => idsMatch(n.ID, candidateId))?.Name ?? candidateId;
   }
 
-  @HostListener('keydown', ['$event'])
   public OnKeyDown(event: KeyboardEvent): void {
-    if (!this.KeyboardNavigation) return;
-    const target = event.target as HTMLElement | null;
-    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-
+    if (!this.keyboardNavigation) return;
     if (this.KeyboardMoveSourceId) {
-      this.handleKeyboardMoveKey(event);
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        this.CancelKeyboardMove();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+        event.preventDefault();
+        const len = Math.max(1, this.KeyboardMoveCandidateIds.length);
+        this.KeyboardMoveCandidateIndex = (this.KeyboardMoveCandidateIndex + 1) % len;
+      } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+        event.preventDefault();
+        const len = Math.max(1, this.KeyboardMoveCandidateIds.length);
+        this.KeyboardMoveCandidateIndex = (this.KeyboardMoveCandidateIndex - 1 + len) % len;
+      } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        const src = this.KeyboardMoveSourceId;
+        const target = this.ActiveMoveCandidateId ?? null;
+        this.CancelKeyboardMove();
+        this.ReparentNode(src, target);
+      }
+    }
+  }
+
+  // --------------- Private helpers ---------------
+
+  private scheduleSync(): void {
+    if (this.controller && !this.syncingFromController) {
+      this.syncController();
+    }
+  }
+
+  private syncController(): void {
+    if (!this.controller) return;
+    this.clearEmbeddedViews();
+    this.nodeInputMap.clear();
+
+    const records: DisplayRecord[] = [];
+    for (const node of this.nodes) {
+      this.nodeInputMap.set(node.ID, node);
+      records.push({
+        ID: node.ID,
+        Name: node.Name,
+        ParentID: node.ParentID,
+        Subtitle: node.Subtitle ?? '',
+        Icon: node.Icon ?? this.defaultIcon,
+        Color: node.Color ?? this.defaultColor,
+      });
+    }
+
+    this.controller.Update({
+      Records: records,
+      KeyField: 'ID',
+      AriaLabel: this.ariaLabel,
+      KeyboardNavigation: this.keyboardNavigation,
+      EmptyMessage: this.emptyMessage,
+      Config: this.buildControllerConfig(),
+      Slots: this.buildSlotHooks(),
+    });
+
+    if (this.searchQuery) {
+      this.controller.SetSearchQuery(this.searchQuery);
+    }
+
+    this.mirrorControllerLayout();
+    this.applySavedTransformIfInitialized();
+  }
+
+  private buildControllerConfig(): HierarchyViewConfigSpec {
+    return {
+      parentField: 'ParentID',
+      nameField: 'Name',
+      subtitleField: 'Subtitle',
+      iconField: 'Icon',
+      colorField: 'Color',
+      orientation: this.orientation,
+      nodeStyle: this.nodeStyle,
+      allowDragDropReparent: this.allowDragDropReparent,
+      showSearch: this.showSearch,
+      nodeWidth: this.nodeWidth,
+      nodeHeight: this.nodeHeight,
+      siblingSpacing: this.siblingSpacing,
+      levelSpacing: this.levelSpacing,
+      initialExpandDepth: 0,
+      collapsedNodeIds: Array.from(this.collapsedIds),
+      focusRecordId: this.focusNodeId,
+      ...(this.configOverride ?? {}),
+    };
+  }
+
+  private buildSlotHooks(): Partial<HierarchySlotHooks> {
+    const slots: Partial<HierarchySlotHooks> = {};
+    const nodeTpl = this.EffectiveNodeTemplate;
+    if (nodeTpl) {
+      slots.RenderNodeCard = (container, positioned) => {
+        const rendered = this.toRenderedNode(positioned);
+        this.mountTemplate(container, nodeTpl, this.BuildNodeSlotContext(rendered));
+      };
+    }
+    const detailTpl = this.EffectiveDetailDrawerTemplate;
+    if (detailTpl) {
+      slots.RenderDetailPanel = (container, positioned) => {
+        const rendered = this.toRenderedNode(positioned);
+        this.mountTemplate(container, detailTpl, this.BuildNodeSlotContext(rendered));
+      };
+    }
+    const emptyTpl = this.EffectiveEmptyTemplate;
+    if (emptyTpl) {
+      slots.RenderEmpty = (container) => {
+        this.mountTemplate(container, emptyTpl, undefined);
+      };
+    }
+    const toolbarTpl = this.EffectiveToolbarActionsTemplate;
+    if (toolbarTpl) {
+      slots.RenderToolbar = (container) => {
+        this.mountTemplate(container, toolbarTpl, this.ToolbarContext);
+      };
+    }
+    return slots;
+  }
+
+  private wireControllerEvents(): void {
+    if (!this.controller) return;
+
+    this.controller.On('BeforeRefresh', () => {
+      this.clearEmbeddedViews();
+    });
+
+    this.controller.On('BeforeNodeSelect', (args) => {
+      const rendered = this.findRenderedNode(args.NodeId);
+      if (!rendered) return;
+      const before = new BeforeHierarchyNodeSelectEventArgs(this, rendered);
+      this.BeforeNodeSelect.emit(before);
+      if (before.Cancel) {
+        args.Cancel = true;
+        args.CancelReason = before.CancelReason;
+      }
+    });
+
+    this.controller.On('AfterNodeSelect', (args) => {
+      this.selectedNodeId = args.NodeId;
+      const rendered = this.findRenderedNode(args.NodeId);
+      if (rendered) {
+        this.AfterNodeSelect.emit(new AfterHierarchyNodeSelectEventArgs(this, rendered));
+      }
+      this.cdr.markForCheck();
+    });
+
+    this.controller.On('BeforeNodeToggle', (args) => {
+      const rendered = this.findRenderedNode(args.NodeId);
+      if (!rendered) return;
+      if (args.Collapsing) {
+        const before = new BeforeHierarchyNodeCollapseEventArgs(this, rendered);
+        this.BeforeNodeCollapse.emit(before);
+        if (before.Cancel) {
+          args.Cancel = true;
+          args.CancelReason = before.CancelReason;
+        }
+      } else {
+        const before = new BeforeHierarchyNodeExpandEventArgs(this, rendered);
+        this.BeforeNodeExpand.emit(before);
+        if (before.Cancel) {
+          args.Cancel = true;
+          args.CancelReason = before.CancelReason;
+        }
+      }
+    });
+
+    this.controller.On('AfterNodeToggle', (args) => {
+      if (args.Collapsed) {
+        this.collapsedIds.add(args.NodeId);
+      } else {
+        this.collapsedIds.delete(args.NodeId);
+      }
+      this.mirrorControllerLayout();
+      const rendered = this.findRenderedNode(args.NodeId);
+      if (rendered) {
+        if (args.Collapsed) {
+          this.AfterNodeCollapse.emit(new AfterHierarchyNodeCollapseEventArgs(this, rendered));
+        } else {
+          this.AfterNodeExpand.emit(new AfterHierarchyNodeExpandEventArgs(this, rendered));
+        }
+      }
+      this.cdr.markForCheck();
+    });
+
+    this.controller.On('BeforeNodeReparent', (args) => {
+      const rendered = this.findRenderedNode(args.NodeId) ?? this.buildFallbackRenderedNode(args.NodeId);
+      if (!rendered) return;
+      const newParent = args.NextParentId ? this.findRenderedNode(args.NextParentId) : null;
+      const before = new BeforeNodeReparentEventArgs(
+        this,
+        rendered,
+        args.PreviousParentId,
+        args.NextParentId,
+        newParent,
+      );
+      this.BeforeNodeReparent.emit(before);
+      if (before.Cancel) {
+        args.Cancel = true;
+        args.CancelReason = before.CancelReason;
+      }
+    });
+
+    this.controller.On('AfterNodeReparent', (args) => {
+      this.syncingFromController = true;
+      try {
+        this.nodes = this.nodes.map((n) =>
+          idsMatch(n.ID, args.NodeId) ? { ...n, ParentID: args.NextParentId } : n,
+        );
+        this.nodeInputMap.clear();
+        for (const n of this.nodes) this.nodeInputMap.set(n.ID, n);
+        this.mirrorControllerLayout();
+        const rendered = this.findRenderedNode(args.NodeId) ?? this.buildFallbackRenderedNode(args.NodeId);
+        const newParent = args.NextParentId ? this.findRenderedNode(args.NextParentId) : null;
+        if (rendered) {
+          this.AfterNodeReparent.emit(
+            new AfterNodeReparentEventArgs(this, rendered, args.PreviousParentId, args.NextParentId, newParent),
+          );
+        }
+      } finally {
+        this.syncingFromController = false;
+      }
+      this.cdr.markForCheck();
+    });
+  }
+
+  private attachHostListeners(hostEl: HTMLElement): void {
+    const onClick = (ev: Event): void => {
+      if (!(ev instanceof MouseEvent)) return;
+      const card = (ev.target as Element | null)?.closest<HTMLElement>('[data-node-id]');
+      const nodeId = card?.getAttribute('data-node-id');
+      if (!nodeId) return;
+      const rendered = this.findRenderedNode(nodeId);
+      if (rendered) {
+        this.NodeClick.emit(new HierarchyNodeInteractionEventArgs(this, rendered, ev));
+      }
+    };
+    const onDblClick = (ev: Event): void => {
+      if (!(ev instanceof MouseEvent)) return;
+      const card = (ev.target as Element | null)?.closest<HTMLElement>('[data-node-id]');
+      const nodeId = card?.getAttribute('data-node-id');
+      if (!nodeId) return;
+      const rendered = this.findRenderedNode(nodeId);
+      if (rendered) {
+        this.NodeDoubleClick.emit(new HierarchyNodeInteractionEventArgs(this, rendered, ev));
+      }
+    };
+    const onKeyDown = (ev: Event): void => {
+      if (ev instanceof KeyboardEvent) {
+        this.OnKeyDown(ev);
+      }
+    };
+
+    hostEl.addEventListener('click', onClick);
+    hostEl.addEventListener('dblclick', onDblClick);
+    hostEl.addEventListener('keydown', onKeyDown);
+
+    this.hostCleanups.push(
+      () => hostEl.removeEventListener('click', onClick),
+      () => hostEl.removeEventListener('dblclick', onDblClick),
+      () => hostEl.removeEventListener('keydown', onKeyDown),
+    );
+  }
+
+  private mirrorControllerLayout(): void {
+    const layout = this.controller?.Layout;
+    if (!layout) {
+      this.RenderedNodes = [];
+      this.RenderedLinks = [];
+      this.MatchingNodeCount = 0;
       return;
     }
-    this.handleNavigationKey(event);
+    const matchedIds = new Set(layout.Nodes.filter((n) => n.IsMatched || n.IsOnMatchPath).map((n) => n.ID));
+    this.RenderedNodes = layout.Nodes.map((n) => this.toRenderedNode(n));
+    this.RenderedLinks = layout.Links.map((link) => this.toCanvasLink(link, matchedIds));
+    this.MatchingNodeCount = layout.MatchedNodeIds.length;
   }
 
-  // ---- Private Helpers ----
-
-  private handleKeyboardMoveKey(event: KeyboardEvent): void {
-    const count = this.KeyboardMoveCandidateIds.length;
-    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-      event.preventDefault();
-      this.KeyboardMoveCandidateIndex = (this.KeyboardMoveCandidateIndex + 1) % count;
-      this.announce(`Target parent: ${this.GetMoveTargetLabel(this.KeyboardMoveCandidateIds[this.KeyboardMoveCandidateIndex])}.`);
-    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-      event.preventDefault();
-      this.KeyboardMoveCandidateIndex = (this.KeyboardMoveCandidateIndex - 1 + count) % count;
-      this.announce(`Target parent: ${this.GetMoveTargetLabel(this.KeyboardMoveCandidateIds[this.KeyboardMoveCandidateIndex])}.`);
-    } else if (event.key === 'Enter') {
-      event.preventDefault();
-      const src = this.KeyboardMoveSourceId!;
-      const dest = this.KeyboardMoveCandidateIds[this.KeyboardMoveCandidateIndex] ?? null;
-      this.KeyboardMoveSourceId = null;
-      this.KeyboardMoveCandidateIds = [];
-      this.ReparentNode(src, dest);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      this.CancelKeyboardMove();
-    }
-    this.cdr.markForCheck();
-  }
-
-  private handleNavigationKey(event: KeyboardEvent): void {
-    const visible = this.RenderedNodes;
-    const currentIndex = this._selectedNodeId ? visible.findIndex((n) => idsEqual(n.ID, this._selectedNodeId)) : -1;
-    switch (event.key) {
-      case '+':
-      case '=':
-        event.preventDefault();
-        this.ZoomIn();
-        break;
-      case '-':
-        event.preventDefault();
-        this.ZoomOut();
-        break;
-      case '0':
-        event.preventDefault();
-        this.ResetViewport();
-        break;
-      case 'ArrowDown':
-      case 'ArrowRight':
-        if (visible.length > 0) {
-          event.preventDefault();
-          const next = visible[(currentIndex + 1) % visible.length];
-          this.selectNode(next, false);
-        }
-        break;
-      case 'ArrowUp':
-      case 'ArrowLeft':
-        if (visible.length > 0) {
-          event.preventDefault();
-          const prev = visible[(currentIndex - 1 + visible.length) % visible.length];
-          this.selectNode(prev, false);
-        }
-        break;
-      case 'e':
-        if (this.SelectedNode && this.SelectedNode.DirectChildCount > 0) {
-          event.preventDefault();
-          this.ExpandNode(this.SelectedNode.ID);
-        }
-        break;
-      case 'c':
-        if (this.SelectedNode && this.SelectedNode.DirectChildCount > 0) {
-          event.preventDefault();
-          this.CollapseNode(this.SelectedNode.ID);
-        }
-        break;
-      case 'f':
-        if (this.SelectedNode) {
-          event.preventDefault();
-          this.SetFocusRoot(this.SelectedNode.ID);
-        }
-        break;
-      case 'm':
-        if (this.SelectedNode && this.AllowDragDropReparent) {
-          event.preventDefault();
-          this.StartKeyboardMove(this.SelectedNode.ID);
-        }
-        break;
-      case 'Escape':
-        if (this.ShowDetailsDrawer) {
-          event.preventDefault();
-          this.CloseDetailsDrawer();
-        } else if (this._focusNodeId) {
-          event.preventDefault();
-          this.ResetFocus();
-        }
-        break;
-    }
-  }
-
-  private selectNode(node: HierarchyCanvasRenderedNode<TData>, openDrawer: boolean): void {
-    const before = new BeforeHierarchyNodeSelectEventArgs(this, node);
-    this.BeforeNodeSelect.emit(before);
-    if (before.Cancel) return;
-    this._selectedNodeId = node.ID;
-    this.ShowDetailsDrawer = openDrawer;
-    this.rebuildLayout();
-    const updated = this.RenderedNodes.find((n) => idsEqual(n.ID, node.ID)) ?? node;
-    this.SelectedNode = updated;
-    this.AfterNodeSelect.emit(new AfterHierarchyNodeSelectEventArgs(this, updated));
-    this.announce(`Selected ${node.Name}.`);
-    this.cdr.markForCheck();
-  }
-
-  private rebuildLayout(): void {
-    const result = HierarchyLayoutEngine.BuildLayout(this._nodes, {
-      Orientation: this._orientation,
-      NodeWidth: this.NodeWidth,
-      NodeHeight: this.NodeHeight,
-      SiblingSpacing: this.SiblingSpacing,
-      LevelSpacing: this.LevelSpacing,
-      RadialStepPx: this.RadialStepPx,
-      CollapsedNodeIds: this.collapsedIds,
-      InitialExpandDepth: 0,
-      FocusNodeId: this._focusNodeId,
-      SearchQuery: this.SearchQuery,
-    });
-
-    this.MatchingNodeCount = result.MatchedNodeIds.length;
-    this.RenderedNodes = result.Nodes.map((n) => {
-      const original = this.dataMap.get(n.ID);
-      return {
-        ID: n.ID,
-        Name: n.Name,
-        ParentID: n.ParentKey,
-        Subtitle: n.Subtitle,
-        Icon: n.Icon ?? this.DefaultIcon,
-        Color: n.Color ?? this.DefaultColor,
-        X: n.X,
-        Y: n.Y,
-        Depth: n.Depth,
-        DirectChildCount: n.DirectChildCount,
-        TotalDescendantCount: n.TotalDescendantCount,
-        IsExpanded: n.IsExpanded,
-        IsSelected: idsEqual(n.ID, this._selectedNodeId),
-        IsMatched: n.IsMatched,
-        IsOnMatchPath: n.IsOnMatchPath,
-        IsFocusRoot: idsEqual(n.ID, this._focusNodeId),
-        Data: original?.Data,
-      };
-    });
-
-    const pathIds = new Set(result.Nodes.filter((n) => n.IsOnMatchPath).map((n) => n.ID));
-    this.RenderedLinks = result.Links.map((link) => ({
+  private toCanvasLink(link: PositionedHierarchyLink, matchedIds: ReadonlySet<string>): HierarchyCanvasLink {
+    return {
       Key: `${link.ParentID}->${link.ChildID}`,
       ParentID: link.ParentID,
       ChildID: link.ChildID,
-      PathData: this.buildLinkPath(link),
-      IsOnMatchPath: pathIds.has(link.ParentID) && pathIds.has(link.ChildID),
-    }));
-
-    this.SelectedNode = this._selectedNodeId
-      ? this.RenderedNodes.find((n) => idsEqual(n.ID, this._selectedNodeId)) ?? null
-      : null;
-    this.FocusedRootNode = this._focusNodeId
-      ? this.RenderedNodes.find((n) => idsEqual(n.ID, this._focusNodeId)) ?? null
-      : null;
+      PathData: `M ${link.X1} ${link.Y1} L ${link.X2} ${link.Y2}`,
+      IsOnMatchPath: matchedIds.has(link.ParentID) && matchedIds.has(link.ChildID),
+    };
   }
 
-  private buildLinkPath(link: PositionedHierarchyLink): string {
-    if (this._orientation === 'left-to-right') {
-      const sx = link.X1 + this.NodeWidth;
-      const sy = link.Y1 + this.NodeHeight / 2;
-      const tx = link.X2;
-      const ty = link.Y2 + this.NodeHeight / 2;
-      const mx = (sx + tx) / 2;
-      return `M ${sx} ${sy} C ${mx} ${sy}, ${mx} ${ty}, ${tx} ${ty}`;
-    }
-    if (this._orientation === 'radial') {
-      const sx = link.X1 + this.NodeWidth / 2;
-      const sy = link.Y1 + this.NodeHeight / 2;
-      const tx = link.X2 + this.NodeWidth / 2;
-      const ty = link.Y2 + this.NodeHeight / 2;
-      return `M ${sx} ${sy} L ${tx} ${ty}`;
-    }
-    const sx = link.X1 + this.NodeWidth / 2;
-    const sy = link.Y1 + this.NodeHeight;
-    const tx = link.X2 + this.NodeWidth / 2;
-    const ty = link.Y2;
-    const my = (sy + ty) / 2;
-    return `M ${sx} ${sy} C ${sx} ${my}, ${tx} ${my}, ${tx} ${ty}`;
+  private toRenderedNode(pos: PositionedHierarchyNode): HierarchyCanvasRenderedNode<TData> {
+    const input = this.nodeInputMap.get(pos.ID);
+    return {
+      ID: pos.ID,
+      Name: pos.Name,
+      ParentID: pos.ParentKey,
+      Subtitle: input?.Subtitle ?? pos.Subtitle,
+      Icon: input?.Icon ?? pos.Icon ?? this.defaultIcon,
+      Color: input?.Color ?? pos.Color ?? this.defaultColor,
+      X: pos.X,
+      Y: pos.Y,
+      Depth: pos.Depth,
+      DirectChildCount: pos.DirectChildCount,
+      TotalDescendantCount: pos.TotalDescendantCount,
+      IsExpanded: pos.IsExpanded,
+      IsSelected: this.selectedNodeId !== null && idsMatch(this.selectedNodeId, pos.ID),
+      IsMatched: pos.IsMatched,
+      IsOnMatchPath: pos.IsOnMatchPath,
+      IsFocusRoot: this.focusNodeId !== null && idsMatch(this.focusNodeId, pos.ID),
+      Data: input?.Data,
+    };
   }
 
-  private seedInitialExpandIfNeeded(): void {
-    if (this.initialExpandSeeded || this._nodes.length === 0) return;
-    this.initialExpandSeeded = true;
-    if (this.InitialExpandDepth <= 0) return;
-    const fullLayout = HierarchyLayoutEngine.BuildLayout(this._nodes, {
-      FocusNodeId: this._focusNodeId,
-      InitialExpandDepth: 0,
-    });
-    for (const n of fullLayout.Nodes) {
-      if (n.Depth >= this.InitialExpandDepth && n.DirectChildCount > 0) {
+  private findRenderedNode(nodeId: string): HierarchyCanvasRenderedNode<TData> | null {
+    return this.RenderedNodes.find((n) => idsMatch(n.ID, nodeId)) ?? null;
+  }
+
+  private buildFallbackRenderedNode(nodeId: string): HierarchyCanvasRenderedNode<TData> | null {
+    const input = this.nodes.find((n) => idsMatch(n.ID, nodeId));
+    if (!input) return null;
+    return {
+      ID: input.ID,
+      Name: input.Name,
+      ParentID: input.ParentID ?? null,
+      Subtitle: input.Subtitle,
+      Icon: input.Icon ?? this.defaultIcon,
+      Color: input.Color ?? this.defaultColor,
+      X: 0,
+      Y: 0,
+      Depth: 0,
+      DirectChildCount: 0,
+      TotalDescendantCount: 0,
+      IsExpanded: !this.collapsedIds.has(input.ID),
+      IsSelected: this.selectedNodeId !== null && idsMatch(this.selectedNodeId, input.ID),
+      IsMatched: false,
+      IsOnMatchPath: false,
+      IsFocusRoot: this.focusNodeId !== null && idsMatch(this.focusNodeId, input.ID),
+      Data: input.Data,
+    };
+  }
+
+  private seedCollapsedIdsFromInitialDepth(): void {
+    this.hasSeededInitialExpandDepth = true;
+    const layout = HierarchyLayoutEngine.BuildLayout(
+      this.nodes.map((n) => ({
+        ID: n.ID,
+        Name: n.Name,
+        ParentID: n.ParentID,
+      })),
+      {
+        Orientation: this.orientation,
+        NodeWidth: this.nodeWidth,
+        NodeHeight: this.nodeHeight,
+      },
+    );
+    this.collapsedIds.clear();
+    for (const n of layout.Nodes) {
+      if (n.Depth >= this.initialExpandDepth && n.DirectChildCount > 0) {
         this.collapsedIds.add(n.ID);
       }
     }
-    if (this._selectedNodeId) {
-      this.expandAncestorsForNode(this._selectedNodeId);
-    }
   }
 
-  private maybeInitialAutoFit(): void {
-    if (this.hasInitialAutoFit || !this.viewInitialized || this.RenderedNodes.length === 0) return;
-    this.hasInitialAutoFit = true;
-    this.fitToView(false, this.hasExplicitZoom);
-  }
-
-  private fitToView(emit: boolean, preserveZoom: boolean): void {
-    if (this.RenderedNodes.length === 0) return;
-    const bounds = this.computeVisualBounds();
-    const { Width, Height } = this.getViewportSize();
-    let scale: number;
-    if (preserveZoom) {
-      scale = this._zoomLevel;
+  private applyInitialFit(): void {
+    this.hasCompletedInitialFit = true;
+    if (this.hasExplicitZoomInput) {
+      this.fitViewport(false, this.zoomLevel);
     } else {
-      const availW = Math.max(Width - FIT_PADDING_PX * 2, 100);
-      const availH = Math.max(Height - FIT_PADDING_PX * 2, 100);
-      const treeW = Math.max(bounds.MaxX - bounds.MinX, 1);
-      const treeH = Math.max(bounds.MaxY - bounds.MinY, 1);
-      scale = this.clampZoom(Math.min(availW / treeW, availH / treeH, 1.05));
-      this._zoomLevel = scale;
-    }
-    const centerX = (bounds.MinX + bounds.MaxX) / 2;
-    const centerY = (bounds.MinY + bounds.MaxY) / 2;
-    this.panX = Width / 2 - centerX * scale;
-    this.panY = Height / 2 - centerY * scale;
-    this.updateTransformString();
-    if (emit) this.ZoomChange.emit(scale);
-    this.cdr.markForCheck();
-  }
-
-  private applyActiveAutoFocus(): void {
-    if (this.autoFocusApplied || !this.AutoRootFocus || !this._selectedNodeId || this._focusNodeId) return;
-    const roots = this._nodes.filter((n) => !n.ParentID || !this.dataMap.has(n.ParentID));
-    if (roots.length <= 1) return;
-    const ancestors = HierarchyLayoutEngine.GetAncestorPath(this._nodes, this._selectedNodeId);
-    if (ancestors.length > 0) {
-      this._focusNodeId = ancestors[0];
-      this.autoFocusApplied = true;
+      this.fitViewport(false);
     }
   }
 
-  private expandAncestorsForNode(nodeId: string): void {
-    const ancestors = HierarchyLayoutEngine.GetAncestorPath(this._nodes, nodeId);
-    for (const ancId of ancestors) this.collapsedIds.delete(ancId);
+  private applySavedTransformIfInitialized(): void {
+    if (this.hasCompletedInitialFit) {
+      this.updateCanvasTransform(this.panX, this.panY, this.zoomLevel);
+    }
   }
 
-  private isDescendant(potentialAncestorId: string, candidateId: string): boolean {
-    const ancestors = HierarchyLayoutEngine.GetAncestorPath(this._nodes, candidateId);
-    return ancestors.includes(potentialAncestorId);
-  }
+  private fitViewport(emitZoom: boolean, preserveScale?: number): void {
+    const layout = this.controller?.Layout;
+    if (!layout || layout.Nodes.length === 0) return;
 
-  private computeVisualBounds(): { MinX: number; MinY: number; MaxX: number; MaxY: number } {
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const n of this.RenderedNodes) {
+    for (const n of layout.Nodes) {
       if (n.X < minX) minX = n.X;
       if (n.Y < minY) minY = n.Y;
-      if (n.X + this.NodeWidth > maxX) maxX = n.X + this.NodeWidth;
-      if (n.Y + this.NodeHeight > maxY) maxY = n.Y + this.NodeHeight;
+      if (n.X + this.nodeWidth > maxX) maxX = n.X + this.nodeWidth;
+      if (n.Y + this.nodeHeight > maxY) maxY = n.Y + this.nodeHeight;
     }
-    return { MinX: minX, MinY: minY, MaxX: maxX, MaxY: maxY };
+
+    const { Width, Height } = this.getViewportSize();
+    const availW = Math.max(120, Width - FIT_PADDING_PX * 2);
+    const availH = Math.max(120, Height - FIT_PADDING_PX * 2);
+    const treeW = Math.max(1, maxX - minX);
+    const treeH = Math.max(1, maxY - minY);
+    const computedScale = Math.max(MIN_ZOOM, Math.min(MAX_AUTO_FIT_ZOOM, Math.min(availW / treeW, availH / treeH)));
+    const scale = preserveScale !== undefined ? Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, preserveScale)) : computedScale;
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+
+    this.zoomLevel = scale;
+    this.panX = Width / 2 - centerX * scale;
+    this.panY = Height / 2 - centerY * scale;
+    this.updateCanvasTransform(this.panX, this.panY, scale);
+    if (emitZoom) {
+      this.ZoomChange.emit(scale);
+    }
+  }
+
+  private updateCanvasTransform(x: number, y: number, scale: number): void {
+    this.CanvasTransform = `translate(${x.toFixed(1)}, ${y.toFixed(1)}) scale(${scale.toFixed(3)})`;
+    const layer = this.l1HostRef?.nativeElement.querySelector<SVGGElement>('g.mj-hc-zoom-layer');
+    layer?.setAttribute('transform', this.CanvasTransform);
   }
 
   private getViewportSize(): { Width: number; Height: number } {
-    const el = this.canvasContainer?.nativeElement;
-    const rect = el?.getBoundingClientRect();
+    const host = this.l1HostRef?.nativeElement.querySelector<HTMLElement>('.mj-hc-canvas-container');
+    const rect = host?.getBoundingClientRect?.();
     return {
-      Width: rect && rect.width > 50 ? rect.width : el?.clientWidth || FALLBACK_VIEWPORT_W,
-      Height: rect && rect.height > 50 ? rect.height : el?.clientHeight || FALLBACK_VIEWPORT_H,
+      Width: rect && rect.width > 50 ? rect.width : host?.clientWidth || FALLBACK_VIEWPORT_WIDTH,
+      Height: rect && rect.height > 50 ? rect.height : host?.clientHeight || FALLBACK_VIEWPORT_HEIGHT,
     };
   }
 
-  private clampZoom(scale: number): number {
-    return Math.max(MIN_ZOOM_SCALE, Math.min(MAX_ZOOM_SCALE, scale));
+  private mountTemplate<TCtx>(
+    container: HTMLElement,
+    template: TemplateRef<TCtx>,
+    context: TCtx,
+  ): void {
+    const view = this.vcr.createEmbeddedView(template, context);
+    view.detectChanges();
+    for (const rootNode of view.rootNodes) {
+      container.appendChild(rootNode as Node);
+    }
+    this.embeddedViews.push(view);
   }
 
-  private updateTransformString(): void {
-    this.CanvasTransform = `translate(${this.panX.toFixed(1)}, ${this.panY.toFixed(1)}) scale(${this._zoomLevel.toFixed(3)})`;
-  }
-
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
+  private clearEmbeddedViews(): void {
+    for (const view of this.embeddedViews) {
+      view.destroy();
+    }
+    this.embeddedViews.length = 0;
   }
 }

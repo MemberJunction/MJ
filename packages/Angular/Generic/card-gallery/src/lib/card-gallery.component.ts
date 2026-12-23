@@ -1,17 +1,19 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
   ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
   Input,
-  OnInit,
+  OnDestroy,
   Output,
   TemplateRef,
-  ViewEncapsulation,
+  ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
 import {
   CardTemplateEngine,
   FieldFormatterEngine,
@@ -22,6 +24,11 @@ import {
   type IDatasetSchema,
 } from '@memberjunction/display-core';
 import {
+  MJCardGalleryController,
+  type CardSlotHooks,
+  type DisplayExportFormat,
+} from '@memberjunction/display-core/dom';
+import {
   AfterCardActionEventArgs,
   AfterCardOpenEventArgs,
   AfterCardSelectEventArgs,
@@ -31,30 +38,39 @@ import {
 } from './card-gallery.events';
 import type {
   CardGalleryFieldVM,
-  CardGalleryGroupVM,
   CardGalleryItemVM,
   CardGallerySelectionMode,
   CardGalleryState,
   CardGalleryTemplateContext,
 } from './card-gallery.types';
 
+const SYNTHETIC_CARD_KEY_FIELD = '__mjNgCardKey';
+
 /**
- * Pure L1A standalone Angular card gallery wrapping {@link CardTemplateEngine}
- * and {@link FieldFormatterEngine} from `@memberjunction/display-core`.
- * Zero MemberJunction core dependencies.
+ * Pure L1A standalone Angular card gallery — thin containment shell over
+ * `@memberjunction/display-core/dom` {@link MJCardGalleryController}.
+ * Zero recreated card rendering, zero duplicated widget CSS, zero MJ runtime deps.
  */
 @Component({
   standalone: true,
   selector: 'mj-card-gallery',
-  imports: [NgTemplateOutlet],
   templateUrl: './card-gallery.component.html',
   styleUrls: ['./card-gallery.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  encapsulation: ViewEncapsulation.None,
 })
-export class MJCardGalleryComponent implements OnInit {
+export class MJCardGalleryComponent implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
-  private readonly elementRef = inject(ElementRef<HTMLElement>);
+  private readonly viewContainerRef = inject(ViewContainerRef);
+
+  @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
+
+  private controller: MJCardGalleryController | null = null;
+  private readonly chromeSlotViews: EmbeddedViewRef<unknown>[] = [];
+  private readonly contentSlotViews = new Map<HTMLElement, EmbeddedViewRef<unknown>>();
+  private isMounted = false;
+  private recordByKey = new Map<string, DisplayRecord>();
+  private flatItemsCache: CardGalleryItemVM[] = [];
+  private lastSelectionEmitKey = '';
 
   private records: DisplayRecord[] = [];
   private schema: IDatasetSchema | null = null;
@@ -66,20 +82,27 @@ export class MJCardGalleryComponent implements OnInit {
   private groupByField: string | null = null;
   private searchText = '';
   private selectionMode: CardGallerySelectionMode = 'single';
-  private selectedKeys = new Set<string>();
+  private selectedKeys: string[] = [];
   private focusedKey: string | null = null;
+  private showToolbar = false;
+  private showAvatar = true;
+  private loading = false;
+  private ariaLabel = 'Card gallery';
+  private emptyMessage = 'No cards to display.';
 
-  public EffectiveTemplate: CardTemplate | null = null;
-  public Groups: CardGalleryGroupVM[] = [];
-  public FlatItems: CardGalleryItemVM[] = [];
-  public LiveAnnouncement = '';
+  private cardHeaderTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
+  private cardBodyTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
+  private cardBadgeTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
+  private cardFooterTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
+  private toolbarTemplate: TemplateRef<unknown> | null = null;
+  private emptyStateTemplate: TemplateRef<unknown> | null = null;
 
-  // ── Inputs (strict PascalCase) ─────────────────────────────────────────────
+  // ── Inputs (strict PascalCase, setter-driven) ───────────
 
   @Input()
   public set Records(value: DisplayRecord[] | null | undefined) {
     this.records = value ? [...value] : [];
-    this.rebuild();
+    this.rebuildFlatCacheAndSync();
   }
   public get Records(): DisplayRecord[] {
     return this.records;
@@ -88,7 +111,7 @@ export class MJCardGalleryComponent implements OnInit {
   @Input()
   public set Schema(value: IDatasetSchema | null | undefined) {
     this.schema = value ?? null;
-    this.rebuild();
+    this.rebuildFlatCacheAndSync();
   }
   public get Schema(): IDatasetSchema | null {
     return this.schema;
@@ -96,18 +119,19 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set RowKeyField(value: string) {
-    this.rowKeyField = value || 'ID';
-    this.rebuild();
+    const next = value || 'ID';
+    if (next === this.rowKeyField) return;
+    this.rowKeyField = next;
+    this.rebuildFlatCacheAndSync();
   }
   public get RowKeyField(): string {
     return this.rowKeyField;
   }
 
-  /** Optional callback deriving a stable key from a record and its index in `Records`. */
   @Input()
   public set GetRowKey(value: ((record: DisplayRecord, index: number) => string) | null | undefined) {
     this.getRowKey = value ?? null;
-    this.rebuild();
+    this.rebuildFlatCacheAndSync();
   }
   public get GetRowKey(): ((record: DisplayRecord, index: number) => string) | null {
     return this.getRowKey;
@@ -116,7 +140,7 @@ export class MJCardGalleryComponent implements OnInit {
   @Input()
   public set CardTemplate(value: CardTemplate | null | undefined) {
     this.customTemplate = value ?? null;
-    this.rebuild();
+    this.rebuildFlatCacheAndSync();
   }
   public get CardTemplate(): CardTemplate | null {
     return this.customTemplate;
@@ -128,9 +152,13 @@ export class MJCardGalleryComponent implements OnInit {
     if (value?.layout) this.layout = value.layout;
     if (value?.groupByField !== undefined) this.groupByField = value.groupByField;
     if (value?.enableMultiSelect !== undefined) {
-      this.selectionMode = value.enableMultiSelect ? 'multiple' : this.selectionMode === 'none' ? 'none' : 'single';
+      this.selectionMode = value.enableMultiSelect
+        ? 'multiple'
+        : this.selectionMode === 'none'
+          ? 'none'
+          : 'single';
     }
-    this.rebuild();
+    this.rebuildFlatCacheAndSync();
   }
   public get Config(): CardsViewConfigSpec | null {
     return this.config;
@@ -138,8 +166,9 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set Layout(value: CardsLayoutMode) {
+    if (value === this.layout) return;
     this.layout = value;
-    this.cdr.markForCheck();
+    this.syncController();
   }
   public get Layout(): CardsLayoutMode {
     return this.layout;
@@ -147,8 +176,10 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set GroupByField(value: string | null | undefined) {
-    this.groupByField = value ?? null;
-    this.rebuild();
+    const next = value ?? null;
+    if (next === this.groupByField) return;
+    this.groupByField = next;
+    this.rebuildFlatCacheAndSync();
   }
   public get GroupByField(): string | null {
     return this.groupByField;
@@ -156,8 +187,10 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set SearchText(value: string) {
-    this.searchText = value ?? '';
-    this.rebuild();
+    const next = value ?? '';
+    if (next === this.searchText) return;
+    this.searchText = next;
+    this.rebuildFlatCacheAndSync();
   }
   public get SearchText(): string {
     return this.searchText;
@@ -165,8 +198,9 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set SelectionMode(value: CardGallerySelectionMode) {
+    if (value === this.selectionMode) return;
     this.selectionMode = value;
-    this.cdr.markForCheck();
+    this.syncController();
   }
   public get SelectionMode(): CardGallerySelectionMode {
     return this.selectionMode;
@@ -174,27 +208,127 @@ export class MJCardGalleryComponent implements OnInit {
 
   @Input()
   public set SelectedKeys(value: string[] | null | undefined) {
-    this.selectedKeys = new Set(value ?? []);
-    this.syncSelectionFlags();
+    this.selectedKeys = value ? [...value] : [];
+    if (this.controller) {
+      this.controller.SelectItems(this.selectedKeys);
+    }
+    this.syncSelectedFlags();
   }
   public get SelectedKeys(): string[] {
-    return Array.from(this.selectedKeys);
+    return this.controller ? [...this.controller.SelectedKeys] : [...this.selectedKeys];
   }
 
-  @Input() public ShowToolbar = false;
-  @Input() public ShowAvatar = true;
-  @Input() public Loading = false;
-  @Input() public AriaLabel = 'Card gallery';
-  @Input() public EmptyMessage = 'No cards to display.';
+  @Input()
+  public set ShowToolbar(value: boolean) {
+    if (value === this.showToolbar) return;
+    this.showToolbar = value;
+    this.syncController();
+  }
+  public get ShowToolbar(): boolean {
+    return this.showToolbar;
+  }
 
-  // ── Custom TemplateRef Slots ───────────────────────────────────────────────
+  @Input()
+  public set ShowAvatar(value: boolean) {
+    if (value === this.showAvatar) return;
+    this.showAvatar = value;
+    this.syncController();
+  }
+  public get ShowAvatar(): boolean {
+    return this.showAvatar;
+  }
 
-  @Input() public CardHeaderTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
-  @Input() public CardBodyTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
-  @Input() public CardBadgeTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
-  @Input() public CardFooterTemplate: TemplateRef<CardGalleryTemplateContext> | null = null;
-  @Input() public ToolbarTemplate: TemplateRef<unknown> | null = null;
-  @Input() public EmptyStateTemplate: TemplateRef<unknown> | null = null;
+  @Input()
+  public set Loading(value: boolean) {
+    if (value === this.loading) return;
+    this.loading = value;
+    this.cdr.markForCheck();
+  }
+  public get Loading(): boolean {
+    return this.loading;
+  }
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Card gallery';
+    if (next === this.ariaLabel) return;
+    this.ariaLabel = next;
+    this.syncController();
+  }
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+
+  @Input()
+  public set EmptyMessage(value: string) {
+    const next = value ?? 'No cards to display.';
+    if (next === this.emptyMessage) return;
+    this.emptyMessage = next;
+    this.syncController();
+  }
+  public get EmptyMessage(): string {
+    return this.emptyMessage;
+  }
+
+  @Input()
+  public set CardHeaderTemplate(value: TemplateRef<CardGalleryTemplateContext> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.cardHeaderTemplate);
+    this.cardHeaderTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get CardHeaderTemplate(): TemplateRef<CardGalleryTemplateContext> | null {
+    return this.cardHeaderTemplate;
+  }
+
+  @Input()
+  public set CardBodyTemplate(value: TemplateRef<CardGalleryTemplateContext> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.cardBodyTemplate);
+    this.cardBodyTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get CardBodyTemplate(): TemplateRef<CardGalleryTemplateContext> | null {
+    return this.cardBodyTemplate;
+  }
+
+  @Input()
+  public set CardBadgeTemplate(value: TemplateRef<CardGalleryTemplateContext> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.cardBadgeTemplate);
+    this.cardBadgeTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get CardBadgeTemplate(): TemplateRef<CardGalleryTemplateContext> | null {
+    return this.cardBadgeTemplate;
+  }
+
+  @Input()
+  public set CardFooterTemplate(value: TemplateRef<CardGalleryTemplateContext> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.cardFooterTemplate);
+    this.cardFooterTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get CardFooterTemplate(): TemplateRef<CardGalleryTemplateContext> | null {
+    return this.cardFooterTemplate;
+  }
+
+  @Input()
+  public set ToolbarTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.toolbarTemplate);
+    this.toolbarTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get ToolbarTemplate(): TemplateRef<unknown> | null {
+    return this.toolbarTemplate;
+  }
+
+  @Input()
+  public set EmptyStateTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.emptyStateTemplate);
+    this.emptyStateTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get EmptyStateTemplate(): TemplateRef<unknown> | null {
+    return this.emptyStateTemplate;
+  }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -207,6 +341,22 @@ export class MJCardGalleryComponent implements OnInit {
   @Output() public readonly SelectionChanged = new EventEmitter<string[]>();
   @Output() public readonly CardCountChanged = new EventEmitter<number>();
 
+  // ── Public Getters ─────────────────────────────────────────────────────────
+
+  /** Contained L1 vanilla DOM controller instance (available after view init). */
+  public get Controller(): MJCardGalleryController | null {
+    return this.controller;
+  }
+
+  public get EffectiveTemplate(): CardTemplate | null {
+    const base = this.customTemplate ?? CardTemplateEngine.GenerateTemplate(this.schema);
+    return CardTemplateEngine.ApplyRoleConfig(this.schema, base, this.buildConfig());
+  }
+
+  public get FlatItems(): CardGalleryItemVM[] {
+    return this.flatItemsCache;
+  }
+
   public get IsSelectable(): boolean {
     return this.selectionMode !== 'none';
   }
@@ -215,307 +365,493 @@ export class MJCardGalleryComponent implements OnInit {
     return this.selectionMode === 'multiple';
   }
 
-  public ngOnInit(): void {
-    this.rebuild();
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
+
+  public ngAfterViewInit(): void {
+    this.rebuildFlatCache();
+    this.mountController();
   }
 
-  // ── Imperative Public API ──────────────────────────────────────────────────
+  public ngOnDestroy(): void {
+    this.destroyController();
+  }
+
+  // ── Imperative Public API (100% delegated to contained MJCardGalleryController)
 
   public Refresh(): void {
-    this.rebuild();
+    this.rebuildFlatCache();
+    this.controller?.Refresh();
   }
 
-  /** Selects or toggles a card by key, honoring synchronous `BeforeCardSelect` cancellation. */
   public SelectCard(key: string, additive: boolean = false): boolean {
     if (!this.IsSelectable) return false;
-    const item = this.FlatItems.find((c) => c.Key === key);
-    if (!item) return false;
+    const record = this.recordByKey.get(key);
+    if (!record) return false;
     const useAdditive = additive && this.selectionMode === 'multiple';
-    const nextSelected = useAdditive ? !this.selectedKeys.has(key) : true;
+    const current = new Set(this.SelectedKeys);
+    const nextSelected = useAdditive ? !current.has(key) : true;
 
-    const beforeArgs = new BeforeCardSelectEventArgs(this, key, item.Record, useAdditive, nextSelected);
+    const beforeArgs = new BeforeCardSelectEventArgs(this, key, record, useAdditive, nextSelected);
     this.BeforeCardSelect.emit(beforeArgs);
-    if (beforeArgs.Cancel) {
-      this.announce(`Selection canceled for ${item.Title}`);
-      return false;
-    }
+    if (beforeArgs.Cancel) return false;
 
     if (useAdditive) {
-      if (nextSelected) {
-        this.selectedKeys.add(key);
-      } else {
-        this.selectedKeys.delete(key);
-      }
+      if (nextSelected) current.add(key);
+      else current.delete(key);
     } else {
-      this.selectedKeys = new Set([key]);
+      current.clear();
+      current.add(key);
     }
+    const nextKeys = Array.from(current);
+    this.selectedKeys = nextKeys;
     this.focusedKey = key;
-    this.syncSelectionFlags();
-    const list = Array.from(this.selectedKeys);
-    this.SelectionChanged.emit(list);
-    this.AfterCardSelect.emit(new AfterCardSelectEventArgs(this, key, item.Record, list));
-    this.announce(`${nextSelected ? 'Selected' : 'Deselected'} ${item.Title}. ${list.length} selected.`);
+    if (this.controller) {
+      this.controller.SelectItems(nextKeys);
+    }
+    this.syncSelectedFlags();
+    this.emitSelectionIfChanged(nextKeys);
+    this.AfterCardSelect.emit(new AfterCardSelectEventArgs(this, key, record, nextKeys));
     return true;
   }
 
   public SelectCards(keys: readonly string[]): void {
     if (!this.IsSelectable) return;
     const allowed = this.selectionMode === 'single' ? keys.slice(0, 1) : keys;
-    const valid = allowed.filter((k) => this.FlatItems.some((c) => c.Key === k));
-    this.selectedKeys = new Set(valid);
-    this.syncSelectionFlags();
-    this.SelectionChanged.emit(Array.from(this.selectedKeys));
-    this.announce(`${this.selectedKeys.size} card(s) selected`);
+    const valid = allowed.filter((k) => this.recordByKey.has(k));
+    this.selectedKeys = [...valid];
+    this.controller?.SelectItems(valid);
+    this.syncSelectedFlags();
+    this.emitSelectionIfChanged(valid);
+  }
+
+  public SelectItems(keys: readonly string[]): boolean {
+    return this.controller?.SelectItems(keys) ?? false;
   }
 
   public ClearSelection(): void {
-    this.selectedKeys.clear();
-    this.syncSelectionFlags();
-    this.SelectionChanged.emit([]);
-    this.announce('Selection cleared');
+    this.selectedKeys = [];
+    this.controller?.ClearSelection();
+    this.syncSelectedFlags();
+    this.emitSelectionIfChanged([]);
   }
 
   public OpenCard(key: string): boolean {
-    const item = this.FlatItems.find((c) => c.Key === key);
-    if (!item) return false;
-    const beforeArgs = new BeforeCardOpenEventArgs(this, key, item.Record);
+    const record = this.recordByKey.get(key);
+    if (!record) return false;
+    const beforeArgs = new BeforeCardOpenEventArgs(this, key, record);
     this.BeforeCardOpen.emit(beforeArgs);
     if (beforeArgs.Cancel) return false;
-    this.AfterCardOpen.emit(new AfterCardOpenEventArgs(this, key, item.Record));
-    this.announce(`Opened ${item.Title}`);
+    this.AfterCardOpen.emit(new AfterCardOpenEventArgs(this, key, record));
     return true;
   }
 
   public TriggerCardAction(key: string, actionName: string): boolean {
-    const item = this.FlatItems.find((c) => c.Key === key);
-    if (!item) return false;
-    const beforeArgs = new BeforeCardActionEventArgs(this, key, item.Record, actionName);
-    this.BeforeCardAction.emit(beforeArgs);
-    if (beforeArgs.Cancel) return false;
-    this.AfterCardAction.emit(new AfterCardActionEventArgs(this, key, item.Record, actionName));
-    return true;
+    return this.controller?.TriggerCardAction(key, actionName) ?? false;
   }
 
   public FocusCard(key: string): void {
     this.focusedKey = key;
-    this.cdr.markForCheck();
-    this.findCardElement(key)?.focus();
+    this.controller?.ScrollToItem(key);
   }
 
   public ScrollToCard(key: string): void {
-    this.findCardElement(key)?.scrollIntoView({ block: 'nearest' });
+    this.controller?.ScrollToItem(key);
   }
 
-  private findCardElement(key: string): HTMLElement | null {
-    const nodes = this.elementRef.nativeElement.querySelectorAll('[data-card-key]') as NodeListOf<HTMLElement>;
-    for (const node of Array.from(nodes)) {
-      if (node.getAttribute('data-card-key') === key) {
-        return node;
-      }
-    }
-    return null;
+  public Export(format: DisplayExportFormat = 'csv'): string {
+    return this.controller?.Export(format) ?? '';
   }
 
   public GetState(): CardGalleryState {
     return {
-      SelectedKeys: Array.from(this.selectedKeys),
+      SelectedKeys: this.SelectedKeys,
       SearchText: this.searchText,
       FocusedKey: this.focusedKey,
     };
   }
 
   public ApplyState(state: CardGalleryState): void {
-    this.selectedKeys = new Set(state.SelectedKeys ?? []);
+    this.selectedKeys = [...(state.SelectedKeys ?? [])];
     this.searchText = state.SearchText ?? '';
     this.focusedKey = state.FocusedKey ?? null;
-    this.rebuild();
-  }
-
-  // ── Template & Keyboard Accessibility Helpers ──────────────────────────────
-
-  public GetTabIndex(item: CardGalleryItemVM): number {
-    if (this.focusedKey) {
-      return this.focusedKey === item.Key ? 0 : -1;
+    this.rebuildFlatCacheAndSync();
+    if (this.controller) {
+      this.controller.SelectItems(this.selectedKeys);
     }
-    return item.FlatIndex === 0 ? 0 : -1;
   }
 
-  public BuildTemplateContext(item: CardGalleryItemVM): CardGalleryTemplateContext {
+  // ── Private L1 Containment Plumbing ────────────────────────────────────────
+
+  private mountController(): void {
+    const host = this.l1Host?.nativeElement;
+    if (!host) return;
+    this.destroyController();
+
+    const prepared = this.prepareRecordsForController();
+    const ctrl = new MJCardGalleryController({
+      Records: prepared.Records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      KeyField: prepared.KeyField,
+      DeniedFields: prepared.DeniedFields,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
+      SearchTerm: this.searchText,
+      Slots: this.buildSlots(),
+    });
+
+    this.wireControllerEvents(ctrl);
+    this.controller = ctrl;
+    ctrl.Mount(host);
+    if (this.selectedKeys.length > 0) {
+      ctrl.SelectItems(this.selectedKeys);
+    }
+    this.isMounted = true;
+  }
+
+  private destroyController(): void {
+    this.isMounted = false;
+    this.destroyAllSlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
+  }
+
+  private handleSlotTemplateChange(presenceChanged: boolean): void {
+    if (!this.isMounted || !this.controller) return;
+    if (presenceChanged) {
+      const snapshot = this.controller.GetState();
+      this.mountController();
+      this.controller?.ApplyState(snapshot);
+      return;
+    }
+    this.controller.Refresh();
+  }
+
+  private rebuildFlatCacheAndSync(): void {
+    this.rebuildFlatCache();
+    this.syncController();
+  }
+
+  private syncController(): void {
+    if (!this.controller || !this.isMounted) return;
+    const prepared = this.prepareRecordsForController();
+    this.controller.Update({
+      Records: prepared.Records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      KeyField: prepared.KeyField,
+      DeniedFields: prepared.DeniedFields,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
+    });
+    this.controller.SetSearchTerm(this.searchText);
+  }
+
+  private buildConfig(): CardsViewConfigSpec {
     return {
-      $implicit: item.Record,
-      Record: item.Record,
-      Item: item,
-      Template: this.EffectiveTemplate,
-      Key: item.Key,
-      Selected: item.Selected,
-      Select: (additive = false) => {
-        this.SelectCard(item.Key, additive);
-      },
-      Open: () => {
-        this.OpenCard(item.Key);
-      },
+      ...(this.config ?? {}),
+      layout: this.layout,
+      groupByField: this.groupByField,
+      enableMultiSelect: this.selectionMode === 'multiple',
     };
   }
 
-  public OnCardClick(event: MouseEvent, item: CardGalleryItemVM): void {
-    this.focusedKey = item.Key;
-    if (this.IsSelectable) {
-      this.SelectCard(item.Key, event.metaKey || event.ctrlKey || event.shiftKey);
-    }
-  }
-
-  public OnCardKeyDown(event: KeyboardEvent, item: CardGalleryItemVM): void {
-    const count = this.FlatItems.length;
-    if (count === 0) return;
-    if (event.key === ' ') {
-      event.preventDefault();
-      this.SelectCard(item.Key, this.selectionMode === 'multiple');
-      return;
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      this.OpenCard(item.Key);
-      return;
-    }
-    let nextIndex = -1;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
-      nextIndex = Math.min(count - 1, item.FlatIndex + 1);
-    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
-      nextIndex = Math.max(0, item.FlatIndex - 1);
-    } else if (event.key === 'Home') {
-      nextIndex = 0;
-    } else if (event.key === 'End') {
-      nextIndex = count - 1;
-    }
-    if (nextIndex >= 0 && nextIndex !== item.FlatIndex) {
-      event.preventDefault();
-      const target = this.FlatItems[nextIndex];
-      if (target) this.FocusCard(target.Key);
-    }
-  }
-
-  // ── Private helpers ────────────────────────────────────────────────────────
-
-  private rebuild(): void {
-    const baseTemplate = this.customTemplate ?? CardTemplateEngine.GenerateTemplate(this.schema);
-    this.EffectiveTemplate = CardTemplateEngine.ApplyRoleConfig(this.schema, baseTemplate, this.config);
-
-    const sourceIndexByRef = this.buildSourceIndexMap();
-    const filtered = this.filterRecords();
-    const rawGroups = CardTemplateEngine.GroupCardsByField(filtered, this.groupByField);
-    const flat: CardGalleryItemVM[] = [];
-    let flatIndex = 0;
-
-    this.Groups = rawGroups.map((group) => ({
-      Key: group.Key,
-      Label: group.Label,
-      Items: group.Records.map((record) => {
-        const currentFlatIndex = flatIndex++;
-        const sourceIndex = sourceIndexByRef.get(record)?.shift() ?? currentFlatIndex;
-        const vm = this.buildItemVM(record, currentFlatIndex, sourceIndex);
-        flat.push(vm);
-        return vm;
-      }),
-    }));
-    this.FlatItems = flat;
-
-    if (this.focusedKey && !flat.some((c) => c.Key === this.focusedKey)) {
-      this.focusedKey = flat[0]?.Key ?? null;
-    }
-    this.CardCountChanged.emit(flat.length);
-    this.cdr.markForCheck();
-  }
-
-  private buildSourceIndexMap(): Map<DisplayRecord, number[]> {
-    const map = new Map<DisplayRecord, number[]>();
-    this.records.forEach((record, index) => {
-      const existing = map.get(record);
-      if (existing) {
-        existing.push(index);
+  private prepareRecordsForController(): {
+    Records: DisplayRecord[];
+    KeyField: string;
+    DeniedFields: string[];
+  } {
+    const useSynthetic = Boolean(this.getRowKey);
+    const out: DisplayRecord[] = [];
+    for (const item of this.flatItemsCache) {
+      if (useSynthetic) {
+        out.push({ ...item.Record, [SYNTHETIC_CARD_KEY_FIELD]: item.Key });
       } else {
-        map.set(record, [index]);
+        out.push(item.Record);
       }
-    });
-    return map;
-  }
-
-  private resolveDefaultKey(record: DisplayRecord, flatIndex: number): string {
-    const rawKey = record[this.rowKeyField];
-    return rawKey !== null && rawKey !== undefined && String(rawKey).length > 0
-      ? String(rawKey)
-      : `card-${flatIndex}`;
-  }
-
-  private buildItemVM(record: DisplayRecord, flatIndex: number, sourceIndex: number): CardGalleryItemVM {
-    const key = this.getRowKey
-      ? this.getRowKey(record, sourceIndex)
-      : this.resolveDefaultKey(record, flatIndex);
-    const tpl = this.EffectiveTemplate;
-    const title = CardTemplateEngine.GetCombinedTitle(record, tpl) || this.fallbackTitle(record, key);
-    const subtitle = tpl?.SubtitleField ? this.stringVal(record[tpl.SubtitleField]) : '';
-    const description = tpl?.DescriptionField ? this.stringVal(record[tpl.DescriptionField]) : '';
-    const badge = tpl?.BadgeField ? this.stringVal(record[tpl.BadgeField]) : '';
-    const thumbField = tpl?.ThumbnailFields[0];
-    const thumbRaw = thumbField ? this.stringVal(record[thumbField]) : '';
-    const thumbnailUrl = thumbRaw && /^https?:|^data:image\//i.test(thumbRaw) ? thumbRaw : null;
-    const metricFormatted = this.config?.metricField
-      ? FieldFormatterEngine.FormatCompactNumber(record[this.config.metricField], this.config.metricField)
-      : '';
-    const fields: CardGalleryFieldVM[] = (tpl?.DisplayFields ?? []).map((f) => ({
-      Field: f,
-      RawValue: record[f.Name],
-      FormattedValue: FieldFormatterEngine.FormatDisplayValue(record[f.Name], {
-        Name: f.Name,
-        DataType: f.Type === 'number' ? 'number' : f.Type === 'boolean' ? 'boolean' : f.Type === 'date' ? 'date' : 'string',
-      }),
-    }));
-
+    }
     return {
+      Records: out,
+      KeyField: useSynthetic ? SYNTHETIC_CARD_KEY_FIELD : this.rowKeyField,
+      DeniedFields: useSynthetic ? [SYNTHETIC_CARD_KEY_FIELD] : [],
+    };
+  }
+
+  private rebuildFlatCache(): void {
+    const sourceIndexByRef = new Map<DisplayRecord, number[]>();
+    this.records.forEach((rec, i) => {
+      const bucket = sourceIndexByRef.get(rec);
+      if (bucket) bucket.push(i);
+      else sourceIndexByRef.set(rec, [i]);
+    });
+
+    const q = this.searchText.trim().toLowerCase();
+    const filtered = q
+      ? this.records.filter((rec) =>
+          Object.values(rec).some((val) => val !== null && val !== undefined && String(val).toLowerCase().includes(q)),
+        )
+      : this.records;
+
+    const groups = CardTemplateEngine.GroupCardsByField(filtered, this.groupByField);
+    const tpl = this.EffectiveTemplate;
+    const selectedSet = new Set(this.SelectedKeys);
+    const nextMap = new Map<string, DisplayRecord>();
+    const items: CardGalleryItemVM[] = [];
+    let flatIdx = 0;
+
+    for (const group of groups) {
+      for (const rec of group.Records) {
+        const idx = flatIdx++;
+        const srcIdx = sourceIndexByRef.get(rec)?.shift() ?? idx;
+        const rawKey = rec[this.rowKeyField];
+        const key = this.getRowKey
+          ? this.getRowKey(rec, srcIdx)
+          : rawKey !== null && rawKey !== undefined && String(rawKey).length > 0
+            ? String(rawKey)
+            : `card-${idx}`;
+        nextMap.set(key, rec);
+
+        const title =
+          CardTemplateEngine.GetCombinedTitle(rec, tpl) ||
+          String(rec['Title'] ?? rec['Name'] ?? key);
+        const fields: CardGalleryFieldVM[] = (tpl?.DisplayFields ?? []).map((f) => ({
+          Field: f,
+          RawValue: rec[f.Name],
+          FormattedValue: FieldFormatterEngine.FormatDisplayValue(rec[f.Name], {
+            Name: f.Name,
+            DataType: f.Type === 'number' ? 'number' : f.Type === 'boolean' ? 'boolean' : f.Type === 'date' ? 'date' : 'string',
+          }),
+        }));
+        items.push({
+          Key: key,
+          Record: rec,
+          Title: title,
+          Subtitle: tpl?.SubtitleField ? String(rec[tpl.SubtitleField] ?? '').trim() : '',
+          Description: tpl?.DescriptionField ? String(rec[tpl.DescriptionField] ?? '').trim() : '',
+          Badge: tpl?.BadgeField ? String(rec[tpl.BadgeField] ?? '').trim() : '',
+          Initials: CardTemplateEngine.GetInitials(title),
+          AvatarColor: CardTemplateEngine.ComputeRecordColor(key),
+          ThumbnailUrl: null,
+          MetricFormatted: this.config?.metricField
+            ? FieldFormatterEngine.FormatCompactNumber(rec[this.config.metricField], this.config.metricField)
+            : '',
+          Fields: fields,
+          Selected: selectedSet.has(key),
+          FlatIndex: idx,
+        });
+      }
+    }
+
+    this.recordByKey = nextMap;
+    this.flatItemsCache = items;
+    this.CardCountChanged.emit(items.length);
+  }
+
+  private syncSelectedFlags(): void {
+    const selectedSet = new Set(this.SelectedKeys);
+    for (const item of this.flatItemsCache) {
+      item.Selected = selectedSet.has(item.Key);
+    }
+  }
+
+  private buildSlots(): Partial<CardSlotHooks> {
+    const slots: Partial<CardSlotHooks> = {};
+    if (this.cardBodyTemplate) {
+      slots.RenderCardBody = (container: HTMLElement, record: DisplayRecord, template: CardTemplate | null) => {
+        const tpl = this.cardBodyTemplate;
+        if (!tpl) return;
+        const item = this.findItemForRecord(record);
+        this.mountContentSlot(container, tpl, this.buildTemplateContext(item, record, template));
+      };
+    }
+    if (this.cardFooterTemplate) {
+      slots.RenderCardFooter = (container: HTMLElement, record: DisplayRecord, cardKey: string) => {
+        const tpl = this.cardFooterTemplate;
+        if (!tpl) return;
+        const item = this.flatItemsCache.find((i) => i.Key === cardKey) ?? this.findItemForRecord(record);
+        this.mountContentSlot(container, tpl, this.buildTemplateContext(item, this.recordByKey.get(cardKey) ?? record, this.EffectiveTemplate));
+      };
+    }
+    if (this.toolbarTemplate) {
+      slots.RenderToolbar = (container: HTMLElement) => {
+        const tpl = this.toolbarTemplate;
+        if (tpl) this.mountChromeSlot(container, tpl, {});
+      };
+    }
+    if (this.emptyStateTemplate) {
+      slots.RenderEmpty = (container: HTMLElement) => {
+        const tpl = this.emptyStateTemplate;
+        if (tpl) this.mountContentSlot(container, tpl, {});
+      };
+    }
+    return slots;
+  }
+
+  private buildTemplateContext(
+    item: CardGalleryItemVM | undefined,
+    record: DisplayRecord,
+    template: CardTemplate | null,
+  ): CardGalleryTemplateContext {
+    const key = item?.Key ?? String(record[this.rowKeyField] ?? '');
+    const resolvedItem: CardGalleryItemVM = item ?? {
       Key: key,
       Record: record,
-      Title: title,
-      Subtitle: subtitle,
-      Description: description,
-      Badge: badge,
-      Initials: CardTemplateEngine.GetInitials(title),
-      AvatarColor: CardTemplateEngine.ComputeRecordColor(key),
-      ThumbnailUrl: thumbnailUrl,
-      MetricFormatted: metricFormatted,
-      Fields: fields,
-      Selected: this.selectedKeys.has(key),
-      FlatIndex: flatIndex,
+      Title: String(record['Name'] ?? record['Title'] ?? key),
+      Subtitle: '',
+      Description: '',
+      Badge: '',
+      Initials: '',
+      AvatarColor: '',
+      ThumbnailUrl: null,
+      MetricFormatted: '',
+      Fields: [],
+      Selected: this.SelectedKeys.includes(key),
+      FlatIndex: 0,
+    };
+    return {
+      $implicit: resolvedItem.Record,
+      Record: resolvedItem.Record,
+      Item: resolvedItem,
+      Template: template,
+      Key: key,
+      Selected: resolvedItem.Selected,
+      Select: (additive = false) => {
+        this.SelectCard(key, additive);
+      },
+      Open: () => {
+        this.OpenCard(key);
+      },
     };
   }
 
-  private filterRecords(): DisplayRecord[] {
-    const q = this.searchText.trim().toLowerCase();
-    if (!q) return this.records;
-    return this.records.filter((rec) =>
-      Object.values(rec).some((val) => val !== null && val !== undefined && String(val).toLowerCase().includes(q)),
-    );
-  }
-
-  private syncSelectionFlags(): void {
-    for (const item of this.FlatItems) {
-      item.Selected = this.selectedKeys.has(item.Key);
+  private findItemForRecord(record: DisplayRecord): CardGalleryItemVM | undefined {
+    const keyVal = record[SYNTHETIC_CARD_KEY_FIELD] ?? record[this.rowKeyField];
+    if (keyVal !== null && keyVal !== undefined) {
+      const byKey = this.flatItemsCache.find((i) => i.Key === String(keyVal));
+      if (byKey) return byKey;
     }
-    this.cdr.markForCheck();
+    return this.flatItemsCache.find((i) => i.Record === record);
   }
 
-  private fallbackTitle(record: DisplayRecord, key: string): string {
-    const candidate = record['Title'] ?? record['Name'];
-    return candidate !== null && candidate !== undefined && String(candidate).trim().length > 0
-      ? String(candidate)
-      : key;
+  private wireControllerEvents(ctrl: MJCardGalleryController): void {
+    ctrl.On('BeforeCardSelect', (ev) => {
+      if (!this.IsSelectable) {
+        ev.Cancel = true;
+        return;
+      }
+      const origRecord = this.recordByKey.get(ev.CardKey) ?? ev.Record ?? {};
+      const isSelected = ctrl.SelectedKeys.includes(ev.CardKey);
+      const isAdditive = this.selectionMode === 'multiple';
+      const args = new BeforeCardSelectEventArgs(this, ev.CardKey, origRecord, isAdditive, !isSelected);
+      this.BeforeCardSelect.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterCardSelect', (ev) => {
+      const keys = [...ev.SelectedKeys];
+      this.selectedKeys = keys;
+      this.focusedKey = ev.CardKey;
+      this.syncSelectedFlags();
+      const origRecord = this.recordByKey.get(ev.CardKey) ?? {};
+      this.emitSelectionIfChanged(keys);
+      this.AfterCardSelect.emit(new AfterCardSelectEventArgs(this, ev.CardKey, origRecord, keys));
+    });
+
+    ctrl.On('AfterSelectionChange', (ev) => {
+      const keys = [...ev.SelectedKeys];
+      this.selectedKeys = keys;
+      this.syncSelectedFlags();
+      this.emitSelectionIfChanged(keys);
+    });
+
+    ctrl.On('BeforeItemActivate', (ev) => {
+      const origRecord = this.recordByKey.get(ev.ItemKey) ?? ev.Record ?? {};
+      const args = new BeforeCardOpenEventArgs(this, ev.ItemKey, origRecord);
+      this.BeforeCardOpen.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterItemActivate', (ev) => {
+      const origRecord = this.recordByKey.get(ev.ItemKey) ?? ev.Record ?? {};
+      this.AfterCardOpen.emit(new AfterCardOpenEventArgs(this, ev.ItemKey, origRecord));
+    });
+
+    ctrl.On('BeforeCardAction', (ev) => {
+      const origRecord = this.recordByKey.get(ev.CardKey) ?? {};
+      const args = new BeforeCardActionEventArgs(this, ev.CardKey, origRecord, ev.ActionId);
+      this.BeforeCardAction.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterCardAction', (ev) => {
+      const origRecord = this.recordByKey.get(ev.CardKey) ?? {};
+      this.AfterCardAction.emit(new AfterCardActionEventArgs(this, ev.CardKey, origRecord, ev.ActionId));
+    });
+
+    ctrl.On('AfterRefresh', () => {
+      this.pruneDisconnectedSlotViews();
+    });
   }
 
-  private stringVal(value: unknown): string {
-    if (value === null || value === undefined) return '';
-    return value instanceof Date ? value.toISOString() : String(value).trim();
+  private emitSelectionIfChanged(keys: string[]): void {
+    const sig = keys.join('\u0000');
+    if (sig === this.lastSelectionEmitKey) return;
+    this.lastSelectionEmitKey = sig;
+    this.SelectionChanged.emit(keys);
   }
 
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
-    this.cdr.markForCheck();
+  private mountChromeSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.chromeSlotViews.push(viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
+    }
+    viewRef.detectChanges();
+  }
+
+  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const existing = this.contentSlotViews.get(container);
+    if (existing && !existing.destroyed) {
+      existing.destroy();
+    }
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.contentSlotViews.set(container, viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
+    }
+    viewRef.detectChanges();
+  }
+
+  private pruneDisconnectedSlotViews(): void {
+    for (const [container, view] of Array.from(this.contentSlotViews.entries())) {
+      if (!container.isConnected) {
+        if (!view.destroyed) view.destroy();
+        this.contentSlotViews.delete(container);
+      }
+    }
+  }
+
+  private destroyAllSlotViews(): void {
+    while (this.chromeSlotViews.length > 0) {
+      const view = this.chromeSlotViews.pop();
+      if (view && !view.destroyed) view.destroy();
+    }
+    for (const view of this.contentSlotViews.values()) {
+      if (!view.destroyed) view.destroy();
+    }
+    this.contentSlotViews.clear();
   }
 }

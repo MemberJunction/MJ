@@ -1,17 +1,18 @@
 /**
  * `@memberjunction/display-react` — Pure L1R React / Next.js Display Widget Library.
  *
- * Implements all 13 built-in display modalities (+ `RecordCard` & `TreeView`),
- * powered directly by `@memberjunction/display-core` (L0).
+ * Pure containment over `@memberjunction/display-core/dom` (L1) implementing all 13 built-in
+ * display modalities (+ `RecordCard` & `TreeView`).
  * Zero `@angular/*`, zero `@memberjunction/core*`, zero `dhtmlx-gantt`, zero AG Grid Enterprise.
  *
  * NOTE: For L0 schemas, engines, and `MJEventArgs`/`MJCancellableEventArgs`, import directly
  * from `@memberjunction/display-core`.
  */
 
-// Core contracts, events, catalog registry, and utilities
+// Core contracts, L1 containment hook, events, catalog registry, and utilities
 export * from './core/events.js';
 export * from './core/handle.js';
+export * from './core/use-l1-controller.js';
 export * from './core/export-utils.js';
 export * from './core/record-utils.js';
 export * from './core/selection.js';

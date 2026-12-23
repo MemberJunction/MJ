@@ -1,16 +1,19 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
   Input,
-  OnInit,
+  OnDestroy,
   Output,
   TemplateRef,
-  ViewEncapsulation,
+  ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
 import {
   PivotAggregatorEngine,
   type DisplayRecord,
@@ -20,7 +23,13 @@ import {
   type PivotRow,
   type PivotTableProjection,
   type PivotValueConfig,
+  type PivotViewConfigSpec,
 } from '@memberjunction/display-core';
+import {
+  MJPivotController,
+  type DisplayExportFormat,
+  type DisplaySlotHooks,
+} from '@memberjunction/display-core/dom';
 import {
   AfterPivotCellDrillDownEventArgs,
   AfterPivotSortChangeEventArgs,
@@ -35,28 +44,49 @@ import type {
   PivotCellTemplateContext,
   PivotComponentState,
   PivotDateBucketsMap,
-  PivotMetricColumnSlot,
 } from './pivot.types';
 
-const HEATMAP_MIN_ALPHA_PCT = 8; // Subtle floor so non-zero heatmap values remain distinct
-const HEATMAP_MAX_ALPHA_PCT = 34; // Ceiling preserving WCAG contrast for primary text in light & dark modes
-const INDENT_STEP_PX = 18; // Horizontal hierarchy indentation per nesting level
+function createEmptyProjection(): PivotTableProjection {
+  return {
+    RowFields: [],
+    ColumnFields: [],
+    MetricLabels: [],
+    MetricConfigs: [],
+    ColumnKeys: [],
+    ColumnHeaders: [],
+    Rows: [],
+    ColumnTotalValues: new Map(),
+    DisplayColumnTotalValues: new Map(),
+    GrandTotalValues: [],
+    DisplayGrandTotalValues: [],
+    MetricBoundsByIndex: [],
+    TotalInputRecords: 0,
+    OmittedFlsFields: [],
+  };
+}
 
 /**
- * Pure L1A standalone Angular pivot table wrapping {@link PivotAggregatorEngine}
- * from `@memberjunction/display-core`. Zero MemberJunction core dependencies.
+ * Pure L1A standalone Angular pivot table — thin containment shell over
+ * `@memberjunction/display-core/dom` {@link MJPivotController}.
+ * Zero recreated table rendering, zero duplicated widget CSS, zero MJ runtime deps.
  */
 @Component({
   standalone: true,
   selector: 'mj-pivot',
-  imports: [NgTemplateOutlet],
   templateUrl: './pivot.component.html',
   styleUrls: ['./pivot.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  encapsulation: ViewEncapsulation.None,
 })
-export class MJPivotComponent implements OnInit {
+export class MJPivotComponent implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly viewContainerRef = inject(ViewContainerRef);
+
+  @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
+
+  private controller: MJPivotController | null = null;
+  private readonly chromeSlotViews: EmbeddedViewRef<unknown>[] = [];
+  private readonly contentSlotViews = new Map<HTMLElement, EmbeddedViewRef<unknown>>();
+  private isMounted = false;
 
   private records: DisplayRecord[] = [];
   private schema: IDatasetSchema | null = null;
@@ -67,22 +97,25 @@ export class MJPivotComponent implements OnInit {
   private showSubtotals = true;
   private showGrandTotals = true;
   private cellVisualization: PivotCellVisualization = 'heatmap';
-  private collapsedRowKeys = new Set<string>();
+  private collapsedRowKeys: string[] = [];
   private dateBuckets: PivotDateBucketsMap = {};
   private sortDirection: 'asc' | 'desc' = 'asc';
-  private deniedFields = new Set<string>();
+  private deniedFields: string[] = [];
+  private showToolbar = true;
+  private loading = false;
+  private ariaLabel = 'Pivot table';
+  private emptyMessage = 'Configure row, column, or value fields to compute a pivot table.';
 
-  public Projection: PivotTableProjection = this.buildEmptyProjection();
-  public ColumnSlots: PivotMetricColumnSlot[] = [];
-  public TotalSlots: PivotMetricColumnSlot[] = [];
-  public LiveAnnouncement = '';
+  private toolbarTemplate: TemplateRef<unknown> | null = null;
+  private emptyStateTemplate: TemplateRef<unknown> | null = null;
+  private cellTemplate: TemplateRef<PivotCellTemplateContext> | null = null;
 
-  // ── Inputs (strict PascalCase) ─────────────────────────────────────────────
+  // ── Inputs (strict PascalCase, setter-driven) ───────────
 
   @Input()
   public set Records(value: DisplayRecord[] | null | undefined) {
     this.records = value ? [...value] : [];
-    this.recompute();
+    this.syncController();
   }
   public get Records(): DisplayRecord[] {
     return this.records;
@@ -91,7 +124,7 @@ export class MJPivotComponent implements OnInit {
   @Input()
   public set Schema(value: IDatasetSchema | null | undefined) {
     this.schema = value ?? null;
-    this.recompute();
+    this.syncController();
   }
   public get Schema(): IDatasetSchema | null {
     return this.schema;
@@ -100,7 +133,7 @@ export class MJPivotComponent implements OnInit {
   @Input()
   public set RowFields(value: string[] | null | undefined) {
     this.rowFields = value ? [...value] : [];
-    this.recompute();
+    this.syncController();
   }
   public get RowFields(): string[] {
     return this.rowFields;
@@ -109,7 +142,7 @@ export class MJPivotComponent implements OnInit {
   @Input()
   public set ColumnFields(value: string[] | null | undefined) {
     this.columnFields = value ? [...value] : [];
-    this.recompute();
+    this.syncController();
   }
   public get ColumnFields(): string[] {
     return this.columnFields;
@@ -118,7 +151,7 @@ export class MJPivotComponent implements OnInit {
   @Input()
   public set Values(value: PivotValueConfig[] | null | undefined) {
     this.values = value ? [...value] : [];
-    this.recompute();
+    this.syncController();
   }
   public get Values(): PivotValueConfig[] {
     return this.values;
@@ -126,8 +159,10 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set BlankLabel(value: string) {
-    this.blankLabel = value || '(Blank)';
-    this.recompute();
+    const next = value || '(Blank)';
+    if (next === this.blankLabel) return;
+    this.blankLabel = next;
+    this.syncController();
   }
   public get BlankLabel(): string {
     return this.blankLabel;
@@ -135,8 +170,9 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set ShowSubtotals(value: boolean) {
+    if (value === this.showSubtotals) return;
     this.showSubtotals = value;
-    this.recompute();
+    this.syncController();
   }
   public get ShowSubtotals(): boolean {
     return this.showSubtotals;
@@ -144,8 +180,9 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set ShowGrandTotals(value: boolean) {
+    if (value === this.showGrandTotals) return;
     this.showGrandTotals = value;
-    this.cdr.markForCheck();
+    this.syncController();
   }
   public get ShowGrandTotals(): boolean {
     return this.showGrandTotals;
@@ -153,26 +190,31 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set CellVisualization(value: PivotCellVisualization) {
+    if (value === this.cellVisualization) return;
     this.cellVisualization = value;
-    this.cdr.markForCheck();
+    if (this.controller) {
+      this.controller.SetCellVisualization(value);
+    }
   }
   public get CellVisualization(): PivotCellVisualization {
-    return this.cellVisualization;
+    return this.controller?.CellVisualization ?? this.cellVisualization;
   }
 
   @Input()
   public set CollapsedRowKeys(value: string[] | null | undefined) {
-    this.collapsedRowKeys = new Set(value ?? []);
-    this.recompute();
+    this.collapsedRowKeys = value ? [...value] : [];
+    if (this.controller) {
+      this.controller.ApplyState({ collapsedRowKeys: this.collapsedRowKeys });
+    }
   }
   public get CollapsedRowKeys(): string[] {
-    return Array.from(this.collapsedRowKeys);
+    return this.controller ? [...this.controller.GetState().collapsedRowKeys] : [...this.collapsedRowKeys];
   }
 
   @Input()
   public set DateBuckets(value: PivotDateBucketsMap | null | undefined) {
     this.dateBuckets = value ? { ...value } : {};
-    this.recompute();
+    this.syncController();
   }
   public get DateBuckets(): PivotDateBucketsMap {
     return this.dateBuckets;
@@ -180,8 +222,9 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set SortDirection(value: 'asc' | 'desc') {
+    if (value === this.sortDirection) return;
     this.sortDirection = value;
-    this.recompute();
+    this.syncController();
   }
   public get SortDirection(): 'asc' | 'desc' {
     return this.sortDirection;
@@ -189,20 +232,83 @@ export class MJPivotComponent implements OnInit {
 
   @Input()
   public set DeniedFields(value: readonly string[] | null | undefined) {
-    this.deniedFields = new Set(value ?? []);
-    this.recompute();
+    this.deniedFields = value ? [...value] : [];
+    this.controller?.SetDeniedFields(this.deniedFields);
   }
   public get DeniedFields(): string[] {
-    return Array.from(this.deniedFields);
+    return [...this.deniedFields];
   }
 
-  @Input() public ShowToolbar = true;
-  @Input() public Loading = false;
-  @Input() public AriaLabel = 'Pivot table';
-  @Input() public EmptyMessage = 'Configure row, column, or value fields to compute a pivot table.';
-  @Input() public ToolbarTemplate: TemplateRef<unknown> | null = null;
-  @Input() public EmptyStateTemplate: TemplateRef<unknown> | null = null;
-  @Input() public CellTemplate: TemplateRef<PivotCellTemplateContext> | null = null;
+  @Input()
+  public set ShowToolbar(value: boolean) {
+    if (value === this.showToolbar) return;
+    this.showToolbar = value;
+    this.syncController();
+  }
+  public get ShowToolbar(): boolean {
+    return this.showToolbar;
+  }
+
+  @Input()
+  public set Loading(value: boolean) {
+    if (value === this.loading) return;
+    this.loading = value;
+    this.cdr.markForCheck();
+  }
+  public get Loading(): boolean {
+    return this.loading;
+  }
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Pivot table';
+    if (next === this.ariaLabel) return;
+    this.ariaLabel = next;
+    this.syncController();
+  }
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+
+  @Input()
+  public set EmptyMessage(value: string) {
+    const next = value ?? 'Configure row, column, or value fields to compute a pivot table.';
+    if (next === this.emptyMessage) return;
+    this.emptyMessage = next;
+    this.syncController();
+  }
+  public get EmptyMessage(): string {
+    return this.emptyMessage;
+  }
+
+  @Input()
+  public set ToolbarTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.toolbarTemplate);
+    this.toolbarTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get ToolbarTemplate(): TemplateRef<unknown> | null {
+    return this.toolbarTemplate;
+  }
+
+  @Input()
+  public set EmptyStateTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.emptyStateTemplate);
+    this.emptyStateTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get EmptyStateTemplate(): TemplateRef<unknown> | null {
+    return this.emptyStateTemplate;
+  }
+
+  @Input()
+  public set CellTemplate(value: TemplateRef<PivotCellTemplateContext> | null) {
+    this.cellTemplate = value;
+    this.controller?.Refresh();
+  }
+  public get CellTemplate(): TemplateRef<PivotCellTemplateContext> | null {
+    return this.cellTemplate;
+  }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -218,6 +324,17 @@ export class MJPivotComponent implements OnInit {
   @Output() public readonly ExportRequested = new EventEmitter<PivotExportMatrix>();
   @Output() public readonly CsvExportRequested = new EventEmitter<string>();
 
+  // ── Public Getters ─────────────────────────────────────────────────────────
+
+  /** Contained L1 vanilla DOM controller instance (available after view init). */
+  public get Controller(): MJPivotController | null {
+    return this.controller;
+  }
+
+  public get Projection(): PivotTableProjection {
+    return this.controller?.Projection ?? createEmptyProjection();
+  }
+
   public get AriaSortValue(): 'ascending' | 'descending' {
     return this.sortDirection === 'asc' ? 'ascending' : 'descending';
   }
@@ -226,63 +343,48 @@ export class MJPivotComponent implements OnInit {
     return this.Projection.RowFields.length > 0 ? this.Projection.RowFields.join(' / ') : 'Group';
   }
 
-  public ngOnInit(): void {
-    this.recompute();
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
+
+  public ngAfterViewInit(): void {
+    this.mountController();
   }
 
-  // ── Imperative Public API ──────────────────────────────────────────────────
+  public ngOnDestroy(): void {
+    this.destroyController();
+  }
+
+  // ── Imperative Public API (100% delegated to contained MJPivotController) ──
 
   public Refresh(): void {
-    this.recompute();
+    this.controller?.Refresh();
   }
 
-  /** Collapses or expands a subtotal group row, honoring `BeforeToggleGroup` cancellation. */
   public ToggleGroup(groupKey: string): boolean {
-    const nextCollapsed = !this.collapsedRowKeys.has(groupKey);
-    const beforeArgs = new BeforePivotToggleGroupEventArgs(this, groupKey, nextCollapsed);
-    this.BeforeToggleGroup.emit(beforeArgs);
-    if (beforeArgs.Cancel) {
-      this.announce(`Toggle canceled for ${groupKey}`);
-      return false;
-    }
-    if (nextCollapsed) {
-      this.collapsedRowKeys.add(groupKey);
-    } else {
-      this.collapsedRowKeys.delete(groupKey);
-    }
-    this.recompute();
-    this.CollapsedRowKeysChange.emit(Array.from(this.collapsedRowKeys));
-    this.AfterToggleGroup.emit(new AfterPivotToggleGroupEventArgs(this, groupKey, nextCollapsed));
-    this.announce(`${nextCollapsed ? 'Collapsed' : 'Expanded'} group ${groupKey}`);
-    return true;
+    return this.controller?.ToggleRow(groupKey) ?? false;
   }
 
   public ExpandAll(): void {
-    this.collapsedRowKeys.clear();
-    this.recompute();
+    if (!this.controller) return;
+    this.controller.ExpandAll();
+    this.collapsedRowKeys = [];
     this.CollapsedRowKeysChange.emit([]);
-    this.announce('Expanded all pivot groups');
   }
 
   public CollapseAll(): void {
-    const keys = this.Projection.Rows.filter((r) => r.HasChildren).map((r) => r.Key);
-    this.collapsedRowKeys = new Set(keys);
-    this.recompute();
-    this.CollapsedRowKeysChange.emit(Array.from(this.collapsedRowKeys));
-    this.announce('Collapsed all pivot groups');
+    if (!this.controller) return;
+    this.controller.CollapseAll();
+    this.collapsedRowKeys = [...this.controller.GetState().collapsedRowKeys];
+    this.CollapsedRowKeysChange.emit([...this.collapsedRowKeys]);
   }
 
   public SetSortDirection(direction: 'asc' | 'desc'): boolean {
     if (direction === this.sortDirection) return false;
     const beforeArgs = new BeforePivotSortChangeEventArgs(this, direction);
     this.BeforeSortChange.emit(beforeArgs);
-    if (beforeArgs.Cancel) {
-      return false;
-    }
+    if (beforeArgs.Cancel) return false;
     this.sortDirection = direction;
-    this.recompute();
+    this.syncController();
     this.AfterSortChange.emit(new AfterPivotSortChangeEventArgs(this, direction));
-    this.announce(`Sorted rows ${direction === 'asc' ? 'ascending' : 'descending'}`);
     return true;
   }
 
@@ -291,15 +393,18 @@ export class MJPivotComponent implements OnInit {
   }
 
   public SetCellVisualization(mode: PivotCellVisualization): boolean {
-    if (mode === this.cellVisualization) return false;
+    if (mode === this.CellVisualization) return false;
     const beforeArgs = new BeforePivotVisualizationChangeEventArgs(this, mode);
     this.BeforeVisualizationChange.emit(beforeArgs);
     if (beforeArgs.Cancel) return false;
     this.cellVisualization = mode;
+    this.controller?.SetCellVisualization(mode);
     this.AfterVisualizationChange.emit(new AfterPivotVisualizationChangeEventArgs(this, mode));
-    this.announce(`Visualization changed to ${mode}`);
-    this.cdr.markForCheck();
     return true;
+  }
+
+  public Export(format: DisplayExportFormat = 'csv'): string {
+    return this.controller?.Export(format) ?? '';
   }
 
   public ExportMatrix(): PivotExportMatrix {
@@ -309,189 +414,206 @@ export class MJPivotComponent implements OnInit {
   }
 
   public ExportCsv(): string {
-    const matrix = this.ExportMatrix();
-    const escapeCsv = (cell: string | number | null): string => {
-      if (cell === null || cell === undefined) return '';
-      if (typeof cell === 'number') {
-        return String(cell);
-      }
-      const neutralized = /^[=+\-@\t\r]/.test(cell) ? `'${cell}` : cell;
-      return /[",\n\r]/.test(neutralized) ? `"${neutralized.replace(/"/g, '""')}"` : neutralized;
-    };
-    const csv = [
-      matrix.Headers.map(escapeCsv).join(','),
-      ...matrix.Rows.map((row) => row.map(escapeCsv).join(',')),
-    ].join('\n');
+    const csv = this.controller?.Export('csv') ?? '';
     this.CsvExportRequested.emit(csv);
-    this.announce('CSV exported');
     return csv;
   }
 
   public GetState(): PivotComponentState {
+    const l1State = this.controller?.GetState();
     return {
-      CollapsedRowKeys: Array.from(this.collapsedRowKeys),
+      CollapsedRowKeys: l1State ? [...l1State.collapsedRowKeys] : [...this.collapsedRowKeys],
       SortDirection: this.sortDirection,
-      CellVisualization: this.cellVisualization,
+      CellVisualization: this.CellVisualization,
     };
   }
 
   public ApplyState(state: PivotComponentState): void {
-    this.collapsedRowKeys = new Set(state.CollapsedRowKeys ?? []);
+    this.collapsedRowKeys = [...(state.CollapsedRowKeys ?? [])];
     this.sortDirection = state.SortDirection ?? 'asc';
     this.cellVisualization = state.CellVisualization ?? 'heatmap';
-    this.recompute();
-  }
-
-  // ── Template Helpers ───────────────────────────────────────────────────────
-
-  public GetRowIndentPx(row: PivotRow): number {
-    return row.Depth * INDENT_STEP_PX;
-  }
-
-  public GetRowLabelText(row: PivotRow): string {
-    return row.RowLabels[row.RowLabels.length - 1] ?? row.Key;
-  }
-
-  public GetCellRawValue(row: PivotRow, slot: PivotMetricColumnSlot): number | null {
-    return row.DisplayCellValues.get(slot.ColumnKey)?.[slot.MetricIndex] ?? null;
-  }
-
-  public GetCellFormatted(row: PivotRow, slot: PivotMetricColumnSlot): string {
-    return PivotAggregatorEngine.FormatValue(this.GetCellRawValue(row, slot), slot.MetricConfig);
-  }
-
-  public GetRowTotalFormatted(row: PivotRow, metricIndex: number): string {
-    return PivotAggregatorEngine.FormatValue(
-      row.DisplayRowTotalValues[metricIndex] ?? null,
-      this.Projection.MetricConfigs[metricIndex],
-    );
-  }
-
-  public GetColumnTotalFormatted(slot: PivotMetricColumnSlot): string {
-    const val = this.Projection.DisplayColumnTotalValues.get(slot.ColumnKey)?.[slot.MetricIndex] ?? null;
-    return PivotAggregatorEngine.FormatValue(val, slot.MetricConfig);
-  }
-
-  public GetGrandTotalFormatted(metricIndex: number): string {
-    return PivotAggregatorEngine.FormatValue(
-      this.Projection.DisplayGrandTotalValues[metricIndex] ?? null,
-      this.Projection.MetricConfigs[metricIndex],
-    );
-  }
-
-  public GetHeatmapBackground(row: PivotRow, slot: PivotMetricColumnSlot): string | null {
-    if (this.cellVisualization !== 'heatmap' || row.IsSubtotal) return null;
-    const ratio = this.computeMetricRatio(this.GetCellRawValue(row, slot), slot.MetricIndex);
-    if (ratio === null) return null;
-    const alpha = Math.round(HEATMAP_MIN_ALPHA_PCT + ratio * (HEATMAP_MAX_ALPHA_PCT - HEATMAP_MIN_ALPHA_PCT));
-    return `color-mix(in srgb, var(--mj-brand-primary) ${alpha}%, var(--mj-bg-surface))`;
-  }
-
-  public GetDataBarWidthPct(row: PivotRow, slot: PivotMetricColumnSlot): number {
-    if (this.cellVisualization !== 'databars' || row.IsSubtotal) return 0;
-    const ratio = this.computeMetricRatio(this.GetCellRawValue(row, slot), slot.MetricIndex);
-    return ratio === null ? 0 : Math.round(ratio * 100);
-  }
-
-  public OnCellActivate(row: PivotRow, slot: PivotMetricColumnSlot): void {
-    const rawVal = this.GetCellRawValue(row, slot);
-    const beforeArgs = new BeforePivotCellDrillDownEventArgs(this, row, slot.ColumnKey, slot.MetricIndex, rawVal);
-    this.BeforeCellDrillDown.emit(beforeArgs);
-    if (beforeArgs.Cancel) return;
-    this.AfterCellDrillDown.emit(new AfterPivotCellDrillDownEventArgs(this, row, slot.ColumnKey, slot.MetricIndex, rawVal));
-    this.announce(`Selected ${this.GetRowLabelText(row)}, ${slot.ColumnLabel}: ${this.GetCellFormatted(row, slot)}`);
-  }
-
-  public OnCellKeyDown(event: KeyboardEvent, row: PivotRow, slot: PivotMetricColumnSlot): void {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      this.OnCellActivate(row, slot);
+    if (this.controller) {
+      this.controller.Update({ Config: this.buildConfig() });
+      this.controller.ApplyState({ collapsedRowKeys: this.collapsedRowKeys });
     }
   }
 
-  // ── Private helpers ────────────────────────────────────────────────────────
+  // ── Private L1 Containment Plumbing ────────────────────────────────────────
 
-  private recompute(): void {
-    if (this.values.length === 0) {
-      this.Projection = this.buildEmptyProjection();
-      this.ColumnSlots = [];
-      this.TotalSlots = [];
-      this.cdr.markForCheck();
+  private mountController(): void {
+    const host = this.l1Host?.nativeElement;
+    if (!host) return;
+    this.destroyController();
+
+    const ctrl = new MJPivotController({
+      Records: this.records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      DeniedFields: this.deniedFields,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
+      Slots: this.buildSlots(),
+    });
+
+    this.wireControllerEvents(ctrl);
+    this.controller = ctrl;
+    ctrl.Mount(host);
+    this.isMounted = true;
+  }
+
+  private destroyController(): void {
+    this.isMounted = false;
+    this.destroyAllSlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
+  }
+
+  private handleSlotTemplateChange(presenceChanged: boolean): void {
+    if (!this.isMounted || !this.controller) return;
+    if (presenceChanged) {
+      const snapshot = this.controller.GetState();
+      this.mountController();
+      this.controller?.ApplyState(snapshot);
       return;
     }
+    this.controller.Refresh();
+  }
 
-    this.Projection = PivotAggregatorEngine.Build(
-      this.records,
-      {
-        RowFields: this.rowFields,
-        ColumnFields: this.columnFields,
-        Values: this.values,
-        BlankLabel: this.blankLabel,
-        ShowSubtotals: this.showSubtotals,
-        CollapsedRowKeys: Array.from(this.collapsedRowKeys),
-        DateBuckets: this.dateBuckets,
-        SortDirection: this.sortDirection,
-      },
-      this.schema,
-      this.deniedFields,
-    );
-
-    const multi = this.Projection.MetricLabels.length > 1;
-    const slots: PivotMetricColumnSlot[] = [];
-    this.Projection.ColumnKeys.forEach((colKey, colIdx) => {
-      const colLabel = this.Projection.ColumnHeaders[colIdx]?.join(' / ') || colKey;
-      this.Projection.MetricConfigs.forEach((metricCfg, mIdx) => {
-        const metricLabel = this.Projection.MetricLabels[mIdx] ?? metricCfg.Field;
-        slots.push({
-          ColumnKey: colKey,
-          ColumnLabel: multi ? `${colLabel} — ${metricLabel}` : colLabel,
-          MetricIndex: mIdx,
-          MetricLabel: metricLabel,
-          MetricConfig: metricCfg,
-        });
-      });
+  private syncController(): void {
+    if (!this.controller || !this.isMounted) return;
+    this.controller.Update({
+      Records: this.records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      DeniedFields: this.deniedFields,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
     });
-    this.ColumnSlots = slots;
-    this.TotalSlots = this.Projection.MetricConfigs.map((metricCfg, mIdx) => ({
-      ColumnKey: '__total__',
-      ColumnLabel: multi ? `Total — ${this.Projection.MetricLabels[mIdx]}` : 'Total',
-      MetricIndex: mIdx,
-      MetricLabel: this.Projection.MetricLabels[mIdx] ?? metricCfg.Field,
-      MetricConfig: metricCfg,
-    }));
-    this.cdr.markForCheck();
   }
 
-  private computeMetricRatio(value: number | null, metricIndex: number): number | null {
-    if (value === null || !Number.isFinite(value)) return null;
-    const bounds = this.Projection.MetricBoundsByIndex[metricIndex];
-    if (!bounds) return null;
-    const span = bounds.Max - bounds.Min;
-    if (span <= 0) return value > 0 ? 1 : 0;
-    return Math.max(0, Math.min(1, (value - bounds.Min) / span));
-  }
-
-  private buildEmptyProjection(): PivotTableProjection {
+  private buildConfig(): PivotViewConfigSpec {
     return {
-      RowFields: [],
-      ColumnFields: [],
-      MetricLabels: [],
-      MetricConfigs: [],
-      ColumnKeys: [],
-      ColumnHeaders: [],
-      Rows: [],
-      ColumnTotalValues: new Map(),
-      DisplayColumnTotalValues: new Map(),
-      GrandTotalValues: [],
-      DisplayGrandTotalValues: [],
-      MetricBoundsByIndex: [],
-      TotalInputRecords: 0,
-      OmittedFlsFields: [],
+      rowFields: [...this.rowFields],
+      columnFields: [...this.columnFields],
+      values: this.values.map((v) => ({
+        field: v.Field,
+        op: v.Op,
+        label: v.Label,
+        showAs: v.ShowAs,
+        format: v.Format,
+        currencyCode: v.CurrencyCode,
+        decimals: v.Decimals,
+      })),
+      blankLabel: this.blankLabel,
+      showSubtotals: this.showSubtotals,
+      showGrandTotals: this.showGrandTotals,
+      cellVisualization: this.cellVisualization,
+      collapsedRowKeys: [...this.collapsedRowKeys],
+      dateBuckets: { ...this.dateBuckets },
+      sortDirection: this.sortDirection,
     };
   }
 
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
-    this.cdr.markForCheck();
+  private buildSlots(): Partial<DisplaySlotHooks> {
+    const slots: Partial<DisplaySlotHooks> = {};
+    if (this.toolbarTemplate) {
+      slots.RenderToolbar = (container: HTMLElement) => {
+        const tpl = this.toolbarTemplate;
+        if (tpl) this.mountChromeSlot(container, tpl, {});
+      };
+    }
+    if (this.emptyStateTemplate) {
+      slots.RenderEmpty = (container: HTMLElement) => {
+        const tpl = this.emptyStateTemplate;
+        if (tpl) this.mountContentSlot(container, tpl, {});
+      };
+    }
+    return slots;
+  }
+
+  private wireControllerEvents(ctrl: MJPivotController): void {
+    ctrl.On('BeforePivotRowToggle', (ev) => {
+      const args = new BeforePivotToggleGroupEventArgs(this, ev.RowKey, ev.Collapsing);
+      this.BeforeToggleGroup.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterPivotRowToggle', (ev) => {
+      this.collapsedRowKeys = [...ctrl.GetState().collapsedRowKeys];
+      this.CollapsedRowKeysChange.emit([...this.collapsedRowKeys]);
+      this.AfterToggleGroup.emit(new AfterPivotToggleGroupEventArgs(this, ev.RowKey, ev.Collapsed));
+    });
+
+    ctrl.On('BeforePivotCellSelect', (ev) => {
+      const row = this.findProjectionRow(ev.RowKey);
+      const args = new BeforePivotCellDrillDownEventArgs(this, row, ev.ColumnKey, ev.MetricIndex, ev.Value);
+      this.BeforeCellDrillDown.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterPivotCellSelect', (ev) => {
+      const row = this.findProjectionRow(ev.RowKey);
+      this.AfterCellDrillDown.emit(new AfterPivotCellDrillDownEventArgs(this, row, ev.ColumnKey, ev.MetricIndex, ev.Value));
+    });
+
+    ctrl.On('AfterRefresh', () => {
+      this.pruneDisconnectedSlotViews();
+    });
+  }
+
+  private findProjectionRow(rowKey: string): PivotRow | null {
+    return this.controller?.Projection?.Rows.find((r) => r.Key === rowKey) ?? null;
+  }
+
+  private mountChromeSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.chromeSlotViews.push(viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
+    }
+    viewRef.detectChanges();
+  }
+
+  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const existing = this.contentSlotViews.get(container);
+    if (existing && !existing.destroyed) {
+      existing.destroy();
+    }
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.contentSlotViews.set(container, viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
+    }
+    viewRef.detectChanges();
+  }
+
+  private pruneDisconnectedSlotViews(): void {
+    for (const [container, view] of Array.from(this.contentSlotViews.entries())) {
+      if (!container.isConnected) {
+        if (!view.destroyed) view.destroy();
+        this.contentSlotViews.delete(container);
+      }
+    }
+  }
+
+  private destroyAllSlotViews(): void {
+    while (this.chromeSlotViews.length > 0) {
+      const view = this.chromeSlotViews.pop();
+      if (view && !view.destroyed) view.destroy();
+    }
+    for (const view of this.contentSlotViews.values()) {
+      if (!view.destroyed) view.destroy();
+    }
+    this.contentSlotViews.clear();
   }
 }

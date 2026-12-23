@@ -1,19 +1,29 @@
 /**
- * Pure L1R `RecordCard` widget powered by `CardTemplateEngine` & `FieldFormatterEngine`.
+ * Pure L1R `<RecordCard />` containment wrapper delegating directly to
+ * `@memberjunction/display-core/dom` `RenderRecordCardDom`.
  */
 
-import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react';
 import {
-  CardTemplateEngine,
-  FieldFormatterEngine,
-  type CardTemplate,
-  type DisplayRecord,
-  type IDatasetSchema,
-} from '@memberjunction/display-core';
-import { ReadFieldText, ReadFieldValue } from '../core/record-utils.js';
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
+import { createPortal } from 'react-dom';
+import type { CardTemplate, DisplayRecord, IDatasetSchema } from '@memberjunction/display-core';
+import { RenderRecordCardDom, type CardSlotHooks } from '@memberjunction/display-core/dom';
 
-/** Props for the standalone `RecordCard` component. */
-export interface RecordCardProps {
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+/** L1 security host options for {@link RecordCard}. */
+export interface RecordCardHostProps {
+  DeniedFields?: ReadonlySet<string> | readonly string[];
+}
+
+/** Strict-PascalCase props for {@link RecordCard}. */
+export interface RecordCardProps extends RecordCardHostProps {
   Record: DisplayRecord;
   RecordKey: string;
   Schema?: IDatasetSchema | null;
@@ -29,127 +39,121 @@ export interface RecordCardProps {
   OnToggleSelect?: (record: DisplayRecord, recordKey: string) => void;
 }
 
-/** Accessible, theme-safe record card powered by L0 `CardTemplateEngine`. */
+interface CardPortalState {
+  BodyContainer: HTMLElement | null;
+  ActionsContainer: HTMLElement | null;
+}
+
+interface TrackedListener {
+  Target: EventTarget;
+  Type: string;
+  Listener: EventListenerOrEventListenerObject;
+}
+
+/** Standalone pure-DOM contained record card sharing identical DOM & CSS with `MJCardGalleryController`. */
 export function RecordCard(props: RecordCardProps) {
-  const {
-    Record,
-    RecordKey,
-    Schema,
-    Template,
-    Selected = false,
-    ShowQuickActions = true,
-    ClassName,
-    Style,
-    AriaLabel,
-    RenderCardBody,
-    RenderCardActions,
-    OnActivate,
-    OnToggleSelect,
-  } = props;
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const propsRef = useRef(props);
+  propsRef.current = props;
 
-  const resolvedTemplate = Template ?? CardTemplateEngine.GenerateTemplate(Schema);
-  const title = CardTemplateEngine.GetCombinedTitle(Record, resolvedTemplate) || RecordKey;
-  const initials = CardTemplateEngine.GetInitials(title);
-  const avatarBg = CardTemplateEngine.ComputeRecordColor(RecordKey);
-  const subtitle = resolvedTemplate?.SubtitleField ? ReadFieldText(Record, resolvedTemplate.SubtitleField) : '';
-  const description = resolvedTemplate?.DescriptionField ? ReadFieldText(Record, resolvedTemplate.DescriptionField) : '';
-  const badge = resolvedTemplate?.BadgeField ? ReadFieldText(Record, resolvedTemplate.BadgeField) : '';
+  const [portalState, setPortalState] = useState<CardPortalState>({
+    BodyContainer: null,
+    ActionsContainer: null,
+  });
 
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      OnActivate?.(Record, RecordKey);
-    } else if (event.key === ' ') {
-      event.preventDefault();
-      if (OnToggleSelect) OnToggleSelect(Record, RecordKey);
-      else OnActivate?.(Record, RecordKey);
+  const hasCustomBody = Boolean(props.RenderCardBody);
+  const hasCustomActions = Boolean(props.RenderCardActions);
+
+  useIsomorphicLayoutEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+
+    const listeners: TrackedListener[] = [];
+    let bodyContainer: HTMLElement | null = null;
+    let actionsContainer: HTMLElement | null = null;
+
+    const slots: Partial<CardSlotHooks> = {};
+    if (hasCustomBody) {
+      slots.RenderCardBody = (container) => {
+        bodyContainer = container;
+      };
     }
-  };
+    if (hasCustomActions) {
+      slots.RenderCardActions = (container) => {
+        actionsContainer = container;
+      };
+    }
+
+    const deniedSet = props.DeniedFields
+      ? new Set(Array.from(props.DeniedFields, (f) => f.trim().toLowerCase()))
+      : undefined;
+
+    host.textContent = '';
+    const cardEl = RenderRecordCardDom(host.ownerDocument, {
+      Record: props.Record,
+      CardKey: props.RecordKey,
+      Schema: props.Schema ?? null,
+      Template: props.Template ?? null,
+      Selected: Boolean(props.Selected),
+      ShowQuickActions: props.ShowQuickActions !== false,
+      ShowSelectionCheckbox: Boolean(props.OnToggleSelect),
+      DeniedFields: deniedSet,
+      Slots: slots,
+      RegisterListener: (target, type, listener) => {
+        target.addEventListener(type, listener);
+        listeners.push({ Target: target, Type: type, Listener: listener });
+      },
+      OnToggleSelect: (cardKey, record) => {
+        propsRef.current.OnToggleSelect?.(record, cardKey);
+      },
+      OnOpen: (cardKey, record) => {
+        propsRef.current.OnActivate?.(record, cardKey);
+      },
+      OnAction: (cardKey, _actionId, record) => {
+        propsRef.current.OnActivate?.(record, cardKey);
+      },
+    });
+
+    if (props.AriaLabel) {
+      cardEl.setAttribute('aria-label', props.AriaLabel);
+    }
+
+    host.appendChild(cardEl);
+    setPortalState({ BodyContainer: bodyContainer, ActionsContainer: actionsContainer });
+
+    return () => {
+      for (const item of listeners) {
+        item.Target.removeEventListener(item.Type, item.Listener);
+      }
+      host.textContent = '';
+      setPortalState({ BodyContainer: null, ActionsContainer: null });
+    };
+  }, [
+    props.Record,
+    props.RecordKey,
+    props.Schema,
+    props.Template,
+    props.Selected,
+    props.ShowQuickActions,
+    props.AriaLabel,
+    props.DeniedFields,
+    hasCustomBody,
+    hasCustomActions,
+  ]);
 
   return (
-    <article
-      className={`mj-record-card${Selected ? ' mj-record-card--selected' : ''}${ClassName ? ` ${ClassName}` : ''}`}
-      style={Style}
-      role="button"
-      tabIndex={0}
-      aria-label={AriaLabel ?? title}
-      aria-pressed={Selected}
-      onClick={() => OnActivate?.(Record, RecordKey)}
-      onKeyDown={handleKeyDown}
-    >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', justifyContent: 'space-between' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-          <span
-            className="mj-record-card-avatar"
-            style={{
-              background: `color-mix(in srgb, ${avatarBg} 22%, var(--mj-bg-surface))`,
-              border: `1px solid color-mix(in srgb, ${avatarBg} 45%, transparent)`,
-            }}
-            aria-hidden="true"
-          >
-            {initials}
-          </span>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {title}
-            </div>
-            {subtitle && (
-              <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>{subtitle}</div>
-            )}
-          </div>
-        </div>
-        {badge && <span className="mj-display-badge">{badge}</span>}
-      </div>
-
-      {RenderCardBody ? (
-        RenderCardBody(Record, resolvedTemplate)
-      ) : (
-        <>
-          {description && (
-            <p style={{ margin: 0, fontSize: '0.8125rem', color: 'var(--mj-display-text-muted)' }}>{description}</p>
-          )}
-          {resolvedTemplate && resolvedTemplate.DisplayFields.length > 0 && (
-            <dl style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', gap: '4px 10px', margin: 0, fontSize: '0.75rem' }}>
-              {resolvedTemplate.DisplayFields.map((field) => {
-                const rawVal = ReadFieldValue(Record, field.Name);
-                const formatted = FieldFormatterEngine.FormatDisplayValue(rawVal, {
-                  Name: field.Name,
-                  DataType: field.Type === 'number' ? 'number' : field.Type === 'boolean' ? 'boolean' : field.Type === 'date' ? 'date' : 'string',
-                });
-                return (
-                  <div key={field.Name} style={{ display: 'contents' }}>
-                    <dt style={{ color: 'var(--mj-display-text-muted)' }}>{field.Label}</dt>
-                    <dd style={{ margin: 0, textAlign: 'right', fontWeight: 500 }}>{formatted}</dd>
-                  </div>
-                );
-              })}
-            </dl>
-          )}
-        </>
-      )}
-
-      {(OnToggleSelect || (ShowQuickActions && RenderCardActions)) && (
-        <div
-          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          {OnToggleSelect ? (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem' }}>
-              <input
-                type="checkbox"
-                checked={Selected}
-                aria-label={`Select ${title}`}
-                onChange={() => OnToggleSelect(Record, RecordKey)}
-              />
-              Select
-            </label>
-          ) : (
-            <span />
-          )}
-          {ShowQuickActions && RenderCardActions?.(Record, RecordKey)}
-        </div>
-      )}
-    </article>
+    <>
+      <div
+        ref={hostRef}
+        className={props.ClassName ? `mj-react-l1-host ${props.ClassName}` : 'mj-react-l1-host'}
+        style={props.Style}
+      />
+      {portalState.BodyContainer && portalState.BodyContainer.isConnected && props.RenderCardBody
+        ? createPortal(props.RenderCardBody(props.Record, props.Template ?? null), portalState.BodyContainer)
+        : null}
+      {portalState.ActionsContainer && portalState.ActionsContainer.isConnected && props.RenderCardActions
+        ? createPortal(props.RenderCardActions(props.Record, props.RecordKey), portalState.ActionsContainer)
+        : null}
+    </>
   );
 }

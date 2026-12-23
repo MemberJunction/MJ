@@ -1,119 +1,13 @@
-<div class="mj-tv-root">
-  <div class="mj-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
-
-  @if (ShowExpandCollapseAll && Nodes.length > 0) {
-    <div class="mj-tv-toolbar" role="toolbar" aria-label="Tree controls">
-      <button type="button" class="mj-tv-tool-btn" (click)="ExpandAll()" aria-label="Expand all">
-        <i class="fa-solid fa-angles-down" aria-hidden="true"></i> Expand All
-      </button>
-      <button type="button" class="mj-tv-tool-btn" (click)="CollapseAll()" aria-label="Collapse all">
-        <i class="fa-solid fa-angles-up" aria-hidden="true"></i> Collapse All
-      </button>
-    </div>
-  }
-
-  @if (IsLoading) {
-    <div class="mj-tv-state" role="status" aria-live="polite">
-      @if (EffectiveLoadingTemplate) {
-        <ng-container *ngTemplateOutlet="EffectiveLoadingTemplate"></ng-container>
-      } @else {
-        <div class="mj-tv-spinner" aria-hidden="true"></div>
-        <span>Loading tree...</span>
-      }
-    </div>
-  } @else if (ErrorMessage) {
-    <div class="mj-tv-state mj-tv-error" role="alert">
-      <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
-      <span>{{ ErrorMessage }}</span>
-    </div>
-  } @else if (Nodes.length === 0) {
-    <div class="mj-tv-state" role="status">
-      @if (EffectiveEmptyTemplate) {
-        <ng-container *ngTemplateOutlet="EffectiveEmptyTemplate"></ng-container>
-      } @else {
-        <i [class]="EmptyIcon" aria-hidden="true"></i>
-        <span>{{ EmptyMessage }}</span>
-      }
-    </div>
-  } @else {
-    <ul
-      class="mj-tv-list"
-      role="tree"
-      [attr.aria-label]="AriaLabel"
-      [attr.aria-multiselectable]="SelectionMode === 'multiple' ? 'true' : null">
-      @for (node of Nodes; track node.ID) {
-        @if (node.Visible) {
-          <ng-container *ngTemplateOutlet="treeItemTpl; context: { $implicit: node }"></ng-container>
-        }
-      }
-    </ul>
-  }
-</div>
-
-<ng-template #treeItemTpl let-node>
-  <li
-    class="mj-tv-item"
-    role="treeitem"
-    [class.mj-tv-item--selected]="node.Selected"
-    [class.mj-tv-item--focused]="FocusedNode?.ID === node.ID"
-    [class.mj-tv-item--match]="node.MatchesSearch"
-    [class.mj-tv-item--disabled]="node.Disabled"
-    [attr.tabindex]="GetTabIndex(node)"
-    [attr.aria-level]="node.Level + 1"
-    [attr.aria-setsize]="GetVisibleSiblingsCount(node)"
-    [attr.aria-posinset]="GetPositionInSet(node)"
-    [attr.aria-expanded]="node.Type === 'branch' && node.Children.length > 0 ? node.Expanded : null"
-    [attr.aria-selected]="SelectionMode !== 'none' ? node.Selected : null"
-    [attr.aria-disabled]="node.Disabled ? 'true' : null">
-    <div
-      class="mj-tv-row"
-      [style.padding-left.px]="node.Level * IndentSize + 8"
-      (click)="OnNodeClick(node, $event)">
-      @if (node.Type === 'branch' && node.Children.length > 0) {
-        <button
-          type="button"
-          class="mj-tv-toggle"
-          tabindex="-1"
-          [attr.aria-label]="(node.Expanded ? 'Collapse ' : 'Expand ') + node.Label"
-          (click)="OnToggleClick(node, $event)">
-          <i
-            class="fa-solid"
-            [class.fa-chevron-down]="node.Expanded"
-            [class.fa-chevron-right]="!node.Expanded"
-            aria-hidden="true"></i>
-        </button>
-      } @else {
-        <span class="mj-tv-toggle-spacer" aria-hidden="true"></span>
-      }
-
-      @if (EffectiveNodeTemplate) {
-        <ng-container
-          *ngTemplateOutlet="EffectiveNodeTemplate; context: { $implicit: node, Node: node, IsFocused: FocusedNode?.ID === node.ID }">
-        </ng-container>
-      } @else {
-        @if (ShowIcons && node.Icon) {
-          <i [class]="node.Icon" class="mj-tv-icon" [style.color]="node.Color || null" aria-hidden="true"></i>
-        }
-        <span class="mj-tv-label-group">
-          <span class="mj-tv-label">{{ node.Label }}</span>
-          @if (ShowDescriptions && node.Description) {
-            <span class="mj-tv-description">{{ node.Description }}</span>
-          }
-        </span>
-        @if (ShowBadges && node.Badge) {
-          <span class="mj-tv-badge">{{ node.Badge }}</span>
-        }
-      }
-    </div>
-
-    @if (node.Type === 'branch' && node.Expanded && node.Children.length > 0) {
-      <ul class="mj-tv-group" [class.mj-tv-group--animated]="AnimateExpandCollapse" role="group">
-        @for (child of node.Children; track child.ID) {
-          @if (child.Visible) {
-            <ng-container *ngTemplateOutlet="treeItemTpl; context: { $implicit: child }"></ng-container>
-          }
-        }
-      </ul>
+<div #l1Host class="mj-ng-l1-host" [hidden]="IsLoading || !!ErrorMessage"></div>
+@if (IsLoading) {
+  <div class="mj-ng-l1-loading" role="status" aria-live="polite" aria-busy="true">
+    @if (EffectiveLoadingTemplate) {
+      <ng-container [ngTemplateOutlet]="EffectiveLoadingTemplate" />
+    } @else {
+      <span class="mj-ng-l1-spinner" aria-hidden="true"></span>
+      <span>Loading...</span>
     }
-  </li>
-</ng-template>
+  </div>
+} @else if (ErrorMessage) {
+  <div class="mj-ng-l1-error" role="alert">{{ ErrorMessage }}</div>
+}

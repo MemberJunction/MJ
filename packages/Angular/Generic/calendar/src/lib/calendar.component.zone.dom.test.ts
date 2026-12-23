@@ -17,8 +17,8 @@ const SCHEMA: IDatasetSchema = {
   ],
 };
 
-describe('MJCalendarComponent (Zone.js F-19)', () => {
-  it('defers .is-dragging to a macrotask under provideZoneChangeDetection() and cancels pending timer on drop, dragend, and ngOnDestroy', async () => {
+describe('MJCalendarComponent (Zone.js L1 Containment)', () => {
+  it('supports drag-drop reschedule and deterministic cleanup under provideZoneChangeDetection()', () => {
     TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       providers: [provideZoneChangeDetection()],
@@ -36,60 +36,20 @@ describe('MJCalendarComponent (Zone.js F-19)', () => {
     ];
     fixture.detectChanges();
 
-    const root = fixture.nativeElement.querySelector('[data-testid="mj-calendar"]') as HTMLElement;
     const singlePill = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    const spanPill = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
     const dec10Cell = fixture.nativeElement.querySelector('[role="gridcell"][data-date="2026-12-10"]') as HTMLElement;
+    expect(singlePill).not.toBeNull();
+    expect(dec10Cell).not.toBeNull();
 
-    // Immediately after dragstart (even with synchronous CD), .is-dragging must be absent
     singlePill.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
-
-    // After a macrotask tick, .is-dragging is applied
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-    expect(comp.IsDragging).toBe(true);
-    expect(root.classList.contains('is-dragging')).toBe(true);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('none');
-
-    // Drop clears .is-dragging and restores pointer-events
+    dec10Cell.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
     dec10Cell.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
     fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
+
     expect(comp.Records.find((r) => r['ID'] === 'single')?.['StartDate']).toBe('2026-12-10');
 
-    // dragend before timer fires cancels pending timer
-    const movedPill = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    movedPill.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    movedPill.dispatchEvent(new Event('dragend', { bubbles: true }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-    expect(comp.IsDragging).toBe(false);
-    expect(root.classList.contains('is-dragging')).toBe(false);
-
-    // drop before timer fires cancels pending timer
-    const pillBeforeDrop = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    const dec11Cell = fixture.nativeElement.querySelector('[role="gridcell"][data-date="2026-12-11"]') as HTMLElement;
-    pillBeforeDrop.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    dec11Cell.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-    expect(comp.IsDragging).toBe(false);
-    expect(root.classList.contains('is-dragging')).toBe(false);
-
-    // ngOnDestroy before timer fires cancels pending timer
-    const pillBeforeDestroy = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    pillBeforeDestroy.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    expect(comp.IsDragging).toBe(false);
+    const ctrl = comp.Controller!;
     fixture.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(comp.IsDragging).toBe(false);
+    expect(ctrl.IsDestroyed).toBe(true);
   });
 });

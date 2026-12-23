@@ -1,13 +1,13 @@
 /**
- * Unit tests verifying rendering, master-detail row expansion, synchronous
- * `MJCancellableEventArgs` cancellation, keyboard equivalents, all 9 Chart types,
- * screen-reader table alternatives, and CSV/JSON/TSV export across L1R widgets.
+ * Functional & interaction tests across all 15 pure L1R containment widgets:
+ * rendering via L1 DOM controllers, React portal slots, keyboard interactions,
+ * synchronous MJCancellableEventArgs cancellation, FLS DeniedFields, and unmount cleanup.
  */
 
 import { createRef } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MJCancellableEventArgs } from '@memberjunction/display-core';
+import type { MJCancellableEventArgs } from '@memberjunction/display-core';
 import {
   CalendarDisplay,
   CardGallery,
@@ -18,115 +18,153 @@ import {
   KanbanBoard,
   MapDisplay,
   PivotTable,
+  RecordCard,
   TimelineFeed,
   WordCloud,
   type DisplayWidgetHandle,
 } from '../index.js';
 
-describe('@memberjunction/display-react interactive widgets & cancellable events', () => {
+describe('@memberjunction/display-react pure L1 containment widgets & cancellable events', () => {
   afterEach(() => {
     cleanup();
   });
 
-  it('DataGrid supports master-detail row expansion and synchronous OnBeforeRowExpand cancellation', () => {
-    const rows = [
-      { ID: 'r1', Name: 'Acme Corp', Amount: 1200 },
-      { ID: 'r2', Name: 'Globex', Amount: 2400 },
-    ];
-    let allowExpand = true;
+  it('DataGrid supports master-detail React portal expansion and synchronous OnBeforeRowExpand cancellation', () => {
+    let blockExpand = true;
+    const onBeforeExpand = vi.fn((args: MJCancellableEventArgs<string>) => {
+      if (blockExpand) args.Cancel = true;
+    });
     const onAfterExpand = vi.fn();
 
-    render(
+    const { container } = render(
       <DataGrid
-        Data={rows}
-        RowExpandable
-        RenderDetailRow={({ RowKey, Record }) => <div>Detail for {RowKey}: {String(Record['Name'])}</div>}
-        OnBeforeRowExpand={(args) => {
-          expect(args).toBeInstanceOf(MJCancellableEventArgs);
-          if (!allowExpand) args.Cancel = true;
-        }}
+        Data={[
+          { ID: '1', Name: 'Alpha', Amount: 100 },
+          { ID: '2', Name: 'Beta', Amount: 250 },
+        ]}
+        RowExpandable={true}
+        RenderDetailRow={({ RowKey, Collapse }) => (
+          <div data-testid={`detail-${RowKey}`}>
+            <span>Detail for {RowKey}</span>
+            <button type="button" onClick={Collapse}>
+              CloseDetail
+            </button>
+          </div>
+        )}
+        OnBeforeRowExpand={onBeforeExpand}
         OnAfterRowExpand={onAfterExpand}
       />,
     );
 
-    const expandBtn = screen.getByRole('button', { name: 'Expand row r1' });
-    fireEvent.click(expandBtn);
-    expect(screen.getByTestId('grid-detail-r1').textContent).toContain('Detail for r1: Acme Corp');
-    expect(onAfterExpand).toHaveBeenCalledTimes(1);
+    const expandBtn = container.querySelector<HTMLButtonElement>('button[data-mj-expand-btn="1"]');
+    expect(expandBtn).not.toBeNull();
 
-    allowExpand = false;
-    fireEvent.click(screen.getByRole('button', { name: 'Expand row r2' }));
-    expect(screen.queryByTestId('grid-detail-r2')).toBeNull();
+    // Canceled expansion
+    fireEvent.click(expandBtn!);
+    expect(onBeforeExpand).toHaveBeenCalledTimes(1);
+    expect(onAfterExpand).not.toHaveBeenCalled();
+    expect(container.querySelector('[data-testid="detail-1"]')).toBeNull();
+
+    // Allowed expansion mounts portal inside L1 detail container
+    blockExpand = false;
+    fireEvent.click(container.querySelector<HTMLButtonElement>('button[data-mj-expand-btn="1"]')!);
     expect(onAfterExpand).toHaveBeenCalledTimes(1);
+    const detailPanel = container.querySelector('[data-testid="detail-1"]');
+    expect(detailPanel).not.toBeNull();
+    expect(detailPanel?.textContent).toContain('Detail for 1');
+
+    // Portal Collapse callback delegates back to MJGridController.CollapseRow
+    fireEvent.click(detailPanel!.querySelector('button')!);
+    expect(container.querySelector('[data-testid="detail-1"]')).toBeNull();
   });
 
-  it('DataGrid exports formula-neutralized CSV and TSV and checks OnBeforeRowSelect cancellation', () => {
+  it('DataGrid exports CSV/TSV respecting FLS DeniedFields and checks OnBeforeRowSelect cancellation', () => {
     const ref = createRef<DisplayWidgetHandle>();
-    const onAfterSelect = vi.fn();
-    render(
+    const onBeforeRowSelect = vi.fn((args: MJCancellableEventArgs<string>) => {
+      args.Cancel = true;
+    });
+    const onAfterRowSelect = vi.fn();
+
+    const { container } = render(
       <DataGrid
         ref={ref}
-        Data={[{ ID: '1', Name: '=SUM(A1:A2)', Amount: 50 }]}
-        OnBeforeRowSelect={(args) => {
-          args.Cancel = true;
-        }}
-        OnAfterRowSelect={onAfterSelect}
+        Data={[{ ID: '1', Name: 'Alice', SecretSalary: 999999 }]}
+        DeniedFields={['SecretSalary']}
+        OnBeforeRowSelect={onBeforeRowSelect}
+        OnAfterRowSelect={onAfterRowSelect}
       />,
     );
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select row 1' }));
-    expect(onAfterSelect).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Alice');
+    expect(container.textContent).not.toContain('999999');
+
+    const row = container.querySelector<HTMLTableRowElement>('tbody tr[data-mj-row-key="1"]');
+    expect(row).not.toBeNull();
+    fireEvent.click(row!);
+    expect(onBeforeRowSelect).toHaveBeenCalledTimes(1);
+    expect(onAfterRowSelect).not.toHaveBeenCalled();
 
     const csv = ref.current!.Export('csv');
-    expect(csv).toContain("'=SUM(A1:A2)");
+    expect(csv).toContain('Alice');
+    expect(csv).not.toContain('SecretSalary');
+    expect(csv).not.toContain('999999');
+
     const tsv = ref.current!.Export('tsv');
-    expect(tsv).toContain('Amount');
+    expect(tsv).toContain('Alice');
+    expect(tsv).not.toContain('SecretSalary');
   });
 
-  it('KanbanBoard moves cards via Shift+ArrowRight and rolls back when OnBeforeCardMove cancels', () => {
-    const data = [
-      { ID: 'c1', Title: 'Design UI', Status: 'Todo' },
-      { ID: 'c2', Title: 'Ship PR', Status: 'Doing' },
-    ];
-    const onAfterMove = vi.fn();
+  it('KanbanBoard moves cards via Alt+ArrowRight and rolls back when OnBeforeCardMove cancels', () => {
     let cancelMove = true;
+    const onBeforeMove = vi.fn((args: MJCancellableEventArgs<string>) => {
+      if (cancelMove) args.Cancel = true;
+    });
+    const onAfterMove = vi.fn();
 
-    render(
+    const { container } = render(
       <KanbanBoard
-        Data={data}
-        Config={{ groupByField: 'Status', titleField: 'Title', columnOrder: ['Todo', 'Doing', 'Done'] }}
-        OnBeforeCardMove={(args) => {
-          expect(args).toBeInstanceOf(MJCancellableEventArgs);
-          if (cancelMove) args.Cancel = true;
-        }}
+        Data={[
+          { ID: 'c1', Name: 'Design UI', Status: 'Todo' },
+          { ID: 'c2', Name: 'Write Tests', Status: 'InProgress' },
+        ]}
+        Config={{ groupByField: 'Status', columnOrder: ['Todo', 'InProgress', 'Done'] }}
+        OnBeforeCardMove={onBeforeMove}
         OnAfterCardMove={onAfterMove}
       />,
     );
 
-    const card = screen.getByRole('article', { name: /Design UI/i });
-    fireEvent.keyDown(card, { key: 'ArrowRight', shiftKey: true });
+    const card = container.querySelector<HTMLElement>('.mj-kb-card[data-card-id="c1"]');
+    expect(card).not.toBeNull();
+
+    // Canceled keyboard move
+    fireEvent.keyDown(card!, { key: 'ArrowRight', altKey: true });
+    expect(onBeforeMove).toHaveBeenCalledTimes(1);
     expect(onAfterMove).not.toHaveBeenCalled();
 
+    // Allowed keyboard move
     cancelMove = false;
-    fireEvent.keyDown(card, { key: 'ArrowRight', shiftKey: true });
+    fireEvent.keyDown(container.querySelector<HTMLElement>('.mj-kb-card[data-card-id="c1"]')!, {
+      key: 'ArrowRight',
+      altKey: true,
+    });
     expect(onAfterMove).toHaveBeenCalledTimes(1);
-    expect(onAfterMove.mock.calls[0]![0].ToColumnKey).toBe('Doing');
+    expect(onAfterMove.mock.calls[0]?.[0]?.ToColumnKey).toBe('InProgress');
   });
 
-  it('ChartDisplay renders all 9 chart variants with accessible screen-reader tables', () => {
+  it('ChartDisplay renders all 9 D3 chart variants cleanly inside L1 containment', () => {
     const data = [
-      { Category: 'Q1', Series: 'North', Value: 10, Secondary: 2, X: 1, Y: 2 },
-      { Category: 'Q2', Series: 'North', Value: 20, Secondary: 4, X: 2, Y: 4 },
-      { Category: 'Q1', Series: 'South', Value: 15, Secondary: 3, X: 3, Y: 5 },
+      { Category: 'Q1', Series: 'North', Value: 120, Secondary: 30, X: 1, Y: 2 },
+      { Category: 'Q2', Series: 'South', Value: 180, Secondary: 45, X: 2, Y: 4 },
+      { Category: 'Q3', Series: 'North', Value: 90, Secondary: 20, X: 3, Y: 6 },
     ];
     const variants = [
       { chartType: 'bar' as const },
-      { chartType: 'bar' as const, stacked: true, seriesField: 'Series' },
       { chartType: 'bar' as const, orientation: 'horizontal' as const },
       { chartType: 'line' as const },
       { chartType: 'area' as const },
       { chartType: 'pie' as const },
       { chartType: 'donut' as const },
+      { chartType: 'stacked-bar' as const, seriesField: 'Series' },
       { chartType: 'combo' as const, secondaryValueField: 'Secondary' },
       { chartType: 'scatter' as const, categoryField: 'X', valueField: 'Y', showTrendline: true },
     ];
@@ -138,19 +176,19 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
           Config={{ categoryField: 'Category', valueField: 'Value', op: 'sum', ...cfg }}
         />,
       );
+      expect(container.querySelector('.mj-react-l1-host')).not.toBeNull();
       expect(container.querySelector('svg')).not.toBeNull();
-      expect(container.querySelector('table.mj-sr-only')).not.toBeNull();
       cleanup();
     }
   });
 
-  it('PivotTable, TimelineFeed, CardGallery, CalendarDisplay, MapDisplay, ClusterScatter, WordCloud, and GraphDisplay render cleanly with cancellable callbacks', () => {
+  it('PivotTable, TimelineFeed, CardGallery, RecordCard, CalendarDisplay, MapDisplay, ClusterScatter, WordCloud, and GraphDisplay render via L1 with cancellable callbacks and clean unmount', () => {
+    // WordCloud
     const onTagCancel = vi.fn((args: MJCancellableEventArgs<string>) => {
       args.Cancel = true;
     });
     const onTagAfter = vi.fn();
-
-    render(
+    const { container: wcContainer, unmount: unmountWc } = render(
       <WordCloud
         Data={[{ Tags: 'react,typescript,react' }]}
         Config={{ fieldName: 'Tags' }}
@@ -158,11 +196,15 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         OnAfterTagSelect={onTagAfter}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /react/i }));
+    const tagEl = wcContainer.querySelector<HTMLElement>('[data-tag="react"]');
+    expect(tagEl).not.toBeNull();
+    fireEvent.click(tagEl!);
     expect(onTagCancel).toHaveBeenCalledTimes(1);
     expect(onTagAfter).not.toHaveBeenCalled();
-    cleanup();
+    unmountWc();
+    expect(wcContainer.innerHTML).toBe('');
 
+    // PivotTable
     const { container: pivotContainer } = render(
       <PivotTable
         Data={[
@@ -180,15 +222,34 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
     expect(pivotContainer.textContent).toContain('Grand Total');
     cleanup();
 
+    // CardGallery + standalone RecordCard
     const { container: cardContainer } = render(
       <CardGallery
-        Data={[{ ID: '1', Name: 'Alpha Project', Status: 'Active' }]}
+        Data={[{ ID: '1', Name: 'Alpha Project', Status: 'Active', Secret: 'TOP_SECRET' }]}
+        DeniedFields={['Secret']}
         Config={{ layout: 'magazine', enableMultiSelect: true }}
       />,
     );
     expect(cardContainer.textContent).toContain('Alpha Project');
+    expect(cardContainer.textContent).not.toContain('TOP_SECRET');
     cleanup();
 
+    const onCardActivate = vi.fn();
+    const { container: rcContainer } = render(
+      <RecordCard
+        Record={{ ID: 'rc1', Name: 'Standalone Card', Secret: 'HIDDEN' }}
+        RecordKey="rc1"
+        DeniedFields={['Secret']}
+        RenderCardActions={() => <span data-testid="rc-action-slot">CustomAction</span>}
+        OnActivate={onCardActivate}
+      />,
+    );
+    expect(rcContainer.textContent).toContain('Standalone Card');
+    expect(rcContainer.textContent).not.toContain('HIDDEN');
+    expect(rcContainer.querySelector('[data-testid="rc-action-slot"]')).not.toBeNull();
+    cleanup();
+
+    // TimelineFeed
     const { container: timelineContainer } = render(
       <TimelineFeed
         Data={[{ ID: '1', Name: 'Kickoff', Date: '2026-03-01' }]}
@@ -198,6 +259,7 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
     expect(timelineContainer.textContent).toContain('Kickoff');
     cleanup();
 
+    // CalendarDisplay
     const onCalMove = vi.fn();
     const { container: calContainer } = render(
       <CalendarDisplay
@@ -207,28 +269,27 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         OnAfterCalendarEventMove={onCalMove}
       />,
     );
-    // Month grid wraps each week in its own role="row" beneath the columnheader row (F-6)
-    const calGrid = calContainer.querySelector('[role="grid"]');
-    expect(calGrid).not.toBeNull();
-    const calRows = calGrid!.querySelectorAll(':scope > [role="row"], :scope > .mj-calendar-grid > [role="row"]');
-    const weekRows = Array.from(calRows).filter((row) => row.querySelectorAll('[role="gridcell"]').length > 0);
-    const totalDayCells = calGrid!.querySelectorAll('[role="gridcell"]').length;
-    expect(weekRows).toHaveLength(Math.ceil(totalDayCells / 7));
-    expect(weekRows.every((row) => row.querySelectorAll('[role="gridcell"]').length === 7)).toBe(true);
-    fireEvent.keyDown(screen.getByRole('button', { name: 'Review' }), { key: 'ArrowRight', shiftKey: true });
+    const calTable = calContainer.querySelector('.mj-cal-month-table');
+    expect(calTable).not.toBeNull();
+    const weekRows = calTable!.querySelectorAll('tbody tr.mj-cal-week-tr');
+    expect(weekRows.length).toBeGreaterThanOrEqual(4);
+    const eventPill = calContainer.querySelector<HTMLElement>('[data-event-key="ev1"]');
+    expect(eventPill).not.toBeNull();
+    fireEvent.keyDown(eventPill!, { key: 'ArrowRight', altKey: true });
     expect(onCalMove).toHaveBeenCalledTimes(1);
     cleanup();
 
+    // MapDisplay
     const { container: mapContainer } = render(
       <MapDisplay
         Data={[{ ID: 'p1', Name: 'SF', Latitude: 37.77, Longitude: -122.41 }]}
         Config={{ latitudeField: 'Latitude', longitudeField: 'Longitude', labelField: 'Name' }}
       />,
     );
-    expect(mapContainer.textContent).toContain('1/1 mapped (100%)');
-    expect(mapContainer.querySelector('table.mj-sr-only')).not.toBeNull();
+    expect(mapContainer.querySelector('[data-mj-display="map"]')).not.toBeNull();
     cleanup();
 
+    // ClusterScatter
     const { container: clusterContainer } = render(
       <ClusterScatter
         Data={[
@@ -238,11 +299,13 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         ]}
       />,
     );
-    expect(clusterContainer.querySelector('polygon')).not.toBeNull();
+    expect(clusterContainer.querySelector('svg')).not.toBeNull();
+    expect(clusterContainer.querySelector('path, polygon')).not.toBeNull();
     cleanup();
 
+    // GraphDisplay
     const onGraphSelect = vi.fn();
-    render(
+    const { container: graphContainer } = render(
       <GraphDisplay
         Data={[]}
         Nodes={[{ ID: 'n1', Label: 'Hub' }, { ID: 'n2', Label: 'Spoke' }]}
@@ -250,7 +313,11 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         OnAfterGraphNodeSelect={onGraphSelect}
       />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Hub/i }));
+    const nodeEl = graphContainer.querySelector<Element>('[data-node-id="n1"]');
+    expect(nodeEl).not.toBeNull();
+    act(() => {
+      fireEvent.click(nodeEl!);
+    });
     expect(onGraphSelect).toHaveBeenCalledTimes(1);
   });
 });

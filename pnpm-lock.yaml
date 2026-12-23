@@ -8313,12 +8313,6 @@ importers:
       '@memberjunction/display-core':
         specifier: 6.3.0-edge.6
         version: link:../../../UI/display-core
-      ag-grid-angular:
-        specifier: ^35.0.1
-        version: 35.0.1(@angular/common@21.2.22(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))(rxjs@7.8.2))(@angular/core@21.2.22(@angular/compiler@21.2.22)(rxjs@7.8.2)(zone.js@0.16.0))
-      ag-grid-community:
-        specifier: ^35.0.1
-        version: 35.0.1
       tslib:
         specifier: ^2.8.1
         version: 2.8.1

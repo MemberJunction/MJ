@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ng-data-grid",
   "version": "6.3.0-edge.6",
-  "description": "MemberJunction L1A standalone Angular data grid built on MIT ag-grid-community with full-width master-detail row expansion, conditional formatting, totals footer, MJCancellableEventArgs events, and WCAG 2.1 AA accessibility.",
+  "description": "MemberJunction L1A standalone Angular data grid — thin pure containment over @memberjunction/display-core/dom MJGridController.",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
   "files": [
@@ -33,9 +33,7 @@
   },
   "peerDependencies": {
     "@angular/common": "^21.2.22",
-    "@angular/core": "^21.2.22",
-    "ag-grid-angular": "^35.0.1",
-    "ag-grid-community": "^35.0.1"
+    "@angular/core": "^21.2.22"
   },
   "dependencies": {
     "@memberjunction/display-core": "6.3.0-edge.6",

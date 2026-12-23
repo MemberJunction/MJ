@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { renderComponentFixture, query } from '@memberjunction/ng-test-utils';
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ClusterScatterCanvasComponent } from '../lib/cluster-scatter.component';
 import {
   BeforePointClickEventArgs,
@@ -19,19 +21,28 @@ const SAMPLE_CLUSTERS: ClusterScatterCluster[] = [
   { Id: 1, Label: 'Edge', Color: '#34d399', MemberCount: 1 },
 ];
 
-describe('ClusterScatterCanvasComponent (L1A standalone)', () => {
-  it('computes convex hulls and exposes accessible data table without MJ deps', () => {
+describe('ClusterScatterCanvasComponent (L1A pure containment over MJClusterScatterController)', () => {
+  it('mounts MJClusterScatterController inside .mj-ng-l1-host, computes L1 hulls, and destroys cleanly', () => {
     const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
       imports: [ClusterScatterCanvasComponent],
       inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
     });
     const comp = fixture.componentInstance;
+    expect(comp.Controller).not.toBeNull();
+    expect(comp.Controller!.IsMounted).toBe(true);
     expect(comp.ClusterHulls.length).toBe(2);
-    expect(query(fixture, 'table.scatter-data-table')).not.toBeNull();
+    expect(query(fixture, '.mj-ng-l1-host [data-mj-cluster="true"]')).not.toBeNull();
     expect(query(fixture, 'svg[role="img"]')).not.toBeNull();
+    expect(query(fixture, 'table')).not.toBeNull();
+    expect(queryAll(fixture, '[data-point-id]').length).toBe(4);
+
+    const ctrl = comp.Controller!;
+    fixture.destroy();
+    expect(ctrl.IsDestroyed).toBe(true);
+    expect(ctrl.ActiveDomListenerCount).toBe(0);
   });
 
-  it('supports cancelable BeforePointClick and BeforeZoom via MJCancellableEventArgs', () => {
+  it('bridges synchronous cancelable BeforePointClick through MJClusterScatterController and BeforeZoom', () => {
     const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
       imports: [ClusterScatterCanvasComponent],
       inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
@@ -39,11 +50,17 @@ describe('ClusterScatterCanvasComponent (L1A standalone)', () => {
     const comp = fixture.componentInstance;
     let clicked = 0;
     comp.AfterPointClick.subscribe(() => clicked++);
-    comp.BeforePointClick.subscribe((e: BeforePointClickEventArgs<ClusterScatterCanvasComponent>) => {
+    const vetoSub = comp.BeforePointClick.subscribe((e: BeforePointClickEventArgs<ClusterScatterCanvasComponent>) => {
       e.Cancel = true;
+      e.CancelReason = 'locked';
     });
     comp.OnPointClick(SAMPLE_POINTS[0]);
     expect(clicked).toBe(0);
+
+    vetoSub.unsubscribe();
+    comp.OnPointClick(SAMPLE_POINTS[0]);
+    expect(clicked).toBe(1);
+    expect(comp.SelectedPoint?.VectorKey).toBe('a');
 
     const beforeViewBox = comp.ViewBoxString;
     comp.BeforeZoom.subscribe((e: BeforeViewportZoomEventArgs<ClusterScatterCanvasComponent>) => {
@@ -53,7 +70,7 @@ describe('ClusterScatterCanvasComponent (L1A standalone)', () => {
     expect(comp.ViewBoxString).toBe(beforeViewBox);
   });
 
-  it('supports keyboard navigation, selection, and table toggle', () => {
+  it('supports keyboard navigation, selection, detail panel toggle, and accessible table toggle', () => {
     const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
       imports: [ClusterScatterCanvasComponent],
       inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
@@ -73,31 +90,66 @@ describe('ClusterScatterCanvasComponent (L1A standalone)', () => {
     expect(comp.ShowAccessibleTable).toBe(true);
   });
 
-  it('does not preventDefault on Enter dispatched from the Open Record button after arrow navigation (F-6)', () => {
+  it('does not hijack Enter dispatched from a child button element (F-6)', () => {
     const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
       imports: [ClusterScatterCanvasComponent],
       inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
     });
     const comp = fixture.componentInstance;
-
-    // Arrow navigate to first point and select it with Enter to open the detail panel
     comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
     comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'Enter' }));
-    fixture.detectChanges();
-    expect(comp.ShowDetailPanel).toBe(true);
     expect(comp.SelectedPoint?.VectorKey).toBe('a');
 
-    // Move focus index to second point so a hijacked Enter would overwrite SelectedPoint
     comp.OnKeyDown(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
     expect(comp.HighlightedKey).toBe('b');
 
-    const openBtn = query(fixture, 'button.detail-open-btn');
-    expect(openBtn).not.toBeNull();
-
+    const btn = fixture.nativeElement.querySelector('button') as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
     const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
-    openBtn!.dispatchEvent(enterEvent);
-
+    btn!.dispatchEvent(enterEvent);
     expect(enterEvent.defaultPrevented).toBe(false);
     expect(comp.SelectedPoint?.VectorKey).toBe('a');
+  });
+
+  it('projects EmptyTemplate into MJClusterScatterController RenderEmpty slot via ViewContainerRef', () => {
+    @Component({
+      standalone: true,
+      imports: [ClusterScatterCanvasComponent],
+      template: `
+        <mj-cluster-scatter-canvas [Points]="[]" [EmptyTemplate]="emptyTpl"></mj-cluster-scatter-canvas>
+        <ng-template #emptyTpl><div class="custom-cluster-empty">No clusters yet</div></ng-template>
+      `,
+    })
+    class HostComponent {}
+
+    TestBed.configureTestingModule({ imports: [HostComponent] });
+    const fixture = TestBed.createComponent(HostComponent);
+    fixture.detectChanges();
+
+    const emptyEl = fixture.nativeElement.querySelector('.custom-cluster-empty') as HTMLElement | null;
+    expect(emptyEl?.textContent).toContain('No clusters yet');
+  });
+
+  it('round-trips viewport transforms, zoom-to-cluster, and state API', () => {
+    const fixture = renderComponentFixture(ClusterScatterCanvasComponent, {
+      imports: [ClusterScatterCanvasComponent],
+      inputs: { Points: SAMPLE_POINTS, Clusters: SAMPLE_CLUSTERS },
+    });
+    const comp = fixture.componentInstance;
+    comp.SetViewportTransform({ TranslateX: 50, TranslateY: -25, Scale: 2 });
+    const vt = comp.GetViewportTransform();
+    expect(vt.TranslateX).toBeCloseTo(50);
+    expect(vt.TranslateY).toBeCloseTo(-25);
+    expect(vt.Scale).toBeCloseTo(2);
+
+    comp.ZoomToCluster(0);
+    expect(comp.ViewBox[0]).toBe(20);
+    expect(comp.ViewBox[1]).toBe(20);
+
+    const state = comp.GetState();
+    comp.ResetViewport();
+    expect(comp.ViewBox).toEqual([0, 0, 1000, 700]);
+    comp.ApplyState(state);
+    expect(comp.ViewBox[0]).toBeCloseTo(20);
   });
 });

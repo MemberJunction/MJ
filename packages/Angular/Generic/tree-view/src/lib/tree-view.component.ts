@@ -1,16 +1,28 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
   ContentChild,
+  ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
-  HostListener,
   Input,
+  OnDestroy,
   Output,
   TemplateRef,
+  ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
+import { NgTemplateOutlet } from '@angular/common';
+import type { DisplayRecord } from '@memberjunction/display-core';
+import {
+  MJTreeController,
+  type DisplayExportFormat,
+  type TreeControllerConfig,
+  type TreeSlotHooks,
+} from '@memberjunction/display-core/dom';
 import {
   AfterTreeKeyboardNavigateEventArgs,
   AfterTreeNodeClickEventArgs,
@@ -35,186 +47,392 @@ import type {
   TreeViewState,
 } from './tree-view.types';
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** Case-insensitive UUID equality helper preserving exact matching for non-UUID IDs (zero `@memberjunction/global` dep). */
-function idsEqual(a: string | null | undefined, b: string | null | undefined): boolean {
-  if (a === b) return true;
-  if (!a || !b) return false;
-  return UUID_PATTERN.test(a) && UUID_PATTERN.test(b) && a.toLowerCase() === b.toLowerCase();
-}
+const DEFAULT_INDENT_SIZE_PX = 20; // Default tree nesting indent width in px
 
 /**
- * Pure L1A standalone Angular TreeView widget (`<mj-tree-view>`).
- * Zero MemberJunction runtime dependencies. Implements full WAI-ARIA TreeView
- * keyboard navigation (`ArrowUp`/`ArrowDown`/`ArrowLeft`/`ArrowRight`/`Home`/`End`/
- * `Enter`/`Space`/`*` expand siblings + type-ahead), roving tabindex, live announcements,
- * canonical `MJCancellableEventArgs` events, and `TemplateRef` slots.
+ * Pure L1A standalone Angular TreeView widget (`<mj-tree-view>`) — thin containment
+ * shell over `@memberjunction/display-core/dom` {@link MJTreeController}.
+ * Zero recreated tree rendering, zero duplicated widget CSS, zero MJ runtime deps.
  */
 @Component({
   selector: 'mj-tree-view',
   standalone: true,
-  imports: [CommonModule],
+  imports: [NgTemplateOutlet],
   templateUrl: './tree-view.component.html',
   styleUrls: ['./tree-view.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class TreeViewComponent<TData = Record<string, unknown>> {
+export class TreeViewComponent<TData = Record<string, unknown>> implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly viewContainerRef = inject(ViewContainerRef);
 
-  // ---- Data Inputs ----
-  private _nodes: TreeViewNode<TData>[] = [];
+  @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
+
+  private controller: MJTreeController | null = null;
+  private readonly chromeSlotViews: EmbeddedViewRef<unknown>[] = [];
+  private readonly contentSlotViews = new Map<HTMLElement, EmbeddedViewRef<unknown>>();
+  private isMounted = false;
+  private nodeMap = new Map<string, TreeViewNode<TData>>();
+  private suppressSelectionEmit = false;
+
+  private nodes: TreeViewNode<TData>[] = [];
+  private selectedIDs: string[] = [];
+  private expandedIDs: string[] | null = null;
+  private defaultExpansion: TreeViewDefaultExpansion = 'first-level';
+  private selectionMode: TreeViewSelectionMode = 'single';
+  private selectableTypes: TreeViewSelectableTypes = 'both';
+  private showExpandCollapseAll = false;
+  private enableKeyboardNavigation = true;
+  private indentSize = DEFAULT_INDENT_SIZE_PX;
+  private isLoading = false;
+  private errorMessage: string | null = null;
+  private emptyMessage = 'No items found';
+  private emptyIcon = 'fa-solid fa-folder-open';
+  private showIcons = true;
+  private showDescriptions = false;
+  private showBadges = true;
+  private animateExpandCollapse = true;
+  private ariaLabel = 'Tree view';
+
+  private nodeTemplate?: TemplateRef<TreeViewNodeSlotContext<TData>>;
+  private emptyTemplate?: TemplateRef<void>;
+  private loadingTemplate?: TemplateRef<void>;
+
+  @ContentChild('nodeTemplate') public ContentNodeTemplate?: TemplateRef<TreeViewNodeSlotContext<TData>>;
+  @ContentChild('emptyTemplate') public ContentEmptyTemplate?: TemplateRef<void>;
+  @ContentChild('loadingTemplate') public ContentLoadingTemplate?: TemplateRef<void>;
+
+  // ── Inputs (strict PascalCase, setter-driven) ───────────
+
   @Input()
-  public get Nodes(): TreeViewNode<TData>[] {
-    return this._nodes;
-  }
   public set Nodes(value: TreeViewNode<TData>[]) {
-    this._nodes = value ?? [];
+    this.nodes = value ?? [];
     this.rebuildIndex();
     this.applyInitialExpansion();
-    this.syncSelectionFromIDs();
+    this.syncSelectionFlagsFromIDs();
     this.ensureFocusedNode();
-    this.cdr.markForCheck();
+    this.syncController();
+  }
+  public get Nodes(): TreeViewNode<TData>[] {
+    return this.nodes;
   }
 
-  private _selectedIDs: string[] = [];
   @Input()
-  public get SelectedIDs(): string[] {
-    return this._selectedIDs;
-  }
   public set SelectedIDs(value: string[]) {
-    this._selectedIDs = value ?? [];
-    this.syncSelectionFromIDs();
+    this.selectedIDs = value ? [...value] : [];
+    this.syncSelectionFlagsFromIDs();
+    if (this.controller) {
+      this.suppressSelectionEmit = true;
+      try {
+        this.controller.SelectItems(this.selectedIDs);
+      } finally {
+        this.suppressSelectionEmit = false;
+      }
+    }
+  }
+  public get SelectedIDs(): string[] {
+    return [...this.selectedIDs];
+  }
+
+  @Input()
+  public set ExpandedIDs(value: string[] | null) {
+    this.expandedIDs = value ? [...value] : null;
+    this.applyInitialExpansion();
+    this.syncController();
+  }
+  public get ExpandedIDs(): string[] | null {
+    return this.expandedIDs;
+  }
+
+  @Input()
+  public set DefaultExpansion(value: TreeViewDefaultExpansion) {
+    if (value === this.defaultExpansion) return;
+    this.defaultExpansion = value;
+    this.applyInitialExpansion();
+    this.syncController();
+  }
+  public get DefaultExpansion(): TreeViewDefaultExpansion {
+    return this.defaultExpansion;
+  }
+
+  @Input()
+  public set SelectionMode(value: TreeViewSelectionMode) {
+    if (value === this.selectionMode) return;
+    this.selectionMode = value;
+    this.syncController();
+  }
+  public get SelectionMode(): TreeViewSelectionMode {
+    return this.selectionMode;
+  }
+
+  @Input()
+  public set SelectableTypes(value: TreeViewSelectableTypes) {
+    if (value === this.selectableTypes) return;
+    this.selectableTypes = value;
+  }
+  public get SelectableTypes(): TreeViewSelectableTypes {
+    return this.selectableTypes;
+  }
+
+  @Input()
+  public set ShowExpandCollapseAll(value: boolean) {
+    if (value === this.showExpandCollapseAll) return;
+    this.showExpandCollapseAll = value;
+    this.syncController();
+  }
+  public get ShowExpandCollapseAll(): boolean {
+    return this.showExpandCollapseAll;
+  }
+
+  @Input()
+  public set EnableKeyboardNavigation(value: boolean) {
+    if (value === this.enableKeyboardNavigation) return;
+    this.enableKeyboardNavigation = value;
+    this.syncController();
+  }
+  public get EnableKeyboardNavigation(): boolean {
+    return this.enableKeyboardNavigation;
+  }
+
+  @Input()
+  public set IndentSize(value: number) {
+    this.indentSize = value > 0 ? value : DEFAULT_INDENT_SIZE_PX;
+  }
+  public get IndentSize(): number {
+    return this.indentSize;
+  }
+
+  @Input()
+  public set IsLoading(value: boolean) {
+    if (value === this.isLoading) return;
+    this.isLoading = value;
     this.cdr.markForCheck();
   }
+  public get IsLoading(): boolean {
+    return this.isLoading;
+  }
 
-  @Input() ExpandedIDs: string[] | null = null;
-  @Input() DefaultExpansion: TreeViewDefaultExpansion = 'first-level';
-  @Input() SelectionMode: TreeViewSelectionMode = 'single';
-  @Input() SelectableTypes: TreeViewSelectableTypes = 'both';
-  @Input() ShowExpandCollapseAll: boolean = false;
-  @Input() EnableKeyboardNavigation: boolean = true;
-  @Input() IndentSize: number = 20;
-  @Input() IsLoading: boolean = false;
-  @Input() ErrorMessage: string | null = null;
-  @Input() EmptyMessage: string = 'No items found';
-  @Input() EmptyIcon: string = 'fa-solid fa-folder-open';
-  @Input() ShowIcons: boolean = true;
-  @Input() ShowDescriptions: boolean = false;
-  @Input() ShowBadges: boolean = true;
-  @Input() AnimateExpandCollapse: boolean = true;
-  @Input() AriaLabel: string = 'Tree view';
+  @Input()
+  public set ErrorMessage(value: string | null) {
+    if (value === this.errorMessage) return;
+    this.errorMessage = value;
+    this.cdr.markForCheck();
+  }
+  public get ErrorMessage(): string | null {
+    return this.errorMessage;
+  }
 
-  // ---- TemplateRef Slots ----
-  @Input() NodeTemplate?: TemplateRef<TreeViewNodeSlotContext<TData>>;
-  @Input() EmptyTemplate?: TemplateRef<void>;
-  @Input() LoadingTemplate?: TemplateRef<void>;
-  @ContentChild('nodeTemplate') ContentNodeTemplate?: TemplateRef<TreeViewNodeSlotContext<TData>>;
-  @ContentChild('emptyTemplate') ContentEmptyTemplate?: TemplateRef<void>;
-  @ContentChild('loadingTemplate') ContentLoadingTemplate?: TemplateRef<void>;
+  @Input()
+  public set EmptyMessage(value: string) {
+    const next = value ?? 'No items found';
+    if (next === this.emptyMessage) return;
+    this.emptyMessage = next;
+    this.syncController();
+  }
+  public get EmptyMessage(): string {
+    return this.emptyMessage;
+  }
 
-  // ---- Canonical L0 Outputs ----
-  @Output() BeforeNodeSelect = new EventEmitter<BeforeTreeNodeSelectEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterNodeSelect = new EventEmitter<AfterTreeNodeSelectEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() BeforeNodeDeselect = new EventEmitter<BeforeTreeNodeDeselectEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterNodeDeselect = new EventEmitter<AfterTreeNodeDeselectEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() BeforeNodeExpand = new EventEmitter<BeforeTreeNodeExpandEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterNodeExpand = new EventEmitter<AfterTreeNodeExpandEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() BeforeNodeCollapse = new EventEmitter<BeforeTreeNodeCollapseEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterNodeCollapse = new EventEmitter<AfterTreeNodeCollapseEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() BeforeNodeClick = new EventEmitter<BeforeTreeNodeClickEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterNodeClick = new EventEmitter<AfterTreeNodeClickEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() BeforeKeyboardNavigate = new EventEmitter<BeforeTreeKeyboardNavigateEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() AfterKeyboardNavigate = new EventEmitter<AfterTreeKeyboardNavigateEventArgs<TData, TreeViewComponent<TData>>>();
-  @Output() SelectionChange = new EventEmitter<TreeViewNode<TData>[]>();
+  @Input()
+  public set EmptyIcon(value: string) {
+    this.emptyIcon = value ?? 'fa-solid fa-folder-open';
+  }
+  public get EmptyIcon(): string {
+    return this.emptyIcon;
+  }
 
-  // ---- Public State ----
+  @Input()
+  public set ShowIcons(value: boolean) {
+    if (value === this.showIcons) return;
+    this.showIcons = value;
+    this.syncController();
+  }
+  public get ShowIcons(): boolean {
+    return this.showIcons;
+  }
+
+  @Input()
+  public set ShowDescriptions(value: boolean) {
+    if (value === this.showDescriptions) return;
+    this.showDescriptions = value;
+    this.syncController();
+  }
+  public get ShowDescriptions(): boolean {
+    return this.showDescriptions;
+  }
+
+  @Input()
+  public set ShowBadges(value: boolean) {
+    if (value === this.showBadges) return;
+    this.showBadges = value;
+    this.syncController();
+  }
+  public get ShowBadges(): boolean {
+    return this.showBadges;
+  }
+
+  @Input()
+  public set AnimateExpandCollapse(value: boolean) {
+    this.animateExpandCollapse = value;
+  }
+  public get AnimateExpandCollapse(): boolean {
+    return this.animateExpandCollapse;
+  }
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Tree view';
+    if (next === this.ariaLabel) return;
+    this.ariaLabel = next;
+    this.syncController();
+  }
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+
+  @Input()
+  public set NodeTemplate(value: TemplateRef<TreeViewNodeSlotContext<TData>> | undefined) {
+    const presenceChanged = Boolean(value) !== Boolean(this.nodeTemplate);
+    this.nodeTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get NodeTemplate(): TemplateRef<TreeViewNodeSlotContext<TData>> | undefined {
+    return this.nodeTemplate;
+  }
+
+  @Input()
+  public set EmptyTemplate(value: TemplateRef<void> | undefined) {
+    const presenceChanged = Boolean(value) !== Boolean(this.emptyTemplate);
+    this.emptyTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get EmptyTemplate(): TemplateRef<void> | undefined {
+    return this.emptyTemplate;
+  }
+
+  @Input()
+  public set LoadingTemplate(value: TemplateRef<void> | undefined) {
+    this.loadingTemplate = value;
+    this.cdr.markForCheck();
+  }
+  public get LoadingTemplate(): TemplateRef<void> | undefined {
+    return this.loadingTemplate;
+  }
+
+  // ── Canonical L0 Outputs ───────────────────────────────────────────────────
+
+  @Output() public readonly BeforeNodeSelect = new EventEmitter<BeforeTreeNodeSelectEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterNodeSelect = new EventEmitter<AfterTreeNodeSelectEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly BeforeNodeDeselect = new EventEmitter<BeforeTreeNodeDeselectEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterNodeDeselect = new EventEmitter<AfterTreeNodeDeselectEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly BeforeNodeExpand = new EventEmitter<BeforeTreeNodeExpandEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterNodeExpand = new EventEmitter<AfterTreeNodeExpandEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly BeforeNodeCollapse = new EventEmitter<BeforeTreeNodeCollapseEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterNodeCollapse = new EventEmitter<AfterTreeNodeCollapseEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly BeforeNodeClick = new EventEmitter<BeforeTreeNodeClickEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterNodeClick = new EventEmitter<AfterTreeNodeClickEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly BeforeKeyboardNavigate = new EventEmitter<BeforeTreeKeyboardNavigateEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly AfterKeyboardNavigate = new EventEmitter<AfterTreeKeyboardNavigateEventArgs<TData, TreeViewComponent<TData>>>();
+  @Output() public readonly SelectionChange = new EventEmitter<TreeViewNode<TData>[]>();
+
+  // ── Public State & Getters ─────────────────────────────────────────────────
+
   public SelectedNodes: TreeViewNode<TData>[] = [];
   public FocusedNode: TreeViewNode<TData> | null = null;
-  public CurrentSearchText: string = '';
-  public LiveAnnouncement: string = '';
+  public CurrentSearchText = '';
 
-  private nodeMap = new Map<string, TreeViewNode<TData>>();
-  private typeAheadBuffer: string = '';
-  private typeAheadTimer?: ReturnType<typeof setTimeout>;
+  /** Contained L1 vanilla DOM controller instance (available after view init). */
+  public get Controller(): MJTreeController | null {
+    return this.controller;
+  }
 
   public get EffectiveNodeTemplate(): TemplateRef<TreeViewNodeSlotContext<TData>> | undefined {
-    return this.NodeTemplate ?? this.ContentNodeTemplate;
+    return this.nodeTemplate ?? this.ContentNodeTemplate;
   }
 
   public get EffectiveEmptyTemplate(): TemplateRef<void> | undefined {
-    return this.EmptyTemplate ?? this.ContentEmptyTemplate;
+    return this.emptyTemplate ?? this.ContentEmptyTemplate;
   }
 
   public get EffectiveLoadingTemplate(): TemplateRef<void> | undefined {
-    return this.LoadingTemplate ?? this.ContentLoadingTemplate;
+    return this.loadingTemplate ?? this.ContentLoadingTemplate;
   }
 
-  // ---- Imperative Public API ----
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  /** Returns copies of currently selected nodes. */
+  public ngAfterViewInit(): void {
+    this.mountController();
+  }
+
+  public ngOnDestroy(): void {
+    this.destroyController();
+  }
+
+  // ── Imperative Public API (100% delegated to contained MJTreeController) ───
+
   public GetSelectedNodes(): TreeViewNode<TData>[] {
     return [...this.SelectedNodes];
   }
 
-  /** Returns IDs of currently selected nodes. */
   public GetSelectedIDs(): string[] {
     return this.SelectedNodes.map((n) => n.ID);
   }
 
-  /** Selects nodes by ID, honoring selection mode and selectable types. */
   public SelectItems(ids: string[], emitChange: boolean = true): void {
     const prevKey = this.GetSelectedIDs().sort().join(',');
-    const targetIds = this.SelectionMode === 'single' && ids.length > 0 ? [ids[0]] : ids;
-    const prevSelected = [...this.SelectedNodes];
-    this.SelectedNodes = [];
-    for (const id of targetIds) {
+    const targetIds = this.selectionMode === 'single' && ids.length > 0 ? [ids[0]!] : ids;
+    const allowedIds = targetIds.filter((id) => {
       const node = this.nodeMap.get(id);
-      if (node && this.isNodeSelectable(node)) {
-        node.Selected = true;
-        this.SelectedNodes.push(node);
+      return Boolean(node && this.isNodeSelectable(node));
+    });
+
+    this.selectedIDs = [...allowedIds];
+    this.syncSelectionFlagsFromIDs();
+
+    if (this.controller) {
+      this.suppressSelectionEmit = true;
+      try {
+        this.controller.SelectItems(allowedIds);
+      } finally {
+        this.suppressSelectionEmit = false;
       }
     }
-    for (const prev of prevSelected) {
-      if (!this.SelectedNodes.includes(prev)) prev.Selected = false;
-    }
-    this._selectedIDs = this.GetSelectedIDs();
-    const nextKey = this._selectedIDs.slice().sort().join(',');
+
+    const nextKey = this.GetSelectedIDs().sort().join(',');
     if (emitChange && prevKey !== nextKey) {
       this.SelectionChange.emit([...this.SelectedNodes]);
     }
-    this.cdr.markForCheck();
   }
 
-  /** Clears all selected nodes. */
   public ClearSelection(): void {
+    this.selectedIDs = [];
     for (const node of this.SelectedNodes) node.Selected = false;
     this.SelectedNodes = [];
-    this._selectedIDs = [];
+    if (this.controller) {
+      this.suppressSelectionEmit = true;
+      try {
+        this.controller.ClearSelection();
+      } finally {
+        this.suppressSelectionEmit = false;
+      }
+    }
     this.SelectionChange.emit([]);
-    this.announce('Tree selection cleared.');
-    this.cdr.markForCheck();
   }
 
-  /** Expands every branch node in the tree. */
   public ExpandAll(): void {
-    this.walk(this._nodes, (n) => {
+    this.walk(this.nodes, (n) => {
       if (n.Type === 'branch') n.Expanded = true;
     });
-    this.announce('Expanded all tree branches.');
-    this.cdr.markForCheck();
+    this.controller?.ExpandAll();
   }
 
-  /** Collapses every branch node in the tree. */
   public CollapseAll(): void {
-    this.walk(this._nodes, (n) => {
+    this.walk(this.nodes, (n) => {
       if (n.Type === 'branch') n.Expanded = false;
     });
-    this.announce('Collapsed all tree branches.');
-    this.cdr.markForCheck();
+    this.controller?.CollapseAll();
   }
 
-  /** Expands all ancestors of a node and returns the target node if found. */
   public ExpandToNode(id: string): TreeViewNode<TData> | null {
     const target = this.nodeMap.get(id);
     if (!target) return null;
@@ -226,16 +444,15 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
       cur = parent;
     }
     this.FocusedNode = target;
-    this.cdr.markForCheck();
+    this.syncController();
+    this.controller?.ScrollToItem(id);
     return target;
   }
 
-  /** Looks up a node by ID in O(1). */
   public FindNode(id: string): TreeViewNode<TData> | null {
     return this.nodeMap.get(id) ?? null;
   }
 
-  /** Returns all nodes matching a predicate. */
   public FindNodes(predicate: (node: TreeViewNode<TData>) => boolean): TreeViewNode<TData>[] {
     const matches: TreeViewNode<TData>[] = [];
     for (const node of this.nodeMap.values()) {
@@ -244,7 +461,6 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
     return matches;
   }
 
-  /** Filters nodes by search text, expanding ancestor paths of matches. */
   public Filter(searchText: string, options: TreeViewFilterOptions = {}): TreeViewNode<TData>[] {
     const trimmed = searchText.trim();
     this.CurrentSearchText = trimmed;
@@ -258,24 +474,31 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
     const searchDesc = options.SearchDescription ?? false;
     const query = caseSensitive ? trimmed : trimmed.toLowerCase();
     const matched: TreeViewNode<TData>[] = [];
-    this.markMatches(this._nodes, query, caseSensitive, searchBranches, searchLeaves, searchDesc, matched);
-    this.revealAncestors(this._nodes);
-    this.announce(`${matched.length} matching tree item${matched.length === 1 ? '' : 's'}.`);
-    this.cdr.markForCheck();
+    this.markMatches(this.nodes, query, caseSensitive, searchBranches, searchLeaves, searchDesc, matched);
+    this.revealAncestors(this.nodes);
+    this.syncController();
+    this.controller?.SetSearchQuery(trimmed);
     return matched;
   }
 
-  /** Clears active search filtering and restores visibility on all nodes. */
   public ResetFilter(): void {
     this.CurrentSearchText = '';
-    this.walk(this._nodes, (n) => {
+    this.walk(this.nodes, (n) => {
       n.Visible = true;
       n.MatchesSearch = false;
     });
-    this.cdr.markForCheck();
+    this.syncController();
+    this.controller?.SetSearchQuery('');
   }
 
-  /** Returns a serializable snapshot of selection, expansion, focus, and search. */
+  public Refresh(): void {
+    this.controller?.Refresh();
+  }
+
+  public Export(format: DisplayExportFormat = 'csv'): string {
+    return this.controller?.Export(format) ?? '';
+  }
+
   public GetState(): TreeViewState {
     const expanded: string[] = [];
     for (const node of this.nodeMap.values()) {
@@ -289,11 +512,10 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
     };
   }
 
-  /** Restores a previously saved tree state snapshot. */
   public ApplyState(state: Partial<TreeViewState>): void {
     if (state.ExpandedIDs) {
       const set = new Set(state.ExpandedIDs);
-      this.walk(this._nodes, (n) => {
+      this.walk(this.nodes, (n) => {
         if (n.Type === 'branch') n.Expanded = set.has(n.ID);
       });
     }
@@ -305,247 +527,276 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
     }
     if (state.SearchText !== undefined) {
       this.Filter(state.SearchText);
-    }
-    this.cdr.markForCheck();
-  }
-
-  // ---- Template Interaction Handlers ----
-
-  public OnNodeClick(node: TreeViewNode<TData>, event: MouseEvent): void {
-    const before = new BeforeTreeNodeClickEventArgs(this, node, event);
-    this.BeforeNodeClick.emit(before);
-    if (before.Cancel) return;
-    this.FocusedNode = node;
-    if (this.SelectionMode !== 'none' && this.isNodeSelectable(node)) {
-      this.toggleSelection(node, event.ctrlKey || event.metaKey);
-    }
-    this.AfterNodeClick.emit(new AfterTreeNodeClickEventArgs(this, node, event));
-    this.cdr.markForCheck();
-  }
-
-  public OnToggleClick(node: TreeViewNode<TData>, event: MouseEvent): void {
-    event.stopPropagation();
-    if (node.Expanded) this.collapseNode(node);
-    else this.expandNode(node);
-  }
-
-  @HostListener('keydown', ['$event'])
-  public OnKeyDown(event: KeyboardEvent): void {
-    if (!this.EnableKeyboardNavigation) return;
-    const target = event.target;
-    if (target instanceof Element && target.closest('.mj-tv-toolbar, button, select, a, input, textarea') !== null) {
-      return;
-    }
-    const visible = this.getVisibleNodes(this._nodes);
-    if (visible.length === 0) return;
-
-    const current = this.FocusedNode ?? visible[0];
-    const index = visible.indexOf(current);
-    const nextTarget = this.handleNavKey(event, current, visible, index);
-    if (nextTarget && nextTarget !== this.FocusedNode) {
-      const before = new BeforeTreeKeyboardNavigateEventArgs(this, event.key, this.FocusedNode, nextTarget);
-      this.BeforeKeyboardNavigate.emit(before);
-      if (!before.Cancel) {
-        const previous = this.FocusedNode;
-        this.FocusedNode = nextTarget;
-        this.AfterKeyboardNavigate.emit(new AfterTreeKeyboardNavigateEventArgs(this, event.key, previous, nextTarget));
-        this.announce(`${nextTarget.Label}${nextTarget.Type === 'branch' ? (nextTarget.Expanded ? ', expanded' : ', collapsed') : ''}`);
-      }
-      this.cdr.markForCheck();
+    } else {
+      this.syncController();
     }
   }
 
-  public GetTabIndex(node: TreeViewNode<TData>): number {
-    return idsEqual(this.FocusedNode?.ID ?? null, node.ID) ? 0 : -1;
-  }
+  // ── Private L1 Containment Plumbing ────────────────────────────────────────
 
-  public GetVisibleSiblingsCount(node: TreeViewNode<TData>): number {
-    const siblings = node.ParentID ? this.nodeMap.get(node.ParentID)?.Children ?? [] : this._nodes;
-    return siblings.filter((s) => s.Visible).length;
-  }
+  private mountController(): void {
+    const host = this.l1Host?.nativeElement;
+    if (!host) return;
+    this.destroyController();
 
-  public GetPositionInSet(node: TreeViewNode<TData>): number {
-    const siblings = node.ParentID ? this.nodeMap.get(node.ParentID)?.Children ?? [] : this._nodes;
-    const visibleSiblings = siblings.filter((s) => s.Visible);
-    return Math.max(1, visibleSiblings.indexOf(node) + 1);
-  }
+    const ctrl = new MJTreeController({
+      Records: this.flattenVisibleRecords(),
+      Config: this.buildConfig(),
+      KeyField: 'ID',
+      AriaLabel: this.ariaLabel,
+      KeyboardNavigation: this.enableKeyboardNavigation,
+      EmptyMessage: this.emptyMessage,
+      Slots: this.buildSlots(),
+    });
 
-  // ---- Private Helpers ----
-
-  private handleNavKey(
-    event: KeyboardEvent,
-    current: TreeViewNode<TData>,
-    visible: TreeViewNode<TData>[],
-    index: number,
-  ): TreeViewNode<TData> | null {
-    switch (event.key) {
-      case 'ArrowDown':
-        event.preventDefault();
-        return index < visible.length - 1 ? visible[index + 1] : current;
-      case 'ArrowUp':
-        event.preventDefault();
-        return index > 0 ? visible[index - 1] : current;
-      case 'ArrowRight':
-        event.preventDefault();
-        if (current.Type === 'branch' && current.Children.length > 0) {
-          if (!current.Expanded) {
-            this.expandNode(current);
-            return current;
-          }
-          return current.Children.find((c) => c.Visible) ?? current;
-        }
-        return current;
-      case 'ArrowLeft':
-        event.preventDefault();
-        if (current.Type === 'branch' && current.Expanded) {
-          this.collapseNode(current);
-          return current;
-        }
-        return current.ParentID ? this.nodeMap.get(current.ParentID) ?? current : current;
-      case 'Home':
-        event.preventDefault();
-        return visible[0];
-      case 'End':
-        event.preventDefault();
-        return visible[visible.length - 1];
-      case '*':
-        event.preventDefault();
-        this.expandAllSiblings(current);
-        return current;
-      case 'Enter':
-      case ' ':
-        event.preventDefault();
-        if (this.SelectionMode !== 'none' && this.isNodeSelectable(current)) {
-          this.toggleSelection(current, event.ctrlKey || event.metaKey);
-        }
-        return current;
-      default:
-        if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
-          return this.handleTypeAhead(event.key, visible, index);
-        }
-        return null;
-    }
-  }
-
-  private handleTypeAhead(ch: string, visible: TreeViewNode<TData>[], startIndex: number): TreeViewNode<TData> | null {
-    clearTimeout(this.typeAheadTimer);
-    this.typeAheadBuffer += ch.toLowerCase();
-    this.typeAheadTimer = setTimeout(() => {
-      this.typeAheadBuffer = '';
-    }, 500);
-    const ordered = [...visible.slice(startIndex + 1), ...visible.slice(0, startIndex + 1)];
-    return ordered.find((n) => n.Label.toLowerCase().startsWith(this.typeAheadBuffer)) ?? null;
-  }
-
-  private expandAllSiblings(node: TreeViewNode<TData>): void {
-    const siblings = node.ParentID ? this.nodeMap.get(node.ParentID)?.Children ?? [] : this._nodes;
-    for (const sib of siblings) {
-      if (sib.Type === 'branch' && sib.Children.length > 0 && !sib.Expanded) {
-        this.expandNode(sib);
+    this.wireControllerEvents(ctrl);
+    this.controller = ctrl;
+    ctrl.Mount(host);
+    if (this.selectedIDs.length > 0) {
+      this.suppressSelectionEmit = true;
+      try {
+        ctrl.SelectItems(this.selectedIDs);
+      } finally {
+        this.suppressSelectionEmit = false;
       }
     }
+    if (this.CurrentSearchText) {
+      ctrl.SetSearchQuery(this.CurrentSearchText);
+    }
+    this.isMounted = true;
   }
 
-  private expandNode(node: TreeViewNode<TData>): void {
-    const before = new BeforeTreeNodeExpandEventArgs(this, node);
-    this.BeforeNodeExpand.emit(before);
-    if (before.Cancel) return;
-    node.Expanded = true;
-    this.AfterNodeExpand.emit(new AfterTreeNodeExpandEventArgs(this, node));
-    this.announce(`Expanded ${node.Label}.`);
-    this.cdr.markForCheck();
+  private destroyController(): void {
+    this.isMounted = false;
+    this.destroyAllSlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
   }
 
-  private collapseNode(node: TreeViewNode<TData>): void {
-    const before = new BeforeTreeNodeCollapseEventArgs(this, node);
-    this.BeforeNodeCollapse.emit(before);
-    if (before.Cancel) return;
-    node.Expanded = false;
-    this.AfterNodeCollapse.emit(new AfterTreeNodeCollapseEventArgs(this, node));
-    this.announce(`Collapsed ${node.Label}.`);
-    this.cdr.markForCheck();
-  }
-
-  private toggleSelection(node: TreeViewNode<TData>, isAdditive: boolean): void {
-    if (this.SelectionMode === 'multiple' && isAdditive && node.Selected) {
-      const before = new BeforeTreeNodeDeselectEventArgs(this, node);
-      this.BeforeNodeDeselect.emit(before);
-      if (before.Cancel) return;
-      node.Selected = false;
-      this.SelectedNodes = this.SelectedNodes.filter((n) => n !== node);
-      this._selectedIDs = this.GetSelectedIDs();
-      this.AfterNodeDeselect.emit(new AfterTreeNodeDeselectEventArgs(this, node, [...this._selectedIDs]));
-      this.SelectionChange.emit([...this.SelectedNodes]);
+  private handleSlotTemplateChange(presenceChanged: boolean): void {
+    if (!this.isMounted || !this.controller) return;
+    if (presenceChanged) {
+      const snapshot = this.controller.GetState();
+      this.mountController();
+      this.controller?.ApplyState(snapshot);
       return;
     }
+    this.controller.Refresh();
+  }
 
-    const before = new BeforeTreeNodeSelectEventArgs(this, node, this.SelectionMode === 'multiple' && isAdditive);
-    this.BeforeNodeSelect.emit(before);
-    if (before.Cancel) return;
+  private normalizeKey(value: string | null | undefined): string {
+    return (value ?? '').trim().toLowerCase();
+  }
 
-    if (this.SelectionMode === 'single' || !isAdditive) {
-      for (const prev of this.SelectedNodes) prev.Selected = false;
-      this.SelectedNodes = [];
+  private syncController(): void {
+    if (!this.controller || !this.isMounted) return;
+    this.controller.Update({
+      Records: this.flattenVisibleRecords(),
+      Config: this.buildConfig(),
+      AriaLabel: this.ariaLabel,
+      KeyboardNavigation: this.enableKeyboardNavigation,
+      EmptyMessage: this.emptyMessage,
+    });
+  }
+
+  private buildConfig(): TreeControllerConfig {
+    const collapsedIds: string[] = [];
+    this.walk(this.nodes, (n) => {
+      if (n.Type === 'branch' && !n.Expanded) {
+        collapsedIds.push(n.ID);
+      }
+    });
+    return {
+      parentField: 'ParentID',
+      nameField: 'Name',
+      subtitleField: this.showDescriptions ? 'Description' : undefined,
+      iconField: 'Icon',
+      colorField: 'Color',
+      badgeField: 'Badge',
+      showToolbar: this.showExpandCollapseAll,
+      showSearch: false,
+      showIcons: this.showIcons,
+      showBadges: this.showBadges,
+      multiSelect: this.selectionMode === 'multiple',
+      showCheckboxes: this.selectionMode === 'multiple',
+      allowDragDropReparent: false,
+      collapsedNodeIds: collapsedIds,
+    };
+  }
+
+  private flattenVisibleRecords(): DisplayRecord[] {
+    const out: DisplayRecord[] = [];
+    const visit = (list: TreeViewNode<TData>[]): void => {
+      for (const n of list) {
+        if (!n.Visible) continue;
+        out.push({
+          ID: n.ID,
+          ParentID: n.ParentID,
+          Name: n.Label,
+          Description: n.Description ?? '',
+          Icon: n.Icon ?? '',
+          Color: n.Color ?? '',
+          Badge: n.Badge ?? '',
+        });
+        if (n.Children.length > 0) visit(n.Children);
+      }
+    };
+    visit(this.nodes);
+    return out;
+  }
+
+  private buildSlots(): Partial<TreeSlotHooks> {
+    const slots: Partial<TreeSlotHooks> = {};
+    if (this.EffectiveNodeTemplate) {
+      slots.RenderNode = (container: HTMLElement, posNode) => {
+        const tpl = this.EffectiveNodeTemplate;
+        const node = this.nodeMap.get(posNode.ID);
+        if (!tpl || !node) return;
+        this.mountContentSlot(container, tpl, {
+          $implicit: node,
+          Node: node,
+          IsFocused: this.normalizeKey(this.FocusedNode?.ID) === this.normalizeKey(node.ID),
+        });
+      };
     }
-    node.Selected = true;
-    if (!this.SelectedNodes.includes(node)) this.SelectedNodes.push(node);
-    this._selectedIDs = this.GetSelectedIDs();
-    this.AfterNodeSelect.emit(new AfterTreeNodeSelectEventArgs(this, node, [...this._selectedIDs]));
-    this.SelectionChange.emit([...this.SelectedNodes]);
-    this.announce(`Selected ${node.Label}.`);
+    if (this.EffectiveEmptyTemplate) {
+      slots.RenderEmpty = (container: HTMLElement) => {
+        const tpl = this.EffectiveEmptyTemplate;
+        if (tpl) this.mountContentSlot(container, tpl, undefined);
+      };
+    }
+    return slots;
+  }
+
+  private wireControllerEvents(ctrl: MJTreeController): void {
+    ctrl.On('BeforeNodeToggle', (ev) => {
+      const node = this.nodeMap.get(ev.NodeId);
+      if (!node) return;
+      if (ev.Collapsing) {
+        const args = new BeforeTreeNodeCollapseEventArgs(this, node);
+        this.BeforeNodeCollapse.emit(args);
+        if (args.Cancel) {
+          ev.Cancel = true;
+          ev.CancelReason = args.CancelReason;
+        }
+      } else {
+        const args = new BeforeTreeNodeExpandEventArgs(this, node);
+        this.BeforeNodeExpand.emit(args);
+        if (args.Cancel) {
+          ev.Cancel = true;
+          ev.CancelReason = args.CancelReason;
+        }
+      }
+    });
+
+    ctrl.On('AfterNodeToggle', (ev) => {
+      const node = this.nodeMap.get(ev.NodeId);
+      if (!node) return;
+      node.Expanded = !ev.Collapsed;
+      if (ev.Collapsed) {
+        this.AfterNodeCollapse.emit(new AfterTreeNodeCollapseEventArgs(this, node));
+      } else {
+        this.AfterNodeExpand.emit(new AfterTreeNodeExpandEventArgs(this, node));
+      }
+    });
+
+    ctrl.On('BeforeNodeSelect', (ev) => {
+      const node = this.nodeMap.get(ev.NodeId);
+      if (!node || this.selectionMode === 'none' || !this.isNodeSelectable(node)) {
+        ev.Cancel = true;
+        return;
+      }
+      if (this.selectionMode === 'multiple' && node.Selected) {
+        const args = new BeforeTreeNodeDeselectEventArgs(this, node);
+        this.BeforeNodeDeselect.emit(args);
+        if (args.Cancel) {
+          ev.Cancel = true;
+          ev.CancelReason = args.CancelReason;
+        }
+      } else {
+        const args = new BeforeTreeNodeSelectEventArgs(this, node, this.selectionMode === 'multiple');
+        this.BeforeNodeSelect.emit(args);
+        if (args.Cancel) {
+          ev.Cancel = true;
+          ev.CancelReason = args.CancelReason;
+        }
+      }
+    });
+
+    ctrl.On('AfterNodeSelect', (ev) => {
+      const node = this.nodeMap.get(ev.NodeId);
+      const wasSelected = node?.Selected ?? false;
+      this.selectedIDs = [...ctrl.SelectedKeys];
+      this.syncSelectionFlagsFromIDs();
+      if (node) {
+        this.FocusedNode = node;
+        if (wasSelected && !node.Selected) {
+          this.AfterNodeDeselect.emit(new AfterTreeNodeDeselectEventArgs(this, node, [...this.selectedIDs]));
+        } else {
+          this.AfterNodeSelect.emit(new AfterTreeNodeSelectEventArgs(this, node, [...this.selectedIDs]));
+        }
+      }
+      if (!this.suppressSelectionEmit) {
+        this.SelectionChange.emit([...this.SelectedNodes]);
+      }
+    });
+
+    ctrl.On('AfterRefresh', () => {
+      this.pruneDisconnectedSlotViews();
+    });
   }
 
   private isNodeSelectable(node: TreeViewNode<TData>): boolean {
     if (node.Disabled) return false;
-    return this.SelectableTypes === 'both' || this.SelectableTypes === node.Type;
+    return this.selectableTypes === 'both' || this.selectableTypes === node.Type;
   }
 
   private rebuildIndex(): void {
     this.nodeMap.clear();
-    this.walk(this._nodes, (n) => {
+    this.walk(this.nodes, (n) => {
       this.nodeMap.set(n.ID, n);
     });
   }
 
   private applyInitialExpansion(): void {
-    if (this.ExpandedIDs) {
-      const set = new Set(this.ExpandedIDs);
-      this.walk(this._nodes, (n) => {
+    if (this.expandedIDs) {
+      const set = new Set(this.expandedIDs);
+      this.walk(this.nodes, (n) => {
         if (n.Type === 'branch') n.Expanded = set.has(n.ID);
       });
       return;
     }
-    if (this.DefaultExpansion === 'all') {
-      this.walk(this._nodes, (n) => {
+    if (this.defaultExpansion === 'all') {
+      this.walk(this.nodes, (n) => {
         if (n.Type === 'branch') n.Expanded = true;
       });
-    } else if (this.DefaultExpansion === 'first-level') {
-      this.walk(this._nodes, (n) => {
+    } else if (this.defaultExpansion === 'first-level') {
+      this.walk(this.nodes, (n) => {
         if (n.Type === 'branch') n.Expanded = n.Level === 0;
+      });
+    } else {
+      this.walk(this.nodes, (n) => {
+        if (n.Type === 'branch') n.Expanded = false;
       });
     }
   }
 
-  private syncSelectionFromIDs(): void {
-    if (this._selectedIDs.length === 0 && this.SelectedNodes.length === 0) return;
-    this.SelectItems(this._selectedIDs, false);
+  private syncSelectionFlagsFromIDs(): void {
+    const selectedSet = new Set(this.selectedIDs);
+    const nextSelected: TreeViewNode<TData>[] = [];
+    for (const node of this.nodeMap.values()) {
+      const isSelected = selectedSet.has(node.ID) && this.isNodeSelectable(node);
+      node.Selected = isSelected;
+      if (isSelected) nextSelected.push(node);
+    }
+    this.SelectedNodes = nextSelected;
   }
 
   private ensureFocusedNode(): void {
     if (this.FocusedNode && this.nodeMap.has(this.FocusedNode.ID)) return;
-    this.FocusedNode = this._nodes.find((n) => n.Visible) ?? null;
-  }
-
-  private getVisibleNodes(nodes: TreeViewNode<TData>[]): TreeViewNode<TData>[] {
-    const out: TreeViewNode<TData>[] = [];
-    for (const node of nodes) {
-      if (!node.Visible) continue;
-      out.push(node);
-      if (node.Type === 'branch' && node.Expanded && node.Children.length > 0) {
-        out.push(...this.getVisibleNodes(node.Children));
-      }
-    }
-    return out;
+    this.FocusedNode = this.nodes.find((n) => n.Visible) ?? null;
   }
 
   private markMatches(
@@ -591,7 +842,37 @@ export class TreeViewComponent<TData = Record<string, unknown>> {
     }
   }
 
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
+  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const existing = this.contentSlotViews.get(container);
+    if (existing && !existing.destroyed) {
+      existing.destroy();
+    }
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.contentSlotViews.set(container, viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
+    }
+    viewRef.detectChanges();
+  }
+
+  private pruneDisconnectedSlotViews(): void {
+    for (const [container, view] of Array.from(this.contentSlotViews.entries())) {
+      if (!container.isConnected) {
+        if (!view.destroyed) view.destroy();
+        this.contentSlotViews.delete(container);
+      }
+    }
+  }
+
+  private destroyAllSlotViews(): void {
+    while (this.chromeSlotViews.length > 0) {
+      const view = this.chromeSlotViews.pop();
+      if (view && !view.destroyed) view.destroy();
+    }
+    for (const view of this.contentSlotViews.values()) {
+      if (!view.destroyed) view.destroy();
+    }
+    this.contentSlotViews.clear();
   }
 }

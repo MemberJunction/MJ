@@ -1,37 +1,38 @@
 import {
+  AfterViewInit,
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
   ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
   Input,
   OnDestroy,
-  OnInit,
   Output,
   TemplateRef,
-  ViewEncapsulation,
+  ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { NgTemplateOutlet } from '@angular/common';
 import {
-  AddDays,
-  CALENDAR_WEEK_DAYS,
-  CalendarDayDelta,
   CalendarPlacementEngine,
-  DayKey,
   FormatIsoDateLocal,
   FormatRescheduledDateValue,
   ShiftDatePreservingTime,
   StartOfDay,
   ToCalendarDate,
-  type CalendarAgendaDayGroup,
   type CalendarField,
   type CalendarItem,
   type CalendarMode,
-  type CalendarWeekSpanSegment,
+  type CalendarViewConfigSpec,
   type DisplayRecord,
   type IDatasetSchema,
 } from '@memberjunction/display-core';
+import {
+  MJCalendarController,
+  type DisplayExportFormat,
+  type DisplaySlotHooks,
+} from '@memberjunction/display-core/dom';
 import {
   AfterCalendarDateNavigateEventArgs,
   AfterCalendarEventMoveEventArgs,
@@ -46,44 +47,37 @@ import {
   BeforeCalendarModeChangeEventArgs,
   BeforeCalendarQuickCreateEventArgs,
 } from './calendar.events';
-import {
-  CALENDAR_MODE_OPTIONS,
-  type CalendarComponentState,
-  type CalendarEventTemplateContext,
-  type CalendarLegendChip,
-  type CalendarWeekRenderRow,
+import type {
+  CalendarComponentState,
+  CalendarEventTemplateContext,
 } from './calendar.types';
 
-const DEFAULT_MAX_VISIBLE_LANES = 3; // Fits standard month row height before overflowing to "+N more"
-const CALENDAR_COLOR_PALETTE: readonly string[] = [
-  'var(--mj-brand-primary)',
-  'var(--mj-status-success)',
-  'var(--mj-status-info)',
-  'var(--mj-status-warning)',
-  'var(--mj-status-error)',
-  'var(--mj-text-secondary)',
-];
+const DEFAULT_MAX_VISIBLE_LANES = 3; // Standard month cell visible event rows before "+N more"
 
 /**
- * Pure L1A standalone Angular calendar wrapping {@link CalendarPlacementEngine}
- * from `@memberjunction/display-core`. Zero MemberJunction core dependencies.
- *
- * Includes month/week/day/agenda modes, continuous multi-day span bars, overflow popover,
- * collapsible mini-month navigator, Color-By legend, DST-safe drag-to-reschedule, and
- * full WCAG 2.1 AA keyboard move/resize equivalents (`Alt+ArrowLeft/Right`, `Shift+ArrowLeft/Right`).
+ * Pure L1A standalone Angular calendar — thin containment shell over
+ * `@memberjunction/display-core/dom` {@link MJCalendarController}.
+ * Zero recreated calendar rendering, zero duplicated widget CSS, zero MJ runtime deps.
  */
 @Component({
   standalone: true,
   selector: 'mj-calendar',
-  imports: [NgTemplateOutlet],
   templateUrl: './calendar.component.html',
   styleUrls: ['./calendar.component.css'],
   changeDetection: ChangeDetectionStrategy.OnPush,
-  encapsulation: ViewEncapsulation.None,
 })
-export class MJCalendarComponent implements OnInit, OnDestroy {
+export class MJCalendarComponent implements AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
-  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly viewContainerRef = inject(ViewContainerRef);
+
+  @ViewChild('l1Host', { static: true }) private l1Host?: ElementRef<HTMLElement>;
+
+  private controller: MJCalendarController | null = null;
+  private readonly chromeSlotViews: EmbeddedViewRef<unknown>[] = [];
+  private readonly contentSlotViews = new Map<HTMLElement, EmbeddedViewRef<unknown>>();
+  private isMounted = false;
+  private pendingMovePatch: Readonly<Record<string, string>> = {};
+  private pendingMoveItem: CalendarItem | null = null;
 
   private records: DisplayRecord[] = [];
   private schema: IDatasetSchema | null = null;
@@ -94,38 +88,29 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
   private rowKeyField = 'ID';
   private mode: CalendarMode = 'month';
   private anchorDate: Date = StartOfDay(new Date());
-  private miniMonthAnchor: Date = StartOfDay(new Date());
   private maxVisibleLanes = DEFAULT_MAX_VISIBLE_LANES;
+  private showMiniMonth = false;
+  private showColorLegend = true;
+  private allowDragReschedule = true;
+  private allowResize = true;
+  private enableQuickCreate = false;
+  private readOnly = false;
+  private loading = false;
+  private ariaLabel = 'Calendar';
+  private emptyMessage = 'No dated records to display.';
   private selectedEventKey: string | null = null;
-  private focusedDayKey: number | null = null;
-  private draggingEventKey: string | null = null;
-  private isDraggingClassActive = false;
-  private dragClassTimer: ReturnType<typeof setTimeout> | null = null;
-  private colorMap = new Map<string, string>();
-  private itemKeyMap = new WeakMap<CalendarItem, string>();
 
-  public readonly WeekDayLabels = CALENDAR_WEEK_DAYS;
-  public readonly ModeOptions = CALENDAR_MODE_OPTIONS;
+  private eventTemplate: TemplateRef<CalendarEventTemplateContext> | null = null;
+  private agendaItemTemplate: TemplateRef<CalendarEventTemplateContext> | null = null;
+  private toolbarTemplate: TemplateRef<unknown> | null = null;
+  private emptyStateTemplate: TemplateRef<unknown> | null = null;
 
-  public StartFieldMeta: CalendarField | null = null;
-  public EndFieldMeta: CalendarField | null = null;
-  public Items: CalendarItem[] = [];
-  public MonthWeekRows: CalendarWeekRenderRow[] = [];
-  public VisibleDays: Date[] = [];
-  public MiniMonthWeeks: Date[][] = [];
-  public AgendaGroups: CalendarAgendaDayGroup[] = [];
-  public ColorLegendChips: CalendarLegendChip[] = [];
-  public DragOverDayKey: number | null = null;
-  public OverflowDay: Date | null = null;
-  public OverflowItems: CalendarItem[] = [];
-  public LiveAnnouncement = '';
-
-  // ── Inputs (strict PascalCase) ─────────────────────────────────────────────
+  // ── Inputs (strict PascalCase, setter-driven) ───────────
 
   @Input()
   public set Records(value: DisplayRecord[] | null | undefined) {
     this.records = value ? [...value] : [];
-    this.rebuild();
+    this.syncController();
   }
   public get Records(): DisplayRecord[] {
     return this.records;
@@ -134,7 +119,7 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
   @Input()
   public set Schema(value: IDatasetSchema | null | undefined) {
     this.schema = value ?? null;
-    this.rebuild();
+    this.syncController();
   }
   public get Schema(): IDatasetSchema | null {
     return this.schema;
@@ -142,8 +127,10 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
 
   @Input()
   public set StartField(value: string) {
-    this.startFieldName = value ?? '';
-    this.rebuild();
+    const next = value ?? '';
+    if (next === this.startFieldName) return;
+    this.startFieldName = next;
+    this.syncController();
   }
   public get StartField(): string {
     return this.startFieldName;
@@ -151,8 +138,10 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
 
   @Input()
   public set EndField(value: string) {
-    this.endFieldName = value ?? '';
-    this.rebuild();
+    const next = value ?? '';
+    if (next === this.endFieldName) return;
+    this.endFieldName = next;
+    this.syncController();
   }
   public get EndField(): string {
     return this.endFieldName;
@@ -160,8 +149,10 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
 
   @Input()
   public set TitleField(value: string) {
-    this.titleFieldName = value ?? '';
-    this.cdr.markForCheck();
+    const next = value ?? '';
+    if (next === this.titleFieldName) return;
+    this.titleFieldName = next;
+    this.syncController();
   }
   public get TitleField(): string {
     return this.titleFieldName;
@@ -169,8 +160,10 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
 
   @Input()
   public set ColorByField(value: string) {
-    this.colorByField = value ?? '';
-    this.rebuild();
+    const next = value ?? '';
+    if (next === this.colorByField) return;
+    this.colorByField = next;
+    this.syncController();
   }
   public get ColorByField(): string {
     return this.colorByField;
@@ -178,8 +171,10 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
 
   @Input()
   public set RowKeyField(value: string) {
-    this.rowKeyField = value || 'ID';
-    this.rebuild();
+    const next = value || 'ID';
+    if (next === this.rowKeyField) return;
+    this.rowKeyField = next;
+    this.syncController();
   }
   public get RowKeyField(): string {
     return this.rowKeyField;
@@ -189,10 +184,12 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
   public set Mode(value: CalendarMode) {
     if (value === this.mode) return;
     this.mode = value;
-    this.rebuildView();
+    if (this.controller) {
+      this.controller.SetMode(value);
+    }
   }
   public get Mode(): CalendarMode {
-    return this.mode;
+    return this.controller?.Mode ?? this.mode;
   }
 
   @Input()
@@ -201,35 +198,154 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
     const parsed = value instanceof Date ? value : ToCalendarDate(value, true);
     if (!parsed || Number.isNaN(parsed.getTime())) return;
     this.anchorDate = StartOfDay(parsed);
-    this.miniMonthAnchor = new Date(this.anchorDate.getFullYear(), this.anchorDate.getMonth(), 1);
-    this.rebuildView();
+    if (this.controller) {
+      this.controller.ApplyState({ anchorDate: FormatIsoDateLocal(this.anchorDate) });
+    }
   }
   public get AnchorDate(): Date {
-    return this.anchorDate;
+    return this.controller?.AnchorDate ?? this.anchorDate;
   }
 
   @Input()
   public set MaxVisibleLanes(value: number) {
-    this.maxVisibleLanes = value > 0 ? value : DEFAULT_MAX_VISIBLE_LANES;
-    this.rebuildView();
+    const next = value > 0 ? value : DEFAULT_MAX_VISIBLE_LANES;
+    if (next === this.maxVisibleLanes) return;
+    this.maxVisibleLanes = next;
+    this.syncController();
   }
   public get MaxVisibleLanes(): number {
     return this.maxVisibleLanes;
   }
 
-  @Input() public ShowMiniMonth = false;
-  @Input() public ShowColorLegend = true;
-  @Input() public AllowDragReschedule = true;
-  @Input() public AllowResize = true;
-  @Input() public EnableQuickCreate = false;
-  @Input() public ReadOnly = false;
-  @Input() public Loading = false;
-  @Input() public AriaLabel = 'Calendar';
-  @Input() public EmptyMessage = 'No dated records to display.';
-  @Input() public EventTemplate: TemplateRef<CalendarEventTemplateContext> | null = null;
-  @Input() public AgendaItemTemplate: TemplateRef<CalendarEventTemplateContext> | null = null;
-  @Input() public ToolbarTemplate: TemplateRef<unknown> | null = null;
-  @Input() public EmptyStateTemplate: TemplateRef<unknown> | null = null;
+  @Input()
+  public set ShowMiniMonth(value: boolean) {
+    if (value === this.showMiniMonth) return;
+    this.showMiniMonth = value;
+    this.syncController();
+  }
+  public get ShowMiniMonth(): boolean {
+    return this.showMiniMonth;
+  }
+
+  @Input()
+  public set ShowColorLegend(value: boolean) {
+    if (value === this.showColorLegend) return;
+    this.showColorLegend = value;
+    this.syncController();
+  }
+  public get ShowColorLegend(): boolean {
+    return this.showColorLegend;
+  }
+
+  @Input()
+  public set AllowDragReschedule(value: boolean) {
+    if (value === this.allowDragReschedule) return;
+    this.allowDragReschedule = value;
+    this.syncController();
+  }
+  public get AllowDragReschedule(): boolean {
+    return this.allowDragReschedule;
+  }
+
+  @Input()
+  public set AllowResize(value: boolean) {
+    if (value === this.allowResize) return;
+    this.allowResize = value;
+    this.syncController();
+  }
+  public get AllowResize(): boolean {
+    return this.allowResize;
+  }
+
+  @Input()
+  public set EnableQuickCreate(value: boolean) {
+    if (value === this.enableQuickCreate) return;
+    this.enableQuickCreate = value;
+    this.syncController();
+  }
+  public get EnableQuickCreate(): boolean {
+    return this.enableQuickCreate;
+  }
+
+  @Input()
+  public set ReadOnly(value: boolean) {
+    if (value === this.readOnly) return;
+    this.readOnly = value;
+    this.syncController();
+  }
+  public get ReadOnly(): boolean {
+    return this.readOnly;
+  }
+
+  @Input()
+  public set Loading(value: boolean) {
+    if (value === this.loading) return;
+    this.loading = value;
+    this.cdr.markForCheck();
+  }
+  public get Loading(): boolean {
+    return this.loading;
+  }
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Calendar';
+    if (next === this.ariaLabel) return;
+    this.ariaLabel = next;
+    this.syncController();
+  }
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+
+  @Input()
+  public set EmptyMessage(value: string) {
+    const next = value ?? 'No dated records to display.';
+    if (next === this.emptyMessage) return;
+    this.emptyMessage = next;
+    this.syncController();
+  }
+  public get EmptyMessage(): string {
+    return this.emptyMessage;
+  }
+
+  @Input()
+  public set EventTemplate(value: TemplateRef<CalendarEventTemplateContext> | null) {
+    this.eventTemplate = value;
+    this.controller?.Refresh();
+  }
+  public get EventTemplate(): TemplateRef<CalendarEventTemplateContext> | null {
+    return this.eventTemplate;
+  }
+
+  @Input()
+  public set AgendaItemTemplate(value: TemplateRef<CalendarEventTemplateContext> | null) {
+    this.agendaItemTemplate = value;
+    this.controller?.Refresh();
+  }
+  public get AgendaItemTemplate(): TemplateRef<CalendarEventTemplateContext> | null {
+    return this.agendaItemTemplate;
+  }
+
+  @Input()
+  public set ToolbarTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.toolbarTemplate);
+    this.toolbarTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get ToolbarTemplate(): TemplateRef<unknown> | null {
+    return this.toolbarTemplate;
+  }
+
+  @Input()
+  public set EmptyStateTemplate(value: TemplateRef<unknown> | null) {
+    const presenceChanged = Boolean(value) !== Boolean(this.emptyStateTemplate);
+    this.emptyStateTemplate = value;
+    this.handleSlotTemplateChange(presenceChanged);
+  }
+  public get EmptyStateTemplate(): TemplateRef<unknown> | null {
+    return this.emptyStateTemplate;
+  }
 
   // ── Outputs (uniform MJCancellableEventArgs Before* / After*) ──────────────
 
@@ -248,562 +364,432 @@ export class MJCalendarComponent implements OnInit, OnDestroy {
   @Output() public readonly AnchorDateChange = new EventEmitter<Date>();
   @Output() public readonly ModeChange = new EventEmitter<CalendarMode>();
 
+  // ── Public Getters ─────────────────────────────────────────────────────────
+
+  /** Contained L1 vanilla DOM controller instance (available after view init). */
+  public get Controller(): MJCalendarController | null {
+    return this.controller;
+  }
+
   public get HasDateFields(): boolean {
-    return this.StartFieldMeta !== null;
+    return this.resolveFields().Start !== null;
   }
 
   public get SelectedEventKey(): string | null {
-    return this.selectedEventKey;
+    return this.controller?.SelectedKeys[0] ?? this.selectedEventKey;
   }
 
   public get CanMutateEvents(): boolean {
-    return !this.ReadOnly && this.StartFieldMeta !== null;
-  }
-
-  public get IsDragging(): boolean {
-    return this.isDraggingClassActive;
+    return !this.readOnly && this.HasDateFields;
   }
 
   public get Title(): string {
     return new Intl.DateTimeFormat('en-US', {
       month: 'long',
       year: 'numeric',
-      ...(this.mode === 'day' ? { day: 'numeric' } : {}),
-    }).format(this.anchorDate);
+      ...(this.Mode === 'day' ? { day: 'numeric' } : {}),
+    }).format(this.AnchorDate);
   }
 
-  public get MiniMonthTitle(): string {
-    return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(this.miniMonthAnchor);
-  }
+  // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  public ngOnInit(): void {
-    this.rebuild();
+  public ngAfterViewInit(): void {
+    this.mountController();
   }
 
   public ngOnDestroy(): void {
-    this.clearDragState();
+    this.destroyController();
   }
 
-  // ── Imperative Public API ──────────────────────────────────────────────────
+  // ── Imperative Public API (100% delegated to contained MJCalendarController)
 
   public Previous(): boolean {
-    return this.navigateTo(CalendarPlacementEngine.ShiftAnchor(this.mode, this.anchorDate, -1));
+    const target = CalendarPlacementEngine.ShiftAnchor(this.Mode, this.AnchorDate, -1);
+    return this.navigateWithAction(target, () => this.controller?.Previous());
   }
 
   public Next(): boolean {
-    return this.navigateTo(CalendarPlacementEngine.ShiftAnchor(this.mode, this.anchorDate, 1));
+    const target = CalendarPlacementEngine.ShiftAnchor(this.Mode, this.AnchorDate, 1);
+    return this.navigateWithAction(target, () => this.controller?.Next());
   }
 
   public Today(): boolean {
-    return this.navigateTo(StartOfDay(new Date()));
+    const target = StartOfDay(new Date());
+    return this.navigateWithAction(target, () => this.controller?.Today());
   }
 
   public JumpToDate(date: Date): boolean {
-    return this.navigateTo(StartOfDay(date));
-  }
-
-  public ShiftMiniMonth(step: -1 | 1): void {
-    this.miniMonthAnchor = new Date(this.miniMonthAnchor.getFullYear(), this.miniMonthAnchor.getMonth() + step, 1);
-    this.MiniMonthWeeks = CalendarPlacementEngine.GetMonthWeeks(this.miniMonthAnchor);
-    this.cdr.markForCheck();
+    const target = StartOfDay(date);
+    return this.navigateWithAction(target, () => {
+      this.controller?.ApplyState({ anchorDate: FormatIsoDateLocal(target) });
+    });
   }
 
   public SetMode(nextMode: CalendarMode): boolean {
-    if (nextMode === this.mode) return false;
-    const beforeArgs = new BeforeCalendarModeChangeEventArgs(this, this.mode, nextMode);
-    this.BeforeModeChange.emit(beforeArgs);
-    if (beforeArgs.Cancel) return false;
-    this.mode = nextMode;
-    this.rebuildView();
-    this.ModeChange.emit(nextMode);
-    this.AfterModeChange.emit(new AfterCalendarModeChangeEventArgs(this, nextMode));
-    this.announce(`Calendar mode changed to ${nextMode}`);
-    return true;
+    if (nextMode === this.Mode) return false;
+    return this.controller?.SetMode(nextMode) ?? false;
   }
 
   public SelectEvent(eventKey: string): boolean {
-    const item = this.findItemByKey(eventKey);
-    if (!item) return false;
-    const beforeArgs = new BeforeCalendarEventSelectEventArgs(this, eventKey, item);
-    this.BeforeEventSelect.emit(beforeArgs);
-    if (beforeArgs.Cancel) return false;
-    this.selectedEventKey = eventKey;
-    this.AfterEventSelect.emit(new AfterCalendarEventSelectEventArgs(this, eventKey, item));
-    this.announce(`Selected ${this.GetEventTitle(item)}`);
-    this.cdr.markForCheck();
-    return true;
+    return this.controller?.SelectItems([eventKey]) ?? false;
   }
 
   public ClearSelection(): void {
     this.selectedEventKey = null;
-    this.cdr.markForCheck();
+    this.controller?.ClearSelection();
   }
 
-  /** Moves an event by `deltaDays` (DST-safe), honoring synchronous `BeforeEventMove` cancellation. */
   public MoveEventByDays(eventKey: string, deltaDays: number): boolean {
-    if (!this.CanMutateEvents || !this.AllowDragReschedule || deltaDays === 0) return false;
-    const item = this.findItemByKey(eventKey);
-    if (!item || !this.StartFieldMeta) return false;
-    const targetDay = AddDays(item.FirstDay, deltaDays);
-    return this.moveItemToDay(eventKey, item, targetDay);
+    if (!this.CanMutateEvents || !this.allowDragReschedule || deltaDays === 0) return false;
+    return this.controller?.MoveEvent(eventKey, deltaDays) ?? false;
   }
 
-  /** Resizes an event's end date by `deltaEndDays`, honoring synchronous `BeforeEventResize` cancellation. */
   public ResizeEventByDays(eventKey: string, deltaEndDays: number): boolean {
-    if (!this.CanMutateEvents || !this.AllowResize || !this.EndFieldMeta || deltaEndDays === 0) return false;
-    const item = this.findItemByKey(eventKey);
+    const fields = this.resolveFields();
+    if (!this.CanMutateEvents || !this.allowResize || !fields.End || deltaEndDays === 0) return false;
+    const item = this.findCalendarItem(eventKey);
     if (!item) return false;
-    const currentEnd = ToCalendarDate(item.Record[this.EndFieldMeta.Name], this.EndFieldMeta.DateOnly) ?? item.LastDay;
-    const candidateEnd = ShiftDatePreservingTime(currentEnd, deltaEndDays, this.EndFieldMeta.DateOnly);
+
+    const currentEnd = ToCalendarDate(item.Record[fields.End.Name], fields.End.DateOnly) ?? item.LastDay;
+    const candidateEnd = ShiftDatePreservingTime(currentEnd, deltaEndDays, fields.End.DateOnly);
     const nextEnd = StartOfDay(candidateEnd) < item.FirstDay ? item.Start : candidateEnd;
     const patch: Record<string, string> = {
-      [this.EndFieldMeta.Name]: FormatRescheduledDateValue(nextEnd, this.EndFieldMeta.DateOnly),
+      [fields.End.Name]: FormatRescheduledDateValue(nextEnd, fields.End.DateOnly),
     };
+
     const beforeArgs = new BeforeCalendarEventResizeEventArgs(this, eventKey, item, deltaEndDays, nextEnd, patch);
     this.BeforeEventResize.emit(beforeArgs);
-    if (beforeArgs.Cancel) {
-      this.announce(`Resize canceled for ${this.GetEventTitle(item)}`);
-      return false;
-    }
-    item.Record[this.EndFieldMeta.Name] = patch[this.EndFieldMeta.Name]!;
-    this.rebuild();
+    if (beforeArgs.Cancel) return false;
+
+    item.Record[fields.End.Name] = patch[fields.End.Name]!;
+    this.syncController();
     this.AfterEventResize.emit(new AfterCalendarEventResizeEventArgs(this, eventKey, item, deltaEndDays, nextEnd, patch));
-    this.announce(`Resized ${this.GetEventTitle(item)} end date to ${FormatIsoDateLocal(nextEnd)}`);
     return true;
   }
 
+  public QuickCreate(day: Date): boolean {
+    return this.controller?.QuickCreate(day) ?? false;
+  }
+
   public Refresh(): void {
-    this.rebuild();
+    this.controller?.Refresh();
+  }
+
+  public Export(format: DisplayExportFormat = 'csv'): string {
+    return this.controller?.Export(format) ?? '';
   }
 
   public GetState(): CalendarComponentState {
+    const l1 = this.controller?.GetState();
     return {
-      Mode: this.mode,
-      AnchorDateIso: FormatIsoDateLocal(this.anchorDate),
-      ShowMiniMonth: this.ShowMiniMonth,
-      SelectedEventKey: this.selectedEventKey,
+      Mode: l1?.mode ?? this.mode,
+      AnchorDateIso: l1?.anchorDate ?? FormatIsoDateLocal(this.anchorDate),
+      ShowMiniMonth: this.showMiniMonth,
+      SelectedEventKey: this.SelectedEventKey,
     };
   }
 
   public ApplyState(state: CalendarComponentState): void {
     this.mode = state.Mode ?? 'month';
-    this.ShowMiniMonth = Boolean(state.ShowMiniMonth);
+    this.showMiniMonth = Boolean(state.ShowMiniMonth);
     this.selectedEventKey = state.SelectedEventKey ?? null;
     if (state.AnchorDateIso) {
-      this.AnchorDate = state.AnchorDateIso;
-    } else {
-      this.rebuildView();
-    }
-  }
-
-  // ── Interaction & Accessibility Handlers ───────────────────────────────────
-
-  public OnEventKeyDown(event: KeyboardEvent, item: CalendarItem): void {
-    const key = this.GetEventKey(item);
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      event.stopPropagation();
-      this.SelectEvent(key);
-      return;
-    }
-    if (event.altKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (this.MoveEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1)) {
-        this.restoreEventFocus(key);
+      const parsed = ToCalendarDate(state.AnchorDateIso, true);
+      if (parsed && !Number.isNaN(parsed.getTime())) {
+        this.anchorDate = StartOfDay(parsed);
       }
-      return;
     }
-    if (event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (this.ResizeEventByDays(key, event.key === 'ArrowLeft' ? -1 : 1)) {
-        this.restoreEventFocus(key);
-      }
-      return;
-    }
-    if (event.key === 'Escape') {
-      this.CloseOverflow();
-    }
-  }
-
-  /** Handles roving tabindex arrow-key navigation across calendar gridcells. */
-  public OnGridCellKeyDown(event: KeyboardEvent, day: Date): void {
-    const target = event.target as HTMLElement | null;
-    if (target && target !== event.currentTarget) return;
-
-    let nextDay: Date | null = null;
-    if (event.key === 'ArrowLeft') {
-      nextDay = AddDays(day, -1);
-    } else if (event.key === 'ArrowRight') {
-      nextDay = AddDays(day, 1);
-    } else if (event.key === 'ArrowUp' && this.mode === 'month') {
-      nextDay = AddDays(day, -7);
-    } else if (event.key === 'ArrowDown' && this.mode === 'month') {
-      nextDay = AddDays(day, 7);
-    } else if (event.key === 'Home') {
-      nextDay = this.mode === 'month' ? AddDays(day, -day.getDay()) : (this.VisibleDays[0] ?? day);
-    } else if (event.key === 'End') {
-      nextDay =
-        this.mode === 'month'
-          ? AddDays(day, 6 - day.getDay())
-          : (this.VisibleDays[this.VisibleDays.length - 1] ?? day);
-    }
-    if (!nextDay) return;
-
-    event.preventDefault();
-    this.focusGridCell(nextDay);
-  }
-
-  /** Updates the active roving-tabindex gridcell when a user focuses or clicks a day cell. */
-  public OnGridCellFocus(day: Date): void {
-    this.focusedDayKey = DayKey(day);
-  }
-
-  public OnEventDragStart(event: DragEvent, item: CalendarItem): void {
-    if (!this.CanMutateEvents || !this.AllowDragReschedule) return;
-    this.clearDragState();
-    const key = this.GetEventKey(item);
-    this.draggingEventKey = key;
-    event.dataTransfer?.setData('text/plain', key);
-    this.dragClassTimer = setTimeout(() => {
-      this.dragClassTimer = null;
-      if (this.draggingEventKey === key) {
-        this.isDraggingClassActive = true;
-        this.cdr.markForCheck();
-      }
-    }, 0);
-  }
-
-  public OnEventDragEnd(): void {
-    this.clearDragState();
-    this.cdr.markForCheck();
-  }
-
-  public OnDayDragOver(event: DragEvent, day: Date): void {
-    if (!this.draggingEventKey) return;
-    event.preventDefault();
-    const nextKey = DayKey(day);
-    if (this.DragOverDayKey !== nextKey) {
-      this.DragOverDayKey = nextKey;
-      this.cdr.markForCheck();
-    }
-  }
-
-  public OnDayDragLeave(day: Date): void {
-    if (this.DragOverDayKey === DayKey(day)) {
-      this.DragOverDayKey = null;
-      this.cdr.markForCheck();
-    }
-  }
-
-  public OnDayDrop(event: DragEvent, day: Date): void {
-    event.preventDefault();
-    const key = this.draggingEventKey ?? event.dataTransfer?.getData('text/plain') ?? '';
-    this.clearDragState();
-    this.cdr.markForCheck();
-    if (!key) return;
-    const item = this.findItemByKey(key);
-    if (item) {
-      this.moveItemToDay(key, item, day);
-    }
-  }
-
-  public OnQuickCreateClick(event: MouseEvent, day: Date): void {
-    event.stopPropagation();
-    if (!this.EnableQuickCreate || this.ReadOnly) return;
-    const iso = FormatIsoDateLocal(day);
-    const beforeArgs = new BeforeCalendarQuickCreateEventArgs(this, day, iso);
-    this.BeforeQuickCreate.emit(beforeArgs);
-    if (beforeArgs.Cancel) return;
-    this.AfterQuickCreate.emit(new AfterCalendarQuickCreateEventArgs(this, day, iso));
-    this.announce(`Create requested for ${iso}`);
-  }
-
-  public OpenOverflow(day: Date, items: CalendarItem[], event?: MouseEvent): void {
-    event?.stopPropagation();
-    this.OverflowDay = day;
-    this.OverflowItems = [...items];
-    this.cdr.markForCheck();
-  }
-
-  public CloseOverflow(): void {
-    if (!this.OverflowDay) return;
-    this.OverflowDay = null;
-    this.OverflowItems = [];
-    this.cdr.markForCheck();
-  }
-
-  // ── Template Helpers ───────────────────────────────────────────────────────
-
-  public GetDayKey(day: Date): number {
-    return DayKey(day);
-  }
-
-  public FormatDayIso(day: Date): string {
-    return FormatIsoDateLocal(day);
-  }
-
-  public FormatAgendaDayHeading(day: Date): string {
-    return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).format(day);
-  }
-
-  public IsToday(day: Date): boolean {
-    return DayKey(day) === DayKey(StartOfDay(new Date()));
-  }
-
-  public IsSameDay(a: Date, b: Date): boolean {
-    return DayKey(a) === DayKey(b);
-  }
-
-  public GetEventKey(item: CalendarItem): string {
-    return this.itemKeyMap.get(item) ?? String(item.Record[this.rowKeyField] ?? '');
-  }
-
-  public GetEventTitle(item: CalendarItem): string {
-    const field = this.titleFieldName || this.schema?.TitleField || 'Name';
-    const raw = item.Record[field] ?? item.Record['Title'] ?? item.Record['Name'];
-    return raw !== null && raw !== undefined && String(raw).trim().length > 0 ? String(raw) : '(Untitled)';
-  }
-
-  public GetEventColor(item: CalendarItem): string {
-    if (!this.colorByField) return CALENDAR_COLOR_PALETTE[0]!;
-    const raw = item.Record[this.colorByField];
-    const key = raw !== null && raw !== undefined && String(raw).trim().length > 0 ? String(raw).trim() : '(Blank)';
-    return this.colorMap.get(key) ?? CALENDAR_COLOR_PALETTE[0]!;
-  }
-
-  public GetEventAriaLabel(item: CalendarItem): string {
-    const range = IsSameCalendarDay(item.FirstDay, item.LastDay)
-      ? FormatIsoDateLocal(item.FirstDay)
-      : `${FormatIsoDateLocal(item.FirstDay)} to ${FormatIsoDateLocal(item.LastDay)}`;
-    const hints = this.CanMutateEvents && this.AllowDragReschedule ? '. Alt+Arrows to move' : '';
-    const resizeHint = this.CanMutateEvents && this.AllowResize && this.EndFieldMeta ? ', Shift+Arrows to resize' : '';
-    return `${this.GetEventTitle(item)}, ${range}${hints}${resizeHint}`;
-  }
-
-  public GetOverflowForDay(row: CalendarWeekRenderRow, day: Date): CalendarItem[] {
-    return row.Layout.OverflowByDay.get(DayKey(day)) ?? [];
-  }
-
-  public GetItemsForDay(day: Date): CalendarItem[] {
-    const d = StartOfDay(day);
-    return this.Items.filter((it) => it.FirstDay <= d && it.LastDay >= d);
-  }
-
-  public GetSegmentsStartingOnDay(row: CalendarWeekRenderRow, colIndex: number): CalendarWeekSpanSegment[] {
-    return row.Layout.VisibleSegments.filter((seg) => seg.StartCol === colIndex);
-  }
-
-  public GetCellTabIndex(day: Date): number {
-    return DayKey(day) === this.getEffectiveFocusedDayKey() ? 0 : -1;
-  }
-
-  public GetDayCellAriaLabel(day: Date, eventCount: number): string {
-    const formatted = new Intl.DateTimeFormat('en-US', {
-      weekday: 'long',
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(day);
-    return eventCount === 0
-      ? formatted
-      : `${formatted}, ${eventCount} event${eventCount === 1 ? '' : 's'}`;
-  }
-
-  public GetDayColumnHeaderLabel(day: Date): string {
-    return new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).format(day);
-  }
-
-  public GetSegmentGridColumn(seg: CalendarWeekSpanSegment): string {
-    return `${seg.StartCol + 1} / span ${seg.SpanCols}`;
-  }
-
-  public ToggleMiniMonth(): void {
-    this.ShowMiniMonth = !this.ShowMiniMonth;
-    this.cdr.markForCheck();
-  }
-
-  // ── Private helpers ────────────────────────────────────────────────────────
-
-  private rebuild(): void {
-    this.resolveDateFields();
-    this.Items = CalendarPlacementEngine.BuildItems(this.records, this.StartFieldMeta, this.EndFieldMeta);
-    this.itemKeyMap = new WeakMap<CalendarItem, string>();
-    this.Items.forEach((item, idx) => {
-      const raw = item.Record[this.rowKeyField];
-      const key = raw !== null && raw !== undefined && String(raw).length > 0 ? String(raw) : `event-${idx}`;
-      this.itemKeyMap.set(item, key);
+    this.controller?.ApplyState({
+      mode: this.mode,
+      anchorDate: FormatIsoDateLocal(this.anchorDate),
+      selectedKeys: this.selectedEventKey ? [this.selectedEventKey] : [],
     });
-    this.buildColorLegend();
-    this.rebuildView();
   }
 
-  private resolveDateFields(): void {
+  // ── Private L1 Containment Plumbing ────────────────────────────────────────
+
+  private mountController(): void {
+    const host = this.l1Host?.nativeElement;
+    if (!host) return;
+    this.destroyController();
+
+    const ctrl = new MJCalendarController({
+      Records: this.records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      KeyField: this.rowKeyField,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
+      AnchorDate: this.anchorDate,
+      Slots: this.buildSlots(),
+    });
+
+    this.wireControllerEvents(ctrl);
+    this.controller = ctrl;
+    ctrl.Mount(host);
+    this.isMounted = true;
+  }
+
+  private destroyController(): void {
+    this.isMounted = false;
+    this.destroyAllSlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
+  }
+
+  private handleSlotTemplateChange(presenceChanged: boolean): void {
+    if (!this.isMounted || !this.controller) return;
+    if (presenceChanged) {
+      const snapshot = this.controller.GetState();
+      this.mountController();
+      this.controller?.ApplyState(snapshot);
+      return;
+    }
+    this.controller.Refresh();
+  }
+
+  private syncController(): void {
+    if (!this.controller || !this.isMounted) return;
+    this.controller.Update({
+      Records: this.records,
+      Schema: this.schema,
+      Config: this.buildConfig(),
+      KeyField: this.rowKeyField,
+      AriaLabel: this.ariaLabel,
+      EmptyMessage: this.emptyMessage,
+    });
+  }
+
+  private buildConfig(): CalendarViewConfigSpec {
+    return {
+      startFieldName: this.startFieldName || undefined,
+      endFieldName: this.endFieldName || undefined,
+      titleField: this.titleFieldName || undefined,
+      colorByField: this.colorByField || undefined,
+      mode: this.mode,
+      showMiniMonth: this.showMiniMonth,
+      allowDragReschedule: !this.readOnly && this.allowDragReschedule,
+      enableQuickCreate: !this.readOnly && this.enableQuickCreate,
+      maxEventsPerDayCell: this.maxVisibleLanes,
+    };
+  }
+
+  private buildSlots(): Partial<DisplaySlotHooks> {
+    const slots: Partial<DisplaySlotHooks> = {};
+    if (this.toolbarTemplate) {
+      slots.RenderToolbar = (container: HTMLElement) => {
+        const tpl = this.toolbarTemplate;
+        if (tpl) this.mountChromeSlot(container, tpl, {});
+      };
+    }
+    if (this.emptyStateTemplate) {
+      slots.RenderEmpty = (container: HTMLElement) => {
+        const tpl = this.emptyStateTemplate;
+        if (tpl) this.mountContentSlot(container, tpl, {});
+      };
+    }
+    return slots;
+  }
+
+  private wireControllerEvents(ctrl: MJCalendarController): void {
+    ctrl.On('BeforeCalendarModeChange', (ev) => {
+      const args = new BeforeCalendarModeChangeEventArgs(this, ev.PreviousMode, ev.NextMode);
+      this.BeforeModeChange.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterCalendarModeChange', (ev) => {
+      this.mode = ev.Mode;
+      this.ModeChange.emit(ev.Mode);
+      this.AfterModeChange.emit(new AfterCalendarModeChangeEventArgs(this, ev.Mode));
+    });
+
+    ctrl.On('BeforeSelectionChange', (ev) => {
+      const nextKey = ev.NextKeys[0];
+      if (!nextKey) return;
+      const item = this.findCalendarItem(nextKey);
+      if (!item) return;
+      const args = new BeforeCalendarEventSelectEventArgs(this, nextKey, item);
+      this.BeforeEventSelect.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterSelectionChange', (ev) => {
+      const key = ev.SelectedKeys[0] ?? null;
+      this.selectedEventKey = key;
+      if (!key) return;
+      const item = this.findCalendarItem(key);
+      if (item) {
+        this.AfterEventSelect.emit(new AfterCalendarEventSelectEventArgs(this, key, item));
+      }
+    });
+
+    ctrl.On('BeforeEventMove', (ev) => {
+      const item = this.findCalendarItem(ev.EventKey);
+      const fields = this.resolveFields();
+      if (!item || !fields.Start) return;
+      const patch = CalendarPlacementEngine.ComputeRescheduledDatePatch(
+        item,
+        StartOfDay(ev.NextStart),
+        fields.Start,
+        fields.End,
+      );
+      this.pendingMoveItem = item;
+      this.pendingMovePatch = patch;
+      const args = new BeforeCalendarEventMoveEventArgs(
+        this,
+        ev.EventKey,
+        item,
+        StartOfDay(ev.NextStart),
+        ev.DeltaDays,
+        patch,
+      );
+      this.BeforeEventMove.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterEventMove', (ev) => {
+      this.records = [...ctrl.Records];
+      const item = this.findCalendarItem(ev.EventKey) ?? this.pendingMoveItem;
+      if (item) {
+        this.AfterEventMove.emit(
+          new AfterCalendarEventMoveEventArgs(
+            this,
+            ev.EventKey,
+            item,
+            StartOfDay(ev.NextStart),
+            ev.DeltaDays,
+            this.pendingMovePatch,
+          ),
+        );
+      }
+      this.pendingMoveItem = null;
+      this.pendingMovePatch = {};
+    });
+
+    ctrl.On('BeforeCalendarCreate', (ev) => {
+      if (this.readOnly || !this.enableQuickCreate) {
+        ev.Cancel = true;
+        return;
+      }
+      const iso = FormatIsoDateLocal(ev.Date);
+      const args = new BeforeCalendarQuickCreateEventArgs(this, ev.Date, iso);
+      this.BeforeQuickCreate.emit(args);
+      if (args.Cancel) {
+        ev.Cancel = true;
+        ev.CancelReason = args.CancelReason;
+      }
+    });
+
+    ctrl.On('AfterCalendarCreate', (ev) => {
+      const iso = FormatIsoDateLocal(ev.Date);
+      this.AfterQuickCreate.emit(new AfterCalendarQuickCreateEventArgs(this, ev.Date, iso));
+    });
+
+    ctrl.On('AfterRefresh', () => {
+      this.pruneDisconnectedSlotViews();
+    });
+  }
+
+  private navigateWithAction(target: Date, action: () => void): boolean {
+    const beforeArgs = new BeforeCalendarDateNavigateEventArgs(this, this.AnchorDate, target);
+    this.BeforeDateNavigate.emit(beforeArgs);
+    if (beforeArgs.Cancel) return false;
+    this.anchorDate = target;
+    action();
+    const active = this.AnchorDate;
+    this.AnchorDateChange.emit(new Date(active.getTime()));
+    this.AfterDateNavigate.emit(new AfterCalendarDateNavigateEventArgs(this, active));
+    return true;
+  }
+
+  private resolveFields(): { Start: CalendarField | null; End: CalendarField | null } {
     if (this.startFieldName) {
       const schemaStart = this.schema?.Fields.find((f) => f.Name.toLowerCase() === this.startFieldName.toLowerCase());
       const schemaEnd = this.endFieldName
         ? this.schema?.Fields.find((f) => f.Name.toLowerCase() === this.endFieldName.toLowerCase())
         : undefined;
-      this.StartFieldMeta = {
+      const start: CalendarField = {
         Name: schemaStart?.Name ?? this.startFieldName,
         DateOnly: Boolean(schemaStart?.IsDateOnly || schemaStart?.DataType === 'date'),
       };
-      this.EndFieldMeta =
+      const end: CalendarField | null =
         this.endFieldName && this.endFieldName.toLowerCase() !== this.startFieldName.toLowerCase()
           ? {
               Name: schemaEnd?.Name ?? this.endFieldName,
               DateOnly: Boolean(schemaEnd?.IsDateOnly || schemaEnd?.DataType === 'date'),
             }
           : null;
-      return;
+      return { Start: start, End: end };
     }
-    const resolved = CalendarPlacementEngine.ResolveFields(this.schema, undefined, this.endFieldName || undefined);
-    this.StartFieldMeta = resolved.Start;
-    this.EndFieldMeta = resolved.End;
+    return CalendarPlacementEngine.ResolveFields(this.schema, undefined, this.endFieldName || undefined);
   }
 
-  private rebuildView(): void {
-    this.MiniMonthWeeks = CalendarPlacementEngine.GetMonthWeeks(this.miniMonthAnchor);
-    this.VisibleDays = CalendarPlacementEngine.GetVisibleDays(this.mode, this.anchorDate);
-    if (this.mode === 'month') {
-      this.MonthWeekRows = CalendarPlacementEngine.GetMonthWeeks(this.anchorDate).map((days) => ({
-        Days: days,
-        Layout: CalendarPlacementEngine.PackWeekSpanLanes(this.Items, days, this.maxVisibleLanes),
-      }));
-    } else {
-      this.MonthWeekRows = [];
+  private findCalendarItem(eventKey: string): CalendarItem | null {
+    const fields = this.resolveFields();
+    if (!fields.Start) return null;
+    const items = CalendarPlacementEngine.BuildItems(this.records, fields.Start, fields.End);
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i]!;
+      const raw = item.Record[this.rowKeyField];
+      const key = raw !== null && raw !== undefined && String(raw).length > 0 ? String(raw) : `row-${i}`;
+      if (key === eventKey) return item;
     }
-    this.AgendaGroups =
-      this.mode === 'agenda'
-        ? CalendarPlacementEngine.GroupItemsForAgenda(this.Items, this.VisibleDays)
-        : [];
-    this.cdr.markForCheck();
+    return null;
   }
 
-  private buildColorLegend(): void {
-    this.colorMap.clear();
-    if (!this.colorByField) {
-      this.ColorLegendChips = [];
-      return;
+  private mountChromeSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.chromeSlotViews.push(viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
     }
-    const counts = new Map<string, number>();
-    for (const item of this.Items) {
-      const raw = item.Record[this.colorByField];
-      const key = raw !== null && raw !== undefined && String(raw).trim().length > 0 ? String(raw).trim() : '(Blank)';
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    this.ColorLegendChips = Array.from(counts.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([value, count], idx) => {
-        const token = CALENDAR_COLOR_PALETTE[idx % CALENDAR_COLOR_PALETTE.length]!;
-        this.colorMap.set(value, token);
-        return { Value: value, ColorToken: token, Count: count };
-      });
+    viewRef.detectChanges();
   }
 
-  private navigateTo(target: Date): boolean {
-    const beforeArgs = new BeforeCalendarDateNavigateEventArgs(this, this.anchorDate, target);
-    this.BeforeDateNavigate.emit(beforeArgs);
-    if (beforeArgs.Cancel) return false;
-    this.anchorDate = target;
-    this.miniMonthAnchor = new Date(target.getFullYear(), target.getMonth(), 1);
-    this.rebuildView();
-    this.AnchorDateChange.emit(new Date(this.anchorDate.getTime()));
-    this.AfterDateNavigate.emit(new AfterCalendarDateNavigateEventArgs(this, this.anchorDate));
-    this.announce(`Navigated to ${this.Title}`);
-    return true;
-  }
-
-  private moveItemToDay(eventKey: string, item: CalendarItem, targetDay: Date): boolean {
-    if (!this.StartFieldMeta) return false;
-    const deltaDays = CalendarDayDelta(item.FirstDay, StartOfDay(targetDay));
-    if (deltaDays === 0) return false;
-    const patch = CalendarPlacementEngine.ComputeRescheduledDatePatch(item, targetDay, this.StartFieldMeta, this.EndFieldMeta);
-    const beforeArgs = new BeforeCalendarEventMoveEventArgs(this, eventKey, item, targetDay, deltaDays, patch);
-    this.BeforeEventMove.emit(beforeArgs);
-    if (beforeArgs.Cancel) {
-      this.announce(`Move canceled for ${this.GetEventTitle(item)}`);
-      return false;
+  private mountContentSlot<TContext>(container: HTMLElement, template: TemplateRef<TContext>, context: TContext): void {
+    const existing = this.contentSlotViews.get(container);
+    if (existing && !existing.destroyed) {
+      existing.destroy();
     }
-    for (const [field, nextVal] of Object.entries(patch)) {
-      item.Record[field] = nextVal;
+    const viewRef = this.viewContainerRef.createEmbeddedView(template, context);
+    this.contentSlotViews.set(container, viewRef);
+    container.textContent = '';
+    for (const node of viewRef.rootNodes) {
+      container.appendChild(node as Node);
     }
-    this.rebuild();
-    this.AfterEventMove.emit(new AfterCalendarEventMoveEventArgs(this, eventKey, item, targetDay, deltaDays, patch));
-    this.announce(`Moved ${this.GetEventTitle(item)} to ${FormatIsoDateLocal(targetDay)}`);
-    return true;
+    viewRef.detectChanges();
   }
 
-  private findItemByKey(eventKey: string): CalendarItem | null {
-    return this.Items.find((item) => this.GetEventKey(item) === eventKey) ?? null;
-  }
-
-  private restoreEventFocus(eventKey: string): void {
-    this.cdr.detectChanges();
-    const escaped = EscapeAttrValue(eventKey);
-    const target = this.hostRef.nativeElement.querySelector(
-      `.mj-cal-main button[data-event-key="${escaped}"]`,
-    ) as HTMLElement | null;
-    target?.focus();
-  }
-
-  private focusGridCell(targetDay: Date): void {
-    const normalized = StartOfDay(targetDay);
-    this.focusedDayKey = DayKey(normalized);
-    this.cdr.detectChanges();
-    const iso = FormatIsoDateLocal(normalized);
-    const cell = this.hostRef.nativeElement.querySelector(
-      `.mj-cal-main [role="gridcell"][data-date="${iso}"]`,
-    ) as HTMLElement | null;
-    if (cell) {
-      cell.focus();
-      return;
-    }
-    if (this.mode === 'month' || this.mode === 'week' || this.mode === 'day') {
-      this.navigateTo(normalized);
-      this.cdr.detectChanges();
-      const shiftedCell = this.hostRef.nativeElement.querySelector(
-        `.mj-cal-main [role="gridcell"][data-date="${iso}"]`,
-      ) as HTMLElement | null;
-      shiftedCell?.focus();
+  private pruneDisconnectedSlotViews(): void {
+    for (const [container, view] of Array.from(this.contentSlotViews.entries())) {
+      if (!container.isConnected) {
+        if (!view.destroyed) view.destroy();
+        this.contentSlotViews.delete(container);
+      }
     }
   }
 
-  private getEffectiveFocusedDayKey(): number | null {
-    const visibleDays =
-      this.mode === 'month'
-        ? this.MonthWeekRows.flatMap((row) => row.Days)
-        : this.VisibleDays;
-    if (visibleDays.length === 0) return null;
-    const keys = new Set(visibleDays.map((d) => DayKey(d)));
-    if (this.focusedDayKey !== null && keys.has(this.focusedDayKey)) {
-      return this.focusedDayKey;
+  private destroyAllSlotViews(): void {
+    while (this.chromeSlotViews.length > 0) {
+      const view = this.chromeSlotViews.pop();
+      if (view && !view.destroyed) view.destroy();
     }
-    const anchorKey = DayKey(this.anchorDate);
-    return keys.has(anchorKey) ? anchorKey : DayKey(visibleDays[0]!);
-  }
-
-  private clearDragState(): void {
-    if (this.dragClassTimer !== null) {
-      clearTimeout(this.dragClassTimer);
-      this.dragClassTimer = null;
+    for (const view of this.contentSlotViews.values()) {
+      if (!view.destroyed) view.destroy();
     }
-    this.draggingEventKey = null;
-    this.isDraggingClassActive = false;
-    this.DragOverDayKey = null;
+    this.contentSlotViews.clear();
   }
-
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
-    this.cdr.markForCheck();
-  }
-}
-
-function EscapeAttrValue(value: string): string {
-  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-}
-
-function IsSameCalendarDay(a: Date, b: Date): boolean {
-  return DayKey(a) === DayKey(b);
 }

@@ -5,6 +5,7 @@ import {
   Component,
   ContentChild,
   ElementRef,
+  EmbeddedViewRef,
   EventEmitter,
   HostListener,
   Input,
@@ -13,10 +14,25 @@ import {
   Output,
   TemplateRef,
   ViewChild,
+  ViewContainerRef,
   inject,
 } from '@angular/core';
-import { CommonModule } from '@angular/common';
-import * as MapCore from '@memberjunction/geo-maps';
+import type * as MapCore from '@memberjunction/geo-maps';
+import type {
+  DisplayFieldValue,
+  DisplayRecord,
+  MapBoundingBoxFilter,
+  MapViewConfigSpec,
+  MapViewRenderMode,
+} from '@memberjunction/display-core';
+import {
+  MJMapController,
+  type AfterMapBoundsChangeEventArgs,
+  type AfterMapPinSelectEventArgs,
+  type BeforeMapBoundsChangeEventArgs,
+  type BeforeMapPinSelectEventArgs,
+  type DisplaySlotHooks,
+} from '@memberjunction/display-core/dom';
 import {
   AfterMarkerSelectEventArgs,
   AfterRegionSelectEventArgs,
@@ -40,31 +56,53 @@ import type {
 const DEFAULT_CENTER_LAT = 20; // Default world-view latitude center
 const DEFAULT_CENTER_LNG = 0; // Default prime-meridian longitude center
 const DEFAULT_ZOOM_LEVEL = 2; // Default world-overview zoom level
-const MIN_ZOOM_LEVEL = 1; // Leaflet global minimum zoom level
-const MAX_ZOOM_LEVEL = 18; // Leaflet standard street-level maximum zoom
-const KEYBOARD_PAN_STEP_PX = 80; // Accessible keyboard pan increment in pixels
+const MIN_ZOOM_LEVEL = 1; // Global minimum zoom level
+const MAX_ZOOM_LEVEL = 18; // Standard street-level maximum zoom
 const MAX_POPUP_RECORDS_DEFAULT = 5; // Default cap for clustered marker popups
+const INTERNAL_KEY_FIELD = '__mj_map_key'; // Synthetic normalized key field passed to MJMapController
+const INTERNAL_LABEL_FIELD = '__mj_map_label'; // Synthetic normalized label field passed to MJMapController
+const LAT_SPAN_DEGREES = 180; // Full latitude span (-90 to +90) for equirectangular pixel projection
+const LNG_SPAN_DEGREES = 360; // Full longitude span (-180 to +180) for equirectangular pixel projection
 
 /**
- * Pure L1A standalone Angular map widget wrapping `@memberjunction/geo-maps`.
- * Zero MemberJunction runtime dependencies. Supports point, cluster, boundary,
- * choropleth, and heatmap modes; canonical `MJCancellableEventArgs` `Before*`/`After*`
- * events; rich imperative API; `TemplateRef` slots; and WCAG 2.1 AA accessibility
- * including keyboard controls and a screen-reader accessible data table alternative.
+ * Pure L1A thin Angular containment shell over `@memberjunction/display-core/dom`
+ * `MJMapController`. Zero recreated map DOM/CSS — all Leaflet/SVG rendering, toolbar,
+ * legend, spatial filtering, popups, and WCAG 2.1 AA sr-only data table come directly
+ * from `MJMapController` and `@memberjunction/display-core/display-widgets.css`.
  */
 @Component({
   selector: 'mj-map',
   standalone: true,
-  imports: [CommonModule],
-  templateUrl: './map.component.html',
-  styleUrls: ['./map.component.css'],
+  template: `<div #l1Host class="mj-ng-l1-host"></div>`,
+  styles: [
+    `
+      :host {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+      .mj-ng-l1-host {
+        flex: 1 1 auto;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+      }
+    `,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly vcr = inject(ViewContainerRef);
 
-  @ViewChild('mapContainer', { static: false })
-  private mapContainer?: ElementRef<HTMLDivElement>;
+  @ViewChild('l1Host', { static: true })
+  private l1Host?: ElementRef<HTMLDivElement>;
 
   // ---- Data & Field Mapping Inputs ----
   private _records: Record<string, unknown>[] = [];
@@ -75,9 +113,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   public set Records(value: Record<string, unknown>[]) {
     this._records = value ?? [];
     this.refreshAccessibleRows();
-    if (this.initialized) {
-      this.scheduleRender();
-    }
+    this.syncController();
   }
 
   private _latitudeField: string = 'latitude';
@@ -89,9 +125,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this._latitudeField !== value) {
       this._latitudeField = value;
       this.refreshAccessibleRows();
-      if (this.initialized) {
-        this.cdr.markForCheck();
-      }
+      this.syncController();
     }
   }
 
@@ -104,16 +138,46 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this._longitudeField !== value) {
       this._longitudeField = value;
       this.refreshAccessibleRows();
-      if (this.initialized) {
-        this.cdr.markForCheck();
-      }
+      this.syncController();
     }
   }
 
-  @Input() BoundaryField: string = 'BoundaryGeoJSON';
-  @Input() HasBoundaryField: boolean = false;
-  @Input() TotalRecordCount: number = 0;
-  @Input() MaxPopupRecords: number = MAX_POPUP_RECORDS_DEFAULT;
+  private _boundaryField: string = 'BoundaryGeoJSON';
+  @Input()
+  public get BoundaryField(): string {
+    return this._boundaryField;
+  }
+  public set BoundaryField(value: string) {
+    this._boundaryField = value;
+  }
+
+  private _hasBoundaryField: boolean = false;
+  @Input()
+  public get HasBoundaryField(): boolean {
+    return this._hasBoundaryField;
+  }
+  public set HasBoundaryField(value: boolean) {
+    this._hasBoundaryField = Boolean(value);
+  }
+
+  private _totalRecordCount: number = 0;
+  @Input()
+  public get TotalRecordCount(): number {
+    return this._totalRecordCount;
+  }
+  public set TotalRecordCount(value: number) {
+    this._totalRecordCount = value ?? 0;
+  }
+
+  private _maxPopupRecords: number = MAX_POPUP_RECORDS_DEFAULT;
+  @Input()
+  public get MaxPopupRecords(): number {
+    return this._maxPopupRecords;
+  }
+  public set MaxPopupRecords(value: number) {
+    this._maxPopupRecords = value ?? MAX_POPUP_RECORDS_DEFAULT;
+  }
+
   @Input() GeoResolver?: MapCore.GeoResolver;
 
   private _getRecordId?: (record: Record<string, unknown>) => string;
@@ -125,9 +189,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this._getRecordId !== value) {
       this._getRecordId = value;
       this.refreshAccessibleRows();
-      if (this.initialized) {
-        this.cdr.markForCheck();
-      }
+      this.syncController();
     }
   }
 
@@ -140,9 +202,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     if (this._getRecordName !== value) {
       this._getRecordName = value;
       this.refreshAccessibleRows();
-      if (this.initialized) {
-        this.cdr.markForCheck();
-      }
+      this.syncController();
     }
   }
 
@@ -155,9 +215,7 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   public set RenderMode(value: StandaloneMapRenderMode) {
     if (this._renderMode !== value) {
       this._renderMode = value;
-      if (this.initialized) {
-        this.scheduleRender();
-      }
+      this.syncController();
     }
   }
 
@@ -168,19 +226,104 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   }
   public set ClusterMarkers(value: boolean) {
     if (this._clusterMarkers !== value) {
-      this._clusterMarkers = value;
-      this.applyClusterSetting();
+      this._clusterMarkers = Boolean(value);
+      this.syncController();
     }
   }
 
-  @Input() CenterLat: number = DEFAULT_CENTER_LAT;
-  @Input() CenterLng: number = DEFAULT_CENTER_LNG;
-  @Input() ZoomLevel: number = DEFAULT_ZOOM_LEVEL;
-  @Input() SelectedRecordID: string | null = null;
-  @Input() ShowToolbar: boolean = true;
-  @Input() ShowDataTableAlternative: boolean = true;
-  @Input() AriaLabel: string = 'Interactive map';
-  @Input() KeyboardNavigation: boolean = true;
+  private _config?: Partial<MapViewConfigSpec>;
+  @Input()
+  public get Config(): Partial<MapViewConfigSpec> | undefined {
+    return this._config;
+  }
+  public set Config(value: Partial<MapViewConfigSpec> | undefined) {
+    this._config = value;
+    if (value?.renderMode) {
+      this._renderMode = this.fromL1RenderMode(value.renderMode);
+    }
+    this.syncController();
+  }
+
+  private _centerLat: number = DEFAULT_CENTER_LAT;
+  @Input()
+  public get CenterLat(): number {
+    return this._centerLat;
+  }
+  public set CenterLat(value: number) {
+    this._centerLat = value;
+  }
+
+  private _centerLng: number = DEFAULT_CENTER_LNG;
+  @Input()
+  public get CenterLng(): number {
+    return this._centerLng;
+  }
+  public set CenterLng(value: number) {
+    this._centerLng = value;
+  }
+
+  private _zoomLevel: number = DEFAULT_ZOOM_LEVEL;
+  @Input()
+  public get ZoomLevel(): number {
+    return this._zoomLevel;
+  }
+  public set ZoomLevel(value: number) {
+    this._zoomLevel = value;
+  }
+
+  private _selectedRecordID: string | null = null;
+  @Input()
+  public get SelectedRecordID(): string | null {
+    return this._selectedRecordID;
+  }
+  public set SelectedRecordID(value: string | null) {
+    this._selectedRecordID = value;
+    if (this.controller && !this.controller.IsDestroyed) {
+      if (value) {
+        this.controller.SelectItems([value]);
+      } else {
+        this.controller.ClearSelection();
+      }
+    }
+  }
+
+  private _showToolbar: boolean = true;
+  @Input()
+  public get ShowToolbar(): boolean {
+    return this._showToolbar;
+  }
+  public set ShowToolbar(value: boolean) {
+    this._showToolbar = Boolean(value);
+  }
+
+  private _showDataTableAlternative: boolean = true;
+  @Input()
+  public get ShowDataTableAlternative(): boolean {
+    return this._showDataTableAlternative;
+  }
+  public set ShowDataTableAlternative(value: boolean) {
+    this._showDataTableAlternative = Boolean(value);
+  }
+
+  private _ariaLabel: string = 'Interactive map';
+  @Input()
+  public get AriaLabel(): string {
+    return this._ariaLabel;
+  }
+  public set AriaLabel(value: string) {
+    this._ariaLabel = value || 'Interactive map';
+    this.syncController();
+  }
+
+  private _keyboardNavigation: boolean = true;
+  @Input()
+  public get KeyboardNavigation(): boolean {
+    return this._keyboardNavigation;
+  }
+  public set KeyboardNavigation(value: boolean) {
+    this._keyboardNavigation = Boolean(value);
+    this.syncController();
+  }
 
   // ---- TemplateRef Slots ----
   @Input() LoadingTemplate?: TemplateRef<void>;
@@ -199,9 +342,11 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   @Output() BeforeRenderModeChange = new EventEmitter<BeforeRenderModeChangeEventArgs<MapComponent>>();
   @Output() AfterRenderModeChange = new EventEmitter<AfterRenderModeChangeEventArgs<MapComponent>>();
   @Output() ViewportChange = new EventEmitter<MapViewportChangeEventArgs<MapComponent>>();
+  @Output() BeforeBoundsChange = new EventEmitter<BeforeMapBoundsChangeEventArgs>();
+  @Output() AfterBoundsChange = new EventEmitter<AfterMapBoundsChangeEventArgs>();
 
   // ---- Public State ----
-  private _isLoading: boolean = true;
+  private _isLoading: boolean = false;
   public get IsLoading(): boolean {
     return this._isLoading;
   }
@@ -222,22 +367,23 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
       this.cdr.markForCheck();
     }
   }
+
   public ShowAccessibleTable: boolean = false;
   public LiveAnnouncement: string = '';
   public AccessibleRows: AccessibleMapRow[] = [];
 
-  private engine: MapCore.MapEngine | null = null;
-  private visibilityObserver: IntersectionObserver | null = null;
-  private pendingRender: boolean = false;
-  private autoModeApplied: boolean = false;
-  private initialized: boolean = false;
-  private renderTimer?: ReturnType<typeof setTimeout>;
-  private initTimer?: ReturnType<typeof setTimeout>;
-  private secondInvalidateTimer?: ReturnType<typeof setTimeout>;
+  private controller: MJMapController | null = null;
+  private slotViews = new Map<string, EmbeddedViewRef<unknown>>();
   private accessibleRows: AccessibleMapRow[] = [];
+  private rowByKey = new Map<string, AccessibleMapRow>();
+
+  /** Underlying pure L1 `MJMapController` instance once mounted. */
+  public get Controller(): MJMapController | null {
+    return this.controller;
+  }
 
   public get IsTruncated(): boolean {
-    return this.TotalRecordCount > 0 && this._records.length < this.TotalRecordCount;
+    return this._totalRecordCount > 0 && this._records.length < this._totalRecordCount;
   }
 
   public get EffectiveLoadingTemplate(): TemplateRef<void> | undefined {
@@ -255,15 +401,14 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   public get ToolbarSlotContext(): MapToolbarSlotContext {
     return {
       RenderMode: this._renderMode,
-      MarkerCount: this.MarkerCount,
-      ZoomLevel: this.ZoomLevel,
+      MarkerCount: this._markerCount,
+      ZoomLevel: this._zoomLevel,
     };
   }
 
   public ngOnInit(): void {
-    this.initialized = true;
     this.refreshAccessibleRows();
-    if (this._renderMode === 'boundary' && !this.HasBoundaryField) {
+    if (this._renderMode === 'boundary' && !this._hasBoundaryField) {
       const prev = this._renderMode;
       this._renderMode = 'point';
       this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prev, 'point'));
@@ -271,75 +416,44 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
   }
 
   public ngAfterViewInit(): void {
-    if (typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    this.visibilityObserver = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        if (entry.isIntersecting && !this.engine) {
-          this.initializeMap();
-        } else if (entry.isIntersecting && this.engine) {
-          this.engine.invalidateSize();
-          if (this.pendingRender) {
-            this.doRender();
-            this.pendingRender = false;
-          }
-        }
-      },
-      { threshold: 0.1 },
-    );
-
-    if (this.mapContainer?.nativeElement) {
-      this.visibilityObserver.observe(this.mapContainer.nativeElement);
-    }
+    this.mountController();
   }
 
   public ngOnDestroy(): void {
-    clearTimeout(this.renderTimer);
-    clearTimeout(this.initTimer);
-    clearTimeout(this.secondInvalidateTimer);
-    this.visibilityObserver?.disconnect();
-    this.visibilityObserver = null;
-    this.engine?.destroy();
-    this.engine = null;
+    this.destroySlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
+    }
   }
 
   // ---- Imperative Public API ----
 
-  /** Re-renders records against the active map engine. */
+  /** Re-renders records against the contained L1 `MJMapController`. */
   public Refresh(): void {
     this.refreshAccessibleRows();
-    if (this.engine) {
-      this.engine.invalidateSize();
-      this.doRender();
-    } else {
-      this.pendingRender = true;
+    if (this.controller && !this.controller.IsDestroyed) {
+      this.syncController();
+      this.controller.Refresh();
     }
     this.cdr.markForCheck();
   }
 
-  /** Tears down and re-initializes the map engine (e.g. when field mappings change). */
+  /** Tears down and re-mounts the contained L1 `MJMapController`. */
   public Reinitialize(): void {
-    if (this.engine) {
-      this.engine.destroy();
-      this.engine = null;
+    this.destroySlotViews();
+    if (this.controller) {
+      this.controller.Destroy();
+      this.controller = null;
     }
-    this.autoModeApplied = false;
-    this.IsLoading = true;
+    this.mountController();
     this.cdr.markForCheck();
-    if (this.mapContainer?.nativeElement) {
-      this.initializeMap();
-    } else {
-      this.pendingRender = true;
-    }
   }
 
   /** Switches rendering mode, honoring cancelable `BeforeRenderModeChange`. */
   public SetRenderMode(mode: StandaloneMapRenderMode): boolean {
     if (mode === this._renderMode) {
-      this.doRender();
+      this.controller?.Refresh();
       return true;
     }
     const before = new BeforeRenderModeChangeEventArgs(this, this._renderMode, mode);
@@ -349,94 +463,110 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     }
     const prev = this._renderMode;
     this._renderMode = mode;
+    this.controller?.SetRenderMode(this.toL1RenderMode(mode));
     this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prev, mode));
-    this.announce(`Map mode changed to ${this.formatModeLabel(mode)}.`);
-    this.doRender();
+    this.LiveAnnouncement = `Map mode changed to ${this.formatModeLabel(mode)}.`;
     this.cdr.markForCheck();
     return true;
   }
 
-  /** Selects a marker by record ID, honoring cancelable `BeforeMarkerSelect`. */
+  /** Applies or clears a spatial bounding-box filter on the L1 controller. */
+  public SetBoundsFilter(bounds: MapBoundingBoxFilter | null): boolean {
+    return this.controller?.SetBoundsFilter(bounds) ?? false;
+  }
+
+  /** Selects a marker by record ID via `MJMapController.SelectPin()`, honoring `BeforeMarkerSelect`. */
   public SelectMarker(recordId: string): boolean {
-    const row = this.accessibleRows.find((r) => r.RecordID === recordId);
+    const row = this.rowByKey.get(recordId);
     if (!row) return false;
-    return this.handleMarkerSelection(row.RecordID, row.Latitude ?? 0, row.Longitude ?? 0, row.Record);
+    const lat = row.Latitude ?? 0;
+    const lng = row.Longitude ?? 0;
+    if (this.controller && !this.controller.IsDestroyed) {
+      return this.controller.SelectPin(row.RecordID, lat, lng);
+    }
+    return this.emitMarkerSelectionDirect(row.RecordID, lat, lng, row.Record);
   }
 
   /** Clears the active marker selection. */
   public ClearSelection(): void {
-    this.SelectedRecordID = null;
-    this.announce('Map selection cleared.');
+    this._selectedRecordID = null;
+    this.controller?.ClearSelection();
+    this.LiveAnnouncement = 'Map selection cleared.';
     this.cdr.markForCheck();
   }
 
   /** Zooms in by one level. */
   public ZoomIn(): void {
-    this.applyZoom(Math.min(MAX_ZOOM_LEVEL, this.ZoomLevel + 1));
+    this._zoomLevel = Math.min(MAX_ZOOM_LEVEL, this._zoomLevel + 1);
+    this.controller?.ZoomIn();
+    this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
+    this.LiveAnnouncement = `Map zoom level ${this._zoomLevel}.`;
+    this.cdr.markForCheck();
   }
 
   /** Zooms out by one level. */
   public ZoomOut(): void {
-    this.applyZoom(Math.max(MIN_ZOOM_LEVEL, this.ZoomLevel - 1));
+    this._zoomLevel = Math.max(MIN_ZOOM_LEVEL, this._zoomLevel - 1);
+    this.controller?.ZoomOut();
+    this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
+    this.LiveAnnouncement = `Map zoom level ${this._zoomLevel}.`;
+    this.cdr.markForCheck();
   }
 
   /** Resets the viewport to the default global center and zoom. */
   public ResetViewport(): void {
-    this.CenterLat = DEFAULT_CENTER_LAT;
-    this.CenterLng = DEFAULT_CENTER_LNG;
-    this.ZoomLevel = DEFAULT_ZOOM_LEVEL;
-    const map = this.getLeafletMap();
-    map?.setView([this.CenterLat, this.CenterLng], this.ZoomLevel);
+    this._centerLat = DEFAULT_CENTER_LAT;
+    this._centerLng = DEFAULT_CENTER_LNG;
+    this._zoomLevel = DEFAULT_ZOOM_LEVEL;
+    this.controller?.ResetViewport();
     this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
-    this.announce('Map viewport reset.');
+    this.LiveAnnouncement = 'Map viewport reset.';
     this.cdr.markForCheck();
   }
 
   /** Fits the map viewport to display all rendered markers. */
   public FitToView(): void {
-    this.Refresh();
-    this.announce(`Map fitted to ${this.MarkerCount} locations.`);
+    this.controller?.FitToView();
+    this.LiveAnnouncement = `Map fitted to ${this._markerCount} locations.`;
+    this.cdr.markForCheck();
   }
 
-  /** Toggles the visible WCAG accessible data table alternative. */
+  /** Toggles visibility of the L1 controller's accessible data table alternative. */
   public ToggleAccessibleTable(): void {
     this.ShowAccessibleTable = !this.ShowAccessibleTable;
-    this.announce(this.ShowAccessibleTable ? 'Map data table shown.' : 'Map data table hidden.');
+    this.applyAccessibleTableVisibility();
+    this.LiveAnnouncement = this.ShowAccessibleTable ? 'Map data table shown.' : 'Map data table hidden.';
     this.cdr.markForCheck();
   }
 
   /** Returns the current map viewport and clustering state. */
   public GetState(): StandaloneMapState {
     return {
-      ZoomLevel: this.ZoomLevel,
-      CenterLat: this.CenterLat,
-      CenterLng: this.CenterLng,
+      ZoomLevel: this._zoomLevel,
+      CenterLat: this._centerLat,
+      CenterLng: this._centerLng,
       ClusterMarkers: this._clusterMarkers,
     };
   }
 
   /** Applies a saved viewport and clustering state. */
   public ApplyState(state: Partial<StandaloneMapState>): void {
-    if (state.CenterLat !== undefined) this.CenterLat = state.CenterLat;
-    if (state.CenterLng !== undefined) this.CenterLng = state.CenterLng;
-    if (state.ZoomLevel !== undefined) this.ZoomLevel = state.ZoomLevel;
+    if (state.CenterLat !== undefined) this._centerLat = state.CenterLat;
+    if (state.CenterLng !== undefined) this._centerLng = state.CenterLng;
+    if (state.ZoomLevel !== undefined) this._zoomLevel = state.ZoomLevel;
     if (state.ClusterMarkers !== undefined) this._clusterMarkers = state.ClusterMarkers;
-    const map = this.getLeafletMap();
-    map?.setView([this.CenterLat, this.CenterLng], this.ZoomLevel);
-    this.applyClusterSetting();
+    this.syncController();
     this.cdr.markForCheck();
   }
 
   /** Projects a pixel point relative to the map container into lat/lng coordinates. */
   public ContainerPointToLatLng(x: number, y: number): StandaloneMapGeoPoint | null {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
-    const map = this.getLeafletMap();
-    if (!map) return null;
-    const pointArg: [number, number] | { x: number; y: number } =
-      typeof L !== 'undefined' && typeof L.point === 'function' ? L.point(x, y) : [x, y];
-    const projected = map.containerPointToLatLng(pointArg);
-    if (!projected || !Number.isFinite(projected.lat) || !Number.isFinite(projected.lng)) return null;
-    return { Lat: projected.lat, Lng: projected.lng };
+    const rect = this.GetMapContainerRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const lng = (x / rect.width) * LNG_SPAN_DEGREES - LNG_SPAN_DEGREES / 2;
+    const lat = LAT_SPAN_DEGREES / 2 - (y / rect.height) * LAT_SPAN_DEGREES;
+    return { Lat: lat, Lng: lng };
   }
 
   /** Projects a pixel rectangle into geographic bounding-box coordinates. */
@@ -452,30 +582,24 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     };
   }
 
-  /** Returns the bounding rect of the inner map container element. */
+  /** Returns the bounding rect of the L1 map host element. */
   public GetMapContainerRect(): DOMRect | null {
-    return this.mapContainer?.nativeElement?.getBoundingClientRect() ?? null;
+    const mapContainer = this.l1Host?.nativeElement?.querySelector('.mj-map-container');
+    if (mapContainer) {
+      return mapContainer.getBoundingClientRect();
+    }
+    return this.l1Host?.nativeElement?.getBoundingClientRect() ?? null;
   }
 
   // ---- Keyboard Accessibility ----
 
   @HostListener('keydown', ['$event'])
   public OnKeyDown(event: KeyboardEvent): void {
-    if (!this.KeyboardNavigation) return;
+    if (!this._keyboardNavigation) return;
     const target = event.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
       return;
     }
-    this.handleKeyboardShortcut(event);
-  }
-
-  public OnAccessibleRowActivate(row: AccessibleMapRow): void {
-    this.handleMarkerSelection(row.RecordID, row.Latitude ?? 0, row.Longitude ?? 0, row.Record);
-  }
-
-  // ---- Private Helpers ----
-
-  private handleKeyboardShortcut(event: KeyboardEvent): void {
     switch (event.key) {
       case '+':
       case '=':
@@ -490,20 +614,8 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
         event.preventDefault();
         this.ResetViewport();
         break;
-      case 'ArrowUp':
-        this.panByOffset(0, -KEYBOARD_PAN_STEP_PX, event);
-        break;
-      case 'ArrowDown':
-        this.panByOffset(0, KEYBOARD_PAN_STEP_PX, event);
-        break;
-      case 'ArrowLeft':
-        this.panByOffset(-KEYBOARD_PAN_STEP_PX, 0, event);
-        break;
-      case 'ArrowRight':
-        this.panByOffset(KEYBOARD_PAN_STEP_PX, 0, event);
-        break;
       case 'Escape':
-        if (this.SelectedRecordID !== null) {
+        if (this._selectedRecordID !== null) {
           event.preventDefault();
           this.ClearSelection();
         }
@@ -511,127 +623,168 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  private panByOffset(dx: number, dy: number, event: KeyboardEvent): void {
-    const map = this.getLeafletMap();
-    if (!map || typeof map.panBy !== 'function') return;
-    event.preventDefault();
-    map.panBy([dx, dy]);
+  public OnAccessibleRowActivate(row: AccessibleMapRow): void {
+    this.SelectMarker(row.RecordID);
   }
 
-  private applyZoom(nextZoom: number): void {
-    this.ZoomLevel = nextZoom;
-    const map = this.getLeafletMap();
-    if (map && typeof map.setZoom === 'function') {
-      map.setZoom(nextZoom);
-    } else if (map) {
-      map.setView([this.CenterLat, this.CenterLng], nextZoom);
-    }
-    this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
-    this.announce(`Map zoom level ${nextZoom}.`);
-    this.cdr.markForCheck();
-  }
+  // ---- Pure L1 Containment Wiring ----
 
-  private applyClusterSetting(): void {
-    if (!this.engine) {
-      this.pendingRender = true;
-      return;
-    }
-    if (typeof this.engine.setClusterMarkers === 'function') {
-      this.engine.setClusterMarkers(this._clusterMarkers);
-    } else {
-      this.doRender();
-    }
-    this.MarkerCount = this.engine.getStats().markerCount;
-    this.cdr.markForCheck();
-  }
+  private mountController(): void {
+    const hostEl = this.l1Host?.nativeElement;
+    if (!hostEl) return;
 
-  private scheduleRender(): void {
-    this.AccessibleRows = this.accessibleRows;
-    if (!this.engine) {
-      this.pendingRender = true;
-      this.cdr.markForCheck();
-      return;
-    }
-    clearTimeout(this.renderTimer);
-    this.renderTimer = setTimeout(() => {
-      if (this.engine) {
-        this.engine.invalidateSize();
-        this.doRender();
+    const ctrl = new MJMapController({
+      Container: hostEl,
+      Records: this.projectRecordsForL1(),
+      Config: this.buildL1Config(),
+      KeyField: INTERNAL_KEY_FIELD,
+      AriaLabel: this._ariaLabel,
+      KeyboardNavigation: this._keyboardNavigation,
+      Slots: this.buildSlotHooks(),
+    });
+    this.controller = ctrl;
+
+    ctrl.On('BeforeMapPinSelect', (l1Args: BeforeMapPinSelectEventArgs) => {
+      const row = this.rowByKey.get(l1Args.PinKey);
+      const before = new BeforeMarkerSelectEventArgs(
+        this,
+        l1Args.PinKey,
+        l1Args.Latitude,
+        l1Args.Longitude,
+        row?.Record ?? {},
+      );
+      this.BeforeMarkerSelect.emit(before);
+      if (before.Cancel) {
+        l1Args.Cancel = true;
+        l1Args.CancelReason = before.CancelReason;
       }
-    }, 100);
-  }
-
-  private initializeMap(): void {
-    if (!this.mapContainer?.nativeElement || this.engine) return;
-    const resolver = this.GetRecordId ?? ((rec: Record<string, unknown>) => String(rec['ID'] ?? rec['id'] ?? ''));
-    const nameResolver =
-      this.GetRecordName ?? ((rec: Record<string, unknown>) => String(rec['Name'] ?? rec['name'] ?? 'Record'));
-
-    this.engine = MapCore.createEngine({
-      container: this.mapContainer.nativeElement,
-      center: { lat: this.CenterLat, lng: this.CenterLng },
-      zoom: this.ZoomLevel,
-      latitudeField: this.LatitudeField,
-      longitudeField: this.LongitudeField,
-      boundaryField: this.BoundaryField,
-      clusterMarkers: this._clusterMarkers,
-      geoResolver: this.GeoResolver,
-      getRecordId: resolver,
-      getRecordName: nameResolver,
-      onMarkerClick: (event: MapCore.MarkerClickEvent) => {
-        this.handleMarkerSelection(event.recordId, event.lat, event.lng, event.record);
-      },
-      onRegionClick: (event: MapCore.RegionClickEvent) => {
-        this.handleRegionSelection(
-          event.regionName,
-          event.groupBy as StandaloneChoroplethGroupBy,
-          event.recordCount,
-          event.records,
-        );
-      },
-      onPopupRecordClick: (recordId: string) => {
-        this.SelectMarker(recordId);
-      },
-      onMoveEnd: (state: MapCore.MoveEndEvent) => {
-        this.ZoomLevel = state.zoom;
-        this.CenterLat = state.centerLat;
-        this.CenterLng = state.centerLng;
-        this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
-      },
-      maxPopupRecords: this.MaxPopupRecords,
     });
 
-    this.initTimer = setTimeout(() => {
-      if (!this.engine) return;
-      this.engine.invalidateSize();
-      this.doRender();
-      this.IsLoading = false;
+    ctrl.On('AfterMapPinSelect', (l1Args: AfterMapPinSelectEventArgs) => {
+      const row = this.rowByKey.get(l1Args.PinKey);
+      this._selectedRecordID = l1Args.PinKey;
+      this.AfterMarkerSelect.emit(
+        new AfterMarkerSelectEventArgs(this, l1Args.PinKey, l1Args.Latitude, l1Args.Longitude, row?.Record ?? {}),
+      );
+      this.LiveAnnouncement = `Selected location ${l1Args.PinKey}.`;
       this.cdr.markForCheck();
-      this.secondInvalidateTimer = setTimeout(() => {
-        this.engine?.invalidateSize();
-      }, 500);
-    }, 100);
+    });
+
+    ctrl.On('BeforeMapBoundsChange', (l1Args: BeforeMapBoundsChangeEventArgs) => {
+      this.BeforeBoundsChange.emit(l1Args);
+    });
+
+    ctrl.On('AfterMapBoundsChange', (l1Args: AfterMapBoundsChangeEventArgs) => {
+      this.AfterBoundsChange.emit(l1Args);
+      this.ViewportChange.emit(new MapViewportChangeEventArgs(this, this.GetState()));
+      this.cdr.markForCheck();
+    });
+
+    ctrl.On('AfterRefresh', () => {
+      const l1Mode = this.fromL1RenderMode(ctrl.RenderMode);
+      if (l1Mode !== this._renderMode && !(this._renderMode === 'boundary' && l1Mode === 'point')) {
+        const prev = this._renderMode;
+        this._renderMode = l1Mode;
+        this.AfterRenderModeChange.emit(new AfterRenderModeChangeEventArgs(this, prev, l1Mode));
+      }
+      this.applyAccessibleTableVisibility();
+      this.cdr.markForCheck();
+    });
+
+    this.applyAccessibleTableVisibility();
   }
 
-  private doRender(): void {
-    if (!this.engine) return;
-    this.engine.render(this._records, this._renderMode);
-    this.MarkerCount = this.engine.getStats().markerCount;
-    this.cdr.markForCheck();
+  private syncController(): void {
+    if (!this.controller || this.controller.IsDestroyed) return;
+    this.controller.Update({
+      Records: this.projectRecordsForL1(),
+      Config: this.buildL1Config(),
+      KeyField: INTERNAL_KEY_FIELD,
+      AriaLabel: this._ariaLabel,
+      KeyboardNavigation: this._keyboardNavigation,
+      Slots: this.buildSlotHooks(),
+    });
+  }
 
-    if (
-      !this.autoModeApplied &&
-      this._renderMode === 'point' &&
-      this.MarkerCount === 0 &&
-      this._records.length > 0 &&
-      this.recordsHaveBoundaryData()
-    ) {
-      this.autoModeApplied = true;
-      this.SetRenderMode('boundary');
+  private buildL1Config(): MapViewConfigSpec {
+    return {
+      ...(this._config ?? {}),
+      renderMode: this.toL1RenderMode(this._renderMode),
+      latitudeField: this._latitudeField,
+      longitudeField: this._longitudeField,
+      labelField: INTERNAL_LABEL_FIELD,
+      clusterEnabled: this._clusterMarkers,
+      showUnmappedIndicator: true,
+    };
+  }
+
+  private buildSlotHooks(): Partial<DisplaySlotHooks> {
+    const slots: Partial<DisplaySlotHooks> = {};
+    const emptyTpl = this.EffectiveEmptyTemplate;
+    if (emptyTpl) {
+      slots.RenderEmpty = (container: HTMLElement) => {
+        this.projectTemplateInto("empty", container, emptyTpl, undefined);
+      };
+    }
+    const toolbarTpl = this.EffectiveToolbarActionsTemplate;
+    if (toolbarTpl) {
+      slots.RenderToolbar = (container: HTMLElement) => {
+        this.projectTemplateInto("toolbar", container, toolbarTpl, this.ToolbarSlotContext);
+      };
+    }
+    return slots;
+  }
+
+  private projectTemplateInto<TCtx>(slotKey: string, container: HTMLElement, template: TemplateRef<TCtx>, context: TCtx): void {
+    const existing = this.slotViews.get(slotKey);
+    if (existing) {
+      existing.destroy();
+      this.slotViews.delete(slotKey);
+    }
+    const view = this.vcr.createEmbeddedView(template, context);
+    view.detectChanges();
+    this.slotViews.set(slotKey, view);
+    container.textContent = '';
+    for (const node of view.rootNodes) {
+      container.appendChild(node as Node);
     }
   }
 
-  private handleMarkerSelection(
+  private destroySlotViews(): void {
+    for (const view of this.slotViews.values()) {
+      view.destroy();
+    }
+    this.slotViews.clear();
+  }
+
+  private projectRecordsForL1(): DisplayRecord[] {
+    return this.accessibleRows.map((row) => {
+      const projected: Record<string, DisplayFieldValue> = {};
+      for (const [k, v] of Object.entries(row.Record)) {
+        if (
+          v === null ||
+          v === undefined ||
+          typeof v === 'string' ||
+          typeof v === 'number' ||
+          typeof v === 'boolean' ||
+          v instanceof Date
+        ) {
+          projected[k] = v;
+        }
+      }
+      projected[INTERNAL_KEY_FIELD] = row.RecordID;
+      projected[INTERNAL_LABEL_FIELD] = row.Name;
+      if (row.Latitude !== null) {
+        projected[this._latitudeField] = row.Latitude;
+      }
+      if (row.Longitude !== null) {
+        projected[this._longitudeField] = row.Longitude;
+      }
+      return projected;
+    });
+  }
+
+  private emitMarkerSelectionDirect(
     recordId: string,
     lat: number,
     lng: number,
@@ -640,62 +793,64 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     const before = new BeforeMarkerSelectEventArgs(this, recordId, lat, lng, record);
     this.BeforeMarkerSelect.emit(before);
     if (before.Cancel) return false;
-    this.SelectedRecordID = recordId;
+    this._selectedRecordID = recordId;
     this.AfterMarkerSelect.emit(new AfterMarkerSelectEventArgs(this, recordId, lat, lng, record));
-    this.announce(`Selected location ${recordId}.`);
+    this.LiveAnnouncement = `Selected location ${recordId}.`;
     this.cdr.markForCheck();
     return true;
-  }
-
-  private handleRegionSelection(
-    regionName: string,
-    groupBy: StandaloneChoroplethGroupBy,
-    recordCount: number,
-    records: Record<string, unknown>[],
-  ): boolean {
-    const before = new BeforeRegionSelectEventArgs(this, regionName, groupBy, recordCount, records);
-    this.BeforeRegionSelect.emit(before);
-    if (before.Cancel) return false;
-    this.AfterRegionSelect.emit(new AfterRegionSelectEventArgs(this, regionName, groupBy, recordCount, records));
-    this.announce(`Selected region ${regionName} with ${recordCount} records.`);
-    this.cdr.markForCheck();
-    return true;
-  }
-
-  private recordsHaveBoundaryData(): boolean {
-    for (const record of this._records) {
-      const value = this.readField(record, this.BoundaryField);
-      if (value != null && value !== '') return true;
-    }
-    return false;
   }
 
   private refreshAccessibleRows(): void {
-    this.accessibleRows = this.buildAccessibleRows();
-    this.AccessibleRows = this.accessibleRows;
+    const idFn = this._getRecordId ?? ((rec: Record<string, unknown>) => String(rec['ID'] ?? rec['id'] ?? ''));
+    const nameFn =
+      this._getRecordName ?? ((rec: Record<string, unknown>) => String(rec['Name'] ?? rec['name'] ?? 'Location'));
+    let validCount = 0;
+    const rows: AccessibleMapRow[] = [];
+    this.rowByKey.clear();
+    for (const rec of this._records) {
+      const lat = this.readNumeric(rec, this._latitudeField);
+      const lng = this.readNumeric(rec, this._longitudeField);
+      if (lat !== null && lng !== null) {
+        validCount++;
+      }
+      const row: AccessibleMapRow = {
+        RecordID: idFn(rec),
+        Name: nameFn(rec),
+        Latitude: lat,
+        Longitude: lng,
+        Record: rec,
+      };
+      rows.push(row);
+      this.rowByKey.set(row.RecordID, row);
+    }
+    this.accessibleRows = rows;
+    this.AccessibleRows = rows;
+    this._markerCount = validCount;
   }
 
-  private buildAccessibleRows(): AccessibleMapRow[] {
-    const idFn = this.GetRecordId ?? ((rec: Record<string, unknown>) => String(rec['ID'] ?? rec['id'] ?? ''));
-    const nameFn = this.GetRecordName ?? ((rec: Record<string, unknown>) => String(rec['Name'] ?? rec['name'] ?? 'Location'));
-    return this._records.map((rec) => ({
-      RecordID: idFn(rec),
-      Name: nameFn(rec),
-      Latitude: this.readNumeric(rec, this.LatitudeField),
-      Longitude: this.readNumeric(rec, this.LongitudeField),
-      Record: rec,
-    }));
-  }
-
-  private readField(record: Record<string, unknown>, fieldName: string): unknown {
-    return record[fieldName];
+  private applyAccessibleTableVisibility(): void {
+    const table = this.l1Host?.nativeElement?.querySelector<HTMLElement>('[data-mj-map-sr-host] table');
+    if (table) {
+      table.classList.toggle('mj-sr-only', !this.ShowAccessibleTable);
+    }
   }
 
   private readNumeric(record: Record<string, unknown>, fieldName: string): number | null {
-    const raw = this.readField(record, fieldName);
+    const raw = record[fieldName];
     if (raw == null || raw === '') return null;
     const num = Number(raw);
     return Number.isFinite(num) ? num : null;
+  }
+
+  private toL1RenderMode(mode: StandaloneMapRenderMode): MapViewRenderMode {
+    if (mode === 'choropleth' || mode === 'heatmap') return mode;
+    if (mode === 'point' && this._clusterMarkers) return 'cluster';
+    return 'point';
+  }
+
+  private fromL1RenderMode(mode: MapViewRenderMode): StandaloneMapRenderMode {
+    if (mode === 'choropleth' || mode === 'heatmap') return mode;
+    return 'point';
   }
 
   private formatModeLabel(mode: StandaloneMapRenderMode): string {
@@ -711,19 +866,19 @@ export class MapComponent implements OnInit, AfterViewInit, OnDestroy {
     }
   }
 
-  private announce(message: string): void {
-    this.LiveAnnouncement = message;
-  }
-
-  private getLeafletMap(): (L.Map & {
-    containerPointToLatLng(point: [number, number] | { x: number; y: number }): { lat: number; lng: number };
-  }) | null {
-    const raw = this.engine?.getMap();
-    if (!raw || typeof raw !== 'object') return null;
-    const candidate = raw as Partial<L.Map>;
-    if (typeof candidate.containerPointToLatLng !== 'function') return null;
-    return candidate as L.Map & {
-      containerPointToLatLng(point: [number, number] | { x: number; y: number }): { lat: number; lng: number };
-    };
+  /** Exposed for region selection bridging by L2 consumers when needed. */
+  public SelectRegion(
+    regionName: string,
+    groupBy: StandaloneChoroplethGroupBy,
+    recordCount: number,
+    records: Record<string, unknown>[],
+  ): boolean {
+    const before = new BeforeRegionSelectEventArgs(this, regionName, groupBy, recordCount, records);
+    this.BeforeRegionSelect.emit(before);
+    if (before.Cancel) return false;
+    this.AfterRegionSelect.emit(new AfterRegionSelectEventArgs(this, regionName, groupBy, recordCount, records));
+    this.LiveAnnouncement = `Selected region ${regionName} with ${recordCount} records.`;
+    this.cdr.markForCheck();
+    return true;
   }
 }

@@ -11,8 +11,25 @@ const SAMPLE_NODES: HierarchyCanvasNode[] = [
   { ID: 'web', Name: 'Web Platform', ParentID: 'eng' },
 ];
 
-describe('HierarchyCanvasComponent (L1A standalone)', () => {
-  it('lays out top-down, left-to-right, and radial orientations via HierarchyLayoutEngine', () => {
+describe('HierarchyCanvasComponent (L1A standalone — Pure Containment)', () => {
+  it('mounts MJHierarchyController into .mj-ng-l1-host and destroys cleanly on unmount', () => {
+    const fixture = renderComponentFixture(HierarchyCanvasComponent, {
+      imports: [HierarchyCanvasComponent],
+      inputs: { Nodes: SAMPLE_NODES },
+    });
+    const comp = fixture.componentInstance;
+    const ctrl = comp.Controller;
+    expect(ctrl).not.toBeNull();
+    expect(ctrl?.IsMounted).toBe(true);
+    expect(query(fixture, '[data-mj-hierarchy="true"]')).not.toBeNull();
+    expect(query(fixture, 'svg.mj-hc-svg')).not.toBeNull();
+
+    fixture.destroy();
+    expect(ctrl?.IsDestroyed).toBe(true);
+    expect(comp.Controller).toBeNull();
+  });
+
+  it('lays out top-down, left-to-right, and radial orientations via MJHierarchyController', () => {
     const fixture = renderComponentFixture(HierarchyCanvasComponent, {
       imports: [HierarchyCanvasComponent],
       inputs: { Nodes: SAMPLE_NODES, Orientation: 'top-to-bottom' },
@@ -82,7 +99,7 @@ describe('HierarchyCanvasComponent (L1A standalone)', () => {
       inputs: { Nodes: SAMPLE_NODES },
     });
     const comp = fixture.componentInstance;
-    expect(query(fixture, 'table.mj-hc-table')).not.toBeNull();
+    expect(query(fixture, 'table')).not.toBeNull();
     expect(comp.SetFocusRoot('eng')).toBe(true);
     expect(comp.RenderedNodes.map((n) => n.ID).sort()).toEqual(['eng', 'web']);
     comp.ResetFocus();

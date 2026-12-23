@@ -1,4 +1,25 @@
-import { ChangeDetectorRef, Directive, EventEmitter, HostBinding, inject, Input, OnDestroy, Output } from '@angular/core';
+import {
+    AfterViewInit,
+    ChangeDetectorRef,
+    Directive,
+    ElementRef,
+    EventEmitter,
+    HostBinding,
+    Input,
+    OnDestroy,
+    Output,
+    ViewChild,
+    inject,
+} from '@angular/core';
+import type { ChartViewConfigSpec, DisplayRecord } from '@memberjunction/display-core';
+import {
+    MJChartController,
+    type AfterChartPointSelectEventArgs as L1AfterChartPointSelectEventArgs,
+    type AfterSeriesToggleEventArgs as L1AfterSeriesToggleEventArgs,
+    type BeforeChartPointSelectEventArgs as L1BeforeChartPointSelectEventArgs,
+    type BeforeSeriesToggleEventArgs as L1BeforeSeriesToggleEventArgs,
+    type ChartVariant,
+} from '@memberjunction/display-core/dom';
 import {
     AfterChartPointSelectEventArgs,
     AfterChartSeriesToggleEventArgs,
@@ -9,216 +30,364 @@ import {
     ChartViewState,
     DefaultValueFormatter,
 } from '../chart.types';
-import { ChartController } from './chart-controller';
-import { ActivePoint, ChartFrameKey, LegendItem } from './geometry.types';
-import { DeferredInput, ResolveAspectRatioInput, ResolveHeightInput } from './inputs';
-import { ChartContext } from './prepare-helpers';
-import { LocalPoint, PointerKindOf } from './pointer';
+
+const DEFAULT_HEIGHT_PX = 300; // Default chart height when Height input is omitted
+const MIN_HEIGHT_PX = 120; // Minimum legible chart height in pixels
+const MIN_ASPECT_RATIO = 0.25; // Narrowest supported aspect ratio
+const MAX_ASPECT_RATIO = 8; // Widest supported aspect ratio
+
+export const L1_CHART_HOST_TEMPLATE = `<div #l1Host class="mj-ng-l1-host"></div>`;
+export const L1_CHART_HOST_STYLES: string[] = [
+    `
+        :host {
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            min-width: 0;
+            min-height: 0;
+        }
+        .mj-ng-l1-host {
+            flex: 1 1 auto;
+            display: flex;
+            flex-direction: column;
+            width: 100%;
+            height: 100%;
+            min-width: 0;
+            min-height: 0;
+        }
+    `,
+];
 
 /**
- * What the three charts share: the sizing/labelling inputs, the pointer/keyboard plumbing into the
- * ChartController, and teardown. A chart supplies its Controller, its kind (for log lines) and how
- * an activated point becomes its own click event. Not exported from public-api.ts.
+ * Shared pure-containment base class for all `@memberjunction/ng-charts` L1A widgets.
+ * Mounts `@memberjunction/display-core/dom` `MJChartController` into `<div #l1Host>`,
+ * bridges `@Input()` setters to `controller.Update(...)`, bridges L1 `Before*`/`After*`
+ * events synchronously to Angular `@Output()` emitters (honoring `Cancel`/`CancelReason`),
+ * and destroys the controller deterministically in `ngOnDestroy()`.
  */
 @Directive()
-export abstract class MJBaseChartComponent<TGeometry> implements OnDestroy {
+export abstract class MJBaseChartComponent implements AfterViewInit, OnDestroy {
     protected readonly cdr = inject(ChangeDetectorRef);
-    protected formatter: ChartValueFormatter = DefaultValueFormatter;
-    protected ariaLabel = '';
-    protected hiddenSeries: ReadonlyArray<string> = [];
-    protected showDataLabels = false;
-    // Checked on first read (see DeferredInput) so a clamp log names the chart even when AriaLabel is bound after these.
-    private readonly height = new DeferredInput<number | 'fill' | null | undefined, number | 'fill'>(
-        undefined, (v) => ResolveHeightInput(v, this.Controller.Log, this.Context()));
-    private readonly aspectRatio = new DeferredInput<number | null | undefined, number | null>(
-        undefined, (v) => ResolveAspectRatioInput(v, this.Controller.Log, this.Context()));
 
-    public abstract readonly Controller: ChartController<TGeometry>;
-    /** e.g. 'bar' — the start of every log line this chart writes. */
+    @ViewChild('l1Host', { static: true })
+    private l1Host?: ElementRef<HTMLDivElement>;
+
     protected abstract readonly ChartKind: string;
-    /** Emit the chart's click event for an activated point (mouse click, second touch tap, Enter/Space). */
-    protected abstract EmitPoint(point: ActivePoint): void;
+    protected abstract ResolveChartVariant(): ChartVariant;
+    protected abstract BuildL1Records(): DisplayRecord[];
+    protected abstract BuildL1Config(): ChartViewConfigSpec;
+    protected abstract ResolveSeriesNames(): string[];
+    protected abstract ResolvePointIndices(category: string, seriesName: string): { SeriesIndex: number; PointIndex: number };
+    protected abstract EmitDomainPoint(category: string, seriesName: string, value: number | null): void;
+    protected abstract ResolvePointForIndex(index: number): { Category: string; SeriesName: string; Value: number | null } | null;
 
-    // Height and AspectRatio skip MarkDirty on purpose: they don't change the controller's view, so the template/frame react to the input change directly.
-    /** A px height (minimum 120; clamped and logged), or `'fill'` to take the parent's height. `undefined`/`null` (an unset binding) means 300 and is not a caller mistake. */
-    @Input() set Height(value: number | 'fill' | null | undefined) { this.height.Set(value); }
-    get Height(): number | 'fill' { return this.height.Value; }
+    private _height: number | 'fill' = DEFAULT_HEIGHT_PX;
+    private _aspectRatio: number | null = null;
+    protected formatter: ChartValueFormatter = DefaultValueFormatter;
+    protected ariaLabel: string = '';
+    protected hiddenSeries: ReadonlyArray<string> = [];
+    protected showDataLabels: boolean = false;
+    protected _showLegend: boolean = true;
+    protected _showTooltip: boolean = true;
+    protected _interactiveLegend: boolean = false;
+    protected _emptyMessage: string = 'No data';
+    protected _config?: Partial<ChartViewConfigSpec>;
 
-    /** Width ÷ height (e.g. `16 / 9`); wins over `Height`. `undefined`/`null` is off; invalid values are logged and ignored, finite ones clamped to [0.25, 8]. */
-    @Input() set AspectRatio(value: number | null | undefined) { this.aspectRatio.Set(value); }
-    get AspectRatio(): number | null { return this.aspectRatio.Value; }
+    private controller: MJChartController | null = null;
 
-    @Input() set ValueFormatter(value: ChartValueFormatter) { this.formatter = value ?? DefaultValueFormatter; this.Controller.MarkDirty(); }
-    get ValueFormatter(): ChartValueFormatter { return this.formatter; }
+    /** Underlying pure L1 `MJChartController` instance once mounted. */
+    public get Controller(): MJChartController | null {
+        return this.controller;
+    }
 
-    @Input() set AriaLabel(value: string) { this.ariaLabel = value ?? ''; this.Controller.MarkDirty(); }
-    get AriaLabel(): string { return this.ariaLabel; }
+    @Input()
+    public set Height(value: number | 'fill' | null | undefined) {
+        if (value === 'fill') {
+            this._height = 'fill';
+        } else if (typeof value === 'number' && Number.isFinite(value)) {
+            this._height = Math.max(MIN_HEIGHT_PX, value);
+        } else {
+            this._height = DEFAULT_HEIGHT_PX;
+        }
+    }
+    public get Height(): number | 'fill' {
+        return this._height;
+    }
 
-    @Input() ShowLegend = true;
-    @Input() ShowTooltip = true;
-    @Input() InteractiveLegend = false;
-    @Input() EmptyMessage = 'No data';
+    @Input()
+    public set AspectRatio(value: number | null | undefined) {
+        if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+            this._aspectRatio = Math.max(MIN_ASPECT_RATIO, Math.min(MAX_ASPECT_RATIO, value));
+        } else {
+            this._aspectRatio = null;
+        }
+    }
+    public get AspectRatio(): number | null {
+        return this._aspectRatio;
+    }
 
-    @Input() set ShowDataLabels(value: boolean | null | undefined) {
+    @Input()
+    public set ValueFormatter(value: ChartValueFormatter | null | undefined) {
+        this.formatter = value ?? DefaultValueFormatter;
+    }
+    public get ValueFormatter(): ChartValueFormatter {
+        return this.formatter;
+    }
+
+    @Input()
+    public set AriaLabel(value: string | null | undefined) {
+        this.ariaLabel = value ?? '';
+        this.SyncController();
+    }
+    public get AriaLabel(): string {
+        return this.ariaLabel;
+    }
+
+    @Input()
+    public set ShowLegend(value: boolean) {
+        this._showLegend = Boolean(value);
+        this.SyncController();
+    }
+    public get ShowLegend(): boolean {
+        return this._showLegend;
+    }
+
+    @Input()
+    public set ShowTooltip(value: boolean) {
+        this._showTooltip = Boolean(value);
+    }
+    public get ShowTooltip(): boolean {
+        return this._showTooltip;
+    }
+
+    @Input()
+    public set InteractiveLegend(value: boolean) {
+        this._interactiveLegend = Boolean(value);
+    }
+    public get InteractiveLegend(): boolean {
+        return this._interactiveLegend;
+    }
+
+    @Input()
+    public set EmptyMessage(value: string) {
+        this._emptyMessage = value || 'No data';
+        this.SyncController();
+    }
+    public get EmptyMessage(): string {
+        return this._emptyMessage;
+    }
+
+    @Input()
+    public set ShowDataLabels(value: boolean | null | undefined) {
         this.showDataLabels = Boolean(value);
-        this.Controller.MarkDirty();
+        this.SyncController();
     }
-    get ShowDataLabels(): boolean { return this.showDataLabels; }
-
-    @Input() set HiddenSeries(value: ReadonlyArray<string> | null | undefined) {
-        this.hiddenSeries = value ?? [];
-        this.Controller.MarkDirty();
+    public get ShowDataLabels(): boolean {
+        return this.showDataLabels;
     }
-    get HiddenSeries(): ReadonlyArray<string> { return this.hiddenSeries; }
 
-    @Output() BeforePointSelect = new EventEmitter<BeforeChartPointSelectEventArgs<MJBaseChartComponent<TGeometry>>>();
-    @Output() AfterPointSelect = new EventEmitter<AfterChartPointSelectEventArgs<MJBaseChartComponent<TGeometry>>>();
-    @Output() BeforeSeriesToggle = new EventEmitter<BeforeChartSeriesToggleEventArgs<MJBaseChartComponent<TGeometry>>>();
-    @Output() AfterSeriesToggle = new EventEmitter<AfterChartSeriesToggleEventArgs<MJBaseChartComponent<TGeometry>>>();
+    @Input()
+    public set HiddenSeries(value: ReadonlyArray<string> | null | undefined) {
+        this.hiddenSeries = value ? [...value] : [];
+        this.SyncController();
+    }
+    public get HiddenSeries(): ReadonlyArray<string> {
+        return this.hiddenSeries;
+    }
+
+    @Input()
+    public set Config(value: Partial<ChartViewConfigSpec> | undefined) {
+        this._config = value;
+        this.SyncController();
+    }
+    public get Config(): Partial<ChartViewConfigSpec> | undefined {
+        return this._config;
+    }
+
+    @Output() BeforePointSelect = new EventEmitter<BeforeChartPointSelectEventArgs<MJBaseChartComponent>>();
+    @Output() AfterPointSelect = new EventEmitter<AfterChartPointSelectEventArgs<MJBaseChartComponent>>();
+    @Output() BeforeSeriesToggle = new EventEmitter<BeforeChartSeriesToggleEventArgs<MJBaseChartComponent>>();
+    @Output() AfterSeriesToggle = new EventEmitter<AfterChartSeriesToggleEventArgs<MJBaseChartComponent>>();
     @Output() SeriesToggle = new EventEmitter<ChartSeriesToggleEvent>();
 
-    protected get HeightValue(): number | 'fill' { return this.height.Value; }
-    protected get AspectRatioValue(): number | null { return this.aspectRatio.Value; }
-
-    /** Lets the host fill its parent (the frame measures that height); see Height. Needs no check, so it reads the raw binding. */
-    @HostBinding('class.mj-chart-fill') protected get FillsParent(): boolean { return this.height.Raw === 'fill'; }
-    public get AriaLabelText(): string { return this.ariaLabel || 'Chart'; }
-
-    public OnPointerMove(event: PointerEvent): void {
-        // Ignore touch moves so a scroll or drag gesture neither moves nor dismisses the value the first tap showed
-        // (a miss goes through Leave(), which would also clear the armed point). Otherwise the second tap's target
-        // would be ambiguous: it could emit a value the user is no longer looking at.
-        if (PointerKindOf(event) === 'touch') {
-            return;
-        }
-        const p = LocalPoint(event);
-        this.Controller.PointerMove(p.X, p.Y);
+    @HostBinding('style.height')
+    public get HostHeightStyle(): string | null {
+        if (this._aspectRatio !== null) return null;
+        return this._height === 'fill' ? '100%' : `${this._height}px`;
     }
 
-    public OnPointerLeave(event: PointerEvent): void {
-        this.Controller.PointerLeave(PointerKindOf(event));
+    @HostBinding('style.aspect-ratio')
+    public get HostAspectRatioStyle(): string | null {
+        return this._aspectRatio !== null ? String(this._aspectRatio) : null;
     }
 
-    public OnPointerUp(event: PointerEvent): void {
-        const p = LocalPoint(event);
-        this.emitIfAny(this.Controller.PointerUp(p.X, p.Y, PointerKindOf(event)));
+    public get AriaLabelText(): string {
+        return this.ariaLabel || 'Chart';
     }
 
-    public OnClick(event: MouseEvent): void {
-        const p = LocalPoint(event);
-        this.emitIfAny(this.Controller.Click(p.X, p.Y));
-    }
-
-    public OnKeyCommand(key: ChartFrameKey): void {
-        this.emitIfAny(this.Controller.Key(key));
-    }
-
-    protected IsSeriesHidden(name: string): boolean {
-        if (this.hiddenSeries.length === 0) {
-            return false;
-        }
-        const needle = name.trim().toLowerCase();
-        return this.hiddenSeries.some((h) => h.trim().toLowerCase() === needle);
-    }
-
-    /** Forces layout & view recomputation. */
-    public Refresh(): void {
-        this.Controller.MarkDirty();
-    }
-
-    /** Clears active keyboard/hover selection and dismisses any open tooltip. */
-    public ClearActive(): void {
-        this.Controller.Interaction.Reset();
-        this.Controller.MarkDirty();
-    }
-
-    /** Programmatically selects and activates the point at `index` in the current view. */
-    public SelectPointAt(index: number): boolean {
-        const points = this.Controller.View.Points;
-        const target = points[index];
-        if (!target) {
-            return false;
-        }
-        this.Controller.Interaction.Navigate(target);
-        this.emitIfAny(target);
-        this.cdr.markForCheck();
-        return true;
-    }
-
-    /** Updates the list of hidden series names and recomputes layout. */
-    public SetHiddenSeries(series: ReadonlyArray<string>): void {
-        this.hiddenSeries = [...series];
-        this.Controller.MarkDirty();
-    }
-
-    /** Exports the chart's accessible data table as formula-neutralized CSV. */
-    public ExportCsv(): string {
-        const table = this.Controller.View.Table;
-        if (!table) {
-            return '';
-        }
-        const esc = (v: string): string => {
-            const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
-            return `"${safe.replace(/"/g, '""')}"`;
-        };
-        const header = [esc(table.Caption || 'Category'), ...table.ColumnHeaders.map(esc)].join(',');
-        const rows = table.Rows.map((row) => [esc(row.Header), ...row.Cells.map(esc)].join(','));
-        return [header, ...rows].join('\n');
-    }
-
-    /** Captures serializable chart display state. */
-    public GetState(): ChartViewState {
-        return {
-            HiddenSeries: [...this.hiddenSeries],
-            ShowLegend: this.ShowLegend,
-            ShowDataLabels: this.showDataLabels,
-            ShowTooltip: this.ShowTooltip,
-        };
-    }
-
-    /** Restores serializable chart display state. */
-    public ApplyState(state: Partial<ChartViewState>): void {
-        if (state.HiddenSeries !== undefined) this.hiddenSeries = [...state.HiddenSeries];
-        if (state.ShowLegend !== undefined) this.ShowLegend = state.ShowLegend;
-        if (state.ShowDataLabels !== undefined) this.showDataLabels = state.ShowDataLabels;
-        if (state.ShowTooltip !== undefined) this.ShowTooltip = state.ShowTooltip;
-        this.Controller.MarkDirty();
-    }
-
-    protected EmitLegendToggle(item: LegendItem, seriesIndex: number): void {
-        const nextVisible = Boolean(item.Muted);
-        const before = new BeforeChartSeriesToggleEventArgs(item.Label, seriesIndex, nextVisible, this);
-        this.BeforeSeriesToggle.emit(before);
-        if (before.Cancel) {
-            return;
-        }
-        this.AfterSeriesToggle.emit(new AfterChartSeriesToggleEventArgs(item.Label, seriesIndex, nextVisible, this));
-        this.SeriesToggle.emit({
-            SeriesName: item.Label,
-            SeriesIndex: seriesIndex,
-            Visible: nextVisible,
-        });
+    public ngAfterViewInit(): void {
+        this.mountController();
     }
 
     public ngOnDestroy(): void {
-        this.Controller.Destroy();
+        if (this.controller) {
+            this.controller.Destroy();
+            this.controller = null;
+        }
     }
 
-    /** e.g. `bar chart "Revenue"` — prefixes every log line. */
-    protected Context(): string {
-        return ChartContext(this.ChartKind, this.ariaLabel);
+    // ---- Imperative Public API ----
+
+    public Refresh(): void {
+        this.SyncController();
+        this.controller?.Refresh();
+        this.cdr.markForCheck();
     }
 
-    private emitIfAny(point: ActivePoint | null): void {
-        if (point === null) {
-            return;
+    public ClearActive(): void {
+        this.controller?.ClearSelection();
+        this.cdr.markForCheck();
+    }
+
+    public SelectPointAt(index: number): boolean {
+        const resolved = this.ResolvePointForIndex(index);
+        if (!resolved) return false;
+        if (this.controller && !this.controller.IsDestroyed) {
+            return this.controller.SelectPoint(resolved.Category, resolved.SeriesName, resolved.Value);
         }
-        const before = new BeforeChartPointSelectEventArgs(point.SeriesIndex, point.CategoryIndex, this.ChartKind, this);
-        this.BeforePointSelect.emit(before);
-        if (before.Cancel) {
-            return;
+        return false;
+    }
+
+    public ToggleSeries(seriesName: string): boolean {
+        if (this.controller && !this.controller.IsDestroyed) {
+            return this.controller.ToggleSeries(seriesName);
         }
-        this.EmitPoint(point);
-        this.AfterPointSelect.emit(new AfterChartPointSelectEventArgs(point.SeriesIndex, point.CategoryIndex, this.ChartKind, this));
+        return false;
+    }
+
+    public SetHiddenSeries(series: ReadonlyArray<string>): void {
+        this.hiddenSeries = [...series];
+        this.SyncController();
+        this.cdr.markForCheck();
+    }
+
+    public ExportCsv(): string {
+        return this.controller?.Export('csv') ?? '';
+    }
+
+    public GetState(): ChartViewState {
+        return {
+            HiddenSeries: [...this.hiddenSeries],
+            ShowLegend: this._showLegend,
+            ShowDataLabels: this.showDataLabels,
+            ShowTooltip: this._showTooltip,
+        };
+    }
+
+    public ApplyState(state: Partial<ChartViewState>): void {
+        if (state.HiddenSeries !== undefined) this.hiddenSeries = [...state.HiddenSeries];
+        if (state.ShowLegend !== undefined) this._showLegend = state.ShowLegend;
+        if (state.ShowDataLabels !== undefined) this.showDataLabels = state.ShowDataLabels;
+        if (state.ShowTooltip !== undefined) this._showTooltip = state.ShowTooltip;
+        this.SyncController();
+        this.cdr.markForCheck();
+    }
+
+    // ---- Pure L1 Containment Wiring ----
+
+    protected SyncController(): void {
+        if (!this.controller || this.controller.IsDestroyed) return;
+        const variant = this.ResolveChartVariant();
+        this.controller.ChartVariant = variant;
+        this.controller.Update({
+            Records: this.BuildL1Records(),
+            Config: {
+                ...(this._config ?? {}),
+                ...this.BuildL1Config(),
+                hiddenSeries: [...this.hiddenSeries],
+                showDataLabels: this.showDataLabels,
+            },
+            AriaLabel: this.AriaLabelText,
+            EmptyMessage: this._emptyMessage,
+        });
+    }
+
+    private mountController(): void {
+        const hostEl = this.l1Host?.nativeElement;
+        if (!hostEl) return;
+
+        const ctrl = new MJChartController({
+            Container: hostEl,
+            ChartVariant: this.ResolveChartVariant(),
+            Records: this.BuildL1Records(),
+            Config: {
+                ...(this._config ?? {}),
+                ...this.BuildL1Config(),
+                hiddenSeries: [...this.hiddenSeries],
+                showDataLabels: this.showDataLabels,
+            },
+            AriaLabel: this.AriaLabelText,
+            EmptyMessage: this._emptyMessage,
+        });
+        this.controller = ctrl;
+
+        ctrl.On('BeforeChartPointSelect', (l1Args: L1BeforeChartPointSelectEventArgs) => {
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            const before = new BeforeChartPointSelectEventArgs<MJBaseChartComponent>(
+                SeriesIndex,
+                PointIndex,
+                this.ChartKind,
+                this,
+            );
+            this.BeforePointSelect.emit(before);
+            if (before.Cancel) {
+                l1Args.Cancel = true;
+                l1Args.CancelReason = before.CancelReason;
+            }
+        });
+
+        ctrl.On('AfterChartPointSelect', (l1Args: L1AfterChartPointSelectEventArgs) => {
+            const { SeriesIndex, PointIndex } = this.ResolvePointIndices(l1Args.Category, l1Args.SeriesName);
+            this.AfterPointSelect.emit(
+                new AfterChartPointSelectEventArgs<MJBaseChartComponent>(SeriesIndex, PointIndex, this.ChartKind, this),
+            );
+            this.EmitDomainPoint(l1Args.Category, l1Args.SeriesName, l1Args.Value);
+            this.cdr.markForCheck();
+        });
+
+        ctrl.On('BeforeSeriesToggle', (l1Args: L1BeforeSeriesToggleEventArgs) => {
+            const names = this.ResolveSeriesNames();
+            const seriesIndex = Math.max(0, names.indexOf(l1Args.SeriesName));
+            const nextVisible = !l1Args.NextHidden;
+            const before = new BeforeChartSeriesToggleEventArgs<MJBaseChartComponent>(
+                l1Args.SeriesName,
+                seriesIndex,
+                nextVisible,
+                this,
+            );
+            this.BeforeSeriesToggle.emit(before);
+            if (before.Cancel) {
+                l1Args.Cancel = true;
+                l1Args.CancelReason = before.CancelReason;
+            }
+        });
+
+        ctrl.On('AfterSeriesToggle', (l1Args: L1AfterSeriesToggleEventArgs) => {
+            this.hiddenSeries = [...l1Args.HiddenSeries];
+            const names = this.ResolveSeriesNames();
+            const seriesIndex = Math.max(0, names.indexOf(l1Args.SeriesName));
+            const visible = !l1Args.Hidden;
+            this.AfterSeriesToggle.emit(
+                new AfterChartSeriesToggleEventArgs<MJBaseChartComponent>(
+                    l1Args.SeriesName,
+                    seriesIndex,
+                    visible,
+                    this,
+                ),
+            );
+            this.SeriesToggle.emit({ SeriesName: l1Args.SeriesName, SeriesIndex: seriesIndex, Visible: visible });
+            this.cdr.markForCheck();
+        });
     }
 }

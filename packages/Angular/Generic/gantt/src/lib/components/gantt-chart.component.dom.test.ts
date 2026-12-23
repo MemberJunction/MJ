@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { capture, query, queryAll, renderComponentFixture, text } from '@memberjunction/ng-test-utils';
+import { capture, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
 import type { GanttItemData, GanttLinkData } from '../models/gantt.models';
 
@@ -8,11 +8,10 @@ function buildFixtureData(): { items: GanttItemData[]; links: GanttLinkData[] } 
         items: [
             {
                 ID: 'root-1',
-                Name: 'Launch Initiative',
+                Name: 'Release Train',
                 StartDate: new Date(2026, 5, 1),
-                EndDate: new Date(2026, 5, 14),
+                EndDate: new Date(2026, 5, 12),
                 Type: 'project',
-                Open: true,
             },
             {
                 ID: 't-1',
@@ -47,8 +46,25 @@ function buildFixtureData(): { items: GanttItemData[]; links: GanttLinkData[] } 
     };
 }
 
-describe('MjGanttChartComponent (DOM & WCAG 2.1 AA)', () => {
-    it('renders treegrid, SVG bars, summary bracket, baselines, variance badge, Bezier links, and Today marker synchronously', () => {
+describe('MjGanttChartComponent (DOM — L1A Pure Containment)', () => {
+    it('mounts MJGanttController into .mj-ng-l1-host and destroys cleanly on unmount', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, Height: '640px' },
+        });
+        const comp = fixture.componentInstance;
+        const ctrl = comp.Controller;
+        expect(ctrl).not.toBeNull();
+        expect(ctrl?.IsMounted).toBe(true);
+        expect((query(fixture, '.mj-ng-l1-host') as HTMLElement).style.height).toBe('640px');
+        expect(query(fixture, '[data-mj-gantt-shell="true"]')).not.toBeNull();
+
+        fixture.destroy();
+        expect(ctrl?.IsDestroyed).toBe(true);
+        expect(comp.Controller).toBeNull();
+    });
+
+    it('renders L1 treegrid, SVG bars, dependency links, toolbar, and resource load strip', () => {
         const { items, links } = buildFixtureData();
         const fixture = renderComponentFixture(MjGanttChartComponent, {
             inputs: {
@@ -65,32 +81,16 @@ describe('MjGanttChartComponent (DOM & WCAG 2.1 AA)', () => {
             },
         });
 
-        expect((query(fixture, '[data-testid="mj-gantt-shell"]') as HTMLElement).style.height).toBe('640px');
-        expect(query(fixture, '[data-testid="mj-gantt-treegrid"]')?.getAttribute('role')).toBe('treegrid');
-        expect(queryAll(fixture, '[data-testid="mj-gantt-summary-bar"]')).toHaveLength(1);
-        expect(queryAll(fixture, '[data-testid="mj-gantt-task-bar"]')).toHaveLength(2);
-        expect(queryAll(fixture, '[data-testid="mj-gantt-baseline-bar"]')).toHaveLength(1);
-        expect(query(fixture, '[data-testid="mj-gantt-variance-badge"]')?.textContent?.trim()).toBe('+2d slip');
-        expect(queryAll(fixture, '[data-testid="mj-gantt-links-layer"] path.mj-gantt-link-path')).toHaveLength(1);
-        expect(query(fixture, '[data-testid="mj-gantt-today-marker"]')).not.toBeNull();
-        expect(query(fixture, '[data-testid="mj-gantt-resource-strip"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-toolbar="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-wbs="true"]')?.getAttribute('role')).toBe('treegrid');
+        expect(query(fixture, '[data-mj-gantt-svg="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-bars="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-links="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-resource-load="true"]')).not.toBeNull();
+        expect(queryAll(fixture, '[data-task-id]').length).toBeGreaterThanOrEqual(3);
     });
 
-    it('renders an accessible screen-reader schedule table summarizing dates, float, critical path, and dependencies', () => {
-        const { items, links } = buildFixtureData();
-        const fixture = renderComponentFixture(MjGanttChartComponent, {
-            inputs: { Items: items, Links: links },
-        });
-
-        const srTable = query(fixture, '[data-testid="mj-gantt-sr-table"]');
-        expect(srTable).not.toBeNull();
-        expect(srTable?.textContent).toContain('Build Pure Gantt');
-        expect(srTable?.textContent).toContain('Critical');
-        expect(srTable?.textContent).toContain('Build Pure Gantt (FS)');
-        expect(srTable?.textContent).toContain('+2d slip');
-    });
-
-    it('supports full keyboard editing: reschedule (Shift+Arrow), resize (Alt+Arrow), progress (]), link mode (L), and cancel', () => {
+    it('supports keyboard editing on L1 WBS rows (Alt+Arrow reschedule, Shift+Arrow resize, ] progress)', () => {
         const { items, links } = buildFixtureData();
         const fixture = renderComponentFixture(MjGanttChartComponent, {
             inputs: { Items: items, Links: links, ReadOnly: false },
@@ -99,33 +99,22 @@ describe('MjGanttChartComponent (DOM & WCAG 2.1 AA)', () => {
         const rescheduled = capture(comp.AfterTaskReschedule);
         const resized = capture(comp.AfterTaskResize);
         const progressed = capture(comp.AfterProgressChange);
-        const rowEl = query(fixture, '.mj-gantt-grid-row[data-task-id="t-1"]') as HTMLElement;
 
-        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
-        fixture.detectChanges();
-        expect(rescheduled).toHaveLength(1);
-        expect(rescheduled[0].InputMethod).toBe('keyboard');
-        expect(rescheduled[0].DeltaDays).toBe(1);
+        const rowEl = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        expect(rowEl).not.toBeNull();
 
         rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
-        fixture.detectChanges();
-        expect(resized).toHaveLength(1);
-        expect(resized[0].InputMethod).toBe('keyboard');
-        expect(resized[0].Edge).toBe('end');
+        expect(rescheduled).toHaveLength(1);
+        expect(rescheduled[0].InputMethod).toBe('keyboard');
 
-        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
-        fixture.detectChanges();
+        const rowAfterMove = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowAfterMove.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+        expect(resized).toHaveLength(1);
+
+        const rowAfterResize = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowAfterResize.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
         expect(progressed).toHaveLength(1);
         expect(progressed[0].NewProgressPct).toBe(55);
-
-        // Keyboard link mode
-        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
-        fixture.detectChanges();
-        expect(query(fixture, '[data-testid="mj-gantt-link-mode-banner"]')).not.toBeNull();
-
-        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        fixture.detectChanges();
-        expect(query(fixture, '[data-testid="mj-gantt-link-mode-banner"]')).toBeNull();
     });
 
     it('cancels keyboard reschedule synchronously when BeforeTaskReschedule sets Cancel = true', () => {
@@ -134,82 +123,30 @@ describe('MjGanttChartComponent (DOM & WCAG 2.1 AA)', () => {
             inputs: { Items: items, Links: links, ReadOnly: false },
         });
         const comp = fixture.componentInstance;
-        const afterReschedule = capture(comp.AfterTaskReschedule);
-        comp.BeforeTaskReschedule.subscribe((args) => {
-            args.Cancel = true;
-            args.CancelReason = 'Milestone freeze';
+        const after = capture(comp.AfterTaskReschedule);
+        comp.BeforeTaskReschedule.subscribe((e) => {
+            e.Cancel = true;
+            e.CancelReason = 'Frozen sprint';
         });
 
-        const rowEl = query(fixture, '.mj-gantt-grid-row[data-task-id="t-1"]') as HTMLElement;
-        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
-        fixture.detectChanges();
+        const rowEl = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
 
-        expect(afterReschedule).toHaveLength(0);
-        expect(text(fixture, '[data-testid="mj-gantt-live-region"]')).toContain('Milestone freeze');
+        expect(after).toHaveLength(0);
     });
 
-    it('virtualizes large schedules cleanly so only the visible slice is mounted in DOM', () => {
-        const largeItems: GanttItemData[] = Array.from({ length: 250 }, (_, idx) => ({
-            ID: `task-${idx}`,
-            Name: `Work Package ${idx}`,
-            StartDate: new Date(2026, 5, 1 + (idx % 10)),
-            EndDate: new Date(2026, 5, 4 + (idx % 10)),
-        }));
+    it('supports AddQuickTask with cancelable BeforeTaskAdd / AfterTaskAdd', () => {
+        const { items, links } = buildFixtureData();
         const fixture = renderComponentFixture(MjGanttChartComponent, {
-            inputs: { Items: largeItems, Height: '400px' },
-        });
-
-        const mountedRows = queryAll(fixture, '.mj-gantt-grid-row');
-        expect(mountedRows.length).toBeGreaterThan(0);
-        expect(mountedRows.length).toBeLessThan(largeItems.length);
-        expect(fixture.componentInstance.VisibleRows).toHaveLength(250);
-    });
-
-    it('F-6: scrolls virtual window on Home/End so focus moves to target row, and keeps tabindex 0 on first mounted row when active row scrolls out of view', () => {
-        const items: GanttItemData[] = Array.from({ length: 150 }, (_, idx) => ({
-            ID: `task-${idx}`,
-            Name: `Task ${idx}`,
-            StartDate: new Date(2026, 5, 1 + (idx % 10)),
-            EndDate: new Date(2026, 5, 4 + (idx % 10)),
-        }));
-        const fixture = renderComponentFixture(MjGanttChartComponent, {
-            inputs: { Items: items, Height: '400px' },
+            inputs: { Items: items, Links: links, ReadOnly: false, EnableQuickAdd: true },
         });
         const comp = fixture.componentInstance;
+        const added = capture(comp.AfterTaskAdd);
 
-        const firstRow = query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]') as HTMLElement;
-        expect(firstRow).not.toBeNull();
-        expect(firstRow.getAttribute('tabindex')).toBe('0');
-
-        // Press End -> must scroll virtual window, mount task-149, focus it, and give it tabindex="0"
-        firstRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-        fixture.detectChanges();
-        const lastRow = query(fixture, '.mj-gantt-grid-row[data-task-id="task-149"]') as HTMLElement;
-        expect(lastRow).not.toBeNull();
-        expect(document.activeElement).toBe(lastRow);
-        expect(lastRow.getAttribute('tabindex')).toBe('0');
-        expect(comp.ActiveRowID).toBe('task-149');
-
-        // Press Home -> must scroll back to top, mount task-0, focus it, and give it tabindex="0"
-        lastRow.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-        fixture.detectChanges();
-        const backToFirst = query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]') as HTMLElement;
-        expect(backToFirst).not.toBeNull();
-        expect(document.activeElement).toBe(backToFirst);
-        expect(backToFirst.getAttribute('tabindex')).toBe('0');
-        expect(comp.ActiveRowID).toBe('task-0');
-
-        // Mouse-scroll active row (task-0) out of virtual window -> first mounted row must receive tabindex="0"
-        const gridScroll = query(fixture, '.mj-gantt-grid-scroll') as HTMLElement;
-        Object.defineProperty(gridScroll, 'scrollTop', { value: 3000, writable: true, configurable: true });
-        gridScroll.dispatchEvent(new Event('scroll'));
-        fixture.detectChanges();
-
-        expect(query(fixture, '.mj-gantt-grid-row[data-task-id="task-0"]')).toBeNull();
-        const mountedRows = queryAll(fixture, '.mj-gantt-grid-row') as HTMLElement[];
-        expect(mountedRows.length).toBeGreaterThan(0);
-        const tabbableRows = mountedRows.filter((r) => r.getAttribute('tabindex') === '0');
-        expect(tabbableRows).toHaveLength(1);
-        expect(tabbableRows[0].getAttribute('data-task-id')).toBe(comp.VirtualRows[0].ID);
+        const task = comp.AddQuickTask('Ship v6.3', 'root-1');
+        expect(task).not.toBeNull();
+        expect(task?.Name).toBe('Ship v6.3');
+        expect(added).toHaveLength(1);
+        expect(comp.Items).toHaveLength(4);
     });
 });

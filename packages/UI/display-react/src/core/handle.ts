@@ -17,13 +17,16 @@ import type {
 /** Authoritative list of imperative handle methods exposed via `forwardRef` on all widgets. */
 export const DISPLAY_WIDGET_HANDLE_METHODS = [
   'Refresh',
+  'ResetViewport',
   'FitToView',
   'ZoomIn',
   'ZoomOut',
   'SelectItems',
   'ClearSelection',
+  'ScrollToItem',
   'ExpandAll',
   'CollapseAll',
+  'Filter',
   'Export',
   'GetState',
   'ApplyState',
@@ -32,13 +35,16 @@ export const DISPLAY_WIDGET_HANDLE_METHODS = [
 /** Unified imperative API exposed through `forwardRef` by every display widget. */
 export interface DisplayWidgetHandle {
   Refresh(): void;
+  ResetViewport(): void;
   FitToView(): void;
   ZoomIn(): void;
   ZoomOut(): void;
   SelectItems(keys: readonly string[]): void;
   ClearSelection(): void;
+  ScrollToItem(key: string): boolean;
   ExpandAll(): void;
   CollapseAll(): void;
+  Filter(predicate: ((record: DisplayRecord, index: number) => boolean) | null): void;
   Export(format: DisplayExportFormat): string;
   GetState(): Record<string, unknown>;
   ApplyState(state: Record<string, unknown>): void;
@@ -52,8 +58,15 @@ export interface DisplayTooltipContext {
   Value?: string | number | null;
 }
 
+/** L1 containment host-level options (FLS denied fields, key field, keyboard navigation). */
+export interface DisplayWidgetHostProps {
+  DeniedFields?: ReadonlySet<string> | readonly string[];
+  KeyField?: string;
+  KeyboardNavigation?: boolean;
+}
+
 /** Common strict-PascalCase props accepted by all 13 display modality widgets. */
-export interface CommonDisplayWidgetProps {
+export interface CommonDisplayWidgetProps extends DisplayWidgetHostProps {
   Data: readonly DisplayRecord[];
   Schema?: IDatasetSchema | null;
   GetRecordKey?: (record: DisplayRecord, index: number) => string;

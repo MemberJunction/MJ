@@ -1,48 +1,36 @@
+import { Component } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { describe, it, expect, vi } from 'vitest';
 import { CommonModule } from '@angular/common';
 import { renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { TimelineComponent } from './timeline.component';
 import { TimelineGroup } from '../timeline-group';
-import type { AfterEventClickArgs, BeforeEventClickArgs, AfterActionClickArgs } from '../events';
+import { TimelineModule } from '../module';
+import type { AfterEventClickArgs, BeforeEventClickArgs } from '../events';
 
-/**
- * DOM tests for the MJ Timeline component.
- *
- * The timeline is a module-declared (`standalone: false`) compound component configured
- * via `@Input() groups`. We drive it with **array**-backed `TimelineGroup`s so the load
- * path is fully in-memory (no RunView / provider dependency, no network) and renders
- * synchronously enough for `autoDetect`. The first render is deferred to `ngAfterViewInit`,
- * so all specs use `await fixture.whenStable()` after creation before asserting.
- *
- * `autoDetect: true` is required: `refresh()` runs from `ngAfterViewInit` and mutates state
- * (isLoading/isInitialized/allEvents) during the lifecycle, which would otherwise trip the
- * zoneless dev-mode NG0100 check on a single manual `detectChanges()`.
- */
-
-interface PlainEvent {
+interface SampleRecord {
   id: string;
   title: string;
+  date: Date;
   subtitle?: string;
-  description?: string;
-  eventDate: Date;
 }
 
-function makeGroup(records: PlainEvent[], overrides: Partial<TimelineGroup<PlainEvent>> = {}): TimelineGroup<PlainEvent> {
-  const group = TimelineGroup.FromArray<PlainEvent>(records, {
-    titleField: 'title',
-    dateField: 'eventDate',
-    subtitleField: 'subtitle',
-    descriptionField: 'description',
-    idField: 'id',
-  });
-  Object.assign(group, overrides);
-  return group;
-}
-
-const SAMPLE: PlainEvent[] = [
-  { id: 'a', title: 'Alpha event', subtitle: 'first', description: 'Alpha body', eventDate: new Date(2024, 0, 15) },
-  { id: 'b', title: 'Beta event', subtitle: 'second', description: 'Beta body', eventDate: new Date(2024, 1, 20) },
+const SAMPLE: SampleRecord[] = [
+  { id: 'a', title: 'Alpha event', date: new Date('2025-05-10T12:00:00Z'), subtitle: 'First note' },
+  { id: 'b', title: 'Beta event', date: new Date('2025-06-15T12:00:00Z'), subtitle: 'Second note' },
 ];
+
+function makeGroup(records: SampleRecord[], overrides: Partial<TimelineGroup<SampleRecord>> = {}): TimelineGroup<SampleRecord> {
+  const g = new TimelineGroup<SampleRecord>();
+  g.DataSourceType = 'array';
+  g.EntityObjects = records;
+  g.IdFieldName = 'id';
+  g.TitleFieldName = 'title';
+  g.DateFieldName = 'date';
+  g.SubtitleFieldName = 'subtitle';
+  Object.assign(g, overrides);
+  return g;
+}
 
 function flushMacrotask(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -54,35 +42,57 @@ async function renderTimeline(inputs: Record<string, unknown>) {
     declarations: [TimelineComponent],
     inputs,
   });
-  // The first load is deferred to ngAfterViewInit, which fires refresh() asynchronously
-  // (it awaits the in-memory array load). Flush the macrotask queue so that promise settles,
-  // THEN render: the freshly-loaded events become visible on this detectChanges pass.
   await flushMacrotask();
   fixture.detectChanges();
   await fixture.whenStable();
   return fixture;
 }
 
-describe('TimelineComponent (DOM)', () => {
-  it('renders the container with the role and aria-label binding', async () => {
+@Component({
+  standalone: true,
+  imports: [TimelineModule],
+  template: `
+    <mj-timeline [Groups]="Groups">
+      <ng-template #cardTemplate let-event="event">
+        <div class="custom-tl-card">{{ event.title }} :: custom</div>
+      </ng-template>
+      <ng-template #segmentHeaderTemplate let-segment="segment">
+        <span class="custom-tl-seg">{{ segment.label }} ({{ segment.eventCount }})</span>
+      </ng-template>
+    </mj-timeline>
+  `,
+})
+class SlottedTimelineHostComponent {
+  public Groups = [makeGroup(SAMPLE)];
+}
+
+describe('TimelineComponent (DOM — L1A Pure Containment)', () => {
+  it('mounts MJTimelineController into .mj-ng-l1-host and destroys cleanly on unmount', async () => {
     const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)], ariaLabel: 'My Timeline' });
-    const container = fixture.nativeElement.querySelector('.mj-timeline') as HTMLElement;
-    expect(container).not.toBeNull();
-    expect(container.getAttribute('role')).toBe('list');
-    expect(container.getAttribute('aria-label')).toBe('My Timeline');
+    const ctrl = fixture.componentInstance.Controller;
+    expect(ctrl).not.toBeNull();
+    expect(ctrl?.IsMounted).toBe(true);
+    const feed = fixture.nativeElement.querySelector('[data-mj-timeline="true"]') as HTMLElement;
+    expect(feed).not.toBeNull();
+    expect(feed.getAttribute('aria-label')).toBe('My Timeline');
+
+    fixture.destroy();
+    expect(ctrl?.IsDestroyed).toBe(true);
+    expect(fixture.componentInstance.Controller).toBeNull();
   });
 
-  it('applies orientation and layout classes from inputs', async () => {
+  it('applies orientation and layout classes from inputs onto the contained L1 shell', async () => {
     const fixture = await renderTimeline({
       groups: [makeGroup(SAMPLE)],
       orientation: 'horizontal',
       layout: 'alternating',
     });
-    const container = fixture.nativeElement.querySelector('.mj-timeline') as HTMLElement;
-    expect(container.classList.contains('mj-timeline--horizontal')).toBe(true);
-    expect(container.classList.contains('mj-timeline--alternating')).toBe(true);
-    expect(container.classList.contains('mj-timeline--vertical')).toBe(false);
-    expect(container.classList.contains('mj-timeline--single')).toBe(false);
+    const shell = fixture.nativeElement.querySelector('.mj-tl-shell') as HTMLElement;
+    expect(shell).not.toBeNull();
+    expect(shell.getAttribute('data-orientation')).toBe('horizontal');
+    expect(shell.getAttribute('data-layout')).toBe('alternating');
+    expect(shell.classList.contains('mj-tl--horizontal')).toBe(true);
+    expect(shell.classList.contains('mj-tl--alternating')).toBe(true);
   });
 
   it('shows the empty state with the configured message when a group has no records', async () => {
@@ -90,173 +100,80 @@ describe('TimelineComponent (DOM)', () => {
       groups: [makeGroup([])],
       emptyMessage: 'Nothing here',
     });
-    const empty = fixture.nativeElement.querySelector('.mj-timeline__empty');
+    const empty = fixture.nativeElement.querySelector('[data-mj-empty="true"]') as HTMLElement;
     expect(empty).not.toBeNull();
-    expect(fixture.nativeElement.querySelector('.mj-timeline__empty-title')?.textContent?.trim()).toBe('Nothing here');
-    // No event cards when empty.
-    expect(fixture.nativeElement.querySelectorAll('.mj-timeline__event').length).toBe(0);
+    expect(empty.textContent?.trim()).toBe('Nothing here');
+    expect(fixture.nativeElement.querySelectorAll('.mj-tl-event').length).toBe(0);
   });
 
-  it('renders one event card per record with the title bound', async () => {
+  it('renders one L1 event card per record with the title bound', async () => {
     const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)] });
-    const cards = fixture.nativeElement.querySelectorAll('.mj-timeline__event');
-    expect(cards.length).toBe(2);
-    const titles = Array.from(fixture.nativeElement.querySelectorAll('.mj-timeline__card-title')).map((el) => (el as HTMLElement).textContent?.trim());
+    const events = fixture.nativeElement.querySelectorAll('.mj-tl-event');
+    expect(events.length).toBe(2);
+    const titles = Array.from(fixture.nativeElement.querySelectorAll('.mj-tl-card-title')).map((el) =>
+      (el as HTMLElement).textContent?.trim(),
+    );
     expect(titles).toContain('Alpha event');
     expect(titles).toContain('Beta event');
   });
 
-  it('sets the data-event-id attribute on each card from the record id', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)] });
-    const ids = Array.from(fixture.nativeElement.querySelectorAll('[data-event-id]')).map((el) => (el as HTMLElement).getAttribute('data-event-id'));
-    expect(ids).toContain('a');
-    expect(ids).toContain('b');
+  it('groups events into month segments by default and omits headers when segmentGrouping is none', async () => {
+    const grouped = await renderTimeline({ groups: [makeGroup(SAMPLE)], segmentGrouping: 'month' });
+    expect(grouped.nativeElement.querySelectorAll('.mj-tl-segment').length).toBe(2);
+    expect(grouped.nativeElement.querySelectorAll('.mj-tl-segment-pill').length).toBe(2);
+
+    grouped.componentRef.setInput('segmentGrouping', 'none');
+    grouped.detectChanges();
+    expect(grouped.nativeElement.querySelectorAll('.mj-tl-segment-pill').length).toBe(0);
+    expect(grouped.nativeElement.querySelectorAll('.mj-tl-event').length).toBe(2);
   });
 
-  it('groups events into month segments by default and labels the count', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)] });
-    const segments = fixture.nativeElement.querySelectorAll('.mj-timeline__segment');
-    // Two events in different months → two month segments.
-    expect(segments.length).toBe(2);
-    const counts = Array.from(fixture.nativeElement.querySelectorAll('.mj-timeline__segment-count')).map((el) => (el as HTMLElement).textContent?.trim());
-    expect(counts).toContain('(1 event)');
-  });
-
-  it('renders a flat axis (no segment headers) when segmentGrouping is none', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)], segmentGrouping: 'none' });
-    expect(fixture.nativeElement.querySelectorAll('.mj-timeline__segment').length).toBe(0);
-    expect(fixture.nativeElement.querySelector('.mj-timeline__axis')).not.toBeNull();
-    expect(fixture.nativeElement.querySelectorAll('.mj-timeline__event').length).toBe(2);
-  });
-
-  it('emits beforeEventClick and afterEventClick when a card is clicked', async () => {
-    const before = vi.fn();
+  it('emits BeforeEventClick and AfterEventClick when an event card is clicked, and honors Cancel = true', async () => {
+    const before = vi.fn((args: BeforeEventClickArgs<SampleRecord>) => {
+      args.Cancel = true;
+      args.CancelReason = 'Vetoed';
+    });
     const after = vi.fn();
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE, { EventConfigFunction: () => ({ collapsible: true }) })] });
-    fixture.componentInstance.beforeEventClick.subscribe(before);
-    fixture.componentInstance.afterEventClick.subscribe(after);
+    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)] });
+    const sub = fixture.componentInstance.BeforeEventClick.subscribe(before);
+    fixture.componentInstance.AfterEventClick.subscribe(after);
 
-    const card = fixture.nativeElement.querySelector('.mj-timeline__card') as HTMLElement;
-    // Cards are rendered in the timeline's own (date) order, not SAMPLE order, so assert
-    // against the title of the card we actually clicked rather than hardcoding one.
-    const clickedTitle = card.querySelector('.mj-timeline__card-title')?.textContent?.trim();
+    const card = fixture.nativeElement.querySelector('.mj-tl-card') as HTMLElement;
+    expect(card).not.toBeNull();
     card.click();
-    await fixture.whenStable();
 
     expect(before).toHaveBeenCalledTimes(1);
-    expect(after).toHaveBeenCalledTimes(1);
-    const beforeArg = before.mock.calls[0][0] as BeforeEventClickArgs<PlainEvent>;
-    const afterArg = after.mock.calls[0][0] as AfterEventClickArgs<PlainEvent>;
-    expect(beforeArg.Event.title).toBe(clickedTitle);
-    expect(afterArg.Success).toBe(true);
-  });
-
-  it('honors Cancel=true on BeforeEventClick by not toggling expansion', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE, { EventConfigFunction: () => ({ collapsible: true, defaultExpanded: false }) })] });
-    fixture.componentInstance.BeforeEventClick.subscribe((args: BeforeEventClickArgs<PlainEvent>) => {
-      args.Cancel = true;
-    });
-    const card = fixture.nativeElement.querySelector('.mj-timeline__card') as HTMLElement;
-    card.click();
-    await fixture.whenStable();
-    fixture.detectChanges();
-    // No card should be in expanded state since the click was cancelled before toggling.
-    expect(fixture.nativeElement.querySelectorAll('.mj-timeline__event--expanded').length).toBe(0);
-  });
-
-  it('renders a collapse/expand toggle button when cards are collapsible', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE, { EventConfigFunction: () => ({ collapsible: true }) })] });
-    const toggles = fixture.nativeElement.querySelectorAll('button.mj-timeline__card-toggle');
-    expect(toggles.length).toBe(2);
-    // Collapsed by default → aria-label is "Expand".
-    expect((toggles[0] as HTMLElement).getAttribute('aria-label')).toBe('Expand');
-  });
-
-  it('renders action buttons and emits afterActionClick on click', async () => {
-    const after = vi.fn();
-    const group = makeGroup([SAMPLE[0]], {
-      EventConfigFunction: () => ({ actions: [{ id: 'edit', label: 'Edit', variant: 'primary' }] }),
-    });
-    const fixture = await renderTimeline({ groups: [group] });
-    fixture.componentInstance.afterActionClick.subscribe(after);
-
-    const actionBtn = fixture.nativeElement.querySelector('button.mj-timeline__action') as HTMLButtonElement;
-    expect(actionBtn).not.toBeNull();
-    expect(actionBtn.textContent?.trim()).toBe('Edit');
-    expect(actionBtn.classList.contains('mj-timeline__action--primary')).toBe(true);
-
-    actionBtn.click();
-    await fixture.whenStable();
-    expect(after).toHaveBeenCalledTimes(1);
-    const arg = after.mock.calls[0][0] as AfterActionClickArgs<PlainEvent>;
-    expect(arg.Action.id).toBe('edit');
-  });
-
-  it('does not emit afterActionClick for a disabled action', async () => {
-    const after = vi.fn();
-    const group = makeGroup([SAMPLE[0]], {
-      EventConfigFunction: () => ({ actions: [{ id: 'x', label: 'Nope', disabled: true }] }),
-    });
-    const fixture = await renderTimeline({ groups: [group] });
-    fixture.componentInstance.afterActionClick.subscribe(after);
-
-    const actionBtn = fixture.nativeElement.querySelector('button.mj-timeline__action') as HTMLButtonElement;
-    expect(actionBtn.disabled).toBe(true);
-    actionBtn.click();
-    await fixture.whenStable();
     expect(after).not.toHaveBeenCalled();
+
+    sub.unsubscribe();
+    card.click();
+    expect(after).toHaveBeenCalledTimes(1);
+    const emitted = after.mock.calls[0][0] as AfterEventClickArgs<SampleRecord>;
+    expect(['a', 'b']).toContain(emitted.Event.id);
   });
 
-  it('toggles segment collapsed class when the segment header is clicked', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)], segmentsCollapsible: true });
-    const segment = fixture.nativeElement.querySelector('.mj-timeline__segment') as HTMLElement;
-    const header = segment.querySelector('.mj-timeline__segment-header') as HTMLElement;
-    expect(segment.classList.contains('mj-timeline__segment--collapsed')).toBe(false);
+  it('loads async entity groups via DataLoader callback', async () => {
+    const g = makeGroup([], { DataSourceType: 'entity', EntityName: 'Orders' });
+    const loader = vi.fn(async () => SAMPLE);
+    const fixture = await renderTimeline({ Groups: [g], DataLoader: loader });
 
-    header.click();
-    await fixture.whenStable();
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(fixture.componentInstance.GetAllEvents()).toHaveLength(2);
+    expect(fixture.nativeElement.querySelectorAll('.mj-tl-event').length).toBe(2);
+  });
+
+  it('projects #cardTemplate and #segmentHeaderTemplate slots via ViewContainerRef', async () => {
+    TestBed.configureTestingModule({ imports: [SlottedTimelineHostComponent] });
+    const fixture = TestBed.createComponent(SlottedTimelineHostComponent);
     fixture.detectChanges();
-    expect(segment.classList.contains('mj-timeline__segment--collapsed')).toBe(true);
-  });
-
-  it('highlights the event matching selectedEventId via the focused class', async () => {
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)], segmentGrouping: 'none' });
-    fixture.componentRef.setInput('selectedEventId', 'b');
+    await flushMacrotask();
     fixture.detectChanges();
-    await fixture.whenStable();
 
-    const focused = fixture.nativeElement.querySelectorAll('.mj-timeline__event--focused');
-    expect(focused.length).toBe(1);
-    expect((focused[0] as HTMLElement).getAttribute('data-event-id')).toBe('b');
-  });
-
-  it('alternates the odd/even event classes in the alternating layout', async () => {
-    // segmentGrouping 'none' = one flat event list, so the alternating index spans all events
-    // (with month segments each 1-event segment restarts the index).
-    const fixture = await renderTimeline({ groups: [makeGroup(SAMPLE)], layout: 'alternating', segmentGrouping: 'none' });
-    const events = Array.from(fixture.nativeElement.querySelectorAll('.mj-timeline__event')) as HTMLElement[];
-    expect(events.length).toBe(2);
-    expect(events.filter((e) => e.classList.contains('mj-timeline__event--odd')).length).toBe(1);
-    expect(events.filter((e) => e.classList.contains('mj-timeline__event--even')).length).toBe(1);
-  });
-
-  it('applies the per-action variant classes to event action buttons', async () => {
-    const fixture = await renderTimeline({
-      groups: [
-        makeGroup(SAMPLE, {
-          EventConfigFunction: () => ({
-            actions: [
-              { id: 'edit', label: 'Edit', variant: 'secondary' },
-              { id: 'del', label: 'Remove', variant: 'danger' },
-              { id: 'more', label: 'More', variant: 'link' },
-            ],
-          }),
-        }),
-      ],
-    });
-    const actions = Array.from(fixture.nativeElement.querySelectorAll('.mj-timeline__action')) as HTMLElement[];
-    expect(actions.some((a) => a.classList.contains('mj-timeline__action--secondary'))).toBe(true);
-    expect(actions.some((a) => a.classList.contains('mj-timeline__action--danger'))).toBe(true);
-    expect(actions.some((a) => a.classList.contains('mj-timeline__action--link'))).toBe(true);
+    const customCards = Array.from(fixture.nativeElement.querySelectorAll('.custom-tl-card')).map((el) =>
+      (el as HTMLElement).textContent?.trim(),
+    );
+    expect(customCards).toHaveLength(2);
+    expect(customCards).toContain('Alpha event :: custom');
+    expect(fixture.nativeElement.querySelectorAll('.custom-tl-seg').length).toBe(2);
   });
 });

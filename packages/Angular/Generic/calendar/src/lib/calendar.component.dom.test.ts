@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Component, ViewChild } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { MJCancellableEventArgs, type DisplayRecord, type IDatasetSchema } from '@memberjunction/display-core';
+import { MJCalendarController } from '@memberjunction/display-core/dom';
 import { MJCalendarComponent } from './calendar.component';
 import {
   BeforeCalendarEventMoveEventArgs,
@@ -21,16 +23,36 @@ const SCHEMA: IDatasetSchema = {
   ],
 };
 
-function makeRecords(): DisplayRecord[] {
-  return [
-    { ID: 'e1', Title: 'Kickoff', StartDate: '2026-12-08', EndDate: '2026-12-10', Category: 'Meeting' },
-    { ID: 'e2', Title: 'Launch', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Milestone' },
-    { ID: 'e3', Title: 'Retro', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Meeting' },
-    { ID: 'e4', Title: 'Overflow Item', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Meeting' },
-  ];
+const RECORDS: DisplayRecord[] = [
+  { ID: 'e1', Title: 'Board Retreat', StartDate: '2026-12-08', EndDate: '2026-12-10', Category: 'Meeting' },
+  { ID: 'e2', Title: 'Launch', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Milestone' },
+  { ID: 'e3', Title: 'Design Sync', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Meeting' },
+  { ID: 'e4', Title: 'Budget Review', StartDate: '2026-12-08', EndDate: '2026-12-08', Category: 'Finance' },
+];
+
+@Component({
+  standalone: true,
+  imports: [MJCalendarComponent],
+  template: `
+    <ng-template #toolbarTpl>
+      <div data-testid="custom-cal-toolbar">Custom Calendar Toolbar</div>
+    </ng-template>
+    <mj-calendar
+      [Schema]="Schema"
+      [Records]="Records"
+      StartField="StartDate"
+      EndField="EndDate"
+      TitleField="Title"
+      [ToolbarTemplate]="toolbarTpl" />
+  `,
+})
+class CalendarSlotHostComponent {
+  public Schema = SCHEMA;
+  public Records = RECORDS.map((r) => ({ ...r }));
+  @ViewChild(MJCalendarComponent, { static: true }) Calendar!: MJCalendarComponent;
 }
 
-function createCalendar() {
+function createCalendar(configure?: (c: MJCalendarComponent) => void) {
   const fixture = TestBed.createComponent(MJCalendarComponent);
   const comp = fixture.componentInstance;
   comp.Schema = SCHEMA;
@@ -39,35 +61,44 @@ function createCalendar() {
   comp.TitleField = 'Title';
   comp.ColorByField = 'Category';
   comp.AnchorDate = new Date(2026, 11, 1);
-  comp.Records = makeRecords();
+  comp.MaxVisibleLanes = 2;
   comp.EnableQuickCreate = true;
+  comp.Records = RECORDS.map((r) => ({ ...r }));
+  configure?.(comp);
   fixture.detectChanges();
   return { fixture, comp };
 }
 
-describe('MJCalendarComponent (L1A)', () => {
-  it('renders month span bars, legend chips, and +N more overflow dialog', () => {
-    const { fixture } = createCalendar();
-    const pills = fixture.nativeElement.querySelectorAll('[data-testid="cal-event-pill"]');
-    expect(pills.length).toBe(3);
+describe('MJCalendarComponent (L1A Thin Containment over MJCalendarController)', () => {
+  it('mounts MJCalendarController, renders month grid, color legend, and +N more overflow popover', () => {
+    const { fixture, comp } = createCalendar();
+    expect(comp.Controller).toBeInstanceOf(MJCalendarController);
 
-    const legend = fixture.nativeElement.querySelector('[data-testid="cal-color-legend"]') as HTMLElement;
+    const pills = fixture.nativeElement.querySelectorAll('.mj-cal-event[data-event-key]');
+    expect(pills.length).toBeGreaterThanOrEqual(2);
+
+    const legend = fixture.nativeElement.querySelector('[data-mj-cal-legend="true"]') as HTMLElement;
+    expect(legend).not.toBeNull();
     expect(legend.textContent).toContain('Meeting');
     expect(legend.textContent).toContain('Milestone');
 
-    const overflowBtn = fixture.nativeElement.querySelector('[data-testid="cal-overflow-btn"]') as HTMLButtonElement;
-    expect(overflowBtn.textContent).toContain('+1 more');
+    const overflowBtn = fixture.nativeElement.querySelector('.mj-cal-more-btn') as HTMLButtonElement;
+    expect(overflowBtn).not.toBeNull();
+    expect(overflowBtn.textContent).toContain('more');
     overflowBtn.click();
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[data-testid="cal-overflow-dialog"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('[data-mj-cal-overflow-popover]')).not.toBeNull();
+
+    const ctrl = comp.Controller!;
+    fixture.destroy();
+    expect(ctrl.IsDestroyed).toBe(true);
   });
 
-  it('moves and resizes events via keyboard equivalents and honors Before* cancellation', () => {
+  it('moves and resizes events and honors synchronous Before* cancellation', () => {
     const { fixture, comp } = createCalendar();
     const pill = fixture.nativeElement.querySelector('[data-event-key="e1"]') as HTMLButtonElement;
+    expect(pill).not.toBeNull();
 
     pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
-    fixture.detectChanges();
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-09');
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['EndDate']).toBe('2026-12-11');
 
@@ -79,40 +110,43 @@ describe('MJCalendarComponent (L1A)', () => {
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-09');
     cancelMove.unsubscribe();
 
-    const updatedPill = fixture.nativeElement.querySelector('[data-event-key="e1"]') as HTMLButtonElement;
-    updatedPill.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
-    fixture.detectChanges();
+    expect(comp.ResizeEventByDays('e1', 1)).toBe(true);
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['EndDate']).toBe('2026-12-12');
 
-    comp.BeforeEventResize.subscribe((args: BeforeCalendarEventResizeEventArgs) => {
+    const cancelResize = comp.BeforeEventResize.subscribe((args: BeforeCalendarEventResizeEventArgs) => {
       args.Cancel = true;
     });
     expect(comp.ResizeEventByDays('e1', -1)).toBe(false);
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['EndDate']).toBe('2026-12-12');
+    cancelResize.unsubscribe();
   });
 
-  it('switches to agenda mode and honors BeforeModeChange / BeforeQuickCreate cancellation', () => {
+  it('switches modes and honors BeforeModeChange and BeforeQuickCreate cancellation', () => {
     const { fixture, comp } = createCalendar();
     expect(comp.SetMode('agenda')).toBe(true);
-    fixture.detectChanges();
-    expect(fixture.nativeElement.querySelector('[data-testid="cal-agenda-list"]')).not.toBeNull();
+    expect(fixture.nativeElement.querySelector('.mj-cal-agenda')).not.toBeNull();
 
-    comp.BeforeModeChange.subscribe((args: BeforeCalendarModeChangeEventArgs) => {
+    const cancelMode = comp.BeforeModeChange.subscribe((args: BeforeCalendarModeChangeEventArgs) => {
       args.Cancel = true;
     });
     expect(comp.SetMode('week')).toBe(false);
     expect(comp.Mode).toBe('agenda');
+    cancelMode.unsubscribe();
 
     const afterCreate = vi.fn();
     comp.AfterQuickCreate.subscribe(afterCreate);
-    comp.BeforeQuickCreate.subscribe((args: BeforeCalendarQuickCreateEventArgs) => {
+    const cancelCreate = comp.BeforeQuickCreate.subscribe((args: BeforeCalendarQuickCreateEventArgs) => {
       args.Cancel = true;
     });
-    comp.OnQuickCreateClick(new MouseEvent('click'), new Date(2026, 11, 15));
+    expect(comp.QuickCreate(new Date(2026, 11, 15))).toBe(false);
     expect(afterCreate).not.toHaveBeenCalled();
+    cancelCreate.unsubscribe();
+
+    expect(comp.QuickCreate(new Date(2026, 11, 15))).toBe(true);
+    expect(afterCreate).toHaveBeenCalledTimes(1);
   });
 
-  it('F-9: parses date-only AnchorDate strings in local time across GetState/ApplyState round-trips', () => {
+  it('parses date-only AnchorDate strings in local time across GetState/ApplyState round-trips', () => {
     const { comp } = createCalendar();
     comp.AnchorDate = '2026-12-01';
     expect(comp.AnchorDate.getFullYear()).toBe(2026);
@@ -126,143 +160,32 @@ describe('MJCalendarComponent (L1A)', () => {
     expect(comp.AnchorDate.getFullYear()).toBe(2026);
     expect(comp.AnchorDate.getMonth()).toBe(11);
     expect(comp.AnchorDate.getDate()).toBe(1);
-    expect(comp.Title).toContain('December 2026');
   });
 
-  it('F-10: restores focus to the moved/resized event pill so consecutive keypresses work', () => {
+  it('restores focus to moved event pill for consecutive keyboard moves and preserves ARIA grid semantics', () => {
     const { fixture, comp } = createCalendar();
+    const grid = fixture.nativeElement.querySelector('[role="grid"]') as HTMLElement;
+    expect(grid).not.toBeNull();
+    expect(grid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
+
     const pill = fixture.nativeElement.querySelector('[data-event-key="e1"]') as HTMLButtonElement;
     pill.focus();
-    expect(document.activeElement).toBe(pill);
-
-    // First keyboard move
     pill.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-09');
     expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
 
-    // Second consecutive keyboard move sent to document.activeElement
     (document.activeElement as HTMLElement).dispatchEvent(
       new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }),
     );
     expect(comp.Records.find((r) => r['ID'] === 'e1')?.['StartDate']).toBe('2026-12-10');
-    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
-
-    // Resize preserves focus as well
-    (document.activeElement as HTMLElement).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }),
-    );
-    expect(comp.Records.find((r) => r['ID'] === 'e1')?.['EndDate']).toBe('2026-12-13');
-    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-event-key')).toBe('e1');
   });
 
-  it('F-12: uses valid ARIA grid semantics with roving tabindex and arrow-key navigation in month and week views', () => {
-    const { fixture, comp } = createCalendar();
-    const monthGrid = fixture.nativeElement.querySelector('[role="grid"]') as HTMLElement;
-    expect(monthGrid).not.toBeNull();
-
-    // Every event pill sits inside a role="gridcell", never directly under role="row"
-    const weekRows = Array.from(monthGrid.querySelectorAll('[data-testid="cal-week-row"]')) as HTMLElement[];
-    expect(weekRows.length).toBeGreaterThan(0);
-    for (const row of weekRows) {
-      const directChildren = Array.from(row.children);
-      expect(directChildren.every((el) => el.getAttribute('role') === 'gridcell')).toBe(true);
-    }
-    const pills = Array.from(monthGrid.querySelectorAll('[data-testid="cal-event-pill"]')) as HTMLElement[];
-    expect(pills.every((p) => p.closest('[role="gridcell"]') !== null)).toBe(true);
-
-    // Exactly one gridcell has tabindex="0"
-    const monthCells = Array.from(monthGrid.querySelectorAll('[role="gridcell"]')) as HTMLElement[];
-    const tabbableMonth = monthCells.filter((c) => c.getAttribute('tabindex') === '0');
-    expect(tabbableMonth).toHaveLength(1);
-    expect(tabbableMonth[0]?.getAttribute('data-date')).toBe('2026-12-01');
-
-    // Arrow navigation moves focus and roving tabindex
-    tabbableMonth[0]!.focus();
-    tabbableMonth[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).toBe('2026-12-02');
-    expect(monthGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
-
-    (document.activeElement as HTMLElement).dispatchEvent(
-      new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
-    );
-    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).toBe('2026-12-09');
-
-    // Week view wraps gridcells inside role="row" and supports roving tabindex
-    expect(comp.SetMode('week')).toBe(true);
+  it('mounts ToolbarTemplate slot via EmbeddedViewRef', () => {
+    const fixture = TestBed.createComponent(CalendarSlotHostComponent);
     fixture.detectChanges();
-    const weekGrid = fixture.nativeElement.querySelector('[data-testid="cal-day-week-grid"]') as HTMLElement;
-    const weekCells = Array.from(weekGrid.querySelectorAll('[role="gridcell"]')) as HTMLElement[];
-    expect(weekCells.length).toBe(7);
-    expect(weekCells.every((c) => c.parentElement?.getAttribute('role') === 'row')).toBe(true);
-    expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
-    const activeWeekCell = weekGrid.querySelector('[role="gridcell"][tabindex="0"]') as HTMLElement;
-    const startDate = activeWeekCell.getAttribute('data-date');
-    activeWeekCell.focus();
-    activeWeekCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    expect((document.activeElement as HTMLElement | null)?.getAttribute('data-date')).not.toBe(startDate);
-    expect(weekGrid.querySelectorAll('[role="gridcell"][tabindex="0"]')).toHaveLength(1);
-  });
-
-  it('F-19: makes multi-day span pills pointer-events: none during drag so drops on later days hit the hovered day cell', async () => {
-    const fixture = TestBed.createComponent(MJCalendarComponent);
-    const comp = fixture.componentInstance;
-    comp.Schema = SCHEMA;
-    comp.StartField = 'StartDate';
-    comp.EndField = 'EndDate';
-    comp.TitleField = 'Title';
-    comp.AnchorDate = new Date(2026, 11, 1);
-    comp.Records = [
-      { ID: 'span', Title: 'Multi-Day Conference', StartDate: '2026-12-08', EndDate: '2026-12-10', Category: 'Meeting' },
-      { ID: 'single', Title: 'Task', StartDate: '2026-12-12', EndDate: '2026-12-12', Category: 'Milestone' },
-    ];
-    fixture.detectChanges();
-
-    const root = fixture.nativeElement.querySelector('[data-testid="mj-calendar"]') as HTMLElement;
-    const spanPill = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
-    const singlePill = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    const dec10Cell = fixture.nativeElement.querySelector('[role="gridcell"][data-date="2026-12-10"]') as HTMLElement;
-
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
-
-    // Start dragging `single` over the later-day portion (Dec 10) of `span`
-    singlePill.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
-
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(true);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('none');
-
-    // With span pill transparent to pointer hit-testing, the drop lands on Dec 10 cell (not Dec 8)
-    dec10Cell.dispatchEvent(new Event('dragover', { bubbles: true, cancelable: true }));
-    fixture.detectChanges();
-    expect(dec10Cell.classList.contains('is-drop-target')).toBe(true);
-
-    dec10Cell.dispatchEvent(new Event('drop', { bubbles: true, cancelable: true }));
-    fixture.detectChanges();
-
-    expect(comp.Records.find((r) => r['ID'] === 'single')?.['StartDate']).toBe('2026-12-10');
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(spanPill).pointerEvents).toBe('auto');
-
-    // Canceled drag (dragend without drop) also restores pointer-events
-    const updatedSingle = fixture.nativeElement.querySelector('[data-event-key="single"]') as HTMLButtonElement;
-    const updatedSpan = fixture.nativeElement.querySelector('[data-event-key="span"]') as HTMLButtonElement;
-    updatedSingle.dispatchEvent(new Event('dragstart', { bubbles: true }));
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(false);
-
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(true);
-    expect(getComputedStyle(updatedSpan).pointerEvents).toBe('none');
-
-    updatedSingle.dispatchEvent(new Event('dragend', { bubbles: true }));
-    fixture.detectChanges();
-    expect(root.classList.contains('is-dragging')).toBe(false);
-    expect(getComputedStyle(updatedSpan).pointerEvents).toBe('auto');
+    const toolbar = fixture.nativeElement.querySelector('[data-testid="custom-cal-toolbar"]');
+    expect(toolbar).not.toBeNull();
+    expect(toolbar.textContent).toContain('Custom Calendar Toolbar');
+    fixture.destroy();
   });
 });

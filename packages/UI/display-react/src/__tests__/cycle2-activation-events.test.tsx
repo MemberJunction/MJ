@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { KanbanBoard } from '../components/KanbanBoard.js';
 import { DataGrid } from '../components/DataGrid.js';
 
-describe('Cycle 2 — Card & Row activation events and ReadOnly drag protection (F-3)', () => {
+describe('Cycle 2 — Card & Row activation/selection events and ReadOnly drag protection (L1 containment)', () => {
   const roots: Root[] = [];
   const containers: HTMLElement[] = [];
 
@@ -26,7 +26,7 @@ describe('Cycle 2 — Card & Row activation events and ReadOnly drag protection 
     return container;
   }
 
-  it('KanbanBoard fires OnBeforeCardActivate/OnAfterCardActivate on click and Enter, honors Cancel, and disables drag when ReadOnly', () => {
+  it('KanbanBoard fires OnBeforeCardActivate/OnAfterCardActivate on dblclick and Enter, honors Cancel, and disables drag when ReadOnly', () => {
     const onBeforeActivate = vi.fn((args: { Cancel: boolean; CardKey: string }) => {
       if (args.CardKey === '2') {
         args.Cancel = true;
@@ -47,24 +47,28 @@ describe('Cycle 2 — Card & Row activation events and ReadOnly drag protection 
       />,
     );
 
-    const cards = Array.from(container.querySelectorAll<HTMLElement>('.mj-kanban-card'));
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('.mj-kb-card'));
     expect(cards).toHaveLength(2);
-    expect(cards[0].getAttribute('draggable')).toBe('false');
+    expect(cards[0]?.getAttribute('draggable')).toBeNull();
 
-    flushSync(() => cards[0].click());
+    flushSync(() => {
+      cards[0]?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
     expect(onBeforeActivate).toHaveBeenCalledTimes(1);
     expect(onAfterActivate).toHaveBeenCalledTimes(1);
 
     flushSync(() => {
-      cards[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      cards[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     expect(onBeforeActivate).toHaveBeenCalledTimes(2);
     expect(onAfterActivate).toHaveBeenCalledTimes(1); // Canceled for card 2
   });
 
-  it('DataGrid fires OnBeforeRowActivate/OnAfterRowActivate on row click and Enter, ignoring checkbox clicks', () => {
-    const onBeforeActivate = vi.fn();
-    const onAfterActivate = vi.fn();
+  it('DataGrid fires OnBeforeRowSelect/OnAfterRowSelect on row click and Enter with synchronous Cancel support', () => {
+    const onBeforeSelect = vi.fn((args: { Cancel: boolean; RowKey: string }) => {
+      if (args.RowKey === 'r2') args.Cancel = true;
+    });
+    const onAfterSelect = vi.fn();
 
     const container = mount(
       <DataGrid
@@ -72,26 +76,28 @@ describe('Cycle 2 — Card & Row activation events and ReadOnly drag protection 
           { ID: 'r1', Name: 'Row One' },
           { ID: 'r2', Name: 'Row Two' },
         ]}
-        OnBeforeRowActivate={onBeforeActivate}
-        OnAfterRowActivate={onAfterActivate}
+        OnBeforeRowSelect={onBeforeSelect}
+        OnAfterRowSelect={onAfterSelect}
       />,
     );
 
-    const checkbox = container.querySelector<HTMLInputElement>('tbody input[type="checkbox"]');
-    expect(checkbox).toBeTruthy();
-    flushSync(() => checkbox!.click());
-    expect(onBeforeActivate).not.toHaveBeenCalled();
+    const rows = Array.from(container.querySelectorAll<HTMLTableRowElement>('tbody tr[data-mj-row-key]'));
+    expect(rows).toHaveLength(2);
 
-    const firstRow = container.querySelector<HTMLTableRowElement>('tbody tr.mj-grid-row');
-    expect(firstRow).toBeTruthy();
-    flushSync(() => firstRow!.click());
-    expect(onBeforeActivate).toHaveBeenCalledTimes(1);
-    expect(onAfterActivate).toHaveBeenCalledTimes(1);
+    flushSync(() => rows[0]?.click());
+    expect(onBeforeSelect).toHaveBeenCalledTimes(1);
+    expect(onAfterSelect).toHaveBeenCalledTimes(1);
 
     flushSync(() => {
-      firstRow!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      rows[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
-    expect(onBeforeActivate).toHaveBeenCalledTimes(2);
-    expect(onAfterActivate).toHaveBeenCalledTimes(2);
+    expect(onBeforeSelect).toHaveBeenCalledTimes(2);
+    expect(onAfterSelect).toHaveBeenCalledTimes(2);
+
+    flushSync(() => {
+      rows[1]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onBeforeSelect).toHaveBeenCalledTimes(3);
+    expect(onAfterSelect).toHaveBeenCalledTimes(2); // Canceled for r2
   });
 });
