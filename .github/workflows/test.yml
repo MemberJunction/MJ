@@ -1212,7 +1212,7 @@ jobs:
       # The gitignored class-registration manifests the root postbuild writes into the SOURCE
       # tree. See the build job's packaging step for why the turbo cache cannot carry these.
       - name: Download generated host artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: generated-host-artifacts
 
@@ -1643,7 +1643,7 @@ jobs:
       - name: Download shard test cache deltas
         if: (github.event_name == 'push' || github.event_name == 'schedule') && github.ref_name == 'next' && needs.test.result == 'success'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: turbo-test-delta-*
           merge-multiple: true

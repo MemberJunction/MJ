@@ -227,7 +227,7 @@ jobs:
         run: echo "::warning::Run-scoped turbo cache miss — this shard will rebuild its own dependency subtree, which is slower but still correct."
 
       - name: Download generated host artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@v8.0.2
         with:
           name: generated-host-artifacts
 
