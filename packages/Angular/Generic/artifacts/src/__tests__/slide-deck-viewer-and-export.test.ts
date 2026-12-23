@@ -54,6 +54,7 @@ interface MockEntityDescriptor {
   Name: string;
   DisplayNameOrName: string;
   FieldLevelSecurityApplies: boolean;
+  EffectiveReadFieldSecurityApplies: boolean;
   GetUserPermisions: (user: UserInfo) => MockEntityPermission;
   Fields: Array<{
     Name: string;
