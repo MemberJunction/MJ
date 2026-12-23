@@ -428,6 +428,68 @@ describe('VS-SAGE-3: Server-side Handoff Execution', () => {
             expect(outcomes).toHaveLength(1);
             expect(outcomes[0].targetConversationDetailId).toBe('detail-target');
             expect(outcomes[0].artifactInfo?.artifactId).toBe('art-1');
+            expect(targetParams).not.toHaveProperty('clientToolOwnerUser');
+        });
+
+        it('propagates clientToolOwnerUser onto handoff target ExecuteAgentParams', async () => {
+            const sourceRow = makeDetail('detail-source-owner', BRANCH_1);
+            const targetRow = makeDetail('detail-target-owner', null, '');
+            const provider = makeProvider([sourceRow, targetRow]);
+            const runner = new AgentRunner(provider);
+            const handoffStep = makeHandoffStep({ targetAgentId: targetAgent.ID, brief: 'Continue as guest' });
+            const ownerUser = {
+                ID: '00000000-0000-4000-8000-0000000000aa',
+                Email: 'anonymous@magic-link.local',
+                IsMagicLinkAnonymous: true,
+                AnonymousVisitorID: 'visitor-handoff-1',
+                MagicLinkScope: { ResourceID: 'visitor-handoff-1' },
+            } as unknown as UserInfo;
+            const systemUser = {
+                ID: '00000000-0000-4000-8000-0000000000ff',
+                Email: 'system@example.com',
+            } as unknown as UserInfo;
+
+            const runInConvSpy = vi.spyOn(runner, 'RunAgentInConversation').mockResolvedValue({
+                agentResult: {
+                    success: true,
+                    agentRun: { ID: 'run-target-owner' } as unknown as MJAIAgentRunEntityExtended,
+                },
+                conversationId: CONV_ID,
+                agentResponseDetailId: targetRow.ID,
+            } as ConversationExecutionResult);
+
+            await runner.FollowHandoffs({
+                params: {
+                    agent: sourceAgent,
+                    conversationMessages: [{ role: 'user', content: 'Hand off' }],
+                    contextUser: systemUser,
+                    clientToolOwnerUser: ownerUser,
+                    handoffChain: [],
+                    provider,
+                },
+                sourceResult: {
+                    success: true,
+                    agentRun: {
+                        ID: 'run-source-owner',
+                        Steps: [handoffStep as unknown as MJAIAgentRunStepEntityExtended],
+                    } as unknown as MJAIAgentRunEntityExtended,
+                    handoff: {
+                        targetAgentId: targetAgent.ID,
+                        targetAgentName: targetAgent.Name!,
+                        sourceAgentId: sourceAgent.ID,
+                        brief: 'Continue as guest',
+                        runStepId: handoffStep.ID,
+                    },
+                },
+                conversationId: CONV_ID,
+                sourceConversationDetailId: sourceRow.ID,
+                createArtifacts: false,
+            });
+
+            expect(runInConvSpy).toHaveBeenCalledTimes(1);
+            const [targetParams] = runInConvSpy.mock.calls[0];
+            expect(targetParams.contextUser).toBe(systemUser);
+            expect(targetParams.clientToolOwnerUser).toBe(ownerUser);
         });
 
         it.each([

@@ -928,7 +928,7 @@ export class RunAIAgentResolver extends ResolverBase {
         /** User-requested skill IDs — symmetric with the other run mutations. */
         @Arg('requestedSkillIDs', () => [String], { nullable: true }) requestedSkillIDs?: string[]
     ): Promise<AIAgentRunResult> {
-        const existingSessionOwner = ClientToolRequestManager.Instance.GetSessionOwner?.(sessionId);
+        const existingSessionOwner = ClientToolRequestManager.Instance.GetSessionOwner(sessionId);
         const callerOwnerKey = ResolveClientToolOwnerKey(userPayload?.ElevatedFrom ?? userPayload?.userRecord);
         if (existingSessionOwner && (!callerOwnerKey || !ClientToolOwnersMatch(existingSessionOwner, callerOwnerKey))) {
             LogError(`RunAIAgentSystemUser: rejected sessionId "${sessionId}" — owned by another user`);
