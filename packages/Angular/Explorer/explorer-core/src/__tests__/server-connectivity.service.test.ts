@@ -392,4 +392,103 @@ describe('ServerConnectivityService', () => {
             service.Stop();
         });
     });
+
+    describe('in-flight ping staleness and healthy CheckNow guards', () => {
+        it('does not tear down a recovered WebSocket or re-arm polling when an in-flight ping resolves after reconnect', async () => {
+            let resolveFetch!: (val: { ok: boolean }) => void;
+            const fetchSpy = vi.fn(
+                () => new Promise<{ ok: boolean }>(resolve => {
+                    resolveFetch = resolve;
+                })
+            );
+            vi.stubGlobal('fetch', fetchSpy);
+
+            const service = start();
+            socket.emit('disconnected');
+
+            // Advance 30s to start healthcheck ping (fetch stays pending)
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+            // WebSocket recovers while ping is in flight
+            socket.emit('connected');
+            expect(service.IsConnected).toBe(true);
+
+            // Now the in-flight ping resolves reachable
+            resolveFetch({ ok: true });
+            await Promise.resolve();
+            await Promise.resolve();
+
+            // Must NOT force-reconnect the recovered healthy socket
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+            expect(service.IsConnected).toBe(true);
+
+            // Must NOT arm a zombie 30s polling loop while healthy
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+            service.Stop();
+        });
+
+        it('does not resurrect polling or force reconnect when an in-flight ping resolves after Stop() or ngOnDestroy()', async () => {
+            let resolveFetch!: (val: { ok: boolean }) => void;
+            const fetchSpy = vi.fn(
+                () => new Promise<{ ok: boolean }>(resolve => {
+                    resolveFetch = resolve;
+                })
+            );
+            vi.stubGlobal('fetch', fetchSpy);
+
+            const service = start();
+            socket.emit('disconnected');
+
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+            // Stop while ping is still in flight
+            service.Stop();
+
+            // Ping resolves unreachable (would previously re-arm scheduleNextPoll)
+            resolveFetch({ ok: false });
+            await Promise.resolve();
+            await Promise.resolve();
+
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+
+            // Also test ngOnDestroy with reachable resolution
+            fetchSpy.mockClear();
+            const service2 = start();
+            socket.emit('disconnected');
+            await vi.advanceTimersByTimeAsync(30_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+            service2.ngOnDestroy();
+            resolveFetch({ ok: true });
+            await Promise.resolve();
+            await Promise.resolve();
+
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+        });
+
+        it('CheckNow while healthy does not force socket reconnect or start a poll loop', async () => {
+            const fetchSpy = vi.fn(async () => ({ ok: true }));
+            vi.stubGlobal('fetch', fetchSpy);
+
+            const service = start();
+            socket.emit('connected');
+
+            const connected = await service.CheckNow();
+            expect(connected).toBe(true);
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(90_000);
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(mockForceSocketReconnect).not.toHaveBeenCalled();
+            service.Stop();
+        });
+    });
 });

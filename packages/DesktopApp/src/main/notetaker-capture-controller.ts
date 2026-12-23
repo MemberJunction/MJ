@@ -29,7 +29,7 @@ export type DesktopNotetakerDisclosureMethod =
     | 'Spoken Notice Confirmed By Owner'
     | 'Automated Call Announcement';
 
-export type DesktopNotetakerCaptureStatus = 'idle' | 'recording' | 'paused' | 'stopping';
+export type DesktopNotetakerCaptureStatus = 'idle' | 'starting' | 'recording' | 'paused' | 'stopping';
 
 /** Timestamped human scratchpad note anchored to the live recording clock. */
 export interface DesktopScratchpadAnchor {
@@ -138,6 +138,9 @@ export class DesktopNotetakerController {
     private readonly anchors: DesktopScratchpadAnchor[] = [];
     private shortcutRegistered = false;
     private anchorSeq = 0;
+    private sessionGeneration = 0;
+    private pendingAudioStart: Promise<void> | null = null;
+    private pendingStop: Promise<DesktopNotetakerStateSnapshot> | null = null;
 
     constructor(options: DesktopNotetakerControllerOptions) {
         this.audioHost = options.AudioCaptureHost;
@@ -233,11 +236,29 @@ export class DesktopNotetakerController {
             throw new Error('At least one audio track (Mic or System loopback) must be enabled.');
         }
 
-        const perms = await this.audioHost.CheckPermissions();
+        const generation = ++this.sessionGeneration;
+        this.status = 'starting';
+
+        let perms: { readonly MicGranted: boolean; readonly SystemAudioGranted: boolean };
+        try {
+            perms = await this.audioHost.CheckPermissions();
+        } catch (err) {
+            if (this.sessionGeneration === generation && this.status === 'starting') {
+                this.status = 'idle';
+            }
+            throw err;
+        }
+
+        if (this.sessionGeneration !== generation || this.status !== 'starting') {
+            throw new Error('Notetaker capture start was cancelled.');
+        }
+
         if (captureMic && !perms.MicGranted) {
+            this.status = 'idle';
             throw new Error('Microphone permission is required to capture the Mic track.');
         }
         if (captureSystem && !perms.SystemAudioGranted) {
+            this.status = 'idle';
             throw new Error('System audio loopback permission is required to capture the System track.');
         }
 
@@ -256,49 +277,59 @@ export class DesktopNotetakerController {
         this.systemLevel = 0;
         this.shardsUploaded = 0;
         this.anchors.length = 0;
-        this.status = 'recording';
+
+        const startPromise = this.audioHost.StartCapture({
+            SessionId: this.sessionId,
+            CaptureMic: captureMic,
+            CaptureSystemLoopback: captureSystem,
+            OnShard: async (event) => {
+                if (this.sessionGeneration !== generation) {
+                    return;
+                }
+                if (!this.disclosurePostedAt || event.RecordedAt.getTime() < this.disclosurePostedAt.getTime()) {
+                    throw new Error('Refused shard recorded before mandatory disclosure timestamp.');
+                }
+                await this.onUploadShard(event);
+                if (this.sessionGeneration !== generation) {
+                    return;
+                }
+                this.shardsUploaded += 1;
+                this.syncTrayIndicator();
+                this.emitState();
+            },
+            OnLevel: (levelEvent: DesktopAudioLevelEvent) => {
+                if (this.sessionGeneration !== generation) {
+                    return;
+                }
+                const clamped = Math.max(0, Math.min(1, levelEvent.Level));
+                if (levelEvent.Track === 'Mic') {
+                    this.micLevel = clamped;
+                } else {
+                    this.systemLevel = clamped;
+                }
+                this.syncTrayIndicator();
+            },
+        });
+        this.pendingAudioStart = startPromise;
 
         try {
-            await this.audioHost.StartCapture({
-                SessionId: this.sessionId,
-                CaptureMic: captureMic,
-                CaptureSystemLoopback: captureSystem,
-                OnShard: async (event) => {
-                    if (this.disclosurePostedAt && event.RecordedAt.getTime() < this.disclosurePostedAt.getTime()) {
-                        throw new Error('Refused shard recorded before mandatory disclosure timestamp.');
-                    }
-                    await this.onUploadShard(event);
-                    this.shardsUploaded += 1;
-                    this.syncTrayIndicator();
-                    this.emitState();
-                },
-                OnLevel: (levelEvent: DesktopAudioLevelEvent) => {
-                    const clamped = Math.max(0, Math.min(1, levelEvent.Level));
-                    if (levelEvent.Track === 'Mic') {
-                        this.micLevel = clamped;
-                    } else {
-                        this.systemLevel = clamped;
-                    }
-                    this.syncTrayIndicator();
-                },
-            });
+            await startPromise;
         } catch (err) {
-            this.status = 'idle';
-            this.sessionId = null;
-            this.title = '';
-            this.templateId = null;
-            this.disclosureMethod = null;
-            this.disclosurePostedAt = null;
-            this.startedAtMs = null;
-            this.accumulatedPauseMs = 0;
-            this.pausedAtMs = null;
-            this.micLevel = 0;
-            this.systemLevel = 0;
-            this.shardsUploaded = 0;
-            this.anchors.length = 0;
+            if (this.sessionGeneration === generation && this.status === 'starting') {
+                this.resetSessionState();
+            }
             throw err;
+        } finally {
+            if (this.pendingAudioStart === startPromise) {
+                this.pendingAudioStart = null;
+            }
         }
 
+        if (this.sessionGeneration !== generation || this.status !== 'starting') {
+            throw new Error('Notetaker capture was stopped while starting.');
+        }
+
+        this.status = 'recording';
         this.syncTrayIndicator();
         this.emitState();
         return this.GetState();
@@ -309,7 +340,11 @@ export class DesktopNotetakerController {
         if (this.status !== 'recording') {
             throw new Error(`Cannot pause capture from status '${this.status}'.`);
         }
+        const generation = this.sessionGeneration;
         await this.audioHost.PauseCapture();
+        if (this.sessionGeneration !== generation || this.status !== 'recording') {
+            throw new Error(`Cannot pause capture: status changed to '${this.status}'.`);
+        }
         this.pausedAtMs = this.nowFn().getTime();
         this.status = 'paused';
         this.syncTrayIndicator();
@@ -322,35 +357,59 @@ export class DesktopNotetakerController {
         if (this.status !== 'paused') {
             throw new Error(`Cannot resume capture from status '${this.status}'.`);
         }
+        const generation = this.sessionGeneration;
+        await this.audioHost.ResumeCapture();
+        if (this.sessionGeneration !== generation || this.status !== 'paused') {
+            throw new Error(`Cannot resume capture: status changed to '${this.status}'.`);
+        }
         if (this.pausedAtMs != null) {
             this.accumulatedPauseMs += Math.max(0, this.nowFn().getTime() - this.pausedAtMs);
             this.pausedAtMs = null;
         }
-        await this.audioHost.ResumeCapture();
         this.status = 'recording';
         this.syncTrayIndicator();
         this.emitState();
         return this.GetState();
     }
 
-    /** Stops capture cleanly and returns the tray indicator to idle. */
+    /**
+     * Stops capture cleanly and returns the tray indicator to idle. Shards that the audio host seals while it stops
+     * are still uploaded; the session accepts no more of them once the host has stopped or failed to stop.
+     */
     public async StopCapture(): Promise<DesktopNotetakerStateSnapshot> {
+        if (this.pendingStop) {
+            return this.pendingStop;
+        }
         if (this.status === 'idle') {
             return this.GetState();
         }
-        this.status = 'stopping';
-        this.emitState();
-        await this.audioHost.StopCapture();
-
-        this.status = 'idle';
-        this.micLevel = 0;
-        this.systemLevel = 0;
-        this.startedAtMs = null;
-        this.pausedAtMs = null;
-        this.accumulatedPauseMs = 0;
-        this.syncTrayIndicator();
-        this.emitState();
-        return this.GetState();
+        const stopOp = (async (): Promise<DesktopNotetakerStateSnapshot> => {
+            this.status = 'stopping';
+            this.emitState();
+            await this.pendingAudioStart?.catch(() => undefined);
+            try {
+                await this.audioHost.StopCapture();
+            } finally {
+                this.sessionGeneration += 1;
+            }
+            this.status = 'idle';
+            this.micLevel = 0;
+            this.systemLevel = 0;
+            this.startedAtMs = null;
+            this.pausedAtMs = null;
+            this.accumulatedPauseMs = 0;
+            this.syncTrayIndicator();
+            this.emitState();
+            return this.GetState();
+        })();
+        this.pendingStop = stopOp;
+        try {
+            return await stopOp;
+        } finally {
+            if (this.pendingStop === stopOp) {
+                this.pendingStop = null;
+            }
+        }
     }
 
     /** Toggles the always-on-top Floating Scratchpad HUD via {@link PinnedDesktopWidgetsManager}. */
@@ -433,6 +492,22 @@ export class DesktopNotetakerController {
             this.shortcutHost.Unregister(this.hudShortcut);
             this.shortcutRegistered = false;
         }
+    }
+
+    private resetSessionState(): void {
+        this.status = 'idle';
+        this.sessionId = null;
+        this.title = null;
+        this.templateId = null;
+        this.disclosureMethod = null;
+        this.disclosurePostedAt = null;
+        this.startedAtMs = null;
+        this.accumulatedPauseMs = 0;
+        this.pausedAtMs = null;
+        this.micLevel = 0;
+        this.systemLevel = 0;
+        this.shardsUploaded = 0;
+        this.anchors.length = 0;
     }
 
     private computeElapsedMs(): number {

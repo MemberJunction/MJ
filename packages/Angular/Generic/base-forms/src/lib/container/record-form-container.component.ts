@@ -291,6 +291,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   private remoteUpdatePillTimer: ReturnType<typeof setTimeout> | null = null;
   private remoteRefreshInFlight = false;
   private lastLocalSaveAt = 0;
+  private localSaveEpoch = 0;
 
   // ---- Internal State ----
 
@@ -333,6 +334,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   ActiveVersionPreview: FormVersionPreviewState | null = null;
   private activePreviewSourceChange: MJRecordChangeEntity | null = null;
   private liveRecordPreviewStash: Map<string, { value: unknown; oldValue: unknown }> | null = null;
+  private pendingRemoteRefreshRecord: BaseEntity | null = null;
   private previewableChangesCache: MJRecordChangeEntity[] = [];
 
   /** Unique list of field diffs for the active version preview banner chips */
@@ -3155,8 +3157,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    * Edit mode change: delegate to FormComponent if available, otherwise re-emit.
    */
   OnEditModeChange(editMode: boolean): void {
-    if (editMode && this.ActiveVersionPreview) {
-      this.OnExitVersionPreview();
+    const leavesPreview = editMode && this.ActiveVersionPreview !== null;
+    if (leavesPreview) {
+      this.OnExitVersionPreview(true);
     }
     if (!editMode) {
       this.recordRefresh.ClearAllConflicts();
@@ -3170,6 +3173,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       this.cdr.markForCheck();
     } else {
       this.EditModeChange.emit(editMode);
+    }
+    if (leavesPreview) {
+      this.mergePendingRemoteUpdate();
     }
   }
 
@@ -3386,13 +3392,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       this.IsSaving = true;
       this.cdr.markForCheck();
 
+      let saved = false;
       try {
         this.lastLocalSaveAt = Date.now();
-        const saved = await this.Fc.SaveRecord(true);
+        saved = await this.Fc.SaveRecord(true);
         if (!saved) {
           return false;
         }
         this.lastLocalSaveAt = Date.now();
+        this.localSaveEpoch++;
         this.recordRefresh.ClearAllConflicts();
 
         // After successful save, refresh version count badge and record changes drawer
@@ -3406,6 +3414,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
           this.IsSaving = false;
           this.cdr.markForCheck();
         });
+        this.settlePendingRemoteUpdate(saved);
       }
     } else {
       this.SaveRequested.emit();
@@ -3420,7 +3429,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    */
   private refreshAfterSave(): void {
     const record = this.EffectiveRecord;
-    if (record?.IsSaved && this.MetadataOverridesCoordinator.IsLoaded) {
+    if (record?.IsSaved) {
       void this.MetadataOverridesCoordinator.LoadForRecord(record, this.ProviderToUse, true);
     }
     if (record?.IsSaved && this.CommentsCoordinator.IsLoaded) {
@@ -3511,6 +3520,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
 
         if (entityEvt.type === 'save' && entityEvt.baseEntity === record) {
           this.lastLocalSaveAt = Date.now();
+          this.localSaveEpoch++;
           return;
         }
 
@@ -3534,7 +3544,14 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
           }
         }
 
-        if (!matchesCurrentRecord || this.IsSaving || this.remoteRefreshInFlight) return;
+        if (!matchesCurrentRecord || this.IsSaving) return;
+
+        if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+          this.pendingRemoteRefreshRecord = record;
+          return;
+        }
+
+        if (this.remoteRefreshInFlight) return;
 
         this.ngZone.run(() => {
           if (this.EffectiveEditMode || this.EffectiveIsDirty) {
@@ -3578,12 +3595,21 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   }
 
   private async performLiveRemoteRefresh(record: BaseEntity): Promise<void> {
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
     if (this.remoteRefreshInFlight || this.destroyed) return;
     this.remoteRefreshInFlight = true;
     try {
       const beforeValues: Record<string, unknown> = { ...record.GetAll() };
       const refreshed = await record.Refresh();
-      if (!refreshed || this.destroyed) return;
+      if (!refreshed || this.destroyed || this.EffectiveRecord !== record) return;
+
+      if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+        this.syncPreviewStashWithRefreshedRecord(record);
+        return;
+      }
 
       const afterValues: Record<string, unknown> = record.GetAll();
       const changedFieldSet = new Set<string>();
@@ -3646,7 +3672,15 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
    *   edit, update `OldValue` to the new server baseline, and raise a {@link FormFieldConflict}.
    */
   public async PerformLiveEditModeMerge(record: BaseEntity): Promise<void> {
-    if (this.remoteRefreshInFlight || this.destroyed) return;
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+      this.pendingRemoteRefreshRecord = record;
+      return;
+    }
+    if (this.remoteRefreshInFlight || this.destroyed || this.IsSaving || this.EffectiveRecord !== record) {
+      return;
+    }
+
+    const startSaveEpoch = this.localSaveEpoch;
     this.remoteRefreshInFlight = true;
     try {
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
@@ -3666,7 +3700,18 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         SkipTotalRowCount: true,
       });
 
-      if (!result?.Success || !Array.isArray(result.Results) || result.Results.length === 0 || this.destroyed) {
+      if (
+        !result?.Success ||
+        !Array.isArray(result.Results) ||
+        result.Results.length === 0 ||
+        this.destroyed ||
+        this.EffectiveRecord !== record ||
+        this.localSaveEpoch !== startSaveEpoch
+      ) {
+        return;
+      }
+      if (this.IsSaving || this.ActiveVersionPreview || this.liveRecordPreviewStash) {
+        this.pendingRemoteRefreshRecord = record;
         return;
       }
 
@@ -4364,14 +4409,85 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
     this.recordChangesDrawer?.OpenRestoreForChange(targetChange);
   }
 
-  OnExitVersionPreview(): void {
-    this.restoreLiveRecordFromPreviewStash(this.EffectiveRecord);
+  private syncPreviewStashWithRefreshedRecord(record: BaseEntity): void {
+    if (!Array.isArray(record.Fields)) return;
+    this.liveRecordPreviewStash = new Map();
+    for (const field of record.Fields) {
+      this.liveRecordPreviewStash.set(field.Name, {
+        value: field.Value,
+        oldValue: field.OldValue,
+      });
+    }
+    if (this.activePreviewSourceChange) {
+      this.OnPreviewVersionSelected({
+        Change: this.activePreviewSourceChange,
+        Index: this.ActiveVersionPreview?.CurrentIndex,
+        TotalCount: this.ActiveVersionPreview?.TotalRestoreableCount,
+      });
+    } else if (this.ActiveVersionPreview?.SnapshotValues) {
+      const snapshot = this.ActiveVersionPreview.SnapshotValues;
+      for (const field of record.Fields) {
+        if (field.Name.startsWith('__mj_') || field.EntityFieldInfo?.IsPrimaryKey) continue;
+        if (field.Name in snapshot) {
+          if (field.ReadOnly && typeof field.ResetNeverSetFlag === 'function') {
+            field.ResetNeverSetFlag();
+          }
+          field.Value = snapshot[field.Name];
+          if (typeof field.ResetOldValue === 'function') {
+            field.ResetOldValue();
+          }
+        }
+      }
+      this.Fc?.cdr?.markForCheck();
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Leaves the version preview. With `skipPendingRefresh`, a deferred remote update stays pending for the caller. */
+  OnExitVersionPreview(skipPendingRefresh = false): void {
+    const record = this.EffectiveRecord;
+    this.restoreLiveRecordFromPreviewStash(record);
     this.activePreviewSourceChange = null;
     this.PreviewChangedFieldChips = [];
+    this.ActiveVersionPreview = null;
     this.recordRefresh.SetVersionPreview(null);
     this.scheduleChromeResolve();
     this.Fc?.cdr?.markForCheck();
     this.cdr.markForCheck();
+
+    if (skipPendingRefresh) return;
+    const pendingRecord = this.takePendingRemoteUpdate();
+    if (!pendingRecord) return;
+    if (this.EffectiveEditMode || this.EffectiveIsDirty) {
+      void this.PerformLiveEditModeMerge(pendingRecord);
+    } else {
+      void this.performLiveRemoteRefresh(pendingRecord);
+    }
+  }
+
+  /** Returns the record with a deferred remote update, if it is still the open record, and clears the deferral. */
+  private takePendingRemoteUpdate(): BaseEntity | null {
+    const pending = this.pendingRemoteRefreshRecord;
+    this.pendingRemoteRefreshRecord = null;
+    return pending && pending === this.EffectiveRecord && !this.destroyed && !this.IsSaving ? pending : null;
+  }
+
+  /** Merges a deferred remote update field by field, so values typed meanwhile are kept. */
+  private mergePendingRemoteUpdate(): void {
+    const record = this.takePendingRemoteUpdate();
+    if (record) {
+      void this.PerformLiveEditModeMerge(record);
+    }
+  }
+
+  /** After a save: a successful save already carries the server row, a failed one still needs the deferred update. */
+  private settlePendingRemoteUpdate(saved: boolean): void {
+    if (this.ActiveVersionPreview || this.liveRecordPreviewStash) return;
+    if (saved) {
+      this.pendingRemoteRefreshRecord = null;
+    } else {
+      this.mergePendingRemoteUpdate();
+    }
   }
 
   private async onSingleFieldRestoreRequested(req: FormSingleFieldRestoreRequest): Promise<void> {
@@ -4475,8 +4591,9 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
   async OnRestoreRequested(event: RestoreVersionEvent): Promise<void> {
     const record = this.EffectiveRecord;
     if (!record) return;
-    this.OnExitVersionPreview();
+    this.OnExitVersionPreview(true);
 
+    let saved = false;
     try {
       // Apply each selected snapshot field
       for (const fv of event.FieldValues) {
@@ -4489,7 +4606,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
       record.SetRestoreContext(event.SourceChangeID, event.Reason);
 
       try {
-        const saved = await record.Save();
+        saved = await record.Save();
         if (saved) {
           const fieldCount = event.FieldValues.length;
           const reasonSuffix = event.Reason ? ` — "${event.Reason}"` : '';
@@ -4518,6 +4635,7 @@ export class MjRecordFormContainerComponent extends BaseAngularComponent impleme
         'error', 4000,
       );
     }
+    this.settlePendingRemoteUpdate(saved);
   }
 
   OnListManagementClosed(): void {

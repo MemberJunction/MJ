@@ -122,10 +122,13 @@ H.flush=flushNow;H.clip=clip;H.isPrivate=isPrivate;H.isGuarded=isGuarded;H.label
  * event before it (recorded by a window capture listener) was agent-tagged, or there was none
  * since the window opened. The recorder queue flushes at the window's start and end, and
  * `push` also flushes whenever the author changes, so every batch has a single author.
+ *
+ * `silence` mutes what a restore causes: the events it fires and the microtasks they start. It
+ * ends with the current task, or when the next host command arrives.
  */
 const HELPER_AUTHOR_SECTION = String.raw`(function(){
 var H=window.MJWhiteboard.__h,WINDOW_MS=750;
-var active=0,windowEnd=0,windowStart=0,stepDepth=0,cascade=false,silentDepth=0,lastInput=null,endTimer=null;
+var active=0,windowEnd=0,windowStart=0,stepDepth=0,cascade=false,silent=false,silenceTimer=null,lastInput=null,endTimer=null;
 function inWindow(){return active>0||Date.now()<windowEnd;}
 function decide(trusted){if(stepDepth>0||cascade){return 'agent';}if(trusted){return 'user';}return inWindow()?'agent':'user';}
 function flushQueue(){try{if(H.flush){H.flush();}}catch(e){}}
@@ -133,8 +136,9 @@ H.tagOf=function(e){try{return decide(!!(e&&e.isTrusted));}catch(err){return 'us
 H.agentBegin=function(){flushQueue();if(!inWindow()){windowStart=Date.now();}active++;};
 H.agentEnd=function(){active=Math.max(0,active-1);if(active>0){return;}windowEnd=Date.now()+WINDOW_MS;flushQueue();if(endTimer){clearTimeout(endTimer);}endTimer=setTimeout(function(){endTimer=null;if(!inWindow()){flushQueue();}},WINDOW_MS+1);};
 H.step=function(fn){stepDepth++;try{return fn();}finally{stepDepth--;}};
-H.silence=function(fn){silentDepth++;try{fn();}finally{setTimeout(function(){silentDepth=Math.max(0,silentDepth-1);},0);}};
-H.silent=function(){return silentDepth>0;};
+H.endSilence=function(){silent=false;if(silenceTimer){clearTimeout(silenceTimer);silenceTimer=null;}};
+H.silence=function(fn){H.endSilence();silent=true;try{fn();}finally{silenceTimer=setTimeout(H.endSilence,0);}};
+H.silent=function(){return silent;};
 H.submitTag=function(){if(H.forced){return H.forced;}if(!inWindow()){return 'user';}if(stepDepth>0||cascade){return 'agent';}if(lastInput&&lastInput.at>=windowStart){return lastInput.by;}return 'agent';};
 function noteInput(e){try{var trusted=!!e.isTrusted;lastInput={by:decide(trusted),at:Date.now()};if(!trusted&&e.type==='click'&&inWindow()&&!cascade){cascade=true;setTimeout(function(){cascade=false;},0);}}catch(err){}}
 var kinds=['pointerdown','mousedown','keydown','click','input','change','submit'];
@@ -372,7 +376,7 @@ var H=window.MJWhiteboard.__h,REPLY_MAX=8000,doc=(Math.random().toString(36).sli
 function reply(id,ok,result,code,error){try{var m={__mjWhiteboardReply:true,id:id,ok:!!ok};if(result!==undefined&&result!==null){m.result=result;}if(code){m.code=code;}if(error){m.error=H.clip(error,500);}
 if(m.result!==undefined&&JSON.stringify(m.result).length>REPLY_MAX){delete m.result;m.ok=false;m.code=m.code||'action_failed';m.error='The widget reply exceeded '+REPLY_MAX+' characters.';}parent.postMessage(m,'*');}catch(e){}}
 function ready(){try{H.readySent=true;parent.postMessage({__mjWhiteboardReady:true,doc:doc,actions:H.actionList(),hasState:H.usesState()},'*');H.startRestoreFallback();}catch(e){}}
-function handle(d){var id=d.id,args=d.args&&typeof d.args==='object'?d.args:{},done=function(ok,result,code,error){reply(id,ok,result,code,error);};
+function handle(d){H.endSilence();var id=d.id,args=d.args&&typeof d.args==='object'?d.args:{},done=function(ok,result,code,error){reply(id,ok,result,code,error);};
 switch(d.op){case 'hello':ready();done(true,null);return;case 'inspect':done(true,H.inspect());return;case 'operate':H.operate(args,done);return;case 'call':H.call(args,done);return;
 case 'restoreState':H.restore(args);done(true,null);return;}done(false,null,'invalid_args','Unknown command '+JSON.stringify(String(d.op))+'.');}
 window.addEventListener('message',function(e){try{if(e.source!==parent){return;}var d=e.data;if(!d||d.__mjWhiteboardCommand!==true||typeof d.id!=='string'){return;}try{handle(d);}catch(err){reply(d.id,false,null,null,'The widget helper failed: '+(err&&err.message?err.message:err));}}catch(err){}});

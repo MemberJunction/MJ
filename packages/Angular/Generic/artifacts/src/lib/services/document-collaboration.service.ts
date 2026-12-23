@@ -1186,6 +1186,11 @@ export class DocumentCollaborationSession {
   private liveSyncErrorReason = '';
   private lastSyncedRemoteContent = '';
   private hasUnsentLocalEdits = false;
+  private awaitingReconnectSync = false;
+  /** syncStep2 frames still expected on this connection: the server's own one, and one per syncStep1 sent. */
+  private expectedSyncReplies = 0;
+  /** Whether a syncStep1 was sent on this connection to learn that the server has handled the offline edits. */
+  private editConfirmationRequested = false;
   private hasRetried4401Ticket = false;
   private retrying4401 = false;
   private pendingResetConflictDraft: CollaborationResetConflictDraft | null = null;
@@ -1734,7 +1739,8 @@ export class DocumentCollaborationSession {
     if (this.destroyed) {
       return;
     }
-    const unsentLocalSnapshot = this.hasUnsentLocalEdits ? this.GetContent() : null;
+    const currentContent = this.GetContent();
+    const unsentLocalSnapshot = this.hasUnreconciledLocalEdits(currentContent) ? currentContent : null;
     const baseBeforeReset = this.lastSyncedRemoteContent;
 
     const previousDoc = this.Doc;
@@ -1789,6 +1795,7 @@ export class DocumentCollaborationSession {
       this.status = 'local';
     }
     this.hasUnsentLocalEdits = false;
+    this.awaitingReconnectSync = false;
     const resetBaseline = this.GetContent();
     this.lastSyncedRemoteContent = resetBaseline;
 
@@ -1842,6 +1849,7 @@ export class DocumentCollaborationSession {
     this.overrideSeedContent = committedContent;
     this.lastSyncedRemoteContent = committedContent;
     this.hasUnsentLocalEdits = false;
+    this.awaitingReconnectSync = false;
     this.hasCompletedInitialSync = false;
     this.bindDocObservers(nextDoc);
     this.initUndoManager(nextDoc);
@@ -1887,6 +1895,7 @@ export class DocumentCollaborationSession {
           this.canEdit = false;
           this.recoverable = false;
           this.clearReconnectTimer();
+          this.closeActiveSocketWithoutReconnect();
           this.setStatus('revoked');
           return;
         }
@@ -1950,6 +1959,9 @@ export class DocumentCollaborationSession {
           return;
         }
         this.recoverable = true;
+        this.awaitingReconnectSync = true;
+        this.expectedSyncReplies = 1;
+        this.editConfirmationRequested = false;
         this.setLiveSyncUnavailable(false);
         this.clearReconnectTimer();
         this.setStatus(this.canEdit ? 'connected' : 'readonly');
@@ -1957,10 +1969,7 @@ export class DocumentCollaborationSession {
         // Standard Yjs state-vector handshake: send sync-step-1 (stateVector).
         // Server responds with sync-step-2 + its own sync-step-1, and ApplyBinaryFrame
         // replies with client sync-step-2 (missing client updates) without full-doc resends.
-        const encoder = encoding.createEncoder();
-        encoding.writeVarUint(encoder, MSG_SYNC);
-        syncProtocol.writeSyncStep1(encoder, this.Doc);
-        ws.send(encoding.toUint8Array(encoder));
+        this.sendSyncStep1(ws);
 
         const awarenessEncoder = encoding.createEncoder();
         encoding.writeVarUint(awarenessEncoder, MSG_AWARENESS);
@@ -1995,7 +2004,7 @@ export class DocumentCollaborationSession {
         if (this.socket === ws) {
           this.socket = null;
         }
-        if (this.destroyed) {
+        if (this.destroyed || this.status === 'revoked' || !this.recoverable) {
           return;
         }
         if (event.code === 4403) {
@@ -2016,7 +2025,8 @@ export class DocumentCollaborationSession {
             return;
           }
           this.setLiveSyncUnavailable(true, 'Collaboration ticket expired. Please refresh to reconnect.');
-          this.setStatus(this.canEdit ? 'local' : 'readonly');
+          this.recoverable = false;
+          this.setStatus('readonly');
           return;
         }
         this.setStatus(this.canEdit ? 'local' : 'readonly');
@@ -2544,6 +2554,7 @@ export class DocumentCollaborationSession {
       const syncMsgType = decoding.readVarUint(subDecoder);
       const encoder = encoding.createEncoder();
       encoding.writeVarUint(encoder, MSG_SYNC);
+      const hadUnreconciledLocalEdits = this.hasUnreconciledLocalEdits(this.GetContent());
       this.applyingRemote = true;
       try {
         syncProtocol.readSyncMessage(decoder, encoder, this.Doc, 'remote');
@@ -2579,7 +2590,11 @@ export class DocumentCollaborationSession {
         ) {
           this.seededInDoc = true;
         }
-        this.lastSyncedRemoteContent = this.GetContent();
+        if (!this.awaitEditConfirmation(hadUnreconciledLocalEdits)) {
+          this.awaitingReconnectSync = false;
+          this.hasUnsentLocalEdits = false;
+          this.lastSyncedRemoteContent = this.GetContent();
+        }
         this.statusChanged$.next(this.status);
       } else if (syncMsgType === syncProtocol.messageYjsUpdate) {
         if (this.hasCompletedInitialSync) {
@@ -2592,7 +2607,9 @@ export class DocumentCollaborationSession {
         ) {
           this.seededInDoc = true;
         }
-        this.lastSyncedRemoteContent = this.GetContent();
+        if (!hadUnreconciledLocalEdits) {
+          this.lastSyncedRemoteContent = this.GetContent();
+        }
       } else {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
@@ -2641,6 +2658,7 @@ export class DocumentCollaborationSession {
       this.canEdit = false;
       this.recoverable = false;
       this.clearReconnectTimer();
+      this.closeActiveSocketWithoutReconnect();
       this.setStatus('revoked');
     } else if (parsed.canEdit === false) {
       this.canEdit = false;
@@ -2685,7 +2703,7 @@ export class DocumentCollaborationSession {
   }
 
   private scheduleReconnect(): void {
-    if (this.destroyed || this.liveSyncUnavailable) {
+    if (this.destroyed || this.liveSyncUnavailable || this.status === 'revoked' || !this.recoverable) {
       return;
     }
     this.clearReconnectTimer();
@@ -3107,6 +3125,37 @@ export class DocumentCollaborationSession {
     }
   }
 
+  /** Whether local edits exist that the server is not known to have handled yet. */
+  private hasUnreconciledLocalEdits(currentContent: string): boolean {
+    return this.hasUnsentLocalEdits || (this.awaitingReconnectSync && currentContent !== this.lastSyncedRemoteContent);
+  }
+
+  /** Asks the server for its state; it answers with one syncStep2 after everything sent before. */
+  private sendSyncStep1(socket: WebSocket): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_SYNC);
+    syncProtocol.writeSyncStep1(encoder, this.Doc);
+    socket.send(encoding.toUint8Array(encoder));
+    this.expectedSyncReplies++;
+  }
+
+  /**
+   * Handles the arrival of a syncStep2 while local edits may be unhandled. Returns true while the server has not
+   * confirmed them. The server handles frames in order, so the reply to a syncStep1 sent after the edits confirms
+   * them, and a `room-reset` that rejects them arrives before that reply.
+   */
+  private awaitEditConfirmation(hadUnreconciledLocalEdits: boolean): boolean {
+    this.expectedSyncReplies = Math.max(0, this.expectedSyncReplies - 1);
+    if (!hadUnreconciledLocalEdits || !this.canEdit || this.socket?.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    if (!this.editConfirmationRequested) {
+      this.editConfirmationRequested = true;
+      this.sendSyncStep1(this.socket);
+    }
+    return this.expectedSyncReplies > 0;
+  }
+
   private sendYjsUpdate(update: Uint8Array): boolean {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !this.canEdit) {
       return false;
@@ -3115,7 +3164,6 @@ export class DocumentCollaborationSession {
     encoding.writeVarUint(encoder, MSG_SYNC);
     syncProtocol.writeUpdate(encoder, update);
     this.socket.send(encoding.toUint8Array(encoder));
-    this.hasUnsentLocalEdits = false;
     return true;
   }
 

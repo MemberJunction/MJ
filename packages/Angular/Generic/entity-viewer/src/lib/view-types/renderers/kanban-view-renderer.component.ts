@@ -684,6 +684,7 @@ export class KanbanViewRendererComponent
     private _requestedLoadAllForEntityId: string | null = null;
     private _eligibilityCache: EntityFieldEditEligibilityCache | null = null;
     private activeMoveCount = 0;
+    private entityEpoch = 0;
     private readonly moveGenerationByRecordKey = new Map<string, number>();
     private readonly confirmedRecordSnapshotByKey = new Map<string, ViewingRecord>();
     private readonly confirmedGenerationByKey = new Map<string, number>();
@@ -696,6 +697,7 @@ export class KanbanViewRendererComponent
         this._entity = value;
         this._eligibilityCache = null;
         if (changed) {
+            this.entityEpoch++;
             this._requestedLoadAllForEntityId = null;
             this.SelectedCardIDs = [];
             this.moveGenerationByRecordKey.clear();
@@ -1073,6 +1075,7 @@ export class KanbanViewRendererComponent
         this.moveGenerationByRecordKey.set(targetKey, moveGeneration);
         this.inFlightMovesByKey.set(targetKey, (this.inFlightMovesByKey.get(targetKey) ?? 0) + 1);
 
+        const epoch = this.entityEpoch;
         this.ErrorBanner = null;
         this.activeMoveCount++;
         this.IsSavingMove = true;
@@ -1088,6 +1091,10 @@ export class KanbanViewRendererComponent
                 ContextUser: user,
                 EligibilityCache: cache,
             });
+
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
 
             const isLatestGeneration = this.moveGenerationByRecordKey.get(targetKey) === moveGeneration;
 
@@ -1124,6 +1131,9 @@ export class KanbanViewRendererComponent
             this.patchSingleRecordInPlace(entity, targetKey, reconciledValues);
             this.rebuildProjection();
         } catch (err) {
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
             if (this.moveGenerationByRecordKey.get(targetKey) === moveGeneration) {
                 const detail =
                     err instanceof Error && err.message.trim().length > 0
@@ -1135,20 +1145,22 @@ export class KanbanViewRendererComponent
                 this.rebuildProjection();
             }
         } finally {
-            const remaining = Math.max(0, (this.inFlightMovesByKey.get(targetKey) ?? 1) - 1);
-            if (remaining === 0) {
-                const latestGen = this.moveGenerationByRecordKey.get(targetKey) ?? 0;
-                const confirmedGen = this.confirmedGenerationByKey.get(targetKey) ?? 0;
-                const confirmedSnapshot = this.confirmedRecordSnapshotByKey.get(targetKey);
-                if (confirmedGen !== latestGen && confirmedSnapshot) {
-                    this.replaceSingleRecordInPlace(entity, targetKey, confirmedSnapshot);
-                    this.rebuildProjection();
+            if (epoch === this.entityEpoch) {
+                const remaining = Math.max(0, (this.inFlightMovesByKey.get(targetKey) ?? 1) - 1);
+                if (remaining === 0) {
+                    const latestGen = this.moveGenerationByRecordKey.get(targetKey) ?? 0;
+                    const confirmedGen = this.confirmedGenerationByKey.get(targetKey) ?? 0;
+                    const confirmedSnapshot = this.confirmedRecordSnapshotByKey.get(targetKey);
+                    if (confirmedGen !== latestGen && confirmedSnapshot) {
+                        this.replaceSingleRecordInPlace(entity, targetKey, confirmedSnapshot);
+                        this.rebuildProjection();
+                    }
+                    this.inFlightMovesByKey.delete(targetKey);
+                    this.confirmedRecordSnapshotByKey.delete(targetKey);
+                    this.confirmedGenerationByKey.delete(targetKey);
+                } else {
+                    this.inFlightMovesByKey.set(targetKey, remaining);
                 }
-                this.inFlightMovesByKey.delete(targetKey);
-                this.confirmedRecordSnapshotByKey.delete(targetKey);
-                this.confirmedGenerationByKey.delete(targetKey);
-            } else {
-                this.inFlightMovesByKey.set(targetKey, remaining);
             }
             this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
             this.IsSavingMove = this.activeMoveCount > 0;
@@ -1207,11 +1219,15 @@ export class KanbanViewRendererComponent
     /** Moves all currently selected cards into `targetColumnKey` via FLS-guarded saves. */
     public async MoveSelectedCardsToColumn(targetColumnKey: string): Promise<void> {
         if (this.SelectedCardIDs.length === 0 || this.IsBoardReadOnly) return;
+        const epoch = this.entityEpoch;
         const selectedSet = new Set(this.SelectedCardIDs.map((id) => NormalizeRecordKey(id)));
         const selectedCards = this.BoardCards.filter(
             (c) => selectedSet.has(NormalizeRecordKey(c.ID)) && c.ColumnKey !== targetColumnKey,
         );
         for (const card of selectedCards) {
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
             await this.OnCardMoved({
                 Card: card,
                 FromColumn: card.ColumnKey,
@@ -1220,7 +1236,9 @@ export class KanbanViewRendererComponent
                 ToSwimlane: card.SwimlaneKey,
             });
         }
-        this.ClearSelection();
+        if (epoch === this.entityEpoch) {
+            this.ClearSelection();
+        }
     }
 
     /** Creates a new record inline from `<mj-kanban-board>`'s quick-add input. */
@@ -1228,9 +1246,11 @@ export class KanbanViewRendererComponent
         if (!this._entity || !this.EffectiveGroupByField || !this.CanCreateRecord) {
             return;
         }
+        const entity = this._entity;
+        const epoch = this.entityEpoch;
         const provider = this.ProviderToUse;
         const user = this.currentUser;
-        const titleField = this.resolveTitleField(this._entity);
+        const titleField = this.resolveTitleField(entity);
         const payload = KanbanBoardStateMachine.BuildQuickAddPayload({
             GroupByField: this.EffectiveGroupByField,
             ColumnKey: event.ColumnKey,
@@ -1240,12 +1260,16 @@ export class KanbanViewRendererComponent
             SwimlaneKey: event.SwimlaneKey,
         });
 
+        this.activeMoveCount++;
         this.IsSavingMove = true;
         this.ErrorBanner = null;
         this.Cdr.markForCheck();
 
         try {
-            const newEntity = await provider.GetEntityObject<BaseEntity>(this._entity.Name, user);
+            const newEntity = await provider.GetEntityObject<BaseEntity>(entity.Name, user);
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
             newEntity.NewRecord();
             for (const [fieldName, value] of Object.entries(payload)) {
                 const field = newEntity.Fields.find((f) => f.Name.toLowerCase() === fieldName.toLowerCase());
@@ -1254,6 +1278,9 @@ export class KanbanViewRendererComponent
                 }
             }
             const saved = await newEntity.Save();
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
             if (!saved) {
                 const msg = newEntity.LatestResult?.CompleteMessage || 'Failed to create record.';
                 this.showError(msg);
@@ -1263,10 +1290,14 @@ export class KanbanViewRendererComponent
             this._records = [...this._records, createdRow];
             this.rebuildProjection();
         } catch (err) {
+            if (epoch !== this.entityEpoch) {
+                return;
+            }
             const msg = err instanceof Error ? err.message : 'Failed to create record.';
             this.showError(msg);
         } finally {
-            this.IsSavingMove = false;
+            this.activeMoveCount = Math.max(0, this.activeMoveCount - 1);
+            this.IsSavingMove = this.activeMoveCount > 0;
             this.Cdr.markForCheck();
         }
     }
