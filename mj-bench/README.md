@@ -58,3 +58,9 @@ mj test bench compare \
 - **Total Cost (USD):** Sum of target costs for the benchmark run.
 - **Value Score:** Intelligence Index normalized against `log10(1 + totalCostUsd * 10)`.
 - **Pareto Frontier:** Non-dominated entries maximizing `intelligenceIndex` while minimizing `totalCostUsd` receive `paretoOptimal: true` and `paretoRank: 1`.
+
+## Related Docs
+
+- **[Testing Framework Guide](../guides/testing-framework/README.md)** — End-to-end Testing & Evaluation Platform hub
+- **[Agent Evals & MJ Bench Guide](../guides/testing-framework/agent-evals-and-mj-bench.md)** — Worked driver examples, rubric authoring, matrix benchmarking, and release-cut gating
+- **[Workbench & UI Tour](../guides/testing-framework/workbench-and-ui.md)** — Tour of the `MJ Bench` leaderboard tab and Pareto Frontier widgets

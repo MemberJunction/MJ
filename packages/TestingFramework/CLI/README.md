@@ -2,6 +2,8 @@
 
 Command-line interface for the MemberJunction Testing Framework. Provides commands for running tests, managing suites, viewing history, comparing runs, generating reports, and validating configurations.
 
+> **Full Guide:** See the **[Testing Framework Guide](../../../guides/testing-framework/README.md)**, **[Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md)** (`mj test bench`), and **[Computer Use & Regression Testing](../../../guides/testing-framework/computer-use-and-regression-testing.md)** (`mj test regression`).
+
 ## Architecture
 
 ```mermaid

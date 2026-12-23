@@ -2,6 +2,8 @@
 
 Core test execution and evaluation engine for the MemberJunction Testing Framework. Provides the driver/oracle architecture for running tests, evaluating results with multiple oracle strategies, and recording outcomes.
 
+> **Full Guide:** See the **[Testing Framework Guide](../../../guides/testing-framework/README.md)**, **[Agent Evals & MJ Bench](../../../guides/testing-framework/agent-evals-and-mj-bench.md)**, and **[Plugin Architecture & Custom Drivers](../../../guides/testing-framework/plugin-architecture-and-custom-drivers.md)**.
+
 ## Architecture
 
 ```mermaid
