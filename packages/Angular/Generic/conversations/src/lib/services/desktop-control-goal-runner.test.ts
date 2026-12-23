@@ -959,4 +959,175 @@ describe('RunDesktopControlGoal', () => {
       vi.useRealTimers();
     }
   });
+
+  it('auto-relocates an off-display active window onto SharedDisplayBounds and re-snapshots without looping', async () => {
+    vi.useFakeTimers();
+    try {
+      const actionsSeen: string[] = [];
+      let windowRelocated = false;
+      const bridge: DesktopGoalBridge = {
+        GetState: vi.fn(async () => ({
+          ActiveLease: { Status: 'active' },
+          SharedDisplayBounds: { X: 1440, Y: 0, Width: 1920, Height: 1080 },
+        })),
+        ExecuteAction: vi.fn(async (payload: Record<string, unknown>) => {
+          const kind = String(payload['Kind'] ?? '');
+          actionsSeen.push(kind);
+          if (kind === 'snapshot') {
+            return {
+              Allowed: true,
+              Executed: true,
+              ScreenshotBase64: windowRelocated ? 'AFTER' : 'BEFORE',
+              SharedDisplayBounds: { X: 1440, Y: 0, Width: 1920, Height: 1080 },
+            };
+          }
+          if (kind === 'getActiveWindowInfo') {
+            return {
+              Allowed: true,
+              Executed: true,
+              ActiveWindow: {
+                AppName: 'System Settings',
+                WindowTitle: 'Desktop & Dock',
+                Bounds: windowRelocated
+                  ? { X: 2050, Y: 240, Width: 700, Height: 600 }
+                  : { X: 100, Y: 100, Width: 700, Height: 600 },
+              },
+            };
+          }
+          if (kind === 'moveActiveWindowToDisplay') {
+            windowRelocated = true;
+            return { Allowed: true, Executed: true, WindowMoved: true };
+          }
+          return { Allowed: true, Executed: true };
+        }),
+      };
+
+      const executeGql = vi.fn().mockResolvedValueOnce({
+        RunAIPrompt: {
+          success: true,
+          modelName: 'Gemini Helium',
+          parsedResult: JSON.stringify({ action: 'done', summary: 'Window is visible now.' }),
+        },
+      });
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Check System Settings',
+        Bridge: bridge,
+        Provider: { ExecuteGQL: executeGql },
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(true);
+      expect(actionsSeen.filter((k) => k === 'moveActiveWindowToDisplay')).toHaveLength(1);
+      expect(result.Steps.some((s) => s.includes('Auto-moved "System Settings" onto the shared display.'))).toBe(true);
+      const msgs = JSON.parse(String((executeGql.mock.calls[0][1] as Record<string, unknown>)['messages'])) as Array<{
+        content: Array<{ content: string }>;
+      }>;
+      expect(msgs[0].content[1].content).toContain('AFTER');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('triggers 1:1 zoom-crop recovery when a drag produces near-zero visual change and forwards set_element_value actions', async () => {
+    vi.useFakeTimers();
+    try {
+      const staticLuma = new Uint8Array(128 * 128).fill(80);
+      const renderZoomCrop = vi.fn(async (_raw: string, crop: { LogicalWidth: number; LogicalHeight: number }) => ({
+        Base64: 'ZOOMED',
+        MimeType: 'image/jpeg',
+        Crop: crop as never,
+      }));
+      const executedPayloads: Array<Record<string, unknown>> = [];
+      const bridge = createBridge('active');
+      const origExec = bridge.ExecuteAction;
+      bridge.ExecuteAction = vi.fn(async (payload: Record<string, unknown>) => {
+        if (payload['Kind'] === 'drag' || payload['Kind'] === 'setElementValue') {
+          executedPayloads.push(payload);
+        }
+        return origExec(payload);
+      });
+
+      const executeGql = vi
+        .fn()
+        // Round 1: drag misses the slider track (zero visual change)
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({
+              action: 'drag',
+              x: 400,
+              y: 292,
+              endX: 350,
+              endY: 292,
+              summary: 'Try dragging Size slider left.',
+            }),
+          },
+        })
+        // Round 2: in zoom-crop mode, planner switches to set_element_value
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({
+              action: 'set_element_value',
+              role: 'AXSlider',
+              name: 'Size',
+              value: 0.3,
+              normalized: true,
+              summary: 'Set Size slider directly to 30%.',
+            }),
+          },
+        })
+        // Round 3: done
+        .mockResolvedValueOnce({
+          RunAIPrompt: {
+            success: true,
+            modelName: 'Gemini Helium',
+            parsedResult: JSON.stringify({ action: 'done', summary: 'Updated Size slider.' }),
+          },
+        });
+
+      const promise = RunDesktopControlGoal({
+        Goal: 'Make the Dock smaller',
+        Bridge: bridge,
+        Provider: { ExecuteGQL: executeGql },
+        FrameProcessor: {
+          PrepareFrame: vi.fn(async (raw: string) => ({
+            Base64: raw,
+            MimeType: 'image/png',
+            Width: 1440,
+            Height: 900,
+            NaturalWidth: 1440,
+            NaturalHeight: 900,
+            LumaSample: { Width: 128, Height: 128, Pixels: staticLuma },
+          })),
+          RenderZoomCrop: renderZoomCrop,
+        },
+      });
+      await vi.runAllTimersAsync();
+      const result = await promise;
+
+      expect(result.Success).toBe(true);
+      expect(renderZoomCrop).toHaveBeenCalledTimes(1);
+      expect(executedPayloads[0]?.['Kind']).toBe('drag');
+      expect(executedPayloads[1]).toEqual({
+        Kind: 'setElementValue',
+        Role: 'AXSlider',
+        Name: 'Size',
+        Value: 0.3,
+        Normalized: true,
+      });
+      const round2Messages = JSON.parse(String((executeGql.mock.calls[1][1] as Record<string, unknown>)['messages'])) as Array<{
+        content: Array<{ content: string }>;
+      }>;
+      expect(round2Messages[0].content[0].content).toContain('ZOOMED 1:1 DETAIL VIEW');
+      expect(round2Messages[0].content[0].content).toContain('produced near-zero visual change');
+      expect(round2Messages[0].content[0].content).toContain('set_element_value');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

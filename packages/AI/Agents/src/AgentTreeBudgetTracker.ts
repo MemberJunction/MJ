@@ -138,7 +138,8 @@ export class AgentTreeBudgetTracker {
      * non-Sub-Agent `ParentRunID` child runs recorded in memory on the tree persistence coordinator
      * (for example, child agents launched by Actions with `parentRun`).
      *
-     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun`
+     * Sums `Prompt`, `Compaction`, and `Decision` steps from their attached `PromptRun` (or
+     * read-only `PromptRunSummary` when hydrated without full blobs, e.g., on checkpoint resume)
      * rollup columns, `Sub-Agent` steps from their `SubAgentRun` totals, and any additional
      * `extraChildRuns` whose `ChildRunID` is not already represented by a `Sub-Agent` step.
      */
@@ -159,23 +160,24 @@ export class AgentTreeBudgetTracker {
 
         if (run?.Steps) {
             for (const step of run.Steps) {
+                const promptMetrics = step.PromptRun ?? step.PromptRunSummary;
                 if (
                     (step.StepType === 'Prompt' || step.StepType === 'Compaction' || step.StepType === 'Decision') &&
-                    step.PromptRun
+                    promptMetrics
                 ) {
                     // Add tokens from prompt runs (rollup fields include any nested child prompt runs).
                     // A Decision step carries its own decision call's run — the Finish check, a single-state
                     // request, or one item of a forEachItemIn request — so each call is counted once.
-                    totalTokens += step.PromptRun.TokensUsedRollup || 0;
-                    promptTokens += step.PromptRun.TokensPromptRollup || 0;
-                    completionTokens += step.PromptRun.TokensCompletionRollup || 0;
-                    cacheReadTokens += step.PromptRun.TokensCacheReadRollup || 0;
-                    cacheWriteTokens += step.PromptRun.TokensCacheWriteRollup || 0;
-                    if (typeof step.PromptRun.TokensThinkingRollup === 'number') {
-                        thinkingTokens += step.PromptRun.TokensThinkingRollup;
+                    totalTokens += promptMetrics.TokensUsedRollup || 0;
+                    promptTokens += promptMetrics.TokensPromptRollup || 0;
+                    completionTokens += promptMetrics.TokensCompletionRollup || 0;
+                    cacheReadTokens += promptMetrics.TokensCacheReadRollup || 0;
+                    cacheWriteTokens += promptMetrics.TokensCacheWriteRollup || 0;
+                    if (typeof promptMetrics.TokensThinkingRollup === 'number') {
+                        thinkingTokens += promptMetrics.TokensThinkingRollup;
                         hasThinkingTokens = true;
                     }
-                    totalCost += step.PromptRun.TotalCost || 0;
+                    totalCost += promptMetrics.TotalCost || 0;
                 } else if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
                     // Add tokens from sub-agent runs (these should already be calculated recursively)
                     totalTokens += step.SubAgentRun.TotalTokensUsed || 0;

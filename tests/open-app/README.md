@@ -1,6 +1,6 @@
 # MJ Open App System - Test Suite
 
-Tests for the MJ Open App install/upgrade/remove system.
+Manual smoke and E2E scripts for the MJ Open App install/upgrade/remove system.
 
 ## Directory Structure
 
@@ -18,9 +18,6 @@ tests/open-app/
 │           ├── package.json
 │           ├── tsconfig.json
 │           └── src/index.ts
-├── test-manifest-validation.ts         # Zod schema validation tests
-├── test-dependency-resolver.ts         # Topological sort + circular detection
-├── test-version-checker.ts             # Semver range compatibility tests
 ├── test-cli-smoke.sh                   # CLI --help smoke tests
 └── test-e2e-install.sh                 # Full lifecycle E2E test
 ```
@@ -30,29 +27,25 @@ tests/open-app/
 ### Prerequisites
 
 - Node.js 18+
-- The `@memberjunction/mj-open-app-engine` package must be built:
+- Build `@memberjunction/open-app-engine` and `@memberjunction/cli`:
   ```bash
-  cd packages/MJOpenApp/Engine && npm run build
+  cd packages/OpenApp/Engine && pnpm run build
+  cd packages/MJCLI && pnpm run build
   ```
 
 ### Unit Tests (no database required)
 
+Unit tests for manifest validation, dependency resolution, version checking, and the install orchestrator live in `packages/OpenApp/Engine/src/__tests__/` (`manifest-validation.test.ts`, `dependency-resolver.test.ts`, `version-checker.test.ts`, and related suites) and run via Vitest:
+
 ```bash
-# Manifest schema validation
-npx tsx tests/open-app/test-manifest-validation.ts
-
-# Dependency resolver (topological sort, circular detection)
-npx tsx tests/open-app/test-dependency-resolver.ts
-
-# Version checker (semver compatibility)
-npx tsx tests/open-app/test-version-checker.ts
+cd packages/OpenApp/Engine && pnpm test
 ```
 
 ### CLI Smoke Test
 
-Requires the CLI to be built:
+Requires `@memberjunction/cli` (`packages/MJCLI`) to be built (or `mj` on `PATH`):
 ```bash
-cd packages/MJOpenApp/CLI && npm run build
+cd packages/MJCLI && pnpm run build
 bash tests/open-app/test-cli-smoke.sh
 ```
 
@@ -61,7 +54,7 @@ bash tests/open-app/test-cli-smoke.sh
 Full lifecycle test against a real database. Requires:
 1. Push the `sample-app-repo/` folder to a GitHub repository
 2. Configure `mj.config.cjs` with valid DB credentials
-3. Have a fresh MJ database with v4 migration applied
+3. Have a fresh MJ database with migrations applied
 
 ```bash
 bash tests/open-app/test-e2e-install.sh https://github.com/<your-org>/mj-sample-open-app

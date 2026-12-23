@@ -1,22 +1,21 @@
 name: New package npm gate
 
-# Blocks a PR that introduces a publishable @memberjunction/* package which does not yet
-# exist on npm with a trusted-publisher (OIDC) configuration.
+# Reports (non-blocking) when a PR introduces a publishable @memberjunction/* package
+# which does not yet exist on npm with a trusted-publisher (OIDC) configuration.
 #
-# WHY THIS WORKFLOW EXISTS: npm will not attach a trusted-publisher config to a package
-# that does not exist, and creating one requires an interactive 2FA challenge no CI token
-# may satisfy (bypass-2FA granular access tokens were barred from changing trusted-
-# publishing config on 2026-07-31). The setup is therefore irreducibly manual — but it
-# does not have to happen during a release. Before this gate, DEPLOYMENT.md Step 5 found
-# missing packages mid-release, putting a human 2FA prompt on the release critical path
-# and failing `publish.yml` partway through if it was skipped. This moves that discovery
-# to the PR that adds the package, where it blocks one PR instead of a release.
+# WHY THIS WORKFLOW IS NON-BLOCKING: npm will not attach a trusted-publisher config to
+# a package that does not exist, and creating one requires an interactive 2FA challenge
+# no CI token may satisfy (bypass-2FA granular access tokens were barred from changing
+# trusted-publishing config on 2026-07-31). Because seeding new npm packages belongs in
+# the release/build engineer's edge-cut build process rather than on every PR author or
+# automated PR, this PR check emits a `::warning::` annotation and a structured job
+# summary with the exact `.github/scripts/seed-new-npm-package.sh <pkg...>` command,
+# and exits 0.
+#
+# Release-cut workflows that want a hard failure can invoke the script with `--strict`.
 #
 # This does NOT replace `validate-npm-packages.sh`, which still checks all ~300 packages
-# at publish time. This gate checks only what the PR adds, so it costs a few seconds.
-#
-# Make this a required status check in branch protection, otherwise it reports but does
-# not block.
+# at publish time. This check inspects only what the PR adds, so it costs a few seconds.
 
 on:
   pull_request:
@@ -65,15 +64,17 @@ jobs:
           node .github/scripts/check-new-npm-packages.mjs \
             "${{ github.event.pull_request.base.sha }}" 2>&1 | tee /tmp/new-package-gate.log
 
-      # Surface the instructions in the PR's Checks summary so an author never has to
-      # expand a log to learn what to do.
-      - name: Publish result to job summary
+      # Surface the full command log in a collapsible section below the Markdown summary
+      # table written by check-new-npm-packages.mjs.
+      - name: Publish full log to job summary
         if: always()
         run: |
           {
-            echo '## New package npm gate'
+            echo '<details>'
+            echo '<summary>Full check log</summary>'
             echo ''
             echo '```'
-            cat /tmp/new-package-gate.log 2>/dev/null || echo 'The gate produced no output.'
+            cat /tmp/new-package-gate.log 2>/dev/null || echo 'The check produced no output.'
             echo '```'
+            echo '</details>'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -22,6 +22,7 @@ export * from './generic/baseRealtime';
 export * from './generic/realtimeUsage';
 export * from './generic/turnDetectionSettings';
 export * from './generic/modelConfiguration';
+export * from './generic/modelCostTiers';
 export * from './generic/transcriptContinuation';
 export * from './generic/realtimeDroppedInputReporter';
 export * from './generic/realtimeTurnDetection';

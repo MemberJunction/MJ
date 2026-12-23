@@ -23,8 +23,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Artifact Versions&Name=Configuration"
           },
           "sync": {
-            "lastModified": "2026-11-18T00:23:12.057Z",
-            "checksum": "097db7889d2fc9f4bcba8b1ab4d8f871ee4404fb5b429aa0d3f50ed216644f87"
+            "lastModified": "2026-12-22T19:05:09.679Z",
+            "checksum": "76714efc2d81299492e6675f57fcb9ec459f46c3ba61f1499c873df8f2da1771"
           }
         }
       ]

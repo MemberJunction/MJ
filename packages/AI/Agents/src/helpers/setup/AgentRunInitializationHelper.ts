@@ -37,6 +37,7 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
+import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
 
 /**
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
@@ -697,6 +698,7 @@ export class AgentRunInitializationHelper {
                 },
             };
         }
+        await HydratePromptRunSummaries(ctx.AgentRun, runProvider, params.contextUser);
         const initialStepStats = ctx.Hooks.CalculateTokenStats();
         ctx.CheckpointStepCostBaseline = initialStepStats.TotalCost;
         ctx.PriorNonStepCostUsd = Math.max(0, restored.PriorCumulativeCostUsd - ctx.CheckpointStepCostBaseline);
