@@ -7,6 +7,7 @@ import path, { join } from 'node:path';
 import { Writable } from 'node:stream';
 import { Config } from '@oclif/core';
 import { WORLD_MANIFEST_SCHEMA_VERSION, ValidateWorldManifest, type WorldManifest } from '@memberjunction/testing-engine';
+import { NormalizeAppSource, ParseGitHubUrl } from '@memberjunction/open-app-engine';
 import {
   ApplyEstateLayerOverrides,
   BuildBenchConfig,
@@ -61,6 +62,7 @@ const MULTI_LAYER_DAG: EstateDagConfig = {
       AppSlug: 'bizapps-orders',
       Layer: 2,
       DependsOn: ['bizapps-common'],
+      Repo: 'https://github.com/MemberJunction/bizapps-orders',
       HasNewCommitsSincePriorEdge: true,
       SuiteNames: ['bizapps-orders Integration Tests'],
       BenchmarkSuiteName: 'bizapps-orders Performance Benchmarks',
@@ -70,6 +72,7 @@ const MULTI_LAYER_DAG: EstateDagConfig = {
       AppSlug: 'bizapps-common',
       Layer: 1,
       DependsOn: ['core-mj'],
+      Repo: 'https://github.com/MemberJunction/bizapps-common',
       HasNewCommitsSincePriorEdge: false,
       SuiteNames: ['bizapps-common Integration Tests'],
       BenchmarkSuiteName: 'bizapps-common Performance Benchmarks',
@@ -87,6 +90,7 @@ const MULTI_LAYER_DAG: EstateDagConfig = {
       AppSlug: 'bizapps-billing',
       Layer: 2,
       DependsOn: ['bizapps-common'],
+      Repo: 'https://github.com/MemberJunction/bizapps-billing',
       HasNewCommitsSincePriorEdge: false,
       SuiteNames: ['bizapps-billing Integration Tests'],
       RegressionSuiteName: 'bizapps-billing Regression Suite',
@@ -1523,9 +1527,9 @@ describe('mj test estate-certify planner and runner', () => {
         SchemaVersion: 1,
         Layers: [
           { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
-          { AppSlug: 'bizapps-orders', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['orders-it'] },
-          { AppSlug: 'bizapps-billing', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['billing-it'] },
-          { AppSlug: 'bizapps-sales', Layer: 2, DependsOn: ['bizapps-orders', 'bizapps-billing'], SuiteNames: ['sales-it'] },
+          { AppSlug: 'bizapps-orders', Layer: 1, DependsOn: ['core-mj'], Repo: 'https://github.com/MemberJunction/bizapps-orders', SuiteNames: ['orders-it'] },
+          { AppSlug: 'bizapps-billing', Layer: 1, DependsOn: ['core-mj'], Repo: 'https://github.com/MemberJunction/bizapps-billing', SuiteNames: ['billing-it'] },
+          { AppSlug: 'bizapps-sales', Layer: 2, DependsOn: ['bizapps-orders', 'bizapps-billing'], Repo: 'https://github.com/MemberJunction/bizapps-sales', SuiteNames: ['sales-it'] },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -1700,7 +1704,7 @@ describe('mj test estate-certify planner and runner', () => {
         },
         GeneratedAt: '2026-12-22T12:00:00.000Z',
       }),
-    ).toThrow(/empty-app.*zero executable steps/);
+    ).toThrow(/empty-app.*zero verification steps/);
 
     // Drive the full CLI command with --repos-dir + --layer-overrides
     const seenSteps: Array<{ AppSlug: string; StepId: string; Cwd?: string }> = [];
@@ -1811,7 +1815,7 @@ describe('mj test estate-certify planner and runner', () => {
         SchemaVersion: 1,
         Layers: [
           { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
-          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['b-it'] },
+          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], Repo: 'https://github.com/MemberJunction/downstream-b', SuiteNames: ['b-it'] },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -1872,6 +1876,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'layer-b',
             Layer: 1,
             DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/layer-b',
             SuiteNames: ['b-it'],
             RegressionSuiteName: 'b-reg',
             WorldManifestPath: bPath,
@@ -1880,6 +1885,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'layer-c',
             Layer: 2,
             DependsOn: ['layer-b'],
+            Repo: 'https://github.com/MemberJunction/layer-c',
             WorldSeedScript: './seed-c.mjs',
             SuiteNames: ['c-it'],
             WorldManifestPath: cPath,
@@ -2003,7 +2009,7 @@ describe('mj test estate-certify planner and runner', () => {
         SchemaVersion: 1,
         Layers: [
           { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: corePath },
-          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['b-it'] },
+          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], Repo: 'https://github.com/MemberJunction/downstream-b', SuiteNames: ['b-it'] },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -2049,8 +2055,8 @@ describe('mj test estate-certify planner and runner', () => {
       Dag: {
         SchemaVersion: 1,
         Layers: [
-          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg' },
-          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg' },
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-a', SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg' },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-b', SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg' },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -2092,8 +2098,8 @@ describe('mj test estate-certify planner and runner', () => {
       Dag: {
         SchemaVersion: 1,
         Layers: [
-          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg', DbDatabase: 'mj_a' },
-          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg', DbDatabase: 'mj_b' },
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-a', SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg', DbDatabase: 'mj_a' },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-b', SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg', DbDatabase: 'mj_b' },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -2164,6 +2170,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'configured-app',
             Layer: 0,
             DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/configured-app',
             RepoDir: repoWithConfig,
             WorldSeedScript: './seed.mjs',
             SuiteNames: ['cfg-it'],
@@ -2174,6 +2181,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'external-app',
             Layer: 1,
             DependsOn: ['configured-app'],
+            Repo: 'https://github.com/MemberJunction/external-app',
             RepoDir: repoWithoutConfig,
             WorldSeedScript: './seed.mjs',
             SuiteNames: ['ext-it'],
@@ -2275,8 +2283,8 @@ describe('mj test estate-certify planner and runner', () => {
       Dag: {
         SchemaVersion: 1,
         Layers: [
-          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'] },
-          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'] },
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-a', SuiteNames: ['a-it'] },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-b', SuiteNames: ['b-it'] },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -2309,8 +2317,8 @@ describe('mj test estate-certify planner and runner', () => {
       Dag: {
         SchemaVersion: 1,
         Layers: [
-          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'] },
-          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], DbDatabase: 'mj_known' },
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-a', SuiteNames: ['a-it'] },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], Repo: 'https://github.com/MemberJunction/app-b', SuiteNames: ['b-it'], DbDatabase: 'mj_known' },
         ],
       },
       GeneratedAt: '2026-12-22T12:00:00.000Z',
@@ -2410,6 +2418,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'downstream-no-own-manifest',
             Layer: 1,
             DependsOn: ['core-mj'],
+            Repo: 'https://github.com/MemberJunction/downstream-no-own-manifest',
             RegressionSuiteName: 'downstream-ui',
           },
         ],
@@ -2833,6 +2842,7 @@ describe('mj test estate-certify planner and runner', () => {
             AppSlug: 'core-mj',
             Layer: 0,
             DependsOn: [],
+            SuiteNames: ['core-it'],
             WorldSeedScript: './seed.mjs',
             WorldManifestPath: seedOutPath,
           },
@@ -2938,5 +2948,544 @@ describe('mj test estate-certify planner and runner', () => {
     expect(failReceipt.OverallStatus).toBe('failed');
     expect(failReceipt.UsedLayerOverrides).toBe(true);
     expect(failReceipt.OverriddenLayers).toEqual(['core-mj']);
+  });
+
+  it('C2 F-1: fails closed when a selected layer has no verification step even with provisioning enabled', () => {
+    // Provisioning-only layer (no SuiteNames, no benchmark, no ui-regression)
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: false,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'prov-only-app',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/prov-only-app',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/prov-only-app.*zero verification steps/);
+
+    // Provisioning + world-seed only (still NOT a verification step)
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        SkipProvision: false,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'seed-only-app',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              Repo: 'https://github.com/MemberJunction/seed-only-app',
+              WorldSeedScript: './seed.mjs',
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/seed-only-app.*zero verification steps/);
+  });
+
+  it('C2 F-2: emits valid host-root app-install sources verified by NormalizeAppSource and rejects invalid sources at plan time', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c2-f2-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const siblingRepo = join(dir, 'sibling-app');
+    const inRootApp = join(hostRoot, 'openapps', 'local-app');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(siblingRepo, { recursive: true });
+    await mkdir(inRootApp, { recursive: true });
+    await writeFile(join(siblingRepo, 'mj.config.cjs'), 'module.exports = {};\n', 'utf8');
+    await writeFile(
+      join(siblingRepo, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-sibling-app',
+        repository: 'https://github.com/MemberJunction/mj-sibling-app',
+        certification: {
+          suiteNames: ['sibling-it'],
+          appInstallSource: 'https://github.com/MemberJunction/mj-sibling-app',
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(inRootApp, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-local-app',
+        certification: {
+          suiteNames: ['local-it'],
+        },
+      }),
+      'utf8',
+    );
+
+    const siblingDag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [siblingRepo] });
+    expect(siblingDag.Layers.find((l) => l.AppSlug === 'mj-sibling-app')?.AppInstallSource).toBe(
+      'https://github.com/MemberJunction/mj-sibling-app',
+    );
+
+    const siblingPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: siblingDag.Layers.map((l) =>
+          l.AppSlug === 'mj-sibling-app' ? { ...l, CurrentSha: TEST_SHA_B } : l,
+        ),
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const siblingInstall = siblingPlan.Layers
+      .find((l) => l.AppSlug === 'mj-sibling-app')!
+      .Steps.find((s) => s.Kind === 'app-install')!;
+    // ALWAYS runs from hostRoot (even though siblingRepo has its own mj.config.cjs!)
+    expect(siblingInstall.Cwd).toBe(path.resolve(hostRoot));
+    expect(siblingInstall.Args).toEqual([
+      'app',
+      'install',
+      'https://github.com/MemberJunction/mj-sibling-app',
+      '--ref',
+      TEST_SHA_B,
+      '--non-interactive',
+    ]);
+    expect(NormalizeAppSource(siblingInstall.Args[2], hostRoot)).toEqual({
+      Success: true,
+      Source: 'https://github.com/MemberJunction/mj-sibling-app',
+    });
+    expect(ParseGitHubUrl(siblingInstall.Args[2])).not.toBeNull();
+
+    // Sibling repo with no explicit appInstallSource still emits repository URL pinned with --ref <sha>
+    const noExplicitDag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [siblingRepo] });
+    const strippedLayers = noExplicitDag.Layers.map((l) =>
+      l.AppSlug === 'mj-sibling-app'
+        ? { ...l, AppInstallSource: undefined, CurrentSha: TEST_SHA_C }
+        : l,
+    );
+    const repoUrlPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: { SchemaVersion: 1, Layers: strippedLayers },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const repoUrlInstall = repoUrlPlan.Layers
+      .find((l) => l.AppSlug === 'mj-sibling-app')!
+      .Steps.find((s) => s.Kind === 'app-install')!;
+    expect(repoUrlInstall.Cwd).toBe(path.resolve(hostRoot));
+    expect(repoUrlInstall.Args).toEqual([
+      'app',
+      'install',
+      'https://github.com/MemberJunction/mj-sibling-app',
+      '--ref',
+      TEST_SHA_C,
+      '--non-interactive',
+    ]);
+    expect(NormalizeAppSource(repoUrlInstall.Args[2], hostRoot).Success).toBe(true);
+
+    // In-root workspace app emits file: locator accepted by NormalizeAppSource
+    const localDag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [inRootApp] });
+    const localPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: localDag,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const localInstall = localPlan.Layers
+      .find((l) => l.AppSlug === 'mj-local-app')!
+      .Steps.find((s) => s.Kind === 'app-install')!;
+    expect(localInstall.Cwd).toBe(path.resolve(hostRoot));
+    expect(localInstall.Args).toEqual(['app', 'install', 'file:openapps/local-app', '--non-interactive']);
+    expect(NormalizeAppSource(localInstall.Args[2], hostRoot)).toEqual({
+      Success: true,
+      Source: 'file:openapps/local-app',
+    });
+
+    // Rejects sibling folder outside hostRoot when explicitly given as AppInstallSource
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        HostRoot: hostRoot,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'outside-app',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              AppInstallSource: siblingRepo,
+              SuiteNames: ['outside-it'],
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/Invalid AppInstallSource.*outside the repository root/);
+
+    // Rejects bare AppSlug as AppInstallSource
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: TEST_SHA_A,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        HostRoot: hostRoot,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            {
+              AppSlug: 'bare-slug-app',
+              Layer: 1,
+              DependsOn: ['core-mj'],
+              AppInstallSource: 'bare-slug-app',
+              SuiteNames: ['bare-it'],
+            },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/Invalid AppInstallSource 'bare-slug-app'/);
+  });
+
+  it('C2 F-3: resolves MetadataDir, TestMetadataDirs, and MigrationsDir against layer RepoDir across discovery, overrides, and planner without mj.config.cjs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c2-f3-'));
+    tempDirs.push(dir);
+    const hostRoot = join(dir, 'host-mj');
+    const appNoConfig = join(dir, 'app-no-config');
+    const appMinimal = join(dir, 'app-minimal');
+    await mkdir(hostRoot, { recursive: true });
+    await mkdir(join(appNoConfig, 'custom-meta'), { recursive: true });
+    await mkdir(join(appNoConfig, 'test-meta'), { recursive: true });
+    await mkdir(join(appNoConfig, 'db', 'migrations'), { recursive: true });
+    await mkdir(appMinimal, { recursive: true });
+    await writeFile(
+      join(appNoConfig, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-app-no-config',
+        repository: 'https://github.com/MemberJunction/mj-app-no-config',
+        schema: { name: '__MyApp' },
+        certification: {
+          suiteNames: ['myapp-it'],
+          metadataDir: './custom-meta',
+          testMetadataDirs: ['./test-meta'],
+          migrationsDir: './db/migrations',
+        },
+      }),
+      'utf8',
+    );
+    await writeFile(
+      join(appMinimal, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-app-minimal',
+        repository: 'https://github.com/MemberJunction/mj-app-minimal',
+        certification: {
+          suiteNames: ['minimal-it'],
+        },
+      }),
+      'utf8',
+    );
+
+    const dag = await DiscoverOpenAppDagFromRepos({ RepoPaths: [appNoConfig, appMinimal] });
+    const appLayer = dag.Layers.find((l) => l.AppSlug === 'mj-app-no-config')!;
+    expect(appLayer.SchemaName).toBe('__MyApp');
+    expect(appLayer.MetadataDir).toBe(path.resolve(appNoConfig, 'custom-meta'));
+    expect(appLayer.TestMetadataDirs).toEqual([path.resolve(appNoConfig, 'test-meta')]);
+    expect(appLayer.MigrationsDir).toBe(path.resolve(appNoConfig, 'db/migrations'));
+
+    // Overrides also resolve relative paths against the layer's RepoDir
+    const overriddenDag = ApplyEstateLayerOverrides(dag, {
+      'mj-app-minimal': {
+        MetadataDir: './ovr-meta',
+        TestMetadataDirs: ['./ovr-test-meta'],
+        MigrationsDir: './ovr-migrations',
+        SchemaName: '__Minimal',
+      },
+    });
+    const ovrLayer = overriddenDag.Layers.find((l) => l.AppSlug === 'mj-app-minimal')!;
+    expect(ovrLayer.MetadataDir).toBe(path.resolve(appMinimal, 'ovr-meta'));
+    expect(ovrLayer.TestMetadataDirs).toEqual([path.resolve(appMinimal, 'ovr-test-meta')]);
+    expect(ovrLayer.MigrationsDir).toBe(path.resolve(appMinimal, 'ovr-migrations'));
+
+    // App without mj.config.cjs runs migrate/sync-push from hostRoot with absolute app paths and --schema
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: dag,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const appSteps = plan.Layers.find((l) => l.AppSlug === 'mj-app-no-config')!.Steps;
+    const migrateStep = appSteps.find((s) => s.Kind === 'migrate')!;
+    expect(migrateStep.Cwd).toBe(path.resolve(hostRoot));
+    expect(migrateStep.Args).toEqual([
+      'migrate',
+      '--schema',
+      '__MyApp',
+      '--dir',
+      path.resolve(appNoConfig, 'db/migrations'),
+    ]);
+    const primarySync = appSteps.find((s) => s.StepId === 'mj-app-no-config:mssql:sync-push')!;
+    expect(primarySync.Cwd).toBe(path.resolve(hostRoot));
+    expect(primarySync.Args).toEqual([
+      'sync',
+      'push',
+      '--dir',
+      path.resolve(appNoConfig, 'custom-meta'),
+      '--ci',
+    ]);
+    const testSync = appSteps.find((s) => s.StepId === 'mj-app-no-config:mssql:sync-push-test-1')!;
+    expect(testSync.Args).toEqual([
+      'sync',
+      'push',
+      '--dir',
+      path.resolve(appNoConfig, 'test-meta'),
+      '--ci',
+    ]);
+
+    // Minimal app with no MigrationsDir and no metadata/ folder must NOT emit bare core migrate or core metadata sync-push
+    const minimalSteps = plan.Layers.find((l) => l.AppSlug === 'mj-app-minimal')!.Steps;
+    expect(minimalSteps.some((s) => s.Kind === 'migrate')).toBe(false);
+    expect(minimalSteps.some((s) => s.Kind === 'sync-push')).toBe(false);
+    expect(minimalSteps.some((s) => s.Kind === 'app-install')).toBe(true);
+    expect(minimalSteps.some((s) => s.Kind === 'rls-reconcile')).toBe(true);
+
+    // Direct BuildEstateCertPlan call also resolves relative paths against layer.RepoDir
+    const directPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      HostRoot: hostRoot,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'mj-direct',
+            Layer: 0,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/mj-direct',
+            RepoDir: appNoConfig,
+            MigrationsDir: './db/migrations',
+            MetadataDir: './custom-meta',
+            TestMetadataDirs: ['./test-meta'],
+            SuiteNames: ['direct-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const directSteps = directPlan.Layers[0].Steps;
+    expect(directSteps.find((s) => s.Kind === 'migrate')!.Args).toEqual([
+      'migrate',
+      '--dir',
+      path.resolve(appNoConfig, 'db/migrations'),
+    ]);
+    expect(directSteps.find((s) => s.StepId === 'mj-direct:mssql:sync-push')!.Args).toEqual([
+      'sync',
+      'push',
+      '--dir',
+      path.resolve(appNoConfig, 'custom-meta'),
+      '--ci',
+    ]);
+    expect(directSteps.find((s) => s.StepId === 'mj-direct:mssql:sync-push-test-1')!.Args).toEqual([
+      'sync',
+      'push',
+      '--dir',
+      path.resolve(appNoConfig, 'test-meta'),
+      '--ci',
+    ]);
+  });
+
+  it('C2 F-4: DEFAULT_ESTATE_DAG syncs metadata-optional/integration-test before codegen and rls-reconcile', () => {
+    expect(DEFAULT_ESTATE_DAG.Layers[0].TestMetadataDirs).toContain('metadata-optional/integration-test');
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: DEFAULT_ESTATE_DAG,
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const steps = plan.Layers[0].Steps.filter((s) => s.Dialect === 'mssql');
+    const itMetaIdx = steps.findIndex(
+      (s) =>
+        s.Kind === 'sync-push' &&
+        s.Args.includes('metadata-optional/integration-test'),
+    );
+    const codegenIdx = steps.findIndex((s) => s.Kind === 'codegen');
+    const rlsIdx = steps.findIndex((s) => s.Kind === 'rls-reconcile');
+    expect(itMetaIdx).toBeGreaterThan(-1);
+    expect(steps[itMetaIdx].Args).toEqual([
+      'sync',
+      'push',
+      '--dir',
+      'metadata-optional/integration-test',
+      '--ci',
+    ]);
+    expect(itMetaIdx).toBeLessThan(codegenIdx);
+    expect(itMetaIdx).toBeLessThan(rlsIdx);
+  });
+
+  it('C2 F-5: rejects non-core layers without RepoDir on non-dry-run unless marked HostBacked with matching host HEAD SHA', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-c2-f5-'));
+    tempDirs.push(dir);
+    const cleanHostGit: GitRunner = (args) => (args[0] === 'rev-parse' ? TEST_SHA_A : '');
+
+    // 1) Non-core layer without RepoDir and without HostBacked fails even with a fabricated 40-hex CurrentSha
+    const unverifiedRes = VerifyLayerRepositories(
+      {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'ghost-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            CurrentSha: TEST_SHA_C,
+            SuiteNames: ['ghost-it'],
+          },
+        ],
+      },
+      undefined,
+      TEST_SHA_A,
+      true,
+      false,
+      cleanHostGit,
+    );
+    expect(unverifiedRes.ErrorMessage).toContain('ghost-app');
+    expect(unverifiedRes.ErrorMessage).toContain('HostBacked');
+    const ghostReceipt = unverifiedRes.FailedLayerReceipts.find((r) => r.AppSlug === 'ghost-app')!;
+    expect(ghostReceipt.Status).toBe('failed');
+    expect(ghostReceipt.CleanTree).toBe(false);
+
+    // Dry-run does NOT falsely stamp hostCleanTree onto an uninspected non-core layer
+    const dryUnverifiedRes = VerifyLayerRepositories(
+      {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          { AppSlug: 'ghost-app', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['ghost-it'] },
+        ],
+      },
+      undefined,
+      TEST_SHA_A,
+      true,
+      true,
+      cleanHostGit,
+    );
+    expect(dryUnverifiedRes.ErrorMessage).toBeUndefined();
+    expect(dryUnverifiedRes.Dag.Layers.find((l) => l.AppSlug === 'ghost-app')?.CleanTree).toBeUndefined();
+
+    // 2) HostBacked: true passes when CurrentSha equals host HEAD (or is omitted)
+    const hostBackedOk = VerifyLayerRepositories(
+      {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'embedded-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            HostBacked: true,
+            CurrentSha: TEST_SHA_A,
+            SuiteNames: ['embedded-it'],
+          },
+        ],
+      },
+      undefined,
+      TEST_SHA_A,
+      true,
+      false,
+      cleanHostGit,
+    );
+    expect(hostBackedOk.ErrorMessage).toBeUndefined();
+    const embeddedLayer = hostBackedOk.Dag.Layers.find((l) => l.AppSlug === 'embedded-app')!;
+    expect(embeddedLayer.CurrentSha).toBe(TEST_SHA_A);
+    expect(embeddedLayer.CleanTree).toBe(true);
+
+    // 3) HostBacked: true rejects mismatched 40-hex CurrentSha with a failed layer receipt naming the layer
+    const hostBackedMismatchDag = join(dir, 'host-backed-mismatch.json');
+    const hostBackedReceiptPath = join(dir, 'host-backed-mismatch-receipt.json');
+    await writeFile(
+      hostBackedMismatchDag,
+      JSON.stringify({
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          {
+            AppSlug: 'embedded-app',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            HostBacked: true,
+            CurrentSha: TEST_SHA_B,
+            SuiteNames: ['embedded-it'],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const config = await Config.load();
+    class MockHostCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return cleanHostGit;
+      }
+      protected override createStepRunner(): EstateStepRunner {
+        return async () => ({ Status: 'passed', DurationMs: 1 });
+      }
+    }
+    const mismatchCmd = new MockHostCmd(
+      ['--ref=HEAD', `--dag-config=${hostBackedMismatchDag}`, `--receipt-out=${hostBackedReceiptPath}`],
+      config,
+    );
+    vi.spyOn(mismatchCmd, 'log').mockImplementation(() => undefined);
+    vi.spyOn(mismatchCmd, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`EXIT_${code}`);
+    }) as never);
+    await expect(mismatchCmd.run()).rejects.toThrow('EXIT_1');
+    const mismatchReceipt = JSON.parse(await readFile(hostBackedReceiptPath, 'utf8'));
+    expect(mismatchReceipt.OverallStatus).toBe('failed');
+    expect(mismatchReceipt.VerificationError).toContain('embedded-app');
+    expect(mismatchReceipt.VerificationError).toContain(TEST_SHA_B);
+    expect(mismatchReceipt.VerificationError).toContain(TEST_SHA_A);
+    expect(mismatchReceipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'embedded-app')?.Status).toBe('failed');
   });
 });

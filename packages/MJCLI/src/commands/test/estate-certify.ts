@@ -151,7 +151,29 @@ export function VerifyLayerRepositories(
       continue;
     }
 
-    // Layer has no separate RepoDir (e.g. core-mj or host-backed layer)
+    // Layer has no separate RepoDir: only core-mj or layers explicitly marked HostBacked: true may inherit host HEAD/CleanTree
+    const isHostBacked = layer.AppSlug === 'core-mj' || layer.HostBacked === true;
+    if (!isHostBacked) {
+      if (layer.CurrentSha !== undefined && !FULL_GIT_SHA_PATTERN.test(layer.CurrentSha)) {
+        const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' is invalid (expected a 40-hex commit SHA).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha, false));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      if (!dryRun) {
+        const msg = `Layer '${layer.AppSlug}' has no RepoDir and is not marked HostBacked: true, so its HEAD SHA and working tree cannot be verified. Provide RepoDir for this layer (or set HostBacked: true if it lives in the host MJ repository).`;
+        failedReceipts.push(makeFailedVerificationLayerReceipt(layer, layer.CurrentSha ?? '', false));
+        firstError = firstError ?? msg;
+        continue;
+      }
+      verifiedBySlug.set(layer.AppSlug, {
+        ...layer,
+        CurrentSha: layer.CurrentSha ?? hostGitSha,
+        CleanTree: undefined,
+      });
+      continue;
+    }
+
     if (layer.CurrentSha !== undefined) {
       if (!FULL_GIT_SHA_PATTERN.test(layer.CurrentSha)) {
         const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' is invalid (expected a 40-hex commit SHA).`;
@@ -159,11 +181,7 @@ export function VerifyLayerRepositories(
         firstError = firstError ?? msg;
         continue;
       }
-      if (
-        layer.AppSlug === 'core-mj' &&
-        !dryRun &&
-        layer.CurrentSha.toLowerCase() !== hostGitSha.toLowerCase()
-      ) {
+      if (!dryRun && layer.CurrentSha.toLowerCase() !== hostGitSha.toLowerCase()) {
         const msg = `Layer '${layer.AppSlug}' explicit CurrentSha '${layer.CurrentSha}' does not match host HEAD '${hostGitSha}'.`;
         failedReceipts.push(makeFailedVerificationLayerReceipt(layer, hostGitSha, hostCleanTree));
         firstError = firstError ?? msg;

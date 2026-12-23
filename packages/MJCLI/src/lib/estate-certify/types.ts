@@ -35,8 +35,12 @@ export interface EstateLayerConfig {
   TestMetadataDirs?: string[];
   /** Optional OpenApp install source passed to `mj app install <source> --non-interactive` for layers with `AppSlug !== 'core-mj'`. */
   AppInstallSource?: string;
+  /** Optional target database schema passed to `mj migrate --schema <schema>` for OpenApp layers. */
+  SchemaName?: string;
   /** Optional migration directory passed to `mj migrate --dir <dir>`. */
   MigrationsDir?: string;
+  /** Explicit marker indicating a non-core layer lives inside the host MJ repository (verified against host HEAD and working tree). */
+  HostBacked?: boolean;
   /** Optional git tag of the prior edge release for change detection. */
   LastEdgeTag?: string;
   /** Optional resolved commit SHA for this layer. */

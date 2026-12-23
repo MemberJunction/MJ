@@ -33,6 +33,14 @@ export interface OpenAppCertificationConfig {
   LastEdgeTag?: string;
   /** Optional isolated database name (`DB_DATABASE`) enabling concurrent same-level DB execution. */
   DbDatabase?: string;
+  /** Optional relative or absolute primary metadata directory (resolved against repo root). */
+  MetadataDir?: string;
+  /** Optional additional test metadata directories (resolved against repo root). */
+  TestMetadataDirs?: string[];
+  /** Optional migration directory (resolved against repo root). */
+  MigrationsDir?: string;
+  /** Optional OpenApp install source passed to `mj app install`. */
+  AppInstallSource?: string;
   /** Optional per-step timeout override in milliseconds. */
   StepTimeoutMs?: number;
   /** Optional per-step kill grace override in milliseconds. */
@@ -45,6 +53,8 @@ export interface DiscoveredOpenAppManifest {
   AppSlug: string;
   /** Repository URL or slug (optional). */
   Repo?: string;
+  /** Target database schema declared in `mj-app.json` (`schema.name`). */
+  SchemaName?: string;
   /** Upstream OpenApp slugs parsed from `Object.keys(manifest.dependencies ?? {})`. */
   Dependencies: string[];
   /** Absolute directory path of the cloned repository. */
@@ -81,7 +91,9 @@ const ALLOWED_LAYER_OVERRIDE_KEYS: ReadonlySet<string> = new Set([
   'MetadataDir',
   'TestMetadataDirs',
   'AppInstallSource',
+  'SchemaName',
   'MigrationsDir',
+  'HostBacked',
   'LastEdgeTag',
   'CurrentSha',
   'HasNewCommitsSincePriorEdge',
@@ -188,6 +200,10 @@ function parseCertificationBlock(
   const regressionSuiteName = parseOptionalNonEmptyString(raw, 'regressionSuiteName', sourcePath);
   const lastEdgeTag = parseOptionalNonEmptyString(raw, 'lastEdgeTag', sourcePath);
   const dbDatabase = parseOptionalNonEmptyString(raw, 'dbDatabase', sourcePath);
+  const metadataDir = parseOptionalNonEmptyString(raw, 'metadataDir', sourcePath);
+  const testMetadataDirs = parseOptionalStringArray(raw, 'testMetadataDirs', sourcePath);
+  const migrationsDir = parseOptionalNonEmptyString(raw, 'migrationsDir', sourcePath);
+  const appInstallSource = parseOptionalNonEmptyString(raw, 'appInstallSource', sourcePath);
   const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'stepTimeoutMs', sourcePath);
   const killGraceMs = parseOptionalPositiveNumber(raw, 'killGraceMs', sourcePath);
   return {
@@ -198,6 +214,10 @@ function parseCertificationBlock(
     ...(regressionSuiteName ? { RegressionSuiteName: regressionSuiteName } : {}),
     ...(lastEdgeTag ? { LastEdgeTag: lastEdgeTag } : {}),
     ...(dbDatabase ? { DbDatabase: dbDatabase } : {}),
+    ...(metadataDir ? { MetadataDir: metadataDir } : {}),
+    ...(testMetadataDirs ? { TestMetadataDirs: testMetadataDirs } : {}),
+    ...(migrationsDir ? { MigrationsDir: migrationsDir } : {}),
+    ...(appInstallSource ? { AppInstallSource: appInstallSource } : {}),
     ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
     ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
   };
@@ -223,7 +243,9 @@ function parseLayerOverrideEntry(
   const metadataDir = parseOptionalNonEmptyString(raw, 'MetadataDir', sourcePath, sectionLabel, fieldPrefix);
   const testMetadataDirs = parseOptionalStringArray(raw, 'TestMetadataDirs', sourcePath, sectionLabel, fieldPrefix);
   const appInstallSource = parseOptionalNonEmptyString(raw, 'AppInstallSource', sourcePath, sectionLabel, fieldPrefix);
+  const schemaName = parseOptionalNonEmptyString(raw, 'SchemaName', sourcePath, sectionLabel, fieldPrefix);
   const migrationsDir = parseOptionalNonEmptyString(raw, 'MigrationsDir', sourcePath, sectionLabel, fieldPrefix);
+  const hostBacked = parseOptionalBoolean(raw, 'HostBacked', sourcePath, sectionLabel, fieldPrefix);
   const lastEdgeTag = parseOptionalNonEmptyString(raw, 'LastEdgeTag', sourcePath, sectionLabel, fieldPrefix);
   const currentSha = parseOptionalNonEmptyString(raw, 'CurrentSha', sourcePath, sectionLabel, fieldPrefix);
   const hasNewCommits = parseOptionalBoolean(raw, 'HasNewCommitsSincePriorEdge', sourcePath, sectionLabel, fieldPrefix);
@@ -241,7 +263,9 @@ function parseLayerOverrideEntry(
     ...(metadataDir !== undefined ? { MetadataDir: metadataDir } : {}),
     ...(testMetadataDirs !== undefined ? { TestMetadataDirs: testMetadataDirs } : {}),
     ...(appInstallSource !== undefined ? { AppInstallSource: appInstallSource } : {}),
+    ...(schemaName !== undefined ? { SchemaName: schemaName } : {}),
     ...(migrationsDir !== undefined ? { MigrationsDir: migrationsDir } : {}),
+    ...(hostBacked !== undefined ? { HostBacked: hostBacked } : {}),
     ...(lastEdgeTag !== undefined ? { LastEdgeTag: lastEdgeTag } : {}),
     ...(currentSha !== undefined ? { CurrentSha: currentSha } : {}),
     ...(hasNewCommits !== undefined ? { HasNewCommitsSincePriorEdge: hasNewCommits } : {}),
@@ -273,6 +297,15 @@ function mergeLayerWithOverride(
   const resolvedOverrideManifest = override.WorldManifestPath !== undefined
     ? resolvePathFromRepo(override.WorldManifestPath, effectiveRepoDir)
     : undefined;
+  const resolvedOverrideMetadataDir = override.MetadataDir !== undefined
+    ? resolvePathFromRepo(override.MetadataDir, effectiveRepoDir)
+    : undefined;
+  const resolvedOverrideTestMetadataDirs = override.TestMetadataDirs !== undefined
+    ? resolvePathsFromRepo(override.TestMetadataDirs, effectiveRepoDir)
+    : undefined;
+  const resolvedOverrideMigrationsDir = override.MigrationsDir !== undefined
+    ? resolvePathFromRepo(override.MigrationsDir, effectiveRepoDir)
+    : undefined;
   return {
     ...baseLayer,
     ...override,
@@ -280,6 +313,9 @@ function mergeLayerWithOverride(
     ...(effectiveRepoDir !== undefined ? { RepoDir: effectiveRepoDir } : {}),
     ...(resolvedOverrideSeed !== undefined ? { WorldSeedScript: resolvedOverrideSeed } : {}),
     ...(resolvedOverrideManifest !== undefined ? { WorldManifestPath: resolvedOverrideManifest } : {}),
+    ...(resolvedOverrideMetadataDir !== undefined ? { MetadataDir: resolvedOverrideMetadataDir } : {}),
+    ...(resolvedOverrideTestMetadataDirs !== undefined ? { TestMetadataDirs: resolvedOverrideTestMetadataDirs } : {}),
+    ...(resolvedOverrideMigrationsDir !== undefined ? { MigrationsDir: resolvedOverrideMigrationsDir } : {}),
   };
 }
 
@@ -324,6 +360,16 @@ function resolvePathFromRepo(rawPath: string | undefined, repoDir: string | unde
   return rawPath;
 }
 
+function resolvePathsFromRepo(
+  rawPaths: readonly string[] | undefined,
+  repoDir: string | undefined,
+): string[] | undefined {
+  if (!rawPaths) {
+    return undefined;
+  }
+  return rawPaths.map((rawPath) => resolvePathFromRepo(rawPath, repoDir) ?? rawPath);
+}
+
 /**
  * Parses raw `mj-app.json` JSON text into a {@link DiscoveredOpenAppManifest}.
  * Strictly expects `dependencies` (when present) to be an object map — never an array —
@@ -363,11 +409,15 @@ export function ParseOpenAppManifestJson(
   const repo = typeof parsed.repository === 'string' && parsed.repository.trim().length > 0
     ? parsed.repository.trim()
     : undefined;
+  const schemaName = isPlainObject(parsed.schema) && typeof parsed.schema.name === 'string' && parsed.schema.name.trim().length > 0
+    ? parsed.schema.name.trim()
+    : undefined;
   const certification = parseCertificationBlock(parsed.certification, sourcePath);
 
   return {
     AppSlug: parsed.name.trim(),
     Repo: repo,
+    ...(schemaName ? { SchemaName: schemaName } : {}),
     Dependencies: dependencies,
     RepoDir: repoDir ? path.resolve(repoDir) : undefined,
     ...(certification ? { Certification: certification } : {}),
@@ -441,14 +491,22 @@ export function BuildOpenAppDagFromManifests(
     const resolvedWorldManifest =
       resolvePathFromRepo(cert?.WorldManifestPath, manifest.RepoDir) ?? defaultWorldManifestPath;
     const resolvedSeedScript = resolvePathFromRepo(cert?.WorldSeedScript, manifest.RepoDir);
+    const resolvedMetadataDir = resolvePathFromRepo(cert?.MetadataDir, manifest.RepoDir);
+    const resolvedTestMetadataDirs = resolvePathsFromRepo(cert?.TestMetadataDirs, manifest.RepoDir);
+    const resolvedMigrationsDir = resolvePathFromRepo(cert?.MigrationsDir, manifest.RepoDir);
     const baseLayer: EstateLayerConfig = {
       AppSlug: manifest.AppSlug,
       Layer: 1,
       DependsOn: deps,
       ...(manifest.Repo ? { Repo: manifest.Repo } : {}),
+      ...(manifest.SchemaName ? { SchemaName: manifest.SchemaName } : {}),
       ...(manifest.RepoDir ? { RepoDir: path.resolve(manifest.RepoDir) } : {}),
       ...(cert?.SuiteNames ? { SuiteNames: [...cert.SuiteNames] } : {}),
       ...(resolvedSeedScript ? { WorldSeedScript: resolvedSeedScript } : {}),
+      ...(resolvedMetadataDir ? { MetadataDir: resolvedMetadataDir } : {}),
+      ...(resolvedTestMetadataDirs ? { TestMetadataDirs: resolvedTestMetadataDirs } : {}),
+      ...(resolvedMigrationsDir ? { MigrationsDir: resolvedMigrationsDir } : {}),
+      ...(cert?.AppInstallSource ? { AppInstallSource: cert.AppInstallSource } : {}),
       ...(cert?.BenchmarkSuiteName ? { BenchmarkSuiteName: cert.BenchmarkSuiteName } : {}),
       ...(cert?.RegressionSuiteName ? { RegressionSuiteName: cert.RegressionSuiteName } : {}),
       ...(cert?.LastEdgeTag ? { LastEdgeTag: cert.LastEdgeTag } : {}),

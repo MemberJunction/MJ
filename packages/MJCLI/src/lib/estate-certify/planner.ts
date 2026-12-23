@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { IsLocalAppLocator, NormalizeAppSource, ParseGitHubUrl } from '@memberjunction/open-app-engine';
 import { COMPOSE_FILE } from '../regression/docker-helpers.js';
 import type {
   EstateBenchConfig,
@@ -18,6 +19,7 @@ import type {
   EstateLayerReceipt,
   EstatePlannedLayer,
   EstatePlannedStep,
+  EstateStepKind,
   EstateTier,
 } from './types.js';
 
@@ -32,6 +34,11 @@ export const LTS_BENCH_RUNS = 3; // Locked LTS tier bench sample count
 export const FULL_GIT_SHA_PATTERN = /^[0-9a-fA-F]{40}$/;
 
 const VALID_DIALECTS: ReadonlySet<string> = new Set<EstateDialect>(['mssql', 'postgres']);
+const VERIFICATION_STEP_KINDS: ReadonlySet<EstateStepKind> = new Set<EstateStepKind>([
+  'integration-tests',
+  'benchmark',
+  'ui-regression',
+]);
 const SECRET_ENV_KEY_PATTERN = /PASSWORD|SECRET|TOKEN|KEY/i;
 const CORE_MJ_APP_SLUG = 'core-mj';
 const DEFAULT_METADATA_DIR = 'metadata';
@@ -64,6 +71,7 @@ export const DEFAULT_ESTATE_DAG: EstateDagConfig = {
       Layer: 0,
       DependsOn: [],
       Repo: 'MemberJunction/MJ',
+      TestMetadataDirs: ['metadata-optional/integration-test'],
       SuiteNames: ['Integration Tests — Deterministic'],
       RegressionSuiteName: 'MJ Explorer Regression Suite',
     },
@@ -298,11 +306,67 @@ function formatCommandPreview(command: string, args: readonly string[]): string 
 
 interface ProvisioningStepOptions {
   Layer: EstateLayerConfig;
+  LayerSha: string;
+  HostRoot: string;
   Dialect: EstateDialect;
   TimeoutMs: number;
   KillGraceField: { KillGraceMs?: number };
   CwdField: { Cwd: string };
   DialectEnv: Record<string, string>;
+}
+
+function resolvePathFromLayerRepo(rawPath: string, repoDir: string | undefined): string {
+  if (repoDir && !path.isAbsolute(rawPath)) {
+    return path.resolve(repoDir, rawPath);
+  }
+  return rawPath;
+}
+
+function resolveAppInstallArgs(
+  layer: EstateLayerConfig,
+  layerSha: string,
+  hostRoot: string,
+): string[] {
+  const withOptionalRef = (url: string): string[] =>
+    layerSha.trim().length > 0
+      ? ['app', 'install', url, '--ref', layerSha, '--non-interactive']
+      : ['app', 'install', url, '--non-interactive'];
+
+  if (layer.AppInstallSource !== undefined) {
+    const normalized = NormalizeAppSource(layer.AppInstallSource, hostRoot);
+    if ('ErrorMessage' in normalized) {
+      throw new Error(
+        `Invalid AppInstallSource '${layer.AppInstallSource}' for estate DAG layer '${layer.AppSlug}': ${normalized.ErrorMessage}`,
+      );
+    }
+    if (IsLocalAppLocator(normalized.Source)) {
+      return ['app', 'install', layer.AppInstallSource, '--non-interactive'];
+    }
+    if (ParseGitHubUrl(normalized.Source)) {
+      return withOptionalRef(normalized.Source);
+    }
+    throw new Error(
+      `Invalid AppInstallSource '${layer.AppInstallSource}' for estate DAG layer '${layer.AppSlug}'. ` +
+      `Expected a GitHub repository URL or a local folder inside host root '${hostRoot}'.`,
+    );
+  }
+
+  if (layer.RepoDir) {
+    const normalized = NormalizeAppSource(layer.RepoDir, hostRoot);
+    if (!('ErrorMessage' in normalized) && IsLocalAppLocator(normalized.Source)) {
+      return ['app', 'install', normalized.Source, '--non-interactive'];
+    }
+  }
+
+  if (layer.Repo && ParseGitHubUrl(layer.Repo)) {
+    return withOptionalRef(layer.Repo);
+  }
+
+  throw new Error(
+    `Estate DAG layer '${layer.AppSlug}' has no valid app-install source for host root '${hostRoot}'. ` +
+    `Provide AppInstallSource (or mj-app.json certification.appInstallSource), a GitHub repository URL in Repo/repository, ` +
+    `or place the app folder inside '${hostRoot}'.`,
+  );
 }
 
 function buildMjPlannedStep(
@@ -329,32 +393,46 @@ function buildMjPlannedStep(
 }
 
 function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedStep[] {
-  const { Layer: layer, Dialect: dialect } = opts;
+  const { Layer: layer, Dialect: dialect, HostRoot: hostRoot, LayerSha: layerSha } = opts;
+  const isCore = layer.AppSlug === CORE_MJ_APP_SLUG;
   const steps: EstatePlannedStep[] = [];
 
-  // 1. migrate (per-dialect)
-  const migrateArgs = layer.MigrationsDir
-    ? ['migrate', '--dir', layer.MigrationsDir]
-    : ['migrate'];
-  steps.push(buildMjPlannedStep(`${layer.AppSlug}:${dialect}:migrate`, 'migrate', migrateArgs, opts));
+  // 1. migrate (per-dialect; app layers without MigrationsDir rely on app-install so they never re-run core migrations)
+  if (isCore || layer.MigrationsDir) {
+    const migrateArgs: string[] = ['migrate'];
+    if (!isCore && layer.SchemaName) {
+      migrateArgs.push('--schema', layer.SchemaName);
+    }
+    if (layer.MigrationsDir) {
+      migrateArgs.push('--dir', resolvePathFromLayerRepo(layer.MigrationsDir, layer.RepoDir));
+    }
+    steps.push(buildMjPlannedStep(`${layer.AppSlug}:${dialect}:migrate`, 'migrate', migrateArgs, opts));
+  }
 
-  // 2. sync-push (primary metadata dir + optional test metadata dirs)
-  const metadataDir = layer.MetadataDir ?? DEFAULT_METADATA_DIR;
-  steps.push(
-    buildMjPlannedStep(
-      `${layer.AppSlug}:${dialect}:sync-push`,
-      'sync-push',
-      ['sync', 'push', '--dir', metadataDir, '--ci'],
-      opts,
-    ),
-  );
+  // 2. sync-push (primary metadata dir + optional test metadata dirs, resolved against layer.RepoDir when set)
+  const shouldPushPrimaryMetadata = isCore
+    || layer.MetadataDir !== undefined
+    || (layer.RepoDir !== undefined && existsSync(path.join(layer.RepoDir, DEFAULT_METADATA_DIR)));
+  if (shouldPushPrimaryMetadata) {
+    const rawMetadataDir = layer.MetadataDir ?? DEFAULT_METADATA_DIR;
+    const metadataDir = resolvePathFromLayerRepo(rawMetadataDir, layer.RepoDir);
+    steps.push(
+      buildMjPlannedStep(
+        `${layer.AppSlug}:${dialect}:sync-push`,
+        'sync-push',
+        ['sync', 'push', '--dir', metadataDir, '--ci'],
+        opts,
+      ),
+    );
+  }
   const testMetadataDirs = layer.TestMetadataDirs ?? [];
   for (let i = 0; i < testMetadataDirs.length; i += 1) {
+    const resolvedTestDir = resolvePathFromLayerRepo(testMetadataDirs[i], layer.RepoDir);
     steps.push(
       buildMjPlannedStep(
         `${layer.AppSlug}:${dialect}:sync-push-test-${i + 1}`,
         'sync-push',
-        ['sync', 'push', '--dir', testMetadataDirs[i], '--ci'],
+        ['sync', 'push', '--dir', resolvedTestDir, '--ci'],
         opts,
       ),
     );
@@ -365,15 +443,19 @@ function buildProvisioningSteps(opts: ProvisioningStepOptions): EstatePlannedSte
     buildMjPlannedStep(`${layer.AppSlug}:${dialect}:codegen`, 'codegen', ['codegen', '--skipfiles'], opts),
   );
 
-  // 4. app-install (OpenApp / BizApp layers only)
-  if (layer.AppSlug !== CORE_MJ_APP_SLUG) {
-    const installSource = layer.AppInstallSource ?? layer.RepoDir ?? layer.Repo ?? layer.AppSlug;
+  // 4. app-install (OpenApp / BizApp layers only; ALWAYS runs from hostRoot)
+  if (!isCore) {
+    const installArgs = resolveAppInstallArgs(layer, layerSha, hostRoot);
+    const appInstallOpts: ProvisioningStepOptions = {
+      ...opts,
+      CwdField: { Cwd: hostRoot },
+    };
     steps.push(
       buildMjPlannedStep(
         `${layer.AppSlug}:${dialect}:app-install`,
         'app-install',
-        ['app', 'install', installSource, '--non-interactive'],
-        opts,
+        installArgs,
+        appInstallOpts,
       ),
     );
   }
@@ -407,6 +489,7 @@ function buildDialectDbEnv(
 
 function buildLayerSteps(
   layer: EstateLayerConfig,
+  layerSha: string,
   dialects: readonly EstateDialect[],
   benchConfig: EstateBenchConfig,
   tier: EstateTier,
@@ -459,6 +542,8 @@ function buildLayerSteps(
     };
     const stepOpts: ProvisioningStepOptions = {
       Layer: layer,
+      LayerSha: layerSha,
+      HostRoot: hostRoot,
       Dialect: dialect,
       TimeoutMs: timeoutMs,
       KillGraceField: killGraceField,
@@ -624,8 +709,10 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     const hasChanges = input.HasNewCommitsResolver
       ? input.HasNewCommitsResolver(layer)
       : (layer.HasNewCommitsSincePriorEdge ?? true);
+    const layerSha = layer.CurrentSha ?? input.GitSha;
     const steps = buildLayerSteps(
       layer,
+      layerSha,
       input.Dialects,
       benchConfig,
       input.Tier,
@@ -636,10 +723,12 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
       input.Dag.DefaultKillGraceMs,
     );
-    if (steps.length === 0) {
+    if (!steps.some((step) => VERIFICATION_STEP_KINDS.has(step.Kind))) {
       throw new Error(
-        `Estate DAG layer '${layer.AppSlug}' planned zero executable steps. ` +
-        `Declare SuiteNames, WorldSeedScript, BenchmarkSuiteName (with --bench), or RegressionSuiteName ` +
+        `Estate DAG layer '${layer.AppSlug}' planned zero verification steps ` +
+        `(expected at least one of: integration-tests, benchmark with --bench, or ui-regression). ` +
+        `Provisioning and world-seed steps do not satisfy certification. ` +
+        `Declare SuiteNames, BenchmarkSuiteName (with --bench), or RegressionSuiteName ` +
         `(via mj-app.json certification, --dag-config, or --layer-overrides).`,
       );
     }
@@ -647,7 +736,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       AppSlug: layer.AppSlug,
       Layer: levelIndex,
       DependsOn: [...layer.DependsOn],
-      GitSha: layer.CurrentSha ?? input.GitSha,
+      GitSha: layerSha,
       ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
       HasNewCommitsSincePriorEdge: hasChanges,
       ReleaseAction: hasChanges ? 'release' : 'skip-release',
