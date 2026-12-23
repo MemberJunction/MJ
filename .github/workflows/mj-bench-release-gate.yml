@@ -50,6 +50,13 @@ jobs:
     name: Run MJ Bench Matrix & Enforce Regression Gate
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      # Turbo remote cache — push/dispatch only (this workflow never triggers on pull_request,
+      # and the guard keeps credentials off PR runs defensively if one is ever added).
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
 
     steps:
       - name: Checkout repository
@@ -64,7 +71,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: 'pnpm'
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
