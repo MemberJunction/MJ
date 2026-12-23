@@ -1317,6 +1317,68 @@ describe('RedisLocalStorageProvider', () => {
                 expect(clients[1].subscribe).toHaveBeenCalledWith('mj:__pubsub__');
                 await p.Disconnect();
             });
+
+            it('keeps a concurrent subscriber routable when an existing subscriber unsubscribes at any point of its subscribe', async () => {
+                const delivered: boolean[] = [];
+                // One microtask later each round, so every await inside the second subscribe is hit.
+                for (let microtasks = 0; microtasks < 7; microtasks++) {
+                    const p = new RedisLocalStorageProvider({ enablePubSub: true, enableLogging: false, keyPrefix: 'mj' });
+                    const handlerA = vi.fn();
+                    const handlerB = vi.fn();
+                    const unsubA = await p.SubscribeToChannel('race-chan', handlerA);
+
+                    const subB = p.SubscribeToChannel('race-chan', handlerB);
+                    for (let i = 0; i < microtasks; i++) await Promise.resolve();
+                    unsubA();
+                    await subB;
+
+                    subscriberOf(p)._simulateMessage('mj:race-chan', 'message');
+                    expect(handlerA).not.toHaveBeenCalled();
+                    delivered.push(handlerB.mock.calls.length === 1);
+                    await p.Disconnect();
+                }
+                expect(delivered).toEqual(Array(7).fill(true));
+            });
+
+            it('re-subscribes when a shared pending handler set is detached before a concurrent subscriber resumes', async () => {
+                const p = new RedisLocalStorageProvider({
+                    enablePubSub: true,
+                    enableLogging: false,
+                    keyPrefix: 'mj',
+                });
+                await p.SubscribeToChannel('warm-up', vi.fn());
+                const subscriber = subscriberOf(p);
+
+                const handlerA = vi.fn();
+                const handlerB = vi.fn();
+                const unsubA = await p.SubscribeToChannel('pending-race', handlerA);
+                const detachedSet = (p as unknown as { _channelHandlers: Map<string, Set<unknown>> })
+                    ._channelHandlers.get('mj:pending-race')!;
+
+                // Simulate Caller B waking from an in-flight channelHandlersFor() after Caller A unsubscribed and detached the set.
+                const internals = p as unknown as { channelHandlersFor: (ch: string) => Promise<Set<unknown>> };
+                const origChannelHandlersFor = internals.channelHandlersFor.bind(p);
+                let firstCall = true;
+                internals.channelHandlersFor = (ch: string) => {
+                    if (firstCall && ch === 'mj:pending-race') {
+                        firstCall = false;
+                        return Promise.resolve(detachedSet);
+                    }
+                    return origChannelHandlersFor(ch);
+                };
+
+                unsubA();
+                const unsubB = await p.SubscribeToChannel('pending-race', handlerB);
+
+                subscriber._simulateMessage('mj:pending-race', 'after-pending-race');
+
+                expect(handlerA).not.toHaveBeenCalled();
+                expect(handlerB).toHaveBeenCalledWith('after-pending-race');
+                const subscribes = subscriber.subscribe.mock.calls.filter((c: unknown[]) => c[0] === 'mj:pending-race');
+                expect(subscribes).toHaveLength(2);
+                unsubB();
+                await p.Disconnect();
+            });
         });
 
         it('contains a rejected promise from an async handler and logs it', async () => {
@@ -1660,6 +1722,59 @@ describe('RedisLocalStorageProvider', () => {
             finishWork();
 
             await expect(held).resolves.toBe('wrote');
+        });
+
+        it('rejects with KeyLockLostError and stops renewing when RENEW_LOCK_SCRIPT returns 0', async () => {
+            const client = provider.Client as unknown as {
+                get: ReturnType<typeof vi.fn>;
+                eval: ReturnType<typeof vi.fn>;
+            };
+            // Renewal returns 0 (lock expired or owned by another process), then post-work GET fails.
+            client.eval.mockResolvedValue(0);
+
+            let finishWork!: () => void;
+            const working = new Promise<void>(resolve => { finishWork = resolve; });
+            const held = provider.WithKeyLock('slot', 'RunViewCache', async () => { await working; return 'wrote'; });
+
+            await vi.advanceTimersByTimeAsync(0);     // lock acquired at t=0
+            await vi.advanceTimersByTimeAsync(3_000); // first renewal fires, Redis returns 0
+            const evalCallsAfterLoss = client.eval.mock.calls.length;
+            await vi.advanceTimersByTimeAsync(6_000); // renewal interval must have been cleared
+            expect(client.eval.mock.calls.length).toBe(evalCallsAfterLoss);
+
+            client.get.mockRejectedValue(new Error('Connection is closed'));
+            finishWork();
+
+            await expect(held).rejects.toBeInstanceOf(KeyLockLostError);
+        });
+
+        it('stamps confirmedAt with pre-RTT send time rather than reply arrival time', async () => {
+            const client = provider.Client as unknown as {
+                get: ReturnType<typeof vi.fn>;
+                eval: ReturnType<typeof vi.fn>;
+            };
+            let resolveRenew!: (val: number) => void;
+            client.eval.mockImplementationOnce(() => new Promise<number>(resolve => { resolveRenew = resolve; }));
+
+            let finishWork!: () => void;
+            const working = new Promise<void>(resolve => { finishWork = resolve; });
+            const held = provider.WithKeyLock('slot', 'RunViewCache', async () => { await working; return 'wrote'; });
+
+            await vi.advanceTimersByTimeAsync(0);     // acquired at t=0
+            await vi.advanceTimersByTimeAsync(3_000); // renewal sent at sentAt=3_000
+
+            // Renewal stalls for 9s and only resolves at t=12_000; subsequent renewals fail
+            client.eval.mockRejectedValue(new Error('Connection is closed'));
+            await vi.advanceTimersByTimeAsync(9_000); // now t=12_000
+            resolveRenew(1);
+            await Promise.resolve();
+
+            // Advance 2s more to t=14_000: >10s since sentAt (3_000), but only 2s since arrival (12_000)
+            await vi.advanceTimersByTimeAsync(2_000);
+            client.get.mockRejectedValue(new Error('Connection is closed'));
+            finishWork();
+
+            await expect(held).rejects.toBeInstanceOf(KeyLockLostError);
         });
     });
 

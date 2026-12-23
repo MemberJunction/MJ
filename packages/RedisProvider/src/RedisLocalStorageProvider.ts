@@ -2206,29 +2206,39 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             throw new KeyLockTimeoutError(lockKey, 0, 'Redis is unreachable, so the lock was not attempted');
         }
         const token = randomUUID();
-        await this.acquireLock(lockKey, token);
-        // Work longer than the TTL used to lose the lock silently: it expired, another process took
-        // it, and both wrote — the very lost update this lock exists to prevent. The lock is now
-        // extended while the work runs, and a lock that was lost anyway (a stalled renewal, a
-        // failover) is reported rather than ignored.
+        let confirmedAt = await this.acquireLock(lockKey, token);
+        let lockLost = false;
         const renewUntil = Date.now() + KEY_LOCK_MAX_HOLD_MS;
-        // When the lock was last known to be ours. Every successful renewal moves it forward; it is
-        // what the post-work check falls back on when Redis cannot be read at all.
-        let confirmedAt = Date.now();
         const renewal = setInterval(() => {
+            if (lockLost) {
+                clearInterval(renewal);
+                return;
+            }
             if (Date.now() >= renewUntil) {
                 clearInterval(renewal);
                 LogError(`Redis key lock "${lockKey}" has been held for ${KEY_LOCK_MAX_HOLD_MS} ms; no longer renewing it, so it expires on its own and other processes can proceed. The work holding it is hung.`);
                 return;
             }
-            this.renewLock(lockKey, token).then(() => { confirmedAt = Date.now(); }).catch(() => undefined);
+            const sentAt = Date.now();
+            this.renewLock(lockKey, token)
+                .then((renewed) => {
+                    if (renewed) {
+                        if (!lockLost && sentAt > confirmedAt) {
+                            confirmedAt = sentAt;
+                        }
+                    } else {
+                        lockLost = true;
+                        clearInterval(renewal);
+                    }
+                })
+                .catch(() => undefined);
         }, KEY_LOCK_RENEW_MS);
         if (typeof renewal === 'object' && renewal !== null && 'unref' in renewal) {
             (renewal as { unref(): void }).unref();
         }
         try {
             const result = await work();
-            if (!(await this.stillHoldsLock(lockKey, token, confirmedAt))) {
+            if (lockLost || !(await this.stillHoldsLock(lockKey, token, confirmedAt))) {
                 throw new KeyLockLostError(lockKey);
             }
             return result;
@@ -2238,9 +2248,10 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
     }
 
-    /** Extends this holder's lock. @internal */
-    private async renewLock(lockKey: string, token: string): Promise<void> {
-        await this._client.eval(RENEW_LOCK_SCRIPT, 1, lockKey, token, String(KEY_LOCK_TTL_MS));
+    /** Extends this holder's lock and returns whether the lock is still owned by this token. @internal */
+    private async renewLock(lockKey: string, token: string): Promise<boolean> {
+        const extended = await this._client.eval(RENEW_LOCK_SCRIPT, 1, lockKey, token, String(KEY_LOCK_TTL_MS));
+        return Number(extended) === 1;
     }
 
     /**
@@ -2317,12 +2328,13 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         return `${this._keyPrefix}:__lease__:${name}`;
     }
 
-    /** @internal */
-    private async acquireLock(lockKey: string, token: string): Promise<void> {
+    /** Acquires the lock and returns the pre-RTT timestamp of the successful SET command. @internal */
+    private async acquireLock(lockKey: string, token: string): Promise<number> {
         const deadline = Date.now() + KEY_LOCK_WAIT_MS;
         for (;;) {
+            const sentAt = Date.now();
             if ((await this._client.set(lockKey, token, 'PX', KEY_LOCK_TTL_MS, 'NX')) === 'OK') {
-                return;
+                return sentAt;
             }
             if (Date.now() >= deadline) {
                 throw new KeyLockTimeoutError(lockKey, KEY_LOCK_WAIT_MS);
@@ -3498,10 +3510,21 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
         }
 
         await this.StartListening();
-        const handlers = await this.channelHandlersFor(fullChannel);
-        handlers.add(handler);
-
-        return () => this.removeChannelHandler(fullChannel, handlers, handler);
+        for (;;) {
+            const existing = this._channelHandlers.get(fullChannel);
+            if (existing) {
+                existing.add(handler);
+                return () => this.removeChannelHandler(fullChannel, existing, handler);
+            }
+            const handlers = await this.channelHandlersFor(fullChannel);
+            if (this._channelHandlers.get(fullChannel) === handlers) {
+                handlers.add(handler);
+                return () => this.removeChannelHandler(fullChannel, handlers, handler);
+            }
+            if (this.shouldFailFast) {
+                throw new Error(`Redis is unreachable; cannot subscribe to "${channel}" until it reconnects`);
+            }
+        }
     }
 
     /** Whether the provider was created with `enablePubSub`. When false, the channel methods do nothing. */
@@ -3526,7 +3549,9 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
             return pending;
         }
         const subscribing = this.subscribeChannel(fullChannel).finally(() => {
-            this._pendingChannelSubscribes.delete(fullChannel);
+            if (this._pendingChannelSubscribes.get(fullChannel) === subscribing) {
+                this._pendingChannelSubscribes.delete(fullChannel);
+            }
         });
         this._pendingChannelSubscribes.set(fullChannel, subscribing);
         return subscribing;
@@ -3541,10 +3566,14 @@ export class RedisLocalStorageProvider implements ILocalStorageProvider {
      * with nothing surfaced.
      */
     private async subscribeChannel(fullChannel: string): Promise<Set<ChannelMessageHandler>> {
-        if (!this._subscriber) {
+        const subscriber = this._subscriber;
+        if (!subscriber) {
             throw new Error(`Redis pub/sub: cannot subscribe to "${fullChannel}" — the subscriber is not running`);
         }
-        await this._subscriber.subscribe(fullChannel);
+        await subscriber.subscribe(fullChannel);
+        if (this._subscriber !== subscriber) {
+            throw new Error(`Redis pub/sub: cannot subscribe to "${fullChannel}" — the subscriber is not running`);
+        }
         const handlers = new Set<ChannelMessageHandler>();
         this._channelHandlers.set(fullChannel, handlers);
         if (this._enableLogging) {

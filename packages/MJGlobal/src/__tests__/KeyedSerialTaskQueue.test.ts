@@ -295,4 +295,90 @@ describe('KeyedSerialTaskQueue', () => {
             expect(order).toEqual(['free', 'gated']);
         });
     });
+
+    describe('callback error resilience and Flush epoch isolation', () => {
+        it('never rejects Enqueue, Settled, or Flush when opts.isOk throws, and keeps per-key/after ordering', async () => {
+            const errors: unknown[] = [];
+            const q = new KeyedSerialTaskQueue({ onError: (e) => errors.push(e) });
+            const keyA = {};
+            const keyB = {};
+            const events: string[] = [];
+
+            const first = q.Enqueue(keyA, async () => 'val', {
+                label: 'bad-isOk',
+                isOk: () => { throw new Error('isOk exploded'); },
+            });
+            let releaseSlowB!: () => void;
+            const slowB = new Promise<void>((r) => { releaseSlowB = r; });
+            void q.Enqueue(keyB, async () => {
+                events.push('b1-start');
+                await slowB;
+                events.push('b1-end');
+            });
+            void q.Enqueue(keyB, async () => {
+                events.push('b2-start');
+            }, { after: keyA });
+
+            await expect(first).resolves.toBeUndefined();
+            await expect(q.Settled(keyA)).resolves.toBeUndefined();
+            await delay(10);
+            expect(events).toEqual(['b1-start']);
+
+            releaseSlowB();
+            const res = await q.Flush();
+            expect(res).toEqual({ failures: 1, rejections: 1 });
+            expect(events).toEqual(['b1-start', 'b1-end', 'b2-start']);
+            expect(errors).toHaveLength(1);
+            expect((errors[0] as Error).message).toBe('isOk exploded');
+        });
+
+        it('never rejects Flush or breaks { after } serialization when onError throws', async () => {
+            const q = new KeyedSerialTaskQueue({
+                onError: () => { throw new Error('onError exploded'); },
+            });
+            const keyA = {};
+            const keyB = {};
+            const events: string[] = [];
+
+            let releaseSlowB!: () => void;
+            const slowB = new Promise<void>((r) => { releaseSlowB = r; });
+
+            void q.Enqueue(keyA, async () => { throw new Error('task failed'); }, { label: 'failing-a' });
+            void q.Enqueue(keyB, async () => {
+                events.push('b1-start');
+                await slowB;
+                events.push('b1-end');
+            });
+            void q.Enqueue(keyB, async () => {
+                events.push('b2-start');
+            }, { after: keyA });
+
+            await delay(10);
+            expect(events).toEqual(['b1-start']);
+
+            releaseSlowB();
+            await expect(q.Flush()).resolves.toEqual({ failures: 1, rejections: 1 });
+            expect(events).toEqual(['b1-start', 'b1-end', 'b2-start']);
+        });
+
+        it('does not let Flush steal or zero failures from tasks enqueued after Flush began', async () => {
+            const q = new KeyedSerialTaskQueue();
+            let releaseSlow!: () => void;
+            const slow = new Promise<void>((r) => { releaseSlow = r; });
+
+            void q.Enqueue({}, async () => { await slow; return 'ok'; });
+            const flush1Promise = q.Flush();
+
+            // Enqueued AFTER flush1 began, fails BEFORE slow task settles.
+            const postFlushFailure = q.Enqueue({}, async () => { throw new Error('post-flush boom'); });
+            await postFlushFailure;
+
+            releaseSlow();
+            const flush1Result = await flush1Promise;
+            const flush2Result = await q.Flush();
+
+            expect(flush1Result).toEqual({ failures: 0, rejections: 0 });
+            expect(flush2Result).toEqual({ failures: 1, rejections: 1 });
+        });
+    });
 });

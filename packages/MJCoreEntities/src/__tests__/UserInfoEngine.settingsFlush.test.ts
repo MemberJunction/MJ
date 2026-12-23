@@ -168,4 +168,33 @@ describe('UserInfoEngine — settings flush resilience', () => {
             }
         });
     });
+
+    describe('FlushPendingSettings in-flight synchronization', () => {
+        it('awaits an in-flight flush even when _pendingSettings is already empty', async () => {
+            let resolveSave!: (v: boolean) => void;
+            const savePromise = new Promise<boolean>((r) => { resolveSave = r; });
+            const setSettingSpy = vi.spyOn(engine, 'SetSetting').mockImplementation(() => savePromise);
+
+            engine.SetSettingDebounced('nav-key', 'v1');
+            const firstFlush = engine.FlushPendingSettings();
+            expect(setSettingSpy).toHaveBeenCalledTimes(1);
+
+            let secondFlushResolved = false;
+            const secondFlush = engine.FlushPendingSettings().then(() => {
+                secondFlushResolved = true;
+            });
+
+            await Promise.resolve();
+            await Promise.resolve();
+
+            try {
+                expect(secondFlushResolved).toBe(false);
+            } finally {
+                resolveSave(true);
+                await Promise.all([firstFlush, secondFlush]);
+            }
+
+            expect(secondFlushResolved).toBe(true);
+        });
+    });
 });

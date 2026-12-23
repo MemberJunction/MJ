@@ -27,11 +27,14 @@ import {
     NormalizeFieldPermissionAccess,
 } from './fieldPermissionAccess';
 import {
+    CachedSystemUser,
     GuardedTransactionGroupRefusal,
     LoadStoredSystemUser,
     PendingGuardedGroupWrite,
     ReleaseGuardedTransactionGroupWrite,
     ReserveGuardedTransactionGroupWrite,
+    RunSerializedSystemUserGuardWrite,
+    SystemUserGuardLockError,
     UserHoldsRole,
 } from './systemUserGuardState';
 import { HasPendingEntityPermission } from './pendingEntityPermissions';
@@ -158,16 +161,39 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
             return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'replay'));
         }
         this.normalizeAccessSpellings();
-        let saved = false;
-        try {
-            const rejection = await this.systemUserSaveRejection();
-            if (rejection) {
-                return this.refuse(rejection, 'save');
+
+        const executeWrite = async (): Promise<boolean> => {
+            let saved = false;
+            try {
+                const rejection = await this.systemUserSaveRejection();
+                if (rejection) {
+                    return this.refuse(rejection, 'save');
+                }
+                saved = await super.Save(options);
+                return saved;
+            } finally {
+                this.settleGroupWrite(saved);
             }
-            saved = await super.Save(options);
-            return saved;
-        } finally {
-            this.settleGroupWrite(saved);
+        };
+
+        const needsLock = !this.TransactionGroup && CachedSystemUser() !== null && (this.IsSaved || IsRestrictingFieldRuleAnyCase(this));
+        if (!needsLock) {
+            return executeWrite();
+        }
+        try {
+            return await RunSerializedSystemUserGuardWrite(
+                {
+                    ProviderToUse: this.ProviderToUse,
+                    RunViewProviderToUse: this.RunViewProviderToUse,
+                    ContextCurrentUser: this.ContextCurrentUser,
+                },
+                executeWrite,
+            );
+        } catch (e) {
+            if (e instanceof SystemUserGuardLockError) {
+                return this.refuse(MJEntityFieldPermissionEntityServer.unverifiableMessage(e), 'save');
+            }
+            throw e;
         }
     }
 
@@ -247,16 +273,38 @@ export class MJEntityFieldPermissionEntityServer extends MJEntityFieldPermission
         if (!CallerIsOwner(this.ActiveUser)) {
             return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJEntityFieldPermissionEntityServer.ownerOnlyLabel, 'delete'));
         }
-        let deleted = false;
-        try {
-            const rejection = await this.systemUserDeleteRejection();
-            if (rejection) {
-                return this.refuse(rejection, 'delete');
+
+        const executeDelete = async (): Promise<boolean> => {
+            let deleted = false;
+            try {
+                const rejection = await this.systemUserDeleteRejection();
+                if (rejection) {
+                    return this.refuse(rejection, 'delete');
+                }
+                deleted = await super.Delete(options);
+                return deleted;
+            } finally {
+                this.settleGroupWrite(deleted);
             }
-            deleted = await super.Delete(options);
-            return deleted;
-        } finally {
-            this.settleGroupWrite(deleted);
+        };
+
+        if (this.TransactionGroup || CachedSystemUser() === null) {
+            return executeDelete();
+        }
+        try {
+            return await RunSerializedSystemUserGuardWrite(
+                {
+                    ProviderToUse: this.ProviderToUse,
+                    RunViewProviderToUse: this.RunViewProviderToUse,
+                    ContextCurrentUser: this.ContextCurrentUser,
+                },
+                executeDelete,
+            );
+        } catch (e) {
+            if (e instanceof SystemUserGuardLockError) {
+                return this.refuse(MJEntityFieldPermissionEntityServer.unverifiableMessage(e), 'delete');
+            }
+            throw e;
         }
     }
 
