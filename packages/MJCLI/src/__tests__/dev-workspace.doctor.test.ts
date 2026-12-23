@@ -12,6 +12,7 @@ import {
   CollectDoctorReport,
   CollectSingletonCensus,
   DoctorHasFailures,
+  FindWorkspaceGlobDrift,
   ParseStoreEntry,
   RenderDoctor,
   SINGLETON_PACKAGES,
@@ -223,8 +224,9 @@ describe('open app client packages check', () => {
     expect(check.Detail).toContain('bizapps-caliber');
     expect(DoctorHasFailures(report)).toBe(true);
     // the point of the fix: every other check still ran
-    expect(report.Checks).toHaveLength(12);
+    expect(report.Checks).toHaveLength(13);
     expect(checkNamed(report, 'member dirs').Severity).toBe('pass');
+    expect(checkNamed(report, 'workspace globs').Severity).toBe('pass');
     expect(checkNamed(report, 'sentinel').Severity).toBe('pass');
   });
 
@@ -556,8 +558,288 @@ describe('CollectDoctorReport', () => {
     expect(DoctorHasFailures(report)).toBe(false);
   });
 
+  it('FAILS when the parent pnpm-workspace.yaml is missing nested globs declared by a member', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/AI/RealtimeBridge/Providers/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - 'packages/OpenApp/*'",
+          '',
+        ].join('\n'),
+      },
+    });
+    // Simulate a stale pre-#3795 parent workspace that only emitted MJ/packages/*
+    writeGeneratedWorkspace(parent, ['MJ']);
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('MJ (missing 4:');
+    expect(globsCheck.Detail).toContain('MJ/packages/AI/*');
+    expect(globsCheck.Detail).toContain('MJ/packages/WorkQueue/*');
+    expect(globsCheck.Detail).toContain('mj dev workspace --force');
+    expect(DoctorHasFailures(report)).toBe(true);
+  });
+
+  it('PASSES workspace globs when all member nested globs and negations are present in the parent', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - '!**/dist/**'",
+          '',
+        ].join('\n'),
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    const fullYaml = BuildWorkspaceYaml([
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', 'packages/WorkQueue/*', '!**/dist/**'] },
+    ]);
+    writeFileSync(path.join(parent, 'pnpm-workspace.yaml'), fullYaml, 'utf8');
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    expect(checkNamed(report, 'workspace globs').Severity).toBe('pass');
+    expect(DoctorHasFailures(report)).toBe(false);
+  });
+
+  it('FAILS when a removed member exclusion survives in the generated parent pnpm-workspace.yaml', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: ['packages:', "  - 'packages/*'", "  - 'packages/AI/*'", ''].join('\n'),
+        Packages: {
+          Core: { name: '@memberjunction/core' },
+          'AI/foo': { name: '@memberjunction/ai-foo' },
+        },
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    // Parent still carries a stale negation that the member previously declared and then removed.
+    const staleParentYaml = BuildWorkspaceYaml([
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', '!packages/AI/**'] },
+    ]);
+    writeFileSync(path.join(parent, 'pnpm-workspace.yaml'), staleParentYaml, 'utf8');
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('MJ/packages/AI/foo');
+    expect(globsCheck.Detail).toContain('!MJ/packages/AI/**');
+    expect(globsCheck.Detail).toContain('mj dev workspace --force');
+    expect(DoctorHasFailures(report)).toBe(true);
+  });
+
+  it('FAILS when a removed specific-package exclusion survives in the parent pnpm-workspace.yaml', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: ['packages:', "  - 'packages/*'", "  - 'packages/AI/*'", ''].join('\n'),
+        Packages: {
+          Core: { name: '@memberjunction/core' },
+          'AI/foo': { name: '@memberjunction/ai-foo' },
+        },
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    const staleParentYaml = BuildWorkspaceYaml([
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', '!packages/AI/foo'] },
+    ]);
+    writeFileSync(path.join(parent, 'pnpm-workspace.yaml'), staleParentYaml, 'utf8');
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('MJ/packages/AI/foo');
+    expect(globsCheck.Detail).toContain('!MJ/packages/AI/foo');
+    expect(DoctorHasFailures(report)).toBe(true);
+  });
+
+  it('PASSES workspace globs on an equivalent hand-written parent using recursive globs or ./ and trailing /', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - '!**/dist/**'",
+          '',
+        ].join('\n'),
+        Packages: {
+          Core: { name: '@memberjunction/core' },
+          'AI/foo': { name: '@memberjunction/ai-foo' },
+        },
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    writeFileSync(
+      path.join(parent, 'pnpm-workspace.yaml'),
+      ['packages:', "  - 'MJ'", "  - './MJ/packages/**/'", "  - '!**/dist/**'", ''].join('\n'),
+      'utf8'
+    );
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    expect(checkNamed(report, 'workspace globs').Severity).toBe('pass');
+    expect(DoctorHasFailures(report)).toBe(false);
+  });
+
+  it('FAILS with an accurate negation message when the parent drops a member negation', () => {
+    parent = CreateFixtureParent({
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: ['packages:', "  - 'packages/*'", "  - '!**/dist/**'", ''].join('\n'),
+      },
+    });
+    writeGeneratedWorkspace(parent, ['MJ']);
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('!MJ/**/dist/**');
+    expect(globsCheck.Detail).toContain('excluded directories');
+    expect(globsCheck.Detail).not.toContain('fall back to registry installs');
+    expect(DoctorHasFailures(report)).toBe(true);
+  });
+
+  it('summarizes more than five missing globs with an `and N more` suffix and checks every member', () => {
+    parent = CreateFixtureParent({
+      'bizapps-a': {
+        RootPackageJson: { name: 'a' },
+        MjAppJson: true,
+        PnpmWorkspaceYaml: ['packages:', "  - 'packages/*'", ''].join('\n'),
+      },
+      MJ: {
+        RootPackageJson: { name: 'memberjunction-workspace', packageManager: 'pnpm@10.33.0' },
+        PnpmWorkspaceYaml: [
+          'packages:',
+          "  - 'packages/*'",
+          "  - 'packages/AI/*'",
+          "  - 'packages/WorkQueue/*'",
+          "  - 'packages/OpenApp/*'",
+          "  - 'packages/Actions/*'",
+          "  - 'packages/Lists/*'",
+          "  - 'packages/Rubrics/*'",
+          "  - 'packages/Scheduling/*'",
+          '',
+        ].join('\n'),
+      },
+    });
+    writeGeneratedWorkspace(parent, ['bizapps-a', 'MJ']);
+    writeStore(parent, ['rxjs@7.8.1']);
+
+    const report = CollectDoctorReport(parent, '10.33.0', 'flag');
+    const globsCheck = checkNamed(report, 'workspace globs');
+    expect(globsCheck.Severity).toBe('fail');
+    expect(globsCheck.Detail).toContain('MJ (missing 7:');
+    expect(globsCheck.Detail).toContain(', and 2 more)');
+    expect(globsCheck.Detail).not.toContain('bizapps-a');
+  });
+
   it('rejects a relative parent path', () => {
     expect(() => CollectDoctorReport('relative/dir', null, 'default')).toThrow(/absolute/);
+  });
+});
+
+describe('FindWorkspaceGlobDrift', () => {
+  it('returns empty when every expected member glob and negation is present', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*', 'MJ/packages/AI/*', '!MJ/**/dist/**'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', '!**/dist/**'] },
+    ]);
+    expect(drift).toEqual([]);
+  });
+
+  it('reports every missing prefixed glob per member, including drift on the second member', () => {
+    const parentGlobs = ['bizapps-x', 'bizapps-x/packages/*', 'MJ', 'MJ/packages/*'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'bizapps-x', WorkspaceGlobs: ['packages/*'] },
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*', 'packages/OpenApp/*'] },
+    ]);
+    expect(drift).toEqual([
+      {
+        Member: 'MJ',
+        Missing: ['MJ/packages/AI/*', 'MJ/packages/OpenApp/*'],
+        MissingNegations: [],
+        BlockingNegations: [],
+      },
+    ]);
+  });
+
+  it('detects a stale parent negation that excludes a member package even when expected positive globs exist', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*', 'MJ/packages/AI/*', '!MJ/packages/AI/**'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      {
+        Name: 'MJ',
+        WorkspaceGlobs: ['packages/*', 'packages/AI/*'],
+        Packages: [{ RelPath: 'packages/Core' }, { RelPath: 'packages/AI/foo' }],
+      },
+    ]);
+    expect(drift).toEqual([
+      {
+        Member: 'MJ',
+        Missing: ['MJ/packages/AI/foo'],
+        MissingNegations: [],
+        BlockingNegations: ['!MJ/packages/AI/**'],
+      },
+    ]);
+  });
+
+  it('detects a stale parent negation shadowing an expected positive glob even without concrete packages', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*', 'MJ/packages/AI/*', '!MJ/packages/AI/**'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', 'packages/AI/*'] },
+    ]);
+    expect(drift).toEqual([
+      {
+        Member: 'MJ',
+        Missing: ['MJ/packages/AI/*'],
+        MissingNegations: [],
+        BlockingNegations: ['!MJ/packages/AI/**'],
+      },
+    ]);
+  });
+
+  it('allows equivalent broader positive globs, ./ prefixes, trailing slashes, and parent-wide negations', () => {
+    const parentGlobs = ['MJ', './MJ/packages/**/', '!**/dist/**'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      {
+        Name: 'MJ',
+        WorkspaceGlobs: ['packages/*', 'packages/AI/*', 'packages/WorkQueue/*', '!**/dist/**'],
+        Packages: [{ RelPath: 'packages/Core' }, { RelPath: 'packages/AI/foo' }],
+      },
+    ]);
+    expect(drift).toEqual([]);
+  });
+
+  it('reports a missing member negation', () => {
+    const parentGlobs = ['MJ', 'MJ/packages/*'];
+    const drift = FindWorkspaceGlobDrift(parentGlobs, [
+      { Name: 'MJ', WorkspaceGlobs: ['packages/*', '!**/dist/**'] },
+    ]);
+    expect(drift).toEqual([
+      {
+        Member: 'MJ',
+        Missing: [],
+        MissingNegations: ['!MJ/**/dist/**'],
+        BlockingNegations: [],
+      },
+    ]);
   });
 });
 

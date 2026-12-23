@@ -178,6 +178,8 @@ export interface ElectronBrowserWindowOptions {
     SkipTaskbar?: boolean;
     Resizable?: boolean;
     Focusable?: boolean;
+    /** On macOS, create a non-activating floating `NSPanel` so clicks fire without stealing OS app focus. */
+    NonActivatingPanel?: boolean;
     HasShadow?: boolean;
     Show?: boolean;
     WebPreferences: ElectronWebPreferences;
@@ -191,6 +193,8 @@ export interface ElectronBrowserWindow {
     readonly Id: number;
     LoadURL(url: string): Promise<void>;
     Show(): void;
+    /** Shows the window without activating or focusing it (optional on older fakes/hosts). */
+    ShowInactive?(): void;
     Hide(): void;
     Focus(): void;
     Close(): void;

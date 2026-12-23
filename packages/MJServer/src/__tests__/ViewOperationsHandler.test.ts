@@ -43,6 +43,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
 import type { RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import { ViewOperationsHandler } from '../rest/ViewOperationsHandler.js';
+import { VIEW_QUERY_FAILED_MESSAGE } from '../generic/viewQueryFailure.js';
 
 // ─── Fixtures ───────────────────────────────────────────────────────────────
 
@@ -77,6 +78,25 @@ describe('ViewOperationsHandler.runView', () => {
         expect(outcome.success).toBe(true);
         expect(outcome.result).toBe(OK_RESULT as unknown as RunViewResult);
         expect(mockRunViewFn).toHaveBeenCalledWith(params, user);
+    });
+
+    it('returns the fixed message for a failed view and logs the provider message', async () => {
+        mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: 'provider detail 7f3a' });
+
+        const outcome = await ViewOperationsHandler.RunView({ EntityName: 'Customers' }, makeUser());
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
+    });
+
+    it('returns the fixed message when the view throws and logs the provider message', async () => {
+        mockRunViewFn.mockRejectedValue(new Error('provider detail 7f3a'));
+
+        const outcome = await ViewOperationsHandler.RunView({ EntityName: 'Customers' }, makeUser());
+
+        expect(outcome.result?.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(JSON.stringify(outcome)).not.toContain('provider detail 7f3a');
+        expect(mockLogError.mock.calls.some((call) => String(call[0]).includes('provider detail 7f3a'))).toBe(true);
     });
 
     it('fails when the entity does not exist — and never executes the view', async () => {
@@ -257,15 +277,6 @@ describe('ViewOperationsHandler.getEntityViews', () => {
         expect(mockRunViewFn).not.toHaveBeenCalled();
     });
 
-    it('propagates the RunView ErrorMessage when the view query fails', async () => {
-        mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: 'timeout talking to DB' });
-
-        const outcome = await ViewOperationsHandler.getEntityViews('Customers', makeUser());
-
-        expect(outcome.success).toBe(false);
-        expect(outcome.error).toBe('timeout talking to DB');
-    });
-
     it('escapes single quotes in the entity name when building ExtraFilter', async () => {
         registerEntity("O'Brien Records", true);
         mockRunViewFn.mockResolvedValue({ Success: true, Results: [] });
@@ -274,5 +285,51 @@ describe('ViewOperationsHandler.getEntityViews', () => {
 
         const executed = mockRunViewFn.mock.calls[0][0] as RunViewParams;
         expect(executed.ExtraFilter).toBe(`Entity = 'O''Brien Records'`);
+    });
+});
+
+// ─── failed view queries on the other endpoints ─────────────────────────────
+
+describe('ViewOperationsHandler — failed view queries return the fixed message', () => {
+    const DETAIL = 'provider detail 7f3a';
+    const logged = () => mockLogError.mock.calls.some((call) => String(call[0]).includes(DETAIL));
+
+    it('RunViews, when the batch throws', async () => {
+        mockRunViewsFn.mockRejectedValue(new Error(DETAIL));
+
+        const outcome = await ViewOperationsHandler.RunViews([{ EntityName: 'Customers' }], makeUser());
+
+        expect(outcome.results?.[0].ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(JSON.stringify(outcome)).not.toContain(DETAIL);
+        expect(logged()).toBe(true);
+    });
+
+    it('ListEntities, when the view throws', async () => {
+        mockRunViewFn.mockRejectedValue(new Error(DETAIL));
+
+        const result = await ViewOperationsHandler.ListEntities({ EntityName: 'Customers' }, makeUser());
+
+        expect(result.ErrorMessage).toBe(VIEW_QUERY_FAILED_MESSAGE);
+        expect(logged()).toBe(true);
+    });
+
+    it('RunView, when the saved-view lookup throws', async () => {
+        mockRunViewFn.mockRejectedValue(new Error(DETAIL));
+
+        const outcome = await ViewOperationsHandler.RunView({ EntityName: 'Customers', ViewName: 'Mine' }, makeUser());
+
+        expect(outcome.success).toBe(false);
+        expect(JSON.stringify(outcome)).not.toContain(DETAIL);
+        expect(logged()).toBe(true);
+    });
+
+    it.each(['returned', 'thrown'] as const)('GetEntityViews, when the views query is %s as a failure', async (mode) => {
+        if (mode === 'thrown') mockRunViewFn.mockRejectedValue(new Error(DETAIL));
+        else mockRunViewFn.mockResolvedValue({ Success: false, Results: [], ErrorMessage: DETAIL });
+
+        const outcome = await ViewOperationsHandler.GetEntityViews('Customers', makeUser());
+
+        expect(outcome).toEqual({ success: false, error: VIEW_QUERY_FAILED_MESSAGE });
+        expect(logged()).toBe(true);
     });
 });

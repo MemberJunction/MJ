@@ -1,0 +1,182 @@
+[
+  {
+    "fields": {
+      "Name": "Working with a Record",
+      "TourKey": "core.records",
+      "Description": "Contextual walkthrough of any entity record form: sections, history rail, toolbar actions, tags, record links, and audit trails.",
+      "ApplicationID": null,
+      "RunInAuthenticatedHosts": true,
+      "Status": "Draft",
+      "EstimatedMinutes": 2,
+      "Priority": 85,
+      "DefaultGuideMode": "Visual",
+      "AllowAgentActions": false,
+      "Goal": {
+        "Type": "Signal",
+        "Signal": "core.records.explored",
+        "Description": "User explores record sections, rail tools, tags, record links, and audit trails on an open record."
+      },
+      "StartLocation": {
+        "RequiresOpenRecord": true,
+        "Entity": "MJ: Users",
+        "RecordID": "{{Context.User.ID}}"
+      }
+    },
+    "primaryKey": {
+      "ID": "90DCA61B-1F61-438D-BFEA-C8D6CC5072A7"
+    },
+    "relatedEntities": {
+      "MJ: Tour Steps": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "record-section",
+            "Sequence": 1,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Structured Record Sections",
+            "Body": "Every record form organizes fields into collapsible sections tailored to the active {{Context.Record.EntityName}} schema.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "FormSection",
+              "Entity": "{{Context.Record.EntityName}}",
+              "SectionKey": "*"
+            },
+            "Placement": "Top",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "6BC9A973-9A15-4033-8515-6B66C20B70F2"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.320Z",
+            "checksum": "69f655117720c6ae288c9eb509477a660a30a176f5657c092ca4ed7d5142700b"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "record-rail",
+            "Sequence": 2,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "History & Related Context Rail",
+            "Body": "Use the record rail to switch between field sections, change history, comments, and related entities.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "Registered",
+              "Key": "core.record.rail"
+            },
+            "Placement": "Right",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "29EEAACD-FA3C-4AAE-9140-0D7C91610B53"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.334Z",
+            "checksum": "2d6c012ce004f685d4fb4af0d7b9ff50f95e5e4d780f5b34f32c1e510048b4cb"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "record-toolbar",
+            "Sequence": 3,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Spotlight",
+            "Title": "Quick Record Actions",
+            "Body": "Favorite records, add them to lists, tag items, or inspect audit trails from the record toolbar.",
+            "Configuration": {
+              "ShowProgress": true
+            },
+            "Anchor": {
+              "Strategy": "FormToolbarAction",
+              "ActionKey": "favorite"
+            },
+            "Placement": "Bottom",
+            "Mode": "Guide",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": true
+          },
+          "primaryKey": {
+            "ID": "3B7C5F93-ADA5-4A04-B099-F23694947E3A"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.347Z",
+            "checksum": "e8ded934c3d4b0a5695c79291bf568eb022b0becf779578734aa8bb3fea58963"
+          }
+        },
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "StepKey": "record-tags-audit",
+            "Sequence": 4,
+            "StepTypeID": "@lookup:MJ: Tour Step Types.Name=Modal",
+            "Title": "Tags, Record Links & Audit Trail",
+            "Body": "Categorize any record with polymorphic **MJ: Tagged Items**, navigate connected records through **Record Links**, and review field-level **Record Changes** history anytime from the form.",
+            "Configuration": {
+              "Variant": "summary",
+              "PrimaryButtonText": "Finish",
+              "ShowProgress": true
+            },
+            "Placement": "Center",
+            "Mode": "Show",
+            "Completion": {
+              "Type": "NextButton"
+            },
+            "OnMissing": "Center",
+            "IsOptional": false
+          },
+          "primaryKey": {
+            "ID": "49C7243F-B4A4-44E9-A65B-F98E5256F9BF"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.361Z",
+            "checksum": "0600cf0e69206df053b46ea65acf283ec19f0a98c9e3a6585daa24d4ec20d2f5"
+          }
+        }
+      ],
+      "MJ: Tour Triggers": [
+        {
+          "fields": {
+            "TourID": "@parent:ID",
+            "TriggerType": "EntityFormOpened",
+            "Configuration": {
+              "Mode": "Any"
+            },
+            "Delivery": "Beacon",
+            "CooldownDays": 14,
+            "Priority": 70,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "56024633-9801-4417-AD29-BE34DED1A81C"
+          },
+          "sync": {
+            "lastModified": "2026-12-22T19:06:19.367Z",
+            "checksum": "624e9d7d25270cf34d641a8b5556373854407627ab6d4c68100fa2f856a3617d"
+          }
+        }
+      ]
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:06:19.305Z",
+      "checksum": "353aeaecee3af66db92a12eebb33f53693c32e5861d9bdb95abd06c146225b9a"
+    }
+  }
+]

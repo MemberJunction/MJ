@@ -129,8 +129,13 @@ decision model, against that conversation, instead of by the extraction model's 
 note answered by a model with no `memory-note-gate` calibration keeps the confidence filter.
 `data.enableDecisionGate: false` turns the gate off for a run.
 
-Every decision call, the Memory Manager's included, asks with the prompt named by
-`decisionPromptName` (default `Default Decision`) and runs on the run's execution scope: its
+The note gate and decision discovery act on a fitted calibration, so they ask the prompt named by
+`calibratedDecisionPromptName` (default `Calibrated Decision`: Jev, then LLM Decision). Every other
+decision an agent makes, the Memory Manager's dedupe and contradiction ones included, asks the
+prompt named by `decisionPromptName` (default `Default Decision`: Gemini Decision 2, then Jev, then
+LLM Decision). `decisionPromptName` does not change the note gate or discovery.
+
+Every decision call runs on the run's execution scope: its
 configuration, runtime API keys and credential scope. Each gate call is recorded as a run step, and
 its prompt run counts toward the run's cost and tokens.
 
@@ -192,3 +197,13 @@ An answer from any other model, including Jev at another version or a decision m
 for the use, is treated as unsure, and the use falls back as documented above. Fitting a new model,
 or refitting after a version bump, is a metadata change: run the `fit-decision-calibration` rig in the
 integration test suite over labelled runs and paste the entries it prints.
+
+The calibrated uses ask `Calibrated Decision`, which binds only Jev and LLM Decision. `Default
+Decision` binds Gemini Decision 2 first, and it has no fits yet. To promote a model to the calibrated
+uses:
+
+1. Fit it for every calibrated use (`agent-discovery` `agent` and `anyApplies`, `memory-note-gate`
+   `note`, `conversation-routing` `continues`, `duplicate-detection` `duplicate`), with the
+   `ResolvedModel` its driver reports.
+2. Add the entries to `ModelConfiguration.Decision.Calibrations` on its `metadata/ai-models` record.
+3. Only then bind it to `Calibrated Decision` (`metadata/prompts/.calibrated-decision-prompt.json`).

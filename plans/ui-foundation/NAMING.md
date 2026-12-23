@@ -179,10 +179,13 @@ Property vocabulary. Fixed list; a new word needs a reason and goes in the index
 | `shadow` | box-shadow | matches `--mj-shadow-*`; a custom focus ring is `-shadow-focus`, no separate `ring` word |
 | `height` / `min-height` | height / min-height | `height` on fixed controls (`--mj-button-height`), `min-height` on content-growing rows (`--mj-row-min-height`) |
 | `width` / `max-width` | width / max-width | `max-width` on bounded containers and overlays (`--mj-layer-max-width`) |
+| `min-width` | min-width | menus have a floor so short labels don't produce a sliver; `width` / `max-width` already exist |
 | `padding` | padding (all sides, or `-x` / `-y` / `-inline` / `-block`) | `--mj-card-body-padding-x`, `--mj-row-padding-inline` |
 | `gap` | gap | between children |
 | `font-size` | font-size | `--mj-chart-font-size` is the one existing precedent |
+| `font-family` | font-family | an overlay or pattern can sit under a different type scope than its app; one token, one property |
 | `font-weight` | font-weight |  |
+| `line-height` | line-height | an app that raises item `font-size` needs the matching leading |
 | `icon-size` | icon width/height / font-size | never stack the `icon` variant or `icon` part with `icon-size` (`--mj-button-icon-icon-size` is disallowed; scale by size variant such as `--mj-button-sm-icon-size`) |
 | `opacity` | opacity | disabled controls (`--mj-button-opacity-disabled`) and state attenuation where a color swap does not apply |
 | `transform` | transform | micro-interaction motion such as hover lift and press (`--mj-button-transform-hover`, `--mj-button-transform-active`), gated by `prefers-reduced-motion: no-preference` |
@@ -202,6 +205,11 @@ Worked examples, with the default chain each one ships with:
 | `--mj-dialog-radius` | `--mj-radius-overlay` | `--mj-radius-lg` |
 | `--mj-dialog-header-bg` | `--mj-bg-surface-elevated` | palette |
 | `--mj-filter-chip-radius` | `--mj-radius-pill` | `--mj-radius-full` |
+| `--mj-menu-bg` | `--mj-surface-overlay-bg` | `--mj-bg-surface-elevated` |
+| `--mj-menu-item-min-height` | 36px | 44px floor on coarse pointers |
+| `--mj-menu-item-bg-hover` | `--mj-surface-overlay-bg-hover` | `--mj-bg-surface-hover` |
+| `--mj-menu-item-bg-focus` | `--mj-menu-item-bg-hover` | `--mj-surface-overlay-bg-hover` |
+| `--mj-empty-state-message-max-width` | 420px | |
 
 ```css
 /* inside the primitive: every value exposed, defaulting to today
@@ -254,6 +262,8 @@ Known gaps. In these places shipped code does not follow the rule yet, and the t
 - `metric`: `Density="sm"` and `Density="lg"` read the unsized `--mj-metric-min-height`, which belongs to md.
 - `badge`: no sized `padding-inline` token at xs and md, as noted above.
 - `button` (in `ng-ui-components`): `.mj-btn--sm` and `.mj-btn--lg` fall back from `--mj-button-{sm,lg}-icon-size` to the unsized `--mj-button-icon-size`, which belongs to md.
+- `empty-state` (in `ng-ui-components`): `Size="inline"`, `"compact"` and `"large"` read the unsized `--mj-empty-state-padding`, `--mj-empty-state-icon-size` and `--mj-empty-state-title-{font-size,font-weight}`, which belong to the default size. There are no `--mj-empty-state-<size>-*` tokens yet, so one of these set on a page or at `:root` flattens every size inside it.
+- `layer` (in `ng-ui-components`): every `Kind` and `Size` reads the unsized `--mj-layer-padding` and `--mj-layer-max-width`, so a set value flattens all of them. There are no per-size or per-kind tokens yet.
 
 **An input that names the property beats the token.** `Padding`, `Gap`, `Radius` and `Pill` each name a CSS property at the call site, so each wins over the matching token (`--mj-<component>-{padding,gap,radius}`). `surface` and `card` do it with a private `--_mj-<component>-explicit-<property>` that is tested before the public token. `badge` does it for `Pill` with a modifier rule after the base rule. An input that only nudges a default as a side effect does not get that power: `Dot` and `Icon` change the badge's default spacing, and both still give way to a set `--mj-badge-gap`. Gap: `.mj-badge-dot` and `.mj-badge-has-icon` in `styles/primitives.css` set a literal `gap` today, which shadows `--mj-badge-gap`. They get wrapped in `var(--mj-badge-gap, ...)` once this rule is agreed. The full order is input, then a visual-role token, then the component token, then the default: `Padding` names one property and `VisualRole` names a bundle, so the input is the more specific statement. Known gap: on `surface` and `card` the code reads a set `--mj-visual-role-<name>-padding` or `-radius` before the explicit input today, so `Padding="lg"` loses to `--mj-visual-role-kpi-padding` on a surface with `VisualRole="kpi"`. That order gets swapped in a code follow-up in `primitives-core`.
 
@@ -269,6 +279,7 @@ Parts vocabulary. Shared across components so `header` means the same thing on a
 | --- | --- | --- |
 | `header` | top band of the component | `mj-dialog-titlebar`, `mj-window-titlebar`, `mj-page-header` |
 | `title` | the heading text inside the header | `[mjCardTitle]`, `[mjAccordionTitle]` |
+| `message` | the supporting text under a title | `.mj-empty-state__message` |
 | `tools` | controls at the right of the header | `[mjCardTools]` |
 | `body` | the main content region of a stacked container (card, surface, dialog, page), between `header` and `footer`. For the middle column of a horizontal row use `content` | `[mjAccordionBody]`, `mj-page-body` |
 | `footer` | bottom band | `[mjCardFooter]` |
@@ -289,7 +300,7 @@ Parts vocabulary. Shared across components so `header` means the same thing on a
 The tables in this document are the shared vocabulary. A word joins them once two components use it. A word only one primitive uses stays local to `packages/UI/primitives-core/NAMING.md` and `catalog/components.json` until a second component adopts it. It cannot simply be dropped from those in the meantime, because Gate G7 does not let a shipped word leave the grammar arrays.
 
 - Shared, in both documents: the part `label` (`badge`, `metric`), the variants `bare` and `frameless` (`surface`, `card`), and the variants `xs`, `sunken`, `base`, `elevated`, `overlay`, `interactive` and `compact`.
-- Local parts: `value` (`metric`), `badge` and `metric` (both on `stat-tile`). The parts table above also carries a few single-primitive words from earlier waves, `indicator`, `sparkline`, `delta`, `unit` and the unbuilt `media`. They stay where they are.
+- Local parts: `value` (`metric`), `badge` and `metric` (both on `stat-tile`). The parts table above also carries a few single-primitive words from earlier waves, `indicator`, `sparkline`, `delta`, `unit` and the unbuilt `media`. They stay where they are. `message` is in the table on one component so far, `empty-state` (`--mj-empty-state-message-*`). It is there ahead of the two-component rule because `alert` and `confirm-dialog` already have a `Message` input and take the same word when they get tokens.
 - Local properties: `size` and `color` (`icon`, as `--mj-icon-size` and `--mj-icon-color`; every other primitive says `text` for color) and `radius-max` (`row`, as `--mj-row-radius-max`).
 - Local variants: `dot`, `pill`, `subtle` and `solid` (`badge`), `up` and `down` (`metric`), `xl` (`icon`).
 

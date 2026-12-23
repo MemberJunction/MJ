@@ -193,6 +193,9 @@ jobs:
             # script itself lives in scripts/ — without this entry a detector-only PR never
             # runs its tests.
             scripts/check-pg-migration-content.mjs
+            # The PG stored-query parity guard (guards job) validates metadata/queries/**.
+            scripts/check-pg-query-parity.mjs
+            metadata/queries/**
             scripts/sync-pg-metadata-support-objects.mjs
             migrations-pg/v5/R__RefreshMetadata.pg-only.sql
             .github/scripts/validate-package-repository.sh
@@ -459,6 +462,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: node .github/scripts/check-prompt-model-routes.mjs
 
+      # Every stored query in metadata/queries/ must have a PostgreSQL variant in
+      # relatedEntities["MJ: Query SQLs"] pointing to a non-empty .pg.sql file with
+      # no T-SQLisms, and no orphaned .pg.sql files may exist on disk. Pure file check.
+      - name: PostgreSQL stored-query parity guard
+        if: ${{ !cancelled() }}
+        run: node scripts/check-pg-query-parity.mjs --self-test && node scripts/check-pg-query-parity.mjs
+
       # Repo-wide compliance scanners. They live in packages/MJGlobal/src/__tests__ for historical
       # reasons but scan `packages/**` off disk and assert about every package, so they belong here
       # rather than in MJGlobal's per-package `test` task: turbo caches that task on MJGlobal's own
@@ -472,7 +482,7 @@ jobs:
       # (that is the other half of this fix), so pointing at it here would match nothing. And
       # `--passWithNoTests=false` overrides the shared default, so if these paths are ever renamed
       # this step fails loudly instead of quietly passing with zero tests and disabling the gate.
-      - name: Repo-wide compliance scans (UUID + multi-provider + field-security egress + platform strings + static numeric literals + prompt-run writer)
+      - name: Repo-wide compliance scans (UUID + multi-provider + field-security egress + platform strings + static numeric literals + raw SQL pool + prompt-run writer)
         if: ${{ !cancelled() }}
         run: >-
           pnpm --filter @memberjunction/global exec vitest run
@@ -483,6 +493,7 @@ jobs:
           src/__tests__/FieldSecurityEgressCompliance.test.ts
           src/__tests__/PlatformStringCompliance.test.ts
           src/__tests__/StaticNumericLiteralCompliance.test.ts
+          src/__tests__/RawSqlPoolCompliance.test.ts
           src/__tests__/PromptRunWriterCompliance.test.ts
 
       # The primary-key scanner is the same kind of repo-wide scan, hosted in MJCore. In MJCore's

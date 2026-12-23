@@ -71,7 +71,8 @@ const KNOWN_EXCEPTIONS: Record<string, string[]> = {
     'TestingFramework/integration-test-suite/src/checks/entity-writes.checks.ts': ['EW6 deliberately compares UUID CASE (flips it, then asserts the flip differs) to prove the case-insensitive FK round-trip — using UUIDsEqual there would defeat the check'],
     // Add file paths (relative to packages/) and the reason they're excepted
     // Example: 'SomePackage/src/file.ts': ['Uses numeric IDs, not UUIDs'],
-    'Angular/Explorer/dashboards/src/Integration/components/mapping-workspace/mapping-workspace.component.ts': ['LocalID is a local string identifier (e.g. "pending-1"), not a UUID'],
+    'Angular/Explorer/dashboards/src/Integration/components/shared/integration-toast-host.component.ts': ['Toast IDs are local sequential counter strings (int-toast-N), not UUIDs'],
+    'Angular/Explorer/dashboards/src/Integration/services/integration-feedback.service.ts': ['Toast IDs are local sequential counter strings (int-toast-N), not UUIDs'],
 };
 
 /** Normalize a path to forward slashes so EXCLUDE_PATTERNS and KNOWN_EXCEPTIONS lookups
@@ -320,7 +321,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Explorer/dashboards/src/Credentials/components/credentials-overview-resource.component.ts': 2,
     'Angular/Explorer/dashboards/src/DashboardBrowser/dashboard-library-filter.ts': 1,
     'Angular/Explorer/dashboards/src/DataExplorer/services/explorer-state.service.ts': 5,
-    'Angular/Explorer/dashboards/src/Integration/components/pipelines/pipelines.component.ts': 1,
     'Angular/Explorer/dashboards/src/Lists/components/lists-operations-resource.component.ts': 1,
     'Angular/Explorer/dashboards/src/MCP/mcp-dashboard.component.ts': 6,
     'Angular/Explorer/dashboards/src/QueryBrowser/query-browser-resource.component.ts': 1,

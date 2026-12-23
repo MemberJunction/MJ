@@ -73,6 +73,25 @@ Three things hold across all six:
 
 **A control that renders with no accessible name warns in dev mode** (`WarnIfUnnamed`, alongside the existing `mjButton` and `mjClickable` guards) and is silent in production. It fires when the name would be genuinely empty — including an `aria-labelledby` whose ids resolve to nothing, which names the control no better than no attribute at all. A `placeholder` does **not** count as a name for a form control, since it disappears the moment the user types; `mj-page-search` is the one control that opts into counting it, because its placeholder is the caller's statement of what the box searches.
 
+## Screen reader announcements (`MJAnnouncerService`)
+
+`MJAnnouncerService` is one shared live region for the whole app, built on `@angular/cdk/a11y`'s `LiveAnnouncer`, so a component does not need its own live-region markup:
+
+```typescript
+private announcer = inject(MJAnnouncerService);
+void this.announcer.Announce('Moved card to position 2 of 4');
+```
+
+Announcements are `polite` unless you pass `'assertive'`. Messages sent close together are queued and each is announced in turn; an assertive one goes ahead of the polite ones waiting.
+
+For a value that changes quickly, such as a position while reordering or a result count while typing, use `AnnounceLatest(key, message)`. A newer message with the same key replaces one still waiting, so the user hears where things ended up and not every step on the way:
+
+```typescript
+void this.announcer.AnnounceLatest('card-grid-reorder', 'Moved card to position 4 of 4');
+```
+
+Two limits. Code that calls CDK's `LiveAnnouncer` directly shares the same region and can cut a message short, so send announcements through this service. And a message announced while an `mj-dialog` is open may not be read: the live region sits outside the dialog, and screen readers can ignore content outside an open modal. `mj-layer` does not have this limit.
+
 ---
 
 # Component catalog
@@ -320,6 +339,37 @@ Focus inputs, each on by default:
 </mj-dialog>
 ```
 
+### `mj-layer` — MJLayerComponent
+Overlay primitive for sheets, popovers and menus, and for overlays that open over one another. **`mj-dialog` stays the standard modal dialog**; existing dialogs do not move to `mj-layer`. Inputs: `Open`, `Kind: 'dialog'|'sheet'|'popover'|'menu'`, `Placement` (sheets: `start`, `end`, `bottom`), `Anchor` (element or selector), `Label`, `Modal` (defaults by `Kind`), `Closeable` (can change while open, so `[Closeable]="!saving"` works), `Size: 'sm'|'md'|'lg'|'full'`, `PhonePresentation: 'sheet'|'full-screen'|'anchored'`, `CloseLabel`. Outputs: `BeforeOpen` / `BeforeClose` (set `Cancel = true` to veto), `AfterOpen`, `AfterClose`. **`Open` is not two-way**: set it false in your `(AfterClose)` handler. Slots: `mjLayerHeader`, `mjLayerTitle` (names the layer), `mjLayerBody`, `mjLayerFooter`, `mjLayerClose` (your own close control).
+
+```html
+<button mjButton id="filters-btn" (click)="open = true">Filters</button>
+<mj-layer [Open]="open" Kind="sheet" Placement="end" Anchor="#filters-btn" (AfterClose)="open = false">
+  <div mjLayerHeader><h2 mjLayerTitle>Filters</h2></div>
+  <div mjLayerBody>…</div>
+</mj-layer>
+```
+
+Focus: a layer takes focus when it opens (`data-autofocus` picks the target, and focus you set in `(AfterOpen)` is kept). Tab out of an anchored popover or menu closes it and carries on from its anchor; in a menu, Tab leaves from any item, since arrow keys move between items. Tab stays inside a modal layer, and a popover or menu opened from inside an `mj-dialog` hands Tab back to that dialog. On close, focus returns to whatever had it at open, or to `Anchor` when nothing did or when that element has since been removed, disabled or hidden, unless the user has already moved it elsewhere.
+
+While a modal layer, popover or menu is open, its `Anchor` gets `aria-expanded="true"` and `aria-controls`; both are put back as they were on close. A menu's trigger still needs `aria-haspopup="menu"` from you. A popover or menu anchored to a control inside another layer closes when that layer does.
+
+Content inside `mj-layer` is created with the host and stays mounted while the layer is closed (unlike `mj-dialog`). Wrap anything heavy in `@if (open)`. A layer closes itself on browser back and forward, and emits `AfterClose`. It does not see a router link or a tab switch: set `Open` to false yourself when your view changes.
+
+If you cancel `(BeforeOpen)`, set your own `Open` back to false in that handler. The layer stays closed but your binding still says true, so setting it to true again changes nothing and the layer will not open on the next click.
+
+**Menus.** For an action menu, use [`mj-menu`](#mj-menu): it has `mj-menu-item`, submenus and the `--mj-menu-*` tokens. `Kind="menu"` gives you a `role="menu"` panel that you fill with your own `role="menuitem"` elements; it joins the layer stack and opens as a bottom sheet on a phone. The two do not share tokens or a phone presentation yet.
+
+**Component tokens** ([naming guide](../../../../plans/ui-foundation/NAMING.md)). All are unset by default and fall back to the overlay surface tier:
+- **Panel (`layer`)**: `--mj-layer-bg`, `--mj-layer-border` (color only), `--mj-layer-radius`, `--mj-layer-shadow`, `--mj-layer-padding`, `--mj-layer-max-width`
+- **Backdrop**: `--mj-layer-backdrop-bg`
+- **Phone bottom sheet**: `--mj-layer-sheet-max-width` (the width cap when a layer opens as a bottom sheet on a phone; a desktop `Kind="sheet"` reads `--mj-layer-max-width`)
+
+> A layer renders in an overlay outside your component's DOM, so a token set on an ancestor of `<mj-layer>` (below `body`) does not reach it. Set layer tokens on `:root` or `body`. `--mj-layer-padding` and `--mj-layer-max-width` are not sized yet: a value you set applies to every `Kind` and `Size`.
+
+### `MJLayerService` — the shared overlay stack
+Orders open layers, sends Escape to the top one only, and holds the page scroll lock until the last modal closes. `mj-layer` uses it for you. An overlay that renders itself can join with `Register()` / `Unregister()` and keeps managing its own focus. `mj-dialog`, `mj-slide-panel` and `mj-bottom-sheet` do not join yet, so **do not open an `mj-dialog` (or `MJConfirmService`) over an `mj-layer`**: layers render in the browser's top layer, so the dialog draws underneath and Escape closes the layer first. The reverse, an `mj-layer` popover or menu inside an `mj-dialog`, works.
+
 ### `MJDialogService` — programmatic dialogs
 `Open(settings): MJDialogRef` with `{ title, content: string | Type, actions: [{ text, primary?, themeColor? }], width, … }`. `ref.Result` (Observable) emits the clicked action or `undefined` on dismiss; `ref.Content.instance` exposes a mounted content component; `ref.Close(result?)`.
 
@@ -339,6 +389,30 @@ Floating, **non-modal** panel (no backdrop): `Draggable`, `Resizable` (8 handles
 
 ### `mj-filter-popover` — MJFilterPopoverComponent
 Filter trigger button + CDK popover on desktop, docked bottom-sheet on mobile. Inputs: `Label`, `Icon`, `ActiveCount` (badge), `ShowClearAll`. Output: `ClearAllRequested`. Project your filter UI (dropdowns, chips) as content.
+
+### `mj-menu`
+Accessible popup menu built on `@angular/cdk/menu`: `[mjMenuTriggerFor]` (outputs `MenuOpened`, `MenuClosed`), `mj-menu` (inputs `AriaLabel`, `AriaLabelledBy`; warns in dev mode if unnamed), `mj-menu-item` (inputs `Icon`, `Disabled`; output `Triggered`; supports nested submenus via `[mjMenuTriggerFor]`), and `mj-menu-divider` (`role="separator"`). Menu items enforce a 44px minimum height under `@media (pointer: coarse)`.
+
+```html
+<button mjButton Variant="icon" AriaLabel="Actions" [mjMenuTriggerFor]="actionsMenu">
+  <i class="fa-solid fa-ellipsis-vertical"></i>
+</button>
+<ng-template #actionsMenu>
+  <mj-menu AriaLabel="Actions">
+    <mj-menu-item Icon="fa-solid fa-pen" (Triggered)="edit()">Edit</mj-menu-item>
+    <mj-menu-divider></mj-menu-divider>
+    <mj-menu-item Icon="fa-solid fa-trash" (Triggered)="remove()">Delete</mj-menu-item>
+  </mj-menu>
+</ng-template>
+```
+
+Themeable via unset Tier 3 CSS custom properties:
+
+- **Panel (`menu`)**: `--mj-menu-bg`, `--mj-menu-border`, `--mj-menu-border-width`, `--mj-menu-radius`, `--mj-menu-shadow`, `--mj-menu-padding`, `--mj-menu-min-width`, `--mj-menu-max-width`, `--mj-menu-font-family`
+- **Item (`menu-item`)**: `--mj-menu-item-min-height`, `--mj-menu-item-padding`, `--mj-menu-item-radius`, `--mj-menu-item-gap`, `--mj-menu-item-font-size`, `--mj-menu-item-line-height`, `--mj-menu-item-text`, `--mj-menu-item-text-disabled`, `--mj-menu-item-bg-hover`, `--mj-menu-item-bg-focus`, `--mj-menu-item-shadow-focus`, `--mj-menu-item-icon-text`, `--mj-menu-item-icon-size`
+- **Divider (`menu-divider`)**: `--mj-menu-divider-border`
+
+> The menu renders in an overlay outside your component's DOM, so tokens set on an ancestor of the trigger (below `body`) do not reach it yet; tokens set on `:root` or `body` still do. Set them on the menu itself: `<mj-menu class="my-menu">` with `.my-menu { --mj-menu-radius: 12px; }` in your component's stylesheet. Tokens on `mj-menu` inherit into its items and divider.
 
 ### `mj-bottom-sheet` — MJBottomSheetComponent
 Generic mobile bottom sheet: scrim + panel sliding up from the bottom edge with a grab handle. Pure chrome, no breakpoint logic — the caller decides when a sheet is the right presentation. Fully modal: `role="dialog"` + `aria-modal`, focus moves in on open and is **trapped** (Tab/Shift+Tab cycle within), body scroll locks while open, focus returns to the opener on close. Owns enter/exit transitions (class-driven, dismissal animates), Escape, scrim-click close, `prefers-reduced-motion`. Inputs: `[(Visible)]` (two-way), `Title` (optional header), `AriaLabel`. Output: `Closed` (after the exit transition). Sits in the mobile-chrome z band (9998/9999, below `mj-window`); settled open state is `transform: none` so `position: fixed` descendants (dropdowns) aren't displaced.
@@ -364,12 +438,20 @@ The phone replacement for a section rail, tab strip or icon rail: one full-width
 ## Patterns
 
 ### `mj-empty-state` — MJEmptyStateComponent
-Centered placeholder for empty/error/no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon + live-region role), `Size: 'compact'|'default'|'large'`, `Icon`, `Title`, `Message`, built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
+Placeholder for empty, error, and no-results states. Inputs: `Variant: 'empty'|'no-results'|'success'|'warning'|'error'` (drives default icon and live-region role), `Size: 'inline'|'compact'|'default'|'large'`, `Align: 'center'|'start'` (default `'center'`), `Icon` (pass `Icon=""` to render no icon), `Title`, `Message`, `Role`, and built-in CTA via `ActionText`/`ActionIcon`/`ActionVariant` with `(Action)`. Extra CTAs project into `[actions]`; richer body projects as default content.
 
 ```html
 <mj-empty-state Variant="error" Title="Couldn't load permissions" [Message]="error"
                 ActionText="Try Again" ActionIcon="fa-solid fa-rotate-right" (Action)="loadData()" />
 ```
+
+Themeable via unset Tier 3 CSS custom properties (for now a set token applies at every `Size`, so set padding, icon size and title size on the instance, not on a page or `:root`; per-size tokens are a follow-up):
+
+- **Host**: `--mj-empty-state-padding`, `--mj-empty-state-bg`, `--mj-empty-state-border`, `--mj-empty-state-border-width`, `--mj-empty-state-radius`, `--mj-empty-state-shadow`, `--mj-empty-state-text`. `-border-width` defaults to `0`, so set both `-border-width` and `-border` to draw a frame.
+- **Icon**: `--mj-empty-state-icon-size`, `--mj-empty-state-icon-text` (ignored on `success`, `warning`, and `error` variants so status color stays intact)
+- **Title**: `--mj-empty-state-title-font-family`, `--mj-empty-state-title-font-size`, `--mj-empty-state-title-font-weight`, `--mj-empty-state-title-text`
+- **Message**: `--mj-empty-state-message-font-size`, `--mj-empty-state-message-text`, `--mj-empty-state-message-max-width`
+- **Actions**: `--mj-empty-state-actions-gap`
 
 ### `mj-stat-badge` — MJStatBadgeComponent
 Read-only stat pill, designed for the page-header `[meta]` slot. `Count`, `Total` (renders "X of Y label"), `Label`, `Icon`, `Variant: 'default'|'success'|'error'|'warning'|'running'|'info'`.
