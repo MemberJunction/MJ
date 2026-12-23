@@ -12,6 +12,10 @@ import {
   RunView,
   SetProvider,
 } from '@memberjunction/core';
+import {
+  QueryEngine,
+  type MJQueryEntityExtended,
+} from '@memberjunction/core-entities';
 import type { DisplayFieldValue, DisplayRecord } from '@memberjunction/display-core';
 import {
   GraphQLDataProvider,
@@ -156,10 +160,33 @@ function mapQueryToCatalogItem(query: QueryInfo): QueryCatalogItem {
   };
 }
 
-function buildUserFacingCatalogs(provider: GraphQLDataProvider): {
+function mapQueryEntityToCatalogItem(query: MJQueryEntityExtended): QueryCatalogItem {
+  const parameters: QueryCatalogParam[] = (query.QueryParameters ?? [])
+    .filter((p) => !p.IsServerSet)
+    .map((p) => ({
+      Name: p.Name ?? '',
+      Type: (p.Type ?? 'string') as QueryCatalogParam['Type'],
+      IsRequired: Boolean(p.IsRequired),
+      DefaultValue: p.DefaultValue ?? '',
+      Description: p.Description ?? '',
+      SampleValue: p.SampleValue ?? '',
+    }));
+
+  return {
+    ID: query.ID,
+    Name: query.Name,
+    Category: query.Category ?? 'Uncategorized',
+    Description: query.Description ?? '',
+    Status: query.Status ?? 'Unknown',
+    ParameterCount: parameters.length,
+    Parameters: parameters,
+  };
+}
+
+async function buildUserFacingCatalogs(provider: GraphQLDataProvider): Promise<{
   Entities: EntityCatalogItem[];
   Queries: QueryCatalogItem[];
-} {
+}> {
   const user = provider.CurrentUser;
   const entities = provider.Entities
     .filter((entity) => {
@@ -170,10 +197,20 @@ function buildUserFacingCatalogs(provider: GraphQLDataProvider): {
     .map(mapEntityToCatalogItem)
     .sort((a, b) => a.DisplayName.localeCompare(b.DisplayName));
 
-  const queries = provider.Queries
-    .filter((query) => !user || query.UserHasRunPermissions(user))
-    .map(mapQueryToCatalogItem)
-    .sort((a, b) => a.Name.localeCompare(b.Name));
+  let queries: QueryCatalogItem[];
+  if (provider.Queries.length > 0) {
+    queries = provider.Queries
+      .filter((query) => !user || query.UserHasRunPermissions(user))
+      .map(mapQueryToCatalogItem)
+      .sort((a, b) => a.Name.localeCompare(b.Name));
+  } else {
+    const qe = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+    await qe.Config(false, user, provider);
+    queries = qe.Queries
+      .filter((query) => !user || query.UserCanRun(user).canRun)
+      .map(mapQueryEntityToCatalogItem)
+      .sort((a, b) => a.Name.localeCompare(b.Name));
+  }
 
   return { Entities: entities, Queries: queries };
 }
@@ -211,7 +248,7 @@ export async function ConnectToLiveMJAPI(
     throw new Error(message);
   }
 
-  const catalogs = buildUserFacingCatalogs(provider);
+  const catalogs = await buildUserFacingCatalogs(provider);
   return {
     Provider: provider,
     UserName: provider.CurrentUser?.Name ?? 'Authenticated User',
@@ -308,7 +345,26 @@ function coerceSingleParamValue(
   return trimmed;
 }
 
-/** Executes a live `RunQueryByID` and builds its `IMJDatasetSchema` from `QueryInfo` + server field metadata. */
+function coerceQueryEntityParameters(
+  query: MJQueryEntityExtended,
+  rawParams: Record<string, string>,
+): Record<string, unknown> {
+  const coerced: Record<string, unknown> = {};
+  for (const param of query.QueryParameters ?? []) {
+    if (param.IsServerSet || !param.Name) continue;
+    const raw = rawParams[param.Name];
+    if (raw === undefined || raw.trim() === '') {
+      if (param.DefaultValue !== null && param.DefaultValue !== undefined && param.DefaultValue !== '') {
+        coerced[param.Name] = coerceSingleParamValue((param.Type ?? 'string') as QueryCatalogParam['Type'], param.DefaultValue);
+      }
+      continue;
+    }
+    coerced[param.Name] = coerceSingleParamValue((param.Type ?? 'string') as QueryCatalogParam['Type'], raw);
+  }
+  return coerced;
+}
+
+/** Executes a live `RunQueryByID` and builds its `IMJDatasetSchema` from `QueryInfo` or `QueryEngine` + server field metadata. */
 export async function FetchLiveQueryDataset(
   provider: GraphQLDataProvider,
   queryId: string,
@@ -316,14 +372,26 @@ export async function FetchLiveQueryDataset(
   rawParams: Record<string, string>,
 ): Promise<LiveDatasetPayload> {
   const queryInfo = provider.Queries.find((q) => UUIDsEqual(q.ID, queryId));
+  let queryEntity: MJQueryEntityExtended | undefined;
   if (!queryInfo) {
+    const qe = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+    if (!qe.Loaded) {
+      await qe.Config(false, provider.CurrentUser, provider);
+    }
+    queryEntity = qe.Queries.find((q) => UUIDsEqual(q.ID, queryId));
+  }
+  if (!queryInfo && !queryEntity) {
     throw new Error(`Query "${queryId}" was not found in live MJAPI metadata.`);
   }
 
+  const targetId = queryInfo ? queryInfo.ID : (queryEntity as MJQueryEntityExtended).ID;
+  const targetName = queryInfo ? queryInfo.Name : (queryEntity as MJQueryEntityExtended).Name;
   const startedAt = performance.now();
-  const parameters = coerceQueryParameters(queryInfo, rawParams);
+  const parameters = queryInfo
+    ? coerceQueryParameters(queryInfo, rawParams)
+    : coerceQueryEntityParameters(queryEntity as MJQueryEntityExtended, rawParams);
   const result = await provider.RunQueryByID(
-    queryInfo.ID,
+    targetId,
     undefined,
     undefined,
     provider.CurrentUser,
@@ -332,22 +400,28 @@ export async function FetchLiveQueryDataset(
   );
 
   if (!result.Success) {
-    throw new Error(result.ErrorMessage || `RunQuery failed for query "${queryInfo.Name}".`);
+    throw new Error(result.ErrorMessage || `RunQuery failed for query "${targetName}".`);
   }
 
   const rawRows = (result.Results ?? []) as Record<string, unknown>[];
   const rows = rawRows.map(ToDisplayRecord);
-  const schema = QuerySchemaAdapter.FromQuery(queryInfo, {
-    Provider: provider,
-    User: provider.CurrentUser ?? null,
-    ResultFields: result.Fields ?? null,
-    SampleRows: rawRows,
-  });
+  const schema = queryInfo
+    ? QuerySchemaAdapter.FromQuery(queryInfo, {
+        Provider: provider,
+        User: provider.CurrentUser ?? null,
+        ResultFields: result.Fields ?? null,
+        SampleRows: rawRows,
+      })
+    : QuerySchemaAdapter.FromResultFields(targetName, result.Fields ?? [], {
+        Provider: provider,
+        User: provider.CurrentUser ?? null,
+        SampleRows: rawRows,
+      });
 
   return {
     SourceKind: 'query',
-    SourceID: queryInfo.ID,
-    SourceName: queryInfo.Name,
+    SourceID: targetId,
+    SourceName: targetName,
     Rows: rows,
     Schema: schema,
     TotalRowCount: result.TotalRowCount ?? rows.length,

@@ -1,0 +1,220 @@
+{
+  "url": "http://127.0.0.1:4385",
+  "mjapiUrl": "http://localhost:4085",
+  "connectedPill": "Connected · QA Owner (577E / 45Q)",
+  "queryTested": "Server Installed Version History",
+  "querySummary": "Query: Server Installed Version History\n100 / 278 rows · 10 fields · 44ms",
+  "captures": 29,
+  "criticalTotal": 0,
+  "seriousTotal": 0,
+  "consoleErrors": [
+    "[WARNING] [Metadata] Metadata.Queries and the other query-metadata getters are empty: query metadata is not loaded into the metadata object. Use QueryEngine from @memberjunction/core-entities, or set LoadQueryMetadata (databaseSettings.loadQueryMetadata on MJAPI) until the code is migrated."
+  ],
+  "pageErrors": [],
+  "failedHttp": [],
+  "results": [
+    {
+      "label": "showcase-live-grid-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-live-grid-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-cards-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-cards-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-pivot-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-pivot-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-timeline-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-timeline-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-gantt-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-gantt-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-calendar-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-calendar-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-cluster-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-cluster-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-tagcloud-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-tagcloud-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-map-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-query-map-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "property-sheet-before-bar-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "property-sheet-after-donut-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "property-sheet-after-donut-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-kanban-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-kanban-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-graph-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-graph-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-hierarchy-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-hierarchy-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-treeview-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "showcase-entity-treeview-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    }
+  ]
+}

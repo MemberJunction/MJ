@@ -69,6 +69,9 @@ const PROGRESS_STEP_PCT = 10; // Keyboard [ / ] progress increment
 const MIN_SPLIT_WIDTH_PX = 160; // Minimum left WBS pane width
 const MAX_SPLIT_WIDTH_PX = 720; // Maximum left WBS pane width
 const RESIZE_HANDLE_PX = 6; // Hit target width on task bar right edge for pointer resize
+const MONTH_ABBR: readonly string[] = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MIN_TICK_SPACING_PX = 64; // Minimum horizontal gap between time-axis tick labels
+const NICE_TICK_STEP_DAYS: readonly number[] = [1, 2, 3, 7, 14, 30, 60, 90, 180, 365];
 const ZOOM_ORDER: readonly GanttZoomLevel[] = ['hour', 'day', 'week', 'month', 'quarter', 'year', 'fit_all'];
 
 type GanttDisplayRow =
@@ -617,6 +620,23 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
   const chartHeight = HEADER_HEIGHT_PX + Math.max(1, displayRows.length) * ROW_HEIGHT_PX;
   const chartWidth = Math.max(480, viewport.TotalWidthPx);
 
+  const timeAxisTicks = useMemo(() => {
+    const totalDays = Math.max(1, CalendarDayDelta(viewport.WindowStart, viewport.WindowEnd));
+    const rawStepDays = Math.ceil(MIN_TICK_SPACING_PX / Math.max(0.01, viewport.PixelsPerDay));
+    const stepDays = NICE_TICK_STEP_DAYS.find((s) => s >= rawStepDays) ?? Math.max(365, rawStepDays);
+    const includeYear = stepDays >= 90 || zoomLevel === 'year' || zoomLevel === 'fit_all';
+    const ticks: Array<{ Key: string; X: number; Label: string }> = [];
+    for (let d = 0; d <= totalDays; d += stepDays) {
+      const date = AddDays(viewport.WindowStart, d);
+      const x = d * viewport.PixelsPerDay;
+      if (x > chartWidth - 20) break;
+      const month = MONTH_ABBR[date.getMonth()] ?? '';
+      const label = includeYear ? `${month} '${String(date.getFullYear()).slice(2)}` : `${month} ${date.getDate()}`;
+      ticks.push({ Key: `tick-${d}`, X: x, Label: label });
+    }
+    return ticks;
+  }, [viewport.WindowStart, viewport.WindowEnd, viewport.PixelsPerDay, zoomLevel, chartWidth]);
+
   const holidayBands = useMemo(() => {
     const bands: number[] = [];
     const totalDays = Math.min(365, Math.ceil((viewport.WindowEnd.getTime() - viewport.WindowStart.getTime()) / 86_400_000));
@@ -792,7 +812,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                     </span>
                     <span style={{ display: 'flex', gap: '6px', fontSize: '0.7rem', color: 'var(--mj-display-text-muted)', flexShrink: 0 }}>
                       {extraColumns.map((col) => (
-                        <span key={`${node.ID}-${col}`}>{renderLeftColumnCell(col, node)}</span>
+                        <span key={`${node.ID}-${col}`} role="gridcell">{renderLeftColumnCell(col, node)}</span>
                       ))}
                     </span>
                   </div>
@@ -851,6 +871,27 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
                 ))}
 
                 <rect x={0} y={0} width={chartWidth} height={HEADER_HEIGHT_PX} fill="var(--mj-display-bg-elevated)" />
+                <g className="mj-gantt-time-ticks" data-gantt-time-axis="true">
+                  {timeAxisTicks.map((tick) => (
+                    <g key={tick.Key} data-gantt-tick={tick.Key}>
+                      <line
+                        x1={tick.X}
+                        y1={HEADER_HEIGHT_PX - 8}
+                        x2={tick.X}
+                        y2={HEADER_HEIGHT_PX}
+                        stroke="var(--mj-display-border-strong)"
+                      />
+                      <text
+                        x={tick.X + 4}
+                        y={HEADER_HEIGHT_PX - 12}
+                        fontSize={10}
+                        fill="var(--mj-display-text-muted)"
+                      >
+                        {tick.Label}
+                      </text>
+                    </g>
+                  ))}
+                </g>
                 <line x1={0} y1={HEADER_HEIGHT_PX} x2={chartWidth} y2={HEADER_HEIGHT_PX} stroke="var(--mj-display-border-strong)" />
 
                 {mergedConfig.showTodayMarker !== false && viewport.TodayMarkerX !== null && (

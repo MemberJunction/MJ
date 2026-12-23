@@ -81,12 +81,20 @@ describe('GanttChart, HierarchyTree & TreeView', () => {
     expect(container.querySelector('polygon')).not.toBeNull();
     // Bezier dependency arrow rendered
     expect(container.querySelector('path[d*="C "]')).not.toBeNull();
+    // Time-axis header tick labels derived from viewport scale (F-7)
+    const tickLabels = container.querySelectorAll('[data-gantt-time-axis="true"] text');
+    expect(tickLabels.length).toBeGreaterThan(0);
+    for (const label of Array.from(tickLabels)) {
+      expect(label.textContent?.trim().length ?? 0).toBeGreaterThan(0);
+    }
     // Screen-reader table present
     expect(container.querySelector('table.mj-sr-only')).not.toBeNull();
 
     // Keyboard editing: reschedule, resize, progress, and link creation
     const treegrid = screen.getByRole('treegrid', { name: /Gantt chart task list/i });
     const buildRow = within(treegrid).getByRole('row', { name: /Build Core/i });
+    // WBS Name cell + Duration + Progress extra-column cells all carry role="gridcell" (F-6)
+    expect(within(buildRow).getAllByRole('gridcell')).toHaveLength(3);
     fireEvent.keyDown(buildRow, { key: 'ArrowRight' });
     expect(onAfterReschedule).toHaveBeenCalledTimes(1);
 

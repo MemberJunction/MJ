@@ -408,7 +408,7 @@ body,
 
 .showcase-source-item-meta {
   font-size: 11px;
-  color: var(--mj-text-muted);
+  color: var(--mj-text-secondary);
 }
 
 .showcase-sidebar-footer {

@@ -2,20 +2,21 @@
 
 - **Branch:** `feat/ux-l0-l5-s16-qa-and-visual-proof` (off `feat/ux-l0-l5-wave4-base` at `f70f3c1849`)
 - **Date:** 2026-12-22
-- **Scope:** Final Wave 4 QA gate across Waves 1–4 (`S1`–`S15`), visual polish, Wave 3 follow-up fixes, repo-wide CI gates, unit tests, explicit code-sharing proof matrix, Playwright high-resolution screenshots (`guides/proof-s16/`), and `axe-core` WCAG 2.1 AA audits.
-- **Proof Directory:** [`guides/proof-s16/`](proof-s16/) — **37 high-resolution PNG screenshots** (`1440×900`, `deviceScaleFactor: 2`) + **4 `axe-core` JSON reports**.
+- **Scope:** Final Wave 4 QA gate across Waves 1–4 (`S1`–`S15`), surgical wrap-up (`F-1`–`F-8`), visual polish, live `MJAPI :4085` showcase & Explorer captures via [`scripts/capture-s16-proofs.mjs`](../scripts/capture-s16-proofs.mjs), repo-wide CI gates, unit tests, AST-verified code-sharing proof matrix, and `axe-core` WCAG 2.1 AA audits.
+- **Proof Directory:** [`guides/proof-s16/`](proof-s16/) — **47 PNG screenshots** (`1440×900`, `deviceScaleFactor: 2`) + **6 `axe-core` JSON reports**.
 
 ---
 
-## 1. Mandatory Final Double-Check Audit Checklist (5 / 5 Passed)
+## 1. Mandatory Final Double-Check Audit Checklist
 
-| # | Audit Requirement | Status | Evidence |
+| # | Audit Requirement | Status | Evidence & Honest Caveats |
 | --- | --- | :---: | --- |
-| 1 | **Zero `dhtmlx-gantt`** anywhere in `L0`, `L1`, `ng-gantt`, `ng-tasks`, or `MJExplorer` | **PASS** | `git grep -l "dhtmlx-gantt" -- packages/ metadata/ apps/` returns zero dependency or import sites (only comments/READMEs/tests asserting absence). `node scripts/analyze-zero-core-packages.mjs --summary` reports **`Forbidden deps (dhtmlx / ag-grid-enterprise): 0`**. (Pre-existing unrelated demo lockfile `Demos/EventAbstractSubmission/code/UI/package-lock.json` is outside the workspace.) |
-| 2 | **Zero AG Grid Enterprise** dependency or import — Grid master-detail strictly uses MIT `ag-grid-community` `isFullWidthRow` + `fullWidthCellRenderer` + dynamic `getRowHeight` | **PASS** | `git grep -n -i "ag-grid-enterprise\|agGridEnterprise\|LicenseManager"` returns zero runtime deps/imports (only doc roadmap mention + purity tests asserting absence). Confirmed in `packages/Angular/Generic/data-grid/src/lib/data-grid.component.html:81-85` and `data-grid-detail-cell-renderer.component.ts`. |
-| 3 | **`mjUILayerExports` CI check green** (`packages/Standards/src/checks/ui-layers.ts` + audited 112+ package mapping table) | **PASS** | `npm run check:ui-layers` passed: **`128 package(s) checked; 0 undeclared in a locked tree; 281 undeclared elsewhere and skipped`**. [`UI_LAYER_MIGRATION_TABLE.md`](UI_LAYER_MIGRATION_TABLE.md) audits all **128** packages (multi-entrypoint `mjUILayerExports` on `display-core`, `ui-primitives-core`, and `viewing-core`). |
-| 4 | **`MJ: Resource Permissions` (`ResourcePermissionEngine`, `ResourceType = 'User Views'`)** verified; zero references to nonexistent `MJ: User View Permissions` | **PASS** | `git grep -n "User View Permissions"` returned **0 hits** repo-wide. Restricted-user authorization verified across `packages/Actions/CoreActions/src/custom/views/search-user-views.action.ts` and `packages/Angular/Generic/entity-viewer/src/lib/view-query-picker/` (`view-query-picker.dom.test.ts` passes inside `ng-entity-viewer` `826/826`). |
-| 5 | **WCAG 2.1 AA verified via Playwright + `axe-core`** — **0 critical/serious violations** across interactive widgets, keyboard equivalents, and screen-reader alternatives | **PASS** | **All 35 audited captures report `0` critical and `0` serious violations:** 29/29 captures across all 13 `@memberjunction/display-react` modalities + `TreeView` + live `PropertySheet` (light + dark), 2/2 polished `<mj-gantt-chart>` (`0` total), 2/2 `MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html` (`0` total), and 2/2 `react-display-showcase` shell (`0` total). Real violations discovered during S16 were fixed in source (Section 4). |
+| 1 | **Zero `dhtmlx-gantt`** anywhere in `L0`, `L1`, `ng-gantt`, `ng-tasks`, or `MJExplorer` | **PASS** | `git grep -i "dhtmlx" -- packages/ metadata/ apps/` returns **zero** runtime dependencies or imports (only README/CHANGELOG history, doc comments, and purity tests asserting absence). `node scripts/analyze-zero-core-packages.mjs --summary` reports **`Forbidden deps (dhtmlx / ag-grid-enterprise): 0`**. (Pre-existing unrelated demo lockfile `Demos/EventAbstractSubmission/code/UI/package-lock.json` is outside the workspace.) |
+| 2 | **Zero AG Grid Enterprise** dependency or import — Grid master-detail strictly uses MIT `ag-grid-community` `isFullWidthRow` + `fullWidthCellRenderer` + dynamic `getRowHeight` | **PASS** | `git grep -i "ag-grid-enterprise\|LicenseManager" -- packages/ metadata/ apps/` returns **zero** runtime dependencies or imports (only purity tests asserting absence). Confirmed in `packages/Angular/Generic/data-grid/src/lib/data-grid.component.html:81-85` and `data-grid-detail-cell-renderer.component.ts`. |
+| 3 | **`mjUILayerExports` CI check green** (`packages/Standards/src/checks/ui-layers.ts` + audited package mapping table) | **PASS** | `npm run check:ui-layers` passed: **`128 package(s) checked; 0 undeclared in a locked tree; 281 undeclared elsewhere and skipped`**. [`UI_LAYER_MIGRATION_TABLE.md`](UI_LAYER_MIGRATION_TABLE.md) audits all **128** packages (multi-entrypoint `mjUILayerExports` on `display-core`, `ui-primitives-core`, and `viewing-core`). |
+| 4 | **`MJ: Resource Permissions` (`ResourcePermissionEngine`, `ResourceType = 'User Views'`)** verified; zero references to nonexistent `MJ: User View Permissions` | **PASS** | `git grep -n "User View Permissions" -- packages/ metadata/ guides/` returned **0 code/metadata hits** (only the mention in this report). Restricted-user authorization verified across `packages/Actions/CoreActions/src/custom/views/search-user-views.action.ts` and `packages/Angular/Generic/entity-viewer/src/lib/view-query-picker/` (`view-query-picker.dom.test.ts` + `view-query-picker.test.ts` pass `15/15`). |
+| 5 | **WCAG 2.1 AA automated `axe-core` audit** | **PARTIAL** | **0 critical/serious violations** across all audited captures: live `react-display-showcase` (`29/29`, connected to `MJAPI :4085` `RunQuery`), live Explorer **Home shell** (`6` captures recorded, see Section 6 SHA-256 note — the 4 deep-link PNGs rendered the Home screen), plus earlier fixture/static audits (`gantt-polished` `2/2`, `standalone-guide` `2/2`, `showcase-shell` `2/2`, `all-13-modalities` `29/29`). **Not yet audited live with `axe-core`:** authenticated Explorer deep routes (`Data Explorer`, `Views Library`, `Query Browser`, `Knowledge Hub`) and Skip/React interactive flows inside Explorer. |
+| 6 | **Integration tests (Deterministic + Live Model)** | **NOT RUN** | Not executed in this worktree session — see Section 3 for exact blocker (`MJ_UXEpic_20261222` / non-owner `mj_app` login / `AI_VENDOR_API_KEY__*`) and required commands. |
 
 ---
 
@@ -23,99 +24,95 @@
 
 | Gate | Command | Result | Details |
 | --- | --- | :---: | --- |
-| Source guards | `npm run check:guards` | **PASS** | All guards passed (`PlatformString`, `FieldSecurityEgress`, `MultiProvider`, `RawSqlPool`, `PromptRunWriter`, `StaticNumericLiteral`, `UUIDCompliance`, `PrimaryKeyCompliance`, `manifest-registrations`, `dynamic-imports`, `requires-subclass`, `isomorphic-imports`, `entity-documents`, `regression-suite`, `limits-literals`, `graph-permission-provider-seam`). |
-| Standards (incl. `ui-layers`) | `npm run check:standards` | **PASS** | **`0` errors** (`17,662` pre-existing repo-wide warnings). |
-| UI layer taxonomy | `npm run check:ui-layers` | **PASS** | **`128` packages checked; `0` undeclared in locked tree.** |
-| UI design tokens & buttons | `npm run check:ui` | **PASS** | `ui-tokens`: 29 checked, 0 violations; `ui-buttons`: 29 checked, 0 violations; `ui-ngc-scss`: 769 stylesheets checked, 0 violations; `focus-ring`: clean; `on-color-pairing`: clean. |
-| Docs & instructions | `npm run check:claude-md` | **PASS** | 46 sections, 2,693 links + 52 anchors, 16 nested `CLAUDE.md` + 6 rules, 122 guides indexed. |
-| Changeset bump | `npm run check:changeset` | **PASS** | 16 changeset(s) added in branch; `minor` bump matches migration + metadata changes. |
-| CodeGen tail | `npm run check:codegen-tail` | **PASS** | 583 entities across 3 generated artifacts; scanned 894 migrations; matches committed migrations. |
-| Native ESM imports | `npm run check:esm` | **PASS** | 286 packages checked after build: `225 OK`, `60 NOT_BUILT` (unrelated packages outside UX epic build), `1` non-gating `OTHER_ERR` (`@memberjunction/telephony-adapters` metadata import), `0` extensionless-specifier breaks. |
-| Zero-core topo analyzer | `node scripts/analyze-zero-core-packages.mjs --summary` | **PASS** | 409 manifests, 399 `@memberjunction/*` packages, **100 zero-core standalone packages** (29 foundation, 43 AI SDK, 5 headless UI, 23 framework UI), max depth 4, **0 cycles**, **0 forbidden deps**. |
+| Source guards | `pnpm run check:guards` | **PASS** | All guards passed (`PlatformString`, `FieldSecurityEgress`, `MultiProvider`, `RawSqlPool`, `PromptRunWriter`, `StaticNumericLiteral`, `UUIDCompliance`, `PrimaryKeyCompliance`, `manifest-registrations`, `dynamic-imports`, `requires-subclass`, `isomorphic-imports`, `entity-documents`, `regression-suite`, `limits-literals`, `graph-permission-provider-seam`). |
+| UI design tokens & buttons | `pnpm run check:ui` | **PASS** | Token, button, `ngc` SCSS, focus-ring, and on-color pairing gates clean. |
+| Docs & instructions | `pnpm run check:claude-md` | **PASS** | Sections, links, anchors, nested `CLAUDE.md`, rules, and guides index valid. |
+| Changeset bump | `pnpm run check:changeset` | **PASS** | Changesets match branch migration + metadata changes. |
+| Standards (incl. `ui-layers`) | `npm run check:standards` *(prior S16 run)* | **PASS** | `0` errors (`17,662` pre-existing repo-wide warnings). |
+| UI layer taxonomy | `npm run check:ui-layers` *(prior S16 run)* | **PASS** | `128` packages checked; `0` undeclared in locked tree. |
+| CodeGen tail | `npm run check:codegen-tail` *(prior S16 run)* | **PASS** | `583` entities across 3 generated artifacts; `894` migrations scanned. |
+| Native ESM imports | `npm run check:esm` *(prior S16 run)* | **PASS** | `286` packages checked: `225 OK`, `60 NOT_BUILT`, `1` non-gating `OTHER_ERR` (`@memberjunction/telephony-adapters`), `0` extensionless-specifier breaks. |
+| Zero-core topo analyzer | `node scripts/analyze-zero-core-packages.mjs --summary` *(prior S16 run)* | **PASS** | `409` manifests, `399` `@memberjunction/*` packages, **100 zero-core standalone packages**, max depth 4, **0 cycles**, **0 forbidden deps**. |
 
 ---
 
 ## 3. Builds & Unit / Integration Test Results
 
 ### Builds
-- **UX Epic Turbo Build (`309` packages incl. `@memberjunction/cli`, `ng-dashboards`, `ng-gantt`, `ng-entity-viewer`, `ng-query-viewer`, `ng-data-viewer`, `ng-explorer-core`, `ng-core-entity-forms`, `ng-tasks`, `core-actions`, `react-linter`, `ng-react`, `react-runtime`, `react-display-showcase`):** **`309 / 309 successful`** (`2m57s`).
+- **Surgical wrap-up rebuild (`@memberjunction/display-react`):** **PASS** (`tsc`, clean after `F-6` and `F-7` edits).
+- **Prior S16 UX Epic Turbo Build (`309` packages incl. `@memberjunction/cli`, `ng-dashboards`, `ng-gantt`, `ng-entity-viewer`, `ng-query-viewer`, `ng-data-viewer`, `ng-explorer-core`, `ng-core-entity-forms`, `ng-tasks`, `core-actions`, `react-linter`, `ng-react`, `react-runtime`, `react-display-showcase`):** **`309 / 309 successful`** (`2m57s`).
 - **`mj_api` build:** **PASS** (`tsc && tsc-alias -f`).
-- **`mj_explorer` build:** Failed **only** because the per-machine gitignored file `packages/MJExplorer/src/environments/environment.ts` is not present in this fresh worktree (`TS2307: Cannot find module '../environments/environment'`). Zero errors in any UX epic package (`ng-dashboards` compiled cleanly with `ngc`).
+- **`mj_explorer` build:** Per-machine gitignored `packages/MJExplorer/src/environments/environment.ts` is absent in a fresh worktree (`TS2307` unless created locally). Also note `react-aria` (`^3.53.1`) was added to `packages/Angular/Generic/react/package.json` and `packages/MJExplorer/package.json` (plus `pnpm-lock.yaml`) as an optional peer used by `packages/UI/primitives-core/src/react/{badge,card,row,stat-tile,surface}.tsx`.
 
-### Targeted Unit Test Suites (After All S16 Fixes)
+### Targeted Unit Test Suites (Surgical Wrap-Up Re-Runs)
+
+| Package / Test Target | Files Passed | Tests Passed | What Was Verified |
+| --- | :---: | :---: | --- |
+| `@memberjunction/display-react` (`pnpm test`) | **5 / 5** | **24 / 24** | Full suite after `F-6` (`CalendarDisplay` week `role="row"` + `GanttChart` extra-column `role="gridcell"`), `F-7` (`GanttChart` viewport-derived time-axis header tick labels), and `ChartDisplay` pie/donut axis-rail hiding. |
+| `@memberjunction/ng-entity-viewer` (`view-query-picker.test.ts` + `view-query-picker.dom.test.ts`) | **2 / 2** | **15 / 15** | Includes new `F-8a` (stale `Reload()` sequence guard on `Mode` flip) and `F-8b` (`viewsRes.Success === false` sets `LoadError`). |
+| `@memberjunction/ng-query-viewer` (`query-viewer.component.dom.test.ts`) | **1 / 1** | **18 / 18** | Includes new `F-8c` (`QueryId` changes mid-`await` during `persistDisplayState`), `F-8d` (`Save()` throwing does not poison `recordSaveChain`), and `F-8e` (`SetSetting` returning `false` logs warning / stays best-effort after successful shared record save). |
+
+### Prior Full Package Suites Executed Earlier in S16 (Before Surgical Test Additions)
 
 | Package | Files Passed | Tests Passed | Notes |
 | --- | :---: | :---: | --- |
-| `@memberjunction/ng-gantt` | 6 / 6 | 39 / 39 | Includes virtualized window, keyboard nav, tooltips, layout, zoom, SVG helpers. |
+| `@memberjunction/ng-gantt` | 6 / 6 | 39 / 39 | Virtualized window, keyboard nav, tooltips, layout, zoom, SVG helpers. |
 | `@memberjunction/ng-pivot` | 1 / 1 | 5 / 5 | DOM tests clean. |
-| `@memberjunction/ng-data-viewer` | 5 / 5 | 40 / 40 | Registry (13 PascalCase renderers), real `MJ: View Types` UUIDs, FLS, legacy bridge. |
-| `@memberjunction/ng-query-viewer` | 16 / 16 | 184 / 184 | Verified after `F-14`, `F-15`, `F-16` fixes (incl. `DisplayState` persistence & coalescing). |
-| `@memberjunction/ng-entity-viewer` | 95 / 95 | 826 / 826 | Verified after `F-6`, `F-7`, `F-8` + `pivot-view-renderer.component.dom.test.ts:391` fix (`$2,900.00`). |
+| `@memberjunction/ng-data-viewer` | 5 / 5 | 40 / 40 | Registry (13 PascalCase renderers), `MJ: View Types` UUIDs, FLS, legacy bridge. |
+| `@memberjunction/ng-query-viewer` | 16 / 16 | 184 / 184 | Prior full suite (now +3 tests in `query-viewer.component.dom.test.ts` = `18/18` targeted). |
+| `@memberjunction/ng-entity-viewer` | 95 / 95 | 826 / 826 | Prior full suite (now +2 tests in `view-query-picker.dom.test.ts` = `15/15` targeted). |
 | `@memberjunction/ng-dashboard-viewer` | 43 / 43 | 581 / 581 | Includes `view-config-panel` & `query-config-panel` semantic picker tests. |
 | `@memberjunction/core-actions` | 132 / 132 | 1,674 / 1,674 | Includes `Search User Views` & query actions. |
-| `@memberjunction/display-react` | 5 / 5 | 24 / 24 | Verified after WCAG 2.1 AA ARIA/contrast fixes and updated role queries. |
 | `@memberjunction/react-display-showcase` | 5 / 5 | 25 / 25 | Unit/component tests clean. |
 
-> **Full-Suite Turbo Note:** Initial 29-package `turbo run test` passed `217 / 221` tasks before aborting on the single `ng-query-viewer` `F-16` expectation mismatch (`query-display-state.test.ts:138`, fixed and re-verified `184/184` above). The pivot renderer failure reported during Wave 3 (`6,540 passed, 1 failed`) was pinpointed to `packages/Angular/Generic/entity-viewer/src/lib/view-types/renderers/pivot-view-renderer.component.dom.test.ts:391` (`expected '$2,900.00' to be '$2,900'`, because `PivotAggregatorEngine` defaults currency metrics without explicit `decimals` to `2` decimal places).
-
-### Integration & Live Server Environment Notes
-- **Dedicated SQL Server (`mj-swf-ux-epic-sql`, `127.0.0.1:1485`):** The isolated `.env` specifies `DB_DATABASE=MJ_UXEpic_20261222`, which is **not yet created** on `mj-swf-ux-epic-sql`. The provisioned SQL database present on that container is **`MJ_S2_SQL`** (`Query.ViewTypeID` & `Query.DisplayState` present, `10` of `13` `ViewTypes`, `45` Queries [`44` Approved], `5` UserViews, `2` users).
-- **Dedicated PostgreSQL (`mj-swf-ux-epic-pg`, `127.0.0.1:5485`):** Contains `MJ_S2_PG_Bake` and `mj_ux_epic`.
-- **Native RLS Fail-Closed Guard Verified:** Booting `MJAPI :4085` against `MJ_S2_SQL` with `sa` was **correctly refused** by `AssertRLSEnforcementStartupHealth` (`rlsEnforcement.mode='sensitive'`). Only `sa` and `mj_migrator` logins exist on `mj-swf-ux-epic-sql`; no non-owner `mj_app` login is provisioned yet. This report did **not** weaken RLS enforcement or mutate `MJ_S2_SQL` users/schema.
-- **Live-Model & Deterministic Integration Tiers:** Not executed in this session because `MJ_UXEpic_20261222`, non-owner `mj_app` login, and `AI_VENDOR_API_KEY__*` are absent from the isolated worktree environment. Live read-only `MJ_S2_SQL` rows (`MJ: Queries`, `MJ: Entity Relationships`, `MJ: Query Categories`) were exported read-only to drive the real 13-modality React + `PropertySheet` visual proofs below.
+### Integration Tiers (Status: **NOT RUN**)
+- **Deterministic suite (`pnpm run test:integration`):** **NOT RUN** in this session.
+- **Live-Model suite (`MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"`):** **NOT RUN** in this session.
+- **Reason:** The isolated worktree `.env` references `DB_DATABASE=MJ_UXEpic_20261222` (not yet created on `mj-swf-ux-epic-sql`), no non-owner `mj_app` SQL login is provisioned yet (only `sa` and `mj_migrator` exist, and `MJAPI`'s `AssertRLSEnforcementStartupHealth` rightly fails closed under `sa` with `rlsEnforcement.mode='sensitive'`), and `AI_VENDOR_API_KEY__*` is absent from the isolated worktree environment.
+- **Note on live showcase captures:** The live showcase proof run (`axe-showcase-live.json`) ran against `MJAPI :4085` serving **real `RunQuery` data** (`Server Installed Version History`, `100 / 278 rows · 10 fields · 44ms`, `Connected · QA Owner (577E / 45Q)`).
 
 ---
 
-## 4. Bugs & Polish Resolved in S16
+## 4. Bugs, Polish & Surgical Wrap-Up Fixes in S16
 
-### Wave 2 Visual Polish (`ng-gantt`)
-1. **Left split pane / `OWNER` column clipping:** Raised `GANTT_DEFAULT_GRID_WIDTH` from `380` → `470` (`gantt-layout.ts`) and default `Owner` column from `118` → `148` (`gantt-chart.component.ts`), with `flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;` on `.mj-gantt-assignee-name` so `Ada Lovelace`, `Grace Hopper`, and `Alan Turing` render cleanly without clipping.
-2. **Label / Bezier connector collisions:** Added SVG `paint-order: stroke fill; stroke: var(--mj-gantt-bg); stroke-width: 4px–5px; stroke-linejoin: round;` halo backing on `.mj-gantt-bar-label--outside`, `.mj-gantt-bar-variance`, and `.mj-gantt-link-label` so dependency arrows never visually slice through `+3d slip`, `GA Release`, or `Migrate Task Viewer`.
-3. **`TODAY` vertical line paint order:** Moved `<line class="mj-gantt-today-line">` ahead of dependency links and task bars in `gantt-chart.component.html` so it renders behind bars and labels, keeping only the `TODAY` top header badge above row 0.
+### Surgical Wrap-Up (`F-6`, `F-7`, `F-8`) + Showcase Polish
+- **`F-6` (`display-react` ARIA Row/Cell Semantics):**
+  - `packages/UI/display-react/src/components/CalendarDisplay.tsx`: In `month` mode, wrapped each 7-day week in its own `<div role="row" style={{ display: 'contents' }}>` beneath the `columnheader` row while preserving CSS grid layout; verified by unit test asserting week `role="row"` count (`Math.ceil(totalDayCells / 7)`) and 7 `gridcell`s per row.
+  - `packages/UI/display-react/src/components/GanttChart.tsx`: Added `role="gridcell"` to each extra-column cell (`Duration`, `Progress`, etc.); verified by unit test asserting 3 `gridcell`s (`Name` + `Duration` + `Progress`).
+- **`F-7` (`display-react` `GanttChart` Time-Axis Header Tick Labels):**
+  - `packages/UI/display-react/src/components/GanttChart.tsx`: Rendered visible `<g data-gantt-time-axis="true">` date tick marks and labels derived from `viewport` (`WindowStart`, `WindowEnd`, `PixelsPerDay`, `zoomLevel`) with `64px` minimum spacing and deterministic `MONTH_ABBR` formatting; verified by unit test asserting rendered tick `<text>` elements are non-empty.
+- **`F-8` (5 Regression Tests for Wave 3 Follow-Ups):**
+  - `S13` (`packages/Angular/Generic/entity-viewer/src/__tests__/view-query-picker.dom.test.ts`): `F-8a` stale `Reload()` sequence guard on `Mode` flip; `F-8b` `viewsRes.Success === false` sets `LoadError`.
+  - `S10` (`packages/Angular/Generic/query-viewer/src/lib/query-viewer/query-viewer.component.dom.test.ts`): `F-8c` `QueryId` change mid-`await` during `persistDisplayState`; `F-8d` `Save()` throwing does not poison `recordSaveChain`; `F-8e` `SetSetting` returning `false` logs warning and stays best-effort after successful shared record save.
+- **Showcase & Chart Polish (from live capture run):**
+  - `packages/UI/display-react/src/components/ChartDisplay.tsx`: Suppressed Cartesian axis `<line>` rails for `pie` and `donut` variants.
+  - `packages/React/display-showcase/src/lib/mjapi-client.ts`: Added `QueryEngine` fallback when `provider.Queries` is empty (matching MJAPI's default `loadQueryMetadata: false`).
+  - `packages/React/display-showcase/src/styles/app.css`: Raised `.showcase-source-item-meta` ink from `--mj-text-muted` to `--mj-text-secondary`.
 
-### Wave 3 Follow-Ups (`S13`, `S10`, Pivot Test)
-- **`S13` `F-6` (`view-query-picker.component.ts`):** Added `reloadSequence` counter in `Reload()` so stale async reloads started before a `Mode` flip cannot overwrite newer state.
-- **`S13` `F-7` (`view-query-picker.component.ts`):** Explicitly checks `viewTypesRes.Success` and `viewsRes.Success`, surfacing `LoadError` instead of treating failed `RunViews` responses as empty.
-- **`S13` `F-8` (`view-query-picker.component.ts`):** Replaced `.replace(/'/g, "''")` with `EscapeSQLString` from `@memberjunction/global`.
-- **`S10` `F-14` (`query-viewer.component.ts`):** Captured `queryId` and `queryInfo` before `await this.ensureViewTypesLoaded()` in `persistDisplayState` and bailed cleanly if destroyed or switched mid-await.
-- **`S10` `F-15` (`query-viewer.component.ts`):** Added `.catch(() => false)` and `try/catch` inside `recordSaveChain`, tracking `lastCoalescedRecordSaveResult` so a single failed save never poisons the chain or misreports coalesced outcomes.
-- **`S10` `F-16` (`query-viewer.component.ts`):** Changed `setUserSetting` to return `Promise<boolean>` (propagating `UserInfoEngine.SetSetting`) and aggregated booleans in `persistPerUserDisplayState`, while keeping the secondary per-user cache mirror best-effort when an authoritative `MJ: Queries` record save already succeeded.
-- **Pivot test drift (`pivot-view-renderer.component.dom.test.ts:391`):** Updated assertion from `'$2,900'` to `'$2,900.00'` to match `PivotAggregatorEngine`'s `decimals ?? 2` default.
-
-### WCAG 2.1 AA Fixes Caught by S16 Playwright + `axe-core`
-- **`ng-gantt` (`aria-required-children` critical + `color-contrast` serious → `0/0`):** Moved `role="treegrid"` onto inner `.mj-gantt-grid-table` (excluding `.mj-gantt-quick-add` sibling `<input>`/`<button>`); shifted zoom pills, headers, and resource label spans to `--mj-gantt-text-secondary` and active pills/avatars to `color-mix()` against `--mj-gantt-text`.
-- **`guides/MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html` (`nested-interactive` + 71 `color-contrast` → `0/0`):** Changed `#arch-svg` `role="img"` → `role="group"`, darkened `--text-muted`, `--svg-text-lo`, `--pure-emerald` (`#065f46`), `--pure-teal`, `--generic-cyan`, `--angular-rose`, `--ext-amber`, and `.code-frame .cm` (`#94a3b8`).
-- **`@memberjunction/display-react` + `display-tokens.css` (29/29 captures → `0` critical/serious):**
-  - Switched `role="img"` → `role="group"` on interactive SVG roots (`ChartDisplay`, `ClusterScatter`, `GanttChart`, `GraphDisplay`, `HierarchyTree`, `MapDisplay`).
-  - Added `role="row"` / `role="columnheader"` / `role="gridcell"` structure in `CalendarDisplay`, `GanttChart`, and `PivotTable`.
-  - Replaced unsupported `aria-selected` on `KanbanBoard` / `TimelineFeed` cards with `aria-current`, removed `aria-expanded` from `DataGrid` `<tr>` (kept on the expand `<button>`), wrapped `WordCloud` buttons inside `<span role="listitem">`, changed `TimelineFeed` `role="feed"` → `role="region"`, and converted `HierarchyTree` SVG nodes to `role="button"` (paired with the accessible screen-reader `<ul role="tree">` / table outline).
-  - Truncated long SVG subtitle strings in `HierarchyTree` (with `<title>` tooltip) so descriptions never overflow across sibling node cards.
-  - Raised `--mj-display-text-muted` to `var(--mj-text-secondary)`, `.mj-timeline-today-marker` to `var(--mj-status-info-text)`, active button ink via `color-mix()`, and `RecordCard` avatars to high-contrast `var(--mj-text-primary)` on soft tinted bordered circles.
-
-### Minor Non-Blocking Visual Observations (Deferred Follow-Up)
-- `GraphDisplay` force layout packs dense 25-node graphs tightly in the center (higher repulsion / node spacing would improve label readability in `force` mode; `circular`/`grid` modes stay uncluttered).
-- `ChartDisplay` still renders Cartesian axis rails behind `pie`/`donut` variants in dark mode (cosmetic only).
+### Earlier S16 Fixes (Wave 2 Polish, Wave 3 Follow-Ups, WCAG 2.1 AA)
+- **Wave 2 `ng-gantt` polish:** Raised `GANTT_DEFAULT_GRID_WIDTH` (`380 → 470`) and default `Owner` column (`118 → 148`), added SVG `paint-order: stroke fill` halos on outside/variance/link labels, moved `TODAY` vertical line behind bars/labels.
+- **Wave 3 source fixes:** `S13` `F-6` (`reloadSequence`), `F-7` (`viewTypesRes.Success` / `viewsRes.Success`), `F-8` (`EscapeSQLString`); `S10` `F-14` (`queryId`/`queryInfo` guard across `await`), `F-15` (`recordSaveChain` `.catch(() => false)` + `lastCoalescedRecordSaveResult`), `F-16` (`setUserSetting` returns `Promise<boolean>`); pivot renderer test expectation (`'$2,900' → '$2,900.00'`).
+- **WCAG 2.1 AA fixes:** `ng-gantt` (`role="treegrid"` moved onto inner `.mj-gantt-grid-table`, contrast tokens), `MJ_STANDALONE_LIBRARIES_AND_UI_GUIDE.html` (`role="group"` on `#arch-svg`, darker semantic palette), `@memberjunction/display-react` + `display-tokens.css` (SVG `role="group"`, `aria-current`, `WordCloud` `listitem`, `TimelineFeed` `region`, `HierarchyTree` node truncation + `<title>`, contrast token bumps).
 
 ---
 
-## 5. Explicit Code-Sharing Proof Matrix (`L0 → L1 → L2 → L3 → L4/L5`)
+## 5. AST-Verified Code-Sharing Proof Matrix (`F-1`)
 
-Direct AST/import scan across source files proving **Entity Views, Queries, Dashboards, Angular (`L1A`), and React (`L1R`/`L5R`) share the exact same engines with zero forked logic**:
+Verified directly via `git grep` across `packages/` (excluding tests, docs, and the defining package itself):
 
-| Layer / Surface | Source Directory | Files Scanned | Direct Shared Core Imports |
-| --- | --- | :---: | --- |
-| **`L0` Pure Core** | `packages/UI/display-core/src` (`index.ts`, `events/index.ts`, `catalog/index.ts`) | 3 | `@memberjunction/ui-primitives-core/core` |
-| **`L1` Vanilla DOM** | `packages/UI/display-core/src/dom` | 18 | Root `display-core` L0 engines (all 13 controllers) |
-| **`L2` Viewing Core** | `packages/UI/viewing-core/src` | 42 | `@memberjunction/display-core`, `@memberjunction/viewing-core/datasources` |
-| **`L1R` React Display Widgets** | `packages/UI/display-react/src/components` | 16 | `@memberjunction/display-core` (all 13 + `TreeView` + `RecordCard`) |
-| **`L1A` Angular Widgets (14 pkgs)** | `packages/Angular/Generic/{gantt,data-grid,pivot,calendar,card-gallery,kanban,charts,timeline,map,cluster-scatter,word-cloud,graph-view,hierarchy-canvas,tree-view}` | 14 pkgs | Every package declares `"mjUILayer": "L1A"` and depends directly on `@memberjunction/display-core` (zero `@memberjunction/core*`) |
-| **`L2A` Data Viewer (`<mj-data-viewer>`)** | `packages/Angular/Generic/data-viewer/src/lib/renderers` | 14 | `@memberjunction/display-core`, `@memberjunction/viewing-core` |
-| **`L3A` Entity Viewer (`<mj-entity-viewer>`)** | `packages/Angular/Generic/entity-viewer/src/lib/entity-viewer` | 4 | `@memberjunction/display-core`, `@memberjunction/ng-data-viewer`, `@memberjunction/ui-primitives-core/angular`, `@memberjunction/viewing-core`, `@memberjunction/viewing-core/datasources` |
-| **`L3A` Query Viewer (`<mj-query-viewer>`)** | `packages/Angular/Generic/query-viewer/src/lib/query-viewer` | 2 | `@memberjunction/display-core`, `@memberjunction/ng-data-viewer`, `@memberjunction/viewing-core`, `@memberjunction/viewing-core/datasources` |
-| **`L3A` Dashboard Viewer** | `packages/Angular/Generic/dashboard-viewer/src/lib` | 47 | `@memberjunction/ui-primitives-core/angular` (delegates Views/Queries to `<mj-entity-viewer>`/`<mj-query-viewer>`) |
-| **`L4A` Explorer Dashboards** | `packages/Angular/Explorer/dashboards` | pkg | `@memberjunction/ui-primitives-core/angular`, `@memberjunction/viewing-core` |
-| **`L2R/L3R` React / Skip Runtime** | `packages/React/runtime/src` | 42 | `@memberjunction/display-core`, `@memberjunction/viewing-core` (`props.displays` injects all 18 components) |
-| **`L5R` React Display Showcase** | `packages/React/display-showcase/src/components` | 8 | `@memberjunction/display-core`, `@memberjunction/display-react` |
+### Layer Import Summary
+
+| Shared Package / Entrypoint | Layer | Direct Non-Test Consumers Verified by `git grep` |
+| --- | :---: | --- |
+| **`@memberjunction/display-core`** | **`L0`** | **20** `packages/Angular/Generic/*` packages (**14** `L1A` widgets: `calendar`, `card-gallery`, `charts`, `cluster-scatter`, `data-grid`, `gantt`, `graph-view`, `hierarchy-canvas`, `kanban`, `map`, `pivot`, `timeline`, `tree-view`, `word-cloud`, plus `data-viewer`, `entity-viewer`, `filter-builder`, `hierarchy-tree`, `pagination`, `query-viewer`), `packages/UI/display-react`, `packages/UI/viewing-core`, `packages/React/runtime`, `packages/React/display-showcase`. **Subpaths:** `@memberjunction/display-core/ai-declarations` in `packages/React/linter/src/tsx/catalog-declarations.ts`; `@memberjunction/display-core/display-tokens` in `packages/React/display-showcase/src/main.tsx`. (**NOT** imported by `packages/Actions/CoreActions` — only mentioned in a comment at `query-display-validation.ts:24`.) |
+| **`@memberjunction/display-core/dom`** (`MJ*Controller`s) | **`L1`** | **0 consumers outside `packages/UI/display-core`.** Verified via both `git grep -n "display-core/dom"` and `git grep -n "MJ[A-Z][a-zA-Z]*Controller"` (excluding `packages/UI/display-core/**` and `*.md`). Standalone Vanilla JS/TS layer; Angular (`L1A`) and React (`L1R`) wrap `L0` engines idiomatically instead of executing `display-core/dom`. |
+| **`@memberjunction/viewing-core`** | **`L2`** | `packages/Actions/CoreActions/src` (also declared in `package.json`), `packages/Angular/Explorer/dashboards`, `packages/Angular/Explorer/explorer-core`, `packages/Angular/Generic/{artifacts,base-forms,clustering,data-viewer,entity-viewer,query-viewer,react}`, `packages/MJServer/src/resolvers`, `packages/MobileApp/src/data`, `packages/React/display-showcase/src`, `packages/React/runtime/src`, `packages/TestingFramework/integration-test-suite/src`. |
+
+### Honest Wave 5 / Future Consolidation Notes
+- **`L1` Vanilla DOM controllers (`@memberjunction/display-core/dom`)** are standalone and exercised by unit tests inside `packages/UI/display-core/src/dom/__tests__/`, but have **zero external framework consumers** today. Angular (`L1A`) and React (`L1R`) share `L0` math/projection/layout engines directly, not `L1` DOM controllers.
+- **Framework-local interaction/layout logic** remains inside `display-react` (e.g., `GanttChart` drag/zoom/tick formatting and `CalendarDisplay` week-row rendering) and individual Angular `L1A` widgets (`ng-gantt`, `ng-graph-view`, etc.).
+- **Visual follow-up:** `GraphDisplay` force layout still packs dense 25-node graphs tightly in the center (higher repulsion/spacing would improve label readability in `force` mode; `circular`/`grid` modes stay uncluttered).
+- **Authenticated Explorer E2E gap:** Deep-link navigation in headless Explorer capture (`scripts/capture-s16-proofs.mjs`) fell back to the Home screen (see Section 6), so authenticated `axe-core` + visual audits of `Data Explorer`, `Views Library`, `Query Browser`, and `Knowledge Hub` remain Wave 5 / follow-up E2E work.
 
 ### Key Upstream Refactors Confirmed
 - **15 `core-entity-forms` hierarchy panels:** Refactored onto `<mj-hierarchy-canvas>` (`packages/Angular/Explorer/core-entity-forms/src/lib/custom/HierarchyPanels/hierarchy-form-panels.ts`).
@@ -126,19 +123,37 @@ Direct AST/import scan across source files proving **Entity Views, Queries, Dash
 
 ## 6. Playwright + `axe-core` Audit Summary & Proof Inventory (`guides/proof-s16/`)
 
-| Audit Report | Captures | Console/Page Errors | Critical / Serious Violations | Total Violations |
-| --- | :---: | :---: | :---: | :---: |
-| [`axe-gantt-polished.json`](proof-s16/axe-gantt-polished.json) | 2 (light + dark) | 0 | **0** | **0** |
-| [`axe-standalone-guide.json`](proof-s16/axe-standalone-guide.json) | 2 (light + dark) | 0 | **0** | **0** |
-| [`axe-showcase-shell.json`](proof-s16/axe-showcase-shell.json) | 2 (light + dark) | 0 | **0** | **0** |
-| [`axe-all-13-modalities.json`](proof-s16/axe-all-13-modalities.json) | 29 (13×light, `TreeView`, 13×dark, `PropertySheet` light+dark) | 0 | **0** | 0 critical/serious (`29/29` clean) |
+Reproducible live capture script committed at [`scripts/capture-s16-proofs.mjs`](../scripts/capture-s16-proofs.mjs).
 
-**Screenshot Inventory (`37` PNGs under `guides/proof-s16/`):**
-- Polished pure MJ `<mj-gantt-chart>`: `gantt-polished-light.png`, `gantt-polished-dark.png`
-- Interactive HTML guide & SVG blueprint: `standalone-guide-light.png`, `standalone-guide-dark.png`, `standalone-guide-blueprint-light.png`, `standalone-guide-blueprint-dark.png`
-- React Display Showcase host shell: `showcase-shell-light.png`, `showcase-shell-dark.png`
-- Live Property Sheet (`Chart` → `Donut`): `property-sheet-live-light.png`, `property-sheet-live-dark.png`
-- All 13 display modalities + `TreeView` (real read-only `MJ_S2_SQL` rows): `modality-{grid,cards,kanban,chart,pivot,timeline,gantt,calendar,map,cluster,tagcloud,graph,hierarchy}-{light,dark}.png`, `modality-treeview-light.png`
+### Live Server Audit Reports (`MJAPI :4085`)
+
+| Audit Report | Source | Captures | Critical / Serious | Console Errors | Page Errors | Failed HTTP (`>=400`) | Honest Scope Note |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | --- |
+| [`axe-showcase-live.json`](proof-s16/axe-showcase-live.json) | `http://127.0.0.1:4385` → `MJAPI :4085` | **29** | **0 / 0** | 1 *(warning: `Metadata.Queries` empty; uses `QueryEngine`)* | **0** | **0** | Connected as **`Connected · QA Owner (577E / 45Q)`**; live `RunQuery` **`Server Installed Version History`** (`100 / 278 rows · 10 fields · 44ms`); covers Grid, Cards, Pivot, Timeline, Gantt, Calendar, Cluster, TagCloud, Map, PropertySheet (bar→donut), Entity Kanban/Graph/Hierarchy/TreeView (light + dark). |
+| [`axe-explorer-live.json`](proof-s16/axe-explorer-live.json) | `http://localhost:4285` → `MJAPI :4085` | **6** | **0 / 0** | **0** | **0** | **0** | **IMPORTANT (SHA-256 verified):** `explorer-home-light.png` shows the authenticated **Home screen** (`"Good evening, QA"`), and `explorer-home-dark.png` shows Home dark. However, `explorer-data-explorer-light.png`, `explorer-views-library-light.png`, `explorer-query-browser-light.png`, and `explorer-knowledge-hub-light.png` are **byte-identical** (`sha256: e7b7c232...`) to `explorer-home-light.png` — those 4 deep links did NOT render distinct app views during headless capture. |
+
+### Prior Static / Fixture Audit Reports
+
+| Audit Report | Captures | Critical / Serious | Total Violations | Errors |
+| --- | :---: | :---: | :---: | :---: |
+| [`axe-gantt-polished.json`](proof-s16/axe-gantt-polished.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-standalone-guide.json`](proof-s16/axe-standalone-guide.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-showcase-shell.json`](proof-s16/axe-showcase-shell.json) | 2 (light + dark) | **0** | **0** | 0 |
+| [`axe-all-13-modalities.json`](proof-s16/axe-all-13-modalities.json) | 29 (clean: 29/29) | **0** | 0 severe | 0 |
+
+### Keyboard & Screen-Reader Test References
+- `packages/UI/display-react/src/__tests__/gantt-and-hierarchy.test.tsx` (treegrid `role="row"`/`gridcell`, time-axis ticks, keyboard reschedule/resize/progress/link, SR `table.mj-sr-only`, `HierarchyTree` search/reparent, `TreeView` WAI-ARIA `tree`/`treeitem`).
+- `packages/UI/display-react/src/__tests__/widgets-render-and-events.test.tsx` (`CalendarDisplay` week `role="row"` + `Shift+ArrowRight`, `KanbanBoard` `Shift+ArrowRight`, `ChartDisplay` 9 variants SR tables, `MapDisplay` SR table, `WordCloud` `listitem`).
+- `packages/Angular/Generic/entity-viewer/src/__tests__/view-query-picker.dom.test.ts` (combobox `aria-expanded`, `aria-activedescendant`, keyboard focus management, live announcements).
+- `packages/Angular/Generic/query-viewer/src/lib/query-viewer/query-viewer.component.dom.test.ts` (`role="region"`, `role="alert"`, view-type switcher keyboard/cancellation, live announcements).
+
+### Proof Inventory (`47` PNGs + `6` JSON reports under `guides/proof-s16/`)
+- **Live Explorer (6 PNGs):** `explorer-home-{light,dark}.png` *(distinct)* + `explorer-{data-explorer,views-library,query-browser,knowledge-hub}-light.png` *(byte-identical to `explorer-home-light.png` — see note above)*.
+- **Polished `<mj-gantt-chart>` (2 PNGs):** `gantt-polished-{light,dark}.png`.
+- **Standalone HTML guide & blueprint (4 PNGs):** `standalone-guide-{light,dark}.png`, `standalone-guide-blueprint-{light,dark}.png`.
+- **React Display Showcase shell (2 PNGs):** `showcase-shell-{light,dark}.png`.
+- **Live Property Sheet (5 PNGs):** `property-sheet-before-light.png`, `property-sheet-after-{light,dark}.png`, `property-sheet-live-{light,dark}.png`.
+- **All 13 display modalities + `TreeView` (28 PNGs):** `modality-{grid,cards,kanban,chart,pivot,timeline,gantt,calendar,map,cluster,tagcloud,graph,hierarchy,treeview}-{light,dark}.png`.
 
 ---
 
@@ -160,6 +175,9 @@ pnpm --filter mj_explorer exec ng serve --port 4285 --host 127.0.0.1
 
 # Terminal 3 — React Display Showcase on :4385
 VITE_MJAPI_URL=http://localhost:4085 pnpm --filter @memberjunction/react-display-showcase dev
+
+# Re-run live capture + axe-core audit
+node scripts/capture-s16-proofs.mjs --out guides/proof-s16 --only all
 ```
 
-*(Note: All temporary QA servers spawned during S16 were stopped cleanly before commit; ports `4085`, `4285`, and `4385` are free.)*
+*(Verified zero stray server processes listening on ports `4085`, `4285`, or `4385`.)*

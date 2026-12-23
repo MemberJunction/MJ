@@ -357,48 +357,67 @@ export const CalendarDisplay = forwardRef<DisplayWidgetHandle, CalendarDisplayPr
               ))}
             </div>
           ) : null}
-          <div className="mj-calendar-grid" role="row" style={mode === 'day' ? { gridTemplateColumns: '1fr' } : undefined}>
-            {visibleDays.map((day) => {
-              const dk = DayKey(day);
-              const dayItems = items.filter((it) => DayKey(it.FirstDay) <= dk && DayKey(it.LastDay) >= dk);
-              return (
-                <div
-                  key={dk}
-                  className="mj-calendar-cell"
-                  role="gridcell"
-                  tabIndex={canQuickCreate ? 0 : undefined}
-                  data-calendar-day={day.toISOString().slice(0, 10)}
-                  aria-label={canQuickCreate ? `${day.toDateString()}. Press Enter to quick create.` : day.toDateString()}
-                  onDoubleClick={() => handleQuickCreate(day)}
-                  onKeyDown={(e) => {
-                    if (!canQuickCreate || e.target !== e.currentTarget) return;
-                    if (e.key === 'Enter' || e.key === ' ') {
+          <div
+            className="mj-calendar-grid"
+            role={mode === 'month' ? undefined : 'row'}
+            style={mode === 'day' ? { gridTemplateColumns: '1fr' } : undefined}
+          >
+            {(mode === 'month'
+              ? Array.from({ length: Math.ceil(visibleDays.length / 7) }, (_, weekIdx) =>
+                  visibleDays.slice(weekIdx * 7, weekIdx * 7 + 7),
+                )
+              : [visibleDays]
+            ).map((dayGroup) => {
+              const cells = dayGroup.map((day) => {
+                const dk = DayKey(day);
+                const dayItems = items.filter((it) => DayKey(it.FirstDay) <= dk && DayKey(it.LastDay) >= dk);
+                return (
+                  <div
+                    key={dk}
+                    className="mj-calendar-cell"
+                    role="gridcell"
+                    tabIndex={canQuickCreate ? 0 : undefined}
+                    data-calendar-day={day.toISOString().slice(0, 10)}
+                    aria-label={canQuickCreate ? `${day.toDateString()}. Press Enter to quick create.` : day.toDateString()}
+                    onDoubleClick={() => handleQuickCreate(day)}
+                    onKeyDown={(e) => {
+                      if (!canQuickCreate || e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleQuickCreate(day);
+                      }
+                    }}
+                    onDragOver={(e) => {
+                      if (canDrag) e.preventDefault();
+                    }}
+                    onDrop={(e) => {
                       e.preventDefault();
-                      handleQuickCreate(day);
-                    }
-                  }}
-                  onDragOver={(e) => {
-                    if (canDrag) e.preventDefault();
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const dragged = draggingEventRef.current;
-                    clearDrag();
-                    if (dragged) {
-                      const deltaDays = CalendarDayDelta(dragged.Item.FirstDay, day);
-                      attemptMoveEvent(dragged.Item, dragged.EventKey, deltaDays);
-                    }
-                  }}
-                >
-                  <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>{day.getDate()}</div>
-                  {dayItems.slice(0, mergedConfig.maxEventsPerDayCell ?? 3).map((it, idx) => renderEventPill(it, idx))}
-                  {dayItems.length > (mergedConfig.maxEventsPerDayCell ?? 3) && (
-                    <div style={{ fontSize: '0.7rem', color: 'var(--mj-display-text-muted)' }}>
-                      +{dayItems.length - (mergedConfig.maxEventsPerDayCell ?? 3)} more
-                    </div>
-                  )}
-                </div>
-              );
+                      const dragged = draggingEventRef.current;
+                      clearDrag();
+                      if (dragged) {
+                        const deltaDays = CalendarDayDelta(dragged.Item.FirstDay, day);
+                        attemptMoveEvent(dragged.Item, dragged.EventKey, deltaDays);
+                      }
+                    }}
+                  >
+                    <div style={{ fontSize: '0.75rem', color: 'var(--mj-display-text-muted)' }}>{day.getDate()}</div>
+                    {dayItems.slice(0, mergedConfig.maxEventsPerDayCell ?? 3).map((it, idx) => renderEventPill(it, idx))}
+                    {dayItems.length > (mergedConfig.maxEventsPerDayCell ?? 3) && (
+                      <div style={{ fontSize: '0.7rem', color: 'var(--mj-display-text-muted)' }}>
+                        +{dayItems.length - (mergedConfig.maxEventsPerDayCell ?? 3)} more
+                      </div>
+                    )}
+                  </div>
+                );
+              });
+              if (mode === 'month' && dayGroup.length > 0) {
+                return (
+                  <div key={`week-${DayKey(dayGroup[0]!)}`} role="row" style={{ display: 'contents' }}>
+                    {cells}
+                  </div>
+                );
+              }
+              return cells;
             })}
           </div>
         </div>

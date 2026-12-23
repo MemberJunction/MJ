@@ -704,4 +704,173 @@ describe('QueryViewerComponent (DOM)', () => {
   it('shows the parameters button when the query has parameters', () => {
     expect(actionBtns(render({ QueryInfo: query_([{ Name: 'p1' }]), queryId: 'q1' })).length).toBeGreaterThanOrEqual(2);
   });
+
+  it('F-8c: aborts persistDisplayState without writing when queryId changes mid-await', async () => {
+    const setSettingSpy = vi.fn().mockResolvedValue(true);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: () => undefined,
+      SetSetting: setSettingSpy,
+    } as unknown as UserInfoEngine);
+    let resolveConfig!: () => void;
+    const configPromise = new Promise<void>((resolve) => {
+      resolveConfig = resolve;
+    });
+    vi.spyOn(ViewTypeRegistryCore, 'Instance', 'get').mockReturnValue({
+      ViewTypes: [],
+      Config: vi.fn(() => configPromise),
+    } as unknown as ViewTypeRegistryCore);
+
+    const record = {
+      ID: 'q-orig',
+      ViewTypeID: null as string | null,
+      DisplayState: null as string | null,
+      Configuration: '{}',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+    } as unknown as MJQueryEntity;
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      GetEntityObject: vi.fn().mockResolvedValue(record),
+    } as unknown as IMetadataProvider;
+    const queryOrig = {
+      ID: 'q-orig',
+      Name: 'Original Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+    const queryNext = {
+      ID: 'q-next',
+      Name: 'Next Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: queryOrig,
+      queryId: 'q-orig',
+      ViewTypes: [],
+      ActiveViewType: 'Chart',
+      PersistState: true,
+      PersistQueryRecord: true,
+    });
+
+    const savePromise = f.componentInstance.SaveDisplayState();
+    // Switch QueryId mid-await before ensureViewTypesLoaded resolves
+    f.componentInstance.QueryInfo = queryNext;
+    f.componentInstance.QueryId = 'q-next';
+    resolveConfig();
+
+    expect(await savePromise).toBe(false);
+    expect(record.Save).not.toHaveBeenCalled();
+    expect(setSettingSpy).not.toHaveBeenCalled();
+  });
+
+  it('F-8d: recovers recordSaveChain after Save() throws so subsequent saves succeed', async () => {
+    const setSettingSpy = vi.fn().mockResolvedValue(true);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: () => undefined,
+      SetSetting: setSettingSpy,
+    } as unknown as UserInfoEngine);
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: vi.fn(),
+    } as unknown as MJNotificationService);
+
+    const record = {
+      ID: 'q-chain',
+      ViewTypeID: null as string | null,
+      DisplayState: null as string | null,
+      Configuration: '{}',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn()
+        .mockRejectedValueOnce(new Error('transient DB disconnect'))
+        .mockResolvedValueOnce(true),
+    } as unknown as MJQueryEntity;
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      GetEntityObject: vi.fn().mockResolvedValue(record),
+    } as unknown as IMetadataProvider;
+    const editableQuery = {
+      ID: 'q-chain',
+      Name: 'Chain Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: editableQuery,
+      queryId: 'q-chain',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Gantt',
+      PersistState: true,
+      PersistQueryRecord: true,
+    });
+
+    expect(await f.componentInstance.SaveDisplayState()).toBe(false);
+    expect(await f.componentInstance.SaveDisplayState()).toBe(true);
+    expect(record.Save).toHaveBeenCalledTimes(2);
+    expect(f.componentInstance.LiveAnnouncement).toBe('View saved.');
+  });
+
+  it('F-8e: treats SetSetting returning false as best-effort warning after successful shared record save', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const setSettingSpy = vi.fn().mockResolvedValue(false);
+    vi.spyOn(UserInfoEngine, 'Instance', 'get').mockReturnValue({
+      GetSetting: () => undefined,
+      SetSetting: setSettingSpy,
+    } as unknown as UserInfoEngine);
+    const notifySpy = vi.fn();
+    vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({
+      CreateSimpleNotification: notifySpy,
+    } as unknown as MJNotificationService);
+
+    const record = {
+      ID: 'q-best-effort',
+      ViewTypeID: null as string | null,
+      DisplayState: null as string | null,
+      Configuration: '{}',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+    } as unknown as MJQueryEntity;
+    const provider = {
+      CurrentUser: { ID: 'u1' },
+      GetEntityObject: vi.fn().mockResolvedValue(record),
+    } as unknown as IMetadataProvider;
+    const editableQuery = {
+      ID: 'q-best-effort',
+      Name: 'Best Effort Query',
+      QueryParameters: [],
+      CheckPermissions: () => true,
+    } as unknown as MJQueryEntityExtended;
+    const viewTypes: ViewTypeRowLike[] = [
+      { ID: '11111111-1111-4111-8111-111111111111', Name: 'Grid', DriverClass: 'GridViewType' },
+      { ID: '33333333-3333-4333-8333-333333333333', Name: 'Gantt', DriverClass: 'GanttViewType' },
+    ];
+
+    const f = render({
+      Provider: provider,
+      QueryInfo: editableQuery,
+      queryId: 'q-best-effort',
+      ViewTypes: viewTypes,
+      ActiveViewType: 'Gantt',
+      ActiveDisplayConfig: { viewTypeConfigs: [{ viewTypeId: viewTypes[1].ID, config: { zoomLevel: 'month' } }] },
+      PersistState: true,
+      PersistQueryRecord: true,
+    });
+
+    const saved = await f.componentInstance.SaveDisplayState();
+    expect(saved).toBe(true);
+    expect(record.Save).toHaveBeenCalledTimes(1);
+    expect(setSettingSpy).toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('shared record saved for q-best-effort, but per-user display settings cache did not persist'),
+    );
+    expect(f.componentInstance.LiveAnnouncement).toBe('View saved.');
+    expect(notifySpy).not.toHaveBeenCalled();
+  });
 });

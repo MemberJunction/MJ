@@ -199,7 +199,7 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
     cleanup();
 
     const onCalMove = vi.fn();
-    render(
+    const { container: calContainer } = render(
       <CalendarDisplay
         Data={[{ ID: 'ev1', Name: 'Review', StartDate: '2026-05-10' }]}
         InitialDate={new Date(2026, 4, 1)}
@@ -207,6 +207,14 @@ describe('@memberjunction/display-react interactive widgets & cancellable events
         OnAfterCalendarEventMove={onCalMove}
       />,
     );
+    // Month grid wraps each week in its own role="row" beneath the columnheader row (F-6)
+    const calGrid = calContainer.querySelector('[role="grid"]');
+    expect(calGrid).not.toBeNull();
+    const calRows = calGrid!.querySelectorAll(':scope > [role="row"], :scope > .mj-calendar-grid > [role="row"]');
+    const weekRows = Array.from(calRows).filter((row) => row.querySelectorAll('[role="gridcell"]').length > 0);
+    const totalDayCells = calGrid!.querySelectorAll('[role="gridcell"]').length;
+    expect(weekRows).toHaveLength(Math.ceil(totalDayCells / 7));
+    expect(weekRows.every((row) => row.querySelectorAll('[role="gridcell"]').length === 7)).toBe(true);
     fireEvent.keyDown(screen.getByRole('button', { name: 'Review' }), { key: 'ArrowRight', shiftKey: true });
     expect(onCalMove).toHaveBeenCalledTimes(1);
     cleanup();

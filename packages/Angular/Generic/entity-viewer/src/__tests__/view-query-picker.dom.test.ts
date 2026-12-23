@@ -413,4 +413,115 @@ describe('ViewQueryPickerComponent (DOM, WCAG 2.1 AA, Restricted-User Exclusion)
     expect(Query(f, '[data-testid="vqp-listbox"]')?.textContent).toContain('Shared Regional Map');
     expect(f.componentInstance.DisplayedItems[0].MatchType).toBe('semantic');
   });
+
+  it('F-8a: ignores stale Reload() results when Mode flips mid-flight', async () => {
+    let resolveStaleViews!: (res: Array<{ Success: boolean; Results: unknown[] }>) => void;
+    const staleViewsPromise = new Promise<Array<{ Success: boolean; Results: unknown[] }>>((resolve) => {
+      resolveStaleViews = resolve;
+    });
+    const freshQueriesResult = [
+      { Success: true, Results: [{ ID: 'vt-grid', Name: 'Grid', DisplayName: 'Grid' }] },
+      { Success: true, Results: [] },
+    ];
+    let callCount = 0;
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunViews: vi.fn(async () => {
+        callCount++;
+        return callCount === 1 ? staleViewsPromise : freshQueriesResult;
+      }),
+    } as unknown as RunView);
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+      Queries: [
+        {
+          ID: 'q-fresh',
+          Name: 'Fresh Approved Query',
+          Status: 'Approved',
+          UserHasRunPermissions: () => true,
+        },
+      ],
+      Config: vi.fn(async () => undefined),
+    } as unknown as QueryEngine);
+
+    const f = RenderComponentFixture(ViewQueryPickerComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ViewQueryPickerComponent],
+      inputs: {
+        Provider: mockProvider,
+        CurrentUserOverride: restrictedUser,
+        Mode: 'views',
+        AlwaysOpen: true,
+      },
+      autoDetect: false,
+    });
+    f.detectChanges();
+    // Kick off stale views reload (call #1 — pending)
+    const staleReload = f.componentInstance.Reload();
+    await Promise.resolve();
+
+    // Flip Mode to 'queries' (call #2 — resolves immediately with q-fresh)
+    f.componentInstance.Mode = 'queries';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(f.componentInstance.AuthorizedItems.map((i) => i.Id)).toEqual(['q-fresh']);
+    expect(f.componentInstance.IsLoading).toBe(false);
+
+    // Now resolve the stale views reload with a view item — MUST be ignored
+    resolveStaleViews([
+      { Success: true, Results: [{ ID: 'vt-grid', Name: 'Grid', DisplayName: 'Grid' }] },
+      {
+        Success: true,
+        Results: [
+          {
+            ID: 'v-stale',
+            Name: 'Stale View',
+            UserID: RESTRICTED_USER_ID,
+            EntityID: 'ent-orders',
+            Entity: 'Orders',
+            ViewTypeID: 'vt-grid',
+            IsShared: false,
+          },
+        ],
+      },
+      { Success: true, Results: [] },
+    ]);
+    await staleReload;
+
+    expect(f.componentInstance.AuthorizedItems.map((i) => i.Id)).toEqual(['q-fresh']);
+    expect(f.componentInstance.IsLoading).toBe(false);
+    expect(f.componentInstance.LoadError).toBeNull();
+  });
+
+  it('F-8b: sets LoadError when RunViews returns viewsRes.Success === false', async () => {
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunViews: vi.fn(async (params: RunViewParams[]) =>
+        params.map((p) =>
+          p.EntityName === 'MJ: User Views'
+            ? { Success: false, Results: [], ErrorMessage: 'Views query failed' }
+            : { Success: true, Results: [] },
+        ),
+      ),
+    } as unknown as RunView);
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue({
+      Queries: [],
+      Config: vi.fn(async () => undefined),
+    } as unknown as QueryEngine);
+
+    const f = RenderComponentFixture(ViewQueryPickerComponent, {
+      imports: [CommonModule, FormsModule],
+      declarations: [ViewQueryPickerComponent],
+      inputs: {
+        Provider: mockProvider,
+        CurrentUserOverride: restrictedUser,
+        Mode: 'views',
+        AlwaysOpen: true,
+      },
+      autoDetect: false,
+    });
+    f.detectChanges();
+    await f.componentInstance.Reload();
+
+    expect(f.componentInstance.LoadError).toBe('Views query failed');
+    expect(f.componentInstance.AuthorizedItems).toEqual([]);
+    expect(f.componentInstance.DisplayedItems).toEqual([]);
+    expect(f.componentInstance.IsLoading).toBe(false);
+  });
 });

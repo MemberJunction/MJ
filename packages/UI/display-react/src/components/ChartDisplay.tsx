@@ -529,8 +529,12 @@ export const ChartDisplay = forwardRef<DisplayWidgetHandle, ChartDisplayProps>(f
               role="group"
               aria-label={`${AriaLabel} (${chartType})`}
             >
-              <line x1={PAD_LEFT} y1={PAD_TOP + plotH} x2={PAD_LEFT + plotW} y2={PAD_TOP + plotH} stroke="var(--mj-display-border-strong)" />
-              <line x1={PAD_LEFT} y1={PAD_TOP} x2={PAD_LEFT} y2={PAD_TOP + plotH} stroke="var(--mj-display-border-strong)" />
+              {chartType !== 'pie' && chartType !== 'donut' && (
+                <>
+                  <line x1={PAD_LEFT} y1={PAD_TOP + plotH} x2={PAD_LEFT + plotW} y2={PAD_TOP + plotH} stroke="var(--mj-display-border-strong)" />
+                  <line x1={PAD_LEFT} y1={PAD_TOP} x2={PAD_LEFT} y2={PAD_TOP + plotH} stroke="var(--mj-display-border-strong)" />
+                </>
+              )}
               {renderChartBody()}
               {chartType !== 'pie' &&
                 chartType !== 'donut' &&

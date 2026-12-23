@@ -1,0 +1,54 @@
+{
+  "url": "http://localhost:4285",
+  "mjapiUrl": "http://localhost:4085",
+  "captures": 6,
+  "criticalTotal": 0,
+  "seriousTotal": 0,
+  "consoleErrors": [],
+  "pageErrors": [],
+  "failedHttp": [],
+  "results": [
+    {
+      "label": "explorer-home-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "explorer-home-dark",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "explorer-data-explorer-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "explorer-views-library-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "explorer-query-browser-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    },
+    {
+      "label": "explorer-knowledge-hub-light",
+      "critical": 0,
+      "serious": 0,
+      "total": 0,
+      "violations": []
+    }
+  ]
+}
