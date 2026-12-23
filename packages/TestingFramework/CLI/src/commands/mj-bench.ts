@@ -325,7 +325,7 @@ export function MatchBenchmarkTargetWithSource(
             bestLength = candidateName.length;
         }
     }
-    return best ? { target: best, Source: 'name-boundary' } : undefined;
+    return best ? { Target: best, Source: 'name-boundary' } : undefined;
 }
 
 /**
@@ -341,7 +341,7 @@ export function MatchBenchmarkTarget(
     targets: readonly BenchmarkTargetDefinition[],
     explicitTargetId?: string,
 ): BenchmarkTargetDefinition | undefined {
-    return MatchBenchmarkTargetWithSource(testName, suiteName, targets, explicitTargetId)?.target;
+    return MatchBenchmarkTargetWithSource(testName, suiteName, targets, explicitTargetId)?.Target;
 }
 
 /**
@@ -453,10 +453,10 @@ export function BuildTargetScoresFromSuiteResults(
     }
 
     return {
-        targetScores,
-        unmatchedTests: [...unmatchedSet].sort((a, b) => a.localeCompare(b)),
-        incompleteTargets,
-        nameFallbackWarnings: [...fallbackWarningSet].sort((a, b) => a.localeCompare(b)),
+        TargetScores: targetScores,
+        UnmatchedTests: [...unmatchedSet].sort((a, b) => a.localeCompare(b)),
+        IncompleteTargets: incompleteTargets,
+        NameFallbackWarnings: [...fallbackWarningSet].sort((a, b) => a.localeCompare(b)),
     };
 }
 
@@ -646,7 +646,7 @@ export class MJBenchCommand {
 
                 if (!options.SkipExport) {
                     const mapped = BuildTargetScoresFromSuiteResults(definition, suiteResults, options.K);
-                    const computed = ComputeBenchmarkIndices(definition, mapped.targetScores);
+                    const computed = ComputeBenchmarkIndices(definition, mapped.TargetScores);
                     const resolvedModels = [...new Set(
                         suiteResults.flatMap((s) => s.resolvedModels ?? []).map((m) => m.trim()).filter(Boolean),
                     )];
@@ -672,18 +672,18 @@ export class MJBenchCommand {
                     for (const warning of judgeTelemetry.judgeModelWarnings) {
                         console.warn(`[MJ Bench WARNING] ${warning}`);
                     }
-                    for (const warning of mapped.nameFallbackWarnings) {
+                    for (const warning of mapped.NameFallbackWarnings) {
                         console.warn(`[MJ Bench WARNING] ${warning}`);
                     }
-                    if (mapped.unmatchedTests.length > 0) {
+                    if (mapped.UnmatchedTests.length > 0) {
                         console.warn(
-                            `[MJ Bench WARNING] ${mapped.unmatchedTests.length} unmatched test(s) for ${cfg.Name}: ${mapped.unmatchedTests.join(', ')}`,
+                            `[MJ Bench WARNING] ${mapped.UnmatchedTests.length} unmatched test(s) for ${cfg.Name}: ${mapped.UnmatchedTests.join(', ')}`,
                         );
                     }
 
                     const anyTruncated = suiteResults.some((s) => s.truncated === true);
                     const anySkipped = suiteResults.some((s) => (s.skippedTests ?? 0) > 0);
-                    const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
+                    const incompleteTargets = [...new Set([...mapped.IncompleteTargets, ...computed.incompleteTargets])];
                     const artifact: BenchmarkRunArtifact = {
                         schemaVersion: MJ_BENCH_SCHEMA_VERSION,
                         benchmarkRunId: `${benchmarkRunId}-${BuildBenchmarkConfigSlug(cfg.Name)}`,
@@ -707,7 +707,7 @@ export class MJBenchCommand {
                         ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
                         status: incompleteTargets.length === 0 && !anyTruncated && !anySkipped ? computed.status : 'partial',
                         coverageRatio: computed.coverageRatio,
-                        ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
+                        ...(mapped.UnmatchedTests.length > 0 ? { unmatchedTests: mapped.UnmatchedTests } : {}),
                         ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
                         kTrials: options.K,
                         suiteRunIds: suiteResults.map((s) => s.suiteRunId),
@@ -899,7 +899,7 @@ export class MJBenchCommand {
             for (const group of groups.values()) {
                 const derivedK = group.requestedK ?? DeriveKTrialCount(group.suites);
                 const mapped = BuildTargetScoresFromSuiteResults(definition, group.suites, derivedK);
-                const computed = ComputeBenchmarkIndices(definition, mapped.targetScores);
+                const computed = ComputeBenchmarkIndices(definition, mapped.TargetScores);
                 const resolvedModels = [...group.resolvedModels];
                 const resolvedDecisionModels = [...group.resolvedDecisionModels];
                 const declared = declaredByConfig.get(group.aiConfigurationId.toLowerCase());
@@ -911,12 +911,12 @@ export class MJBenchCommand {
                     resolvedModels,
                     resolvedDecisionModels,
                 });
-                for (const warning of mapped.nameFallbackWarnings) {
+                for (const warning of mapped.NameFallbackWarnings) {
                     console.warn(`[MJ Bench WARNING] ${warning}`);
                 }
                 const anyTruncated = group.suites.some((s) => s.truncated === true);
                 const anySkipped = group.suites.some((s) => (s.skippedTests ?? 0) > 0);
-                const incompleteTargets = [...new Set([...mapped.incompleteTargets, ...computed.incompleteTargets])];
+                const incompleteTargets = [...new Set([...mapped.IncompleteTargets, ...computed.incompleteTargets])];
 
                 const artifact: BenchmarkRunArtifact = {
                     schemaVersion: MJ_BENCH_SCHEMA_VERSION,
@@ -935,7 +935,7 @@ export class MJBenchCommand {
                     ...(verification.warnings.length > 0 ? { configMatchWarnings: verification.warnings } : {}),
                     status: incompleteTargets.length === 0 && !anyTruncated && !anySkipped ? computed.status : 'partial',
                     coverageRatio: computed.coverageRatio,
-                    ...(mapped.unmatchedTests.length > 0 ? { unmatchedTests: mapped.unmatchedTests } : {}),
+                    ...(mapped.UnmatchedTests.length > 0 ? { unmatchedTests: mapped.UnmatchedTests } : {}),
                     ...(incompleteTargets.length > 0 ? { incompleteTargets } : {}),
                     kTrials: derivedK,
                     suiteRunIds: group.suiteRunIds,
