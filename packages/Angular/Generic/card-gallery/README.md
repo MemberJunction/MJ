@@ -15,8 +15,8 @@ Pure `L1A` standalone Angular card gallery wrapping `@memberjunction/display-cor
 <mj-card-gallery
   [Records]="records"
   [Schema]="schema"
-  [Layout]="'grid'"
-  [SelectionMode]="'multi'"
+  [Layout]="'magazine'"
+  [SelectionMode]="'multiple'"
   (BeforeCardSelect)="onBeforeSelect($event)"
   (BeforeCardOpen)="onBeforeOpen($event)"
   (AfterCardAction)="onAfterAction($event)">

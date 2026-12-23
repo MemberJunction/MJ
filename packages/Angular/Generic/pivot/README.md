@@ -17,7 +17,7 @@ Pure `L1A` standalone Angular pivot table wrapping `@memberjunction/display-core
   [Schema]="schema"
   [RowFields]="['Region', 'Category']"
   [ColumnFields]="['Quarter']"
-  [Values]="[{ Field: 'Revenue', Aggregation: 'sum' }]"
+  [Values]="[{ Field: 'Revenue', Op: 'sum' }]"
   [CellVisualization]="'heatmap'"
   (BeforeCellDrillDown)="onBeforeDrillDown($event)"
   (AfterCellDrillDown)="onAfterDrillDown($event)">

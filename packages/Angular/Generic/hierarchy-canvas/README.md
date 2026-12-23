@@ -14,7 +14,7 @@ Pure `L1A` standalone Angular interactive hierarchy & org-chart canvas powered b
 ```html
 <mj-hierarchy-canvas
   [Nodes]="nodes"
-  [Orientation]="'top-down'"
+  [Orientation]="'top-to-bottom'"
   [AllowDragDropReparent]="true"
   [ShowSearch]="true"
   (BeforeNodeReparent)="onBeforeReparent($event)"
