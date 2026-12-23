@@ -187,7 +187,8 @@ export function ValidateCanonicalRegistration(record: WorldClaimRecord): void {
 
 /**
  * Applies insert-if-absent pool registration semantics:
- * - Throws {@link WorldReadOnlyFixtureError} if an attempt is made to downgrade a canonical read-only record.
+ * - Throws {@link WorldReadOnlyFixtureError} if an attempt is made to downgrade a canonical
+ *   read-only record or register a canonical read-only record over an existing mutable record.
  * - Never overwrites existing `'claimed'`, `'mutated'`, `'released'`, or `'available'` records.
  * Returns a cloned record to insert when absent, or `undefined` when the existing row must be preserved.
  */
@@ -199,11 +200,13 @@ export function MergePoolRegistration(
     if (!existing) {
         return CloneRecord(incoming);
     }
-    if (existing.CanonicalReadOnly && !incoming.CanonicalReadOnly) {
+    if (existing.CanonicalReadOnly !== incoming.CanonicalReadOnly) {
         throw new WorldReadOnlyFixtureError(
             incoming.EntityName,
             incoming.PrimaryKeyID,
-            `Cannot downgrade canonical read-only fixture '${incoming.EntityName}' (${incoming.PrimaryKeyID}) to a mutable pool record.`
+            existing.CanonicalReadOnly
+                ? `Cannot downgrade canonical read-only fixture '${incoming.EntityName}' (${incoming.PrimaryKeyID}) to a mutable pool record.`
+                : `Cannot register canonical read-only fixture '${incoming.EntityName}' (${incoming.PrimaryKeyID}) over an existing mutable pool record.`
         );
     }
     return undefined;

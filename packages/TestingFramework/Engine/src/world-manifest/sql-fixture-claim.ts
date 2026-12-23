@@ -21,6 +21,7 @@ import {
     BuildClaimHandle,
     BuildNodePredicates,
     DEFAULT_WORLD_CLAIM_LEASE_MS,
+    MergePoolRegistration,
     ResolveClaimOptions,
     ResolveGraphOrder,
     ValidateCanonicalRegistration,
@@ -355,29 +356,19 @@ export class SqlFixtureClaimStore implements WorldFixtureClaimStore {
         this.now = options.Now ?? ((): number => Date.now());
     }
 
-    /** Inserts a fixture record if absent; never overwrites existing state or downgrades canonical records. */
+    /** Inserts a fixture record if absent; never overwrites existing state or changes canonicality. */
     public async RegisterPoolRecord(record: WorldClaimRecord): Promise<void> {
         ValidateCanonicalRegistration(record);
         const existing = await this.getRecordWithExecutor(this.executor, record.EntityName, record.PrimaryKeyID);
         if (existing) {
-            if (existing.CanonicalReadOnly && !record.CanonicalReadOnly) {
-                throw new WorldReadOnlyFixtureError(
-                    record.EntityName,
-                    record.PrimaryKeyID,
-                    `Cannot downgrade canonical read-only fixture '${record.EntityName}' (${record.PrimaryKeyID}) to a mutable pool record.`
-                );
-            }
+            MergePoolRegistration(existing, record);
             return;
         }
         const insertedRows = await this.insertIfAbsentRecord(this.executor, record);
-        if (insertedRows === 0 && !record.CanonicalReadOnly) {
+        if (insertedRows === 0) {
             const afterRace = await this.getRecordWithExecutor(this.executor, record.EntityName, record.PrimaryKeyID);
-            if (afterRace?.CanonicalReadOnly) {
-                throw new WorldReadOnlyFixtureError(
-                    record.EntityName,
-                    record.PrimaryKeyID,
-                    `Cannot downgrade canonical read-only fixture '${record.EntityName}' (${record.PrimaryKeyID}) to a mutable pool record.`
-                );
+            if (afterRace) {
+                MergePoolRegistration(afterRace, record);
             }
         }
     }

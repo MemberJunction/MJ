@@ -345,6 +345,18 @@ describe('World fixture claiming', () => {
                 store.RegisterPoolRecord(makeRecord('Q', 'q1', {}, { CanonicalReadOnly: false }))
             ).rejects.toThrow(WorldReadOnlyFixtureError);
         });
+
+        it('throws WorldReadOnlyFixtureError when registering a canonical record over an existing mutable record (F-6)', async () => {
+            const store = new InMemoryFixtureClaimStore();
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: false }));
+
+            await expect(
+                store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: true }))
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+
+            const preserved = await store.GetRecord('CRM: Accounts', 'acct-m1');
+            expect(preserved?.CanonicalReadOnly).toBe(false);
+        });
     });
 
     describe('FileLeaseFixtureClaimStore', () => {
@@ -523,6 +535,22 @@ describe('World fixture claiming', () => {
             expect(g.a.Record.PrimaryKeyID).toBe('a2');
             expect(g.o.Record.PrimaryKeyID).toBe('o1');
             expect((await store.GetRecord('A', 'a1'))?.Status).toBe('available');
+        });
+
+        it('throws WorldReadOnlyFixtureError when registering a canonical record over an existing mutable record (F-6)', async () => {
+            const dir = await mkdtemp(join(tmpdir(), 'mj-world-claim-canon-'));
+            tempDirs.push(dir);
+            const f = join(dir, 'state.json');
+
+            const store = new FileLeaseFixtureClaimStore(f);
+            await store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: false }));
+
+            await expect(
+                store.RegisterPoolRecord(makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: true }))
+            ).rejects.toThrow(WorldReadOnlyFixtureError);
+
+            const preserved = await store.GetRecord('CRM: Accounts', 'acct-m1');
+            expect(preserved?.CanonicalReadOnly).toBe(false);
         });
     });
 
@@ -806,6 +834,54 @@ describe('World fixture claiming', () => {
                 for (const call of updateCalls) {
                     expect(call.Sql).toContain(expectedReturning);
                 }
+            }
+        });
+
+        it('throws WorldReadOnlyFixtureError when registering canonical over mutable directly or after a lost insert race (F-6)', async () => {
+            const mutableRow: SqlClaimRow = {
+                EntityName: 'CRM: Accounts',
+                PrimaryKeyID: 'acct-m1',
+                FieldsJson: JSON.stringify({ Status: 'Active' }),
+                Status: 'available',
+                CanonicalReadOnly: false,
+                ClaimedBy: null,
+                ClaimToken: null,
+                ClaimedAt: null,
+                LeaseExpiresAt: null,
+            };
+
+            for (const dialect of ['postgresql', 'sqlserver'] as const) {
+                // Direct conflict: initial SELECT finds an existing mutable row
+                const directFake = createFakeSqlExecutor((sql) => (sql.startsWith('SELECT') ? [mutableRow] : []));
+                const directStore = new SqlFixtureClaimStore({ Dialect: dialect, Executor: directFake.Executor });
+
+                await expect(
+                    directStore.RegisterPoolRecord(
+                        makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: true })
+                    )
+                ).rejects.toThrow(WorldReadOnlyFixtureError);
+                expect(
+                    directFake.Calls.some((c) => c.Sql.startsWith('INSERT') || c.Sql.startsWith('UPDATE') || c.Sql.startsWith('MERGE'))
+                ).toBe(false);
+
+                // Lost insert race: initial SELECT returns empty, INSERT affects 0 rows, re-SELECT finds mutable row
+                let selectCount = 0;
+                const raceFake = createFakeSqlExecutor((sql) => {
+                    if (sql.startsWith('SELECT')) {
+                        selectCount++;
+                        return selectCount === 1 ? [] : [mutableRow];
+                    }
+                    return [];
+                });
+                const raceStore = new SqlFixtureClaimStore({ Dialect: dialect, Executor: raceFake.Executor });
+
+                await expect(
+                    raceStore.RegisterPoolRecord(
+                        makeRecord('CRM: Accounts', 'acct-m1', { Status: 'Active' }, { CanonicalReadOnly: true })
+                    )
+                ).rejects.toThrow(WorldReadOnlyFixtureError);
+                expect(selectCount).toBe(2);
+                expect(raceFake.Calls.some((c) => c.Sql.startsWith('INSERT'))).toBe(true);
             }
         });
     });
