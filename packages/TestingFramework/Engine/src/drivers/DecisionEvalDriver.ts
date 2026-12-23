@@ -512,7 +512,7 @@ export class DecisionEvalDriver extends BaseTestDriver {
             actualOutput: actual,
             totalCost: actual.CostUSD ?? 0,
             durationMs: Date.now() - startedAt,
-            ...(resolvedModel ? { resolvedModels: [resolvedModel] } : {}),
+            ...(resolvedModel ? { resolvedDecisionModels: [resolvedModel] } : {}),
         };
     }
 

@@ -90,6 +90,9 @@ export function BuildBenchmarkContextExtras(options?: TestRunOptions): Record<st
     if (options?.mjVersion) extras['mjVersion'] = options.mjVersion;
     if (options?.gitSha) extras['gitSha'] = options.gitSha;
     if (options?.benchmarkRunId) extras['benchmarkRunId'] = options.benchmarkRunId;
+    if (typeof options?.repeatCountOverride === 'number' && options.repeatCountOverride > 0) {
+        extras['requestedK'] = options.repeatCountOverride;
+    }
     return Object.keys(extras).length > 0 ? extras : undefined;
 }
 
@@ -504,6 +507,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             const resolvedModels = [...new Set(
                 testResults.flatMap(r => r.resolvedModels ?? []).map(m => m.trim()).filter(Boolean)
             )];
+            const resolvedDecisionModels = [...new Set(
+                testResults.flatMap(r => r.resolvedDecisionModels ?? []).map(m => m.trim()).filter(Boolean)
+            )];
             const result: TestSuiteRunResult = {
                 suiteRunId: suiteRun.ID,
                 suiteId: suite.ID,
@@ -522,6 +528,7 @@ export class TestEngine extends BaseSingleton<TestEngine> {
                 ...(tracker.truncated ? { truncated: true, truncationReason: tracker.truncationReason } : {}),
                 ...(Object.keys(tracker.trialSummaries).length > 0 ? { trialSummaries: tracker.trialSummaries } : {}),
                 ...(resolvedModels.length > 0 ? { resolvedModels } : {}),
+                ...(resolvedDecisionModels.length > 0 ? { resolvedDecisionModels } : {}),
             };
 
             this.log(
@@ -1387,10 +1394,27 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         const resolvedModels = [...new Set(
             testResults.flatMap(r => r.resolvedModels ?? []).map(m => m.trim()).filter(Boolean)
         )];
-        if (resolvedModels.length > 0 && typeof suiteRun.RunContextDetails === 'string') {
+        const resolvedDecisionModels = [...new Set(
+            testResults.flatMap(r => r.resolvedDecisionModels ?? []).map(m => m.trim()).filter(Boolean)
+        )];
+        const isTruncated = tracker?.truncated === true;
+        if ((resolvedModels.length > 0 || resolvedDecisionModels.length > 0 || isTruncated) && typeof suiteRun.RunContextDetails === 'string') {
             try {
                 const parsedCtx = JSON.parse(suiteRun.RunContextDetails) as Record<string, unknown>;
-                suiteRun.RunContextDetails = JSON.stringify({ ...parsedCtx, resolvedModels });
+                const updatedCtx: Record<string, unknown> = { ...parsedCtx };
+                if (resolvedModels.length > 0) {
+                    updatedCtx['resolvedModels'] = resolvedModels;
+                }
+                if (resolvedDecisionModels.length > 0) {
+                    updatedCtx['resolvedDecisionModels'] = resolvedDecisionModels;
+                }
+                if (isTruncated) {
+                    updatedCtx['truncated'] = true;
+                    if (tracker?.truncationReason) {
+                        updatedCtx['truncationReason'] = tracker.truncationReason;
+                    }
+                }
+                suiteRun.RunContextDetails = JSON.stringify(updatedCtx);
             } catch {
                 // Leave existing RunContextDetails intact if non-JSON
             }
@@ -1964,6 +1988,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
             }
             if (driverResult.resolvedModels && driverResult.resolvedModels.length > 0) {
                 result.resolvedModels = [...driverResult.resolvedModels];
+            }
+            if (driverResult.resolvedDecisionModels && driverResult.resolvedDecisionModels.length > 0) {
+                result.resolvedDecisionModels = [...driverResult.resolvedDecisionModels];
             }
             const mjBenchTargetId = ExtractMJBenchTargetId(test.Configuration, test.Tags);
             if (mjBenchTargetId) {

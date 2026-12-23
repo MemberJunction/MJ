@@ -208,4 +208,70 @@ describe('rubric resolution', () => {
         );
         expect(lookupResult.message).toBe('Research Rubric v1.0.0: Failed (0.5)');
     });
+
+    it('surfaces llmPromptRunId, llmPromptRunIds, decisionModel, and pinnedModelOverride details', async () => {
+        const directOracle = new RubricOracle({
+            async EvaluateRecord() {
+                return {
+                    evaluationId: 'eval-pin',
+                    rubricName: 'Pinned Rubric',
+                    score: 0.9,
+                    outcome: 'Passed',
+                    aiPromptRunId: 'pr-single',
+                    metadata: { PromptRunIDs: ['pr-single', 'pr-2'], DecisionModel: 'LLM Decision' },
+                    criteria: [],
+                };
+            },
+        });
+        const directResult = await directOracle.evaluate(
+            { test: { ID: 'test-1' } as never, testRunId: 'run-1', contextUser: {} as never },
+            {
+                rubricId: 'rub-1',
+                versionLabel: '1.0.0',
+                evaluator: { ModelID: 'model-override-id', DecisionModelID: 'decision-override-id' },
+            } as never,
+        );
+        expect(directResult.details).toMatchObject({
+            llmPromptRunId: 'pr-single',
+            llmPromptRunIds: ['pr-single', 'pr-2'],
+            decisionModel: 'LLM Decision',
+            pinnedModelOverride: true,
+            pinnedModelId: 'model-override-id',
+            pinnedDecisionModelId: 'decision-override-id',
+        });
+
+        const fallbackOracle = new RubricOracle({
+            async EvaluateRecord() {
+                return { evaluationId: 'eval-fb', score: 0.75, outcome: 'Passed', criteria: [] };
+            },
+        });
+        const fallbackProvider = {
+            async RunView(params: { EntityName: string }) {
+                if (params.EntityName === 'MJ: Rubric Evaluations') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                AIPromptRunID: 'pr-db-1',
+                                Metadata: JSON.stringify({
+                                    Evaluator: { PromptRunIDs: ['pr-db-1'], ModelID: 'db-pinned-model' },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [{ Name: 'DB Rubric' }] };
+            },
+        };
+        const fallbackResult = await fallbackOracle.evaluate(
+            { test: { ID: 'test-1' } as never, testRunId: 'run-1', contextUser: {} as never, provider: fallbackProvider as never },
+            { rubricId: 'rub-2', versionLabel: '1.0.0' } as never,
+        );
+        expect(fallbackResult.details).toMatchObject({
+            llmPromptRunId: 'pr-db-1',
+            llmPromptRunIds: ['pr-db-1'],
+            pinnedModelOverride: true,
+            pinnedModelId: 'db-pinned-model',
+        });
+    });
 });

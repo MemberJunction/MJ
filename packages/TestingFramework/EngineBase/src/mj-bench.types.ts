@@ -113,6 +113,7 @@ export interface BenchmarkRunArtifact {
   aiConfigurationName: string;
   judgeConfigName: string;
   resolvedModels?: string[];
+  resolvedDecisionModels?: string[];
   resolvedJudgeModels?: string[];
   judgeModelWarnings?: string[];
   configMatchVerified?: boolean;

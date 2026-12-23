@@ -335,9 +335,14 @@ export interface DriverExecutionResult {
   replay?: ReplayTelemetry;
 
   /**
-   * Actual model names observed from executed `MJ: AI Prompt Runs` for this test run.
+   * Actual chat/LLM model names observed from executed `MJ: AI Prompt Runs` for this test run.
    */
   resolvedModels?: string[];
+
+  /**
+   * Actual Decision-type model names observed from `AIDecisionRunner` for this test run.
+   */
+  resolvedDecisionModels?: string[];
 }
 
 /**

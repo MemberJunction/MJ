@@ -120,6 +120,12 @@ export interface ExportBenchmarkRunResult {
     absolutePath: string;
 }
 
+/** Options accepted by {@link ExportBenchmarkRun}. */
+export interface ExportBenchmarkRunOptions {
+    /** Allow overwriting an existing artifact file at the same path. Defaults to `false`. */
+    force?: boolean;
+}
+
 /** Result of regenerating both leaderboard files on disk. */
 export interface RegenerateLeaderboardsResult {
     latest: Leaderboard;
@@ -188,23 +194,29 @@ export function ExtractMJBenchTargetId(configuration?: string | null, tags?: str
 /**
  * Verifies that executed model names observed in `MJ: AI Prompt Runs` match the
  * models declared by an AI configuration (`MJBench.PrimaryModels` / `MJBench.FallbackModels`).
- * Returns `verified: undefined` when the configuration declares no models.
+ * Decision-type models (`resolvedDecisionModels`) are verified separately against
+ * `MJBench.DecisionModels` and are never checked against chat `PrimaryModels`.
+ * Returns `verified: undefined` when no applicable declared models exist to verify.
  */
 export function VerifyBenchmarkConfigMatch(input: {
     aiConfigurationName: string;
     primaryModels?: readonly string[];
     fallbackModels?: readonly string[];
+    decisionModels?: readonly string[];
     resolvedModels?: readonly string[];
+    resolvedDecisionModels?: readonly string[];
 }): ConfigMatchVerificationResult {
     const primary = (input.primaryModels ?? []).map(m => m.trim()).filter(Boolean);
     const fallback = (input.fallbackModels ?? []).map(m => m.trim()).filter(Boolean);
-    const allowedList = [...primary, ...fallback];
-    if (allowedList.length === 0) {
+    const decision = (input.decisionModels ?? []).map(m => m.trim()).filter(Boolean);
+    const allowedChatList = [...primary, ...fallback];
+    if (allowedChatList.length === 0 && decision.length === 0) {
         return { verified: undefined, warnings: [] };
     }
 
-    const resolved = (input.resolvedModels ?? []).map(m => m.trim()).filter(Boolean);
-    if (resolved.length === 0) {
+    const resolvedChat = (input.resolvedModels ?? []).map(m => m.trim()).filter(Boolean);
+    const resolvedDecision = (input.resolvedDecisionModels ?? []).map(m => m.trim()).filter(Boolean);
+    if (resolvedChat.length === 0 && resolvedDecision.length === 0) {
         return {
             verified: false,
             warnings: [
@@ -213,18 +225,36 @@ export function VerifyBenchmarkConfigMatch(input: {
         };
     }
 
-    const allowedSet = new Set(allowedList.map(m => m.toLowerCase()));
-    const unexpected = [...new Set(resolved.filter(m => !allowedSet.has(m.toLowerCase())))];
-    if (unexpected.length > 0) {
-        return {
-            verified: false,
-            warnings: [
-                `Configuration '${input.aiConfigurationName}' expected [${allowedList.join(', ')}] but executed [${unexpected.join(', ')}].`,
-            ],
-        };
+    const warnings: string[] = [];
+    let verifiedCount = 0;
+
+    if (allowedChatList.length > 0 && resolvedChat.length > 0) {
+        verifiedCount += 1;
+        const allowedSet = new Set(allowedChatList.map(m => m.toLowerCase()));
+        const unexpected = [...new Set(resolvedChat.filter(m => !allowedSet.has(m.toLowerCase())))];
+        if (unexpected.length > 0) {
+            warnings.push(
+                `Configuration '${input.aiConfigurationName}' expected [${allowedChatList.join(', ')}] but executed [${unexpected.join(', ')}].`,
+            );
+        }
     }
 
-    return { verified: true, warnings: [] };
+    if (decision.length > 0 && resolvedDecision.length > 0) {
+        verifiedCount += 1;
+        const allowedDecisionSet = new Set(decision.map(m => m.toLowerCase()));
+        const unexpectedDecision = [...new Set(resolvedDecision.filter(m => !allowedDecisionSet.has(m.toLowerCase())))];
+        if (unexpectedDecision.length > 0) {
+            warnings.push(
+                `Configuration '${input.aiConfigurationName}' expected decision models [${decision.join(', ')}] but executed [${unexpectedDecision.join(', ')}].`,
+            );
+        }
+    }
+
+    if (verifiedCount === 0) {
+        return { verified: undefined, warnings: [] };
+    }
+
+    return { verified: warnings.length === 0, warnings };
 }
 
 /**
@@ -477,16 +507,21 @@ function sanitizePathSegment(value: string, fallback: string): string {
 /**
  * Atomically writes a benchmark run JSON artifact under `mj-bench/runs/<mjVersion>/`
  * via temp-file + rename so readers never observe partially written JSON.
- * Refuses to overwrite an existing artifact whose `benchmarkRunId` differs.
+ * Refuses to overwrite an existing artifact whose `benchmarkRunId` differs or cannot be parsed
+ * unless `options.force` is `true`.
  */
-export function ExportBenchmarkRun(repoRoot: string, artifact: BenchmarkRunArtifact): ExportBenchmarkRunResult {
+export function ExportBenchmarkRun(
+    repoRoot: string,
+    artifact: BenchmarkRunArtifact,
+    options?: ExportBenchmarkRunOptions,
+): ExportBenchmarkRunResult {
     const relativePath = BuildBenchmarkRunRelativePath(artifact);
     const absolutePath = path.join(repoRoot, relativePath);
-    if (fs.existsSync(absolutePath)) {
+    if (fs.existsSync(absolutePath) && !options?.force) {
         const existing = SafeJSONParse<{ benchmarkRunId?: string }>(fs.readFileSync(absolutePath, 'utf8'));
-        if (existing?.benchmarkRunId && existing.benchmarkRunId !== artifact.benchmarkRunId) {
+        if (!existing?.benchmarkRunId || existing.benchmarkRunId !== artifact.benchmarkRunId) {
             throw new Error(
-                `Refusing to overwrite existing benchmark artifact '${relativePath}' (existing benchmarkRunId='${existing.benchmarkRunId}', incoming='${artifact.benchmarkRunId}').`,
+                `Refusing to overwrite existing benchmark artifact '${relativePath}' (existing benchmarkRunId='${existing?.benchmarkRunId ?? 'unknown'}', incoming='${artifact.benchmarkRunId}').`,
             );
         }
     }
@@ -882,8 +917,12 @@ export class MJBenchEngine {
         return ComputeParetoFrontier(entries);
     }
 
-    public ExportBenchmarkRun(repoRoot: string, artifact: BenchmarkRunArtifact): ExportBenchmarkRunResult {
-        return ExportBenchmarkRun(repoRoot, artifact);
+    public ExportBenchmarkRun(
+        repoRoot: string,
+        artifact: BenchmarkRunArtifact,
+        options?: ExportBenchmarkRunOptions,
+    ): ExportBenchmarkRunResult {
+        return ExportBenchmarkRun(repoRoot, artifact, options);
     }
 
     public RegenerateLeaderboards(

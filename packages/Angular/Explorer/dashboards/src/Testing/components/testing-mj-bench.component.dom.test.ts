@@ -286,6 +286,69 @@ describe('TestingMJBenchComponent (DOM) & pixel regression guards', () => {
     expect(fixture.componentInstance.HeatmapConfigs.map((c) => c.Slug).sort()).toEqual(['fast', 'gemini-frontier']);
   });
 
+  it('excludes partial and configMatchVerified=false runs when deriving leaderboard from history.json and recomputes ranks/Pareto', () => {
+    TestBed.configureTestingModule({
+      declarations: [TestingMJBenchComponent],
+      imports: [CommonModule, FormsModule, StubLoading, StubEmptyState, StubAlert, StubMJButton],
+    });
+    const fixture = TestBed.createComponent(TestingMJBenchComponent);
+    const base = makeLeaderboard().entries;
+    const history: LeaderboardHistory = {
+      version: '1.0.0',
+      generatedAt: '2026-12-22T12:00:00Z',
+      latestMjVersion: '6.2.0',
+      entries: [
+        { ...base[0], rank: 1, status: 'partial', coverageRatio: 0.5 },
+        { ...base[1], rank: 2, configSlug: 'mismatch-cfg', aiConfigurationName: 'Mismatch', configMatchVerified: false },
+        {
+          ...base[0],
+          rank: 5,
+          benchmarkRunId: 'run-a',
+          configSlug: 'config-a',
+          aiConfigurationName: 'Config A',
+          intelligenceIndex: 88,
+          totalCostUsd: 0.6,
+          paretoOptimal: false,
+          paretoRank: 9,
+        },
+        {
+          ...base[1],
+          rank: 8,
+          benchmarkRunId: 'run-b',
+          configSlug: 'config-b',
+          aiConfigurationName: 'Config B',
+          intelligenceIndex: 70,
+          totalCostUsd: 1.2,
+          paretoOptimal: true,
+          paretoRank: 1,
+        },
+        {
+          ...base[1],
+          rank: 3,
+          benchmarkRunId: 'run-old',
+          configSlug: 'config-old',
+          aiConfigurationName: 'Old Ver',
+          mjVersion: '6.1.0',
+          intelligenceIndex: 99,
+          totalCostUsd: 0.1,
+        },
+      ],
+    };
+
+    fixture.componentInstance.JsonDraft = JSON.stringify(history);
+    fixture.componentInstance.ApplyJsonPayload();
+    fixture.detectChanges();
+
+    const rows = fixture.componentInstance.SortedEntries;
+    expect(rows.map((r) => r.configSlug)).toEqual(['config-a', 'config-b']);
+    expect(rows.map((r) => r.rank)).toEqual([1, 2]);
+    expect(rows[0].paretoOptimal).toBe(true);
+    expect(rows[0].paretoRank).toBe(1);
+    expect(rows[1].paretoOptimal).toBe(false);
+    expect(rows[1].paretoRank).toBe(2);
+    expect(fixture.componentInstance.LeaderboardPayload?.latestMjVersion).toBe('6.2.0');
+  });
+
   it('preserves CSS pixel fixes for Eval Architect drawer clearance and Runs Evaluation pill clipping', () => {
     const drawerCss = fs.readFileSync(
       path.resolve(__dirname, '../testing-dashboard.component.css'),

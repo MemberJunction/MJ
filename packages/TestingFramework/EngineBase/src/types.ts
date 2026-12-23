@@ -514,9 +514,15 @@ export interface TestRunResult {
   trialSummary?: TrialSummaryStats;
 
   /**
-   * Actual model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
+   * Actual chat/LLM model names/IDs observed from executed `MJ: AI Prompt Runs` for this test run.
    */
   resolvedModels?: string[];
+
+  /**
+   * Actual Decision-type model names/IDs observed from `AIDecisionRunner` for this test run.
+   * Kept separate from {@link resolvedModels} so chat model config verification does not mismatch.
+   */
+  resolvedDecisionModels?: string[];
 
   /**
    * Explicit MJ Bench target ID resolved from `Test.Configuration.mjBenchTargetId`
@@ -673,9 +679,14 @@ export interface TestSuiteRunResult {
   trialSummaries?: Record<string, TrialSummaryStats>;
 
   /**
-   * Unique actual model names/IDs observed across all executed `MJ: AI Prompt Runs` in this suite run.
+   * Unique actual chat/LLM model names/IDs observed across all executed `MJ: AI Prompt Runs` in this suite run.
    */
   resolvedModels?: string[];
+
+  /**
+   * Unique actual Decision-type model names/IDs observed across all `AIDecisionRunner` calls in this suite run.
+   */
+  resolvedDecisionModels?: string[];
 }
 
 /**
@@ -846,9 +857,30 @@ export interface RunContextDetails {
   judgeConfigurationName?: string;
 
   /**
-   * Resolved AI model IDs / names recorded for benchmark provenance.
+   * Resolved chat/LLM AI model IDs / names recorded for benchmark provenance.
    */
   resolvedModels?: string[];
+
+  /**
+   * Resolved Decision-type AI model IDs / names recorded for benchmark provenance.
+   */
+  resolvedDecisionModels?: string[];
+
+  /**
+   * True when one or more tests or trials were halted before completion by a budget cap or
+   * AbortSignal. Persisted so `mj test bench export` preserves partial/truncated status.
+   */
+  truncated?: boolean;
+
+  /**
+   * Reason the suite run was truncated, when `truncated` is true.
+   */
+  truncationReason?: 'budget' | 'abort';
+
+  /**
+   * Requested trial count (`repeatCountOverride`) for repeated/benchmark suite runs.
+   */
+  requestedK?: number;
 
   /**
    * MemberJunction release version for benchmark provenance.

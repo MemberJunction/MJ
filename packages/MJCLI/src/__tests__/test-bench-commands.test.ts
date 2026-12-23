@@ -71,6 +71,21 @@ describe('mj test bench CLI commands', () => {
       MjVersion: '6.2.0',
       SuiteRunIds: ['sr-1'],
       SkipLeaderboard: true,
+      Force: false,
+    });
+  });
+
+  it('forwards --force for mj test bench export', async () => {
+    const exportSpy = vi.spyOn(MJBenchCommand.prototype, 'Export').mockResolvedValue(1);
+    const cmd = new TestBenchExport(['--force'], makeConfig());
+    await cmd.run();
+    expect(exportSpy).toHaveBeenCalledWith({
+      Definition: undefined,
+      OutputDir: undefined,
+      MjVersion: undefined,
+      SuiteRunIds: undefined,
+      SkipLeaderboard: false,
+      Force: true,
     });
   });
 

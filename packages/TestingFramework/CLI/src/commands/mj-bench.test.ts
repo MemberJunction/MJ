@@ -3,7 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { BenchmarkDefinition, BenchmarkRunArtifact } from '@memberjunction/testing-engine-base';
-import { ComputeBenchmarkIndices, ExportBenchmarkRun, RegenerateLeaderboards } from '@memberjunction/testing-engine';
+import {
+    BuildBenchmarkRunRelativePath,
+    ComputeBenchmarkIndices,
+    ExportBenchmarkRun,
+    RegenerateLeaderboards,
+} from '@memberjunction/testing-engine';
+import * as mjProvider from '../lib/mj-provider';
+import { RunView } from '@memberjunction/core';
 import {
     BuildTargetScoresFromSuiteResults,
     DeriveKTrialCount,
@@ -355,5 +362,160 @@ describe('MJBenchCommand & helpers', () => {
                 passed: true,
             }),
         ).toContain('PASS');
+    });
+
+    it('preserves truncated, requestedK, SkippedTests=partial, decision models, and --force on Export', async () => {
+        const repo = createTempRepo();
+        const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+        vi.spyOn(mjProvider, 'InitializeMJProvider').mockResolvedValue(undefined);
+        vi.spyOn(mjProvider, 'CloseMJProvider').mockResolvedValue(undefined);
+        vi.spyOn(mjProvider, 'GetContextUser').mockResolvedValue({ ID: 'u-1', Name: 'Test' } as never);
+        vi.spyOn(mjProvider, 'GetMJProvider').mockReturnValue({} as never);
+
+        const fakeRunView = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Test Suite Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'sr-1',
+                                SuiteID: 's-1',
+                                Suite: 'MJ Bench',
+                                StartedAt: '2026-12-22T12:00:00Z',
+                                Status: 'Completed',
+                                SkippedTests: 1,
+                                RunContextDetails: JSON.stringify({
+                                    aiConfigurationId: 'cfg-1',
+                                    aiConfigurationName: 'Standard',
+                                    mjVersion: '6.2.0',
+                                    gitSha: 'abc1234',
+                                    benchmarkRunId: 'mjb-export-1',
+                                    truncated: true,
+                                    truncationReason: 'budget',
+                                    requestedK: 3,
+                                    resolvedModels: ['Claude Opus 5.5'],
+                                    resolvedDecisionModels: ['LLM Decision'],
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Test Runs') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'tr-1',
+                                TestID: 't-1',
+                                TestSuiteRunID: 'sr-1',
+                                Test: 'Sage',
+                                Status: 'Passed',
+                                Score: 0.9,
+                                DurationSeconds: 1,
+                                CostUSD: 0.1,
+                                TargetType: 'Agent',
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Tests') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 't-1', Configuration: '{"mjBenchTargetId":"agent-sage"}', Tags: null }],
+                    };
+                }
+                if (params.EntityName === 'MJ: AI Configuration Params') {
+                    return {
+                        Success: true,
+                        Results: [{ ConfigurationID: 'cfg-1', Name: 'MJBench.PrimaryModels', Value: '["Claude Opus 5.5"]' }],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        const cmd = new MJBenchCommand();
+        const count = await cmd.Export({ OutputDir: repo, SkipLeaderboard: true });
+        expect(count).toBe(1);
+
+        const expectedRel = BuildBenchmarkRunRelativePath({
+            mjVersion: '6.2.0',
+            runDate: '2026-12-22T12:00:00Z',
+            configSlug: 'standard',
+            gitSha: 'abc1234',
+            benchmarkRunId: 'mjb-export-1-standard',
+        });
+        const written = JSON.parse(fs.readFileSync(path.join(repo, expectedRel), 'utf8')) as BenchmarkRunArtifact;
+        expect(written.status).toBe('partial');
+        expect(written.kTrials).toBe(3);
+        expect(written.incompleteTargets).toEqual(['agent-sage']);
+        expect(written.configMatchVerified).toBe(true);
+        expect(written.resolvedDecisionModels).toEqual(['LLM Decision']);
+
+        // Refuses overwrite without Force: true
+        await expect(cmd.Export({ OutputDir: repo, SkipLeaderboard: true })).rejects.toThrow(/--force/);
+        // Succeeds with Force: true
+        await expect(cmd.Export({ OutputDir: repo, SkipLeaderboard: true, Force: true })).resolves.toBe(1);
+        expect(logSpy).toHaveBeenCalled();
+        fakeRunView.mockRestore();
+    });
+
+    it('throws when declared-models query fails and warns on rubric pinnedModelOverride', async () => {
+        vi.spyOn(mjProvider, 'GetMJProvider').mockReturnValue({} as never);
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: AI Configuration Params') {
+                    return { Success: false, ErrorMessage: 'db down' };
+                }
+                if (params.EntityName === 'MJ: AI Prompt Runs') {
+                    return { Success: true, Results: [{ Model: 'Judge Model X' }] };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        const cmd = new MJBenchCommand();
+        await expect(
+            (
+                cmd as unknown as {
+                    loadDeclaredModelsByConfig: (ids: string[], user: unknown) => Promise<unknown>;
+                }
+            ).loadDeclaredModelsByConfig(['cfg-1'], {}),
+        ).rejects.toThrow(/db down/);
+
+        const telemetry = await (
+            cmd as unknown as {
+                collectJudgeTelemetry: (suites: unknown[], user: unknown) => Promise<{
+                    resolvedJudgeModels: string[];
+                    judgeModelWarnings: string[];
+                }>;
+            }
+        ).collectJudgeTelemetry(
+            [
+                {
+                    testResults: [
+                        {
+                            testName: 'Rubric Test',
+                            oracleResults: [
+                                {
+                                    oracleType: 'rubric',
+                                    details: {
+                                        llmPromptRunIds: ['pr-rubric-1'],
+                                        pinnedModelOverride: true,
+                                        pinnedModelId: 'hardcoded-model-id',
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+            {},
+        );
+
+        expect(telemetry.resolvedJudgeModels).toEqual(['Judge Model X']);
+        expect(telemetry.judgeModelWarnings).toHaveLength(1);
+        expect(telemetry.judgeModelWarnings[0]).toContain('hardcoded-model-id');
     });
 });

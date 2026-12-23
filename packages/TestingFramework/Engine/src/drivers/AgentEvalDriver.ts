@@ -412,7 +412,8 @@ export class AgentEvalDriver extends BaseTestDriver {
             const resolvedModels = await this.collectResolvedModelsFromAgentRuns(
                 agentRuns.map(ar => ar.ID),
                 context.contextUser,
-                context.provider ?? this.Provider ?? undefined
+                context.provider ?? this.Provider ?? undefined,
+                context
             );
 
             // Build result
@@ -1322,7 +1323,8 @@ export class AgentEvalDriver extends BaseTestDriver {
     private async collectResolvedModelsFromAgentRuns(
         agentRunIds: readonly string[],
         contextUser: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        context?: DriverExecutionContext
     ): Promise<string[]> {
         const initialIds = agentRunIds.map(id => id?.trim()).filter((id): id is string => Boolean(id));
         if (initialIds.length === 0) return [];
@@ -1330,6 +1332,13 @@ export class AgentEvalDriver extends BaseTestDriver {
         if (!viewProvider || typeof (viewProvider as { RunView?: unknown }).RunView !== 'function') {
             return [];
         }
+        const warn = (message: string): void => {
+            if (context) {
+                this.logToTestRun(context, 'warn', message);
+            } else {
+                console.warn(`[AgentEvalDriver WARNING] ${message}`);
+            }
+        };
         try {
             const rv = RunView.FromMetadataProvider(viewProvider);
             const visitedAgentRunIds = new UUIDSet();
@@ -1350,7 +1359,13 @@ export class AgentEvalDriver extends BaseTestDriver {
                     ExtraFilter: `AgentRunID IN (${inList}) AND StepType IN ('Prompt', 'Tool', 'Sub-Agent')`,
                     ResultType: 'simple',
                 }, contextUser);
-                if (!stepsRes.Success || !stepsRes.Results?.length) break;
+                if (!stepsRes.Success) {
+                    warn(
+                        `Model verification incomplete: failed to query MJ: AI Agent Run Steps (${stepsRes.ErrorMessage || 'unknown error'}).`,
+                    );
+                    return [];
+                }
+                if (!stepsRes.Results?.length) break;
 
                 const nextFrontier: string[] = [];
                 for (const step of stepsRes.Results) {
@@ -1378,12 +1393,21 @@ export class AgentEvalDriver extends BaseTestDriver {
                 ExtraFilter: `ID IN (${prInList})`,
                 ResultType: 'simple',
             }, contextUser);
-            if (!prRes.Success || !prRes.Results?.length) return [];
+            if (!prRes.Success) {
+                warn(
+                    `Model verification incomplete: failed to query MJ: AI Prompt Runs (${prRes.ErrorMessage || 'unknown error'}).`,
+                );
+                return [];
+            }
+            if (!prRes.Results?.length) return [];
 
             return [...new Set(
                 prRes.Results.map(r => r.Model?.trim()).filter((m): m is string => Boolean(m))
             )];
-        } catch {
+        } catch (error) {
+            warn(
+                `Model verification incomplete: unexpected error collecting resolved models (${error instanceof Error ? error.message : String(error)}).`,
+            );
             return [];
         }
     }

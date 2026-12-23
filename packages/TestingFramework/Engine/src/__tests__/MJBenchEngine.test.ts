@@ -194,6 +194,10 @@ describe('MJBenchEngine', () => {
             JSON.stringify({ ...artA, benchmarkRunId: 'different-run-id' }, null, 2),
         );
         expect(() => ExportBenchmarkRun(repoRoot, artA)).toThrow(/Refusing to overwrite/i);
+        // Corrupt/missing benchmarkRunId also refuses overwrite unless force is true
+        fs.writeFileSync(exported.absolutePath, '{ not valid json', 'utf8');
+        expect(() => ExportBenchmarkRun(repoRoot, artA)).toThrow(/Refusing to overwrite/i);
+        expect(() => ExportBenchmarkRun(repoRoot, artA, { force: true })).not.toThrow();
     });
 
     it('computes multi-layer Pareto frontier ranks correctly', () => {
@@ -358,6 +362,35 @@ describe('MJBenchEngine', () => {
             resolvedModels: [],
         });
         expect(missing.verified).toBe(false);
+
+        // Decision-type models must never mismatch chat PrimaryModels when DecisionModels is undeclared
+        expect(
+            VerifyBenchmarkConfigMatch({
+                aiConfigurationName: 'MJ Bench: Claude Frontier',
+                primaryModels: ['Claude Opus 5.5'],
+                resolvedModels: [],
+                resolvedDecisionModels: ['LLM Decision'],
+            }),
+        ).toEqual({ verified: undefined, warnings: [] });
+
+        expect(
+            VerifyBenchmarkConfigMatch({
+                aiConfigurationName: 'MJ Bench: Claude Frontier',
+                primaryModels: ['Claude Opus 5.5'],
+                resolvedModels: ['Claude Opus 5.5'],
+                resolvedDecisionModels: ['Jev'],
+            }),
+        ).toEqual({ verified: true, warnings: [] });
+
+        const decisionMismatch = VerifyBenchmarkConfigMatch({
+            aiConfigurationName: 'MJ Bench: Claude Frontier',
+            primaryModels: ['Claude Opus 5.5'],
+            decisionModels: ['LLM Decision'],
+            resolvedModels: ['Claude Opus 5.5'],
+            resolvedDecisionModels: ['Gemini Decision 2'],
+        });
+        expect(decisionMismatch.verified).toBe(false);
+        expect(decisionMismatch.warnings[0]).toContain('Gemini Decision 2');
     });
 
     it('enforces configMatchVerified === false, status partial, and incomplete targets in compare and leaderboard', () => {
@@ -506,6 +539,43 @@ describe('MJBenchEngine', () => {
         expect(queries.filter((q) => q.startsWith('MJ: AI Agent Run Steps:'))).toHaveLength(2);
     });
 
+    it('warns and returns empty resolvedModels when a recursive Sub-Agent step query fails', async () => {
+        const driver = new AgentEvalDriver();
+        const user = { ID: 'user-1', Name: 'Test' } as UserInfo;
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const failingProvider = {
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: AI Agent Run Steps') {
+                    if (params.ExtraFilter?.includes("'run-root'")) {
+                        return {
+                            Success: true,
+                            Results: [
+                                { StepType: 'Prompt', TargetLogID: 'pr-root' },
+                                { StepType: 'Sub-Agent', TargetLogID: 'run-child' },
+                            ],
+                        };
+                    }
+                    return { Success: false, ErrorMessage: 'simulated DB error' };
+                }
+                return { Success: true, Results: [{ Model: 'Claude Opus 5.5' }] };
+            }),
+        };
+
+        const models = await (
+            driver as unknown as {
+                collectResolvedModelsFromAgentRuns: (
+                    ids: readonly string[],
+                    contextUser: UserInfo,
+                    provider: unknown,
+                ) => Promise<string[]>;
+            }
+        ).collectResolvedModelsFromAgentRuns(['run-root'], user, failingProvider);
+
+        expect(models).toEqual([]);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Model verification incomplete'));
+        warnSpy.mockRestore();
+    });
+
     it('prioritizes runtime configOverride.maxExecutionTimeMs in BaseTestDriver.getEffectiveTimeout', () => {
         const driver = new TimeoutProbeDriver();
         const test = { MaxExecutionTimeMS: 15_000 } as unknown as MJTestEntity;
@@ -587,6 +657,7 @@ describe('MJBenchEngine', () => {
             mjVersion: '6.2.0',
             gitSha: 'abc1234',
             benchmarkRunId: 'bench-1',
+            repeatCountOverride: 3,
         });
 
         expect(merged).toEqual({
@@ -598,6 +669,7 @@ describe('MJBenchEngine', () => {
             mjVersion: '6.2.0',
             gitSha: 'abc1234',
             benchmarkRunId: 'bench-1',
+            requestedK: 3,
         });
         expect(baseExtras).toEqual({ MachineProfileKey: 'mac-arm64' });
         expect(BuildBenchmarkContextExtras({})).toBeUndefined();

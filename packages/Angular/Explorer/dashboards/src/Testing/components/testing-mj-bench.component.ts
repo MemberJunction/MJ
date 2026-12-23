@@ -93,6 +93,7 @@ function compareSemver(a: string, b: string): number {
   return a.localeCompare(b);
 }
 
+const COVERAGE_EPSILON = 1e-6; // Prevents IEEE-754 rounding drift from falsely flagging 100% coverage as partial
 const CHART_WIDTH = 640; // ViewBox width for the MJ Version regression SVG trendline
 const CHART_HEIGHT = 210; // ViewBox height for the MJ Version regression SVG trendline
 const CHART_PAD_X = 48; // Horizontal inset keeping Y-axis labels unclipped
@@ -271,9 +272,11 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
     }
     if (this.isHistoryPayload(parsed)) {
       this._historyPayload = parsed;
+      const derived = this.deriveLeaderboardFromHistory(parsed.entries);
       this._leaderboardPayload = {
         ...parsed,
-        entries: this.selectLatestEntriesByConfig(parsed.entries),
+        latestMjVersion: derived.latestMjVersion,
+        entries: derived.entries,
       };
     } else {
       this._leaderboardPayload = parsed;
@@ -409,6 +412,78 @@ export class TestingMJBenchComponent extends BaseAngularComponent implements OnI
       versions.add(entry.mjVersion);
     }
     return versions.size > 1;
+  }
+
+  private isEligibleForLeaderboard(entry: LeaderboardEntry): boolean {
+    if (entry.status === 'partial') return false;
+    if (typeof entry.coverageRatio === 'number' && entry.coverageRatio < 1 - COVERAGE_EPSILON) {
+      return false;
+    }
+    if (entry.configMatchVerified === false) return false;
+    return true;
+  }
+
+  private deriveLeaderboardFromHistory(
+    entries: readonly LeaderboardEntry[],
+  ): { latestMjVersion: string | null; entries: LeaderboardEntry[] } {
+    const eligible = entries.filter((e) => this.isEligibleForLeaderboard(e));
+    if (eligible.length === 0) {
+      return { latestMjVersion: null, entries: [] };
+    }
+    const latestMjVersion = [...new Set(eligible.map((e) => e.mjVersion))].sort(compareSemver).at(-1) ?? null;
+    const versionPool = latestMjVersion ? eligible.filter((e) => e.mjVersion === latestMjVersion) : eligible;
+    const selected = this.selectLatestEntriesByConfig(versionPool.length > 0 ? versionPool : eligible);
+    const ranked = this.computeParetoRanks(selected).sort((a, b) => {
+      if (b.intelligenceIndex !== a.intelligenceIndex) return b.intelligenceIndex - a.intelligenceIndex;
+      if (b.reliabilityPassK !== a.reliabilityPassK) return b.reliabilityPassK - a.reliabilityPassK;
+      return a.totalCostUsd - b.totalCostUsd;
+    });
+    return {
+      latestMjVersion,
+      entries: ranked.map((entry, idx) => ({ ...entry, rank: idx + 1 })),
+    };
+  }
+
+  private computeParetoRanks(entries: readonly LeaderboardEntry[]): LeaderboardEntry[] {
+    const remaining = new Set<number>(entries.map((_, i) => i));
+    const ranks = new Array<number>(entries.length).fill(1);
+    let currentRank = 1;
+
+    while (remaining.size > 0) {
+      const layer: number[] = [];
+      for (const idx of remaining) {
+        const candidate = entries[idx];
+        let dominated = false;
+        for (const otherIdx of remaining) {
+          if (otherIdx === idx) continue;
+          const other = entries[otherIdx];
+          if (
+            other.intelligenceIndex >= candidate.intelligenceIndex &&
+            other.totalCostUsd <= candidate.totalCostUsd &&
+            (other.intelligenceIndex > candidate.intelligenceIndex || other.totalCostUsd < candidate.totalCostUsd)
+          ) {
+            dominated = true;
+            break;
+          }
+        }
+        if (!dominated) layer.push(idx);
+      }
+      if (layer.length === 0) {
+        for (const idx of remaining) ranks[idx] = currentRank;
+        break;
+      }
+      for (const idx of layer) {
+        ranks[idx] = currentRank;
+        remaining.delete(idx);
+      }
+      currentRank += 1;
+    }
+
+    return entries.map((entry, idx) => ({
+      ...entry,
+      paretoOptimal: ranks[idx] === 1,
+      paretoRank: ranks[idx],
+    }));
   }
 
   private selectLatestEntriesByConfig(entries: readonly LeaderboardEntry[]): LeaderboardEntry[] {

@@ -36,6 +36,10 @@
       "type": "array",
       "items": { "type": "string" }
     },
+    "resolvedDecisionModels": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "resolvedJudgeModels": {
       "type": "array",
       "items": { "type": "string" }

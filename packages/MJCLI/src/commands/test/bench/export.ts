@@ -26,6 +26,11 @@ export default class TestBenchExport extends Command {
       description: 'Skip regenerating leaderboards after export',
       default: false,
     }),
+    force: Flags.boolean({
+      char: 'f',
+      description: 'Overwrite existing benchmark run artifact files',
+      default: false,
+    }),
   };
 
   async run(): Promise<void> {
@@ -40,6 +45,7 @@ export default class TestBenchExport extends Command {
         MjVersion: flags['mj-version'],
         SuiteRunIds: flags['suite-run-id'],
         SkipLeaderboard: flags['skip-leaderboard'],
+        Force: flags.force,
       });
     } catch (error) {
       this.error(error as Error);
