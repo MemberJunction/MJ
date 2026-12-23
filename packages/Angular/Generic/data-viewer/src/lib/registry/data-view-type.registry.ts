@@ -14,8 +14,14 @@ import type {
   DataViewTypeOption,
   IDataRenderer,
   IDataViewTypeDescriptor,
+  ViewTypeRowLike,
 } from '../contracts/data-renderer.contracts';
-import { IsViewTypeEnabled } from '../helpers/display-config.helper';
+import {
+  GetEffectiveViewTypeRows,
+  IsViewTypeEnabled,
+  ResolveViewTypeId,
+  ResolveViewTypeNameFromKey,
+} from '../helpers/display-config.helper';
 import { CalendarDataRendererComponent } from '../renderers/calendar-data-renderer.component';
 import { CardsDataRendererComponent } from '../renderers/cards-data-renderer.component';
 import { ChartDataRendererComponent } from '../renderers/chart-data-renderer.component';
@@ -201,14 +207,18 @@ for (const desc of BUILTIN_DATA_VIEW_DESCRIPTORS) {
  * `BaseDataViewTypeDescriptor` plugins registered in `MJGlobal.Instance.ClassFactory`.
  */
 export class DataViewTypeRegistry {
-  /** Resolves a descriptor by canonical ViewType name (`'Gantt'`) or `DriverClass` (`'GanttViewType'`). */
-  public static GetDescriptor(nameOrDriverClass: string | null | undefined): IDataViewTypeDescriptor | null {
-    if (!nameOrDriverClass) {
+  /** Resolves a descriptor by `MJ: View Types` UUID, canonical ViewType name (`'Gantt'`), or `DriverClass` (`'GanttViewType'`). */
+  public static GetDescriptor(
+    nameOrDriverClassOrId: string | null | undefined,
+    viewTypes?: readonly ViewTypeRowLike[] | null,
+  ): IDataViewTypeDescriptor | null {
+    if (!nameOrDriverClassOrId) {
       return null;
     }
-    const trimmed = nameOrDriverClass.trim();
-    const builtInName = NormalizeBuiltInViewTypeName(trimmed);
-    const driverKey = builtInName ? VIEW_TYPE_DRIVER_BY_NAME[builtInName] : trimmed;
+    const trimmed = nameOrDriverClassOrId.trim();
+    const resolvedName = ResolveViewTypeNameFromKey(trimmed, viewTypes);
+    const builtInName = NormalizeBuiltInViewTypeName(resolvedName);
+    const driverKey = builtInName ? VIEW_TYPE_DRIVER_BY_NAME[builtInName] : resolvedName;
 
     const regs = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseDataViewTypeDescriptor, driverKey);
     if (regs.length > 0) {
@@ -221,7 +231,12 @@ export class DataViewTypeRegistry {
       }
     }
 
-    return BUILTIN_BY_KEY.get(trimmed.toLowerCase()) ?? BUILTIN_BY_KEY.get(driverKey.toLowerCase()) ?? null;
+    return (
+      BUILTIN_BY_KEY.get(trimmed.toLowerCase()) ??
+      BUILTIN_BY_KEY.get(resolvedName.toLowerCase()) ??
+      BUILTIN_BY_KEY.get(driverKey.toLowerCase()) ??
+      null
+    );
   }
 
   /** Returns all 13 built-in descriptors plus any extra descriptors supplied by the caller. */
@@ -247,11 +262,24 @@ export class DataViewTypeRegistry {
     extraDescriptors?: readonly IDataViewTypeDescriptor[],
   ): DataViewTypeOption[] {
     const descriptors = this.GetAllDescriptors(extraDescriptors);
+    const viewTypeRows = GetEffectiveViewTypeRows(context?.ViewTypes);
     const availability = schema ? EvaluateMJDisplayAvailability(schema) : null;
     const options: DataViewTypeOption[] = [];
 
     for (const desc of descriptors) {
-      if (!IsViewTypeEnabled(context?.EnabledViewTypeIds, desc.ViewTypeName, desc.ViewTypeName, desc.DriverClass)) {
+      const resolvedId =
+        ResolveViewTypeId(desc.DriverClass, viewTypeRows) !== desc.DriverClass
+          ? ResolveViewTypeId(desc.DriverClass, viewTypeRows)
+          : ResolveViewTypeId(desc.ViewTypeName, viewTypeRows);
+      if (
+        !IsViewTypeEnabled(
+          context?.EnabledViewTypeIds,
+          resolvedId,
+          desc.ViewTypeName,
+          desc.DriverClass,
+          viewTypeRows,
+        )
+      ) {
         continue;
       }
       const isAvailable = desc.IsAvailableForSchema(schema, context);
@@ -261,7 +289,7 @@ export class DataViewTypeRegistry {
       const builtIn = NormalizeBuiltInViewTypeName(desc.ViewTypeName);
       const reason = builtIn && availability ? availability[builtIn].Reason : undefined;
       options.push({
-        ViewTypeId: desc.ViewTypeName,
+        ViewTypeId: resolvedId,
         ViewTypeName: desc.ViewTypeName,
         DriverClass: desc.DriverClass,
         DisplayName: desc.DisplayName,

@@ -15,6 +15,8 @@ import type {
   DataViewerKanbanMoveEventArgs,
   DataViewerLinkEventArgs,
   DataViewerNodeReparentEventArgs,
+  DataViewerProgressChangeEventArgs,
+  DataViewerQuickCreateEventArgs,
   DataViewerRelatedRecordEventArgs,
   DataViewerRowEventArgs,
   DataViewerRowExpandEventArgs,
@@ -66,15 +68,20 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   /** Fires synchronously before/after inline cell edit. */
   readonly BeforeCellEdit?: EventEmitter<DataViewerCellEditEventArgs>;
   readonly AfterCellEdit?: EventEmitter<DataViewerCellEditEventArgs>;
-  /** Fires synchronously before/after Gantt task reschedule/resize/link edits. */
+  /** Fires synchronously before/after Gantt task reschedule/resize/progress/link edits. */
   readonly BeforeTaskReschedule?: EventEmitter<DataViewerTaskRescheduleEventArgs>;
   readonly AfterTaskReschedule?: EventEmitter<DataViewerTaskRescheduleEventArgs>;
   readonly BeforeTaskResize?: EventEmitter<DataViewerTaskResizeEventArgs>;
   readonly AfterTaskResize?: EventEmitter<DataViewerTaskResizeEventArgs>;
+  readonly BeforeProgressChange?: EventEmitter<DataViewerProgressChangeEventArgs>;
+  readonly AfterProgressChange?: EventEmitter<DataViewerProgressChangeEventArgs>;
   readonly BeforeLinkCreate?: EventEmitter<DataViewerLinkEventArgs>;
   readonly AfterLinkCreate?: EventEmitter<DataViewerLinkEventArgs>;
   readonly BeforeLinkDelete?: EventEmitter<DataViewerLinkEventArgs>;
   readonly AfterLinkDelete?: EventEmitter<DataViewerLinkEventArgs>;
+  /** Fires synchronously before/after inline quick-add / quick-create requests (Gantt, Kanban, Calendar). */
+  readonly BeforeQuickCreate?: EventEmitter<DataViewerQuickCreateEventArgs>;
+  readonly AfterQuickCreate?: EventEmitter<DataViewerQuickCreateEventArgs>;
   /** Fires synchronously before/after Kanban card move. */
   readonly BeforeCardMove?: EventEmitter<DataViewerKanbanMoveEventArgs>;
   readonly AfterCardMove?: EventEmitter<DataViewerKanbanMoveEventArgs>;
@@ -107,10 +114,18 @@ export interface IDataRenderer<TConfig = Record<string, unknown>> {
   Export?(format?: 'csv' | 'excel' | 'json' | 'svg' | 'png'): Promise<boolean>;
 }
 
+/** Minimal structural projection of an `MJ: View Types` metadata row for UUID resolution. */
+export interface ViewTypeRowLike {
+  readonly ID: string;
+  readonly Name: string;
+  readonly DriverClass: string;
+}
+
 /** Optional runtime context passed when evaluating view-type availability. */
 export interface DataViewAvailabilityContext {
   Provider?: IMetadataProvider | null;
   EnabledViewTypeIds?: readonly string[] | null;
+  ViewTypes?: readonly ViewTypeRowLike[] | null;
 }
 
 /** Metadata descriptor pairing a ViewType `DriverClass` with its Angular `IDataRenderer` component. */

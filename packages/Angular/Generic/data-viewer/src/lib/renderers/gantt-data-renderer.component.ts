@@ -9,10 +9,14 @@ import {
   MjGanttChartComponent,
   type AfterLinkCreateEventArgs,
   type AfterLinkDeleteEventArgs,
+  type AfterProgressChangeEventArgs,
+  type AfterTaskAddEventArgs,
   type AfterTaskRescheduleEventArgs,
   type AfterTaskResizeEventArgs,
   type BeforeLinkCreateEventArgs,
   type BeforeLinkDeleteEventArgs,
+  type BeforeProgressChangeEventArgs,
+  type BeforeTaskAddEventArgs,
   type BeforeTaskRescheduleEventArgs,
   type BeforeTaskResizeEventArgs,
   type GanttItemClickedEvent,
@@ -22,6 +26,8 @@ import {
 } from '@memberjunction/ng-gantt';
 import {
   DataViewerLinkEventArgs,
+  DataViewerProgressChangeEventArgs,
+  DataViewerQuickCreateEventArgs,
   DataViewerRowEventArgs,
   DataViewerTaskRescheduleEventArgs,
   DataViewerTaskResizeEventArgs,
@@ -29,11 +35,17 @@ import {
 import { FilterVisibleSchemaFields } from '../helpers';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
 
+/** Optional extension allowing callers to opt into inline Gantt quick-add (default: `false`). */
+export interface GanttDataRendererConfig extends GanttViewConfigSpec {
+  enableQuickAdd?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /**
  * L2A Gantt renderer (`GanttViewType`) powered strictly by pure L1A `<mj-gantt-chart>`
  * (100% MJ-owned pure L0/L1 engine — ZERO `dhtmlx-gantt`).
- * Enforces FLS gates on start/end/dependency mutations and propagates synchronous
- * `MJCancellableEventArgs` (`BeforeTaskReschedule`, `BeforeTaskResize`, `BeforeLinkCreate`, `BeforeLinkDelete`).
+ * Enforces per-operation FLS gates on start/end/progress/dependency mutations and propagates
+ * synchronous `MJCancellableEventArgs` (`BeforeTaskReschedule`, `BeforeTaskResize`,
+ * `BeforeProgressChange`, `BeforeLinkCreate`, `BeforeLinkDelete`, `BeforeQuickCreate`).
  */
 @Component({
   standalone: true,
@@ -44,7 +56,8 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
     <mj-gantt-chart
       [Items]="Items"
       [Links]="Links"
-      [ReadOnly]="ReadOnly || !CanEditSchedule"
+      [ReadOnly]="ReadOnly || !CanEditAny"
+      [EnableQuickAdd]="IsQuickAddEnabled"
       [ShowCriticalPath]="Config.showCriticalPath ?? true"
       [ShowBaselines]="Config.showBaselines ?? true"
       [ShowDependencies]="Config.showDependencies ?? true"
@@ -60,15 +73,19 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       (AfterTaskReschedule)="OnAfterTaskReschedule($event)"
       (BeforeTaskResize)="OnBeforeTaskResize($event)"
       (AfterTaskResize)="OnAfterTaskResize($event)"
+      (BeforeProgressChange)="OnBeforeProgressChange($event)"
+      (AfterProgressChange)="OnAfterProgressChange($event)"
       (BeforeLinkCreate)="OnBeforeLinkCreate($event)"
       (AfterLinkCreate)="OnAfterLinkCreate($event)"
       (BeforeLinkDelete)="OnBeforeLinkDelete($event)"
-      (AfterLinkDelete)="OnAfterLinkDelete($event)">
+      (AfterLinkDelete)="OnAfterLinkDelete($event)"
+      (BeforeTaskAdd)="OnBeforeTaskAdd($event)"
+      (AfterTaskAdd)="OnAfterTaskAdd($event)">
     </mj-gantt-chart>
   `,
   styles: [`:host { display: block; width: 100%; height: 100%; min-height: 360px; }`],
 })
-export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttViewConfigSpec> {
+export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttDataRendererConfig> {
   public readonly ViewTypeName = 'Gantt' as const;
 
   @ViewChild(MjGanttChartComponent) public GanttWidget?: MjGanttChartComponent;
@@ -78,9 +95,67 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
   public ResolvedZoomLevel: GanttZoomLevelName = 'week';
   public StartDateField = '';
   public EndDateField = '';
+  public DependencyField = '';
+  public ProgressField = '';
+  public ParentField = '';
+  public ResolvedTitleField = '';
 
+  /** Reschedule shifts both start and (when present) end dates. */
+  public get CanReschedule(): boolean {
+    return (
+      this.Config.allowDragReschedule !== false &&
+      this.CanMutateField(this.StartDateField) &&
+      (!this.EndDateField || this.CanMutateField(this.EndDateField))
+    );
+  }
+
+  /** Edge-specific editability check for task resize. */
+  public CanResizeEdge(edge: 'start' | 'end'): boolean {
+    if (this.Config.allowDragResize === false) {
+      return false;
+    }
+    if (edge === 'start') {
+      return this.CanMutateField(this.StartDateField);
+    }
+    return this.EndDateField
+      ? this.CanMutateField(this.EndDateField)
+      : this.CanMutateField(this.StartDateField);
+  }
+
+  /** Progress updates require a writable resolved progress field. */
+  public get CanEditProgress(): boolean {
+    return Boolean(this.ProgressField) && this.CanMutateField(this.ProgressField);
+  }
+
+  /** Dependency link create/delete require a writable resolved dependency field. */
+  public get CanEditLinks(): boolean {
+    return (
+      this.Config.allowLinkEditing !== false &&
+      Boolean(this.DependencyField) &&
+      this.CanMutateField(this.DependencyField)
+    );
+  }
+
+  /** Inline quick-add defaults to `false` unless explicitly enabled in config. */
+  public get IsQuickAddEnabled(): boolean {
+    return !this.ReadOnly && Boolean(this.Config.enableQuickAdd);
+  }
+
+  /** True when at least one schedule, progress, or link mutation is permitted. */
+  public get CanEditAny(): boolean {
+    return (
+      this.CanReschedule ||
+      this.CanResizeEdge('start') ||
+      this.CanResizeEdge('end') ||
+      this.CanEditProgress ||
+      this.CanEditLinks ||
+      this.IsQuickAddEnabled
+    );
+  }
+
+  /** True only when full schedule rescheduling (both start & end) is permitted. */
   public get CanEditSchedule(): boolean {
-    return this.CanMutateField(this.StartDateField) || this.CanMutateField(this.EndDateField);
+    return this.CanReschedule;
   }
 
   protected override OnRendererInputsChanged(): void {
@@ -130,6 +205,10 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
 
     this.StartDateField = startField;
     this.EndDateField = endField;
+    this.DependencyField = depField;
+    this.ProgressField = progressField;
+    this.ParentField = parentField;
+    this.ResolvedTitleField = titleField;
     this.ResolvedZoomLevel = this.normalizeZoom(this.Config.zoomLevel);
 
     if (!startField) {
@@ -141,6 +220,7 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
     const startMeta = fields.find((f) => f.Name.toLowerCase() === startField.toLowerCase());
     const startDateOnly = Boolean(startMeta?.IsDateOnly || startMeta?.DataType === 'date');
     const collapsed = new Set((this.Config.collapsedTaskIds ?? []).map((id) => id.toLowerCase()));
+    const itemReadOnly = this.ReadOnly || !this.CanEditAny;
 
     const items: GanttItemData<DisplayRecord>[] = [];
     const links: GanttLinkData[] = [];
@@ -171,7 +251,7 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
         Assignee: assigneeField && rec[assigneeField] != null ? String(rec[assigneeField]) : null,
         Status: statusField && rec[statusField] != null ? String(rec[statusField]) : null,
         ...(rawEffort !== undefined && Number.isFinite(rawEffort) ? { EffortHours: rawEffort } : {}),
-        ReadOnly: this.ReadOnly || !this.CanEditSchedule,
+        ReadOnly: itemReadOnly,
         Data: rec,
       });
 
@@ -227,9 +307,9 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
   }
 
   public OnBeforeTaskReschedule(args: BeforeTaskRescheduleEventArgs): void {
-    if (!this.CanEditSchedule) {
+    if (!this.CanReschedule) {
       args.Cancel = true;
-      args.CancelReason = 'Schedule fields are read-only or restricted by field-level security.';
+      args.CancelReason = this.buildRescheduleDeniedReason();
       return;
     }
     const fwd = new DataViewerTaskRescheduleEventArgs(
@@ -263,9 +343,10 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
   }
 
   public OnBeforeTaskResize(args: BeforeTaskResizeEventArgs): void {
-    if (!this.CanEditSchedule) {
+    if (!this.CanResizeEdge(args.Edge)) {
+      const targetField = args.Edge === 'start' ? this.StartDateField : (this.EndDateField || this.StartDateField);
       args.Cancel = true;
-      args.CancelReason = 'Schedule fields are read-only or restricted by field-level security.';
+      args.CancelReason = `Field '${targetField}' is read-only or restricted by field-level security.`;
       return;
     }
     const fwd = new DataViewerTaskResizeEventArgs(
@@ -300,11 +381,48 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
     );
   }
 
-  public OnBeforeLinkCreate(args: BeforeLinkCreateEventArgs): void {
-    const depField = this.Config.dependencyField;
-    if (depField && !this.CanMutateField(depField)) {
+  public OnBeforeProgressChange(args: BeforeProgressChangeEventArgs): void {
+    if (!this.CanEditProgress) {
       args.Cancel = true;
-      args.CancelReason = `Dependency field '${depField}' is read-only or restricted by FLS.`;
+      args.CancelReason = this.ProgressField
+        ? `Progress field '${this.ProgressField}' is read-only or restricted by field-level security.`
+        : 'Progress editing requires a writable progress field.';
+      return;
+    }
+    const fwd = new DataViewerProgressChangeEventArgs(
+      this,
+      args.Item.ID,
+      this.ProgressField,
+      args.PreviousProgressPct,
+      args.NewProgressPct,
+      args.InputMethod,
+    );
+    this.BeforeProgressChange.emit(fwd);
+    if (fwd.Cancel) {
+      args.Cancel = true;
+      args.CancelReason = fwd.CancelReason;
+      return;
+    }
+    args.NewProgressPct = fwd.NewProgressPct;
+  }
+
+  public OnAfterProgressChange(args: AfterProgressChangeEventArgs): void {
+    this.AfterProgressChange.emit(
+      new DataViewerProgressChangeEventArgs(
+        this,
+        args.Item.ID,
+        this.ProgressField,
+        args.PreviousProgressPct,
+        args.NewProgressPct,
+        args.InputMethod,
+      ),
+    );
+  }
+
+  public OnBeforeLinkCreate(args: BeforeLinkCreateEventArgs): void {
+    if (!this.CanEditLinks) {
+      args.Cancel = true;
+      args.CancelReason = this.buildLinkDeniedReason();
       return;
     }
     const fwd = new DataViewerLinkEventArgs(this, 'create', args.SourceID, args.TargetID, undefined, args.Type);
@@ -322,6 +440,11 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
   }
 
   public OnBeforeLinkDelete(args: BeforeLinkDeleteEventArgs): void {
+    if (!this.CanEditLinks) {
+      args.Cancel = true;
+      args.CancelReason = this.buildLinkDeniedReason();
+      return;
+    }
     const fwd = new DataViewerLinkEventArgs(this, 'delete', args.Link.SourceID, args.Link.TargetID, args.Link.ID, args.Link.Type);
     this.BeforeLinkDelete.emit(fwd);
     if (fwd.Cancel) {
@@ -334,5 +457,82 @@ export class GanttDataRendererComponent extends BaseDataRendererComponent<GanttV
     this.AfterLinkDelete.emit(
       new DataViewerLinkEventArgs(this, 'delete', args.Link.SourceID, args.Link.TargetID, args.Link.ID, args.Link.Type),
     );
+  }
+
+  public OnBeforeTaskAdd(args: BeforeTaskAddEventArgs): void {
+    if (!this.IsQuickAddEnabled) {
+      args.Cancel = true;
+      args.CancelReason = 'Gantt quick-add is disabled.';
+      return;
+    }
+    const fwd = new DataViewerQuickCreateEventArgs(
+      this,
+      'gantt',
+      args.Name,
+      this.buildQuickAddDefaults(args.Name, args.ParentID, args.StartDate, args.EndDate),
+      undefined,
+      undefined,
+      args.ParentID,
+      args.StartDate,
+      args.EndDate,
+    );
+    this.BeforeQuickCreate.emit(fwd);
+    if (fwd.Cancel) {
+      args.Cancel = true;
+      args.CancelReason = fwd.CancelReason;
+      return;
+    }
+    args.Name = fwd.Title;
+  }
+
+  public OnAfterTaskAdd(args: AfterTaskAddEventArgs): void {
+    const start = args.Item.StartDate;
+    const end = args.Item.EndDate;
+    this.AfterQuickCreate.emit(
+      new DataViewerQuickCreateEventArgs(
+        this,
+        'gantt',
+        args.Item.Name,
+        this.buildQuickAddDefaults(args.Item.Name, args.Item.ParentID ?? null, start, end),
+        undefined,
+        undefined,
+        args.Item.ParentID ?? null,
+        start,
+        end,
+      ),
+    );
+  }
+
+  private buildRescheduleDeniedReason(): string {
+    const blocked: string[] = [];
+    if (!this.CanMutateField(this.StartDateField)) {
+      blocked.push(this.StartDateField || 'start date');
+    }
+    if (this.EndDateField && !this.CanMutateField(this.EndDateField)) {
+      blocked.push(this.EndDateField);
+    }
+    return blocked.length > 0
+      ? `Schedule field(s) (${blocked.join(', ')}) are read-only or restricted by field-level security.`
+      : 'Schedule rescheduling is disabled.';
+  }
+
+  private buildLinkDeniedReason(): string {
+    return this.DependencyField
+      ? `Dependency field '${this.DependencyField}' is read-only or restricted by field-level security.`
+      : 'Dependency link editing requires a writable dependency field.';
+  }
+
+  private buildQuickAddDefaults(
+    title: string,
+    parentId: string | null,
+    startDate?: Date,
+    endDate?: Date,
+  ): Record<string, unknown> {
+    return {
+      ...(this.ResolvedTitleField ? { [this.ResolvedTitleField]: title } : {}),
+      ...(this.StartDateField && startDate ? { [this.StartDateField]: startDate } : {}),
+      ...(this.EndDateField && endDate ? { [this.EndDateField]: endDate } : {}),
+      ...(this.ParentField && parentId !== null ? { [this.ParentField]: parentId } : {}),
+    };
   }
 }

@@ -1,5 +1,6 @@
 import {
   NormalizeBuiltInViewTypeName,
+  VIEW_TYPE_DRIVER_BY_NAME,
   type BuiltInViewTypeName,
   type DisplayRecord,
   type GanttViewConfigSpec,
@@ -11,13 +12,149 @@ import {
   type IUniversalDisplaySettings,
   type TimelineViewConfigSpec,
 } from '@memberjunction/display-core';
+import { UUIDsEqual } from '@memberjunction/global';
+import { ViewTypeRegistryCore } from '@memberjunction/viewing-core';
 import { ApplyClientRefinements } from '@memberjunction/viewing-core/datasources';
+import type { ViewTypeRowLike } from '../contracts/data-renderer.contracts';
 import { CollectDeniedFieldNames } from './fls-fk.helper';
 
 /** Result of resolving a requested ViewType with legacy `Timeline` → `Gantt` delegation. */
 export interface ResolvedViewTypeDelegation {
   EffectiveViewTypeName: BuiltInViewTypeName | string;
   DelegatedFromTimelineGantt: boolean;
+}
+
+/**
+ * Returns caller-supplied `MJ: View Types` rows or falls back to `ViewTypeRegistryCore.Instance.ViewTypes`
+ * when loaded. Never throws if the singleton has not yet been configured.
+ */
+export function GetEffectiveViewTypeRows(
+  viewTypes?: readonly ViewTypeRowLike[] | null,
+): readonly ViewTypeRowLike[] {
+  if (viewTypes && viewTypes.length > 0) {
+    return viewTypes;
+  }
+  try {
+    return ViewTypeRegistryCore.Instance.ViewTypes ?? [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Looks up an `MJ: View Types` metadata row by UUID (`UUIDsEqual`), `Name`, or `DriverClass`.
+ */
+export function FindViewTypeRow(
+  key: string | null | undefined,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
+): ViewTypeRowLike | null {
+  const trimmed = key?.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const rows = GetEffectiveViewTypeRows(viewTypes);
+  if (rows.length === 0) {
+    return null;
+  }
+  const normalizedTarget = NormalizeBuiltInViewTypeName(trimmed);
+  for (const row of rows) {
+    if (UUIDsEqual(row.ID, trimmed)) {
+      return row;
+    }
+    if (
+      row.Name.trim().toLowerCase() === trimmed.toLowerCase() ||
+      row.DriverClass.trim().toLowerCase() === trimmed.toLowerCase()
+    ) {
+      return row;
+    }
+    if (normalizedTarget !== null) {
+      const rowNorm =
+        NormalizeBuiltInViewTypeName(row.Name) ??
+        NormalizeBuiltInViewTypeName(row.DriverClass);
+      if (rowNorm === normalizedTarget) {
+        return row;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolves a ViewType UUID, Name, or DriverClass to its canonical ViewType name (e.g. `'Gantt'`).
+ */
+export function ResolveViewTypeNameFromKey(
+  key: string | null | undefined,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
+): BuiltInViewTypeName | string {
+  const trimmed = key?.trim() ?? '';
+  if (!trimmed) {
+    return '';
+  }
+  const direct = NormalizeBuiltInViewTypeName(trimmed);
+  if (direct) {
+    return direct;
+  }
+  const row = FindViewTypeRow(trimmed, viewTypes);
+  if (row) {
+    return (
+      NormalizeBuiltInViewTypeName(row.Name) ??
+      NormalizeBuiltInViewTypeName(row.DriverClass) ??
+      row.Name
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * Resolves a ViewType Name, DriverClass, or UUID to its `MJ: View Types` row UUID when known,
+ * returning the trimmed input key otherwise.
+ */
+export function ResolveViewTypeId(
+  key: string | null | undefined,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
+): string {
+  const trimmed = key?.trim() ?? '';
+  if (!trimmed) {
+    return '';
+  }
+  const row = FindViewTypeRow(trimmed, viewTypes);
+  return row ? row.ID : trimmed;
+}
+
+/**
+ * Compares two ViewType keys (UUID, Name, or DriverClass) using `UUIDsEqual` and metadata aliases.
+ */
+export function DoViewTypeKeysMatch(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
+): boolean {
+  const a = left?.trim() ?? '';
+  const b = right?.trim() ?? '';
+  if (!a || !b) {
+    return false;
+  }
+  if (UUIDsEqual(a, b)) {
+    return true;
+  }
+  const normA = NormalizeBuiltInViewTypeName(a);
+  const normB = NormalizeBuiltInViewTypeName(b);
+  if (normA !== null && normB !== null && normA === normB) {
+    return true;
+  }
+  const rowA = FindViewTypeRow(a, viewTypes);
+  const rowB = FindViewTypeRow(b, viewTypes);
+  if (rowA && rowB) {
+    return UUIDsEqual(rowA.ID, rowB.ID);
+  }
+  const nameA = ResolveViewTypeNameFromKey(a, viewTypes);
+  const nameB = ResolveViewTypeNameFromKey(b, viewTypes);
+  if (nameA && nameB && nameA.toLowerCase() === nameB.toLowerCase()) {
+    return true;
+  }
+  const driverA = normA ? VIEW_TYPE_DRIVER_BY_NAME[normA] : rowA?.DriverClass;
+  const driverB = normB ? VIEW_TYPE_DRIVER_BY_NAME[normB] : rowB?.DriverClass;
+  return Boolean(driverA && driverB && driverA.toLowerCase() === driverB.toLowerCase());
 }
 
 /**
@@ -67,17 +204,19 @@ export function MapLegacyTimelineToGanttConfig(
 }
 
 /**
- * Resolves the effective ViewType name, delegating legacy `Timeline` views with
- * `layoutMode: 'gantt'` cleanly to `Gantt`.
+ * Resolves the effective ViewType name (accepting UUID, Name, or DriverClass), delegating
+ * legacy `Timeline` views with `layoutMode: 'gantt'` cleanly to `Gantt`.
  */
 export function ResolveEffectiveViewType(
   requestedViewType: string | null | undefined,
   displayConfig: IDisplayConfiguration | null | undefined,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
 ): ResolvedViewTypeDelegation {
   const raw = requestedViewType?.trim() || 'Grid';
-  const normalized = NormalizeBuiltInViewTypeName(raw) ?? raw;
+  const resolved = ResolveViewTypeNameFromKey(raw, viewTypes);
+  const normalized = NormalizeBuiltInViewTypeName(resolved) ?? resolved;
   if (normalized === 'Timeline') {
-    const timelineEntry = GetViewTypeConfigEntry<TimelineViewConfigSpec>(displayConfig, 'Timeline');
+    const timelineEntry = GetViewTypeConfigEntry<TimelineViewConfigSpec>(displayConfig, 'Timeline', viewTypes);
     if (ShouldDelegateTimelineToGantt('Timeline', timelineEntry)) {
       return { EffectiveViewTypeName: 'Gantt', DelegatedFromTimelineGantt: true };
     }
@@ -86,33 +225,32 @@ export function ResolveEffectiveViewType(
 }
 
 /**
- * Reads the persisted config entry for a ViewType ID / Name / DriverClass from `IDisplayConfiguration`.
+ * Reads the persisted config entry for a ViewType UUID, Name, or DriverClass from `IDisplayConfiguration`.
  */
 export function GetViewTypeConfigEntry<TConfig = Record<string, unknown>>(
   displayConfig: IDisplayConfiguration | null | undefined,
   viewTypeKey: string,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
 ): TConfig | null {
   const entries = displayConfig?.viewTypeConfigs;
   if (!entries || entries.length === 0 || !viewTypeKey) {
     return null;
   }
-  const lower = viewTypeKey.trim().toLowerCase();
-  const normalized = NormalizeBuiltInViewTypeName(viewTypeKey)?.toLowerCase() ?? null;
-  const match = entries.find((entry) => {
-    const entryLower = entry.viewTypeId.trim().toLowerCase();
-    return entryLower === lower || (normalized !== null && NormalizeBuiltInViewTypeName(entry.viewTypeId)?.toLowerCase() === normalized);
-  });
+  const match = entries.find((entry) => DoViewTypeKeysMatch(entry.viewTypeId, viewTypeKey, viewTypes));
   return match ? (match.config as TConfig) : null;
 }
 
 /**
  * Returns a new `IDisplayConfiguration` with the config for `viewTypeId` updated immutably,
  * leaving every other view type's config and `universalSettings` untouched.
+ * When an existing entry matches (by UUID, Name, or DriverClass), preserves its existing `viewTypeId`
+ * (e.g. its `MJ: View Types` UUID) so legacy viewers continue reading the same key.
  */
 export function UpsertViewTypeConfigEntry<TConfig = Record<string, unknown>>(
   displayConfig: IDisplayConfiguration | null | undefined,
   viewTypeId: string,
   config: TConfig,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
 ): IDisplayConfiguration {
   const base: IDisplayConfiguration = {
     ...(displayConfig?.enabledViewTypeIds ? { enabledViewTypeIds: [...displayConfig.enabledViewTypeIds] } : {}),
@@ -120,13 +258,11 @@ export function UpsertViewTypeConfigEntry<TConfig = Record<string, unknown>>(
     viewTypeConfigs: [...(displayConfig?.viewTypeConfigs ?? [])],
   };
 
-  const lower = viewTypeId.trim().toLowerCase();
-  const normalized = NormalizeBuiltInViewTypeName(viewTypeId)?.toLowerCase() ?? null;
-  const idx = base.viewTypeConfigs!.findIndex((entry) => {
-    const entryLower = entry.viewTypeId.trim().toLowerCase();
-    return entryLower === lower || (normalized !== null && NormalizeBuiltInViewTypeName(entry.viewTypeId)?.toLowerCase() === normalized);
-  });
-  const nextEntry = { viewTypeId, config: config as Record<string, unknown> };
+  const idx = base.viewTypeConfigs!.findIndex((entry) =>
+    DoViewTypeKeysMatch(entry.viewTypeId, viewTypeId, viewTypes),
+  );
+  const persistedKey = idx >= 0 ? base.viewTypeConfigs![idx].viewTypeId : ResolveViewTypeId(viewTypeId, viewTypes);
+  const nextEntry = { viewTypeId: persistedKey, config: config as Record<string, unknown> };
   if (idx >= 0) {
     base.viewTypeConfigs![idx] = nextEntry;
   } else {
@@ -243,21 +379,23 @@ export function MergeConditionalFormatRules(
 }
 
 /**
- * Checks whether a ViewType option (by ID, Name, or DriverClass) is allowed by `enabledViewTypeIds`.
+ * Checks whether a ViewType option (by UUID, Name, or DriverClass) is allowed by `enabledViewTypeIds`.
  */
 export function IsViewTypeEnabled(
   enabledViewTypeIds: readonly string[] | null | undefined,
   viewTypeId: string,
   viewTypeName: string,
   driverClass: string,
+  viewTypes?: readonly ViewTypeRowLike[] | null,
 ): boolean {
   if (!enabledViewTypeIds || enabledViewTypeIds.length === 0) {
     return true;
   }
-  const targets = new Set(enabledViewTypeIds.map((id) => id.trim().toLowerCase()));
-  return (
-    targets.has(viewTypeId.trim().toLowerCase()) ||
-    targets.has(viewTypeName.trim().toLowerCase()) ||
-    targets.has(driverClass.trim().toLowerCase())
+  return enabledViewTypeIds.some(
+    (allowed) =>
+      UUIDsEqual(allowed, viewTypeId) ||
+      DoViewTypeKeysMatch(allowed, viewTypeId, viewTypes) ||
+      DoViewTypeKeysMatch(allowed, viewTypeName, viewTypes) ||
+      DoViewTypeKeysMatch(allowed, driverClass, viewTypes),
   );
 }

@@ -1,8 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { DisplayRecord, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
-import type { IViewingDataSource, ViewingDataLoadResult } from '@memberjunction/viewing-core/datasources';
+import type { IViewingDataSource, ViewingDataLoadRequest, ViewingDataLoadResult } from '@memberjunction/viewing-core/datasources';
+import type { ViewTypeRowLike } from '../lib/contracts/data-renderer.contracts';
 import { MJDataViewerComponent } from '../lib/data-viewer/data-viewer.component';
 import {
   DataViewerCellEditEventArgs,
@@ -17,6 +20,19 @@ import {
   BeforeDataGridCellEditEventArgs,
   BeforeDataGridRowSelectEventArgs,
 } from '@memberjunction/ng-data-grid';
+
+function loadRealViewTypes(): ViewTypeRowLike[] {
+  const filePath = resolve(__dirname, '../../../../../../metadata/view-types/.view-types.json');
+  const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Array<{
+    primaryKey: { ID: string };
+    fields: { Name: string; DriverClass: string };
+  }>;
+  return raw.map((entry) => ({
+    ID: entry.primaryKey.ID,
+    Name: entry.fields.Name,
+    DriverClass: entry.fields.DriverClass,
+  }));
+}
 
 function makeSchema(): IMJDatasetSchema {
   return {
@@ -213,6 +229,10 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(component.ActiveViewType).toBe('Grid');
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('loads data from any IViewingDataSource seamlessly', async () => {
     const schema = makeSchema();
     const rows = makeRows();
@@ -247,5 +267,228 @@ describe('MJDataViewerComponent (DOM & Integration)', () => {
     expect(mockSource.Load).toHaveBeenCalled();
     expect(component.RefinedData.length).toBe(3);
     expect('InternalNotes' in component.RefinedData[0]).toBe(false);
+  });
+
+  it('F-1: refreshes OnPush Kanban DOM after SetSearchText, Data replacement, and async DataSource load', async () => {
+    const schema = makeSchema();
+    component.Schema = schema;
+    component.Data = [
+      { ID: '1', Name: 'Alpha Task', Status: 'Open' },
+      { ID: '2', Name: 'Beta Task', Status: 'Done' },
+    ];
+    component.DisplayConfiguration = {
+      enabledViewTypeIds: ['Grid', 'Kanban'],
+      viewTypeConfigs: [{ viewTypeId: 'Kanban', config: { groupByField: 'Status' } }],
+    };
+    component.ActiveViewType = 'Kanban';
+    fixture.detectChanges();
+
+    const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text()).toContain('Alpha Task');
+    expect(text()).toContain('Beta Task');
+
+    // Search filters rendered DOM
+    expect(component.SetSearchText('Alpha')).toBe(true);
+    fixture.detectChanges();
+    expect(text()).toContain('Alpha Task');
+    expect(text()).not.toContain('Beta Task');
+
+    // Replacing Data updates rendered DOM
+    expect(component.SetSearchText('')).toBe(true);
+    component.Data = [{ ID: '3', Name: 'Gamma Replaced', Status: 'Open' }];
+    fixture.detectChanges();
+    expect(text()).toContain('Gamma Replaced');
+    expect(text()).not.toContain('Alpha Task');
+
+    // Async DataSource resolving after initial mount updates rendered DOM
+    let resolveLoad!: (res: ViewingDataLoadResult<DisplayRecord>) => void;
+    const asyncSource: IViewingDataSource<DisplayRecord> = {
+      SourceKind: 'runtime',
+      Schema: schema,
+      Capabilities: {
+        CanRead: true,
+        CanCreate: false,
+        CanUpdate: false,
+        CanDelete: false,
+        SupportsPagination: false,
+        SupportsServerSort: false,
+        SupportsServerFilter: false,
+        SupportsSearch: true,
+        SupportsParameters: false,
+      },
+      Load: () =>
+        new Promise<ViewingDataLoadResult<DisplayRecord>>((resolvePromise) => {
+          resolveLoad = resolvePromise;
+        }),
+      GetDisplayConfiguration: () => ({
+        enabledViewTypeIds: ['Kanban'],
+        viewTypeConfigs: [{ viewTypeId: 'Kanban', config: { groupByField: 'Status' } }],
+      }),
+    };
+
+    component.DataSource = asyncSource;
+    fixture.detectChanges();
+    resolveLoad({
+      Success: true,
+      Rows: [{ ID: '4', Name: 'Async Loaded Card', Status: 'Done' }],
+      RowCount: 1,
+      TotalRowCount: 1,
+      Schema: schema,
+    });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(text()).toContain('Async Loaded Card');
+  });
+
+  it('F-2: supports real MJ: View Types UUIDs for enabledViewTypeIds, delegation, and ConfigChange writeback', () => {
+    const viewTypes = loadRealViewTypes();
+    const gridId = viewTypes.find((v) => v.Name === 'Grid')!.ID;
+    const kanbanId = viewTypes.find((v) => v.Name === 'Kanban')!.ID;
+    const timelineId = viewTypes.find((v) => v.Name === 'Timeline')!.ID;
+
+    component.ViewTypes = viewTypes;
+    component.Schema = makeSchema();
+    component.Data = makeRows();
+    component.DisplayConfiguration = {
+      enabledViewTypeIds: [gridId.toLowerCase(), kanbanId.toUpperCase(), timelineId],
+      viewTypeConfigs: [
+        { viewTypeId: kanbanId.toLowerCase(), config: { groupByField: 'Status' } },
+        {
+          viewTypeId: timelineId.toUpperCase(),
+          config: { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'EndDate' },
+        },
+      ],
+    };
+    fixture.detectChanges();
+
+    expect(component.AvailableViewTypes.map((o) => o.ViewTypeName)).toEqual(['Grid', 'Timeline', 'Kanban']);
+    expect(component.SwitchViewType(kanbanId.toUpperCase())).toBe(true);
+    fixture.detectChanges();
+    expect(component.ActiveRendererInstance).toBeInstanceOf(KanbanDataRendererComponent);
+    expect(component.GetActiveViewConfig()['groupByField']).toBe('Status');
+
+    // ConfigChange writes back under existing UUID without creating a duplicate name entry
+    const emitted: IDisplayConfiguration[] = [];
+    component.DisplayConfigurationChange.subscribe((cfg) => {
+      emitted.push(cfg);
+    });
+    component.ActiveRendererInstance!.ConfigChange.emit({ groupByField: 'Status', compactMode: true });
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].viewTypeConfigs).toHaveLength(2);
+    expect(emitted[0].viewTypeConfigs?.[0].viewTypeId).toBe(kanbanId.toLowerCase());
+    expect(emitted[0].viewTypeConfigs?.[0].config).toEqual({ groupByField: 'Status', compactMode: true });
+
+    // Timeline UUID entry with layoutMode: gantt delegates cleanly to Gantt
+    expect(component.SwitchViewType(timelineId.toLowerCase())).toBe(true);
+    fixture.detectChanges();
+    expect(component.ActiveViewType).toBe('Gantt');
+    expect(component.DelegatedFromTimeline).toBe(true);
+    expect(component.ActiveRendererInstance).toBeInstanceOf(GanttDataRendererComponent);
+    expect(component.GetActiveViewConfig()['startDateField']).toBe('StartDate');
+  });
+
+  it('F-2: does not mount Grid when UUID enabledViewTypeIds match zero options', () => {
+    const viewTypes = loadRealViewTypes();
+    component.ViewTypes = viewTypes;
+    component.Schema = makeSchema();
+    component.Data = makeRows();
+    component.DisplayConfiguration = {
+      enabledViewTypeIds: ['00000000-0000-0000-0000-000000000000'],
+    };
+    fixture.detectChanges();
+
+    expect(component.AvailableViewTypes).toEqual([]);
+    expect(component.ActiveRendererInstance).toBeNull();
+  });
+
+  it('F-4: reloads DataSource on ClearUniversalFilters, SetClientFilter, SetSort, and debounced SetSearchText', async () => {
+    vi.useFakeTimers();
+    const schema = makeSchema();
+    const allRows: DisplayRecord[] = [
+      { ID: '1', Name: 'Alpha', Status: 'Open', Priority: 2 },
+      { ID: '2', Name: 'Beta', Status: 'Done', Priority: 1 },
+    ];
+    const loadSpy = vi.fn(async (params?: ViewingDataLoadRequest): Promise<ViewingDataLoadResult<DisplayRecord>> => {
+      const q = (params?.SearchText ?? '').trim().toLowerCase();
+      const filtered = q ? allRows.filter((r) => String(r['Name']).toLowerCase().includes(q)) : allRows;
+      return {
+        Success: true,
+        Rows: filtered,
+        RowCount: filtered.length,
+        TotalRowCount: filtered.length,
+        Schema: schema,
+      };
+    });
+
+    const source: IViewingDataSource<DisplayRecord> = {
+      SourceKind: 'runtime',
+      Schema: schema,
+      Capabilities: {
+        CanRead: true,
+        CanCreate: false,
+        CanUpdate: false,
+        CanDelete: false,
+        SupportsPagination: false,
+        SupportsServerSort: true,
+        SupportsServerFilter: true,
+        SupportsSearch: true,
+        SupportsParameters: false,
+      },
+      Load: loadSpy,
+      GetDisplayConfiguration: () => ({
+        enabledViewTypeIds: ['Kanban'],
+        universalSettings: { searchText: 'Alpha' },
+        viewTypeConfigs: [{ viewTypeId: 'Kanban', config: { groupByField: 'Status' } }],
+      }),
+    };
+
+    component.DataSource = source;
+    fixture.detectChanges();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+
+    const text = (): string => (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    expect(component.RefinedData.map((r) => r['Name'])).toEqual(['Alpha']);
+    expect(text()).toContain('Alpha');
+    expect(text()).not.toContain('Beta');
+
+    // ClearUniversalFilters immediately reloads DataSource and restores Beta in DOM
+    component.ClearUniversalFilters();
+    await Promise.resolve();
+    await Promise.resolve();
+    fixture.detectChanges();
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+    expect(loadSpy).toHaveBeenLastCalledWith(expect.objectContaining({ SearchText: '', ClientFilter: null }));
+    expect(component.RefinedData.map((r) => r['Name'])).toEqual(['Alpha', 'Beta']);
+    expect(text()).toContain('Beta');
+
+    // SetClientFilter reloads immediately
+    component.SetClientFilter({ logic: 'and', filters: [{ field: 'Status', operator: 'eq', value: 'Open' }] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadSpy).toHaveBeenCalledTimes(3);
+
+    // SetSort reloads immediately
+    component.SetSort([{ field: 'Priority', direction: 'asc' }]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(loadSpy).toHaveBeenCalledTimes(4);
+
+    // SetSearchText debounces reload (clear Status='Open' filter first so Beta with Status='Done' matches)
+    component.ClearUniversalFilters();
+    await Promise.resolve();
+    await Promise.resolve();
+    const countBeforeSearch = loadSpy.mock.calls.length;
+    component.SetSearchText('Bet');
+    expect(loadSpy).toHaveBeenCalledTimes(countBeforeSearch);
+    await vi.advanceTimersByTimeAsync(250);
+    await Promise.resolve();
+    expect(loadSpy).toHaveBeenCalledTimes(countBeforeSearch + 1);
+    expect(loadSpy).toHaveBeenLastCalledWith(expect.objectContaining({ SearchText: 'Bet' }));
+    fixture.detectChanges();
+    expect(text()).toContain('Beta');
+    expect(text()).not.toContain('Alpha');
   });
 });

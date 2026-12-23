@@ -1,4 +1,4 @@
-import { Directive, EventEmitter, Input, Output } from '@angular/core';
+import { ChangeDetectorRef, Directive, EventEmitter, Input, Output, inject } from '@angular/core';
 import type { IMetadataProvider } from '@memberjunction/core';
 import type {
   BuiltInViewTypeName,
@@ -17,6 +17,8 @@ import type {
   DataViewerKanbanMoveEventArgs,
   DataViewerLinkEventArgs,
   DataViewerNodeReparentEventArgs,
+  DataViewerProgressChangeEventArgs,
+  DataViewerQuickCreateEventArgs,
   DataViewerRelatedRecordEventArgs,
   DataViewerRowEventArgs,
   DataViewerRowExpandEventArgs,
@@ -35,13 +37,15 @@ import {
 
 /**
  * Shared abstract base directive for all 13 L2A `IDataRenderer<TConfig>` implementations.
- * Centralizes strict PascalCase inputs/outputs, FLS projection, universal field overrides,
- * and synchronous `MJCancellableEventArgs` emission.
+ * Centralizes strict PascalCase inputs/outputs, memoized FLS projection, universal field
+ * overrides, OnPush change-detection marking, and synchronous `MJCancellableEventArgs` emission.
  */
 @Directive()
 export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown>>
   implements IDataRenderer<TConfig>
 {
+  private readonly cdr = inject(ChangeDetectorRef, { optional: true });
+
   public abstract readonly ViewTypeName: BuiltInViewTypeName | string;
 
   private _schema: IMJDatasetSchema | IDatasetSchema | null = null;
@@ -49,11 +53,23 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   private _universalSettings: IUniversalDisplaySettings | null = null;
   private _config: TConfig = {} as TConfig;
   private _selectedKeys: string[] = [];
+  private _provider: IMetadataProvider | null = null;
+  private _readOnly: boolean = false;
+  private _loading: boolean = false;
+  private _totalRowCount: number = 0;
+  private _ariaLabel: string = 'Data view';
+
+  private cachedEffectiveSchema: IDatasetSchema | null = null;
+  private cachedSafeRows: DisplayRecord[] = [];
+  private cachedDeniedFieldNames: Set<string> = new Set();
+  private cachedRowKeyField: string = 'ID';
+  private cachedTitleField: string = 'ID';
 
   @Input()
   public set Schema(value: IMJDatasetSchema | IDatasetSchema | null) {
     this._schema = value ?? null;
-    this.OnRendererInputsChanged();
+    this.recomputeDerivedState();
+    this.notifyInputsChanged();
   }
   public get Schema(): IMJDatasetSchema | IDatasetSchema | null {
     return this._schema;
@@ -62,7 +78,8 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Input()
   public set Data(value: DisplayRecord[]) {
     this._data = value ? [...value] : [];
-    this.OnRendererInputsChanged();
+    this.cachedSafeRows = ProjectRowsForFLS(this._data, this._schema);
+    this.notifyInputsChanged();
   }
   public get Data(): DisplayRecord[] {
     return this._data;
@@ -71,7 +88,12 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Input()
   public set UniversalSettings(value: IUniversalDisplaySettings | null) {
     this._universalSettings = value ?? null;
-    this.OnRendererInputsChanged();
+    this.cachedEffectiveSchema = ApplyFieldOverridesToSchema(
+      this._schema,
+      this._universalSettings?.fieldOverrides,
+    );
+    this.cachedTitleField = ResolveTitleField(this.cachedEffectiveSchema);
+    this.notifyInputsChanged();
   }
   public get UniversalSettings(): IUniversalDisplaySettings | null {
     return this._universalSettings;
@@ -80,7 +102,7 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Input()
   public set Config(value: TConfig) {
     this._config = value ?? ({} as TConfig);
-    this.OnRendererInputsChanged();
+    this.notifyInputsChanged();
   }
   public get Config(): TConfig {
     return this._config;
@@ -89,17 +111,72 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Input()
   public set SelectedKeys(value: string[]) {
     this._selectedKeys = value ? [...value] : [];
-    this.OnRendererInputsChanged();
+    this.notifyInputsChanged();
   }
   public get SelectedKeys(): string[] {
     return this._selectedKeys;
   }
 
-  @Input() public Provider: IMetadataProvider | null = null;
-  @Input() public ReadOnly: boolean = false;
-  @Input() public Loading: boolean = false;
-  @Input() public TotalRowCount: number = 0;
-  @Input() public AriaLabel: string = 'Data view';
+  @Input()
+  public set Provider(value: IMetadataProvider | null) {
+    this._provider = value ?? null;
+    this.MarkForCheck();
+  }
+  public get Provider(): IMetadataProvider | null {
+    return this._provider;
+  }
+
+  @Input()
+  public set ReadOnly(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._readOnly) {
+      return;
+    }
+    this._readOnly = next;
+    this.notifyInputsChanged();
+  }
+  public get ReadOnly(): boolean {
+    return this._readOnly;
+  }
+
+  @Input()
+  public set Loading(value: boolean) {
+    const next = Boolean(value);
+    if (next === this._loading) {
+      return;
+    }
+    this._loading = next;
+    this.MarkForCheck();
+  }
+  public get Loading(): boolean {
+    return this._loading;
+  }
+
+  @Input()
+  public set TotalRowCount(value: number) {
+    const next = value ?? 0;
+    if (next === this._totalRowCount) {
+      return;
+    }
+    this._totalRowCount = next;
+    this.MarkForCheck();
+  }
+  public get TotalRowCount(): number {
+    return this._totalRowCount;
+  }
+
+  @Input()
+  public set AriaLabel(value: string) {
+    const next = value ?? 'Data view';
+    if (next === this._ariaLabel) {
+      return;
+    }
+    this._ariaLabel = next;
+    this.MarkForCheck();
+  }
+  public get AriaLabel(): string {
+    return this._ariaLabel;
+  }
 
   @Output() public readonly BeforeRowSelect = new EventEmitter<DataViewerRowEventArgs>();
   @Output() public readonly AfterRowSelect = new EventEmitter<DataViewerRowEventArgs>();
@@ -115,10 +192,14 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Output() public readonly AfterTaskReschedule = new EventEmitter<DataViewerTaskRescheduleEventArgs>();
   @Output() public readonly BeforeTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
   @Output() public readonly AfterTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
+  @Output() public readonly BeforeProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
+  @Output() public readonly AfterProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
   @Output() public readonly BeforeLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly AfterLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly BeforeLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly AfterLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly BeforeQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
+  @Output() public readonly AfterQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
   @Output() public readonly BeforeCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
   @Output() public readonly AfterCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
   @Output() public readonly BeforeNodeReparent = new EventEmitter<DataViewerNodeReparentEventArgs>();
@@ -136,29 +217,29 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
   @Output() public readonly ConfigureRequested = new EventEmitter<void>();
   @Output() public readonly CreateRecordRequested = new EventEmitter<void>();
 
-  /** Effective schema after applying `universalSettings.fieldOverrides`. */
+  /** Memoized effective schema after applying `universalSettings.fieldOverrides`. */
   protected get EffectiveSchema(): IDatasetSchema | null {
-    return ApplyFieldOverridesToSchema(this._schema, this._universalSettings?.fieldOverrides);
+    return this.cachedEffectiveSchema;
   }
 
-  /** Rows masked against FLS-denied fields. */
+  /** Memoized rows masked against FLS-denied fields. */
   protected get SafeRows(): DisplayRecord[] {
-    return ProjectRowsForFLS(this._data, this._schema);
+    return this.cachedSafeRows;
   }
 
-  /** Lowercase set of FLS-denied field names. */
+  /** Memoized lowercase set of FLS-denied field names. */
   protected get DeniedFieldNames(): Set<string> {
-    return CollectDeniedFieldNames(this._schema);
+    return this.cachedDeniedFieldNames;
   }
 
   /** Resolved primary key column name for L1A widgets. */
   protected get RowKeyField(): string {
-    return ResolvePrimaryKeyField(this._schema);
+    return this.cachedRowKeyField;
   }
 
   /** Resolved display title column name for L1A widgets. */
   protected get TitleField(): string {
-    return ResolveTitleField(this.EffectiveSchema);
+    return this.cachedTitleField;
   }
 
   /** Builds a composite-safe row key string. */
@@ -168,7 +249,12 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
 
   /** Synchronous FLS + ReadOnly gate checking whether a field can be mutated. */
   protected CanMutateField(fieldName: string | null | undefined): boolean {
-    return CanMutateDatasetField(this._schema, fieldName, this.ReadOnly);
+    return CanMutateDatasetField(this._schema, fieldName, this._readOnly);
+  }
+
+  /** Marks this renderer's own OnPush view dirty. */
+  protected MarkForCheck(): void {
+    this.cdr?.markForCheck();
   }
 
   /** Extension hook invoked whenever any core `@Input()` setter updates. */
@@ -178,6 +264,23 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
 
   /** Imperative refresh hook (override when subclass wraps a stateful L1A widget). */
   public Refresh(): void {
+    this.recomputeDerivedState();
+    this.notifyInputsChanged();
+  }
+
+  private recomputeDerivedState(): void {
+    this.cachedDeniedFieldNames = CollectDeniedFieldNames(this._schema);
+    this.cachedEffectiveSchema = ApplyFieldOverridesToSchema(
+      this._schema,
+      this._universalSettings?.fieldOverrides,
+    );
+    this.cachedSafeRows = ProjectRowsForFLS(this._data, this._schema);
+    this.cachedRowKeyField = ResolvePrimaryKeyField(this._schema);
+    this.cachedTitleField = ResolveTitleField(this.cachedEffectiveSchema);
+  }
+
+  private notifyInputsChanged(): void {
     this.OnRendererInputsChanged();
+    this.MarkForCheck();
   }
 }

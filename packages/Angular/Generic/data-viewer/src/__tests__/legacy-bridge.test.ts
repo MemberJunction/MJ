@@ -32,9 +32,9 @@ function createLegacyHost(): ILegacyViewRendererLike<Record<string, unknown>> {
   };
 }
 
-function createTargetRenderer(): IDataRenderer<Record<string, unknown>> {
+function createTargetRenderer(viewTypeName: string = 'Timeline'): IDataRenderer<Record<string, unknown>> {
   return {
-    ViewTypeName: 'Timeline',
+    ViewTypeName: viewTypeName,
     Schema: null,
     Data: [],
     UniversalSettings: null,
@@ -73,9 +73,9 @@ describe('Legacy IViewRenderer bridge', () => {
     expect(resolved.Config['endDateField']).toBe('DueDate');
   });
 
-  it('syncs inputs and forwards events from PascalCase IDataRenderer to legacy camelCase IViewRenderer', () => {
+  it('syncs inputs and forwards events to a Gantt target when SourceViewType is Timeline (layoutMode: gantt)', () => {
     const legacy = createLegacyHost();
-    const target = createTargetRenderer();
+    const target = createTargetRenderer('Gantt');
     const onSelect = vi.fn();
     const onOpen = vi.fn();
     const onRelated = vi.fn();
@@ -90,11 +90,13 @@ describe('Legacy IViewRenderer bridge', () => {
     legacy.dataRequest!.subscribe(onDataReq);
     legacy.DrilldownToGridRequested!.subscribe(onDrill);
 
-    const binding = BindLegacyRendererToDataRenderer(legacy, target);
+    const binding = BindLegacyRendererToDataRenderer(legacy, target, { SourceViewType: 'Timeline' });
+    expect(binding.DelegatedFromTimelineGantt).toBe(true);
     expect(target.Data).toEqual([{ ID: '1', Name: 'Alpha' }]);
     expect(target.SelectedKeys).toEqual(['1']);
     expect(target.UniversalSettings?.searchText).toBe('alp');
     expect(target.Config['startDateField']).toBe('StartDate');
+    expect(target.Config['endDateField']).toBe('EndDate');
 
     target.AfterRowSelect.emit(new DataViewerRowEventArgs(target, { ID: '1' }, '1'));
     target.AfterRowOpen.emit(new DataViewerRowEventArgs(target, { ID: '1' }, '1'));
@@ -115,5 +117,36 @@ describe('Legacy IViewRenderer bridge', () => {
     binding.Dispose();
     target.AfterRowSelect.emit(new DataViewerRowEventArgs(target, { ID: '2' }, '2'));
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT map Timeline config to Gantt keys when targeting a Timeline renderer', () => {
+    const legacy = createLegacyHost();
+    const timelineTarget = createTargetRenderer('Timeline');
+
+    const withSource = BindLegacyRendererToDataRenderer(legacy, timelineTarget, { SourceViewType: 'Timeline' });
+    expect(withSource.DelegatedFromTimelineGantt).toBe(false);
+    expect(timelineTarget.Config['dateFieldName']).toBe('StartDate');
+    expect(timelineTarget.Config['endDateFieldName']).toBe('EndDate');
+    expect(timelineTarget.Config['startDateField']).toBeUndefined();
+    withSource.Dispose();
+
+    const withoutSource = BindLegacyRendererToDataRenderer(legacy, timelineTarget);
+    expect(withoutSource.DelegatedFromTimelineGantt).toBe(false);
+    expect(timelineTarget.Config['dateFieldName']).toBe('StartDate');
+    expect(timelineTarget.Config['startDateField']).toBeUndefined();
+    withoutSource.Dispose();
+  });
+
+  it('passes native Gantt config through intact when SourceViewType is Gantt', () => {
+    const legacy = createLegacyHost();
+    legacy.config = { startDateField: 'BeginAt', endDateField: 'FinishAt', showCriticalPath: true };
+    const ganttTarget = createTargetRenderer('Gantt');
+
+    const binding = BindLegacyRendererToDataRenderer(legacy, ganttTarget, { SourceViewType: 'Gantt' });
+    expect(binding.DelegatedFromTimelineGantt).toBe(false);
+    expect(ganttTarget.Config['startDateField']).toBe('BeginAt');
+    expect(ganttTarget.Config['endDateField']).toBe('FinishAt');
+    expect(ganttTarget.Config['showCriticalPath']).toBe(true);
+    binding.Dispose();
   });
 });

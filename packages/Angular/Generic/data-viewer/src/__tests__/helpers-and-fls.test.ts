@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import type { IDatasetSchema, IDisplayConfiguration } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import type { ViewTypeRowLike } from '../lib/contracts/data-renderer.contracts';
 import {
   ApplyFieldOverridesToSchema,
   ApplyUniversalRefinements,
@@ -8,6 +11,8 @@ import {
   BuildRowKey,
   CanMutateDatasetField,
   CollectDeniedFieldNames,
+  DoViewTypeKeysMatch,
+  GetViewTypeConfigEntry,
   IsFieldDeniedByFLS,
   IsViewTypeEnabled,
   MapLegacyTimelineToGanttConfig,
@@ -19,6 +24,19 @@ import {
   UpdateUniversalSettings,
   UpsertViewTypeConfigEntry,
 } from '../lib/helpers';
+
+function loadRealViewTypes(): ViewTypeRowLike[] {
+  const filePath = resolve(__dirname, '../../../../../../metadata/view-types/.view-types.json');
+  const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Array<{
+    primaryKey: { ID: string };
+    fields: { Name: string; DriverClass: string };
+  }>;
+  return raw.map((entry) => ({
+    ID: entry.primaryKey.ID,
+    Name: entry.fields.Name,
+    DriverClass: entry.fields.DriverClass,
+  }));
+}
 
 function createMJSchema(): IMJDatasetSchema {
   return {
@@ -240,5 +258,36 @@ describe('Display configuration and Timeline->Gantt delegation', () => {
       CollectDeniedFieldNames(schema),
     );
     expect(restricted.RestrictedByFls).toBe(true);
+  });
+
+  it('matches real MJ: View Types UUIDs case-insensitively and preserves UUID key on writeback', () => {
+    const viewTypes = loadRealViewTypes();
+    const gridRow = viewTypes.find((r) => r.Name === 'Grid')!;
+    const kanbanRow = viewTypes.find((r) => r.Name === 'Kanban')!;
+    const timelineRow = viewTypes.find((r) => r.Name === 'Timeline')!;
+
+    expect(DoViewTypeKeysMatch(kanbanRow.ID.toLowerCase(), 'Kanban', viewTypes)).toBe(true);
+    expect(DoViewTypeKeysMatch(kanbanRow.ID.toUpperCase(), 'KanbanViewType', viewTypes)).toBe(true);
+    expect(IsViewTypeEnabled([gridRow.ID.toLowerCase(), kanbanRow.ID.toUpperCase()], kanbanRow.ID, 'Kanban', 'KanbanViewType', viewTypes)).toBe(true);
+    expect(IsViewTypeEnabled([gridRow.ID], timelineRow.ID, 'Timeline', 'TimelineViewType', viewTypes)).toBe(false);
+
+    const cfg: IDisplayConfiguration = {
+      enabledViewTypeIds: [gridRow.ID, kanbanRow.ID, timelineRow.ID],
+      viewTypeConfigs: [
+        { viewTypeId: kanbanRow.ID.toLowerCase(), config: { groupByField: 'Stage' } },
+        { viewTypeId: timelineRow.ID.toUpperCase(), config: { layoutMode: 'gantt', dateFieldName: 'StartDate', endDateFieldName: 'EndDate' } },
+      ],
+    };
+
+    expect(GetViewTypeConfigEntry<Record<string, unknown>>(cfg, 'Kanban', viewTypes)).toEqual({ groupByField: 'Stage' });
+    expect(ResolveEffectiveViewType(timelineRow.ID.toLowerCase(), cfg, viewTypes)).toEqual({
+      EffectiveViewTypeName: 'Gantt',
+      DelegatedFromTimelineGantt: true,
+    });
+
+    const updated = UpsertViewTypeConfigEntry(cfg, 'Kanban', { groupByField: 'Status', compactMode: true }, viewTypes);
+    expect(updated.viewTypeConfigs).toHaveLength(2);
+    expect(updated.viewTypeConfigs?.[0].viewTypeId).toBe(kanbanRow.ID.toLowerCase());
+    expect(updated.viewTypeConfigs?.[0].config).toEqual({ groupByField: 'Status', compactMode: true });
   });
 });

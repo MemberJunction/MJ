@@ -1,10 +1,26 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { BUILT_IN_VIEW_TYPE_NAMES, type IDatasetSchema } from '@memberjunction/display-core';
+import type { ViewTypeRowLike } from '../lib/contracts/data-renderer.contracts';
 import {
   BUILTIN_DATA_VIEW_DESCRIPTORS,
   DataViewTypeRegistry,
   LoadDataViewTypeDescriptors,
 } from '../lib/registry/data-view-type.registry';
+
+function loadRealViewTypes(): ViewTypeRowLike[] {
+  const filePath = resolve(__dirname, '../../../../../../metadata/view-types/.view-types.json');
+  const raw = JSON.parse(readFileSync(filePath, 'utf8')) as Array<{
+    primaryKey: { ID: string };
+    fields: { Name: string; DriverClass: string };
+  }>;
+  return raw.map((entry) => ({
+    ID: entry.primaryKey.ID,
+    Name: entry.fields.Name,
+    DriverClass: entry.fields.DriverClass,
+  }));
+}
 
 function createRichSchema(): IDatasetSchema {
   return {
@@ -64,5 +80,29 @@ describe('DataViewTypeRegistry', () => {
       EnabledViewTypeIds: ['Grid', 'Gantt', 'Hierarchy'],
     });
     expect(restricted.map((o) => o.ViewTypeName)).toEqual(['Grid', 'Gantt', 'Hierarchy']);
+  });
+
+  it('resolves and filters real MJ: View Types UUIDs case-insensitively', () => {
+    const viewTypes = loadRealViewTypes();
+    const gridRow = viewTypes.find((r) => r.Name === 'Grid')!;
+    const kanbanRow = viewTypes.find((r) => r.Name === 'Kanban')!;
+    const ganttRow = viewTypes.find((r) => r.Name === 'Gantt')!;
+    const schema = createRichSchema();
+
+    expect(DataViewTypeRegistry.GetDescriptor(ganttRow.ID.toLowerCase(), viewTypes)?.ViewTypeName).toBe('Gantt');
+
+    const options = DataViewTypeRegistry.GetAvailableOptions(schema, {
+      ViewTypes: viewTypes,
+      EnabledViewTypeIds: [gridRow.ID.toLowerCase(), kanbanRow.ID.toUpperCase()],
+    });
+    expect(options.map((o) => o.ViewTypeName)).toEqual(['Grid', 'Kanban']);
+    expect(options[0].ViewTypeId).toBe(gridRow.ID);
+    expect(options[1].ViewTypeId).toBe(kanbanRow.ID);
+
+    const noMatch = DataViewTypeRegistry.GetAvailableOptions(schema, {
+      ViewTypes: viewTypes,
+      EnabledViewTypeIds: ['00000000-0000-0000-0000-000000000000'],
+    });
+    expect(noMatch).toEqual([]);
   });
 });

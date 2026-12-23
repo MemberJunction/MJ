@@ -5,13 +5,16 @@ import {
   type AfterCalendarEventMoveEventArgs,
   type AfterCalendarEventResizeEventArgs,
   type AfterCalendarEventSelectEventArgs,
+  type AfterCalendarQuickCreateEventArgs,
   type BeforeCalendarEventMoveEventArgs,
   type BeforeCalendarEventResizeEventArgs,
   type BeforeCalendarEventSelectEventArgs,
+  type BeforeCalendarQuickCreateEventArgs,
 } from '@memberjunction/ng-calendar';
 import {
   DataViewerEventMoveEventArgs,
   DataViewerEventResizeEventArgs,
+  DataViewerQuickCreateEventArgs,
   DataViewerRowEventArgs,
 } from '../contracts/data-viewer.events';
 import { FilterVisibleSchemaFields } from '../helpers';
@@ -34,10 +37,10 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [RowKeyField]="RowKeyField"
       [Mode]="Config.mode ?? 'month'"
       [ShowMiniMonth]="Config.showMiniMonth ?? false"
-      [AllowDragReschedule]="!ReadOnly && (Config.allowDragReschedule ?? true) && CanReschedule"
-      [AllowResize]="!ReadOnly && CanReschedule"
-      [EnableQuickCreate]="!ReadOnly && (Config.enableQuickCreate ?? false)"
-      [ReadOnly]="ReadOnly || !CanReschedule"
+      [AllowDragReschedule]="!ReadOnly && (Config.allowDragReschedule ?? true) && CanMoveEvents"
+      [AllowResize]="!ReadOnly && CanResizeEvents"
+      [EnableQuickCreate]="!ReadOnly && (Config.enableQuickCreate ?? false) && CanQuickCreate"
+      [ReadOnly]="ReadOnly || (!CanMoveEvents && !CanResizeEvents && !CanQuickCreate)"
       [Loading]="Loading"
       [AriaLabel]="AriaLabel"
       (BeforeEventSelect)="OnBeforeEventSelect($event)"
@@ -45,7 +48,9 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       (BeforeEventMove)="OnBeforeEventMove($event)"
       (AfterEventMove)="OnAfterEventMove($event)"
       (BeforeEventResize)="OnBeforeEventResize($event)"
-      (AfterEventResize)="OnAfterEventResize($event)">
+      (AfterEventResize)="OnAfterEventResize($event)"
+      (BeforeQuickCreate)="OnBeforeQuickCreate($event)"
+      (AfterQuickCreate)="OnAfterQuickCreate($event)">
     </mj-calendar>
   `,
   styles: [`:host { display: block; width: 100%; height: 100%; min-height: 360px; }`],
@@ -56,8 +61,27 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
   public ResolvedStartField = '';
   public ResolvedEndField = '';
 
-  public get CanReschedule(): boolean {
+  /** Move writes start date and (when configured) shifts end date. */
+  public get CanMoveEvents(): boolean {
+    return (
+      this.CanMutateField(this.ResolvedStartField) &&
+      (!this.ResolvedEndField || this.CanMutateField(this.ResolvedEndField))
+    );
+  }
+
+  /** Resize modifies the end date field. */
+  public get CanResizeEvents(): boolean {
+    return Boolean(this.ResolvedEndField) && this.CanMutateField(this.ResolvedEndField);
+  }
+
+  /** Quick-create requires a writable start date field. */
+  public get CanQuickCreate(): boolean {
     return this.CanMutateField(this.ResolvedStartField);
+  }
+
+  /** @deprecated Use {@link CanMoveEvents} or {@link CanResizeEvents} for operation-specific gating. */
+  public get CanReschedule(): boolean {
+    return this.CanMoveEvents;
   }
 
   protected override OnRendererInputsChanged(): void {
@@ -87,9 +111,9 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
   }
 
   public OnBeforeEventMove(args: BeforeCalendarEventMoveEventArgs): void {
-    if (!this.CanReschedule) {
+    if (!this.CanMoveEvents) {
       args.Cancel = true;
-      args.CancelReason = 'Date field is read-only or restricted by field-level security.';
+      args.CancelReason = this.buildMoveDeniedReason();
       return;
     }
     const fwd = new DataViewerEventMoveEventArgs(
@@ -113,9 +137,11 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
   }
 
   public OnBeforeEventResize(args: BeforeCalendarEventResizeEventArgs): void {
-    if (!this.CanReschedule) {
+    if (!this.CanResizeEvents) {
       args.Cancel = true;
-      args.CancelReason = 'Date field is read-only or restricted by field-level security.';
+      args.CancelReason = this.ResolvedEndField
+        ? `End date field '${this.ResolvedEndField}' is read-only or restricted by field-level security.`
+        : 'Calendar event resize requires a writable end date field.';
       return;
     }
     const fwd = new DataViewerEventResizeEventArgs(
@@ -136,5 +162,58 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
     this.AfterEventResize.emit(
       new DataViewerEventResizeEventArgs(this, args.EventKey, 'end', args.DeltaEndDays, args.Patch),
     );
+  }
+
+  public OnBeforeQuickCreate(args: BeforeCalendarQuickCreateEventArgs): void {
+    if (!this.CanQuickCreate) {
+      args.Cancel = true;
+      args.CancelReason = `Start date field '${this.ResolvedStartField}' is read-only or restricted by field-level security.`;
+      return;
+    }
+    const fwd = new DataViewerQuickCreateEventArgs(
+      this,
+      'calendar',
+      '',
+      this.buildQuickCreateDefaults(args.DateIso),
+      undefined,
+      undefined,
+      null,
+      args.Day,
+    );
+    this.BeforeQuickCreate.emit(fwd);
+    if (fwd.Cancel) {
+      args.Cancel = true;
+      args.CancelReason = fwd.CancelReason;
+    }
+  }
+
+  public OnAfterQuickCreate(args: AfterCalendarQuickCreateEventArgs): void {
+    this.AfterQuickCreate.emit(
+      new DataViewerQuickCreateEventArgs(
+        this,
+        'calendar',
+        '',
+        this.buildQuickCreateDefaults(args.DateIso),
+        undefined,
+        undefined,
+        null,
+        args.Day,
+      ),
+    );
+  }
+
+  private buildMoveDeniedReason(): string {
+    const blocked: string[] = [];
+    if (!this.CanMutateField(this.ResolvedStartField)) {
+      blocked.push(this.ResolvedStartField || 'start date');
+    }
+    if (this.ResolvedEndField && !this.CanMutateField(this.ResolvedEndField)) {
+      blocked.push(this.ResolvedEndField);
+    }
+    return `Date field(s) (${blocked.join(', ')}) are read-only or restricted by field-level security.`;
+  }
+
+  private buildQuickCreateDefaults(dateIso: string): Record<string, unknown> {
+    return this.ResolvedStartField ? { [this.ResolvedStartField]: dateIso } : {};
   }
 }

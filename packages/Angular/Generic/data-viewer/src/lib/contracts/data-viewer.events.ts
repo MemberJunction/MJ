@@ -124,6 +124,37 @@ export class DataViewerTaskResizeEventArgs extends MJCancellableEventArgs<unknow
   }
 }
 
+/** Cancelable Gantt task progress change event propagated from `<mj-gantt-chart>`. */
+export class DataViewerProgressChangeEventArgs extends MJCancellableEventArgs<unknown> {
+  constructor(
+    source: unknown,
+    public readonly TaskID: string,
+    public readonly ProgressField: string,
+    public readonly PreviousProgressPct: number,
+    public NewProgressPct: number,
+    public readonly InputMethod: 'pointer' | 'keyboard' | 'api' = 'pointer',
+  ) {
+    super(source);
+  }
+}
+
+/** Cancelable quick-add / quick-create event propagated from Gantt, Kanban, or Calendar renderers. */
+export class DataViewerQuickCreateEventArgs extends MJCancellableEventArgs<unknown> {
+  constructor(
+    source: unknown,
+    public readonly Origin: 'gantt' | 'kanban' | 'calendar',
+    public Title: string,
+    public readonly Defaults: Readonly<Record<string, unknown>> = {},
+    public readonly ColumnKey?: string,
+    public readonly SwimlaneKey?: string,
+    public readonly ParentID?: string | null,
+    public readonly StartDate?: Date,
+    public readonly EndDate?: Date,
+  ) {
+    super(source);
+  }
+}
+
 /** Cancelable Gantt dependency link create/delete event. */
 export class DataViewerLinkEventArgs extends MJCancellableEventArgs<unknown> {
   constructor(

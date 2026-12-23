@@ -21,7 +21,6 @@ import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
-  NormalizeBuiltInViewTypeName,
   type BuiltInViewTypeName,
   type CompositeFilterDescriptor,
   type DisplayRecord,
@@ -30,12 +29,13 @@ import {
   type SortState,
   type TimelineViewConfigSpec,
 } from '@memberjunction/display-core';
-import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
+import { ViewTypeRegistryCore, type IMJDatasetSchema } from '@memberjunction/viewing-core';
 import type { IViewingDataSource } from '@memberjunction/viewing-core/datasources';
 import type {
   DataViewTypeOption,
   IDataRenderer,
   IDataViewTypeDescriptor,
+  ViewTypeRowLike,
 } from '../contracts/data-renderer.contracts';
 import {
   AfterViewTypeSwitchEventArgs,
@@ -48,6 +48,8 @@ import {
   DataViewerKanbanMoveEventArgs,
   DataViewerLinkEventArgs,
   DataViewerNodeReparentEventArgs,
+  DataViewerProgressChangeEventArgs,
+  DataViewerQuickCreateEventArgs,
   DataViewerRelatedRecordEventArgs,
   DataViewerRowEventArgs,
   DataViewerRowExpandEventArgs,
@@ -58,6 +60,7 @@ import {
 } from '../contracts/data-viewer.events';
 import {
   ApplyUniversalRefinements,
+  DoViewTypeKeysMatch,
   GetViewTypeConfigEntry,
   MapLegacyTimelineToGanttConfig,
   ResolveEffectiveViewType,
@@ -90,6 +93,7 @@ import { DataViewTypeRegistry } from '../registry/data-view-type.registry';
 export class MJDataViewerComponent extends BaseAngularComponent implements OnInit, AfterViewInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
   private static nextInstanceId = 0;
+  private static readonly searchReloadDebounceMs = 250; // 250ms typing debounce before reloading DataSource
 
   @ViewChild('rendererHost', { read: ViewContainerRef, static: true })
   private rendererHost?: ViewContainerRef;
@@ -103,6 +107,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private rawData: DisplayRecord[] = [];
   private schema: IMJDatasetSchema | IDatasetSchema | null = null;
   private displayConfig: IDisplayConfiguration | null = null;
+  private viewTypes: ViewTypeRowLike[] | null = null;
   private activeViewType: BuiltInViewTypeName | string = 'Grid';
   private requestedViewType: BuiltInViewTypeName | string = 'Grid';
   private selectedKeys: string[] = [];
@@ -115,6 +120,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private activeRendererKey = '';
   private rendererUnsubscribes: Array<() => void> = [];
   private loadSequence = 0;
+  private searchReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
   public AvailableViewTypes: DataViewTypeOption[] = [];
   public RefinedData: DisplayRecord[] = [];
@@ -128,6 +134,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Input()
   public set DataSource(value: IViewingDataSource<DisplayRecord> | null) {
     if (value === this.dataSource) return;
+    this.cancelPendingSearchReload();
     this.dataSource = value ?? null;
     if (value) {
       this.schema = value.Schema;
@@ -137,6 +144,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
         this.SearchDraft = sourceCfg.universalSettings?.searchText ?? '';
       }
       this.recomputeOptionsAndData();
+      this.resolveActiveFromRequest();
       if (this.isInitialized) {
         void this.loadFromDataSource();
       }
@@ -146,6 +154,20 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
   public get DataSource(): IViewingDataSource<DisplayRecord> | null {
     return this.dataSource;
+  }
+
+  /** Optional `MJ: View Types` metadata rows enabling UUID matching for `enabledViewTypeIds` and `viewTypeConfigs`. */
+  @Input()
+  public set ViewTypes(value: readonly ViewTypeRowLike[] | null | undefined) {
+    this.viewTypes = value ? [...value] : null;
+    this.recomputeOptionsAndData();
+    this.resolveActiveFromRequest();
+    if (this.isInitialized) {
+      this.mountOrSyncRenderer();
+    }
+  }
+  public get ViewTypes(): readonly ViewTypeRowLike[] | null {
+    return this.viewTypes;
   }
 
   @Input()
@@ -263,10 +285,14 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   @Output() public readonly AfterTaskReschedule = new EventEmitter<DataViewerTaskRescheduleEventArgs>();
   @Output() public readonly BeforeTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
   @Output() public readonly AfterTaskResize = new EventEmitter<DataViewerTaskResizeEventArgs>();
+  @Output() public readonly BeforeProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
+  @Output() public readonly AfterProgressChange = new EventEmitter<DataViewerProgressChangeEventArgs>();
   @Output() public readonly BeforeLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly AfterLinkCreate = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly BeforeLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
   @Output() public readonly AfterLinkDelete = new EventEmitter<DataViewerLinkEventArgs>();
+  @Output() public readonly BeforeQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
+  @Output() public readonly AfterQuickCreate = new EventEmitter<DataViewerQuickCreateEventArgs>();
   @Output() public readonly BeforeCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
   @Output() public readonly AfterCardMove = new EventEmitter<DataViewerKanbanMoveEventArgs>();
   @Output() public readonly BeforeNodeReparent = new EventEmitter<DataViewerNodeReparentEventArgs>();
@@ -308,6 +334,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.recomputeOptionsAndData();
     this.resolveActiveFromRequest();
     this.mountOrSyncRenderer();
+    if (!this.viewTypes?.length && this.Provider && ViewTypeRegistryCore.Instance.ViewTypes.length === 0) {
+      void this.ensureViewTypesLoadedFromProvider();
+    }
     if (this.dataSource) {
       void this.loadFromDataSource();
     }
@@ -320,6 +349,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public ngOnDestroy(): void {
+    this.cancelPendingSearchReload();
     this.destroyActiveRenderer();
   }
 
@@ -329,6 +359,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   public async Refresh(): Promise<void> {
     this.RefreshRequested.emit();
     if (this.dataSource) {
+      this.cancelPendingSearchReload();
       await this.loadFromDataSource(true);
     } else {
       this.recomputeOptionsAndData();
@@ -342,9 +373,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if (!this.AllowViewSwitch) {
       return false;
     }
-    const resolution = ResolveEffectiveViewType(nextViewType, this.displayConfig);
+    const resolution = ResolveEffectiveViewType(nextViewType, this.displayConfig, this.viewTypes);
     const target = resolution.EffectiveViewTypeName;
-    if (target.toLowerCase() === this.activeViewType.toLowerCase()) {
+    if (DoViewTypeKeysMatch(target, this.activeViewType, this.viewTypes)) {
       return true;
     }
 
@@ -374,7 +405,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     return true;
   }
 
-  /** Applies universal search text across all view types synchronously (cancelable). */
+  /** Applies universal search text across all view types synchronously (cancelable) and reloads DataSource (debounced). */
   public SetSearchText(searchText: string): boolean {
     const filter = this.displayConfig?.universalSettings?.clientFilter ?? null;
     const before = new DataViewerUniversalFilterEventArgs(this, searchText, filter);
@@ -390,11 +421,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.DisplayConfigurationChange.emit(this.displayConfig);
     this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, searchText, filter));
     this.announce(`${this.RefinedData.length} matching records.`);
+    this.scheduleDataSourceReload(true);
     this.cdr.markForCheck();
     return true;
   }
 
-  /** Applies a universal `CompositeFilterDescriptor` across all view types synchronously. */
+  /** Applies a universal `CompositeFilterDescriptor` across all view types synchronously and reloads DataSource. */
   public SetClientFilter(clientFilter: CompositeFilterDescriptor | null): boolean {
     const searchText = this.displayConfig?.universalSettings?.searchText ?? '';
     const before = new DataViewerUniversalFilterEventArgs(this, searchText, clientFilter);
@@ -409,11 +441,12 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.DisplayConfigurationChange.emit(this.displayConfig);
     this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, searchText, clientFilter));
     this.announce(`Filter applied. ${this.RefinedData.length} matching records.`);
+    this.scheduleDataSourceReload(false);
     this.cdr.markForCheck();
     return true;
   }
 
-  /** Applies universal sort descriptors across all view types synchronously. */
+  /** Applies universal sort descriptors across all view types synchronously and reloads DataSource. */
   public SetSort(sort: readonly SortState[]): boolean {
     const before = new DataViewerUniversalSortEventArgs(this, sort);
     this.BeforeUniversalSortChange.emit(before);
@@ -426,6 +459,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.syncRendererInputs();
     this.DisplayConfigurationChange.emit(this.displayConfig);
     this.AfterUniversalSortChange.emit(new DataViewerUniversalSortEventArgs(this, [...sort]));
+    this.scheduleDataSourceReload(false);
     this.cdr.markForCheck();
     return true;
   }
@@ -442,6 +476,7 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.DisplayConfigurationChange.emit(this.displayConfig);
     this.AfterUniversalFilterChange.emit(new DataViewerUniversalFilterEventArgs(this, '', null));
     this.announce(`Filters cleared. Showing ${this.RefinedData.length} records.`);
+    this.scheduleDataSourceReload(false);
     this.cdr.markForCheck();
   }
 
@@ -452,9 +487,17 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
 
   /** Returns the active view's persisted config object (with Timeline→Gantt mapping when delegated). */
   public GetActiveViewConfig(): Record<string, unknown> {
-    const existing = GetViewTypeConfigEntry<Record<string, unknown>>(this.displayConfig, this.activeViewType);
+    const existing = GetViewTypeConfigEntry<Record<string, unknown>>(
+      this.displayConfig,
+      this.activeViewType,
+      this.viewTypes,
+    );
     if (this.DelegatedFromTimeline) {
-      const timelineCfg = GetViewTypeConfigEntry<TimelineViewConfigSpec>(this.displayConfig, 'Timeline');
+      const timelineCfg = GetViewTypeConfigEntry<TimelineViewConfigSpec>(
+        this.displayConfig,
+        'Timeline',
+        this.viewTypes,
+      );
       return MapLegacyTimelineToGanttConfig(timelineCfg, existing) as Record<string, unknown>;
     }
     return existing ? { ...existing } : {};
@@ -495,8 +538,10 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   public IsOptionActive(option: DataViewTypeOption): boolean {
-    const activeNorm = NormalizeBuiltInViewTypeName(this.activeViewType) ?? this.activeViewType;
-    return option.ViewTypeName.toLowerCase() === activeNorm.toLowerCase();
+    return (
+      DoViewTypeKeysMatch(option.ViewTypeName, this.activeViewType, this.viewTypes) ||
+      DoViewTypeKeysMatch(option.ViewTypeId, this.activeViewType, this.viewTypes)
+    );
   }
 
   public GetTabId(option: DataViewTypeOption): string {
@@ -555,12 +600,50 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     this.cdr.markForCheck();
   }
 
+  private async ensureViewTypesLoadedFromProvider(): Promise<void> {
+    if (!this.Provider) return;
+    try {
+      await ViewTypeRegistryCore.Instance.Config(false, this.Provider.CurrentUser, this.Provider);
+      if (!this.viewTypes?.length && ViewTypeRegistryCore.Instance.ViewTypes.length > 0) {
+        this.recomputeOptionsAndData();
+        this.resolveActiveFromRequest();
+        this.mountOrSyncRenderer();
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Optional when ViewType metadata is unavailable (e.g. isolated unit tests with minimal provider stubs).
+    }
+  }
+
+  private scheduleDataSourceReload(debounce: boolean): void {
+    if (!this.dataSource || !this.isInitialized) {
+      return;
+    }
+    this.cancelPendingSearchReload();
+    if (debounce) {
+      this.searchReloadTimer = setTimeout(() => {
+        this.searchReloadTimer = null;
+        void this.loadFromDataSource();
+      }, MJDataViewerComponent.searchReloadDebounceMs);
+      return;
+    }
+    void this.loadFromDataSource();
+  }
+
+  private cancelPendingSearchReload(): void {
+    if (this.searchReloadTimer !== null) {
+      clearTimeout(this.searchReloadTimer);
+      this.searchReloadTimer = null;
+    }
+  }
+
   private recomputeOptionsAndData(): void {
     this.AvailableViewTypes = DataViewTypeRegistry.GetAvailableOptions(
       this.schema,
       {
         Provider: this.Provider,
         EnabledViewTypeIds: this.displayConfig?.enabledViewTypeIds,
+        ViewTypes: this.viewTypes,
       },
       this.extraDescriptors,
     );
@@ -573,7 +656,11 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   private resolveActiveFromRequest(): void {
-    const resolution = ResolveEffectiveViewType(this.requestedViewType, this.displayConfig);
+    const resolution = ResolveEffectiveViewType(
+      this.requestedViewType,
+      this.displayConfig,
+      this.viewTypes,
+    );
     this.activeViewType = resolution.EffectiveViewTypeName;
     this.DelegatedFromTimeline = resolution.DelegatedFromTimelineGantt;
   }
@@ -582,10 +669,38 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     if (!this.rendererHost) {
       return;
     }
-    const descriptor =
-      this.AvailableViewTypes.find((o) => this.IsOptionActive(o))?.Descriptor ??
-      DataViewTypeRegistry.GetDescriptor(this.activeViewType) ??
-      DataViewTypeRegistry.GetDescriptor('Grid');
+    const hasEnabledRestriction = (this.displayConfig?.enabledViewTypeIds?.length ?? 0) > 0;
+    const activeOption = this.AvailableViewTypes.find((o) => this.IsOptionActive(o));
+    let descriptor: IDataViewTypeDescriptor | null = activeOption?.Descriptor ?? null;
+
+    // A saved Timeline view with `layoutMode: 'gantt'` delegates cleanly to Gantt whenever Timeline itself is enabled.
+    if (!descriptor && this.DelegatedFromTimeline) {
+      const timelineEnabled = this.AvailableViewTypes.some((o) =>
+        DoViewTypeKeysMatch(o.ViewTypeName, 'Timeline', this.viewTypes),
+      );
+      if (!hasEnabledRestriction || timelineEnabled) {
+        descriptor = DataViewTypeRegistry.GetDescriptor('Gantt', this.viewTypes);
+      }
+    }
+
+    if (!descriptor) {
+      if (hasEnabledRestriction) {
+        if (this.AvailableViewTypes.length === 0) {
+          this.destroyActiveRenderer();
+          this.rendererHost.clear();
+          this.cdr.markForCheck();
+          return;
+        }
+        const fallbackOption = this.AvailableViewTypes[0];
+        this.activeViewType = fallbackOption.ViewTypeName;
+        this.DelegatedFromTimeline = false;
+        descriptor = fallbackOption.Descriptor;
+      } else {
+        descriptor =
+          DataViewTypeRegistry.GetDescriptor(this.activeViewType, this.viewTypes) ??
+          DataViewTypeRegistry.GetDescriptor('Grid', this.viewTypes);
+      }
+    }
 
     if (!descriptor) {
       return;
@@ -610,18 +725,16 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
   private syncRendererInputs(): void {
     const ref = this.activeRendererRef;
     if (!ref) return;
-    const inst = ref.instance;
-    inst.Schema = this.schema;
-    inst.Data = this.RefinedData;
-    inst.UniversalSettings = this.displayConfig?.universalSettings ?? null;
-    inst.Config = this.GetActiveViewConfig();
-    inst.SelectedKeys = this.selectedKeys;
-    inst.Provider = this.Provider;
-    inst.ReadOnly = this.readOnly;
-    inst.Loading = this.loading;
-    inst.TotalRowCount = this.totalRowCount || this.RefinedData.length;
-    inst.AriaLabel = `${this.AriaLabel} — ${this.activeViewType} view`;
-    ref.changeDetectorRef.markForCheck();
+    ref.setInput('Schema', this.schema);
+    ref.setInput('Data', this.RefinedData);
+    ref.setInput('UniversalSettings', this.displayConfig?.universalSettings ?? null);
+    ref.setInput('Config', this.GetActiveViewConfig());
+    ref.setInput('SelectedKeys', this.selectedKeys);
+    ref.setInput('Provider', this.Provider);
+    ref.setInput('ReadOnly', this.readOnly);
+    ref.setInput('Loading', this.loading);
+    ref.setInput('TotalRowCount', this.totalRowCount || this.RefinedData.length);
+    ref.setInput('AriaLabel', `${this.AriaLabel} — ${this.activeViewType} view`);
   }
 
   private wireRendererOutputs(inst: IDataRenderer<unknown>): void {
@@ -645,10 +758,14 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     track(inst.AfterTaskReschedule, (e) => this.AfterTaskReschedule.emit(e));
     track(inst.BeforeTaskResize, (e) => this.BeforeTaskResize.emit(e));
     track(inst.AfterTaskResize, (e) => this.AfterTaskResize.emit(e));
+    track(inst.BeforeProgressChange, (e) => this.BeforeProgressChange.emit(e));
+    track(inst.AfterProgressChange, (e) => this.AfterProgressChange.emit(e));
     track(inst.BeforeLinkCreate, (e) => this.BeforeLinkCreate.emit(e));
     track(inst.AfterLinkCreate, (e) => this.AfterLinkCreate.emit(e));
     track(inst.BeforeLinkDelete, (e) => this.BeforeLinkDelete.emit(e));
     track(inst.AfterLinkDelete, (e) => this.AfterLinkDelete.emit(e));
+    track(inst.BeforeQuickCreate, (e) => this.BeforeQuickCreate.emit(e));
+    track(inst.AfterQuickCreate, (e) => this.AfterQuickCreate.emit(e));
     track(inst.BeforeCardMove, (e) => this.BeforeCardMove.emit(e));
     track(inst.AfterCardMove, (e) => this.AfterCardMove.emit(e));
     track(inst.BeforeNodeReparent, (e) => this.BeforeNodeReparent.emit(e));
@@ -661,7 +778,9 @@ export class MJDataViewerComponent extends BaseAngularComponent implements OnIni
     track(inst.AfterRelatedRecordOpen, (e) => this.AfterRelatedRecordOpen.emit(e));
 
     track(inst.ConfigChange, (cfg) => {
-      this.displayConfig = UpsertViewTypeConfigEntry(this.displayConfig, this.activeViewType, cfg);
+      const activeOption = this.AvailableViewTypes.find((o) => this.IsOptionActive(o));
+      const writeKey = activeOption?.ViewTypeId ?? this.activeViewType;
+      this.displayConfig = UpsertViewTypeConfigEntry(this.displayConfig, writeKey, cfg, this.viewTypes);
       this.DisplayConfigurationChange.emit(this.displayConfig);
     });
     track(inst.SelectionChange, (keys) => {

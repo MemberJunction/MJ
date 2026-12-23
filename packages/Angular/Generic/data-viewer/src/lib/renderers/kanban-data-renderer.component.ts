@@ -8,11 +8,17 @@ import {
   MjKanbanBoardComponent,
   type KanbanAfterCardMoveEvent,
   type KanbanBeforeCardMoveEvent,
+  type KanbanBeforeQuickAddEvent,
   type KanbanCardData,
   type KanbanColumnDef,
+  type KanbanQuickAddEvent,
   type KanbanSwimlaneDefinition,
 } from '@memberjunction/ng-kanban';
-import { DataViewerKanbanMoveEventArgs, DataViewerRowEventArgs } from '../contracts/data-viewer.events';
+import {
+  DataViewerKanbanMoveEventArgs,
+  DataViewerQuickCreateEventArgs,
+  DataViewerRowEventArgs,
+} from '../contracts/data-viewer.events';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
 
 /** L2A Kanban renderer (`KanbanViewType`) powered by pure L1A `<mj-kanban-board>`. */
@@ -35,6 +41,8 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [AriaLabel]="AriaLabel"
       (BeforeCardMove)="OnBeforeCardMove($event)"
       (AfterCardMove)="OnAfterCardMove($event)"
+      (BeforeQuickAdd)="OnBeforeQuickAdd($event)"
+      (AfterQuickAdd)="OnAfterQuickAdd($event)"
       (CardClicked)="OnCardClicked($event)"
       (CardDoubleClicked)="OnCardDoubleClicked($event)"
       (SelectedIDsChange)="SelectionChange.emit($event)">
@@ -198,5 +206,53 @@ export class KanbanDataRendererComponent extends BaseDataRendererComponent<Kanba
     if (!fwd.Cancel) {
       this.AfterRowOpen.emit(new DataViewerRowEventArgs(this, rec, card.ID));
     }
+  }
+
+  public OnBeforeQuickAdd(args: KanbanBeforeQuickAddEvent): void {
+    if (!this.CanMutateField(this.ActiveGroupByField)) {
+      args.Cancel = true;
+      args.CancelReason = `Field '${this.ActiveGroupByField}' is read-only or restricted by field-level security.`;
+      return;
+    }
+    const fwd = new DataViewerQuickCreateEventArgs(
+      this,
+      'kanban',
+      args.Title,
+      this.buildQuickAddDefaults(args.Title, args.ColumnKey, args.SwimlaneKey),
+      args.ColumnKey,
+      args.SwimlaneKey,
+    );
+    this.BeforeQuickCreate.emit(fwd);
+    if (fwd.Cancel) {
+      args.Cancel = true;
+      args.CancelReason = fwd.CancelReason;
+    }
+  }
+
+  public OnAfterQuickAdd(args: KanbanQuickAddEvent): void {
+    this.AfterQuickCreate.emit(
+      new DataViewerQuickCreateEventArgs(
+        this,
+        'kanban',
+        args.Title,
+        this.buildQuickAddDefaults(args.Title, args.ColumnKey, args.SwimlaneKey),
+        args.ColumnKey,
+        args.SwimlaneKey,
+      ),
+    );
+  }
+
+  private buildQuickAddDefaults(
+    title: string,
+    columnKey: string,
+    swimlaneKey?: string,
+  ): Record<string, unknown> {
+    const titleField = this.Config.titleField ?? this.TitleField;
+    const swimlaneField = this.Config.swimlaneField;
+    return {
+      ...(this.ActiveGroupByField ? { [this.ActiveGroupByField]: columnKey } : {}),
+      ...(titleField ? { [titleField]: title } : {}),
+      ...(swimlaneField && swimlaneKey !== undefined ? { [swimlaneField]: swimlaneKey } : {}),
+    };
   }
 }

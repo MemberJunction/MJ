@@ -1,6 +1,11 @@
 import { EventEmitter } from '@angular/core';
 import type { EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import type { DisplayRecord, SortState, TimelineViewConfigSpec } from '@memberjunction/display-core';
+import {
+  NormalizeBuiltInViewTypeName,
+  type DisplayRecord,
+  type SortState,
+  type TimelineViewConfigSpec,
+} from '@memberjunction/display-core';
 import { EntitySchemaAdapter } from '@memberjunction/viewing-core';
 import type { IDataRenderer } from '../contracts/data-renderer.contracts';
 import {
@@ -72,8 +77,20 @@ export function ResolveLegacyViewTypeDelegation(
   };
 }
 
+/** Options configuring {@link BindLegacyRendererToDataRenderer}. */
+export interface LegacyRendererBridgeOptions {
+  /**
+   * Source legacy ViewType name or `DriverClass` (e.g. `'Timeline'` or `'TimelineViewType'`),
+   * kept separate from `targetRenderer.ViewTypeName` so a saved Timeline `layoutMode: 'gantt'`
+   * config is mapped to Gantt keys strictly when the target renderer is `Gantt`.
+   */
+  SourceViewType?: string;
+}
+
 /** Subscription handle returned by {@link BindLegacyRendererToDataRenderer}. */
 export interface LegacyRendererBridgeBinding {
+  /** True when the binding delegated a saved Timeline `layoutMode: 'gantt'` view onto a Gantt target. */
+  readonly DelegatedFromTimelineGantt: boolean;
   /** Pushes latest legacy `IViewRenderer` inputs onto the wrapped PascalCase `IDataRenderer`. */
   SyncInputs(): void;
   /** Unsubscribes all forwarded event emitters cleanly. */
@@ -88,8 +105,10 @@ export interface LegacyRendererBridgeBinding {
 export function BindLegacyRendererToDataRenderer<TConfig = Record<string, unknown>>(
   legacyHost: ILegacyViewRendererLike<TConfig>,
   targetRenderer: IDataRenderer<TConfig>,
+  options?: LegacyRendererBridgeOptions,
 ): LegacyRendererBridgeBinding {
   const unsubscribes: Array<() => void> = [];
+  let delegatedFromTimelineGantt = false;
 
   const syncInputs = (): void => {
     targetRenderer.Provider = legacyHost.provider ?? null;
@@ -101,11 +120,23 @@ export function BindLegacyRendererToDataRenderer<TConfig = Record<string, unknow
     targetRenderer.UniversalSettings = {
       ...(legacyHost.filterText != null ? { searchText: legacyHost.filterText } : {}),
     };
-    const delegated = ResolveLegacyViewTypeDelegation(
-      targetRenderer.ViewTypeName,
-      legacyHost.config as Record<string, unknown>,
-    );
-    targetRenderer.Config = delegated.Config as TConfig;
+
+    const rawConfig = (legacyHost.config ?? {}) as Record<string, unknown>;
+    const targetNormalized =
+      NormalizeBuiltInViewTypeName(targetRenderer.ViewTypeName) ?? targetRenderer.ViewTypeName;
+    const sourceType = options?.SourceViewType ?? null;
+    let effectiveConfig: Record<string, unknown> = { ...rawConfig };
+    delegatedFromTimelineGantt = false;
+
+    if (sourceType && targetNormalized === 'Gantt') {
+      const delegated = ResolveLegacyViewTypeDelegation(sourceType, rawConfig);
+      if (delegated.DelegatedFromTimelineGantt) {
+        effectiveConfig = delegated.Config;
+        delegatedFromTimelineGantt = true;
+      }
+    }
+
+    targetRenderer.Config = effectiveConfig as TConfig;
     targetRenderer.Loading = Boolean(legacyHost.isLoading);
     targetRenderer.TotalRowCount = legacyHost.totalRecordCount ?? legacyHost.records.length;
   };
@@ -183,6 +214,9 @@ export function BindLegacyRendererToDataRenderer<TConfig = Record<string, unknow
   }
 
   return {
+    get DelegatedFromTimelineGantt(): boolean {
+      return delegatedFromTimelineGantt;
+    },
     SyncInputs: syncInputs,
     Dispose: () => {
       for (const unsub of unsubscribes) {
