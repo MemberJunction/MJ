@@ -4145,11 +4145,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     VideoStudioRenderAgent,
     VideoStudioSetupHealthServerOperation,
     BraveWebSearchProvider,
-    DuckDuckGoWebSearchProvider,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    DuckDuckGoWebSearchProvider,
     GoogleCustomSearchWebSearchProvider,
     PerplexityWebSearchProvider,
     TavilyWebSearchProvider,
@@ -4349,11 +4349,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RunCanonWorkflowHealthAction,
     RunClusterAnalysisAction,
     RunDecisionAction,
-    RunRecordProcessAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    RunRecordProcessAction,
     RunStoredQueryAction,
     ScheduleNextAgentWakeAction,
     ScheduledGeocodingAction,

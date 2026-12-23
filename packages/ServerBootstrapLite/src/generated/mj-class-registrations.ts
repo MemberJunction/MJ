@@ -3695,11 +3695,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     RecordedReplayDriver,
     RubricCalibrationTestDriver,
     TestingApplyProposalServerOperation,
-    TestingForkDecisionServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    TestingForkDecisionServerOperation,
     TestingInspectEvidenceServerOperation,
     TestingPreviewPromotionServerOperation,
     DecisionFeaturePipelineDriver,
