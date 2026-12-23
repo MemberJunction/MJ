@@ -1,5 +1,11 @@
 # @memberjunction/sql-dialect
 
+## 5.51.11
+
+### Patch Changes
+
+- 5ec5c82: Refuse `U&"..."` identifiers whose `UESCAPE` literal is not one character in SQL function checks, as PostgreSQL does, read `UESCAPE` dollar-quoted literals with any tag the lexer accepts, and add set_config and set_session_authorization to the PostgreSQL function list.
+
 ## 5.51.10
 
 ## 5.51.9

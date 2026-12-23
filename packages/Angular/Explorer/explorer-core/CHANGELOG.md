@@ -1,5 +1,70 @@
 # Change Log - @memberjunction/ng-explorer-core
 
+## 5.51.11
+
+### Patch Changes
+
+- 2fab2b8: Fix browser tab hang after saving an existing entity record. Adds `TabContainerComponent.IsSameRecordId()`, which treats a bare id and its `ID|<uuid>` URL-segment form as the same record and compares case-insensitively, and uses it in `syncTabsWithConfiguration()` instead of raw string inequality, so the id rewritten by `ResourceRecordSaved()` no longer triggers an infinite detach/reattach microtask loop. `WorkspaceStateManager.UpdateTabTitle()` and `TabContainerComponent.updateTabTitleFromResource()` also short-circuit when the tab title is unchanged to avoid redundant workspace configuration emissions.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [2fab2b8]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/communication-types@5.51.11
+  - @memberjunction/ng-record-changes@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/graphql-dataprovider@5.51.11
+  - @memberjunction/ng-mj-livekit-room@5.51.11
+  - @memberjunction/ng-conversations@5.51.11
+  - @memberjunction/ng-base-application@5.51.11
+  - @memberjunction/ai-engine-base@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/ng-auth-services@5.51.11
+  - @memberjunction/ng-dashboards@5.51.11
+  - @memberjunction/ng-entity-form-dialog@5.51.11
+  - @memberjunction/ng-entity-permissions@5.51.11
+  - @memberjunction/ng-explorer-settings@5.51.11
+  - @memberjunction/ng-list-detail-grid@5.51.11
+  - @memberjunction/ng-shared@5.51.11
+  - @memberjunction/ng-ai-test-harness@5.51.11
+  - @memberjunction/ng-artifacts@5.51.11
+  - @memberjunction/ng-base-forms@5.51.11
+  - @memberjunction/ng-base-types@5.51.11
+  - @memberjunction/ng-composer@5.51.11
+  - @memberjunction/ng-container-directives@5.51.11
+  - @memberjunction/ng-dashboard-viewer@5.51.11
+  - @memberjunction/ng-entity-viewer@5.51.11
+  - @memberjunction/ng-feedback@5.51.11
+  - @memberjunction/ng-file-storage@5.51.11
+  - @memberjunction/ng-list-management@5.51.11
+  - @memberjunction/ng-notifications@5.51.11
+  - @memberjunction/ng-query-viewer@5.51.11
+  - @memberjunction/ng-record-selector@5.51.11
+  - @memberjunction/ng-record-tags@5.51.11
+  - @memberjunction/ng-resource-permissions@5.51.11
+  - @memberjunction/ng-search@5.51.11
+  - @memberjunction/ng-shared-generic@5.51.11
+  - @memberjunction/ng-user-avatar@5.51.11
+  - @memberjunction/entity-communications-client@5.51.11
+  - @memberjunction/interactive-component-types@5.51.11
+  - @memberjunction/templates-base-types@5.51.11
+  - @memberjunction/ng-export-service@5.51.11
+  - @memberjunction/ng-generic-dialog@5.51.11
+  - @memberjunction/ng-markdown@5.51.11
+  - @memberjunction/ng-pagination@5.51.11
+  - @memberjunction/ng-ui-components@5.51.11
+  - @memberjunction/ng-word-cloud@5.51.11
+  - @memberjunction/lists-base@5.51.11
+  - @memberjunction/export-engine@5.51.11
+  - @memberjunction/theme-engine@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

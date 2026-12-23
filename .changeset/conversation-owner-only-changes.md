@@ -1,5 +1,0 @@
----
-"@memberjunction/core-entities-server": patch
----
-
-Security fix in conversation saves.

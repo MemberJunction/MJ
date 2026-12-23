@@ -1,5 +1,14 @@
 # @memberjunction/sql-parser
 
+## 5.51.11
+
+### Patch Changes
+
+- 5ec5c82: Security fix in SQL function checks: decode escaped identifiers before checking function names.
+- 5ec5c82: Refuse `U&"..."` identifiers whose `UESCAPE` literal is not one character in SQL function checks, as PostgreSQL does, read `UESCAPE` dollar-quoted literals with any tag the lexer accepts, and add set_config and set_session_authorization to the PostgreSQL function list.
+- Updated dependencies [5ec5c82]
+  - @memberjunction/sql-dialect@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

@@ -1,5 +1,52 @@
 # Change Log - @memberjunction/codegen-lib
 
+## 5.51.11
+
+### Patch Changes
+
+- 524a3c1: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [30b52d9]
+- Updated dependencies [03d98dd]
+- Updated dependencies [f63e5ca]
+- Updated dependencies [fa1dad3]
+- Updated dependencies [816dc6b]
+- Updated dependencies [5ec5c82]
+- Updated dependencies [5ec5c82]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/actions-base@5.51.11
+  - @memberjunction/actions@5.51.11
+  - @memberjunction/generic-database-provider@5.51.11
+  - @memberjunction/sqlserver-dataprovider@5.51.11
+  - @memberjunction/postgresql-dataprovider@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/core-entities-server@5.51.11
+  - @memberjunction/sql-parser@5.51.11
+  - @memberjunction/sql-dialect@5.51.11
+  - @memberjunction/ai-prompts@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/aiengine@5.51.11
+  - @memberjunction/external-data-sources@5.51.11
+  - @memberjunction/external-data-source-mongodb@5.51.11
+  - @memberjunction/external-data-source-mysql@5.51.11
+  - @memberjunction/external-data-source-oracle@5.51.11
+  - @memberjunction/external-data-source-postgres@5.51.11
+  - @memberjunction/external-data-source-sqlserver@5.51.11
+  - @memberjunction/external-data-source-snowflake@5.51.11
+  - @memberjunction/server-bootstrap-lite@5.51.11
+  - @memberjunction/ai@5.51.11
+  - @memberjunction/cli-core@5.51.11
+  - @memberjunction/ai-provider-bundle@5.51.11
+  - @memberjunction/config@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

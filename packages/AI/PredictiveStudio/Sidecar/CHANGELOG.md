@@ -1,5 +1,12 @@
 # @memberjunction/predictive-studio-sidecar
 
+## 5.51.11
+
+### Patch Changes
+
+- 4f18729: Security: the Predictive Studio sidecar now installs `lightgbm` 4.6.0 instead of 4.3.0, which fixes CVE-2024-43598.
+  - @memberjunction/predictive-studio-core@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

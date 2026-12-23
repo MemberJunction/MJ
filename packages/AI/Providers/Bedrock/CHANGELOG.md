@@ -1,5 +1,14 @@
 # @memberjunction/ai-bedrock
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [a7208b4]
+- Updated dependencies [524a3c1]
+  - @memberjunction/global@5.51.11
+  - @memberjunction/ai@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

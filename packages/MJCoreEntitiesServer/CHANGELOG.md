@@ -1,5 +1,53 @@
 # @memberjunction/core-entities-server
 
+## 5.51.11
+
+### Patch Changes
+
+- ed2d04d: Security fix in conversation access.
+- 9a0b558: Security fix in conversation saves.
+- 30b52d9: Security fix in conversation saves.
+- f63e5ca: Security fix in change history reads. Filters and sorts on the change payload columns of `MJ: Record Changes` are refused for non-system callers; filter on Entity, EntityID, RecordID, Type or ChangedAt.
+- fa1dad3: Security fix in conversation access (counts). Conversation counts and pages are scoped in SQL to the conversations the caller can read, so `count_only` results and `TotalRowCount` count those rows and a grid can page through every one of them. A conversation count that was not scoped reports zero. Reads are not served from the server cache, and RunView aggregates are refused for every user but the system user.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [03d98dd]
+- Updated dependencies [f63e5ca]
+- Updated dependencies [fa1dad3]
+- Updated dependencies [816dc6b]
+- Updated dependencies [5ec5c82]
+- Updated dependencies [5ec5c82]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/actions-base@5.51.11
+  - @memberjunction/generic-database-provider@5.51.11
+  - @memberjunction/sqlserver-dataprovider@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/tag-engine@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/sql-parser@5.51.11
+  - @memberjunction/sql-dialect@5.51.11
+  - @memberjunction/ai-prompts@5.51.11
+  - @memberjunction/scheduling-engine@5.51.11
+  - @memberjunction/ai-engine-base@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/aiengine@5.51.11
+  - @memberjunction/ai-vectordb@5.51.11
+  - @memberjunction/ai-vector-dupe@5.51.11
+  - @memberjunction/ai-vectors-memory@5.51.11
+  - @memberjunction/doc-utils@5.51.11
+  - @memberjunction/integration-engine@5.51.11
+  - @memberjunction/integration-pk-classifier@5.51.11
+  - @memberjunction/ai@5.51.11
+  - @memberjunction/sql-converter@5.51.11
+  - @memberjunction/ai-provider-bundle@5.51.11
+  - @memberjunction/predictive-studio-core@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

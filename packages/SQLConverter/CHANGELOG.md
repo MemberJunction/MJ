@@ -1,5 +1,13 @@
 # @memberjunction/sql-converter
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [5ec5c82]
+  - @memberjunction/sql-dialect@5.51.11
+  - @memberjunction/sqlglot-ts@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

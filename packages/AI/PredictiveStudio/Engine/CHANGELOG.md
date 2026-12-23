@@ -1,5 +1,33 @@
 # @memberjunction/predictive-studio
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [01e6865]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [4f18729]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/actions-base@5.51.11
+  - @memberjunction/actions@5.51.11
+  - @memberjunction/ai-agents@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/predictive-studio-sidecar@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/record-set-processor-base@5.51.11
+  - @memberjunction/record-set-processor@5.51.11
+  - @memberjunction/ai@5.51.11
+  - @memberjunction/predictive-studio-core@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

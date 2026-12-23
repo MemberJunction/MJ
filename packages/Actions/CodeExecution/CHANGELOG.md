@@ -1,5 +1,20 @@
 # @memberjunction/code-execution
 
+## 5.51.11
+
+### Patch Changes
+
+- 58dd523: Security: `mathjs` is raised to `^15.2.0`, which fixes CVE-2026-41139 and CVE-2026-40897.
+- 524a3c1: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/global@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

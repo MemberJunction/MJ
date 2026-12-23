@@ -1,5 +1,30 @@
 # Change Log - @memberjunction/core-entities
 
+## 5.51.11
+
+### Patch Changes
+
+- c583525: Security fix in key and ID value checks (#6787).
+  - Caller-supplied keys and IDs are validated before they are used in server-built filters.
+  - `CompositeKey.ToWhereClause` accepts only field names in identifier form (plain, `[bracketed]` or `"quoted"` parts joined by `.`) and only string, number, bigint, boolean, Date or empty values, and throws for any other key before it builds text.
+  - RunView refuses a ViewID that is not a UUID when it looks up the entity of a view, and escapes a ViewName in that lookup.
+  - List actions, List Detail, Lists server operations, Template.Run, skill export, MCP client lookups, agent spec sync, architect agent, entity action list IDs, scheduling actions, cluster analysis, tag engine, user management actions and record comparison refuse a non-UUID ID where they expect one, escape the other values they put in a filter, and screen caller filters before they run.
+  - These paths no longer return database error text to the caller; it is logged on the server instead.
+
+- 93bd443: Security fix in conversation message saves.
+- 9a0b558: Security fix in conversation saves.
+- 816dc6b: Security fix in conversation access (view clauses). Client filters, sorts and aggregates that name the conversation or message base views directly are refused for every caller, including the system user, so server jobs that run saved views or ad-hoc SQL over these views need to read the entities with RunView instead. Conversation message search is limited to the user's conversations (owned or shared, as the conversation list shows them) and filters messages by those conversation IDs in batches. `ConversationEngine.GetVisibleConversationsFilter` returns the conversation list's filter for reuse.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/interactive-component-types@5.51.11
+  - @memberjunction/ai@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

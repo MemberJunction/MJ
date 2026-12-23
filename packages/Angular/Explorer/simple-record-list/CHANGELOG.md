@@ -1,5 +1,28 @@
 # Change Log - @memberjunction/ng-simple-record-list
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/ng-entity-form-dialog@5.51.11
+  - @memberjunction/ng-base-types@5.51.11
+  - @memberjunction/ng-container-directives@5.51.11
+  - @memberjunction/ng-notifications@5.51.11
+  - @memberjunction/ng-shared-generic@5.51.11
+  - @memberjunction/ng-ui-components@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

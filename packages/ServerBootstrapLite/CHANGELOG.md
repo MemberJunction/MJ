@@ -1,5 +1,94 @@
 # @memberjunction/server-bootstrap-lite
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [30b52d9]
+- Updated dependencies [01e6865]
+- Updated dependencies [f63e5ca]
+- Updated dependencies [fa1dad3]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/actions-base@5.51.11
+  - @memberjunction/actions@5.51.11
+  - @memberjunction/communication-types@5.51.11
+  - @memberjunction/encryption@5.51.11
+  - @memberjunction/core-actions@5.51.11
+  - @memberjunction/ai-agents@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/ai-agent-manager@5.51.11
+  - @memberjunction/record-comparison@5.51.11
+  - @memberjunction/scheduling-actions@5.51.11
+  - @memberjunction/templates@5.51.11
+  - @memberjunction/core-entities-server@5.51.11
+  - @memberjunction/ai-prompts@5.51.11
+  - @memberjunction/queue@5.51.11
+  - @memberjunction/scheduling-engine@5.51.11
+  - @memberjunction/ai-engine-base@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/ai-form-builder@5.51.11
+  - @memberjunction/tag-engine-base@5.51.11
+  - @memberjunction/predictive-studio@5.51.11
+  - @memberjunction/ai-recommendations-rex@5.51.11
+  - @memberjunction/ai-reranker@5.51.11
+  - @memberjunction/ai-vector-dupe@5.51.11
+  - @memberjunction/ai-vectors-memory@5.51.11
+  - @memberjunction/ai-vectors-pinecone@5.51.11
+  - @memberjunction/ai-vectors-qdrant@5.51.11
+  - @memberjunction/ai-vectors-sqlserver@5.51.11
+  - @memberjunction/ai-vectors-pgvector@5.51.11
+  - @memberjunction/actions-apollo@5.51.11
+  - @memberjunction/actions-bizapps-accounting@5.51.11
+  - @memberjunction/actions-bizapps-crm@5.51.11
+  - @memberjunction/actions-bizapps-formbuilders@5.51.11
+  - @memberjunction/actions-bizapps-lms@5.51.11
+  - @memberjunction/actions-bizapps-social@5.51.11
+  - @memberjunction/content-autotagging@5.51.11
+  - @memberjunction/doc-utils@5.51.11
+  - @memberjunction/data-context-server@5.51.11
+  - @memberjunction/storage@5.51.11
+  - @memberjunction/react-linter@5.51.11
+  - @memberjunction/record-set-processor@5.51.11
+  - @memberjunction/scheduling-engine-base@5.51.11
+  - @memberjunction/search-engine@5.51.11
+  - @memberjunction/testing-engine@5.51.11
+  - @memberjunction/geo-core@5.51.11
+  - @memberjunction/ai-anthropic@5.51.11
+  - @memberjunction/ai-assemblyai@5.51.11
+  - @memberjunction/ai-azure@5.51.11
+  - @memberjunction/ai-bedrock@5.51.11
+  - @memberjunction/ai-betty-bot@5.51.11
+  - @memberjunction/ai-blackforestlabs@5.51.11
+  - @memberjunction/ai-cerebras@5.51.11
+  - @memberjunction/ai-cohere@5.51.11
+  - @memberjunction/ai-elevenlabs@5.51.11
+  - @memberjunction/ai-fireworks@5.51.11
+  - @memberjunction/ai-gemini@5.51.11
+  - @memberjunction/ai-groq@5.51.11
+  - @memberjunction/ai-heygen@5.51.11
+  - @memberjunction/ai-inception@5.51.11
+  - @memberjunction/ai-inworld@5.51.11
+  - @memberjunction/ai-lmstudio@5.51.11
+  - @memberjunction/ai-llamacpp@5.51.11
+  - @memberjunction/ai-local-embeddings@5.51.11
+  - @memberjunction/ai-minimax@5.51.11
+  - @memberjunction/ai-mistral@5.51.11
+  - @memberjunction/ai-ollama@5.51.11
+  - @memberjunction/ai-openai@5.51.11
+  - @memberjunction/ai-openrouter@5.51.11
+  - @memberjunction/ai-vertex@5.51.11
+  - @memberjunction/ai-zhipu@5.51.11
+  - @memberjunction/ai-xai@5.51.11
+  - @memberjunction/ai-provider-bundle@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

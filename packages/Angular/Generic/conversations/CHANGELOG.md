@@ -1,5 +1,49 @@
 # @memberjunction/ng-conversations
 
+## 5.51.11
+
+### Patch Changes
+
+- 93bd443: Security fix in conversation message saves.
+- 816dc6b: Security fix in conversation access (view clauses). Client filters, sorts and aggregates that name the conversation or message base views directly are refused for every caller, including the system user, so server jobs that run saved views or ad-hoc SQL over these views need to read the entities with RunView instead. Conversation message search is limited to the user's conversations (owned or shared, as the conversation list shows them) and filters messages by those conversation IDs in batches. `ConversationEngine.GetVisibleConversationsFilter` returns the conversation list's filter for reuse.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/graphql-dataprovider@5.51.11
+  - @memberjunction/ai-agent-client@5.51.11
+  - @memberjunction/ai-engine-base@5.51.11
+  - @memberjunction/ai-core-plus@5.51.11
+  - @memberjunction/ng-testing@5.51.11
+  - @memberjunction/ng-artifacts@5.51.11
+  - @memberjunction/ng-base-types@5.51.11
+  - @memberjunction/ng-code-editor@5.51.11
+  - @memberjunction/ng-composer@5.51.11
+  - @memberjunction/ng-container-directives@5.51.11
+  - @memberjunction/ng-media-player@5.51.11
+  - @memberjunction/ng-notifications@5.51.11
+  - @memberjunction/ng-resource-permissions@5.51.11
+  - @memberjunction/ng-shared-generic@5.51.11
+  - @memberjunction/ng-tasks@5.51.11
+  - @memberjunction/ng-user-routines@5.51.11
+  - @memberjunction/conversations-runtime@5.51.11
+  - @memberjunction/interactive-component-types@5.51.11
+  - @memberjunction/ai@5.51.11
+  - @memberjunction/ai-realtime-client@5.51.11
+  - @memberjunction/ng-agent-client@5.51.11
+  - @memberjunction/ng-whiteboard@5.51.11
+  - @memberjunction/ng-forms@5.51.11
+  - @memberjunction/ng-markdown@5.51.11
+  - @memberjunction/ng-ui-components@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

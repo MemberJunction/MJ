@@ -1,5 +1,37 @@
 # Change Log - @memberjunction/cli
 
+## 5.51.11
+
+### Patch Changes
+
+- 8f6bc64: Security: `figlet` is raised to `^1.11.3`, which fixes CVE-2026-96780.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [03d98dd]
+- Updated dependencies [f63e5ca]
+- Updated dependencies [fa1dad3]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [038f132]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/generic-database-provider@5.51.11
+  - @memberjunction/sqlserver-dataprovider@5.51.11
+  - @memberjunction/open-app-engine@5.51.11
+  - @memberjunction/codegen-lib@5.51.11
+  - @memberjunction/db-auto-doc@5.51.11
+  - @memberjunction/metadata-sync@5.51.11
+  - @memberjunction/ai-cli@5.51.11
+  - @memberjunction/query-gen@5.51.11
+  - @memberjunction/server-bootstrap-lite@5.51.11
+  - @memberjunction/testing-cli@5.51.11
+  - @memberjunction/cli-core@5.51.11
+  - @memberjunction/sql-converter@5.51.11
+  - @memberjunction/config@5.51.11
+  - @memberjunction/installer@5.51.11
+  - @memberjunction/sqlglot-ts@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

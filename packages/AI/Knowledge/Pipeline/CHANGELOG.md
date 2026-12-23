@@ -1,5 +1,27 @@
 # @memberjunction/ai-knowledge-pipeline
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [93bd443]
+- Updated dependencies [9a0b558]
+- Updated dependencies [816dc6b]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/core-entities@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/aiengine@5.51.11
+  - @memberjunction/ai-vectors@5.51.11
+  - @memberjunction/ai-vectordb@5.51.11
+  - @memberjunction/ai-vector-sync@5.51.11
+  - @memberjunction/ai@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

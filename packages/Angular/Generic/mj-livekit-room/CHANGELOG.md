@@ -1,5 +1,24 @@
 # @memberjunction/ng-mj-livekit-room
 
+## 5.51.11
+
+### Patch Changes
+
+- ed2d04d: Security fix in conversation access.
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/graphql-dataprovider@5.51.11
+  - @memberjunction/ng-base-types@5.51.11
+  - @memberjunction/ng-media-player@5.51.11
+  - @memberjunction/livekit-room-core@5.51.11
+  - @memberjunction/ng-livekit-room@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

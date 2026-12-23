@@ -1,5 +1,18 @@
 # @memberjunction/ng-explorer-modules
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [2fab2b8]
+  - @memberjunction/ng-explorer-core@5.51.11
+  - @memberjunction/ng-core-entity-forms@5.51.11
+  - @memberjunction/ng-explorer-settings@5.51.11
+  - @memberjunction/ng-link-directives@5.51.11
+  - @memberjunction/ng-shared@5.51.11
+  - @memberjunction/ng-workspace-initializer@5.51.11
+  - @memberjunction/ng-container-directives@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes

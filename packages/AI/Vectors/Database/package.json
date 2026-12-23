@@ -1,7 +1,7 @@
 {
   "name": "@memberjunction/ai-vectordb",
   "type": "module",
-  "version": "5.51.10",
+  "version": "5.51.11",
   "description": "MemberJunction: AI Vector Database Module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -17,9 +17,9 @@
   "author": "MemberJunction.com",
   "license": "ISC",
   "dependencies": {
-    "@memberjunction/core": "5.51.10",
-    "@memberjunction/global": "5.51.10",
-    "@memberjunction/sql-dialect": "5.51.10",
+    "@memberjunction/core": "5.51.11",
+    "@memberjunction/global": "5.51.11",
+    "@memberjunction/sql-dialect": "5.51.11",
     "dotenv": "^17.2.4"
   },
   "devDependencies": {

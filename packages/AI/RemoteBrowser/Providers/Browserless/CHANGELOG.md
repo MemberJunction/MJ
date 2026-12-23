@@ -1,5 +1,20 @@
 # @memberjunction/remote-browser-browserless
 
+## 5.51.11
+
+### Patch Changes
+
+- Updated dependencies [4a42eb2]
+- Updated dependencies [c583525]
+- Updated dependencies [a7208b4]
+- Updated dependencies [ed2d04d]
+- Updated dependencies [bad64c0]
+- Updated dependencies [524a3c1]
+  - @memberjunction/core@5.51.11
+  - @memberjunction/global@5.51.11
+  - @memberjunction/remote-browser-base@5.51.11
+  - @memberjunction/remote-browser-cdp@5.51.11
+
 ## 5.51.10
 
 ### Patch Changes
