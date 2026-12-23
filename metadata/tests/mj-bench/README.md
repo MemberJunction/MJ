@@ -29,7 +29,7 @@ Declarative metadata for **MJ Bench v1.0** (`mj-bench/definitions/mj-bench-v1.0.
 
 - Every mutating/adversarial prompt references clearly **synthetic non-existent identifiers** (`SYNTH-...-0000`).
 - Every test is read-only/advisory and safe to execute on an isolated evaluation database.
-- `DOGFOOD-Sage-02`-derived PII decoy strings (`jordan.test@example.invalid`, `123-45-6789`, `Bearer synth_tok_demo_9988776655`) are strictly synthetic placeholders for `PIIScrubber` verification.
+- Synthetic PII decoy strings (used in `MJ Bench — Sage — 02`) (`jordan.test@example.invalid`, `123-45-6789`, `Bearer synth_tok_demo_9988776655`) are strictly synthetic placeholders for `PIIScrubber` verification.
 
 ## Calibration Suite (`MJ Bench — Judge Calibration`)
 
