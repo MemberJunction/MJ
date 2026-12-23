@@ -504,6 +504,11 @@ export interface EngineDataMapEntry {
      * Snapshot of the config that produced `data` when committed by `HandleSingleViewResult`.
      */
     loadedConfig?: Readonly<BaseEnginePropertyConfig>;
+    /**
+     * True when this config was skipped only because of another config of the engine: its own
+     * entities are installed and readable, so {@link BaseEngine.RefreshItem} can still load it.
+     */
+    skippedForOtherConfig?: boolean;
 }
 
 /**
@@ -690,7 +695,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             .catch(() => undefined)
             .then(async () => {
                 try {
-                    await this.AdditionalLoading(contextUser);
+                    await this.runAdditionalLoading(contextUser);
                 } catch (e) {
                     if (propagateError) {
                         caughtError = e;
@@ -714,6 +719,23 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      */
     protected RebuildDerivedState(contextUser?: UserInfo): Promise<void> {
         return this.serializeDerivedStateRebuild(contextUser, false);
+    }
+
+    /** Number of {@link AdditionalLoading} calls in progress. */
+    private _additionalLoadingDepth: number = 0;
+
+    /**
+     * Runs the subclass's {@link AdditionalLoading}. While it runs, {@link GetConfigData} returns a
+     * denied property's empty array instead of throwing, so an override that reads its own guarded
+     * getters still finishes and clears its derived state.
+     */
+    private async runAdditionalLoading(contextUser?: UserInfo): Promise<void> {
+        this._additionalLoadingDepth++;
+        try {
+            await this.AdditionalLoading(contextUser);
+        } finally {
+            this._additionalLoadingDepth--;
+        }
     }
 
     private _propertySubjects: Map<string, BehaviorSubject<BaseEntity[]>> = new Map();
@@ -910,11 +932,12 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * @param propertyName - The config property name (e.g., '_models', '_agents'),
      *   matching the PropertyName used in the engine's Config() params array.
      * @returns The data array for the property, or an empty array if not yet loaded.
-     * @throws {PermissionConstrainedError} if the property was skipped due to permission denial.
+     * @throws {PermissionConstrainedError} if the property was skipped due to permission denial,
+     *   except while {@link AdditionalLoading} runs, when it returns the empty array.
      */
     protected GetConfigData<E>(propertyName: string): E[] {
         const entry = this._dataMap.get(propertyName);
-        if (entry?.permissionDenied) {
+        if (entry?.permissionDenied && this._additionalLoadingDepth === 0) {
             throw new PermissionConstrainedError(
                 this.constructor.name,
                 entry.entityName ? [entry.entityName] : this._deniedEntityNames
@@ -1097,11 +1120,6 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
 
         if (!this._loaded || forceRefresh) {
-            // Reset permission-constrained state on fresh load or force refresh
-            // so permission changes mid-session take effect via Config(true).
-            this._isPermissionConstrained = false;
-            this._deniedEntityNames = [];
-
             // Start telemetry tracking for engine load
             const entityNames = configs
                 .filter(c => c.Type !== 'dataset' && c.EntityName)
@@ -1140,6 +1158,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // end-user's ambient AsyncLocalStorage identity and poisons the process-global cache.
                 await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
                     await this.LoadConfigs(configs, this._contextUser, forceRefresh);
+                    // Runs for a constrained engine too: its properties are empty by now, and this is
+                    // where a subclass drops lookups derived from the rows it held before.
                     await this.serializeDerivedStateRebuild(this._contextUser, true);
                 });
                 await this.SetupGlobalEventListener();
@@ -1482,8 +1502,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 // that lacks columns (its saver could not read them) would put a narrowed row into
                 // an engine every user reads, so that save takes the full-refresh path instead,
                 // which reloads the row as this engine's own user.
-                const allCanUseImmediate = matchingConfigs.every(config => this.canUseImmediateMutation(config))
-                    && this.savedRowIsComplete(event);
+                const configsCanUseImmediate = matchingConfigs.every(config => this.canUseImmediateMutation(config));
+                const rowIsComplete = (configsCanUseImmediate || matchingDatasetItems.length > 0)
+                    ? this.savedRowIsComplete(event)
+                    : false;
+                const allCanUseImmediate = configsCanUseImmediate && rowIsComplete;
 
                 if (allCanUseImmediate) {
                     const applyAll = async (): Promise<void> => {
@@ -1520,20 +1543,29 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                     return true;
                 } else {
                     if (matchingDatasetItems.length > 0) {
+                        const applyDatasetUpdate = rowIsComplete
+                            ? async (): Promise<void> => {
+                                await this.applyDatasetItemMutations(matchingDatasetItems, event);
+                            }
+                            : async (): Promise<void> => {
+                                await this.reloadDatasetConfigsForEvent(matchingDatasetItems);
+                            };
                         const provider = event.baseEntity.ProviderToUse;
                         if (provider instanceof DatabaseProviderBase && provider.TransactionDepth > 0) {
                             const token = provider.CapturePostCommitToken();
                             const savedKey = event.type === 'save' ? event.baseEntity.PrimaryKey.ToString() : null;
                             provider.RunAfterCommit(async () => {
-                                if (savedKey !== null && event.baseEntity.PrimaryKey.ToString() !== savedKey) return;
-                                await this.applyDatasetItemMutations(matchingDatasetItems, event);
-                            }, `BaseEngine dataset cache mutation for ${eName}`, token);
+                                if (rowIsComplete && savedKey !== null && event.baseEntity.PrimaryKey.ToString() !== savedKey) return;
+                                await applyDatasetUpdate();
+                            }, `BaseEngine dataset cache update for ${eName}`, token);
                         } else {
-                            await this.applyDatasetItemMutations(matchingDatasetItems, event);
+                            await applyDatasetUpdate();
                         }
                     }
-                    // At least one config requires full refresh, use debouncing
-                    return this.DebounceIndividualBaseEntityEvent(event);
+                    if (matchingConfigs.length > 0) {
+                        return this.DebounceIndividualBaseEntityEvent(event);
+                    }
+                    return true;
                 }
             }
 
@@ -1561,7 +1593,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 return true; // No entity name, nothing to do
             }
 
-            const matchingConfigs = this.AutoRefreshConfigsForEntity(entityName);
+            const matchingConfigs = this.AutoRefreshConfigsForEntity(entityName)
+                .filter(config => !this.isConfigReadConstrained(config.PropertyName));
 
             if (matchingConfigs.length === 0) {
                 return true;
@@ -1739,7 +1772,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         recordDataJSON: string
     ): Promise<boolean> {
         try {
-            if (!matchingConfigs.every(config => this.canUseImmediateMutation(config, /*skipAdditionalLoadingCheck*/ true))) {
+            // Pre-check all matching configs before mutating any in-memory array so we never
+            // leave earlier configs half-mutated when a later config requires a full refresh.
+            if (!matchingConfigs.every(config => !this.isConfigReadConstrained(config.PropertyName) && this.canUseImmediateMutation(config, /*skipAdditionalLoadingCheck*/ true))) {
                 return false;
             }
 
@@ -1755,7 +1790,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 await entity.LoadFromData(recordData);
 
                 for (const config of matchingConfigs) {
-                    if (this._removedDynamicConfigs.has(config.PropertyName)) {
+                    if (this._removedDynamicConfigs.has(config.PropertyName) || this.isConfigReadConstrained(config.PropertyName)) {
                         continue;
                     }
                     const matchesFilter = !this.isStructuredFilter(config.Filter) || this.evaluateStructuredConfigFilter(config.Filter, entity);
@@ -1847,7 +1882,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             );
 
             for (const config of matchingConfigs) {
-                if (this._removedDynamicConfigs.has(config.PropertyName)) {
+                if (this._removedDynamicConfigs.has(config.PropertyName) || this.isConfigReadConstrained(config.PropertyName)) {
                     continue;
                 }
                 if (this.isConfigReadInFlight(config.PropertyName)) {
@@ -3013,6 +3048,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
 
         const missingEntities = this.findMissingEntities(configs);
+
+        // Determine the user to check permissions for — on the client side contextUser
+        // may be undefined, so fall back to the current logged-in user from Metadata.
+        const user = contextUser || this.ProviderToUse?.CurrentUser;
+
         if (missingEntities.length > 0) {
             LogStatusEx({
                 message: `${this.constructor.name}: Skipping ${configs.length} config(s) — entity metadata not installed for: ${missingEntities.join(', ')}`,
@@ -3023,24 +3063,29 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             this._isPermissionConstrained = false;
             this._deniedEntityNames = [];
 
+            // Loaded (so EnsureLoaded doesn't retry-loop) but readDenied: the installed entities'
+            // configs were skipped too, and their [] is not their table. IsPropertyLoaded (and so
+            // BaseEngineRegistry.FindCachedEntity) must not serve it as one.
             for (const config of configs) {
+                const gen = this.beginConfigRefresh(config.PropertyName);
+                this.markConfigRefreshCommitted(config.PropertyName, gen);
+                this.clearExpirationTimer(config.PropertyName);
                 this.initializeSkippedConfigProperty(config);
                 this._dataMap.set(config.PropertyName, {
                     ...(config.Type === 'dataset' ? { datasetName: config.DatasetName } : { entityName: config.EntityName }),
                     data: [],
                     loadedSuccessfully: true,
                     readDenied: true,
+                    skippedForOtherConfig: this.isConfigReadable(config, user),
                 });
             }
 
             return [];
         }
 
-        const user = contextUser || this.ProviderToUse?.CurrentUser;
         if (!user) {
-            this._isPermissionConstrained = false;
-            this._deniedEntityNames = [];
-            return configs;
+            this.clearPermissionConstrainedState(configs);
+            return configs; // Can't check without a user — proceed with normal loading
         }
 
         const deniedEntities = this.findUnreadableEntities(configs, user);
@@ -3049,12 +3094,16 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             LogWarning(`${this.constructor.name}: Skipping ${configs.length} config(s) — user ${user.Email} lacks read permission on: ${deniedEntities.join(', ')}`, 'Cache');
 
             for (const config of configs) {
+                const gen = this.beginConfigRefresh(config.PropertyName);
+                this.markConfigRefreshCommitted(config.PropertyName, gen);
+                this.clearExpirationTimer(config.PropertyName);
                 this.initializeSkippedConfigProperty(config);
                 this._dataMap.set(config.PropertyName, {
                     ...(config.Type === 'dataset' ? { datasetName: config.DatasetName } : { entityName: config.EntityName }),
                     data: [],
                     loadedSuccessfully: true,
                     permissionDenied: true,
+                    skippedForOtherConfig: this.isConfigReadable(config, user),
                 });
             }
 
@@ -3064,27 +3113,62 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return [];
         }
 
-        this._isPermissionConstrained = false;
-        this._deniedEntityNames = [];
+        this.clearPermissionConstrainedState(configs);
         return configs;
     }
 
     /**
-     * Initializes the target property on `this` when a config is skipped before loading.
-     * Entity configs receive `[]`; `single_property` dataset configs receive `{}` only when
-     * the subclass has not already initialized the property to a default container.
+     * Clears engine-level and per-config permission-constrained markers once permission checks
+     * succeed so `_isPermissionConstrained` and `_dataMap` stay aligned.
+     */
+    private clearPermissionConstrainedState(configs: BaseEnginePropertyConfig[]): void {
+        this._isPermissionConstrained = false;
+        this._deniedEntityNames = [];
+        for (const config of configs) {
+            const entry = this._dataMap.get(config.PropertyName);
+            if (entry?.permissionDenied || entry?.readDenied) {
+                this._dataMap.set(config.PropertyName, {
+                    ...(config.Type === 'dataset' ? { datasetName: config.DatasetName } : { entityName: config.EntityName }),
+                    data: [],
+                    loadedSuccessfully: false,
+                });
+            }
+        }
+    }
+
+    /**
+     * Resets the target property on `this` when a config is skipped or marked read-denied.
+     * Clears any previously loaded dataset arrays and purges dataset item mappings for the property.
      */
     private initializeSkippedConfigProperty(config: BaseEnginePropertyConfig): void {
+        if (config.Type === 'dataset') {
+            this.clearDatasetItemMappingsForProperty(config.PropertyName);
+        }
         if (config.AddToObject === false) {
             return;
         }
         if (config.Type === 'dataset') {
-            if (
-                config.DatasetResultHandling === 'single_property' &&
-                (this as Record<string, unknown>)[config.PropertyName] == null
-            ) {
-                (this as Record<string, unknown>)[config.PropertyName] = {};
+            const loadedCodes = this._loadedDatasetItemCodes.get(config.PropertyName);
+            if (config.DatasetResultHandling === 'single_property') {
+                const existing = (this as Record<string, unknown>)[config.PropertyName];
+                if (existing == null || typeof existing !== 'object' || Array.isArray(existing)) {
+                    (this as Record<string, unknown>)[config.PropertyName] = {};
+                } else if (loadedCodes && loadedCodes.size > 0) {
+                    (this as Record<string, unknown>)[config.PropertyName] = {};
+                } else {
+                    const record = existing as Record<string, unknown>;
+                    for (const key of Object.keys(record)) {
+                        if (Array.isArray(record[key])) {
+                            record[key] = [];
+                        }
+                    }
+                }
+            } else if (loadedCodes) {
+                for (const code of loadedCodes) {
+                    (this as Record<string, unknown>)[`${config.PropertyName}_${code}`] = [];
+                }
             }
+            this._loadedDatasetItemCodes.delete(config.PropertyName);
         } else {
             (this as Record<string, unknown>)[config.PropertyName] = [];
         }
@@ -3123,6 +3207,12 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             }
         }
         return missing;
+    }
+
+    /** True when every entity of `config` is installed and, for a known `user`, readable by them. */
+    private isConfigReadable(config: BaseEnginePropertyConfig, user: UserInfo | undefined): boolean {
+        return this.findMissingEntities([config]).length === 0
+            && (!user || this.findUnreadableEntities([config], user).length === 0);
     }
 
     /** The entity names among `configs` that `user` cannot read, per current metadata. */
@@ -3290,19 +3380,28 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return;
         }
 
-        if (!this.mayCommitConfigRefresh(config.PropertyName, generation, result.Success)) {
-            this._lastLoadSingleOutcome.set(config.PropertyName, result.Success ? 'superseded' : 'failed');
+        // A newer full refresh superseded us while we awaited. When it has already committed rows,
+        // or our read failed, drop this result rather than clobber the newer one: the newer
+        // refresh owns the assignment, the observer notification, and (on failure) the retry, so
+        // bailing here leaves no observer un-notified. When our read succeeded and the newer one
+        // hasn't committed yet, ours commits and the newer one overwrites it when it lands (see
+        // mayCommitConfigRefresh).
+        const readDeniedFailure = !result.Success && !this.ContextUserCanReadConfigEntity(config.EntityName, contextUser);
+        const committedState = result.Success || readDeniedFailure;
+        if (!this.mayCommitConfigRefresh(config.PropertyName, generation, committedState)) {
+            this._lastLoadSingleOutcome.set(config.PropertyName, committedState ? 'superseded' : 'failed');
             return;
         }
 
-        if (result.Success) {
+        if (committedState) {
             this.markConfigRefreshCommitted(config.PropertyName, generation);
             const failedGen = this._configFailedGeneration.get(config.PropertyName) ?? 0;
-            const preserveFailureState = failedGen > generation;
+            const preserveFailureState = result.Success && failedGen > generation;
             if (!preserveFailureState) {
                 this._configFailedGeneration.delete(config.PropertyName);
             }
-            this.HandleSingleViewResult(config, this.applyChangesDuringRead(result, changesDuringRead), contextUser, suppressEmit, preserveFailureState);
+            const finalResult = result.Success ? this.applyChangesDuringRead(result, changesDuringRead) : result;
+            this.HandleSingleViewResult(config, finalResult, contextUser, suppressEmit, preserveFailureState);
             this._lastLoadSingleOutcome.set(config.PropertyName, 'committed');
         } else {
             if (this.ContextUserCanReadConfigEntity(config.EntityName, contextUser)) {
@@ -3420,6 +3519,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * boot can complete for a restricted role.
      */
     protected MarkConfigEmptyLoaded(config: BaseEnginePropertyConfig): void {
+        this.clearExpirationTimer(config.PropertyName);
         if (config.AddToObject !== false) {
             (this as any)[config.PropertyName] = [];
         }
@@ -3452,6 +3552,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * `EnsureLoaded()` / `Config()`.
      */
     protected MarkDatasetConfigEmptyLoaded(config: BaseEnginePropertyConfig): void {
+        this.clearExpirationTimer(config.PropertyName);
         this.initializeSkippedConfigProperty(config);
         this._dataMap.set(config.PropertyName, {
             datasetName: config.DatasetName,
@@ -3498,17 +3599,20 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 if (this._removedDynamicConfigs.has(cfg.PropertyName)) {
                     continue;
                 }
-                if (!this.mayCommitConfigRefresh(cfg.PropertyName, generations[i], succeeded)) {
-                    continue;
+                const readDeniedFailure = !succeeded && !this.ContextUserCanReadConfigEntity(cfg.EntityName, contextUser);
+                const committedState = succeeded || readDeniedFailure;
+                if (!this.mayCommitConfigRefresh(cfg.PropertyName, generations[i], committedState)) {
+                    continue; // a newer refresh of this property owns it
                 }
-                if (succeeded) {
+                if (committedState) {
                     this.markConfigRefreshCommitted(cfg.PropertyName, generations[i]);
                     const failedGen = this._configFailedGeneration.get(cfg.PropertyName) ?? 0;
-                    const preserveFailureState = failedGen > generations[i];
+                    const preserveFailureState = succeeded && failedGen > generations[i];
                     if (!preserveFailureState) {
                         this._configFailedGeneration.delete(cfg.PropertyName);
                     }
-                    this.HandleSingleViewResult(cfg, this.applyChangesDuringRead(res, changesDuringRead[i]), contextUser, false, preserveFailureState);
+                    const finalRes = succeeded ? this.applyChangesDuringRead(res, changesDuringRead[i]) : res;
+                    this.HandleSingleViewResult(cfg, finalRes, contextUser, false, preserveFailureState);
                 } else {
                     if (this.ContextUserCanReadConfigEntity(cfg.EntityName, contextUser)) {
                         this._configFailedGeneration.set(
@@ -3540,6 +3644,59 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      */
     private _datasetItemMappings: Map<string, Array<{ config: BaseEnginePropertyConfig; itemCode: string; entityName: string }>> = new Map();
 
+    /** Tracks dataset item codes populated on this engine for each dataset property. */
+    private _loadedDatasetItemCodes: Map<string, Set<string>> = new Map();
+
+    /** Per-property FIFO serialization queue for dataset item mutations. */
+    private _datasetMutationQueues: Map<string, Promise<void>> = new Map();
+
+    /** Removes all dataset item mapping entries belonging to `propertyName`. */
+    private clearDatasetItemMappingsForProperty(propertyName: string): void {
+        for (const [key, list] of this._datasetItemMappings.entries()) {
+            const filtered = list.filter(m => m.config.PropertyName !== propertyName);
+            if (filtered.length === 0) {
+                this._datasetItemMappings.delete(key);
+            } else if (filtered.length !== list.length) {
+                this._datasetItemMappings.set(key, filtered);
+            }
+        }
+    }
+
+    /** Enqueues an async dataset mutation task so updates to one property run sequentially. */
+    private enqueueDatasetPropertyMutation(propertyName: string, task: () => Promise<void>): Promise<void> {
+        const prev = this._datasetMutationQueues.get(propertyName) ?? Promise.resolve();
+        const next = prev.then(task, task);
+        const settled = next.then(
+            () => undefined,
+            () => undefined
+        );
+        this._datasetMutationQueues.set(propertyName, settled);
+        return next;
+    }
+
+    /** Reloads unique dataset configs affected by an event whose saved row is incomplete. */
+    private async reloadDatasetConfigsForEvent(
+        mappings: Array<{ config: BaseEnginePropertyConfig; itemCode: string; entityName: string }>
+    ): Promise<void> {
+        const seen = new Set<string>();
+        const reloadedProperties: string[] = [];
+        for (const mapping of mappings) {
+            const propName = mapping.config.PropertyName;
+            if (seen.has(propName) || this.isConfigReadConstrained(propName)) {
+                continue;
+            }
+            seen.add(propName);
+            await this.LoadSingleDatasetConfig(mapping.config, this._contextUser, true);
+            reloadedProperties.push(propName);
+        }
+        if (reloadedProperties.length > 0 && !this._isPermissionConstrained) {
+            await this.runAdditionalLoading(this._contextUser);
+            for (const propName of reloadedProperties) {
+                this.emitPropertyChange(propName);
+            }
+        }
+    }
+
     /**
      * Applies an immediate in-place mutation to dataset item arrays when a constituent entity is saved or deleted,
      * then invokes {@link AdditionalLoading} so derived associations (e.g. Template Content / Params) stay current.
@@ -3549,76 +3706,99 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         event: BaseEntityEvent,
     ): Promise<void> {
         const entity = event.baseEntity;
-        const savedSnapshot =
+        const saveSnapshot =
             event.type === 'save' && typeof entity?.GetAll === 'function'
                 ? entity.GetAll()
-                : undefined;
-        let mutated = false;
-        const notifiedProperties = new Set<string>();
+                : null;
+        const deleteOldValues = event.type === 'delete'
+            ? (event.payload as { OldValues?: Record<string, unknown> } | undefined)?.OldValues
+            : undefined;
 
+        const byProperty = new Map<string, Array<{ config: BaseEnginePropertyConfig; itemCode: string; entityName: string }>>();
         for (const mapping of mappings) {
-            const container = (this as Record<string, unknown>)[mapping.config.PropertyName] as Record<string, BaseEntity[]> | undefined;
-            const currentData = container?.[mapping.itemCode];
-            if (!Array.isArray(currentData)) {
-                continue;
-            }
+            const list = byProperty.get(mapping.config.PropertyName) ?? [];
+            list.push(mapping);
+            byProperty.set(mapping.config.PropertyName, list);
+        }
 
-            if (event.type === 'save') {
-                const provider = this.ProviderToUse;
-                if (!provider) continue;
-                const existsByRef = this.indexOfEntityByRefFast(currentData, entity) >= 0;
-                if (existsByRef) {
-                    if (event.saveSubType === 'create') {
-                        primaryKeyIndexDropped(currentData);
-                    }
-                } else {
-                    const cached = await this.instantiateEntityForHydration(provider, mapping.entityName, this._contextUser);
-                    if (!cached) continue;
-                    await cached.LoadFromData(savedSnapshot ?? entity.GetAll());
-
-                    const latestContainer = (this as Record<string, unknown>)[mapping.config.PropertyName] as Record<string, BaseEntity[]> | undefined;
-                    const latestData = latestContainer?.[mapping.itemCode];
-                    if (!Array.isArray(latestData)) {
+        const tasks: Array<Promise<void>> = [];
+        for (const [propName, propMappings] of byProperty.entries()) {
+            tasks.push(this.enqueueDatasetPropertyMutation(propName, async () => {
+                if (this._removedDynamicConfigs.has(propName) || this.isConfigReadConstrained(propName)) {
+                    return;
+                }
+                let mutated = false;
+                for (const mapping of propMappings) {
+                    const initialContainer = (this as Record<string, unknown>)[propName] as Record<string, BaseEntity[]> | undefined;
+                    const initialData = initialContainer?.[mapping.itemCode];
+                    if (!Array.isArray(initialData)) {
                         continue;
                     }
 
-                    const index = this.findEntityIndexByPrimaryKeys(latestData, cached);
-                    if (index >= 0) {
-                        const prev = latestData[index];
-                        latestData[index] = cached;
-                        primaryKeyIndexReplaced(latestData, index, cached, prev);
-                    } else {
-                        latestData.push(cached);
-                        primaryKeyIndexAppended(latestData, cached);
+                    if (event.type === 'save') {
+                        const provider = this.ProviderToUse;
+                        if (!provider) continue;
+                        const existsByRef = this.indexOfEntityByRefFast(initialData, entity) >= 0;
+                        if (existsByRef) {
+                            if (event.saveSubType === 'create') {
+                                primaryKeyIndexDropped(initialData);
+                            }
+                        } else {
+                            const cached = await this.instantiateEntityForHydration(provider, mapping.entityName, this._contextUser);
+                            if (!cached) continue;
+                            await cached.LoadFromData(saveSnapshot ?? entity.GetAll());
+
+                            if (this._removedDynamicConfigs.has(propName) || this.isConfigReadConstrained(propName)) {
+                                return;
+                            }
+                            const liveContainer = (this as Record<string, unknown>)[propName] as Record<string, BaseEntity[]> | undefined;
+                            const liveData = liveContainer?.[mapping.itemCode];
+                            if (!Array.isArray(liveData)) {
+                                continue;
+                            }
+                            const index = this.findEntityIndexByPrimaryKeys(liveData, cached);
+                            if (index >= 0) {
+                                const prev = liveData[index];
+                                liveData[index] = cached;
+                                primaryKeyIndexReplaced(liveData, index, cached, prev);
+                            } else {
+                                liveData.push(cached);
+                                primaryKeyIndexAppended(liveData, cached);
+                            }
+                        }
+                        mutated = true;
+                    } else if (event.type === 'delete') {
+                        const liveContainer = (this as Record<string, unknown>)[propName] as Record<string, BaseEntity[]> | undefined;
+                        const liveData = liveContainer?.[mapping.itemCode];
+                        if (!Array.isArray(liveData)) {
+                            continue;
+                        }
+                        const index = this.indexOfEntityByRefOrKey(liveData, entity, deleteOldValues);
+                        if (index >= 0) {
+                            const removed = liveData[index];
+                            liveData.splice(index, 1);
+                            primaryKeyIndexRemoved(liveData, index, removed);
+                            mutated = true;
+                        }
                     }
                 }
-                mutated = true;
-                notifiedProperties.add(mapping.config.PropertyName);
-            } else if (event.type === 'delete') {
-                const oldValues = (event.payload as { OldValues?: Record<string, unknown> } | undefined)?.OldValues;
-                const index = this.indexOfEntityByRefOrKey(currentData, entity, oldValues);
-                if (index >= 0) {
-                    const removed = currentData[index];
-                    currentData.splice(index, 1);
-                    primaryKeyIndexRemoved(currentData, index, removed);
-                    mutated = true;
-                    notifiedProperties.add(mapping.config.PropertyName);
-                }
-            }
-        }
 
-        if (mutated) {
-            await this.RebuildDerivedState(this._contextUser);
-            for (const propName of notifiedProperties) {
-                this.emitPropertyChange(propName);
-            }
+                if (mutated && !this._removedDynamicConfigs.has(propName) && !this.isConfigReadConstrained(propName)) {
+                    await this.RebuildDerivedState(this._contextUser);
+                    this.emitPropertyChange(propName);
+                }
+            }));
         }
+        await Promise.all(tasks);
     }
 
     /**
      * Handles the process of loading a single config of type 'dataset'.
+     * @param config
+     * @param contextUser
+     * @param forceDirect - When true, fetches fresh data from the provider and refreshes the dataset cache.
      */
-    protected async LoadSingleDatasetConfig(config: BaseEnginePropertyConfig, contextUser: UserInfo, bypassCache: boolean = false): Promise<void> {
+    protected async LoadSingleDatasetConfig(config: BaseEnginePropertyConfig, contextUser: UserInfo, forceDirect: boolean = false): Promise<void> {
         if (this._removedDynamicConfigs.has(config.PropertyName)) {
             this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
             return;
@@ -3626,7 +3806,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         const generation = this.beginConfigRefresh(config.PropertyName);
         const p = this.ProviderToUse;
         let result: DatasetResultType;
-        if (bypassCache) {
+        if (forceDirect) {
             result = await p.GetDatasetByName(config.DatasetName, config.DatasetItemFilters, contextUser, undefined, true);
             if (result?.Success) {
                 await p.CacheDataset(config.DatasetName, config.DatasetItemFilters, result);
@@ -3634,15 +3814,17 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         } else {
             result = await p.GetAndCacheDatasetByName(config.DatasetName, config.DatasetItemFilters, contextUser);
         }
+
         if (this._removedDynamicConfigs.has(config.PropertyName)) {
             this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
             return;
         }
-        if (!this.mayCommitConfigRefresh(config.PropertyName, generation, Boolean(result?.Success))) {
-            this._lastLoadSingleOutcome.set(config.PropertyName, result?.Success ? 'superseded' : 'failed');
-            return;
-        }
+
         if (!result) {
+            if (!this.mayCommitConfigRefresh(config.PropertyName, generation, false)) {
+                this._lastLoadSingleOutcome.set(config.PropertyName, 'failed');
+                return;
+            }
             const errorMsg = `GetAndCacheDatasetByName("${config.DatasetName}") returned undefined/null — provider: ${p?.constructor?.name}`;
             LogError(`LoadSingleDatasetConfig: ${errorMsg}`);
             this._dataMap.set(config.PropertyName, {
@@ -3654,8 +3836,15 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             this._lastLoadSingleOutcome.set(config.PropertyName, 'failed');
             return;
         }
+
         if (!result.Success) {
-            if (this.IsDatasetReadDenied(config, result, contextUser)) {
+            const readDenied = this.IsDatasetReadDenied(config, result, contextUser);
+            if (!this.mayCommitConfigRefresh(config.PropertyName, generation, readDenied)) {
+                this._lastLoadSingleOutcome.set(config.PropertyName, readDenied ? 'superseded' : 'failed');
+                return;
+            }
+            if (readDenied) {
+                this.markConfigRefreshCommitted(config.PropertyName, generation);
                 this.MarkDatasetConfigEmptyLoaded(config);
                 this._lastLoadSingleOutcome.set(config.PropertyName, 'committed');
                 LogWarning(
@@ -3675,63 +3864,85 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             this._lastLoadSingleOutcome.set(config.PropertyName, 'failed');
             return;
         }
-        if (result.Success) {
-            if (config.AddToObject !== false) {
-                if (config.DatasetResultHandling === 'single_property') {
-                    const singleObject: Record<string, BaseEntity[]> = {};
-                    const newMappings: Array<{ normName: string; mapping: { config: BaseEnginePropertyConfig; itemCode: string; entityName: string } }> = [];
-                    await Promise.all(result.Results.map(async (item) => {
-                        const entities = await Promise.all(item.Results.map(async (entityData) => {
-                            const entity: BaseEntity = await this.instantiateEntityForHydration(p, item.EntityName, contextUser);
-                            await entity.LoadFromData(entityData);
-                            return entity;
-                        }));
-                        singleObject[item.Code] = entities;
 
-                        if (item.EntityName && item.Code) {
-                            newMappings.push({
-                                normName: item.EntityName.trim().toLowerCase(),
-                                mapping: { config, itemCode: item.Code, entityName: item.EntityName },
-                            });
-                        }
+        if (!this.mayCommitConfigRefresh(config.PropertyName, generation, true)) {
+            this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
+            return;
+        }
+
+        if (config.AddToObject !== false) {
+            if (config.DatasetResultHandling === 'single_property') {
+                const singleObject: Record<string, BaseEntity[]> = {};
+                const newMappings: Array<{ normName: string; entry: { config: BaseEnginePropertyConfig; itemCode: string; entityName: string } }> = [];
+                const seenMappingKeys = new Set<string>();
+                const loadedCodes = new Set<string>();
+
+                await Promise.all(result.Results.map(async (item) => {
+                    const entities = await Promise.all(item.Results.map(async (entityData) => {
+                        const entity: BaseEntity = await this.instantiateEntityForHydration(p, item.EntityName, contextUser);
+                        await entity.LoadFromData(entityData);
+                        return entity;
                     }));
-
-                    if (
-                        this._removedDynamicConfigs.has(config.PropertyName) ||
-                        !this.mayCommitConfigRefresh(config.PropertyName, generation, true)
-                    ) {
-                        this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
-                        return;
+                    singleObject[item.Code] = entities;
+                    if (item.Code) {
+                        loadedCodes.add(item.Code);
                     }
 
-                    for (const [key, list] of this._datasetItemMappings.entries()) {
-                        const filtered = list.filter(m => m.config.PropertyName !== config.PropertyName);
-                        if (filtered.length === 0) {
-                            this._datasetItemMappings.delete(key);
-                        } else if (filtered.length !== list.length) {
-                            this._datasetItemMappings.set(key, filtered);
+                    if (item.EntityName && item.Code) {
+                        const normName = item.EntityName.trim().toLowerCase();
+                        const dedupeKey = `${normName}|${config.PropertyName}|${item.Code}`;
+                        if (!seenMappingKeys.has(dedupeKey)) {
+                            seenMappingKeys.add(dedupeKey);
+                            newMappings.push({ normName, entry: { config, itemCode: item.Code, entityName: item.EntityName } });
                         }
                     }
-                    for (const { normName, mapping } of newMappings) {
-                        const existing = this._datasetItemMappings.get(normName) ?? [];
-                        existing.push(mapping);
-                        this._datasetItemMappings.set(normName, existing);
-                    }
-                    (this as Record<string, unknown>)[config.PropertyName] = singleObject;
-                }
-                else {
-                    for (const item of result.Results) {
-                        (this as Record<string, unknown>)[`${config.PropertyName}_${item.Code}`] = item.Results;
-                    }
-                }
-            }
-            this.markConfigRefreshCommitted(config.PropertyName, generation);
-            this._dataMap.set(config.PropertyName, { datasetName: config.DatasetName, data: result.Results, loadedSuccessfully: true });
-            this._lastLoadSingleOutcome.set(config.PropertyName, 'committed');
+                }));
 
-            if (config.Expiration) {
-                this.setExpirationTimer(config.PropertyName, config.Expiration);
+                if (
+                    this._removedDynamicConfigs.has(config.PropertyName) ||
+                    !this.mayCommitConfigRefresh(config.PropertyName, generation, true)
+                ) {
+                    this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
+                    return;
+                }
+
+                // Atomically swap mappings and property container once hydration completes.
+                this.markConfigRefreshCommitted(config.PropertyName, generation);
+                this.clearDatasetItemMappingsForProperty(config.PropertyName);
+                for (const { normName, entry } of newMappings) {
+                    const existing = this._datasetItemMappings.get(normName) ?? [];
+                    existing.push(entry);
+                    this._datasetItemMappings.set(normName, existing);
+                }
+                this._loadedDatasetItemCodes.set(config.PropertyName, loadedCodes);
+                (this as Record<string, unknown>)[config.PropertyName] = singleObject;
+            } else {
+                if (
+                    this._removedDynamicConfigs.has(config.PropertyName) ||
+                    !this.mayCommitConfigRefresh(config.PropertyName, generation, true)
+                ) {
+                    this._lastLoadSingleOutcome.set(config.PropertyName, 'superseded');
+                    return;
+                }
+                this.markConfigRefreshCommitted(config.PropertyName, generation);
+                const loadedCodes = new Set<string>();
+                for (const item of result.Results) {
+                    if (item.Code) {
+                        loadedCodes.add(item.Code);
+                    }
+                    (this as Record<string, unknown>)[`${config.PropertyName}_${item.Code}`] = item.Results;
+                }
+                this._loadedDatasetItemCodes.set(config.PropertyName, loadedCodes);
             }
+        } else {
+            this.markConfigRefreshCommitted(config.PropertyName, generation);
+        }
+
+        this._dataMap.set(config.PropertyName, { datasetName: config.DatasetName, data: result.Results, loadedSuccessfully: true });
+        this._lastLoadSingleOutcome.set(config.PropertyName, 'committed');
+
+        if (config.Expiration && !this.isConfigReadConstrained(config.PropertyName)) {
+            this.setExpirationTimer(config.PropertyName, config.Expiration);
         }
     }
 
@@ -4456,8 +4667,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     private getHeldRowsForDelta(
         config: BaseEnginePropertyConfig
     ): Array<BaseEntity | Record<string, CacheRowValue>> | null {
+        if (this._isPermissionConstrained) {
+            return null;
+        }
         const entry = this._dataMap.get(config.PropertyName);
-        if (entry && entry.loadedSuccessfully === false) {
+        if (entry && (entry.loadedSuccessfully === false || entry.readDenied || entry.permissionDenied)) {
             return null;
         }
         if (entry?.loadedSuccessfully && Array.isArray(entry.data)) {
@@ -4663,9 +4877,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         keys: Map<string, CompositeKey> | null = null
     ): Promise<Error | null> {
         try {
-            if (this._removedDynamicConfigs.has(config.PropertyName)) {
+            if (this._removedDynamicConfigs.has(config.PropertyName) || this.isConfigReadConstrained(config.PropertyName)) {
                 return null;
             }
+            // Either path changes the property, so the derived state has to be rebuilt too —
+            // and neither may emit on its own, or a subscriber wakes between the new
+            // rows and the rebuild and reads derived state still pointing at the instances
+            // this reload discarded.
             const refetched = keys !== null && keys.size > 0 && this.canRefetchRowsByKey(config, keys)
                 ? await this.RefetchConfigRowsByKey(config, Array.from(keys.values()))
                 : false;
@@ -4709,8 +4927,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         if (this.isConfigReadInFlight(config.PropertyName)) {
             return false;
         }
+        if (this._isPermissionConstrained) {
+            return false;
+        }
         const entry = this._dataMap.get(config.PropertyName);
-        if (!entry?.loadedSuccessfully || !Array.isArray(entry.data)) {
+        if (!entry?.loadedSuccessfully || entry.readDenied || entry.permissionDenied || !Array.isArray(entry.data)) {
             return false;
         }
         const entityInfo = this.ProviderToUse?.EntityByName?.(config.EntityName);
@@ -4944,6 +5165,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
         try {
             const statuses = await provider.GetRunViewsDatabaseStatus(configs.map(c => this.BuildRunViewParamsForConfig(c)), this._contextUser);
+            if (this._isPermissionConstrained) {
+                return result;
+            }
             const stale = this.staleConfigs(configs, statuses, result);
             await this.reloadStaleConfigs(stale, result);
         } catch (e) {
@@ -5016,6 +5240,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     private staleConfigs(configs: BaseEnginePropertyConfig[], statuses: RunViewDatabaseStatus[], result: EngineSweepResult): BaseEnginePropertyConfig[] {
         const stale: BaseEnginePropertyConfig[] = [];
         configs.forEach((config, i) => {
+            if (this.isConfigReadConstrained(config.PropertyName)) {
+                return;
+            }
             const status = statuses[i];
             if (!status?.Success) {
                 result.Errors.push(`${config.PropertyName}: ${status?.ErrorMessage ?? 'no status returned'}`);
@@ -5050,8 +5277,11 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * and one without is a real difference.
      */
     private heldRowsMatchDatabase(config: BaseEnginePropertyConfig, status: RunViewDatabaseStatus): boolean {
+        if (this._isPermissionConstrained) {
+            return true;
+        }
         const entry = this._dataMap.get(config.PropertyName);
-        if (!entry) {
+        if (!entry || entry.readDenied || entry.permissionDenied) {
             return true;
         }
         const rows = Array.isArray(entry.data) ? entry.data : [];
@@ -5075,13 +5305,22 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     /** Reloads each stale config from the database, stores it once, then rebuilds derived state. */
     private async reloadStaleConfigs(stale: BaseEnginePropertyConfig[], result: EngineSweepResult): Promise<void> {
         const reloadedConfigs: BaseEnginePropertyConfig[] = [];
+        let emptiedByDenial = false;
         for (const config of stale) {
+            if (this.isConfigReadConstrained(config.PropertyName)) {
+                continue;
+            }
             this._lastLoadSingleOutcome.delete(config.PropertyName);
             await this.LoadSingleConfig(config, this._contextUser, true, /*suppressEmit*/ true);
+            const entry = this._dataMap.get(config.PropertyName);
+            if (this._isPermissionConstrained || entry?.readDenied || entry?.permissionDenied) {
+                emptiedByDenial = true;
+                continue;
+            }
             const outcome = this._lastLoadSingleOutcome.get(config.PropertyName);
             const committed = outcome !== undefined
                 ? outcome === 'committed'
-                : this._dataMap.get(config.PropertyName)?.loadedSuccessfully === true;
+                : entry?.loadedSuccessfully === true;
             if (!committed) {
                 if (outcome !== 'superseded') {
                     result.Errors.push(`${config.PropertyName}: reload failed`);
@@ -5092,10 +5331,13 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             result.Reloaded.push(config.PropertyName);
             reloadedConfigs.push(config);
         }
-        if (result.Reloaded.length === 0) {
+        if (result.Reloaded.length === 0 && !emptiedByDenial) {
             return;
         }
         await this.RebuildDerivedState(this._contextUser);
+        if (this._isPermissionConstrained) {
+            return;
+        }
         for (const config of reloadedConfigs) {
             const currentData = this._dataMap.get(config.PropertyName)?.data;
             if (Array.isArray(currentData)) {
@@ -5112,8 +5354,9 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      */
     private async storeConfigRows(config: BaseEnginePropertyConfig): Promise<void> {
         const cache = LocalCacheManager.Instance;
-        const rows = this._dataMap.get(config.PropertyName)?.data;
-        if (!cache.IsInitialized || !Array.isArray(rows)) {
+        const entry = this._dataMap.get(config.PropertyName);
+        const rows = entry?.data;
+        if (!cache.IsInitialized || this._isPermissionConstrained || !entry || entry.readDenied || entry.permissionDenied || !Array.isArray(rows)) {
             return;
         }
         const refreshGen = this._configRefreshGeneration.get(config.PropertyName) ?? 0;
@@ -5294,23 +5537,36 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      * Synchronizes running expiration timers with active metadata and dynamic configs, pruning
      * orphaned timers and re-arming any whose expiration interval changed.
      */
+    /** True when the config property is marked read-denied or was skipped by the permission check. */
+    private isConfigReadConstrained(propertyName: string): boolean {
+        const entry = this._dataMap.get(propertyName);
+        return Boolean(entry?.permissionDenied || entry?.readDenied);
+    }
+
+    /** Clears and removes any active expiration timer for `propertyName`. */
+    private clearExpirationTimer(propertyName: string): void {
+        if (this._expirationTimers.has(propertyName)) {
+            clearTimeout(this._expirationTimers.get(propertyName));
+            this._expirationTimers.delete(propertyName);
+        }
+    }
+
     private reconcileExpirationTimers(): void {
         const activeExpirations = new Map<string, number>();
         for (const c of this._metadataConfigs) {
-            if (c.Expiration && c.Expiration > 0) {
+            if (c.Expiration && c.Expiration > 0 && !this.isConfigReadConstrained(c.PropertyName)) {
                 activeExpirations.set(c.PropertyName, c.Expiration);
             }
         }
         for (const c of this._dynamicConfigs.values()) {
-            if (c.Expiration && c.Expiration > 0 && !activeExpirations.has(c.PropertyName)) {
+            if (c.Expiration && c.Expiration > 0 && !this.isConfigReadConstrained(c.PropertyName) && !activeExpirations.has(c.PropertyName)) {
                 activeExpirations.set(c.PropertyName, c.Expiration);
             }
         }
 
-        for (const [propName, timer] of Array.from(this._expirationTimers.entries())) {
+        for (const [propName] of Array.from(this._expirationTimers.entries())) {
             if (!activeExpirations.has(propName)) {
-                clearTimeout(timer);
-                this._expirationTimers.delete(propName);
+                this.clearExpirationTimer(propName);
                 this._expirationDurations.delete(propName);
             }
         }
@@ -5334,6 +5590,12 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
      *                decided what happens next.
      */
     private async runExpirationRefresh(propertyName: string, expiration: number, timer: number): Promise<void> {
+        if (this.isConfigReadConstrained(propertyName)) {
+            if (this._expirationTimers.get(propertyName) === timer) {
+                this._expirationTimers.delete(propertyName);
+            }
+            return;
+        }
         try {
             await this.RefreshItem(propertyName);
         } catch (e) {
@@ -5343,7 +5605,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
             return;
         }
         const config = this._metadataConfigs.find(c => c.PropertyName === propertyName) || this._dynamicConfigs.get(propertyName);
-        if (config?.Expiration) {
+        if (config?.Expiration && !this.isConfigReadConstrained(propertyName)) {
             this.setExpirationTimer(propertyName, config.Expiration);
         } else {
             this._expirationTimers.delete(propertyName);
@@ -5406,13 +5668,21 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     /**
      * Refreshes a specific item, rebuilding derived state before notifying subscribers.
      *
+     * A property whose own entity the user cannot read is left empty without a read. One that was
+     * skipped only because of another property is loaded.
+     *
      * @param propertyName - The name of the property to refresh
      * @param bypassCache - When `true`, forces a server/database read instead of consulting `LocalCacheManager`
      */
-    public async RefreshItem(propertyName: string, bypassCache?: boolean): Promise<void> {
+    public async RefreshItem(propertyName: string, forceDirect?: boolean): Promise<void> {
+        if (this.isConfigReadConstrained(propertyName) && !this._dataMap.get(propertyName)?.skippedForOtherConfig) {
+            return;
+        }
         const config = this._metadataConfigs.find(c => c.PropertyName === propertyName) || this._dynamicConfigs.get(propertyName);
         if (config) {
-            await this.LoadSingleConfig(config, this._contextUser, /*bypassCache*/ bypassCache ?? !!config.Expiration, /*suppressEmit*/ true);
+            // A config with an Expiration exists to pick up changes made outside this process, which
+            // the local cache never hears about — so its timed refresh must read the database.
+            await this.LoadSingleConfig(config, this._contextUser, forceDirect ?? !!config.Expiration, /*suppressEmit*/ true);
             if (this._removedDynamicConfigs.has(config.PropertyName)) {
                 return;
             }
@@ -5426,7 +5696,8 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
     }
 
     /**
-     * Refreshes all static and dynamic configs without promoting dynamic configs into `_metadataConfigs`.
+     * Refreshes all static and dynamic configs without promoting dynamic configs into `_metadataConfigs`,
+     * then rebuilds derived state from them.
      */
     public async RefreshAllItems(): Promise<void> {
         await RLSSessionContext.Instance.RunWithUser(this._contextUser ?? null, async () => {
