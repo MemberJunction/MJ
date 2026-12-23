@@ -472,14 +472,17 @@ Key contracts:
   MJ monorepo root. Independent apps within the same level execute concurrently up to
   `--concurrency <N>` (default `4`), subject to resource isolation: `ui-regression` steps are always
   serialized across layers (because `docker/regression/docker-compose.test.yml` uses fixed project
-  `mj-regression` and host ports `11433`, `14000`, `4200`); `app-install` steps are always serialized
-  on a dedicated host-root mutex **in addition to** the DB lock so concurrent siblings on distinct
-  databases never mutate host `package.json`, lockfile, `mj.config.cjs`, or `angular.json`
-  simultaneously; and DB-mutating steps (`migrate`, `sync-push`, `codegen`, `app-install`,
+  `mj-regression` and host ports `11433`, `14000`, `4200`); host-root-writing provisioning steps
+  (`sync-push`, `codegen`, `rls-reconcile`, `app-install`) are always serialized on a dedicated
+  host-root mutex **in addition to** the DB lock (acquired DB-outer, HostRoot-inner to keep lock
+  ordering strictly acyclic) so concurrent siblings on distinct databases never mutate host
+  `package.json`, lockfile, `mj.config.cjs`, `angular.json`, generated/synced artifacts, or RLS
+  state simultaneously; and DB-mutating steps (`migrate`, `sync-push`, `codegen`, `app-install`,
   `rls-reconcile`, `world-seed`, `integration-tests`, `benchmark`) serialize per effective
   `(DB_PLATFORM, host, port, DB_DATABASE)` target (inheriting process env, treating unknown
-  databases as conflicting with same-platform DB steps, and running truly in parallel when each
-  concurrent layer is configured with its own `DbDatabase` / `DB_DATABASE`). A strict level
+  databases as conflicting with same-platform DB steps, while `migrate`, `world-seed`,
+  `integration-tests`, and `benchmark` run truly in parallel when each concurrent layer is
+  configured with its own `DbDatabase` / `DB_DATABASE`). A strict level
   barrier composes and persists the upstream `world-manifest.json` after every passing level (using a
   run-scoped temp file when `--manifest-out` is omitted), refuses to delete or overwrite any input
   manifest path, deletes any stale `--manifest-out` at the start of a live run, and composes each

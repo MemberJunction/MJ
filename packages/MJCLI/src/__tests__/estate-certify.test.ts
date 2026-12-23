@@ -4040,4 +4040,124 @@ describe('mj test estate-certify planner and runner', () => {
       { Args: ['status', '--porcelain', '--untracked-files=all'], Cwd: repoDir },
     ]);
   });
+
+  it('C4 F-1: serializes all host-root-writing steps (sync-push, codegen, rls-reconcile, app-install) combined across IsolateLayerDatabases siblings while integration-tests run in parallel', async () => {
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: TEST_SHA_A,
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      IsolateLayerDatabases: true,
+      Dag: {
+        SchemaVersion: 1,
+        IsolateLayerDatabases: true,
+        Layers: [
+          {
+            AppSlug: 'app-alpha',
+            Layer: 1,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/app-alpha',
+            MigrationsDir: './migrations',
+            MetadataDir: './metadata',
+            TestMetadataDirs: ['./test-meta'],
+            SuiteNames: ['alpha-it'],
+          },
+          {
+            AppSlug: 'app-beta',
+            Layer: 1,
+            DependsOn: [],
+            Repo: 'https://github.com/MemberJunction/app-beta',
+            MigrationsDir: './migrations',
+            MetadataDir: './metadata',
+            SuiteNames: ['beta-it'],
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-23T00:00:00.000Z',
+    });
+
+    const alphaDb = plan.Layers.find((l) => l.AppSlug === 'app-alpha')!.Steps[0].Env.DB_DATABASE;
+    const betaDb = plan.Layers.find((l) => l.AppSlug === 'app-beta')!.Steps[0].Env.DB_DATABASE;
+    expect(alphaDb).toBeTruthy();
+    expect(betaDb).toBeTruthy();
+    expect(alphaDb).not.toBe(betaDb);
+
+    const hostWritingKinds = new Set(['sync-push', 'codegen', 'rls-reconcile', 'app-install']);
+    let hostInFlight = 0;
+    let maxHostInFlight = 0;
+    const seenHostKinds = new Set<string>();
+    const hostKindsByApp = new Map<string, Set<string>>();
+
+    let migrateInFlight = 0;
+    let maxMigrateInFlight = 0;
+    const migrateArrived = new Set<string>();
+    let releaseMigrateBarrier!: () => void;
+    const migrateBarrier = new Promise<void>((r) => {
+      releaseMigrateBarrier = r;
+    });
+
+    let itInFlight = 0;
+    let maxItInFlight = 0;
+    const itArrived = new Set<string>();
+    let releaseItBarrier!: () => void;
+    const itBarrier = new Promise<void>((r) => {
+      releaseItBarrier = r;
+    });
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      BaseEnv: {},
+      StepRunner: async (step) => {
+        if (step.Kind === 'migrate') {
+          migrateInFlight += 1;
+          maxMigrateInFlight = Math.max(maxMigrateInFlight, migrateInFlight);
+          migrateArrived.add(step.AppSlug);
+          if (migrateArrived.size === 2) {
+            releaseMigrateBarrier();
+          }
+          await Promise.race([
+            migrateBarrier,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Isolated migrate steps did not run concurrently!')), 2_000),
+            ),
+          ]);
+          migrateInFlight -= 1;
+        } else if (hostWritingKinds.has(step.Kind)) {
+          hostInFlight += 1;
+          maxHostInFlight = Math.max(maxHostInFlight, hostInFlight);
+          seenHostKinds.add(step.Kind);
+          const appKinds = hostKindsByApp.get(step.AppSlug) ?? new Set<string>();
+          appKinds.add(step.Kind);
+          hostKindsByApp.set(step.AppSlug, appKinds);
+          await new Promise((r) => setTimeout(r, 25));
+          hostInFlight -= 1;
+        } else if (step.Kind === 'integration-tests') {
+          itInFlight += 1;
+          maxItInFlight = Math.max(maxItInFlight, itInFlight);
+          itArrived.add(step.AppSlug);
+          if (itArrived.size === 2) {
+            releaseItBarrier();
+          }
+          await Promise.race([
+            itBarrier,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Isolated integration-tests steps did not run concurrently!')), 2_000),
+            ),
+          ]);
+          itInFlight -= 1;
+        }
+        return { Status: 'passed', DurationMs: 25 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(seenHostKinds).toEqual(hostWritingKinds);
+    expect(hostKindsByApp.get('app-alpha')).toEqual(hostWritingKinds);
+    expect(hostKindsByApp.get('app-beta')).toEqual(hostWritingKinds);
+    expect(maxHostInFlight).toBe(1);
+    expect(maxMigrateInFlight).toBe(2);
+    expect(maxItInFlight).toBe(2);
+  });
 });

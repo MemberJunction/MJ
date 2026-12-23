@@ -38,6 +38,7 @@ import type {
   EstateLayerReceipt,
   EstatePlannedLayer,
   EstatePlannedStep,
+  EstateStepKind,
   EstateStepResult,
 } from './types.js';
 
@@ -681,6 +682,13 @@ function createResourceLocks(baseEnv: NodeJS.ProcessEnv): ResourceLocks {
   };
 }
 
+const HOST_ROOT_WRITING_STEP_KINDS: ReadonlySet<EstateStepKind> = new Set<EstateStepKind>([
+  'sync-push',
+  'codegen',
+  'rls-reconcile',
+  'app-install',
+]);
+
 function runWithResourceLock<T>(
   step: EstatePlannedStep,
   locks: ResourceLocks,
@@ -691,9 +699,11 @@ function runWithResourceLock<T>(
     return locks.UiRegression.Run(fn);
   }
   const dbKey = resolveDbLockKey(step, locks.BaseEnv);
-  if (step.Kind === 'app-install') {
-    // Serialize every app-install on a dedicated host-root mutex IN ADDITION to the DB lock
-    // so concurrent siblings on distinct DBs never mutate host package.json/lockfile/mj.config.cjs/angular.json simultaneously.
+  if (HOST_ROOT_WRITING_STEP_KINDS.has(step.Kind)) {
+    // Serialize every host-root-writing provisioning step (`sync-push`, `codegen`, `rls-reconcile`, `app-install`)
+    // on a dedicated host-root mutex IN ADDITION to the DB lock so concurrent siblings on distinct DBs never
+    // mutate host files (`package.json`, lockfile, `mj.config.cjs`, `angular.json`, generated/synced artifacts,
+    // or RLS state) simultaneously.
     // Always acquire DB outer and HostRoot inner so lock order stays strictly acyclic and avoids head-of-line blocking.
     return locks.Db.Run(dbKey, () => locks.HostRoot.Run(fn));
   }
@@ -972,13 +982,16 @@ async function composeLevelManifestBarrier(
  * - `ui-regression` steps are always serialized across layers because
  *   `docker/regression/docker-compose.test.yml` uses the fixed project name `mj-regression`
  *   and fixed host ports `11433`, `14000`, and `4200`.
- * - `app-install` steps are always serialized on a dedicated host-root mutex IN ADDITION to the
- *   per-DB lock so concurrent same-level layers on distinct databases never mutate host
- *   `package.json`, lockfile, `mj.config.cjs`, or `angular.json` simultaneously.
+ * - Host-root-writing provisioning steps (`sync-push`, `codegen`, `rls-reconcile`, `app-install`)
+ *   are always serialized on a dedicated host-root mutex IN ADDITION to the per-DB lock
+ *   (DB outer, HostRoot inner) so concurrent same-level layers on distinct databases never mutate
+ *   host `package.json`, lockfile, `mj.config.cjs`, `angular.json`, generated/synced artifacts, or
+ *   RLS state simultaneously.
  * - DB-mutating steps (`migrate`, `sync-push`, `codegen`, `app-install`, `rls-reconcile`,
  *   `world-seed`, `integration-tests`, `benchmark`) serialize per
- *   `(DB_PLATFORM, host, port, DB_DATABASE)` target; concurrent same-level layers execute in
- *   parallel when configured with distinct `DbDatabase` / `DB_DATABASE` targets.
+ *   `(DB_PLATFORM, host, port, DB_DATABASE)` target; `migrate`, `world-seed`,
+ *   `integration-tests`, and `benchmark` run in parallel across concurrent same-level layers
+ *   configured with distinct `DbDatabase` / `DB_DATABASE` targets.
  *
  * Manifest invariant:
  * - Always writes the composed upstream manifest to a real file (using a run-scoped temp path
