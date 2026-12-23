@@ -514,4 +514,147 @@ describe('DeliveryExecution leases', () => {
         expect(Consumer.Count('Complete')).toBe(1);
         expect(Consumer.Count('Release')).toBe(0);
     });
+
+    it('does not arm a dangling horizon timer when an in-flight ExtendLease resolves Held after Run exited with LeaseLost', async () => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const { Execution, Consumer, Logger } = setup(
+            async (_message, context) => {
+                await aborted(context);
+                return Outcome.Complete();
+            },
+            { HeartbeatMode: 'Auto', LeaseSeconds: 30 },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        const run = Execution.Run();
+        // Auto heartbeat starts at 10 s and stalls; horizon (60 s + 5 s grace) fires at 65 s.
+        await vi.advanceTimersByTimeAsync(66_000);
+        expect(await run).toEqual({ Kind: 'LeaseLost', DeliveryID: 'd1' });
+        expect(vi.getTimerCount()).toBe(0);
+
+        // Stalled ExtendLease finally resolves Held after the execution has terminated.
+        extension.Resolve('Held');
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(vi.getTimerCount()).toBe(0);
+
+        // Advancing time must not trigger a second horizon warning on the terminated execution.
+        await vi.advanceTimersByTimeAsync(60_000);
+        const horizonWarnings = Logger.Entries.filter((entry) => entry.Message.includes('Lease horizon passed'));
+        expect(horizonWarnings).toHaveLength(1);
+    });
+
+    it('does not re-arm the horizon timer when a late Held arrives after leaseLost while the handler is still running', async () => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const gate = CreateDeferred<WorkOutcome>();
+        let heartbeatPromise: Promise<boolean> | null = null;
+        const { Execution, Consumer } = setup(
+            async (_message, context) => {
+                heartbeatPromise = context.Heartbeat();
+                return gate.Promise;
+            },
+            { HeartbeatMode: 'Manual', LeaseSeconds: 30 },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        const run = Execution.Run();
+        await vi.advanceTimersByTimeAsync(66_000);
+        expect(vi.getTimerCount()).toBe(0);
+
+        extension.Resolve('Held');
+        expect(await heartbeatPromise).toBe(false);
+        expect(vi.getTimerCount()).toBe(0);
+
+        gate.Resolve(Outcome.Complete());
+        expect(await run).toEqual({ Kind: 'LeaseLost', DeliveryID: 'd1' });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not leak a cancelDrainTimer when an in-flight ExtendLease resolves Cancelled after the handler returned', async () => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const { Execution, Consumer } = setup(
+            async (_message, context) => {
+                void context.Heartbeat();
+                return Outcome.Complete();
+            },
+            { HeartbeatMode: 'Manual' },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        Consumer.AcknowledgeCancelStatus = 'Discarded';
+        const run = Execution.Run();
+        await vi.advanceTimersByTimeAsync(0);
+        extension.Resolve('Cancelled');
+        expect(await run).toEqual({ Kind: 'Settled', DeliveryID: 'd1', Status: 'Discarded' });
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('refuses a Heartbeat call made after the handler has returned', async () => {
+        const contexts: WorkContext[] = [];
+        const { Execution, Consumer } = setup(
+            async (_message, context) => {
+                contexts.push(context);
+                return Outcome.Complete();
+            },
+            { HeartbeatMode: 'Manual' },
+        );
+        await Execution.Run();
+        expect(await contexts[0].Heartbeat()).toBe(false);
+        expect(Consumer.Count('ExtendLease')).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it.each<LeaseExtension>(['Cancelled', 'Lost'])('ignores a late %s that arrives after the lease horizon has passed', async (status) => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const gate = CreateDeferred<WorkOutcome>();
+        let heartbeat: Promise<boolean> | null = null;
+        const { Execution, Consumer, Logger } = setup(
+            async (_message, context) => {
+                heartbeat = context.Heartbeat();
+                return gate.Promise;
+            },
+            { HeartbeatMode: 'Manual', LeaseSeconds: 30 },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        const run = Execution.Run();
+        await vi.advanceTimersByTimeAsync(66_000);
+        const warnings = Logger.Entries.length;
+
+        extension.Resolve(status);
+        expect(await heartbeat).toBe(false);
+        expect(Logger.Entries).toHaveLength(warnings);
+        expect(vi.getTimerCount()).toBe(0);
+
+        gate.Resolve(Outcome.Complete());
+        expect(await run).toEqual({ Kind: 'LeaseLost', DeliveryID: 'd1' });
+        expect(Consumer.Count('AcknowledgeCancel')).toBe(0);
+    });
+
+    it('computes the renewed lease horizon from when ExtendLease started rather than when it resolved', async () => {
+        const extension = CreateDeferred<LeaseExtension>();
+        const contexts: WorkContext[] = [];
+        const gate = CreateDeferred<WorkOutcome>();
+        const { Execution, Consumer } = setup(
+            async (_message, context) => {
+                contexts.push(context);
+                return gate.Promise;
+            },
+            { HeartbeatMode: 'Manual', LeaseSeconds: 30 },
+            MakeDelivery('d1'),
+            { LeaseExpiryGraceMs: 5_000 },
+        );
+        Consumer.ExtendLeaseImpl = () => extension.Promise;
+        const run = Execution.Run();
+
+        // Start ExtendLease at t = 10 s, resolve Held 15 s later at t = 25 s.
+        await vi.advanceTimersByTimeAsync(10_000);
+        const hb = contexts[0].Heartbeat();
+        await vi.advanceTimersByTimeAsync(15_000);
+        extension.Resolve('Held');
+        expect(await hb).toBe(true);
+
+        // Conservative horizon is 10 s + 30 s = 40 s (+ 5 s grace = 45 s), not 25 s + 30 s + 5 s = 60 s.
+        await vi.advanceTimersByTimeAsync(21_000); // t = 46 s
+        expect(contexts[0].Signal.aborted).toBe(true);
+        expect(String(contexts[0].Signal.reason)).toBe('LeaseLost');
+        gate.Resolve(Outcome.Complete());
+        expect(await run).toEqual({ Kind: 'LeaseLost', DeliveryID: 'd1' });
+    });
 });
