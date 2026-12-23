@@ -217,15 +217,21 @@ export interface MJPivotDisplayKeys {
   'cellVisualization': true;
   'collapsedColumnKeys': true;
   'collapsedRowKeys': true;
+  'colorByColumn': true;
+  'colorScale': true;
   'columnFields': true;
+  'columnRules': true;
   'compactCardMode': true;
   'dateBuckets': true;
   'drilldownSplitSize': true;
   'drilldownTabs': true;
+  'iconPosition': true;
+  'iconSet': true;
   'rowFields': true;
   'showGrandTotals': true;
   'showSubtotals': true;
   'sortDirection': true;
+  'valueRanges': true;
   'values': true;
 }
 

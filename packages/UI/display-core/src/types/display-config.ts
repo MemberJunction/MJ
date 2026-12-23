@@ -287,6 +287,63 @@ export interface PivotViewValueConfigSpec {
 /** Canonical conditional cell visualization mode in Pivot tables. */
 export type PivotCellVisualization = 'none' | 'heatmap' | 'databars';
 
+/** Semantic color tone token for Pivot conditional formatting (mapped to `--mj-*` tokens in L1 CSS). */
+export type PivotSemanticTone =
+  | 'brand'
+  | 'info'
+  | 'success'
+  | 'warning'
+  | 'danger'
+  | 'neutral'
+  | 'accent-1'
+  | 'accent-2'
+  | 'accent-3'
+  | 'accent-4'
+  | 'accent-5';
+
+/** Built-in semantic color scale preset for Pivot heatmaps and data bars. */
+export type PivotColorScalePreset =
+  | 'brand'
+  | 'traffic-light'
+  | 'traffic-light-reverse'
+  | 'warm-heat'
+  | 'cool-blue'
+  | 'diverging'
+  | 'distinct-columns';
+
+/** Built-in icon set preset rendered alongside Pivot cell values. */
+export type PivotIconSetPreset = 'none' | 'arrows' | 'dots' | 'stars' | 'medals' | 'check-warn-x';
+
+/** Horizontal placement of conditional formatting icons within a Pivot cell. */
+export type PivotIconPosition = 'start' | 'end';
+
+/** Evaluation basis for numeric Pivot value-range rules. */
+export type PivotRangeBasis = 'value' | 'percent';
+
+/** Visual target for a Pivot value-range rule. */
+export type PivotFormatApplyTo = 'cell' | 'bar' | 'both';
+
+/** Declarative value-range rule applied to Pivot heatmap cells, data bars, and icons. */
+export interface PivotValueRangeRule {
+  min?: number | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  max?: number | null; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  basis?: PivotRangeBasis; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  tone: PivotSemanticTone; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  icon?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  label?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  applyTo?: PivotFormatApplyTo; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
+/** Per-column or per-measure conditional formatting override in a Pivot table. */
+export interface PivotColumnFormatRule {
+  columnKey?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  metricField?: string; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  tone?: PivotSemanticTone; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  colorScale?: PivotColorScalePreset; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  iconSet?: PivotIconSetPreset; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  valueRanges?: readonly PivotValueRangeRule[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+}
+
 /**
  * Legacy conditional cell shading mode in Pivot tables.
  * @deprecated Use {@link PivotCellVisualization} (`cellVisualization: 'none' | 'heatmap' | 'databars'`).
@@ -304,6 +361,12 @@ export interface PivotViewConfigSpec {
   cellVisualization?: PivotCellVisualization; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   /** @deprecated Use `cellVisualization` (`'none' | 'heatmap' | 'databars'`). */
   heatmapMode?: PivotHeatmapMode; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  colorScale?: PivotColorScalePreset; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  iconSet?: PivotIconSetPreset; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  iconPosition?: PivotIconPosition; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  valueRanges?: readonly PivotValueRangeRule[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  columnRules?: readonly PivotColumnFormatRule[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
+  colorByColumn?: boolean; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   collapsedRowKeys?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   collapsedColumnKeys?: string[]; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key
   dateBuckets?: Record<string, ChartDateBucket>; // case-violation-ok-legacy-back-compat: persisted DisplayState JSON key

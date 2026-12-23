@@ -155,4 +155,29 @@ describe('MJPivotComponent (L1A Thin Containment over MJPivotController)', () =>
     expect(toolbar.textContent).toContain('Custom Pivot Toolbar');
     fixture.destroy();
   });
+
+  it('passes conditional formatting config (colorScale, colorByColumn, columnRules, valueRanges, iconSet) straight through to L1 MJPivotController', () => {
+    const { fixture, comp } = createPivot((c) => {
+      c.RowFields = ['Region'];
+      c.ColumnFields = ['Quarter'];
+      c.CellVisualization = 'databars';
+      c.ColorByColumn = true;
+      c.IconSet = 'stars';
+      c.ColumnRules = [{ columnKey: 'Q1', tone: 'warning' }];
+      c.ValueRanges = [{ min: 200, tone: 'success', icon: 'fa-solid fa-trophy', label: 'Top Quarter' }];
+    });
+    expect(comp.ColorByColumn).toBe(true);
+    expect(comp.IconSet).toBe('stars');
+
+    const q1Header = fixture.nativeElement.querySelector('th[data-mj-pivot-col-tone="warning"]');
+    expect(q1Header).not.toBeNull();
+
+    const trophyIcon = fixture.nativeElement.querySelector('i.fa-trophy[data-mj-pivot-icon="true"]');
+    expect(trophyIcon).not.toBeNull();
+
+    const bar = fixture.nativeElement.querySelector('.mj-pivot-databar-bg[data-mj-pivot-tone]');
+    expect(bar).not.toBeNull();
+
+    fixture.destroy();
+  });
 });

@@ -1,7 +1,19 @@
 import { useEffect, useState } from 'react';
 import {
+  CreateDefaultPivotValueRangeRule,
+  IsPivotColorScalePreset,
+  IsPivotFormatApplyTo,
+  IsPivotIconSetPreset,
+  IsPivotRangeBasis,
+  IsPivotSemanticTone,
+  PIVOT_COLOR_SCALE_OPTIONS,
+  PIVOT_ICON_SET_OPTIONS,
+  PIVOT_PRESET_ICONS,
+  PIVOT_SEMANTIC_TONE_OPTIONS,
   VIEW_TYPE_CONFIG_SCHEMAS,
   type BuiltInViewTypeName,
+  type PivotColumnFormatRule,
+  type PivotValueRangeRule,
   type IDatasetSchema,
   type IDisplayConfiguration,
   type IFieldDisplayOverride,
@@ -195,6 +207,185 @@ function PropertyFieldEditor(props: PropertyFieldEditorProps) {
  * Live Display Property Sheet editing canonical camelCase `IDisplayConfiguration`:
  * View Config (schema-driven), Universal Settings, raw JSON round-trip, and Event Log.
  */
+interface PivotRulesEditorProps {
+  ActiveViewConfig: Record<string, unknown>;
+  OnUpdateViewProperty: (propertyName: string, value: unknown) => void;
+}
+
+function PivotConditionalRulesEditor(props: PivotRulesEditorProps) {
+  const { ActiveViewConfig, OnUpdateViewProperty } = props;
+  const columnRules: PivotColumnFormatRule[] = Array.isArray(ActiveViewConfig['columnRules'])
+    ? (ActiveViewConfig['columnRules'] as PivotColumnFormatRule[])
+    : [];
+  const valueRanges: PivotValueRangeRule[] = Array.isArray(ActiveViewConfig['valueRanges'])
+    ? (ActiveViewConfig['valueRanges'] as PivotValueRangeRule[])
+    : [];
+
+  const updateColumnRule = (idx: number, patch: Partial<PivotColumnFormatRule>) => {
+    const next = columnRules.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    OnUpdateViewProperty('columnRules', next);
+  };
+
+  const updateValueRange = (idx: number, patch: Partial<PivotValueRangeRule>) => {
+    const next = valueRanges.map((r, i) => (i === idx ? { ...r, ...patch } : r));
+    OnUpdateViewProperty('valueRanges', next);
+  };
+
+  return (
+    <div className="showcase-prop-group" data-testid="showcase-pivot-cf-rules">
+      <div className="showcase-header-actions">
+        <span className="showcase-label">Per-Column Overrides ({columnRules.length})</span>
+        <button
+          type="button"
+          className="showcase-btn showcase-btn-sm"
+          onClick={() => OnUpdateViewProperty('columnRules', [...columnRules, { columnKey: '', tone: 'warning' }])}
+          data-testid="showcase-add-pivot-col-rule"
+        >
+          + Column Rule
+        </button>
+      </div>
+      {columnRules.map((rule, idx) => (
+        <div key={`col-rule-${idx}`} className="showcase-prop-group" data-testid="showcase-pivot-col-rule">
+          <div className="showcase-header-actions">
+            <input
+              type="text"
+              className="showcase-input"
+              placeholder="Column key (e.g. Gold)"
+              aria-label="Column key"
+              value={rule.columnKey ?? ''}
+              onChange={(e) => updateColumnRule(idx, { columnKey: e.target.value.trim() || undefined })}
+            />
+            <button
+              type="button"
+              className="showcase-btn showcase-btn-sm"
+              onClick={() => OnUpdateViewProperty('columnRules', columnRules.filter((_, i) => i !== idx))}
+            >
+              Remove
+            </button>
+          </div>
+          <select
+            className="showcase-select"
+            aria-label="Column tone"
+            value={rule.tone ?? 'brand'}
+            onChange={(e) => updateColumnRule(idx, { tone: IsPivotSemanticTone(e.target.value) ? e.target.value : 'brand' })}
+          >
+            {PIVOT_SEMANTIC_TONE_OPTIONS.map((t) => (
+              <option key={t.Value} value={t.Value}>{t.Label}</option>
+            ))}
+          </select>
+          <select
+            className="showcase-select"
+            aria-label="Column scale override"
+            value={rule.colorScale ?? ''}
+            onChange={(e) => updateColumnRule(idx, { colorScale: IsPivotColorScalePreset(e.target.value) ? e.target.value : undefined })}
+          >
+            <option value="">(inherit colorScale)</option>
+            {PIVOT_COLOR_SCALE_OPTIONS.map((sc) => (
+              <option key={sc.Value} value={sc.Value}>{sc.Label}</option>
+            ))}
+          </select>
+          <select
+            className="showcase-select"
+            aria-label="Column icon set override"
+            value={rule.iconSet ?? ''}
+            onChange={(e) => updateColumnRule(idx, { iconSet: IsPivotIconSetPreset(e.target.value) ? e.target.value : undefined })}
+          >
+            <option value="">(inherit iconSet)</option>
+            {PIVOT_ICON_SET_OPTIONS.map((ic) => (
+              <option key={ic.Value} value={ic.Value}>{ic.Label}</option>
+            ))}
+          </select>
+        </div>
+      ))}
+
+      <div className="showcase-header-actions">
+        <span className="showcase-label">Value Range Rules ({valueRanges.length})</span>
+        <button
+          type="button"
+          className="showcase-btn showcase-btn-sm"
+          onClick={() =>
+            OnUpdateViewProperty('valueRanges', [
+              ...valueRanges,
+              CreateDefaultPivotValueRangeRule(valueRanges.length),
+            ])
+          }
+          data-testid="showcase-add-pivot-range-rule"
+        >
+          + Range Rule
+        </button>
+      </div>
+      {valueRanges.map((rule, idx) => (
+        <div key={`range-rule-${idx}`} className="showcase-prop-group" data-testid="showcase-pivot-range-rule">
+          <div className="showcase-header-actions">
+            <input
+              type="number"
+              className="showcase-input"
+              placeholder="Min"
+              aria-label="Range min"
+              value={rule.min ?? ''}
+              onChange={(e) => updateValueRange(idx, { min: e.target.value === '' ? null : Number(e.target.value) })}
+            />
+            <input
+              type="number"
+              className="showcase-input"
+              placeholder="Max"
+              aria-label="Range max"
+              value={rule.max ?? ''}
+              onChange={(e) => updateValueRange(idx, { max: e.target.value === '' ? null : Number(e.target.value) })}
+            />
+            <button
+              type="button"
+              className="showcase-btn showcase-btn-sm"
+              onClick={() => OnUpdateViewProperty('valueRanges', valueRanges.filter((_, i) => i !== idx))}
+            >
+              Remove
+            </button>
+          </div>
+          <select
+            className="showcase-select"
+            aria-label="Range basis"
+            value={rule.basis ?? 'value'}
+            onChange={(e) => updateValueRange(idx, { basis: IsPivotRangeBasis(e.target.value) ? e.target.value : 'value' })}
+          >
+            <option value="value">Raw Value</option>
+            <option value="percent">Percent (0-100%)</option>
+          </select>
+          <select
+            className="showcase-select"
+            aria-label="Range tone"
+            value={rule.tone}
+            onChange={(e) => updateValueRange(idx, { tone: IsPivotSemanticTone(e.target.value) ? e.target.value : 'brand' })}
+          >
+            {PIVOT_SEMANTIC_TONE_OPTIONS.map((t) => (
+              <option key={t.Value} value={t.Value}>{t.Label}</option>
+            ))}
+          </select>
+          <select
+            className="showcase-select"
+            aria-label="Range icon"
+            value={rule.icon ?? ''}
+            onChange={(e) => updateValueRange(idx, { icon: e.target.value || undefined })}
+          >
+            {PIVOT_PRESET_ICONS.map((ic) => (
+              <option key={ic.Value} value={ic.Value}>{ic.Label}</option>
+            ))}
+          </select>
+          <select
+            className="showcase-select"
+            aria-label="Range applyTo"
+            value={rule.applyTo ?? 'both'}
+            onChange={(e) => updateValueRange(idx, { applyTo: IsPivotFormatApplyTo(e.target.value) ? e.target.value : 'both' })}
+          >
+            <option value="both">Both (Cell & Bar)</option>
+            <option value="cell">Cell Heatmap Only</option>
+            <option value="bar">Data Bar Only</option>
+          </select>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function PropertySheet(props: PropertySheetProps) {
   const {
     ActiveViewType,
@@ -325,9 +516,22 @@ export function PropertySheet(props: PropertySheetProps) {
                   Descriptor={prop}
                   Value={ActiveViewConfig[prop.Name]}
                   FieldNames={fieldNames}
-                  OnChange={(nextValue) => OnUpdateViewProperty(prop.Name, nextValue)}
+                  OnChange={(nextValue) => {
+                    OnUpdateViewProperty(prop.Name, nextValue);
+                    if (ActiveViewType === 'Pivot' && prop.Name === 'colorScale') {
+                      OnUpdateViewProperty('colorByColumn', nextValue === 'distinct-columns');
+                    } else if (ActiveViewType === 'Pivot' && prop.Name === 'colorByColumn') {
+                      OnUpdateViewProperty('colorScale', nextValue ? 'distinct-columns' : 'brand');
+                    }
+                  }}
                 />
               ))}
+            {ActiveViewType === 'Pivot' ? (
+              <PivotConditionalRulesEditor
+                ActiveViewConfig={ActiveViewConfig}
+                OnUpdateViewProperty={OnUpdateViewProperty}
+              />
+            ) : null}
           </>
         ) : null}
 

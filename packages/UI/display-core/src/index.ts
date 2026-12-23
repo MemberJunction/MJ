@@ -26,6 +26,7 @@ export * from './engines/kanban-grouping.engine.js';
 export * from './engines/kanban-board-state.engine.js';
 export * from './engines/chart-series.engine.js';
 export * from './engines/pivot-aggregator.engine.js';
+export * from './engines/pivot-conditional-format.engine.js';
 export * from './engines/timeline-projection.engine.js';
 export * from './engines/gantt-calendar.engine.js';
 export * from './engines/gantt-cpm.engine.js';

@@ -12,8 +12,15 @@ import {
   type ClusterLabelCache,
   type PivotAggregateOp,
   type PivotCellVisualization,
+  type PivotColorScalePreset,
+  type PivotColumnFormatRule,
+  type PivotFormatApplyTo,
+  type PivotIconSetPreset,
   type PivotNumberFormat,
+  type PivotRangeBasis,
+  type PivotSemanticTone,
   type PivotShowAs,
+  type PivotValueRangeRule,
   type PivotViewValueConfigSpec,
 } from './display-config.js';
 
@@ -58,6 +65,18 @@ const VALID_NUMBER_FORMATS: ReadonlySet<string> = new Set(['number', 'currency',
 const VALID_CONDITIONAL_STYLES: ReadonlySet<string> = new Set(['badge', 'heatmap', 'progress_bar', 'sparkline', 'text_color']);
 const VALID_CONDITIONAL_OPS: ReadonlySet<string> = new Set(['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'between', 'is_blank']);
 const VALID_CONDITIONAL_TONES: ReadonlySet<string> = new Set(['brand', 'success', 'warning', 'error', 'info', 'neutral']);
+const VALID_PIVOT_SEMANTIC_TONES: ReadonlySet<string> = new Set([
+  'brand', 'info', 'success', 'warning', 'danger', 'neutral',
+  'accent-1', 'accent-2', 'accent-3', 'accent-4', 'accent-5',
+]);
+const VALID_PIVOT_COLOR_SCALES: ReadonlySet<string> = new Set([
+  'brand', 'traffic-light', 'traffic-light-reverse', 'warm-heat', 'cool-blue', 'diverging', 'distinct-columns',
+]);
+const VALID_PIVOT_ICON_SETS: ReadonlySet<string> = new Set([
+  'none', 'arrows', 'dots', 'stars', 'medals', 'check-warn-x',
+]);
+const VALID_PIVOT_RANGE_BASES: ReadonlySet<string> = new Set(['value', 'percent']);
+const VALID_PIVOT_APPLY_TO: ReadonlySet<string> = new Set(['cell', 'bar', 'both']);
 
 /** Complete catalog of machine-readable configuration schemas for all 13 built-in ViewTypes. */
 export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, ViewTypeConfigSchemaDescriptor>> = {
@@ -178,6 +197,12 @@ export const VIEW_TYPE_CONFIG_SCHEMAS: Readonly<Record<BuiltInViewTypeName, View
       { Name: 'showGrandTotals', Type: 'boolean', Description: 'Show Grand Total row and column.' },
       { Name: 'showSubtotals', Type: 'boolean', Description: 'Show parent group subtotal rows.' },
       { Name: 'cellVisualization', Type: 'string', Enum: ['none', 'heatmap', 'databars'], Description: 'Cell conditional visualization mode.' },
+      { Name: 'colorScale', Type: 'string', Enum: ['brand', 'traffic-light', 'traffic-light-reverse', 'warm-heat', 'cool-blue', 'diverging', 'distinct-columns'], Description: 'Semantic color scale preset for heatmap cells and data bars.' },
+      { Name: 'colorByColumn', Type: 'boolean', Description: 'Assigns distinct harmonious semantic tones per pivot column group.' },
+      { Name: 'iconSet', Type: 'string', Enum: ['none', 'arrows', 'dots', 'stars', 'medals', 'check-warn-x'], Description: 'Built-in semantic icon set rendered alongside cell values.' },
+      { Name: 'iconPosition', Type: 'string', Enum: ['start', 'end'], Description: 'Horizontal placement of conditional formatting icons within cells.' },
+      { Name: 'valueRanges', Type: 'object[]', Description: 'Declarative value-range rules: [{ min?, max?, basis?, tone, icon?, label?, applyTo? }].' },
+      { Name: 'columnRules', Type: 'object[]', Description: 'Per-column or per-measure formatting overrides: [{ columnKey?, metricField?, tone?, colorScale?, iconSet?, valueRanges? }].' },
       { Name: 'dateBuckets', Type: 'object', RecordKeyIsFieldReference: true, RecordValueEnum: ['day', 'week', 'month', 'quarter', 'year'], Description: 'Map of date field -> bucket granularity.' },
       { Name: 'collapsedRowKeys', Type: 'string[]', Description: 'Collapsed row keys.' },
       { Name: 'collapsedColumnKeys', Type: 'string[]', Description: 'Collapsed column keys.' },
@@ -849,6 +874,14 @@ function validateObjectArrayProp(
     normalized[key] = validatePivotValues(value, fieldLookup, deniedSet, schema, errors, referencedFields);
     return;
   }
+  if (viewType === 'Pivot' && key === 'valueRanges') {
+    normalized[key] = validatePivotValueRanges(value, 'Pivot.valueRanges', errors);
+    return;
+  }
+  if (viewType === 'Pivot' && key === 'columnRules') {
+    normalized[key] = validatePivotColumnRules(value, errors);
+    return;
+  }
   if (viewType === 'Grid' && key === 'conditionalFormatRules') {
     validateConditionalRules(value, fieldLookup, deniedSet, schema, errors, referencedFields);
     normalized[key] = value;
@@ -1028,4 +1061,129 @@ function validateClusterLabelCache(raw: Record<string, unknown>, errors: string[
     });
   }
   return { fingerprint, updatedAt, labels };
+}
+
+function validatePivotValueRanges(
+  rawRules: readonly unknown[],
+  pathPrefix: string,
+  errors: string[],
+): PivotValueRangeRule[] {
+  const out: PivotValueRangeRule[] = [];
+  rawRules.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${pathPrefix}[${idx}] must be an object.`);
+      return;
+    }
+    const rec = entry as Record<string, unknown>;
+    const rawTone = typeof rec['tone'] === 'string' ? rec['tone'].trim().toLowerCase() : '';
+    if (!VALID_PIVOT_SEMANTIC_TONES.has(rawTone)) {
+      errors.push(`${pathPrefix}[${idx}].tone '${rawTone}' is invalid.`);
+      return;
+    }
+    const rule: PivotValueRangeRule = { tone: rawTone as PivotSemanticTone };
+    if (rec['min'] !== undefined && rec['min'] !== null) {
+      if (typeof rec['min'] !== 'number' || !Number.isFinite(rec['min'])) {
+        errors.push(`${pathPrefix}[${idx}].min must be a finite number or null.`);
+        return;
+      }
+      rule.min = rec['min'];
+    } else if (rec['min'] === null) {
+      rule.min = null;
+    }
+    if (rec['max'] !== undefined && rec['max'] !== null) {
+      if (typeof rec['max'] !== 'number' || !Number.isFinite(rec['max'])) {
+        errors.push(`${pathPrefix}[${idx}].max must be a finite number or null.`);
+        return;
+      }
+      rule.max = rec['max'];
+    } else if (rec['max'] === null) {
+      rule.max = null;
+    }
+    if (rule.min != null && rule.max != null && rule.min > rule.max) {
+      errors.push(`${pathPrefix}[${idx}].min (${rule.min}) cannot exceed max (${rule.max}).`);
+      return;
+    }
+    if (rec['basis'] !== undefined) {
+      const basis = typeof rec['basis'] === 'string' ? rec['basis'].trim().toLowerCase() : '';
+      if (!VALID_PIVOT_RANGE_BASES.has(basis)) {
+        errors.push(`${pathPrefix}[${idx}].basis '${basis}' is invalid.`);
+        return;
+      }
+      rule.basis = basis as PivotRangeBasis;
+    }
+    if (rec['applyTo'] !== undefined) {
+      const applyTo = typeof rec['applyTo'] === 'string' ? rec['applyTo'].trim().toLowerCase() : '';
+      if (!VALID_PIVOT_APPLY_TO.has(applyTo)) {
+        errors.push(`${pathPrefix}[${idx}].applyTo '${applyTo}' is invalid.`);
+        return;
+      }
+      rule.applyTo = applyTo as PivotFormatApplyTo;
+    }
+    if (typeof rec['icon'] === 'string' && rec['icon'].trim()) {
+      rule.icon = rec['icon'].trim();
+    }
+    if (typeof rec['label'] === 'string' && rec['label'].trim()) {
+      rule.label = rec['label'].trim();
+    }
+    out.push(rule);
+  });
+  return out;
+}
+
+function validatePivotColumnRules(
+  rawRules: readonly unknown[],
+  errors: string[],
+): PivotColumnFormatRule[] {
+  const out: PivotColumnFormatRule[] = [];
+  rawRules.forEach((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`Pivot.columnRules[${idx}] must be an object.`);
+      return;
+    }
+    const rec = entry as Record<string, unknown>;
+    const rule: PivotColumnFormatRule = {};
+    if (typeof rec['columnKey'] === 'string' && rec['columnKey'].trim()) {
+      rule.columnKey = rec['columnKey'].trim();
+    }
+    if (typeof rec['metricField'] === 'string' && rec['metricField'].trim()) {
+      rule.metricField = rec['metricField'].trim();
+    }
+    if (rec['tone'] !== undefined) {
+      const tone = typeof rec['tone'] === 'string' ? rec['tone'].trim().toLowerCase() : '';
+      if (!VALID_PIVOT_SEMANTIC_TONES.has(tone)) {
+        errors.push(`Pivot.columnRules[${idx}].tone '${tone}' is invalid.`);
+        return;
+      }
+      rule.tone = tone as PivotSemanticTone;
+    }
+    if (rec['colorScale'] !== undefined) {
+      const scale = typeof rec['colorScale'] === 'string' ? rec['colorScale'].trim().toLowerCase() : '';
+      if (!VALID_PIVOT_COLOR_SCALES.has(scale)) {
+        errors.push(`Pivot.columnRules[${idx}].colorScale '${scale}' is invalid.`);
+        return;
+      }
+      rule.colorScale = scale as PivotColorScalePreset;
+    }
+    if (rec['iconSet'] !== undefined) {
+      const iconSet = typeof rec['iconSet'] === 'string' ? rec['iconSet'].trim().toLowerCase() : '';
+      if (!VALID_PIVOT_ICON_SETS.has(iconSet)) {
+        errors.push(`Pivot.columnRules[${idx}].iconSet '${iconSet}' is invalid.`);
+        return;
+      }
+      rule.iconSet = iconSet as PivotIconSetPreset;
+    }
+    if (rec['valueRanges'] !== undefined) {
+      if (!Array.isArray(rec['valueRanges'])) {
+        errors.push(`Pivot.columnRules[${idx}].valueRanges must be an array.`);
+        return;
+      }
+      rule.valueRanges = validatePivotValueRanges(
+        rec['valueRanges'],
+        `Pivot.columnRules[${idx}].valueRanges`,
+        errors,
+      );
+    }
+    out.push(rule);
+  });
+  return out;
 }

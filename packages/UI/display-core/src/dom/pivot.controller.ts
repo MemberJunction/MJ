@@ -15,8 +15,18 @@
  */
 
 import { PivotAggregatorEngine, type PivotTableProjection } from '../engines/pivot-aggregator.engine.js';
+import {
+  ResolvePivotCellFormat,
+  ResolvePivotColumnTone,
+  type ResolvedPivotCellFormat,
+} from '../engines/pivot-conditional-format.engine.js';
 import type { DisplayRecord } from '../types/dataset-schema.js';
-import type { PivotCellVisualization, PivotViewConfigSpec } from '../types/display-config.js';
+import type {
+  PivotCellVisualization,
+  PivotColorScalePreset,
+  PivotIconSetPreset,
+  PivotViewConfigSpec,
+} from '../types/display-config.js';
 import { NormalizePivotCellVisualization } from '../types/view-type-config-schemas.js';
 import {
   CreateHtmlElement,
@@ -52,8 +62,9 @@ export interface PivotEventMap extends BaseDisplayEventMap<PivotControllerState>
   AfterPivotCellSelect: AfterPivotCellSelectEventArgs;
 }
 
-const HEATMAP_MIN_ALPHA_PCT = 6; // Subtle floor so lowest non-zero heatmap cell stays visually distinct
-const HEATMAP_MAX_ALPHA_PCT = 32; // Upper bound preserving WCAG text contrast across light & dark themes
+const HEATMAP_MIN_ALPHA_PCT = 8; // Subtle floor so lowest non-zero heatmap cell stays visually distinct
+const HEATMAP_MAX_ALPHA_PCT = 34; // Upper bound preserving WCAG text contrast across light & dark themes
+const HEATMAP_INTENSITY_DIVISOR = 100; // Normalizes 0..100 intensity percentage to 0..1 scalar
 const HIERARCHY_BASE_INDENT_PX = 12; // Base left padding for depth-0 hierarchical row headers
 const HIERARCHY_STEP_INDENT_PX = 20; // Per-level indentation increment for nested row hierarchy groups
 
@@ -101,6 +112,38 @@ export class MJPivotController extends BaseDisplayController<
     this.config = { ...this.config, cellVisualization: mode };
     if (this.IsMounted) this.Refresh();
     this.Announce(`Pivot cell visualization set to ${mode === 'none' ? 'plain' : mode}.`);
+  }
+
+  /** Switches the active semantic color scale preset. */
+  public SetColorScale(scale: PivotColorScalePreset): void {
+    if (this.destroyed) return;
+    this.config = {
+      ...this.config,
+      colorScale: scale,
+      colorByColumn: scale === 'distinct-columns' ? true : false,
+    };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Pivot color scale set to ${scale}.`);
+  }
+
+  /** Toggles automatic distinct semantic colors per pivot column group. */
+  public SetColorByColumn(enabled: boolean): void {
+    if (this.destroyed) return;
+    this.config = {
+      ...this.config,
+      colorByColumn: enabled,
+      ...(enabled ? { colorScale: 'distinct-columns' } : this.config.colorScale === 'distinct-columns' ? { colorScale: 'brand' } : {}),
+    };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Pivot color by column ${enabled ? 'enabled' : 'disabled'}.`);
+  }
+
+  /** Switches the built-in semantic icon set rendered alongside cell values. */
+  public SetIconSet(iconSet: PivotIconSetPreset): void {
+    if (this.destroyed) return;
+    this.config = { ...this.config, iconSet };
+    if (this.IsMounted) this.Refresh();
+    this.Announce(`Pivot icon set changed to ${iconSet}.`);
   }
 
   /** Toggles compact dashboard card layout mode. */
@@ -290,42 +333,87 @@ export class MJPivotController extends BaseDisplayController<
         });
       }
 
-      for (const colKey of projection.ColumnKeys) {
+      for (let cIdx = 0; cIdx < projection.ColumnKeys.length; cIdx++) {
+        const colKey = projection.ColumnKeys[cIdx] ?? '';
+        const colLabel = (projection.ColumnHeaders[cIdx] ?? [colKey]).join(' / ');
         const vals = row.DisplayCellValues.get(colKey) ?? [];
-        projection.MetricLabels.forEach((_, mIdx) => {
+        projection.MetricLabels.forEach((metricLabel, mIdx) => {
           const val = vals[mIdx] ?? null;
           const metricCfg = projection.MetricConfigs[mIdx];
           const formatted = PivotAggregatorEngine.FormatValue(val, metricCfg);
           const cellId = `${row.Key}::${colKey}::${mIdx}`;
           const isSelected = this.selectedCellKey === cellId;
+          const fmt: ResolvedPivotCellFormat | null = !row.IsSubtotal
+            ? ResolvePivotCellFormat({
+                Value: val,
+                Bounds: projection.MetricBoundsByIndex[mIdx],
+                ColumnKey: colKey,
+                ColumnLabel: colLabel,
+                ColumnIndex: cIdx,
+                MetricField: metricCfg?.Field ?? null,
+                MetricLabel: metricLabel ?? metricCfg?.Label ?? null,
+                Config: this.config,
+              })
+            : null;
+          const applyHeatmap =
+            cellViz === 'heatmap' && fmt !== null && val !== null && Number.isFinite(val) && fmt.IntensityPct > 0;
 
           const td = CreateHtmlElement(doc, 'td', {
-            class: `mj-pivot-cell${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}${isSelected ? ' selected' : ''}`,
+            class: `mj-pivot-cell${row.IsSubtotal ? ' mj-pivot-cell--subtotal' : ''}${applyHeatmap ? ' mj-pivot-cell--heatmap' : ''}${isSelected ? ' selected' : ''}`,
             role: 'gridcell',
             'data-col-key': colKey,
             'data-metric-idx': String(mIdx),
             'data-pivot-cell-id': cellId,
             'data-mj-roving-group': 'pivot-cells',
             'aria-selected': String(isSelected),
+            ...(fmt && cellViz !== 'none' ? { 'data-mj-pivot-tone': fmt.CellTone } : {}),
           });
 
-          if (cellViz === 'heatmap' && !row.IsSubtotal) {
-            const bg = this.computeHeatmapBackground(val, projection.MetricBoundsByIndex[mIdx]);
-            if (bg) td.style.background = bg;
+          if (fmt?.AriaLabel) {
+            td.title = `${formatted} · ${fmt.AriaLabel}`;
           }
 
-          if (cellViz === 'databars' && !row.IsSubtotal) {
+          if (applyHeatmap && fmt) {
+            const alphaPct = this.computeHeatmapAlphaPct(fmt.IntensityPct);
+            td.style.setProperty('--mj-pivot-heat-pct', `${alphaPct}%`);
+          }
+
+          if (cellViz === 'databars' && !row.IsSubtotal && fmt) {
             const pct = this.computeDataBarPct(val, projection.MetricBoundsByIndex[mIdx]);
-            const barBg = CreateHtmlElement(doc, 'span', {
-              class: 'mj-pivot-databar-bg',
-              'aria-hidden': 'true',
-              'data-mj-pivot-databar': 'true',
-            });
-            barBg.style.width = `${pct}%`;
-            td.appendChild(barBg);
+            if (pct > 0) {
+              const barBg = CreateHtmlElement(doc, 'span', {
+                class: 'mj-pivot-databar-bg',
+                'aria-hidden': 'true',
+                'data-mj-pivot-databar': 'true',
+                'data-mj-pivot-tone': fmt.BarTone,
+              });
+              barBg.style.width = `${pct}%`;
+              td.appendChild(barBg);
+            }
           }
 
-          td.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted));
+          const cellContent = CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-content' });
+          const valueEl = CreateHtmlElement(doc, 'span', { class: 'mj-pivot-cell-value' }, formatted);
+          const iconEl = fmt?.IconClass
+            ? CreateHtmlElement(doc, 'i', {
+                class: `mj-pivot-cell-icon ${fmt.IconClass}`,
+                'data-mj-pivot-icon': 'true',
+                'data-mj-pivot-tone': fmt.IconTone,
+                'aria-hidden': 'true',
+              })
+            : null;
+
+          if (iconEl && fmt?.IconPosition !== 'end') {
+            cellContent.appendChild(iconEl);
+          }
+          cellContent.appendChild(valueEl);
+          if (iconEl && fmt?.IconPosition === 'end') {
+            cellContent.appendChild(iconEl);
+          }
+          if (fmt?.AriaLabel) {
+            cellContent.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-sr-only' }, ` (${fmt.AriaLabel})`));
+          }
+          td.appendChild(cellContent);
 
           this.Listen(td, 'click', () => this.SelectCell(row.Key, colKey, mIdx, val));
           this.Listen(td, 'keydown', (ev) => {
@@ -546,21 +634,33 @@ export class MJPivotController extends BaseDisplayController<
     }
 
     for (let c = 0; c < projection.ColumnKeys.length; c++) {
-      const colLabel = (projection.ColumnHeaders[c] ?? [projection.ColumnKeys[c] ?? 'Total']).join(' / ');
+      const colKey = projection.ColumnKeys[c] ?? 'Total';
+      const colLabel = (projection.ColumnHeaders[c] ?? [colKey]).join(' / ');
       const headerText = hasMultiMetrics ? colLabel : `${colLabel} (${projection.MetricLabels[0] ?? 'Value'})`;
-      tr.appendChild(
-        CreateHtmlElement(
-          doc,
-          'th',
-          {
-            class: 'mj-pivot-col-header',
-            role: 'columnheader',
-            scope: 'col',
-            ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
-          },
-          headerText,
-        ),
-      );
+      const colTone = ResolvePivotColumnTone({
+        ColumnKey: colKey,
+        ColumnLabel: colLabel,
+        ColumnIndex: c,
+        MetricField: hasMultiMetrics ? null : (projection.MetricConfigs[0]?.Field ?? null),
+        MetricLabel: hasMultiMetrics ? null : (projection.MetricLabels[0] ?? null),
+        Config: this.config,
+      });
+      const th = CreateHtmlElement(doc, 'th', {
+        class: 'mj-pivot-col-header',
+        role: 'columnheader',
+        scope: 'col',
+        ...(hasMultiMetrics ? { colspan: String(metricCount) } : {}),
+        ...(colTone ? { 'data-mj-pivot-tone': colTone, 'data-mj-pivot-col-tone': colTone } : {}),
+      });
+      if (colTone) {
+        const wrap = CreateHtmlElement(doc, 'span', { class: 'mj-pivot-col-header-inner' });
+        wrap.appendChild(CreateHtmlElement(doc, 'span', { class: 'mj-pivot-col-swatch', 'aria-hidden': 'true' }));
+        wrap.appendChild(CreateHtmlElement(doc, 'span', {}, headerText));
+        th.appendChild(wrap);
+      } else {
+        th.textContent = headerText;
+      }
+      tr.appendChild(th);
     }
 
     tr.appendChild(
@@ -650,12 +750,9 @@ export class MJPivotController extends BaseDisplayController<
     return tfoot;
   }
 
-  private computeHeatmapBackground(val: number | null, bounds?: { Min: number; Max: number }): string | null {
-    if (val === null || !Number.isFinite(val) || !bounds) return null;
-    const span = bounds.Max - bounds.Min;
-    const ratio = span > 0 ? Math.max(0, Math.min(1, (val - bounds.Min) / span)) : val > 0 ? 1 : 0;
-    const pct = Math.round(HEATMAP_MIN_ALPHA_PCT + ratio * (HEATMAP_MAX_ALPHA_PCT - HEATMAP_MIN_ALPHA_PCT));
-    return `color-mix(in srgb, var(--mj-brand-primary) ${pct}%, var(--mj-bg-surface))`;
+  private computeHeatmapAlphaPct(intensityPct: number): number {
+    const ratio = Math.max(0, Math.min(1, intensityPct / HEATMAP_INTENSITY_DIVISOR));
+    return Math.round(HEATMAP_MIN_ALPHA_PCT + ratio * (HEATMAP_MAX_ALPHA_PCT - HEATMAP_MIN_ALPHA_PCT));
   }
 
   private computeDataBarPct(val: number | null, bounds?: { Min: number; Max: number }): number {

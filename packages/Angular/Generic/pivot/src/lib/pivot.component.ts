@@ -19,7 +19,12 @@ import {
   type DisplayRecord,
   type IDatasetSchema,
   type PivotCellVisualization,
+  type PivotColorScalePreset,
+  type PivotColumnFormatRule,
   type PivotExportMatrix,
+  type PivotIconPosition,
+  type PivotIconSetPreset,
+  type PivotValueRangeRule,
   type PivotRow,
   type PivotTableProjection,
   type PivotValueConfig,
@@ -97,6 +102,12 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
   private showSubtotals = true;
   private showGrandTotals = true;
   private cellVisualization: PivotCellVisualization = 'heatmap';
+  private colorScale: PivotColorScalePreset | undefined = undefined;
+  private colorByColumn = false;
+  private iconSet: PivotIconSetPreset = 'none';
+  private iconPosition: PivotIconPosition = 'start';
+  private valueRanges: readonly PivotValueRangeRule[] = [];
+  private columnRules: readonly PivotColumnFormatRule[] = [];
   private collapsedRowKeys: string[] = [];
   private dateBuckets: PivotDateBucketsMap = {};
   private sortDirection: 'asc' | 'desc' = 'asc';
@@ -198,6 +209,67 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
   }
   public get CellVisualization(): PivotCellVisualization {
     return this.controller?.CellVisualization ?? this.cellVisualization;
+  }
+
+  @Input()
+  public set ColorScale(value: PivotColorScalePreset | undefined) {
+    if (value === this.colorScale) return;
+    this.colorScale = value;
+    this.syncController();
+  }
+  public get ColorScale(): PivotColorScalePreset | undefined {
+    return this.colorScale;
+  }
+
+  @Input()
+  public set ColorByColumn(value: boolean) {
+    const next = Boolean(value);
+    if (next === this.colorByColumn) return;
+    this.colorByColumn = next;
+    this.syncController();
+  }
+  public get ColorByColumn(): boolean {
+    return this.colorByColumn;
+  }
+
+  @Input()
+  public set IconSet(value: PivotIconSetPreset | undefined) {
+    const next: PivotIconSetPreset = value ?? 'none';
+    if (next === this.iconSet) return;
+    this.iconSet = next;
+    this.syncController();
+  }
+  public get IconSet(): PivotIconSetPreset {
+    return this.iconSet;
+  }
+
+  @Input()
+  public set IconPosition(value: PivotIconPosition | undefined) {
+    const next: PivotIconPosition = value === 'end' ? 'end' : 'start';
+    if (next === this.iconPosition) return;
+    this.iconPosition = next;
+    this.syncController();
+  }
+  public get IconPosition(): PivotIconPosition {
+    return this.iconPosition;
+  }
+
+  @Input()
+  public set ValueRanges(value: readonly PivotValueRangeRule[] | null | undefined) {
+    this.valueRanges = value ? [...value] : [];
+    this.syncController();
+  }
+  public get ValueRanges(): readonly PivotValueRangeRule[] {
+    return this.valueRanges;
+  }
+
+  @Input()
+  public set ColumnRules(value: readonly PivotColumnFormatRule[] | null | undefined) {
+    this.columnRules = value ? [...value] : [];
+    this.syncController();
+  }
+  public get ColumnRules(): readonly PivotColumnFormatRule[] {
+    return this.columnRules;
   }
 
   @Input()
@@ -510,6 +582,12 @@ export class MJPivotComponent implements AfterViewInit, OnDestroy {
       showSubtotals: this.showSubtotals,
       showGrandTotals: this.showGrandTotals,
       cellVisualization: this.cellVisualization,
+      ...(this.colorScale ? { colorScale: this.colorScale } : {}),
+      colorByColumn: this.colorByColumn,
+      iconSet: this.iconSet,
+      iconPosition: this.iconPosition,
+      ...(this.valueRanges.length > 0 ? { valueRanges: this.valueRanges } : {}),
+      ...(this.columnRules.length > 0 ? { columnRules: this.columnRules } : {}),
       collapsedRowKeys: [...this.collapsedRowKeys],
       dateBuckets: { ...this.dateBuckets },
       sortDirection: this.sortDirection,
