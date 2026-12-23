@@ -65,6 +65,8 @@ export type FakeServiceBusOperation =
     | 'SendBatch'
     | 'Send'
     | 'Schedule'
+    | 'CancelScheduled'
+    | 'ReleaseScheduled'
     | 'Receive'
     | 'Complete'
     | 'Abandon'
@@ -177,6 +179,23 @@ export class FakeServiceBusGateway implements ServiceBusGateway, ServiceBusAdmin
         const seq = ++this.sequence;
         this.fanOut(request.TopicName, request.Message, request.ScheduledEnqueueTimeUtc.getTime(), seq);
         return String(seq);
+    }
+
+    public async CancelScheduled(topicName: string, sequenceNumber: string): Promise<void> {
+        this.record('CancelScheduled', topicName);
+        const topic = this.requireTopic(topicName);
+        const seqNum = Number(sequenceNumber);
+        for (const sub of topic.Subscriptions.values()) {
+            for (const msg of sub.Messages) {
+                if (!msg.Settled && !msg.DeadLettered && msg.SequenceNumber === seqNum && msg.DeliveryCount === 0) {
+                    msg.Settled = true;
+                }
+            }
+        }
+    }
+
+    public ReleaseScheduled(topicName: string): void {
+        this.record('ReleaseScheduled', topicName);
     }
 
     public async Receive(request: ServiceBusReceiveRequest): Promise<ServiceBusReceivedRecord[]> {

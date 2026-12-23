@@ -47,6 +47,9 @@ class InMemoryStorageAdapter implements IMeetingRecordingStorageAdapter {
     public readonly RegisteredFiles: Array<{ FileName: string; StoragePath: string; MimeType: string }> = [];
     public readonly ExistingPaths = new Set<string>();
     public PutObjectCalls = 0;
+    public DeleteObjectCalls = 0;
+    public FailRegisterCount = 0;
+    public FailDeleteObject = false;
 
     public readonly MockDriver = {
         ObjectExists: async (objectName: string): Promise<boolean> =>
@@ -54,6 +57,15 @@ class InMemoryStorageAdapter implements IMeetingRecordingStorageAdapter {
         PutObject: async (objectName: string, data: Buffer, contentType?: string): Promise<boolean> => {
             this.PutObjectCalls += 1;
             this.Uploaded.set(objectName, { Data: data, MimeType: contentType });
+            return true;
+        },
+        DeleteObject: async (objectName: string): Promise<boolean> => {
+            this.DeleteObjectCalls += 1;
+            if (this.FailDeleteObject) {
+                throw new Error('Transient delete failure');
+            }
+            this.Uploaded.delete(objectName);
+            this.ExistingPaths.delete(objectName);
             return true;
         },
         NormalizeObjectKey: (key: string): string => key.replace(/^\/+|\/+$/g, ''),
@@ -72,11 +84,20 @@ class InMemoryStorageAdapter implements IMeetingRecordingStorageAdapter {
         // Authorized in test adapter
     }
 
+    public async FindExistingMJFile(_providerID: string, storagePath: string): Promise<string | null> {
+        const idx = this.RegisteredFiles.findIndex((f) => f.StoragePath === storagePath);
+        return idx >= 0 ? `MJ-FILE-${idx + 1}` : null;
+    }
+
     public async RegisterMJFile(input: {
         FileName: string;
         StoragePath: string;
         MimeType: string;
     }): Promise<string | null> {
+        if (this.FailRegisterCount > 0) {
+            this.FailRegisterCount -= 1;
+            throw new Error('Transient MJ: Files DB write failure');
+        }
         this.RegisteredFiles.push({
             FileName: input.FileName,
             StoragePath: input.StoragePath,
@@ -445,5 +466,239 @@ describe('MeetingRecordingSyncService & Platform Connectors', () => {
                 { Storage: { MediaSelection: 'audio', StorageAccountID: 'S1' } }
             )
         ).rejects.toThrow(TranscriptAuthorizationError);
+    });
+
+    it('rolls back uploaded blob when RegisterMJFile fails so retry with SkipExisting=true does not report Synced without an MJ: Files row', async () => {
+        const zoomProvider = makeProvider(MEETING_PROVIDER_IDS.ZOOM, 'Zoom', 'Zoom', 'ZoomTranscriptSource');
+        const userCred: ResolvedMeetingCredential = {
+            Mode: 'UserOAuth',
+            Provider: zoomProvider,
+            UserAccessToken: 'zoom-token-orphan-1',
+        };
+        const audioBytes = Buffer.from('AUDIO_ORPHAN_TEST');
+
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('/v2/meetings/zoom-occ-orphan/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 88811122244,
+                        uuid: 'zoom-occ-orphan',
+                        topic: 'Orphan Test',
+                        recording_files: [
+                            {
+                                id: 'rec-audio-orphan',
+                                file_type: 'M4A',
+                                recording_type: 'audio_only',
+                                status: 'completed',
+                                file_size: audioBytes.byteLength,
+                                download_url: 'https://us02web.zoom.us/rec/download/orphan-audio',
+                                recording_start: '2026-12-09T15:00:00Z',
+                                recording_end: '2026-12-09T15:30:00Z',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://us02web.zoom.us/rec/download/orphan-audio') {
+                return new Response(audioBytes, { status: 200, headers: { 'content-type': 'audio/mp4' } });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const storageAdapter = new InMemoryStorageAdapter();
+        storageAdapter.FailRegisterCount = 1;
+        const service = new MeetingRecordingSyncService(storageAdapter);
+        const zoomDriver = new ZoomTranscriptSource();
+        const session = {
+            Status: 'Authorized' as const,
+            Credential: userCred,
+            CredentialMode: 'UserOAuth' as const,
+            PinnedInstance: { InstanceID: 'zoom-occ-orphan', Title: 'Orphan Test' },
+            MeetingProviderID: zoomProvider.ID,
+            Attempts: 1,
+            Message: 'ok',
+        };
+        const storageOpts = {
+            MediaSelection: 'audio' as const,
+            StorageAccountID: 'STORAGE-ACCT-001',
+            BaseDirectory: 'meetings/zoom',
+            CreateMeetingDirectory: true,
+            RegisterMJFile: true,
+            SkipExisting: true,
+        };
+
+        // Run 1: PutObject succeeds, RegisterMJFile throws -> compensating DeleteObject must clean up blob
+        const run1 = await service.SyncRecordings(
+            { JoinUrl: 'https://us02web.zoom.us/j/88811122244', Title: 'Orphan Test' },
+            caller,
+            { SourceDriver: zoomDriver, PreAuthorizedSession: session, Storage: storageOpts }
+        );
+        expect(run1.Status).toBe('PartialSuccess');
+        expect(run1.Failed).toHaveLength(1);
+        expect(storageAdapter.DeleteObjectCalls).toBe(1);
+        expect(storageAdapter.Uploaded.size).toBe(0);
+        expect(storageAdapter.RegisteredFiles).toHaveLength(0);
+
+        // Run 2: Retry with SkipExisting=true now succeeds and registers MJ: Files row
+        const run2 = await service.SyncRecordings(
+            { JoinUrl: 'https://us02web.zoom.us/j/88811122244', Title: 'Orphan Test' },
+            caller,
+            { SourceDriver: zoomDriver, PreAuthorizedSession: session, Storage: storageOpts }
+        );
+        expect(run2.Status).toBe('Synced');
+        expect(run2.Synced).toHaveLength(1);
+        expect(storageAdapter.RegisteredFiles).toHaveLength(1);
+    });
+
+    it('registers missing MJ: Files row for pre-existing orphaned blob instead of falsely skipping as AlreadyExists', async () => {
+        const zoomProvider = makeProvider(MEETING_PROVIDER_IDS.ZOOM, 'Zoom', 'Zoom', 'ZoomTranscriptSource');
+        const userCred: ResolvedMeetingCredential = {
+            Mode: 'UserOAuth',
+            Provider: zoomProvider,
+            UserAccessToken: 'zoom-token-orphan-2',
+        };
+
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('/v2/meetings/zoom-occ-orphan-2/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 88811122255,
+                        uuid: 'zoom-occ-orphan-2',
+                        topic: 'Orphan Repair',
+                        recording_files: [
+                            {
+                                id: 'rec-audio-orphan-2',
+                                file_type: 'M4A',
+                                recording_type: 'audio_only',
+                                status: 'completed',
+                                file_size: 1024,
+                                download_url: 'https://us02web.zoom.us/rec/download/orphan-audio-2',
+                                recording_start: '2026-12-09T15:00:00Z',
+                                recording_end: '2026-12-09T15:30:00Z',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const storageAdapter = new InMemoryStorageAdapter();
+        // Simulate a blob left in storage from a crash or failed rollback, with NO MJ: Files row
+        storageAdapter.ExistingPaths.add(
+            'meetings/zoom/2026-12-09_Orphan_Repair/Orphan_Repair_audio_2026-12-09.m4a'
+        );
+
+        const service = new MeetingRecordingSyncService(storageAdapter);
+        const zoomDriver = new ZoomTranscriptSource();
+        const result = await service.SyncRecordings(
+            { JoinUrl: 'https://us02web.zoom.us/j/88811122255', Title: 'Orphan Repair' },
+            caller,
+            {
+                SourceDriver: zoomDriver,
+                PreAuthorizedSession: {
+                    Status: 'Authorized',
+                    Credential: userCred,
+                    CredentialMode: 'UserOAuth',
+                    PinnedInstance: { InstanceID: 'zoom-occ-orphan-2', Title: 'Orphan Repair' },
+                    MeetingProviderID: zoomProvider.ID,
+                    Attempts: 1,
+                    Message: 'ok',
+                },
+                Storage: {
+                    MediaSelection: 'audio',
+                    StorageAccountID: 'STORAGE-ACCT-001',
+                    BaseDirectory: 'meetings/zoom',
+                    CreateMeetingDirectory: true,
+                    RegisterMJFile: true,
+                    SkipExisting: true,
+                },
+            }
+        );
+
+        expect(result.Status).toBe('Synced');
+        expect(storageAdapter.RegisteredFiles).toHaveLength(1);
+        expect(storageAdapter.PutObjectCalls).toBe(0);
+    });
+
+    it('keeps a recording that was already registered at the path when re-registering fails with SkipExisting=false', async () => {
+        const zoomProvider = makeProvider(MEETING_PROVIDER_IDS.ZOOM, 'Zoom', 'Zoom', 'ZoomTranscriptSource');
+        const userCred: ResolvedMeetingCredential = {
+            Mode: 'UserOAuth',
+            Provider: zoomProvider,
+            UserAccessToken: 'zoom-token-orphan-1',
+        };
+        const audioBytes = Buffer.from('AUDIO_ORPHAN_TEST');
+
+        const fetchMock = vi.fn(async (input: string | URL) => {
+            const url = String(input);
+            if (url.includes('/v2/meetings/zoom-occ-orphan/recordings')) {
+                return new Response(
+                    JSON.stringify({
+                        id: 88811122244,
+                        uuid: 'zoom-occ-orphan',
+                        topic: 'Orphan Test',
+                        recording_files: [
+                            {
+                                id: 'rec-audio-orphan',
+                                file_type: 'M4A',
+                                recording_type: 'audio_only',
+                                status: 'completed',
+                                file_size: audioBytes.byteLength,
+                                download_url: 'https://us02web.zoom.us/rec/download/orphan-audio',
+                                recording_start: '2026-12-09T15:00:00Z',
+                                recording_end: '2026-12-09T15:30:00Z',
+                            },
+                        ],
+                    }),
+                    { status: 200 }
+                );
+            }
+            if (url === 'https://us02web.zoom.us/rec/download/orphan-audio') {
+                return new Response(audioBytes, { status: 200, headers: { 'content-type': 'audio/mp4' } });
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const storageAdapter = new InMemoryStorageAdapter();
+
+        const service = new MeetingRecordingSyncService(storageAdapter);
+        const zoomDriver = new ZoomTranscriptSource();
+        const session = {
+            Status: 'Authorized' as const,
+            Credential: userCred,
+            CredentialMode: 'UserOAuth' as const,
+            PinnedInstance: { InstanceID: 'zoom-occ-orphan', Title: 'Orphan Test' },
+            MeetingProviderID: zoomProvider.ID,
+            Attempts: 1,
+            Message: 'ok',
+        };
+        const storageOpts = {
+            MediaSelection: 'audio' as const,
+            StorageAccountID: 'STORAGE-ACCT-001',
+            BaseDirectory: 'meetings/zoom',
+            CreateMeetingDirectory: true,
+            RegisterMJFile: true,
+            SkipExisting: false,
+        };
+
+        const run = () => service.SyncRecordings(
+            { JoinUrl: 'https://us02web.zoom.us/j/88811122244', Title: 'Orphan Test' },
+            caller,
+            { SourceDriver: zoomDriver, PreAuthorizedSession: session, Storage: storageOpts }
+        );
+        expect((await run()).Status).toBe('Synced');
+        const path = storageAdapter.RegisteredFiles[0].StoragePath;
+        storageAdapter.FailRegisterCount = 1;
+        await run();
+        expect(storageAdapter.RegisteredFiles).toHaveLength(1);
+        expect(storageAdapter.Uploaded.has(path)).toBe(true);
     });
 });

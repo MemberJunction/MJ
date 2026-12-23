@@ -334,6 +334,12 @@ export interface IEntityDataProvider {
     FindISAChildEntities?(entityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<{ ChildEntityName: string }[]>;
 
     /**
+     * Acquires an exclusive row lock on an IS-A parent row inside the active transaction so
+     * concurrent overlapping subtype deletes serialize before checking remaining sibling rows.
+     */
+    LockISAParentRow?(parentEntityInfo: EntityInfo, recordPKValue: string, contextUser?: UserInfo): Promise<void>;
+
+    /**
      * Batch-discovers IS-A child entity types for multiple parent primary keys in a single
      * UNION ALL SQL query (chunked automatically for large batches).
      *

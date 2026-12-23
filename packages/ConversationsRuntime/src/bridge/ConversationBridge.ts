@@ -51,6 +51,9 @@ export class ConversationBridge {
     /** Whether the full workspace surface is currently active (visible). */
     public WorkspaceActive$ = new BehaviorSubject<boolean>(false);
 
+    /** Workspace surfaces that are mounted now. A surface is added on mount and removed on destroy. */
+    private mountedWorkspaceSurfaces = new Set<object>();
+
     /** Events emitted when switching between overlay and workspace. */
     public SwitchEvent$ = new Subject<ConversationSwitchEvent>();
 
@@ -117,14 +120,32 @@ export class ConversationBridge {
         this.DeepLinkRequest$.next(deepLink);
     }
 
-    /** Notify that the overlay is now active (or inactive). */
+    /** Report whether the overlay is active. The last report wins. */
     public NotifyOverlayActive(active: boolean): void {
-        this.OverlayActive$.next(active);
+        if (this.OverlayActive$.value !== active) {
+            this.OverlayActive$.next(active);
+        }
     }
 
-    /** Notify that the workspace is now active (or inactive). */
-    public NotifyWorkspaceActive(active: boolean): void {
-        this.WorkspaceActive$.next(active);
+    /**
+     * Report whether the workspace is active.
+     *
+     * Without `surface` this is a plain state report, and the last report wins. With `surface` it
+     * reports that the surface was mounted (`true`) or destroyed (`false`). Destroying a surface
+     * makes the workspace inactive only when no other surface is mounted.
+     */
+    public NotifyWorkspaceActive(active: boolean, surface?: object): void {
+        if (surface && active) {
+            this.mountedWorkspaceSurfaces.add(surface);
+        } else if (surface) {
+            this.mountedWorkspaceSurfaces.delete(surface);
+            if (this.mountedWorkspaceSurfaces.size > 0) {
+                return;
+            }
+        }
+        if (this.WorkspaceActive$.value !== active) {
+            this.WorkspaceActive$.next(active);
+        }
     }
 
     /**

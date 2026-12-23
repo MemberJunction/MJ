@@ -7,6 +7,7 @@
  * These tests pin that static mapping; the MSAL SDK itself is mocked out entirely.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { Observable, Subject } from 'rxjs';
 
 vi.mock('@azure/msal-angular', () => ({
   MsalBroadcastService: class {},
@@ -229,5 +230,94 @@ describe('MJMSALProvider fast token extraction & refresh without iframe hangs', 
     const refreshResult = await (provider as unknown as { refreshTokenInternal: () => Promise<{ success: boolean; error?: { type: string } }> }).refreshTokenInternal();
     expect(refreshResult.success).toBe(true);
     expect(acquireTokenSilent).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('MJMSALProvider initialization retry and destroy lifecycle', () => {
+  it('clears cached init promise after a transient initialize() failure so subsequent calls retry and succeed', async () => {
+    const activeAcct = account('user-a', 'user-a@example.com');
+    const initFn = vi.fn()
+      .mockRejectedValueOnce(new Error('transient MSAL startup error'))
+      .mockResolvedValueOnce(undefined);
+
+    const mockMsalService = {
+      instance: {
+        initialize: initFn,
+        handleRedirectPromise: vi.fn().mockResolvedValue(null),
+        getAllAccounts: vi.fn().mockReturnValue([activeAcct]),
+        getActiveAccount: vi.fn().mockReturnValue(activeAcct),
+        setActiveAccount: vi.fn(),
+        acquireTokenSilent: vi.fn(),
+      },
+    };
+    const inProgress$ = new Subject<string>();
+    const provider = new MJMSALProvider(
+      mockMsalService as unknown as ConstructorParameters<typeof MJMSALProvider>[0],
+      { inProgress$ } as unknown as ConstructorParameters<typeof MJMSALProvider>[1]
+    );
+    const updateAuthState = vi.fn();
+    const updateUserInfo = vi.fn();
+    (provider as unknown as { updateAuthState: (v: boolean) => void }).updateAuthState = updateAuthState;
+    (provider as unknown as { updateUserInfo: (v: unknown) => void }).updateUserInfo = updateUserInfo;
+
+    await expect(provider.initialize()).rejects.toThrow('transient MSAL startup error');
+
+    // A follow-up initialize() retries rather than returning the rejected promise
+    await expect(provider.initialize()).resolves.toBeUndefined();
+    expect(initFn).toHaveBeenCalledTimes(2);
+    expect(updateAuthState).toHaveBeenCalledWith(true);
+
+    provider.ngOnDestroy();
+  });
+
+  it('does not leak the broadcast subscription or mutate state when ngOnDestroy runs mid-initialization', async () => {
+    const activeAcct = account('user-a', 'user-a@example.com');
+    let resolveMsalInit!: () => void;
+    const msalInitPending = new Promise<void>((resolve) => {
+      resolveMsalInit = resolve;
+    });
+
+    let activeBroadcastSubs = 0;
+    const broadcastSource = new Subject<string>();
+    const trackedInProgress$ = new Observable<string>((subscriber) => {
+      activeBroadcastSubs++;
+      const sub = broadcastSource.subscribe(subscriber);
+      return () => {
+        activeBroadcastSubs--;
+        sub.unsubscribe();
+      };
+    });
+
+    const mockMsalService = {
+      instance: {
+        initialize: vi.fn(() => msalInitPending),
+        handleRedirectPromise: vi.fn().mockResolvedValue(null),
+        getAllAccounts: vi.fn().mockReturnValue([activeAcct]),
+        getActiveAccount: vi.fn().mockReturnValue(activeAcct),
+        setActiveAccount: vi.fn(),
+        acquireTokenSilent: vi.fn(),
+      },
+    };
+
+    const provider = new MJMSALProvider(
+      mockMsalService as unknown as ConstructorParameters<typeof MJMSALProvider>[0],
+      { inProgress$: trackedInProgress$ } as unknown as ConstructorParameters<typeof MJMSALProvider>[1]
+    );
+    const updateAuthState = vi.fn();
+    const updateUserInfo = vi.fn();
+    (provider as unknown as { updateAuthState: (v: boolean) => void }).updateAuthState = updateAuthState;
+    (provider as unknown as { updateUserInfo: (v: unknown) => void }).updateUserInfo = updateUserInfo;
+
+    const initPromise = provider.initialize();
+
+    // Destroy provider while Auth.instance.initialize() is still pending
+    provider.ngOnDestroy();
+    resolveMsalInit();
+    await initPromise;
+
+    expect(activeBroadcastSubs).toBe(0);
+    expect(mockMsalService.instance.setActiveAccount).not.toHaveBeenCalled();
+    expect(updateAuthState).not.toHaveBeenCalled();
+    expect(updateUserInfo).not.toHaveBeenCalled();
   });
 });

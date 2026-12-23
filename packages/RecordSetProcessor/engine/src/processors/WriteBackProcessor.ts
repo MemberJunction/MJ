@@ -89,6 +89,17 @@ export class WriteBackProcessor implements IRecordProcessor {
         return typeof this.inner.ComputeBasisHash === 'function';
     }
 
+    /** Whether the wrapped processor supports batch execution via `ProcessBatch`. */
+    public CanProcessBatch(): boolean {
+        if (typeof this.inner.ProcessBatch !== 'function') {
+            return false;
+        }
+        if ('CanProcessBatch' in this.inner && typeof this.inner.CanProcessBatch === 'function') {
+            return this.inner.CanProcessBatch() !== false;
+        }
+        return true;
+    }
+
     /** Forwards output mapping preparation to the wrapped processor, when it declares one. */
     public PrepareOutputMapping(mapping: Record<string, unknown> | undefined): { OutputMapping?: Record<string, unknown>; HasUnmappedWrites?: boolean } {
         return this.inner.PrepareOutputMapping ? this.inner.PrepareOutputMapping(mapping) : { OutputMapping: mapping };
@@ -107,7 +118,14 @@ export class WriteBackProcessor implements IRecordProcessor {
     }
 
     public async ProcessRecord(record: RecordRef, context: RecordProcessorContext): Promise<RecordResult> {
-        const result = await this.inner.ProcessRecord(record, context);
+        let result: RecordResult;
+        try {
+            result = await this.inner.ProcessRecord(record, context);
+        } catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            LogError(`WriteBackProcessor: inner processor failed for record '${record.RecordID}': ${message}`);
+            return this.WithoutWriteBack(record, { Status: 'Failed', ErrorMessage: message });
+        }
         return result.Status === 'Succeeded' ? this.WriteBackOne(record, result, context) : this.WithoutWriteBack(record, result);
     }
 
@@ -256,30 +274,67 @@ export class WriteBackProcessor implements IRecordProcessor {
             const innerResults = this.toResultMap(records, rawResults);
             const outResults = new Map<string, RecordResult>();
 
-            for (const record of records) {
-                const res = innerResults.get(record.RecordID);
+            for (let i = 0; i < records.length; i++) {
+                const record = records[i];
+                if (context.Signal?.aborted) {
+                    for (let j = i; j < records.length; j++) {
+                        this.WithoutWriteBack(records[j], { Status: 'Skipped' });
+                    }
+                    break;
+                }
+                const key = record.DeliveryID ?? record.RecordID;
+                const res = (record.DeliveryID ? innerResults.get(record.DeliveryID) : undefined) ?? innerResults.get(record.RecordID);
                 if (!res || res.Status !== 'Succeeded') {
-                    outResults.set(record.RecordID, this.WithoutWriteBack(record, res ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' }));
+                    outResults.set(key, this.WithoutWriteBack(record, res ?? { Status: 'Failed', ErrorMessage: 'No result returned from batch processor' }));
+                    continue;
+                }
+                if (record.Signal?.aborted) {
+                    outResults.set(key, this.WithoutWriteBack(record, { Status: 'Skipped', ErrorMessage: 'Record aborted before write-back (cancelled or lease lost)' }));
                     continue;
                 }
 
-                outResults.set(record.RecordID, await this.WriteBackOne(record, res, context));
+                outResults.set(key, await this.WriteBackOne(record, res, context));
             }
             return outResults;
         }
 
-        // Fall back to processing each record
+        // Fall back to isolated per-record processing with signal checks and DeliveryID keying
         const results = new Map<string, RecordResult>();
         for (const record of records) {
-            results.set(record.RecordID, await this.ProcessRecord(record, context));
+            if (context.Signal?.aborted) {
+                break;
+            }
+            const key = record.DeliveryID ?? record.RecordID;
+            if (record.Signal?.aborted) {
+                results.set(key, this.WithoutWriteBack(record, { Status: 'Skipped', ErrorMessage: 'Record aborted before processing (cancelled or lease lost)' }));
+                continue;
+            }
+            const perRecordContext = this.buildRecordContext(context, record);
+            results.set(key, await this.ProcessRecord(record, perRecordContext));
         }
         return results;
     }
 
+    /** Merges per-record source controls (signal, attempt, delivery ID, progress) into the batch context. */
+    private buildRecordContext(base: RecordProcessorContext, record: RecordRef): RecordProcessorContext {
+        if (!record.Signal && record.Attempt == null && record.MaxAttempts == null && !record.DeliveryID && !record.ReportProgress) {
+            return base;
+        }
+        const signal = base.Signal && record.Signal
+            ? AbortSignal.any([base.Signal, record.Signal])
+            : (record.Signal ?? base.Signal);
+        return {
+            ...base,
+            Signal: signal,
+            Attempt: record.Attempt,
+            MaxAttempts: record.MaxAttempts,
+            DeliveryID: record.DeliveryID,
+            ReportProgress: record.ReportProgress,
+        };
+    }
+
     /**
-     * Normalizes an inner `ProcessBatch` result to a RecordID-keyed map. The `IRecordProcessor`
-     * contract allows either a `Map` keyed by RecordID or an array positionally aligned with the
-     * input records (e.g. the Predictive Studio ML scorer returns an array) — both must work here.
+     * Normalizes an inner `ProcessBatch` result to a map keyed by DeliveryID (when present) or RecordID.
      */
     private toResultMap(records: RecordRef[], results: Map<string, RecordResult> | RecordResult[]): Map<string, RecordResult> {
         if (results instanceof Map) {
@@ -288,7 +343,7 @@ export class WriteBackProcessor implements IRecordProcessor {
         const map = new Map<string, RecordResult>();
         records.forEach((record, i) => {
             if (results[i]) {
-                map.set(record.RecordID, results[i]);
+                map.set(record.DeliveryID ?? record.RecordID, results[i]);
             }
         });
         return map;

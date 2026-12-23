@@ -16,7 +16,7 @@ import {
 /**
  * Trusted in-process server cancellations marked via {@link MJAIAgentRunEntityExtended.MarkServerCancellation}.
  * Held in a module-private WeakSet (not an entity field or property) so no GraphQL input, `LoadFromData`,
- * `OldValues___`, or transaction variable can ever set or forge it. Cleared in `Save()`'s `finally` block
+ * `OldValues___`, or transaction variable can ever set or forge it. Consumed atomically at `Save()` entry
  * so each mark authorizes a single `Save()` call.
  */
 const serverMarkedCancellations = new WeakSet<MJAIAgentRunEntityExtended>();
@@ -51,8 +51,8 @@ export class MJAIAgentRunEntityExtended extends MJAIAgentRunEntity {
     /**
      * Marks this run instance as a trusted server-initiated cancellation (for example, `BaseAgent`
      * finalizing an aborted, timed-out, or system-cancelled run). Authorizes the next `Save()` call
-     * to transition `Status` to `Cancelled` without checking user ownership; the marker is cleared
-     * in `Save()`'s `finally` block so a single mark covers one `Save()` call.
+     * to transition `Status` to `Cancelled` without checking user ownership; the mark is consumed
+     * atomically at `Save()` entry so a single mark covers one `Save()` call.
      *
      * Not an entity field: no GraphQL input, `LoadFromData()`, `OldValues___`, or transaction variable
      * can reach it.
@@ -434,33 +434,33 @@ export class MJAIAgentRunEntityExtended extends MJAIAgentRunEntity {
      * already offers Stop only where this would allow it (`CanStopDetail`).
      */
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
-        try {
-            if (this.IsStopRequest && !(await this.contextUserMayStop())) {
+        const wasServerMarked = serverMarkedCancellations.delete(this);
+        const isStopRequest = !wasServerMarked
+            && this.IsSaved
+            && this.Status === MJAIAgentRunEntityExtended.CancelledStatus;
+        if (isStopRequest && !(await this.contextUserMayStop())) {
+            return false;
+        }
+        if (!this.IsSaved) {
+            if (!this._hasAuthoritativeBoundActionParams) {
+                this.BoundActionParams = null;
+                this._hasAuthoritativeBoundActionParams = true;
+                this._authoritativeBoundActionParams = null;
+            } else {
+                this.BoundActionParams = this._authoritativeBoundActionParams;
+            }
+        } else if (this._hasAuthoritativeBoundActionParams) {
+            this.BoundActionParams = this._authoritativeBoundActionParams;
+        } else {
+            const stored = await this.readStoredBoundActionParams();
+            if (!stored.ok) {
                 return false;
             }
-            if (!this.IsSaved) {
-                if (!this._hasAuthoritativeBoundActionParams) {
-                    this.BoundActionParams = null;
-                    this._hasAuthoritativeBoundActionParams = true;
-                    this._authoritativeBoundActionParams = null;
-                } else {
-                    this.BoundActionParams = this._authoritativeBoundActionParams;
-                }
-            } else if (this._hasAuthoritativeBoundActionParams) {
-                this.BoundActionParams = this._authoritativeBoundActionParams;
-            } else {
-                const stored = await this.readStoredBoundActionParams();
-                if (!stored.ok) {
-                    return false;
-                }
-                this._authoritativeBoundActionParams = stored.value;
-                this._hasAuthoritativeBoundActionParams = true;
-                this.BoundActionParams = this._authoritativeBoundActionParams;
-            }
-            return await super.Save(options);
-        } finally {
-            serverMarkedCancellations.delete(this);
+            this._authoritativeBoundActionParams = stored.value;
+            this._hasAuthoritativeBoundActionParams = true;
+            this.BoundActionParams = this._authoritativeBoundActionParams;
         }
+        return await super.Save(options);
     }
 
     private async readStoredBoundActionParams(): Promise<{ ok: true; value: string | null } | { ok: false }> {

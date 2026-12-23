@@ -66,7 +66,10 @@ export class LiveKitDeviceHotSwapMonitor {
   private readonly tracked = new Map<LiveKitDevice['Kind'], TrackedKindState>();
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
+  private runGeneration = 0;
   private usedPropertyHandler = false;
+  private reconcileInFlight: Promise<void> | null = null;
+  private reconcilePending = false;
 
   private readonly onDeviceChangeListener = (): void => {
     this.scheduleRecovery();
@@ -84,13 +87,22 @@ export class LiveKitDeviceHotSwapMonitor {
       return;
     }
     this.running = true;
+    const gen = ++this.runGeneration;
     await this.SnapshotActiveDevices();
+    if (!this.running || this.runGeneration !== gen) {
+      if (!this.running) {
+        this.tracked.clear();
+      }
+      return;
+    }
     this.attachListener();
   }
 
   /** Stops listening for `devicechange` events and clears pending timers. */
   public Stop(): void {
     this.running = false;
+    this.runGeneration++;
+    this.reconcilePending = false;
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -106,12 +118,26 @@ export class LiveKitDeviceHotSwapMonitor {
 
   /** Records the currently active devices as baseline before hot-swap comparisons. */
   public async SnapshotActiveDevices(): Promise<void> {
+    const wasRunning = this.running;
+    const gen = this.runGeneration;
     for (const kind of MONITORED_KINDS) {
+      if (wasRunning && (!this.running || this.runGeneration !== gen)) {
+        if (!this.running) {
+          this.tracked.clear();
+        }
+        return;
+      }
       const activeId = this.options.GetActiveDeviceId(kind);
       if (!activeId) {
         continue;
       }
       const devices = await this.options.ListDevices(kind);
+      if (wasRunning && (!this.running || this.runGeneration !== gen)) {
+        if (!this.running) {
+          this.tracked.clear();
+        }
+        return;
+      }
       const match = devices.find((d) => d.DeviceId === activeId);
       this.tracked.set(kind, {
         ActiveDeviceId: activeId,
@@ -123,22 +149,56 @@ export class LiveKitDeviceHotSwapMonitor {
   }
 
   /**
-   * Executes one hot-swap evaluation pass immediately across all tracked device kinds.
-   * Called automatically on `devicechange` and directly in deterministic tests.
+   * Executes one hot-swap evaluation pass immediately across all tracked device kinds,
+   * serializing overlapping calls so device enumeration and switches do not race.
    */
   public async HandleDeviceChange(): Promise<void> {
-    for (const kind of MONITORED_KINDS) {
-      try {
-        await this.reconcileKind(kind);
-      } catch (err) {
-        const cause = err instanceof Error || (typeof err === 'object' && err !== null) ? err : String(err);
-        this.options.OnError?.(`Device hot-swap recovery failed for ${kind}.`, cause);
+    if (this.reconcileInFlight) {
+      this.reconcilePending = true;
+      return this.reconcileInFlight;
+    }
+    const run = this.runDeviceChangeLoop();
+    this.reconcileInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (this.reconcileInFlight === run) {
+        this.reconcileInFlight = null;
       }
     }
   }
 
-  private async reconcileKind(kind: LiveKitDevice['Kind']): Promise<void> {
+  private async runDeviceChangeLoop(): Promise<void> {
+    do {
+      this.reconcilePending = false;
+      const wasRunning = this.running;
+      const gen = this.runGeneration;
+      for (const kind of MONITORED_KINDS) {
+        if (wasRunning && (!this.running || this.runGeneration !== gen)) {
+          return;
+        }
+        try {
+          await this.reconcileKind(kind, wasRunning, gen);
+        } catch (err) {
+          if (wasRunning && (!this.running || this.runGeneration !== gen)) {
+            return;
+          }
+          const cause = err instanceof Error || (typeof err === 'object' && err !== null) ? err : String(err);
+          this.options.OnError?.(`Device hot-swap recovery failed for ${kind}.`, cause);
+        }
+      }
+    } while (this.reconcilePending && this.running);
+  }
+
+  private isCancelledRun(wasRunning: boolean, gen: number): boolean {
+    return wasRunning && (!this.running || this.runGeneration !== gen);
+  }
+
+  private async reconcileKind(kind: LiveKitDevice['Kind'], wasRunning: boolean, gen: number): Promise<void> {
     const devices = await this.options.ListDevices(kind);
+    if (this.isCancelledRun(wasRunning, gen)) {
+      return;
+    }
     const currentActiveId = this.options.GetActiveDeviceId(kind);
     const existing = this.tracked.get(kind);
 
@@ -146,6 +206,9 @@ export class LiveKitDeviceHotSwapMonitor {
       const reconnected = devices.find((d) => d.DeviceId === existing.DisconnectedPreferredId);
       if (reconnected) {
         await this.options.SwitchDevice(kind, reconnected.DeviceId);
+        if (this.isCancelledRun(wasRunning, gen)) {
+          return;
+        }
         const label = reconnected.Label || existing.DisconnectedPreferredLabel || KIND_DISPLAY_LABELS[kind];
         this.tracked.set(kind, {
           ActiveDeviceId: reconnected.DeviceId,
@@ -203,6 +266,9 @@ export class LiveKitDeviceHotSwapMonitor {
     }
 
     await this.options.SwitchDevice(kind, fallback.DeviceId);
+    if (this.isCancelledRun(wasRunning, gen)) {
+      return;
+    }
     const fallbackLabel = fallback.Label || `Default ${KIND_DISPLAY_LABELS[kind].toLowerCase()}`;
     this.tracked.set(kind, {
       ActiveDeviceId: fallback.DeviceId,
@@ -229,6 +295,9 @@ export class LiveKitDeviceHotSwapMonitor {
     }
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
+      if (!this.running) {
+        return;
+      }
       void this.HandleDeviceChange();
     }, this.debounceMs);
   }

@@ -456,7 +456,10 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
   private readonly pinnedMounts = new Map<string, number>();
   /** The widget frames rendered at the last view check (item ID → its contentWindow). */
   private readonly mountedFrames = new Map<string, Window>();
+  private contentChangingSub?: Subscription;
   private contentChangedSub?: Subscription;
+  /** The HTML each widget had before the content patch that is being applied. */
+  private readonly htmlBeforePatch = new WeakMap<WhiteboardItem, string>();
   private destroyed = false;
   /** What the broker needs from this board: mount / reveal, restore source, and change hooks. */
   private readonly brokerHost: WhiteboardWidgetBrokerHost = {
@@ -504,8 +507,14 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     });
     // A new Html on a widget reloads its document in place (same window object): tell
     // the broker before the new document's ready arrives, so in-flight commands fail fast.
+    // A patch that leaves the Html as it was does not reload the document.
+    this.contentChangingSub = this.State.ContentChanging$.subscribe((e) => {
+      if (e.Item.Kind === 'html') {
+        this.htmlBeforePatch.set(e.Item, e.Item.Html);
+      }
+    });
     this.contentChangedSub = this.State.ContentChanged$.subscribe((e) => {
-      if (e.Item.Kind === 'html' && e.Patch.Html !== undefined) {
+      if (e.Item.Kind === 'html' && e.Item.Html !== this.htmlBeforePatch.get(e.Item)) {
         this.widgetBroker.OnContentReloading(e.Item.ID);
       }
     });
@@ -560,6 +569,7 @@ export class RealtimeWhiteboardBoardComponent implements OnInit, OnDestroy, Afte
     }
     this.destroyed = true;
     this.changedSub?.unsubscribe();
+    this.contentChangingSub?.unsubscribe();
     this.contentChangedSub?.unsubscribe();
     this.widgetBroker.Dispose();
     for (const t of this.popInTimers) {

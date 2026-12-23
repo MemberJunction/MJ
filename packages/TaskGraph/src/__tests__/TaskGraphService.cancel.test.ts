@@ -7,6 +7,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { TaskClaimStore } from '../TaskClaimStore';
 import { TaskGraphCallerNotificationService } from '../queue-dispatch';
 import { TaskGraphService, type TaskGraphSubmitContext } from '../TaskGraphService';
+import { RunUnderEnrollmentLock, TaskGraphWaitingStepLockResource } from '../workflow-enrollment-lock';
 
 const NOT_A_UUID = "not-a-uuid'";
 
@@ -100,5 +101,38 @@ describe('TaskGraphService.Cancel — a FAILED child-task read is never "nothing
         expect(result.ErrorMessage).toContain('connection reset by peer');
         expect(notify).not.toHaveBeenCalled();
         expect(cancelTask).not.toHaveBeenCalled();
+    });
+});
+
+describe('TaskGraphService.Cancel — steps that wait on the queue or an external system', () => {
+    const GRAPH = 'AAAAAAAA-0000-4000-8000-0000000000F1';
+    const TYPE = 'AAAAAAAA-0000-4000-8000-0000000000F2';
+    const STEP = 'AAAAAAAA-0000-4000-8000-0000000000F3';
+
+    it.each(['External', 'ForEach'])('cancels a %s child under its waiting-step lock although the child was read before it started to wait', async (stepType) => {
+        const child = { ID: STEP, Name: 'Fan out', Status: 'Pending', StepType: stepType, ClaimedBy: null, AgentRunID: null };
+        vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async <T>(params: RunViewParams) => {
+            const rows: unknown[] =
+                params.EntityName === 'MJ: Task Types' ? [{ ID: TYPE }] : params.EntityName === 'MJ: Tasks' ? [child] : [];
+            return { Success: true, Results: rows as T[], RowCount: rows.length, ExecutionTime: 0, ErrorMessage: '' };
+        });
+        const events: string[] = [];
+        vi.spyOn(TaskClaimStore.prototype, 'TryCancelTask').mockImplementation(async () => {
+            events.push('cancelled');
+            return true;
+        });
+        const ctx = context();
+        let release: () => void = () => undefined;
+        const holder = RunUnderEnrollmentLock(ctx.Provider, ctx.ContextUser, TaskGraphWaitingStepLockResource(STEP), async () => {
+            await new Promise<void>((resolve) => { release = resolve; });
+            events.push('lock released');
+        });
+
+        const cancel = new TaskGraphService().Cancel(GRAPH, ctx);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        release();
+        await Promise.all([holder, cancel]);
+
+        expect(events).toEqual(['lock released', 'cancelled']);
     });
 });

@@ -674,11 +674,18 @@ export class AgentRunInitializationHelper {
             Provider: runProvider,
             ContextUser: params.contextUser,
         });
+        // A run that is not marked started is not owned by this worker, so it must not reach the failure path as ctx.AgentRun.
+        await ctx.CheckpointManager.MarkResumeStarted(restored.AgentRun);
 
         ctx.AgentRun = restored.AgentRun;
         ctx.ResumedCheckpointContext = restored;
         ctx.ActiveBudgets = restored.ExtendedBudgets;
-        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(ctx.TreeBudget, restored.ExtendedBudgets);
+        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(
+            ctx.TreeBudget,
+            restored.ExtendedBudgets,
+            restored.Checkpoint.HumanApproval.BudgetExtension ?? null,
+            baseBudgets
+        );
         if (!params.routineId && restored.Checkpoint.RoutineID) {
             params.routineId = restored.Checkpoint.RoutineID;
         }
@@ -726,7 +733,6 @@ export class AgentRunInitializationHelper {
             ctx.CurrentLateJudgeScope.TreeBudget = ctx.TreeBudget;
             ctx.CurrentLateJudgeScope.LoopExited = false;
         }
-        await ctx.CheckpointManager.MarkResumeStarted(ctx.AgentRun);
         ctx.PromptTurnCount = restored.StartingPromptTurns;
 
         ctx.ScratchpadManager.Clear();

@@ -219,41 +219,51 @@ export class ConversationStreaming {
             return;
         }
 
+        const wasReconnecting = this.reconnecting;
+        let syncFailed = false;
+
+        if (this.reconnectionTimeout) {
+            clearTimeout(this.reconnectionTimeout);
+            this.reconnectionTimeout = undefined;
+        }
+        if (this.pushStatusSubscription) {
+            this.pushStatusSubscription.unsubscribe();
+            this.pushStatusSubscription = undefined;
+        }
+
         try {
             const dataProvider = GraphQLDataProvider.Instance;
             this.watchSocketAcknowledgement(dataProvider);
             this.pushStatusSubscription = dataProvider.PushStatusUpdates().subscribe({
                 next: (status: unknown) => {
-                    // First frame on a new subscription is the only proof the transport actually
-                    // works. Subscribing succeeds against a dead socket — graphql-ws accepts the
-                    // request and returns an iterator that never yields — so this, not
-                    // Initialize() returning, is what clears the backoff.
                     this.noteStreamAlive();
                     void this.handlePushStatusUpdate(status);
                 },
                 error: (error: unknown) => {
+                    syncFailed = true;
                     console.error('[ConversationStreaming] PubSub connection error:', error);
                     this.connectionStatus$.next('error');
                     this.scheduleReconnection();
                 },
                 complete: () => {
+                    syncFailed = true;
                     this.connectionStatus$.next('disconnected');
                     this.scheduleReconnection();
                 },
             });
 
+            if (syncFailed || this.pushStatusSubscription.closed) {
+                if (!syncFailed) {
+                    this.connectionStatus$.next('disconnected');
+                    this.scheduleReconnection();
+                }
+                return;
+            }
+
             this.initialized = true;
             this.connectionStatus$.next('connected');
 
-            if (this.reconnecting) {
-                // Ask for a reconcile: whatever the server published during the gap was dropped,
-                // and reconciliation reads durable state over HTTP, so it is worth doing even if
-                // this subscription turns out to be dead too.
-                //
-                // `reconnectionAttempts` is deliberately NOT cleared here. Re-subscribing proves
-                // nothing — the call returns normally against a black-holed socket — so clearing it
-                // here would reset the counter every cycle and pin the delay at its base value.
-                // Only a delivered frame clears it; see noteStreamAlive().
+            if (wasReconnecting) {
                 this.reconnecting = false;
                 this.StreamReconnected$.next();
             }
@@ -461,10 +471,13 @@ export class ConversationStreaming {
         this.streamingAccumulator.clear();
         this.lastHeardAtByRunId.clear();
         this.lastHeardAtByDetailId.clear();
+        this.StreamReconnected$.complete();
         this.CompletionEvents$.complete();
         this.TaskGraphEvents$.complete();
         this.connectionStatus$.complete();
         this.initialized = false;
+        this.reconnecting = false;
+        this.reconnectionAttempts = 0;
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -813,6 +826,7 @@ export class ConversationStreaming {
         this.reconnecting = true;
         this.connectionStatus$.next('reconnecting');
         this.reconnectionTimeout = setTimeout(() => {
+            this.reconnectionTimeout = undefined;
             LogStatusEx({
                 message: `[ConversationStreaming] Attempting to reconnect (attempt ${this.reconnectionAttempts})...`,
                 verboseOnly: true,

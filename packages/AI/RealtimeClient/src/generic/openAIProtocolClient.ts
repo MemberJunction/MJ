@@ -304,30 +304,16 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
     /** Set when a tool result is ready while a response is active; sent on the next response.done. */
     protected pendingResultResponse = false;
     /**
-     * Count of locally-initiated `response.create`s whose `response.created` echo has not arrived
-     * yet. While non-zero, a `response.done` belongs to an EARLIER (typically just-cancelled)
-     * response — it must not clear the busy flag, flush the queued trigger, or flip the state for
-     * the response we just started (usage is still emitted). Consumed by `response.created`.
+     * FIFO queue of locally-initiated `response.create` kinds (`'normal'` or `'narration'`) whose
+     * `response.created` echo has not arrived yet. While non-empty, a `response.done` belongs to
+     * an earlier response and must not release the busy lock or flush a queued trigger.
      */
-    protected pendingLocalResponseCreates = 0;
+    protected pendingLocalCreateKinds: Array<'normal' | 'narration'> = [];
     /**
-     * True while a response the provider has CONFIRMED (`response.created` seen, `response.done` not
-     * yet) is in flight. Distinct from {@link responseActive}, which is set EAGERLY before a local
-     * `response.create` is even sent: if the provider REJECTS that create (an `error` frame with no
-     * `response.created`), `responseActive` would otherwise stay stuck true forever. This flag lets
-     * {@link onErrorFrame} tell "the eager flag is a phantom for a rejected create" (no confirmed
-     * response) from "a real response is genuinely active" (e.g. a concurrent VAD turn), so it clears
-     * the phantom without disturbing a live turn. Set on `response.created`, cleared on `response.done`.
+     * True while a response the provider has confirmed (`response.created` seen, `response.done` not
+     * yet) is in flight. Set on `response.created`, cleared on `response.done`.
      */
     protected confirmedResponseActive = false;
-    /**
-     * Set by {@link RequestSpokenUpdate} just before it sends its `response.create`, and
-     * CONSUMED by the very next `response.created` frame, which stamps
-     * {@link activeResponseKind} for that turn. Narration is only requested while the model is
-     * idle (hosts gate on {@link IsBusy}), so under normal ordering the next `response.created`
-     * is ours.
-     */
-    protected pendingNarrationKind = false;
     /**
      * The kind of the response currently in flight. Event ordering (confirmed against the live
      * OpenAI API): `response.created` → transcript deltas → `*_audio_transcript.done` →
@@ -613,8 +599,9 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
             this.sendEvent({ type: 'response.cancel' });
             this.responseActive = false;
             this.emitResponseActivity(false);
-            this.pendingNarrationKind = false;
-            this.activeResponseKind = 'normal';
+            if (!this.confirmedResponseActive) {
+                this.activeResponseKind = 'normal';
+            }
             this.pendingAssistantText = '';
         }
         this.stopAudioOutput();
@@ -653,8 +640,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         this.confirmedResponseActive = false;
         this.emitResponseActivity(false);
         this.pendingResultResponse = false;
-        this.pendingLocalResponseCreates = 0;
-        this.pendingNarrationKind = false;
+        this.pendingLocalCreateKinds = [];
         this.activeResponseKind = 'normal';
         this.pendingAssistantText = '';
         return answerWasInFlight;
@@ -757,8 +743,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
             return;
         }
         this.responseActive = true;
-        this.pendingNarrationKind = kind === 'narration';
-        this.pendingLocalResponseCreates++;
+        this.pendingLocalCreateKinds.push(kind);
         this.sendEvent(this.buildSpokenUpdateEvent(instructions));
     }
 
@@ -1062,20 +1047,8 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
                 // what this response answers, so it keeps its own hold.
                 this.releaseUserUtterances((utterance) => utterance.Committed);
                 this.onResponseStarted();
-                // Only a LOCALLY-initiated create (counter-tracked) can be our narration. A VAD /
-                // unsolicited response.created arrives with the counter already at 0 — it must NOT
-                // consume the pending narration kind, or it would mistag a genuine user turn as
-                // ephemeral narration (and lose the flag meant for our own create).
-                const wasLocalCreate = this.pendingLocalResponseCreates > 0;
-                if (wasLocalCreate) {
-                    this.pendingLocalResponseCreates--;
-                }
-                // Stamp the kind of THIS response: 'narration' only when the flag was set by
-                // RequestSpokenUpdate immediately before ITS OWN local response.create (consumed here).
-                this.activeResponseKind = (wasLocalCreate && this.pendingNarrationKind) ? 'narration' : 'normal';
-                if (wasLocalCreate) {
-                    this.pendingNarrationKind = false;
-                }
+                const queuedKind = this.pendingLocalCreateKinds.shift();
+                this.activeResponseKind = queuedKind ?? 'normal';
                 break;
             }
             case 'output_audio_buffer.started':
@@ -1086,24 +1059,13 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
                 this.onOutputAudioBufferStopped();
                 break;
             case 'response.done':
-                // The confirmed response that was in flight has ended (whether this is its real done
-                // or the trailing done of a since-cancelled one) — no response.created is outstanding.
                 this.confirmedResponseActive = false;
-                // A STALE done (the trailing frame of a response we just cancelled while our own
-                // replacement response.create is in flight) must not release the lock, flush the
-                // queue, or flip the state out from under the response we just started — the real
-                // done for OUR response handles all of that. Usage is still emitted (the cancelled
-                // response consumed tokens).
-                if (this.pendingLocalResponseCreates > 0) {
+                this.activeResponseKind = 'normal';
+                if (this.pendingLocalCreateKinds.length > 0) {
                     this.emitResponseUsage(event as OAIProtocolResponseDone);
                     break;
                 }
-                // A turn finished — release the lock and speak any queued tool result so the
-                // model always voices the answer when delegated work comes back. The
-                // transcript-done frame for this turn has already arrived (it precedes
-                // response.done), so it's safe to reset the response kind here.
                 this.responseActive = false;
-                this.activeResponseKind = 'normal';
                 this.emitResponseActivity(false);
                 this.emitResponseUsage(event as OAIProtocolResponseDone);
                 this.flushPendingResultResponse();
@@ -1230,35 +1192,33 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         });
     }
 
+    /** Returns true for error codes produced by non-`response.create` client commands. */
+    private static isNonResponseCreateError(event: OAIProtocolErrorEvent): boolean {
+        const code = event.error?.code?.toLowerCase();
+        if (!code) {
+            return false;
+        }
+        return (
+            code === 'response_cancel_not_active' ||
+            code.startsWith('response_cancel_') ||
+            code.startsWith('item_delete_') ||
+            code.startsWith('conversation_item_delete') ||
+            code.startsWith('item_truncate_') ||
+            code.startsWith('item_retrieve_') ||
+            code === 'invalid_item_id' ||
+            code.startsWith('input_audio_buffer_')
+        );
+    }
+
     /**
-     * Surfaces a provider error frame (non-fatal; the session continues).
-     *
-     * SELF-HEAL for the stale-response counter (see {@link pendingLocalResponseCreates}): a
-     * `response.create` the provider REJECTS (overlap, invalid params) produces an `error` frame
-     * and **no** `response.created`, so the counter would otherwise never decrement and every
-     * future `response.done` would take the stale branch — wedging the client (`IsBusy` stuck true,
-     * narration + tool results silently dropped). Decrementing here (floored at 0) reverts to the
-     * pre-counter self-healing behavior for that turn rather than leaving the session dead. An
-     * error unrelated to a local create at worst under-protects one `done` (the old default), never
-     * wedges.
+     * Surfaces a provider error frame (non-fatal; the session continues). Pops one queued local
+     * create kind on errors that can represent a rejected `response.create`, and clears the eager
+     * busy flag when no confirmed response and no further local creates remain pending.
      */
     private onErrorFrame(event: OAIProtocolErrorEvent): void {
-        if (this.pendingLocalResponseCreates > 0) {
-            this.pendingLocalResponseCreates--;
-            // The counter dropping here means this error plausibly REJECTED one of our local
-            // response.creates (rejected creates emit an error and NO response.created). The rejected
-            // create's narration kind belongs to THAT create — it will never arrive, so drop the flag
-            // UNCONDITIONALLY, or it would arm the NEXT local create (e.g. a delegated tool-result
-            // reply) and mistag that durable turn as ephemeral narration. This must NOT be gated on
-            // confirmedResponseActive: a narration create can be rejected while a since-cancelled
-            // response is still draining (confirmedResponseActive still true), and the flag must die
-            // regardless.
-            this.pendingNarrationKind = false;
-            // The EAGER responseActive / 'speaking' state, by contrast, is only a phantom to clear
-            // when NO provider-CONFIRMED response is in flight; a genuinely-active response (concurrent
-            // VAD turn, or a cancelled one still draining) owns that state and its response.done clears
-            // it. Clearing it here would cut a live turn.
-            if (!this.confirmedResponseActive) {
+        if (this.pendingLocalCreateKinds.length > 0 && !OpenAIProtocolRealtimeClient.isNonResponseCreateError(event)) {
+            this.pendingLocalCreateKinds.shift();
+            if (!this.confirmedResponseActive && this.pendingLocalCreateKinds.length === 0) {
                 this.responseActive = false;
                 if (this.currentState === 'speaking') {
                     this.setState('listening');
@@ -1295,7 +1255,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         }
         this.pendingResultResponse = false;
         this.responseActive = true;
-        this.pendingLocalResponseCreates++;
+        this.pendingLocalCreateKinds.push('normal');
         this.sendEvent({ type: 'response.create' });
         this.setState('speaking');
     }
@@ -1307,7 +1267,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         }
         this.pendingResultResponse = false;
         this.responseActive = true;
-        this.pendingLocalResponseCreates++;
+        this.pendingLocalCreateKinds.push('normal');
         this.sendEvent({ type: 'response.create' });
         this.setState('speaking');
     }
@@ -1322,8 +1282,7 @@ export abstract class OpenAIProtocolRealtimeClient extends BaseRealtimeClient {
         this.confirmedResponseActive = false;
         this.emitResponseActivity(false);
         this.pendingResultResponse = false;
-        this.pendingLocalResponseCreates = 0;
-        this.pendingNarrationKind = false;
+        this.pendingLocalCreateKinds = [];
         this.activeResponseKind = 'normal';
     }
 
@@ -1525,16 +1484,11 @@ export abstract class OpenAIProtocolWebSocketRealtimeClient extends OpenAIProtoc
         // Node parity with the server readiness timer — never hold the event loop for the deadline.
         (deadline as { unref?: () => void }).unref?.();
 
-        // S2: build the socket + wire handlers INSIDE the try so a synchronous throw from
-        // openProviderSocket (no global WebSocket, malformed URL) still clears the deadline timer
-        // and nulls failPendingConnect via the finally.
+        let socket: IOpenAIProtocolClientSocket;
         try {
-            this.socketOpen = false; // S3: never inherit a prior connect's open state on reuse
-            const socket = this.openProviderSocket(config);
+            this.socketOpen = false;
+            socket = this.openProviderSocket(config);
             this.socket = socket;
-            // S3: identity-guard every handler — a PREVIOUS socket's late onerror/onclose (they
-            // fire asynchronously after a Disconnect+reconnect on a reused instance) must not
-            // corrupt the NEW socket's state or drive the fresh session to error/closed.
             socket.onopen = () => {
                 if (this.socket !== socket) { return; }
                 this.socketOpen = true;
@@ -1558,13 +1512,14 @@ export abstract class OpenAIProtocolWebSocketRealtimeClient extends OpenAIProtoc
             };
 
             await Promise.race([opened, failure]);
+            if (this.closedByConsumer || this.socket !== socket) {
+                throw new Error(`${this.providerDebugLabel} disconnected during connect`);
+            }
             this.setState('connected');
             if (created) {
                 await Promise.race([created, failure]);
             }
         } catch (error) {
-            // Deadline expiry reaches the host ONLY through this rejection — surface it as a
-            // fatal error + error state (socket error/close paths already emitted their own).
             const message = error instanceof Error ? error.message : String(error);
             if (message.includes('timed out')) {
                 this.emitError({ Message: message, Fatal: true });
@@ -1577,20 +1532,25 @@ export abstract class OpenAIProtocolWebSocketRealtimeClient extends OpenAIProtoc
             this.failPendingConnect = null;
             this.sessionCreatedResolver = null;
         }
-        // The server-authored session config (the SessionConfig pact) is applied as the FIRST
-        // frame — prompt and tool authority stay server-side (obligation #8).
+        if (this.closedByConsumer || this.socket !== socket) {
+            return;
+        }
         this.applySessionConfig();
 
         const sampleRate = this.resolveSampleRate(config);
         this.playback = this.IsListenOnly ? null : this.createPlayback(sampleRate);
-        // The agent voice plays through Web Audio only; publish it so a host recorder can mix
-        // it in (issue #5153). Null for playbacks with no output stream (fakes, no WebAudio, listen-only).
         this.publishRemoteMediaStream(this.playback?.GetOutputStream?.() ?? null);
         if (!this.externalAudioFeedActive) {
-            this.micCapture = await this.createMicCapture(micStream, sampleRate, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+            const capture = await this.createMicCapture(micStream, sampleRate, (base64Pcm16) => this.sendMicChunk(base64Pcm16));
+            if (this.closedByConsumer || this.socket !== socket) {
+                capture.Stop();
+                return;
+            }
+            this.micCapture = capture;
         }
-        // Audio-activity capability (base obligation #9): agent side taps the playout engine's
-        // master gain (omitted in listen-only mode); user side meters the mic stream.
+        if (this.closedByConsumer || this.socket !== socket) {
+            return;
+        }
         if (!this.IsListenOnly) {
             this.attachOutputAudioMeter(this.playback?.CreateMeter?.() ?? null);
         }

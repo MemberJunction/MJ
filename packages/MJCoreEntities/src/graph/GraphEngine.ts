@@ -17,6 +17,7 @@ import {
     ResolveVisibility,
     RunView,
     RunViewParams,
+    RunViewResult,
     UserInfo,
     WellKnownUserSource,
     type VisibilityDecision,
@@ -50,6 +51,7 @@ import {
 } from '../generated/entity_subclasses';
 import type { MJGraphEdgeEntityType, MJGraphEdgeTypeEndpointEntityType, MJGraphEntityType, MJGraphTypeEntityType } from '../generated/entities/__mj';
 import { QueryEngine } from '../engines/QueryEngine';
+import { ReadsEveryRow, SharedUserReads } from '../engines/SharedUserReads';
 import {
     GraphAccessPolicyRegistry,
     type BaseGraphEdgeAccessPolicy,
@@ -666,8 +668,8 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private conceptsCacheVersion = 0;
     /** Cached result of the lightweight unloaded Canon-graph existence probe, keyed by provider. */
     private activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
-    /** In-flight lightweight Canon-graph probes so concurrent callers share one query per provider. */
-    private activeCanonGraphInFlight = new WeakMap<IMetadataProvider, Promise<boolean>>();
+    /** Lightweight Canon-graph probes that run now. */
+    private readonly activeCanonGraphProbes = new SharedUserReads<boolean>();
     /** Monotonic counter incremented when graph/type metadata changes so stale probes do not cache. */
     private activeCanonProbeGeneration = 0;
     /** Lazy event-invalidated inverted index from entity/query names -> candidate component IDs, keyed by connection (Findings 230 & 305). */
@@ -733,24 +735,16 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return cached;
         }
 
-        const pending = this.activeCanonGraphInFlight.get(resolvedProvider);
-        if (pending) {
-            return pending;
-        }
-
-        const probe = this.probeActiveCanonGraphs(resolvedProvider, contextUser).finally(() => {
-            this.activeCanonGraphInFlight.delete(resolvedProvider);
-        });
-        this.activeCanonGraphInFlight.set(resolvedProvider, probe);
-        return probe;
-    }
-
-    private async probeActiveCanonGraphs(resolvedProvider: IMetadataProvider, contextUser?: UserInfo): Promise<boolean> {
         const graphsMeta = resolvedProvider.EntityByName(GRAPHS_ENTITY);
         if (!graphsMeta) {
             return false;
         }
+        return this.activeCanonGraphProbes.Run(resolvedProvider, graphsMeta, contextUser, () =>
+            this.probeActiveCanonGraphs(resolvedProvider, graphsMeta, contextUser)
+        );
+    }
 
+    private async probeActiveCanonGraphs(resolvedProvider: IMetadataProvider, graphsMeta: EntityInfo, contextUser?: UserInfo): Promise<boolean> {
         await this.SetupGlobalEventListener();
         const generation = this.activeCanonProbeGeneration;
 
@@ -792,8 +786,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             hasActive = activeGraphs.some((g) => IsCanonGraph(g, canonTypeIds));
         }
 
-        const rlsExempt = !contextUser || graphsMeta.UserExemptFromRowLevelSecurity(contextUser, EntityPermissionType.Read);
-        if (rlsExempt && generation === this.activeCanonProbeGeneration) {
+        if (ReadsEveryRow(graphsMeta, contextUser) && generation === this.activeCanonProbeGeneration) {
             this.activeCanonGraphCache.set(resolvedProvider, hasActive);
         }
         return hasActive;
@@ -802,6 +795,7 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
     private invalidateActiveCanonGraphCache(): void {
         this.activeCanonProbeGeneration++;
         this.activeCanonGraphCache = new WeakMap<IMetadataProvider, boolean>();
+        this.activeCanonGraphProbes.Reset();
     }
 
     /** Invalidate the cached entity/query -> component lookup index and any failure cooldown (Findings 230 & 305). */
@@ -1161,18 +1155,21 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return inFlight;
         }
         const generation = this.conceptLoadGeneration;
-        const read = this.readGraphConcepts(graphId, contextUser, provider).then((rows) => {
-            if (this.conceptLoadReads.Get(graphId) === read) {
-                this.conceptLoadReads.Delete(graphId);
-            }
-            if (rows !== null && generation === this.conceptLoadGeneration) {
-                this.preloadedConcepts.Set(graphId, rows);
-                this.flattenedConceptsCache = null;
-                this.conceptsByIdCache = null;
-                this.conceptsCacheVersion++;
-            }
-            return rows ?? [];
-        });
+        const read = this.readGraphConcepts(graphId, contextUser, provider)
+            .then((rows) => {
+                if (rows !== null && generation === this.conceptLoadGeneration) {
+                    this.preloadedConcepts.Set(graphId, rows);
+                    this.flattenedConceptsCache = null;
+                    this.conceptsByIdCache = null;
+                    this.conceptsCacheVersion++;
+                }
+                return rows ?? [];
+            })
+            .finally(() => {
+                if (this.conceptLoadReads.Get(graphId) === read) {
+                    this.conceptLoadReads.Delete(graphId);
+                }
+            });
         this.conceptLoadReads.Set(graphId, read);
         return read;
     }
@@ -1219,19 +1216,26 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         let lastCursorId: string | null = null;
         let pageIndex = 0;
         while (true) {
-            const res = await rv.RunView<MJGraphConceptEntity>(
-                {
-                    EntityName: GRAPH_CONCEPTS_ENTITY,
-                    ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}'`,
-                    OrderBy: 'ID ASC',
-                    MaxRows: GRAPH_PRELOAD_CONCEPT_PAGE_SIZE,
-                    SkipTotalRowCount: true,
-                    BypassCache: true,
-                    ResultType: 'entity_object',
-                    ...(afterKey ? { AfterKey: afterKey } : {}),
-                },
-                loadUser,
-            );
+            let res: RunViewResult<MJGraphConceptEntity>;
+            try {
+                res = await rv.RunView<MJGraphConceptEntity>(
+                    {
+                        EntityName: GRAPH_CONCEPTS_ENTITY,
+                        ExtraFilter: `[GraphID] = '${EscapeSQLString(graphId)}'`,
+                        OrderBy: 'ID ASC',
+                        MaxRows: GRAPH_PRELOAD_CONCEPT_PAGE_SIZE,
+                        SkipTotalRowCount: true,
+                        BypassCache: true,
+                        ResultType: 'entity_object',
+                        ...(afterKey ? { AfterKey: afterKey } : {}),
+                    },
+                    loadUser,
+                );
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine: loading concepts for graph '${graphId}' failed: ${msg}`);
+                return null;
+            }
             if (!res.Success) {
                 LogError(`GraphEngine: loading concepts for graph '${graphId}' failed: ${res.ErrorMessage}`);
                 return null;
@@ -2963,15 +2967,18 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
             return inFlight;
         }
         const generation = this.preloadGeneration;
-        const read = this.readPreloadedEdges(graph).then((loaded) => {
-            if (this.preloadReads.Get(graph.ID) === read) {
-                this.preloadReads.Delete(graph.ID);
-            }
-            if (loaded && generation === this.preloadGeneration) {
-                this.preloadedEdges.Set(graph.ID, loaded); // not cached if a change arrived mid-read
-            }
-            return loaded;
-        });
+        const read = this.readPreloadedEdges(graph)
+            .then((loaded) => {
+                if (loaded && generation === this.preloadGeneration) {
+                    this.preloadedEdges.Set(graph.ID, loaded); // not cached if a change arrived mid-read
+                }
+                return loaded;
+            })
+            .finally(() => {
+                if (this.preloadReads.Get(graph.ID) === read) {
+                    this.preloadReads.Delete(graph.ID);
+                }
+            });
         this.preloadReads.Set(graph.ID, read);
         return read;
     }
@@ -3017,20 +3024,27 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
         let pageIndex = 0;
         const baseFilter = `[GraphID] = '${EscapeSQLString(graph.ID)}' AND [Status] = 'Approved'`;
         while (true) {
-            const res = await rv.RunView<StoredEdgeRow>(
-                {
-                    EntityName: GRAPH_EDGES_ENTITY,
-                    ExtraFilter: baseFilter,
-                    Fields: PRELOAD_STORED_EDGE_FIELDS,
-                    OrderBy: 'ID ASC',
-                    MaxRows: GRAPH_PRELOAD_EDGE_PAGE_SIZE,
-                    SkipTotalRowCount: true,
-                    BypassCache: true,
-                    ResultType: 'simple',
-                    ...(afterKey ? { AfterKey: afterKey } : {}),
-                },
-                this.ContextUser,
-            );
+            let res: RunViewResult<StoredEdgeRow>;
+            try {
+                res = await rv.RunView<StoredEdgeRow>(
+                    {
+                        EntityName: GRAPH_EDGES_ENTITY,
+                        ExtraFilter: baseFilter,
+                        Fields: PRELOAD_STORED_EDGE_FIELDS,
+                        OrderBy: 'ID ASC',
+                        MaxRows: GRAPH_PRELOAD_EDGE_PAGE_SIZE,
+                        SkipTotalRowCount: true,
+                        BypassCache: true,
+                        ResultType: 'simple',
+                        ...(afterKey ? { AfterKey: afterKey } : {}),
+                    },
+                    this.ContextUser,
+                );
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`GraphEngine: loading stored edges of Preload graph "${graph.Name}" failed; reading them on demand until a reload succeeds: ${msg}`);
+                return null;
+            }
             if (!res.Success) {
                 LogError(`GraphEngine: loading stored edges of Preload graph "${graph.Name}" failed; reading them on demand until a reload succeeds: ${res.ErrorMessage}`);
                 return null;

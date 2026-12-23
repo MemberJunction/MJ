@@ -188,6 +188,30 @@ save:
 
 Use a transaction group for what it is good at. Reach for an entity graph for parent/children.
 
+### Rules that must still hold at `Submit()`
+
+An item is validated when it is **queued**. Another request can write before `Submit()`, so a rule that
+depends on other rows can be true at `Save()` and broken when the group runs. A server-side entity with
+such a rule overrides `PrepareQueuedWriteCheck()`:
+
+```typescript
+public override PrepareQueuedWriteCheck(result: BaseEntityResult): (() => Promise<boolean>) | null {
+    const sku = this.SKU;                       // capture now: the item's SQL is fixed when it is queued
+    return async () => {                        // runs at Submit(), inside the group's transaction
+        await this.lockCatalog();               // held until the group commits or rolls back
+        if (!(await this.skuIsTaken(sku))) return true;
+        result.Success = false;
+        result.Message = `SKU ${sku} is already in use.`;
+        return false;                           // rolls the whole group back
+    };
+}
+```
+
+The function runs before any statement of the group, so it does not see the group's other items or a
+value that a transaction variable (`Use`) sets. Create the group and the record from the same provider;
+otherwise the function's lock and reads run outside the group's transaction. Direct saves do not call it:
+run the same rule in `Save()` or `ValidateAsync()` as well. `MJUserRoleEntityServer` is the worked example.
+
 ---
 
 ## 3. Entity graphs (composites)

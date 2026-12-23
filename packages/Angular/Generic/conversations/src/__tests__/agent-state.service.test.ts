@@ -83,3 +83,111 @@ describe('AgentStateService run mapping', () => {
     });
   });
 });
+
+describe('AgentStateService poll generation and CancelAgent scoping', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('discards stale Conv A poll results so they cannot overwrite Conv B agents or stop Conv B polling', async () => {
+    let resolveConvA!: (value: unknown) => void;
+    const convAPromise = new Promise((r) => { resolveConvA = r; });
+
+    const runB = {
+      ID: 'run-b',
+      ConversationID: 'CONV-B',
+      ConversationDetailID: null,
+      Status: 'Running',
+      StartedAt: new Date(Date.now() - 60_000),
+      FinalPayload: null,
+      Result: null,
+    };
+
+    const runViewMock = vi.fn(async (params: { ExtraFilter?: string }) => {
+      if (params.ExtraFilter?.includes('CONV-A')) {
+        return convAPromise;
+      }
+      return {
+        Success: true,
+        Results: [runB],
+        RowCount: 1,
+        TotalRowCount: 1,
+        ExecutionTime: 0,
+        ErrorMessage: '',
+      };
+    });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewMock } as unknown as RunView);
+
+    const service = new AgentStateService();
+    const user = { ID: 'USER-1' } as UserInfo;
+
+    service.StartPolling(user, 'CONV-A');
+    // Switch to CONV-B while CONV-A's initial poll is still in flight.
+    service.StartPolling(user, 'CONV-B');
+    // Simulate Conv B having reached minimumPollCycles so an empty stale Conv A result would stop polling.
+    (service as unknown as { pollCycleCount: number }).pollCycleCount = 5;
+
+    // Wait for CONV-B's fast poll to populate active agents.
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+    }
+    expect(service.GetAgent('run-b')).toBeDefined();
+
+    // Now resolve the stale CONV-A poll with an empty list.
+    resolveConvA({
+      Success: true,
+      Results: [],
+      RowCount: 0,
+      TotalRowCount: 0,
+      ExecutionTime: 0,
+      ErrorMessage: '',
+    });
+    for (let i = 0; i < 5; i++) {
+      await Promise.resolve();
+    }
+
+    // CONV-B's active agent and polling subscription must remain intact.
+    expect(service.GetAgent('run-b')).toBeDefined();
+    expect((service as unknown as { pollSubscription?: unknown }).pollSubscription).toBeDefined();
+    service.StopPolling();
+  });
+
+  it('refreshes with the active pollConversationId and pollScope in CancelAgent', async () => {
+    const runViewMock = vi.fn().mockResolvedValue({
+      Success: true,
+      Results: [],
+      RowCount: 0,
+      TotalRowCount: 0,
+      ExecutionTime: 0,
+      ErrorMessage: '',
+    });
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runViewMock } as unknown as RunView);
+
+    const service = new AgentStateService();
+    const fakeRun = {
+      ID: RUN_ID,
+      Status: 'Running',
+      CancellationReason: '',
+      Load: vi.fn().mockResolvedValue(true),
+      Save: vi.fn().mockResolvedValue(true),
+    };
+    service.Provider = {
+      GetEntityObject: vi.fn().mockResolvedValue(fakeRun),
+    } as unknown as AgentStateService['Provider'];
+
+    const scope = { ConversationID: 'CONV-B', BranchID: 'BRANCH-1', Branches: [] };
+    service.StartPolling({ ID: 'USER-1' } as UserInfo, 'CONV-B', scope);
+    service.StopPolling();
+    runViewMock.mockClear();
+
+    const cancelled = await service.CancelAgent(RUN_ID);
+    expect(cancelled).toBe(true);
+    expect(runViewMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        EntityName: 'MJ: AI Agent Runs',
+        ExtraFilter: expect.stringContaining("[ConversationID]='CONV-B'"),
+      }),
+      expect.anything(),
+    );
+  });
+});

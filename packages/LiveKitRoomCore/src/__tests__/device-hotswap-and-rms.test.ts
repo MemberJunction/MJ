@@ -96,6 +96,112 @@ describe('BT/USB device hot-swap recovery & local WebAudio RMS muted-speech dete
       expect(events[0].Action).toBe('missing');
       expect(events[0].Message).toContain('AirPods disconnected');
     });
+
+    it('does not attach a leaked devicechange listener when Stop runs while Start awaits ListDevices', async () => {
+      let resolveList!: (devices: LiveKitDevice[]) => void;
+      const listPromise = new Promise<LiveKitDevice[]>((resolve) => {
+        resolveList = resolve;
+      });
+      const listeners = new Set<() => void>();
+      const fakeMediaDevices: MediaDevicesHotSwapSource = {
+        addEventListener: (_type, fn) => listeners.add(fn),
+        removeEventListener: (_type, fn) => listeners.delete(fn),
+      };
+
+      const monitor = new LiveKitDeviceHotSwapMonitor({
+        MediaDevices: fakeMediaDevices,
+        GetActiveDeviceId: (kind) => (kind === 'audioinput' ? 'usb-headset' : null),
+        ListDevices: async (kind) => (kind === 'audioinput' ? listPromise : []),
+        SwitchDevice: async () => undefined,
+        OnHotSwap: () => undefined,
+      });
+
+      const startPromise = monitor.Start();
+      monitor.Stop();
+      resolveList([{ DeviceId: 'usb-headset', Label: 'USB Headset', Kind: 'audioinput' }]);
+      await startPromise;
+
+      expect(listeners.size).toBe(0);
+    });
+
+    it('stops reconciling and emits no hot-swap events when Stop runs mid-HandleDeviceChange', async () => {
+      let resolveList!: (devices: LiveKitDevice[]) => void;
+      let firstCall = true;
+      const switched: string[] = [];
+      const events: LiveKitDeviceHotSwapEvent[] = [];
+
+      const monitor = new LiveKitDeviceHotSwapMonitor({
+        MediaDevices: null,
+        GetActiveDeviceId: (kind) => (kind === 'audioinput' ? 'usb-headset' : null),
+        ListDevices: async (kind) => {
+          if (kind !== 'audioinput') {
+            return [];
+          }
+          if (firstCall) {
+            firstCall = false;
+            return [
+              { DeviceId: 'usb-headset', Label: 'USB Headset', Kind: 'audioinput' },
+              { DeviceId: 'builtin', Label: 'Built-in Mic', Kind: 'audioinput' },
+            ];
+          }
+          return new Promise<LiveKitDevice[]>((resolve) => {
+            resolveList = resolve;
+          });
+        },
+        SwitchDevice: async (_kind, id) => {
+          switched.push(id);
+        },
+        OnHotSwap: (evt) => events.push(evt),
+      });
+
+      await monitor.Start();
+      const handlePromise = monitor.HandleDeviceChange();
+      monitor.Stop();
+      resolveList([{ DeviceId: 'builtin', Label: 'Built-in Mic', Kind: 'audioinput' }]);
+      await handlePromise;
+
+      expect(switched).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it('serializes overlapping HandleDeviceChange passes so ListDevices does not race concurrently', async () => {
+      let inFlight = 0;
+      let maxConcurrent = 0;
+      let releaseFirst!: () => void;
+      let gated = false;
+
+      const monitor = new LiveKitDeviceHotSwapMonitor({
+        MediaDevices: null,
+        GetActiveDeviceId: (kind) => (kind === 'audioinput' ? 'usb-headset' : null),
+        ListDevices: async (kind) => {
+          if (kind !== 'audioinput') {
+            return [];
+          }
+          inFlight++;
+          maxConcurrent = Math.max(maxConcurrent, inFlight);
+          try {
+            if (!gated) {
+              gated = true;
+              await new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+            return [{ DeviceId: 'usb-headset', Label: 'USB Headset', Kind: 'audioinput' }];
+          } finally {
+            inFlight--;
+          }
+        },
+        SwitchDevice: async () => undefined,
+        OnHotSwap: () => undefined,
+      });
+
+      const p1 = monitor.HandleDeviceChange();
+      const p2 = monitor.HandleDeviceChange();
+      releaseFirst();
+      await Promise.all([p1, p2]);
+
+      expect(maxConcurrent).toBe(1);
+    });
   });
 
   describe('ComputeRmsLevel & MutedSpeechDetector', () => {

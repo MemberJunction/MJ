@@ -183,4 +183,59 @@ describe('ConversationStreaming reconnection backoff', () => {
         expect(handlers.length).toBe(before + 1);
     });
 
+    it('keeps status reconnecting and avoids spurious StreamReconnected$ on synchronous subscribe error', () => {
+        const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        try {
+            const { streaming } = build();
+            let reconnectedCount = 0;
+            streaming.StreamReconnected$.subscribe(() => {
+                reconnectedCount++;
+            });
+
+            mockSubscribe
+                .mockImplementationOnce((h: Handlers) => {
+                    h.error(new Error('sync dead'));
+                    return { unsubscribe: vi.fn(), closed: true };
+                })
+                .mockImplementationOnce(() => ({ unsubscribe: vi.fn(), closed: false }));
+
+            streaming.Initialize();
+
+            expect(streaming.GetConnectionStatus()).toBe('reconnecting');
+            expect(reconnectedCount).toBe(0);
+
+            vi.advanceTimersByTime(5_000);
+
+            expect(streaming.GetConnectionStatus()).toBe('connected');
+            expect(reconnectedCount).toBe(1);
+        } finally {
+            consoleSpy.mockRestore();
+        }
+    });
+
+    it('keeps status reconnecting and emits StreamReconnected$ on recovery after synchronous subscribe complete', () => {
+        const { streaming } = build();
+        let reconnectedCount = 0;
+        streaming.StreamReconnected$.subscribe(() => {
+            reconnectedCount++;
+        });
+
+        mockSubscribe
+            .mockImplementationOnce((h: Handlers) => {
+                h.complete();
+                return { unsubscribe: vi.fn(), closed: true };
+            })
+            .mockImplementationOnce(() => ({ unsubscribe: vi.fn(), closed: false }));
+
+        streaming.Initialize();
+
+        expect(streaming.GetConnectionStatus()).toBe('reconnecting');
+        expect(reconnectedCount).toBe(0);
+
+        vi.advanceTimersByTime(5_000);
+
+        expect(streaming.GetConnectionStatus()).toBe('connected');
+        expect(reconnectedCount).toBe(1);
+    });
+
 });

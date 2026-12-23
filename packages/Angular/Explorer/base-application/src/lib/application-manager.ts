@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import { BehaviorSubject, Observable } from 'rxjs';
-import { IndexByUUID, MJGlobal, MJEventType, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, MJGlobal, MJEventType, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { Metadata, ApplicationInfo, LogError, LogStatus, StartupManager, IMetadataProvider, PermissionConstrainedError } from '@memberjunction/core';
 import { InstanceConfigEngine, MJUserApplicationEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { BaseApplication } from './base-application';
@@ -39,6 +39,10 @@ export class ApplicationManager {
   private applications$ = new BehaviorSubject<BaseApplication[]>([]);
   private allApplications$ = new BehaviorSubject<BaseApplication[]>([]);
   private rawActiveApplications: BaseApplication[] = [];
+  private adoptedSessionAppIds = new UUIDSet();
+  private activeAppSwitchToken = 0;
+  /** Token of the app switch that has not finished yet, or null. */
+  private pendingAppSwitchToken: number | null = null;
   private userAppConfigs$ = new BehaviorSubject<UserAppConfig[]>([]);
   private activeApp$ = new BehaviorSubject<BaseApplication | null>(null);
   private loading$ = new BehaviorSubject<boolean>(false);
@@ -212,12 +216,16 @@ export class ApplicationManager {
 
     const active = this.activeApp$.value;
     if (active && !this.isApplicationEnabledByOrg(active.ID)) {
+      this.activeAppSwitchToken++;
       this.activeApp$.next(null);
     }
 
     const engine = UserInfoEngine.Instance;
     if (engine.IsPermissionConstrained) {
-      const sessionApps = this.permissionConstrainedSessionApps(filteredAllApps);
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(filteredAllApps),
+        filteredAllApps
+      );
       this.userAppConfigs$.next([]);
       this.applications$.next(sessionApps);
       return;
@@ -291,7 +299,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -427,18 +435,16 @@ export class ApplicationManager {
    */
   private async loadUserApplicationConfig(): Promise<void> {
     const md = this.Provider;
-    const allApps = this.allApplications$.value;
-
-    // Build a map for quick lookup (UUID case-insensitive)
-    const appMap = IndexByUUID(allApps);
-
-    // Load user's UserApplication records using UserInfoEngine for caching
     const engine = UserInfoEngine.Instance;
 
     // If the engine can't read user application data, skip the self-healing path —
     // a permission-denied user is NOT the same as a new user with no records.
     if (engine.IsPermissionConstrained) {
-      const sessionApps = this.permissionConstrainedSessionApps(allApps);
+      const allApps = this.allApplications$.value;
+      const sessionApps = this.appendAdoptedSessionApps(
+        this.permissionConstrainedSessionApps(allApps),
+        allApps
+      );
       LogStatus(`${this.constructor.name}: UserInfoEngine is permission-constrained, skipping application config load; ${sessionApps.length} default app(s) offered for this session`);
       this.userAppConfigs$.next([]);
       this.applications$.next(sessionApps);
@@ -453,13 +459,22 @@ export class ApplicationManager {
       userApps = await this.createDefaultUserApplications();
     }
 
+    // Re-read current org-filtered applications after any await
+    const allApps = this.allApplications$.value;
+    const appMap = IndexByUUID(allApps);
+
     // Build user's filtered and ordered app list
     const userAppConfigs: UserAppConfig[] = [];
     const activeApps: BaseApplication[] = [];
 
     for (const userApp of userApps) {
       const app = appMap.Get(userApp.ApplicationID);
-      if (app && userApp.IsActive && engine.UserHasApplicationAccess(userApp.ApplicationID)) {
+      if (
+        app &&
+        userApp.IsActive &&
+        this.isApplicationEnabledByOrg(app.ID) &&
+        engine.UserHasApplicationAccess(userApp.ApplicationID)
+      ) {
         userAppConfigs.push({
           app,
           userAppId: userApp.ID,
@@ -471,7 +486,7 @@ export class ApplicationManager {
     }
 
     this.userAppConfigs$.next(userAppConfigs);
-    this.applications$.next(activeApps);
+    this.applications$.next(this.appendAdoptedSessionApps(activeApps, allApps));
   }
 
   /**
@@ -515,8 +530,31 @@ export class ApplicationManager {
     if (!app) {
       return false;
     }
+    this.adoptedSessionAppIds.Add(app.ID);
     this.applications$.next([...this.applications$.value, app]);
     return true;
+  }
+
+  private appendAdoptedSessionApps(
+    activeApps: BaseApplication[],
+    allApps: readonly BaseApplication[]
+  ): BaseApplication[] {
+    if (this.adoptedSessionAppIds.Size === 0) {
+      return activeApps;
+    }
+    const result = [...activeApps];
+    const activeAppIds = new UUIDSet(activeApps.map(a => a.ID));
+    const allAppsById = IndexByUUID(allApps);
+    for (const adoptedId of this.adoptedSessionAppIds) {
+      if (activeAppIds.Has(adoptedId) || !this.isApplicationEnabledByOrg(adoptedId)) {
+        continue;
+      }
+      const adoptedApp = allAppsById.Get(adoptedId);
+      if (adoptedApp) {
+        result.push(adoptedApp);
+      }
+    }
+    return result;
   }
 
   /**
@@ -554,27 +592,62 @@ export class ApplicationManager {
   }
 
   /**
-   * Set the active application by ID
+   * Set the active application by ID. Choosing the app that is already active cancels a switch
+   * that has not finished, and activates that app again because the switch deactivated it.
    */
   async SetActiveApp(appId: string): Promise<void> {
     const currentApp = this.activeApp$.value;
     const newApp = this.applications$.value.find(a => UUIDsEqual(a.ID, appId));
 
-    if (!newApp) {
+    if (!newApp || !this.isApplicationEnabledByOrg(newApp.ID)) {
       return;
     }
 
-    if (UUIDsEqual(currentApp?.ID, appId)) {
-      return; // Already active
+    if (currentApp && UUIDsEqual(currentApp.ID, appId)) {
+      await this.cancelPendingAppSwitch(currentApp);
+      return;
     }
 
+    const switchToken = ++this.activeAppSwitchToken;
+    this.pendingAppSwitchToken = switchToken;
+    try {
+      await this.runAppSwitch(currentApp, newApp, switchToken);
+    } finally {
+      if (this.pendingAppSwitchToken === switchToken) {
+        this.pendingAppSwitchToken = null;
+      }
+    }
+  }
+
+  /** Cancels an unfinished switch away from `currentApp`; does nothing when no switch is pending. */
+  private async cancelPendingAppSwitch(currentApp: BaseApplication): Promise<void> {
+    if (this.pendingAppSwitchToken === null) {
+      return;
+    }
+    this.activeAppSwitchToken++;
+    this.pendingAppSwitchToken = null;
+    await currentApp.OnActivate();
+  }
+
+  /** Deactivates the current app and activates the new one, unless `switchToken` is superseded meanwhile. */
+  private async runAppSwitch(currentApp: BaseApplication | null, newApp: BaseApplication, switchToken: number): Promise<void> {
     // Deactivate current app
     if (currentApp) {
       await currentApp.OnDeactivate();
     }
 
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      return;
+    }
+
     // Activate new app
     await newApp.OnActivate();
+
+    if (switchToken !== this.activeAppSwitchToken || !this.isApplicationEnabledByOrg(newApp.ID)) {
+      await newApp.OnDeactivate();
+      return;
+    }
+
     this.activeApp$.next(newApp);
   }
 

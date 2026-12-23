@@ -194,6 +194,7 @@ export class TwilioTelephonyService {
             throw new Error(`Agent identity '${agentIdentityId}' not found or inactive.`);
         }
         await this.engine.Config(false, contextUser, provider);
+        const twilioProvider = this.resolveProvider();
         const to = (toNumber ?? '').trim();
         const lease = this.capacity.TryAcquire();
         if (!lease) {
@@ -201,7 +202,7 @@ export class TwilioTelephonyService {
             throw new OutboundCallRefusedError('All agent lines are busy right now; try again shortly.', 'at-capacity');
         }
         const verdict = await AuthorizeOutboundCallOrRelease(
-            { User: contextUser, AgentIdentity: identity, CarrierProviderID: this.resolveProvider().ID, ToNumber: to },
+            { User: contextUser, AgentIdentity: identity, CarrierProviderID: twilioProvider.ID, ToNumber: to },
             this.outboundGuard,
             lease,
         );

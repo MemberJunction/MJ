@@ -435,8 +435,8 @@ describe('TransactionGroupBase & DatabaseProviderBase TransactionGroup lifecycle
             'begin',
             'execute',
             'onSaveCompleted',
-            'onAfterSaveExecute',
             'commit',
+            'onAfterSaveExecute',
         ]);
     });
 
@@ -634,5 +634,80 @@ describe('TransactionGroup pre-submit concurrency checks', () => {
 
         expect(await tg.Submit()).toBe(false);
         expect(provider.Group.Events).toEqual(['begin', 'check:First', 'check:Second', 'rollback']);
+    });
+
+    /** A widget with a check of its own on each write it queues. */
+    class SelfCheckingWidget extends TestWidgetEntity {
+        public Rejects = false;
+
+        public override PrepareQueuedWriteCheck(result: BaseEntityResult): (() => Promise<boolean>) | null {
+            const events = (this.TransactionGroup as ProgrammableTransactionGroup).Events;
+            return async () => {
+                events.push(`own:${result.Type}`);
+                if (this.Rejects) {
+                    result.Success = false;
+                    result.Message = 'Refused by the entity.';
+                }
+                return !this.Rejects;
+            };
+        }
+    }
+
+    async function selfCheckingWidget(id: string, newName: string, group: TransactionGroupBase): Promise<SelfCheckingWidget> {
+        const widget = new SelfCheckingWidget(makeWidgetEntityInfo(false));
+        widget.ContextCurrentUser = testUser;
+        await widget.LoadFromData({ ID: id, Name: 'Loaded Name' }, true);
+        widget.Name = newName;
+        widget.TransactionGroup = group;
+        return widget;
+    }
+
+    it("runs an entity's own check for a queued delete, inside the transaction and before any statement", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('88888888-8888-8888-8888-888888888888', 'Loaded Name', group);
+        provider.Group.PlannedOutcomes = [{ Row: { ID: widget.ID }, Success: true }];
+        await widget.Delete();
+
+        expect(await group.Submit()).toBe(true);
+
+        expect(provider.Group.Events.slice(0, 3)).toEqual(['begin', 'own:delete', 'execute']);
+    });
+
+    it("runs an entity's own check and the concurrency check on a queued update, the entity's first", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('99999999-9999-9999-9999-999999999999', 'Both', group);
+        await widget.Save();
+
+        await group.Submit();
+
+        expect(provider.Group.Events.slice(0, 4)).toEqual(['begin', 'own:update', 'check:Both', 'execute']);
+    });
+
+    it("runs every entity's own check before any concurrency check locks a row", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const first = await loadedWidget('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', 'First');
+        first.TransactionGroup = group;
+        await first.Save();
+        const second = await selfCheckingWidget('cccccccc-cccc-4ccc-8ccc-cccccccccccc', 'Second', group);
+        await second.Save();
+
+        await group.Submit();
+
+        expect(provider.Group.Events.slice(0, 5)).toEqual(['begin', 'own:update', 'check:First', 'check:Second', 'execute']);
+    });
+
+    it("keeps the entity's reason when its own check rejects, and does not run that item's concurrency check", async () => {
+        const provider = useProvider();
+        const group = await provider.CreateTransactionGroup();
+        const widget = await selfCheckingWidget('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'Refused', group);
+        widget.Rejects = true;
+        await widget.Save();
+
+        expect(await group.Submit()).toBe(false);
+        expect(provider.Group.Events).toEqual(['begin', 'own:update', 'rollback']);
+        expect(widget.LatestResult?.Message).toBe('Refused by the entity.');
     });
 });

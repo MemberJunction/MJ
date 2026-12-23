@@ -164,7 +164,7 @@ export class ConversationsRuntime
      * `Sessions.SessionLifecycle$`.
      */
     public UseSessionsAdapter(adapter: ISessionsAdapter): void {
-        this._sessions.UseSessionsAdapter(adapter);
+        this.Sessions.UseSessionsAdapter(adapter);
     }
 
     // ────────────────────────────────────────────────────────────────────
@@ -176,11 +176,9 @@ export class ConversationsRuntime
     private readonly _bridge = new ConversationBridge();
     private readonly _tools = new ClientToolRegistry();
     private readonly _defaultAgent = new DefaultAgentResolver();
-    private readonly _sessions = new SessionsObserver();
 
-    // Streaming + agent runner are constructed lazily because they hold references
-    // back to `this` (for adapter access) and we want all field initializers to
-    // complete before they capture us.
+    // Lazily constructed sub-components recreated cleanly after Dispose().
+    private _sessions?: SessionsObserver;
     private _streaming?: ConversationStreaming;
     private _liveness?: ConversationLiveness;
     private _tail?: ConversationTail;
@@ -233,6 +231,9 @@ export class ConversationsRuntime
      * `session-channel` / `session-ended` events. See {@link SessionsObserver}.
      */
     public get Sessions(): SessionsObserver {
+        if (!this._sessions) {
+            this._sessions = new SessionsObserver();
+        }
         return this._sessions;
     }
 
@@ -344,10 +345,21 @@ export class ConversationsRuntime
      * in tests between cases.
      */
     public Dispose(): void {
-        this._sessions.Dispose();
+        if (this._sessions) {
+            this._sessions.Dispose();
+            this._sessions = undefined;
+        }
+        if (this._liveness) {
+            this._liveness.Dispose();
+            this._liveness = undefined;
+        }
         if (this._streaming) {
             this._streaming.Dispose();
             this._streaming = undefined;
+        }
+        if (this._tail) {
+            this._tail.Reset();
+            this._tail = undefined;
         }
         this._agentRunner = undefined;
     }

@@ -7,6 +7,7 @@ import {
     LogStatusEx,
     RunView,
     RegisterForStartup,
+    EntitySaveOptions,
 } from '@memberjunction/core';
 import { performance } from 'node:perf_hooks';
 import { hostname } from 'node:os';
@@ -558,6 +559,12 @@ export interface StartBridgeSessionParams {
      * semantics, hard-max failsafe duration, and optional greeting trigger / mid-window recovery re-trigger.
      */
     SuppressInboundAudioDuringGreeting?: boolean | GreetingInboundSuppressionOptions;
+
+    /** Existing `AIAgentSessionBridge` row to transition in place instead of creating a new row. */
+    ExistingBridgeRow?: MJAIAgentSessionBridgeEntity;
+
+    /** Existing `AIAgentSessionBridge` row ID to load and transition in place instead of creating a new row. */
+    ExistingBridgeRowID?: string;
 }
 
 /** How inbound audio frames are handled while the initial greeting suppression window is active. */
@@ -1012,6 +1019,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** In-memory registry of bridged sessions this process currently hosts, keyed by bridge id (lowercased). */
     private activeSessions = new Map<string, ActiveBridgeSession>();
 
+    /** In-flight teardown promises keyed by bridge id (lowercased) so concurrent stops deduplicate cleanly. */
+    private stoppingSessions = new Map<string, Promise<boolean>>();
+
     /** Per-room, per-utterance-text last-dispatch timestamps — collapses duplicate transcriptions (see {@link ROOM_TURN_DEDUP_MS}). */
     private recentRoomTurnDispatch = new Map<string, number>();
 
@@ -1027,8 +1037,14 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Per-room count of consecutive agent-only turns since the last human turn (optional ping-pong backstop). */
     private roomConsecutiveAgentTurns = new Map<string, number>();
 
-    /** Rooms with a moderator decision in flight — prevents overlapping moderator calls for one room. */
-    private roomModeratorBusy = new Set<string>();
+    /** Per-room active moderator call token — ensures exclusive moderator execution and owner-only unlock. */
+    private roomModeratorBusy = new Map<string, number>();
+
+    /** Monotonic counter generating unique per-call tokens for {@link roomModeratorBusy}. */
+    private nextModeratorToken = 0;
+
+    /** Per-room monotonic epoch incremented on barge-in and teardown to invalidate in-flight moderator calls. */
+    private roomModeratorEpoch = new Map<string, number>();
 
     /** Per-room latest turn that arrived while the moderator was busy — run once the in-flight call finishes (no turn lost). */
     private roomPendingTurn = new Map<string, ModeratorLookbackTurn>();
@@ -1286,7 +1302,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
      * 3. Transition to `Connecting`, build the {@link RealtimeBridgeContext}, call `driver.Connect`.
      * 4. On success: persist the platform handles, transition to `Connected`, wire the transport seam,
      *    wire participant tracking + turn-taking, register the live session.
-     * 5. On failure: transition to `Failed` and rethrow.
+     * 5. On failure: disconnect a connected driver, transition to `Failed` and rethrow. The caller closes the
+     *    {@link IRealtimeSession} of a failed start.
      *
      * @param params The session parameters (including the injected {@link IRealtimeSession}).
      * @returns The live {@link ActiveBridgeSession} handle.
@@ -1296,27 +1313,25 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         const greetingConfig = this.normalizeGreetingSuppressionOptions(params.SuppressInboundAudioDuringGreeting);
         const fullDuplex = params.FullDuplex ?? params.RealtimeSession.Capabilities?.FullDuplex === true;
         const turn = this.buildTurnPolicy(params, fullDuplex);
-        const bridgeRow = await this.createBridgeRow(params, turn.Mode);
+        const bridgeRow = await this.resolveOrCreateBridgeRow(params, turn.Mode);
+        const sessionKey = bridgeRow.ID.toLowerCase();
+        let active: ActiveBridgeSession | undefined;
+        let connectedDriver: BaseRealtimeBridge | undefined;
 
         try {
-            // Resolve the driver inside the try so a resolution failure still stamps the row Failed
-            // (the row already exists at this point — it must not be left dangling as Pending).
             const driver = this.resolveDriver(params.Provider);
-            // Bind the driver's SDK factory BEFORE Connect (Connect constructs the SDK from it). A
-            // per-session BindSdk override wins; otherwise apply the provider's registered native binding.
-            // Resolved drivers start with a default factory that throws "no SDK bound", so this is what
-            // makes a real provider session actually connect.
             this.bindDriverSdk(params, driver);
             await this.transitionStatus(bridgeRow, 'Connecting', params);
             const ctx = this.buildBridgeContext(params);
             const result = await driver.Connect(ctx);
+            connectedDriver = driver;
 
             bridgeRow.ExternalConnectionID = result.ExternalConnectionId;
             bridgeRow.BotParticipantID = result.BotParticipantId;
             bridgeRow.ConnectedAt = new Date();
             await this.transitionStatus(bridgeRow, 'Connected', params);
 
-            const active: ActiveBridgeSession = {
+            active = {
                 SessionBridgeID: bridgeRow.ID,
                 AgentSessionID: params.AgentSessionID,
                 AgentID: params.AgentID,
@@ -1359,10 +1374,8 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 GreetingSuppression: greetingConfig ? this.createGreetingSuppressionState(greetingConfig) : undefined,
             };
 
+            this.activeSessions.set(sessionKey, active);
             this.electTranscriptScribe(active);
-            // Join the room's floor-control roster (keyed on the shared room). For a single-agent room this
-            // is a 1-member room where the floor is always free — so floor control is a no-op until a 2nd
-            // agent joins, at which point they take turns. Unregistered on teardown.
             if (active.RoomKey) {
                 this.roomCoordinator.RegisterRoomParticipant(active.RoomKey, active.AgentSessionID);
             }
@@ -1372,10 +1385,13 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             this.wireTurnTaking(active);
             this.wireFullDuplexTurnGate(active, params);
             await this.wireChannelPlane(active);
-            this.wireTurnTakingTools(active);
 
-            this.activeSessions.set(bridgeRow.ID.toLowerCase(), active);
-            this.announceTurnTaking(active.RoomKey); // after registration, so the newcomer is counted among the room's agents
+            if (active.Ending || !this.activeSessions.has(sessionKey)) {
+                return active;
+            }
+
+            this.wireTurnTakingTools(active);
+            this.announceTurnTaking(active.RoomKey);
             this.broadcastRoomRosterContext(active.RoomKey);
             if (active.GreetingSuppression?.Active) {
                 this.armGreetingFailsafeTimer(active);
@@ -1384,16 +1400,26 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             LogStatus(`[AIBridgeEngine] Bridge session ${bridgeRow.ID} connected via ${params.Provider.Name}`);
             return active;
         } catch (err) {
-            const causeMessage = err instanceof Error ? err.message : String(err);
-            await this.failBridgeRow(bridgeRow, params, causeMessage);
+            if (active && !active.Ending) {
+                active.Ending = true;
+                this.activeSessions.delete(sessionKey);
+                await this.releaseBridge(active, 'Error');
+            } else if (!active && connectedDriver) {
+                await this.disconnectBridge(connectedDriver, bridgeRow.ID, 'Error');
+            }
+            // A row another host claimed is that host's to update.
+            if (!bridgeRow.LatestResult?.ConcurrencyConflict) {
+                await this.failBridgeRow(bridgeRow, params, err instanceof Error ? err.message : String(err));
+            }
             throw err;
         }
     }
 
     /**
      * Stops a bridged session: disconnects the driver, tears down the wired listeners, and transitions
-     * the bridge row to `Disconnected` with the supplied `CloseReason`. Idempotent — stopping a
-     * session this process no longer holds still attempts to reconcile the durable row.
+     * the bridge row to `Disconnected` with the supplied `CloseReason`. Idempotent — concurrent calls
+     * share the in-flight teardown promise, and stopping a session this process no longer holds still
+     * reconciles the durable row.
      *
      * @param sessionBridgeID The `AIAgentSessionBridge` row id to stop.
      * @param reason Why the bridge is closing (mirrors `CloseReason`).
@@ -1408,30 +1434,49 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         provider?: IMetadataProvider,
     ): Promise<boolean> {
         const key = sessionBridgeID.toLowerCase();
-        const active = this.activeSessions.get(key);
-
-        if (active) {
-            active.Ending = true; // ignore model-loss signals that race the teardown
-            await this.disconnectDriver(active, reason);
-            this.activeSessions.delete(key);
-            // The agents still in the room learn this one left (model-native mode).
-            this.broadcastRoomRosterContext(active.RoomKey);
-            // Forget its first-frame diagnostics. A frame that arrives after this can't add the id back: an ending bridge
-            // records none.
-            this.diagInbound.delete(active.SessionBridgeID);
-            this.diagOutbound.delete(active.SessionBridgeID);
-            const done = await this.markBridgeDisconnected(
-                sessionBridgeID,
-                reason,
-                active.ContextUser ?? contextUser,
-                active.MetadataProvider ?? provider,
-            );
-            await this.runSessionEndedHook(active, reason);
-            return done;
+        const inFlight = this.stoppingSessions.get(key);
+        if (inFlight) {
+            return inFlight;
         }
 
-        // Not held by this process — still reconcile the durable row (janitor / cross-host close).
+        const active = this.activeSessions.get(key);
+        if (active) {
+            active.Ending = true;
+            this.activeSessions.delete(key);
+            this.releaseTranscriptScribe(active);
+            const stopPromise = this.finishStopActiveSession(active, sessionBridgeID, reason, contextUser, provider)
+                .finally(() => {
+                    this.stoppingSessions.delete(key);
+                });
+            this.stoppingSessions.set(key, stopPromise);
+            return stopPromise;
+        }
+
         return this.markBridgeDisconnected(sessionBridgeID, reason, contextUser, provider);
+    }
+
+    /** Completes async teardown for a session already removed from {@link activeSessions}. */
+    private async finishStopActiveSession(
+        active: ActiveBridgeSession,
+        sessionBridgeID: string,
+        reason: BridgeDisconnectReason,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ): Promise<boolean> {
+        await Promise.resolve();
+        await this.disconnectDriver(active, reason);
+        this.releaseTranscriptScribe(active);
+        this.broadcastRoomRosterContext(active.RoomKey);
+        this.diagInbound.delete(active.SessionBridgeID);
+        this.diagOutbound.delete(active.SessionBridgeID);
+        const done = await this.markBridgeDisconnected(
+            sessionBridgeID,
+            reason,
+            active.ContextUser ?? contextUser,
+            active.MetadataProvider ?? provider,
+        );
+        await this.runSessionEndedHook(active, reason);
+        return done;
     }
 
     /**
@@ -1821,6 +1866,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     private wireTelephonyLifecycle(active: ActiveBridgeSession): void {
         if (active.Bridge instanceof BaseTelephonyBridge) {
             active.Bridge.OnCallEnded(() => {
+                if (active.Ending) {
+                    return;
+                }
                 LogStatus(`[AIBridgeEngine] Telephony call ended for bridge ${active.SessionBridgeID} — stopping bridge session.`);
                 void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
             });
@@ -2015,8 +2063,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
         active.LeaveGraceTimer = setTimeout(() => {
             active.LeaveGraceTimer = undefined;
-            // A re-join cleared this timer; a prior stop removed the session. Only act if it's still live.
-            if (this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
+            if (!active.Ending && this.activeSessions.has(active.SessionBridgeID.toLowerCase())) {
                 LogStatus(`[AIBridgeEngine] All humans left bridge ${active.SessionBridgeID}; auto-leaving (grace elapsed).`);
                 void this.StopBridgeSession(active.SessionBridgeID, 'HostEnded', active.ContextUser, active.MetadataProvider);
             }
@@ -2434,22 +2481,30 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             return;
         }
         if (this.roomModeratorBusy.has(key)) {
-            // A decision is already in flight for this room → remember the LATEST turn so it isn't dropped
-            // (e.g. a human speaks while a continuation is mid-call); it runs as soon as the current one finishes.
             this.roomPendingTurn.set(key, latest);
             return;
         }
         const ctx = this.buildModeratorContext(roomKey, latest);
         if (ctx.Roster.length <= 1) {
-            return; // not a multi-agent room
+            return;
         }
-        this.roomModeratorBusy.add(key);
+        const token = ++this.nextModeratorToken;
+        const epoch = this.roomModeratorEpoch.get(key) ?? 0;
+        this.roomModeratorBusy.set(key, token);
         try {
             const sessionIds = await this.turnModerator(ctx);
-            const valid = sessionIds.filter((id) => ctx.Roster.some((r) => r.AgentSessionID.toLowerCase() === id.toLowerCase()));
+            const currentEpoch = this.roomModeratorEpoch.get(key) ?? 0;
+            const liveAgents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+            if (currentEpoch !== epoch || liveAgents.length <= 1) {
+                LogStatusEx({
+                    message: `[AIBridgeEngine][diag] discarding stale moderator decision for room ${roomKey} (epoch ${epoch}→${currentEpoch}, agents=${liveAgents.length})`,
+                    verboseOnly: true,
+                });
+                return;
+            }
+            const liveIds = new Set(liveAgents.map((a) => a.AgentSessionID.toLowerCase()));
+            const valid = sessionIds.filter((id) => liveIds.has(id.toLowerCase()));
             LogStatusEx({ message: `[AIBridgeEngine][diag] moderator${isContinuation ? '(continuation)' : ''} routed turn "${latest.Text.slice(0, 50)}" → [${valid.map((id) => this.agentSessionLabel(id)).join(', ') || 'nobody'}]`, verboseOnly: true });
-            // Moderator chose to go quiet → the (possible) agent↔agent exchange ended; reset the consecutive
-            // counter so a later resumption starts fresh rather than near the hard ceiling.
             if (valid.length === 0) {
                 this.roomConsecutiveAgentTurns.set(key, 0);
             }
@@ -2458,8 +2513,12 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         } catch (err) {
             LogError(`[AIBridgeEngine] turn moderator failed for room ${roomKey}: ${err instanceof Error ? err.message : String(err)}`);
         } finally {
-            this.roomModeratorBusy.delete(key);
-            // Process the latest turn that arrived while we were busy (if any) so no turn is lost.
+            if (this.roomModeratorBusy.get(key) === token) {
+                this.roomModeratorBusy.delete(key);
+                if (!this.roomAgents(roomKey).some((a) => !a.Ending)) {
+                    this.roomModeratorEpoch.delete(key);
+                }
+            }
             const pending = this.roomPendingTurn.get(key);
             if (pending) {
                 this.roomPendingTurn.delete(key);
@@ -2471,7 +2530,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     /** Builds the {@link TurnModeratorContext} for a room from the live roster + diarized lookback. */
     private buildModeratorContext(roomKey: string, latest: ModeratorLookbackTurn): TurnModeratorContext {
         const key = roomKey.toLowerCase();
-        const agents = this.roomAgents(roomKey);
+        const agents = this.roomAgents(roomKey).filter((a) => !a.Ending);
         const roster: ModeratorRosterAgent[] = agents.map((a) => ({
             AgentSessionID: a.AgentSessionID,
             AgentID: a.AgentID,
@@ -2480,7 +2539,6 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             Role: a.AgentRole,
             Mode: a.ParticipationMode,
         }));
-        // A representative session for observability/provider context (the scribe if we have it, else the first).
         const rep = agents.find((a) => a.IsTranscriptScribe) ?? agents[0];
         return {
             RoomKey: roomKey,
@@ -2502,21 +2560,17 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         if (!queue || queue.length === 0) {
             return;
         }
-        // Don't start the next speaker while someone in the room still holds the floor.
-        if (this.roomAgents(roomKey).some((a) => a.HoldsFloor)) {
+        const liveAgents = this.roomAgents(roomKey).filter((a) => !a.Ending);
+        if (liveAgents.some((a) => a.HoldsFloor)) {
             return;
         }
         const nextSessionId = queue.shift()!;
         this.roomSpeakerQueue.set(key, queue);
-        const next = this.roomAgents(roomKey).find((a) => a.AgentSessionID.toLowerCase() === nextSessionId.toLowerCase());
+        const next = liveAgents.find((a) => a.AgentSessionID.toLowerCase() === nextSessionId.toLowerCase());
         if (!next) {
-            this.drainSpeakerQueue(roomKey); // session gone — skip to the next
+            this.drainSpeakerQueue(roomKey);
             return;
         }
-        // If the trigger didn't actually start a turn (driver skipped → floor already freed by
-        // triggerMeetingSpeak), advance to the next queued speaker rather than stalling the queue. A floor
-        // DENIAL re-enters here too, but the holds-floor guard above makes the recursion a safe no-op (it waits
-        // for the holder's release to drive the next drain).
         if (!this.triggerMeetingSpeak(next)) {
             this.drainSpeakerQueue(roomKey);
         }
@@ -2560,15 +2614,21 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         return sessionId.slice(0, 8);
     }
 
-    /** Clears a room's moderator state (lookback, queue, counter) — on barge-in (queue only) or teardown (all). */
+    /**
+     * Clears a room's moderator state and advances its epoch to invalidate in-flight decisions. A full clear
+     * (the room is empty) also drops the epoch, unless a call in flight still has to compare against it.
+     */
     private clearRoomModeratorState(roomKey: string, full: boolean): void {
         const key = roomKey.toLowerCase();
+        this.roomModeratorEpoch.set(key, (this.roomModeratorEpoch.get(key) ?? 0) + 1);
         this.roomSpeakerQueue.delete(key);
-        this.roomPendingTurn.delete(key); // a barge-in/teardown invalidates any turn staged behind an in-flight call
+        this.roomPendingTurn.delete(key);
         if (full) {
             this.roomLookback.delete(key);
             this.roomConsecutiveAgentTurns.delete(key);
-            this.roomModeratorBusy.delete(key);
+            if (!this.roomModeratorBusy.has(key)) {
+                this.roomModeratorEpoch.delete(key);
+            }
         }
     }
 
@@ -3065,7 +3125,7 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         this.roomScribes.delete(roomKey);
         active.IsTranscriptScribe = false;
         for (const other of this.activeSessions.values()) {
-            if (other !== active && other.RoomKey?.toLowerCase() === roomKey) {
+            if (other !== active && !other.Ending && !other.TranscriptSink && other.RoomKey?.toLowerCase() === roomKey) {
                 this.roomScribes.set(roomKey, other.SessionBridgeID);
                 other.IsTranscriptScribe = true;
                 LogStatus(`[AIBridgeEngine] Transcript scribe handed to bridge ${other.SessionBridgeID} (prior scribe left).`);
@@ -3168,6 +3228,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
                 : undefined;
 
             await host.StartSessionChannels(active.AgentSessionID, meetingControls, sink);
+
+            if (active.Ending) {
+                await this.closeChannelPlane(active);
+                return;
+            }
 
             active.ServerChannelTools = host.GetSessionServerTools(active.AgentSessionID) ?? [];
             active.ExecuteServerChannelTool = (toolName: string, argsJson: string) =>
@@ -3505,6 +3570,50 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /**
+     * Resolves an existing `Scheduled`/`Pending` bridge row when supplied in `params`, or creates a
+     * new `Pending` `AIAgentSessionBridge` row stamped with this host instance.
+     */
+    private async resolveOrCreateBridgeRow(
+        params: StartBridgeSessionParams,
+        addressingMode?: ResolvedTurnAddressingMode,
+    ): Promise<MJAIAgentSessionBridgeEntity> {
+        if (params.ExistingBridgeRow || params.ExistingBridgeRowID) {
+            let row = params.ExistingBridgeRow;
+            if (!row) {
+                const provider = params.MetadataProvider;
+                if (!provider) {
+                    throw new Error('AIBridgeEngine.StartBridgeSession requires a MetadataProvider.');
+                }
+                row = await provider.GetEntityObject<MJAIAgentSessionBridgeEntity>(
+                    SESSION_BRIDGE_ENTITY,
+                    params.ContextUser,
+                );
+                const loaded = await row.Load(params.ExistingBridgeRowID!);
+                if (!loaded) {
+                    throw new Error(`AIAgentSessionBridge ${params.ExistingBridgeRowID} not found.`);
+                }
+            }
+            if (row.Status !== 'Scheduled' && row.Status !== 'Pending') {
+                throw new Error(
+                    `AIAgentSessionBridge ${row.ID} cannot be started from status '${row.Status}'.`,
+                );
+            }
+            row.HostInstanceID = this.hostIdentity.GetHostInstanceID();
+            if (params.TurnMode) {
+                row.TurnMode = params.TurnMode;
+            }
+            if (addressingMode) {
+                row.TurnAddressing = addressingMode;
+            }
+            if (params.Address) {
+                row.Address = params.Address;
+            }
+            return row;
+        }
+        return this.createBridgeRow(params, addressingMode);
+    }
+
+    /**
      * Creates the `AIAgentSessionBridge` row as `Pending`, stamped with the host instance for affinity.
      *
      * @param params The session parameters.
@@ -3544,7 +3653,9 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
     }
 
     /**
-     * Transitions a bridge row to a new `Status` and persists it.
+     * Transitions a bridge row to a new `Status` and persists it. The move to `Connecting` is the claim on the
+     * row: it is saved with an enforced concurrency check, so when two hosts start one row, the second host's
+     * `HostInstanceID` conflicts with the stored one and its save fails.
      *
      * @param row The bridge row to transition.
      * @param status The target status.
@@ -3556,7 +3667,11 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         params: StartBridgeSessionParams,
     ): Promise<void> {
         row.Status = status;
-        const saved = await row.Save();
+        const options = new EntitySaveOptions();
+        if (status === 'Connecting') {
+            options.ConcurrencyCheck = 'enforce';
+        }
+        const saved = await row.Save(options);
         if (!saved) {
             throw new Error(
                 `Failed to transition bridge ${row.ID} to '${status}': ` +
@@ -3584,8 +3699,24 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
         }
     }
 
-    /** Disconnects the driver of a live session, tolerant of driver teardown errors, and closes its channels. */
+    /** Releases a live session's bridge and closes its model session, tolerant of teardown errors. */
     private async disconnectDriver(active: ActiveBridgeSession, reason: BridgeDisconnectReason): Promise<void> {
+        await this.releaseBridge(active, reason);
+        // Close the realtime model session too — releases the provider connection AND triggers the
+        // co-agent run/prompt-run finalizer the agent layer wrapped onto Close() (otherwise the run dangles
+        // in `Running` and the model socket leaks). Tolerant: a provider Close error must not block teardown.
+        try {
+            await active.RealtimeSession.Close();
+        } catch (err) {
+            LogError(
+                `[AIBridgeEngine] realtime session Close failed for bridge ${active.SessionBridgeID}: ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
+    }
+
+    /** Takes a session out of its room, closes its channels and disconnects its driver. Leaves the model session open. */
+    private async releaseBridge(active: ActiveBridgeSession, reason: BridgeDisconnectReason): Promise<void> {
         // Cancel any pending auto-leave timer or greeting suppression window so neither fires after teardown.
         this.disposeGreetingSuppression(active);
         if (active.LeaveGraceTimer) {
@@ -3603,29 +3734,23 @@ export class AIBridgeEngine extends BaseSingleton<AIBridgeEngine> implements ISt
             this.roomCoordinator.UnregisterRoomParticipant(active.RoomKey, active.AgentSessionID);
             // Last agent out → drop the room's moderator state (lookback/queue/counter). A still-occupied room
             // keeps its lookback so the conversation thread survives one agent leaving.
-            if (this.roomAgents(active.RoomKey).filter((a) => a.SessionBridgeID !== active.SessionBridgeID).length === 0) {
+            if (this.roomAgents(active.RoomKey).filter((a) => a.SessionBridgeID !== active.SessionBridgeID && !a.Ending).length === 0) {
                 this.clearRoomModeratorState(active.RoomKey, true);
             }
         }
         // Close the channel plane first so its post-close hooks see the session still mid-teardown,
         // then release the driver's media plane.
         await this.closeChannelPlane(active);
+        await this.disconnectBridge(active.Bridge, active.SessionBridgeID, reason);
+    }
+
+    /** Disconnects a driver; a driver error is logged. */
+    private async disconnectBridge(bridge: BaseRealtimeBridge, bridgeID: string, reason: BridgeDisconnectReason): Promise<void> {
         try {
-            await active.Bridge.Disconnect(reason);
+            await bridge.Disconnect(reason);
         } catch (err) {
             LogError(
-                `[AIBridgeEngine] driver Disconnect failed for bridge ${active.SessionBridgeID}: ` +
-                    `${err instanceof Error ? err.message : String(err)}`,
-            );
-        }
-        // Close the realtime model session too — releases the provider connection AND triggers the
-        // co-agent run/prompt-run finalizer the agent layer wrapped onto Close() (otherwise the run dangles
-        // in `Running` and the model socket leaks). Tolerant: a provider Close error must not block teardown.
-        try {
-            await active.RealtimeSession.Close();
-        } catch (err) {
-            LogError(
-                `[AIBridgeEngine] realtime session Close failed for bridge ${active.SessionBridgeID}: ` +
+                `[AIBridgeEngine] driver Disconnect failed for bridge ${bridgeID}: ` +
                     `${err instanceof Error ? err.message : String(err)}`,
             );
         }

@@ -42,8 +42,6 @@ import {
     ResolveAgentRunLimits,
     type LimitsActiveRunDiagnosticSummary,
     type LimitsBackstopDescriptor,
-    type LimitsBudgetScopeUtilization,
-    type LimitsBudgetUtilizationSummary,
     type LimitsGetDiagnosticsInput,
     type LimitsGetDiagnosticsOutput,
     type LimitsPauseRunInput,
@@ -54,13 +52,14 @@ import {
     type MJAIAgentRunEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, IsValidUUID, RegisterClass } from '@memberjunction/global';
+import { MetadataProviderCapabilities } from '@memberjunction/record-set-processor-base';
 import { ActiveRunGovernanceRegistry, type ResumeContinuationDispatchResult } from '../ActiveRunGovernanceRegistry';
 import { InstallDefaultResumeContinuationDispatcher } from '../DefaultResumeContinuationDispatcher';
-import { ComputeActiveWallClockOverlapMs, ComputeDayBoundaryWindow } from '../BudgetEnforcementGuard';
 import {
     RunawayCheckpointManager,
     type RunawayResumePreparation,
 } from '../RunawayCheckpointManager';
+import { BuildBudgetUtilization } from './LimitsBudgetUtilization';
 
 const DEFAULT_INSPECTED_RUNS_LIMIT = 25; // Tuning: default page size for admin limits diagnostics inspection
 const MAX_INSPECTED_RUNS_LIMIT = 100; // Tuning: upper bound for admin limits diagnostics query
@@ -292,129 +291,6 @@ function toRunSummary(row: ProjectedAgentRunRow): LimitsActiveRunDiagnosticSumma
     };
 }
 
-function pctOf(observed: number, ceiling: number | null): number | null {
-    if (ceiling === null || ceiling <= 0) {
-        return null;
-    }
-    return Math.min(100, Math.round((observed / ceiling) * 1000) / 10);
-}
-
-function buildBudgetUtilization(
-    limits: MJLimitsConfig,
-    runs: readonly LimitsActiveRunDiagnosticSummary[],
-    nowMs: number,
-): LimitsBudgetUtilizationSummary {
-    const activeRuns = runs.filter((r) => r.Status === 'Running');
-    const pausedRuns = runs.filter((r) => r.Status === 'Paused');
-    const totalCost = runs.reduce((acc, r) => acc + r.TotalCostUsd, 0);
-    const totalTokens = runs.reduce((acc, r) => acc + r.TotalTokensUsed, 0);
-
-    const highestRunCost = runs.reduce((max, r) => Math.max(max, r.CumulativeRunCostUsd), 0);
-    const highestRunWall = runs.reduce((max, r) => {
-        if (r.CumulativeRunWallClockMs > 0) {
-            return Math.max(max, r.CumulativeRunWallClockMs);
-        }
-        if (r.StartedAtISO) {
-            const start = Date.parse(r.StartedAtISO);
-            const end = r.CompletedAtISO ? Date.parse(r.CompletedAtISO) : nowMs;
-            if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-                return Math.max(max, end - start);
-            }
-        }
-        return max;
-    }, 0);
-
-    const dayWindow = ComputeDayBoundaryWindow(nowMs, limits.Budgets.PerUserPerDay.DayBoundaryTimezone);
-    const dayStartMs = Date.parse(dayWindow.DayStartISO);
-    const dayEndMs = Date.parse(dayWindow.DayEndISO);
-    let todayCost = 0;
-    let todayWall = 0;
-    let todayOverlapCount = 0;
-    for (const r of runs) {
-        if (!r.StartedAtISO) {
-            continue;
-        }
-        const started = Date.parse(r.StartedAtISO);
-        if (!Number.isFinite(started) || started >= dayEndMs) {
-            continue;
-        }
-        const ended = r.CompletedAtISO ? Date.parse(r.CompletedAtISO) : nowMs;
-        if (!Number.isFinite(ended) || ended <= dayStartMs) {
-            continue;
-        }
-        todayOverlapCount++;
-        const overlapWall = ComputeActiveWallClockOverlapMs(
-            started,
-            ended,
-            dayStartMs,
-            Math.min(nowMs, dayEndMs),
-            undefined,
-            limits.Budgets.CountPausedTimeTowardsWallClock,
-        );
-        todayWall += overlapWall;
-        if (started >= dayStartMs) {
-            todayCost += r.TotalCostUsd;
-        } else if (ended > started) {
-            todayCost += r.TotalCostUsd * Math.min(1, overlapWall / (ended - started));
-        }
-    }
-
-    const routineRuns = runs.filter((r) => Boolean(r.Snapshot?.Context.RoutineID));
-    const routineCost = routineRuns.reduce((acc, r) => acc + r.TotalCostUsd, 0);
-    const routineWall = routineRuns.reduce((acc, r) => acc + r.CumulativeRunWallClockMs, 0);
-
-    const scopes: LimitsBudgetScopeUtilization[] = [
-        {
-            Scope: 'PerRun',
-            Label: 'Per-Run Ceiling (Peak Inspected Run)',
-            MaxCostUsd: limits.Budgets.PerRun.MaxCostUsd,
-            ObservedCostUsd: highestRunCost,
-            CostUtilizationPct: pctOf(highestRunCost, limits.Budgets.PerRun.MaxCostUsd),
-            MaxWallClockMs: limits.Budgets.PerRun.MaxWallClockMs,
-            ObservedWallClockMs: highestRunWall,
-            WallClockUtilizationPct: pctOf(highestRunWall, limits.Budgets.PerRun.MaxWallClockMs),
-            Note: limits.Budgets.PerRun.MaxTokens != null
-                ? `Token ceiling: ${limits.Budgets.PerRun.MaxTokens.toLocaleString()} tokens`
-                : 'No per-run dollar/token ceiling unless configured per tier.',
-        },
-        {
-            Scope: 'PerRoutine',
-            Label: 'Per-Routine Ceiling',
-            MaxCostUsd: limits.Budgets.PerRoutine.MaxCostUsd,
-            ObservedCostUsd: routineCost,
-            CostUtilizationPct: pctOf(routineCost, limits.Budgets.PerRoutine.MaxCostUsd),
-            MaxWallClockMs: limits.Budgets.PerRoutine.MaxWallClockMs,
-            ObservedWallClockMs: routineWall,
-            WallClockUtilizationPct: pctOf(routineWall, limits.Budgets.PerRoutine.MaxWallClockMs),
-            Note: `${routineRuns.length} routine-attributed run(s) in recent window.`,
-        },
-        {
-            Scope: 'PerUserPerDay',
-            Label: `Per-User Daily Ceiling (${dayWindow.DayBucketUTC} ${limits.Budgets.PerUserPerDay.DayBoundaryTimezone})`,
-            MaxCostUsd: limits.Budgets.PerUserPerDay.MaxCostUsd,
-            ObservedCostUsd: todayCost,
-            CostUtilizationPct: pctOf(todayCost, limits.Budgets.PerUserPerDay.MaxCostUsd),
-            MaxWallClockMs: limits.Budgets.PerUserPerDay.MaxWallClockMs,
-            ObservedWallClockMs: todayWall,
-            WallClockUtilizationPct: pctOf(todayWall, limits.Budgets.PerUserPerDay.MaxWallClockMs),
-            Note: `${todayOverlapCount} run(s) overlapping ${limits.Budgets.PerUserPerDay.DayBoundaryTimezone} day bucket.`,
-        },
-    ];
-
-    return {
-        ActiveRunCount: activeRuns.length,
-        PausedRunCount: pausedRuns.length,
-        InspectedRunCount: runs.length,
-        TotalObservedCostUsd: totalCost,
-        TotalObservedTokens: totalTokens,
-        CountPausedTimeTowardsWallClock: limits.Budgets.CountPausedTimeTowardsWallClock,
-        AllowedInFlightOvershootUsd: limits.Budgets.AllowedInFlightOvershootUsd,
-        AllowedInFlightOvershootMs: limits.Budgets.AllowedInFlightOvershootMs,
-        DayBoundaryTimezone: limits.Budgets.PerUserPerDay.DayBoundaryTimezone,
-        Scopes: scopes,
-    };
-}
-
 /**
  * `Limits.GetDiagnostics` — resolves the active 5-tier limits configuration, per-key
  * provenance, approved backstops, multi-scope budget utilization, deterministic progress
@@ -617,7 +493,7 @@ export class LimitsGetDiagnosticsServerOperation extends LimitsGetDiagnosticsOpe
             OverriddenKeys: [...resolution.OverriddenKeys],
             ClampedKeys: [...resolution.ClampedKeys],
             ApprovedBackstops: buildApprovedBackstops(resolution.Limits, resolution.Provenance),
-            BudgetUtilization: buildBudgetUtilization(resolution.Limits, runSummaries, Date.now()),
+            BudgetUtilization: BuildBudgetUtilization(resolution.Limits, runSummaries, Date.now()),
             ActiveAndRecentRuns: runSummaries,
             PausedRuns: pausedRuns,
         };
@@ -671,7 +547,24 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             };
         }
 
-        const agentRun = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', user);
+        return MetadataProviderCapabilities.RunIsolated(provider, (runProvider) =>
+            this.resumeRun(runId, input, provider, runProvider, user),
+        );
+    }
+
+    /**
+     * Claims the paused run, dispatches its worker and commits `Running`. The run is read and saved through
+     * `runProvider`, because the worker saves the same run on `provider` at the same time: on one provider both saves
+     * share a transaction, and the refusal of one also undoes the other.
+     */
+    private async resumeRun(
+        runId: string,
+        input: LimitsResumePausedRunInput,
+        provider: IMetadataProvider,
+        runProvider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<LimitsResumePausedRunOutput> {
+        const agentRun = await runProvider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', user);
         const loaded = await agentRun.Load(runId);
         if (!loaded) {
             throw new Error(`Could not load paused MJ: AI Agent Runs record '${runId}'`);
@@ -695,7 +588,22 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         const hasNewApprovalInputs =
             input.BudgetExtension !== undefined ||
             (typeof input.DecisionNotes === 'string' && input.DecisionNotes.trim().length > 0);
-
+        const notAppliedNote = hasNewApprovalInputs ? ' The new approval inputs were not applied.' : '';
+        if (isAlreadyActivelyRunning && existingCheckpoint) {
+            return {
+                Success: true,
+                AgentRunID: runId,
+                Status: 'Running',
+                CheckpointID: existingCheckpoint.CheckpointID,
+                ApprovalStatus: existingCheckpoint.HumanApproval.Status,
+                ExtendedBudgets: null,
+                PriorCumulativeCostUsd: existingCheckpoint.CumulativeLedger.RunCostUsd,
+                PriorCumulativeActiveWallClockMs: existingCheckpoint.CumulativeLedger.RunWallClockMs,
+                StartingStepCount: existingCheckpoint.CompletedStepCount,
+                StartingPromptTurns: existingCheckpoint.CompletedPromptTurns,
+                Message: `Run ${runId} is already actively running from checkpoint ${existingCheckpoint.CheckpointID}.${notAppliedNote}`,
+            };
+        }
         if (input.PrepareResume === false) {
             const approvedCheckpoint = alreadyApproved && !hasNewApprovalInputs
                 ? existingCheckpoint!
@@ -704,7 +612,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
                     ApprovedByUserID: user.ID,
                     BudgetExtension: input.BudgetExtension,
                     DecisionNotes: input.DecisionNotes ?? null,
-                    Provider: provider,
+                    Provider: runProvider,
                     ContextUser: user,
                 });
             return {
@@ -741,22 +649,13 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         const baseBudgets = await this.resolvePausedRunBaseBudgets(agentRun, provider, user);
         const needPersistApproval =
             agentRun.Status === 'Paused' && (!alreadyApproved || hasNewApprovalInputs);
-        const approvedCheckpoint = needPersistApproval
-            ? await checkpointManager.ApproveCheckpoint({
-                AgentRun: agentRun,
-                ApprovedByUserID: user.ID,
-                BudgetExtension: input.BudgetExtension,
-                DecisionNotes: input.DecisionNotes ?? null,
-                Provider: provider,
-                ContextUser: user,
-            })
-            : existingCheckpoint;
-
-        if (!approvedCheckpoint || approvedCheckpoint.HumanApproval.Status !== 'Approved') {
-            throw new Error(
-                `Cannot resume run ${runId}: no approved RunawayCheckpoint is persisted on status '${agentRun.Status}'.`,
-            );
-        }
+        const approvedCheckpoint = checkpointManager.AttachResumeClaim(
+            agentRun,
+            needPersistApproval
+                ? { ApprovedByUserID: user.ID, BudgetExtension: input.BudgetExtension, DecisionNotes: input.DecisionNotes ?? null }
+                : undefined,
+        );
+        const claimedData = agentRun.Data ?? null;
 
         // CR-14: Build preparation WITHOUT mutating agentRun.Status to 'Running' or calling Save().
         // Persisted Status remains 'Paused' (unless already in crash-recovery on an unstarted 'Running' claim)
@@ -764,12 +663,13 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
         const preparation: RunawayResumePreparation = await checkpointManager.BuildResumePreparation({
             AgentRun: agentRun,
             BaseBudgets: baseBudgets,
-            Provider: provider,
+            Provider: runProvider,
             ContextUser: user,
         });
 
         let dispatchResult: ResumeContinuationDispatchResult | null = null;
         let dispatchError: string | null = null;
+        const claim = { Attempted: false, Saved: false };
         try {
             dispatchResult = await ActiveRunGovernanceRegistry.Instance.DispatchContinuation({
                 AgentRunID: runId,
@@ -780,14 +680,22 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
                 RestoredContext: preparation,
                 Provider: provider,
                 ContextUser: user,
+            }, async () => {
+                claim.Attempted = true;
+                claim.Saved = await checkpointManager.SaveRunOnBaseline(agentRun, priorStatus, priorData ?? null);
+                return claim.Saved;
             });
         } catch (err) {
             dispatchError = err instanceof Error ? err.message : String(err);
         }
 
+        if (claim.Attempted && !claim.Saved) {
+            return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, priorStatus, priorData ?? null, runProvider, user, dispatchError);
+        }
+
         if (dispatchError || !dispatchResult || !dispatchResult.Dispatched) {
             const reason = dispatchError ?? dispatchResult?.Message ?? 'Continuation dispatcher declined execution.';
-            if (needPersistApproval || agentRun.Status !== priorStatus || agentRun.Data !== priorData) {
+            if (claim.Saved) {
                 agentRun.Status = priorStatus;
                 agentRun.Data = priorData;
                 agentRun.Message = priorMessage;
@@ -797,7 +705,7 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
                 let rollbackSaved = false;
                 let rollbackErr: string | null = null;
                 try {
-                    rollbackSaved = await agentRun.Save({ SaveReturnMode: 'datestamps_only' });
+                    rollbackSaved = await checkpointManager.SaveRunOnBaseline(agentRun, priorStatus, claimedData);
                     if (!rollbackSaved) {
                         rollbackErr = agentRun.LatestResult?.CompleteMessage || 'agentRun.Save() returned false';
                     }
@@ -835,12 +743,12 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             };
         }
 
-        // Only commit 'Running' after DispatchContinuation accepted ownership (and did not already complete synchronously).
-        if (!isAlreadyActivelyRunning && !dispatchResult.Completed && agentRun.Status === 'Paused') {
-            await checkpointManager.CommitResumeRunningState({
-                AgentRun: agentRun,
-                Preparation: preparation,
-            });
+        // Commit 'Running' only when this caller claimed dispatch ownership and execution did not complete synchronously.
+        if (dispatchResult.Claimed !== false && !dispatchResult.Completed && agentRun.Status === 'Paused') {
+            const committed = await checkpointManager.TryCommitResumeRunningState({ AgentRun: agentRun, Preparation: preparation });
+            if (!committed) {
+                return this.reportRefusedSave(agentRun, approvedCheckpoint.CheckpointID, 'Paused', claimedData, runProvider, user);
+            }
         }
 
         const effectiveStatus = dispatchResult.Status ?? agentRun.Status;
@@ -851,14 +759,57 @@ export class LimitsResumePausedRunServerOperation extends LimitsResumePausedRunO
             Status: effectiveStatus,
             CheckpointID: preparation.Checkpoint.CheckpointID,
             ApprovalStatus: preparation.Checkpoint.HumanApproval.Status,
-            ExtendedBudgets: preparation.ExtendedBudgets,
+            ExtendedBudgets: claim.Saved || !hasNewApprovalInputs ? preparation.ExtendedBudgets : null,
             PriorCumulativeCostUsd: preparation.PriorCumulativeCostUsd,
             PriorCumulativeActiveWallClockMs: preparation.PriorCumulativeActiveWallClockMs,
             StartingStepCount: preparation.StartingStepCount,
             StartingPromptTurns: preparation.StartingPromptTurns,
             Message:
                 `Run ${runId} approved and transitioned back to ${effectiveStatus} preserving ${preparation.StartingStepCount} completed step(s).` +
-                dispatchSuffix,
+                dispatchSuffix +
+                (claim.Saved ? '' : notAppliedNote),
+        };
+    }
+
+    /**
+     * Describes the stored run after a save of this resume was refused because the row had changed.
+     * Throws when the row still holds the observed values, because then the save itself failed.
+     */
+    private async reportRefusedSave(
+        attempted: MJAIAgentRunEntityExtended,
+        checkpointID: string,
+        observedStatus: MJAIAgentRunEntityExtended['Status'],
+        observedData: string | null,
+        provider: IMetadataProvider,
+        user: UserInfo,
+        saveError: string | null = null,
+    ): Promise<LimitsResumePausedRunOutput> {
+        const detail = saveError ?? attempted.LatestResult?.CompleteMessage ?? 'unspecified error';
+        const current = await provider.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs', user);
+        const loaded = await current.Load(attempted.ID);
+        if (!loaded || (current.Status === observedStatus && (current.Data ?? null) === observedData)) {
+            throw new Error(`Failed to save resumed run ${attempted.ID}: ${detail}`);
+        }
+        const checkpoint = ExtractRunawayCheckpointFromAgentRun(current);
+        const resumed =
+            current.Status === 'Running' ||
+            current.Status === 'Completed' ||
+            checkpoint?.HumanApproval.ResumeClaim?.Status === 'Started' ||
+            (checkpoint !== null && checkpoint.CheckpointID !== checkpointID);
+        return {
+            Success: resumed,
+            AgentRunID: attempted.ID,
+            Status: current.Status,
+            CheckpointID: checkpoint?.CheckpointID ?? null,
+            ApprovalStatus: checkpoint?.HumanApproval.Status ?? 'Pending',
+            ExtendedBudgets: null,
+            PriorCumulativeCostUsd: checkpoint?.CumulativeLedger.RunCostUsd ?? 0,
+            PriorCumulativeActiveWallClockMs: checkpoint?.CumulativeLedger.RunWallClockMs ?? 0,
+            StartingStepCount: checkpoint?.CompletedStepCount ?? 0,
+            StartingPromptTurns: checkpoint?.CompletedPromptTurns ?? 0,
+            Message: resumed
+                ? `Run ${attempted.ID} was already resumed; its status is ${current.Status}.`
+                : `Run ${attempted.ID} was changed by another caller during this resume; its status is ${current.Status}.`,
         };
     }
 

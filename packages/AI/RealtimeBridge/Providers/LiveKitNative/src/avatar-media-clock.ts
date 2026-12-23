@@ -88,8 +88,9 @@ export class AvatarMediaClock {
      * what was decoded before still plays (a turn's tail keeps its frames while the next turn's stream begins).
      */
     public NewStream(): void {
-        this.audio = { Segment: this.audio.Segment + 1, LastTime: null };
-        this.video = { Segment: this.video.Segment + 1, LastTime: null };
+        const next = Math.max(this.audio.Segment, this.video.Segment) + 1;
+        this.audio = { Segment: next, LastTime: null };
+        this.video = { Segment: next, LastTime: null };
     }
 
     /**

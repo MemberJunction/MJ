@@ -1510,8 +1510,8 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   private _loadSequence = 0;
   // Flag: a reload was requested while a load was already in progress
   private _pendingReload = false;
-  // Whether that pending reload keeps the user's page: only when every request behind it was
-  // RefreshInPlace (a change made elsewhere); any other reload starts again at page 1.
+  // Whether that pending reload preserves the active pagination state (explicit page
+  // navigation, page-size override, or in-place refresh) rather than resetting to page 1.
   private _pendingReloadKeepsPage = false;
 
   /** Fetch the full export shape. Preserve the grid's loaded-page fallback for export callers. */
@@ -1709,7 +1709,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   /**
    * Load data for the current entity with server-side filtering/sorting/pagination
    */
-  public async LoadData(): Promise<void> {
+  public async LoadData(options?: { keepPage?: boolean }): Promise<void> {
     const entity = this.EffectiveEntity;
     if (!entity) {
       this.InternalRecords = [];
@@ -1726,7 +1726,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
     // fire while isLoading is still true, causing an infinite loop.
     if (this.IsLoading) {
       this._pendingReload = true;
-      this._pendingReloadKeepsPage = false;
+      this._pendingReloadKeepsPage = options?.keepPage === true;
       return;
     }
 
@@ -1772,7 +1772,7 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         UserSearchString: userSearchString,
         OrderBy: orderBy,
         PageIndex: this.Pagination.currentPage,
-        PageSize: config.pageSize,
+        PageSize: this.Pagination.pageSize || config.pageSize,
         LoadAll: effectiveLoadAll,
         LoadAllMaxRows: EntityViewerComponent.LOAD_ALL_MAX_RECORDS,
         State: this.queryCursorState,
@@ -1792,10 +1792,6 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
 
       this.ViewRunError = !result.Success && planned.DataParams.ViewID ? result.ErrorMessage || 'The view could not be run.' : null;
       if (result.Success) {
-
-        // Always replace records (page-based navigation, not accumulation)
-        this.InternalRecords = result.Results;
-
         const total = countResult?.Success && countResult.TotalRowCount != null
           ? countResult.TotalRowCount
           : planned.Plan.ReusedCachedCount && this.queryCursorState.CachedTotalRowCount != null
@@ -1807,9 +1803,15 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
           OrderBy: orderBy,
           PageIndex: this.Pagination.currentPage,
           LoadAll: effectiveLoadAll,
-          Records: this.InternalRecords,
+          Records: result.Results,
           TotalRowCount: total,
         });
+        if (!effectiveLoadAll && this.queueLastPageIfPastEnd(total)) {
+          return;
+        }
+
+        // Always replace records (page-based navigation, not accumulation)
+        this.InternalRecords = result.Results;
         this.TotalRecordCount = total;
         this.FilteredRecordCount = this.InternalRecords.length;
 
@@ -1839,6 +1841,9 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
         }
       }
     } catch (error) {
+      if (loadId !== this._loadSequence) {
+        return;
+      }
       this.ViewRunError = this.ViewHasProperties ? (error instanceof Error ? error.message : String(error)) : null;
       this.InternalRecords = [];
       this.TotalRecordCount = 0;
@@ -1871,12 +1876,38 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
   }
 
   /**
+   * When the current page is past the end of a non-empty result, moves to the last page and queues its load.
+   * Returns true when a load was queued.
+   */
+  private queueLastPageIfPastEnd(total: number): boolean {
+    const pageSize = this.Pagination.pageSize;
+    if (total <= 0 || pageSize <= 0) {
+      return false;
+    }
+    const lastPage = Math.ceil(total / pageSize) - 1;
+    if (this.Pagination.currentPage <= lastPage) {
+      return false;
+    }
+    this.Pagination.currentPage = lastPage;
+    this._pendingReload = true;
+    this._pendingReloadKeepsPage = true;
+    return true;
+  }
+
+  /**
    * Handle page change from PaginationComponent
    */
   public OnPageChange(event: PageChangeEvent): void {
     this.Pagination.currentPage = event.PageNumber - 1; // Convert 1-based to 0-based
+    if (event.PageSize != null && Number.isFinite(event.PageSize) && event.PageSize > 0) {
+      const nextSize = Math.floor(event.PageSize);
+      if (nextSize !== this.Pagination.pageSize) {
+        this.Pagination.pageSize = nextSize;
+        this.queryCursorState.PageTailKeys.clear();
+      }
+    }
     this.isInitialLoad = true; // Treat page navigation as a fresh load for loading state
-    this.LoadData();
+    this.LoadData({ keepPage: true });
   }
 
   /**
@@ -1977,7 +2008,10 @@ export class EntityViewerComponent extends BaseAngularComponent implements OnIni
       return null;
     }
     const size = Math.floor(pageSize);
-    this.Pagination.pageSize = size;
+    if (size !== this.Pagination.pageSize) {
+      this.Pagination.pageSize = size;
+      this.queryCursorState.PageTailKeys.clear();
+    }
     this.OnPageChange({ PageNumber: 1, PageSize: size } as PageChangeEvent);
     return size;
   }

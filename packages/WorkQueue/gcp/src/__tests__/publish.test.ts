@@ -85,4 +85,31 @@ describe('PublishToPubSub', () => {
         );
         expect(ChunkOutgoingMessages(many, false)).toHaveLength(2);
     });
+
+    it('holds back later FIFO messages of the same partition key when an earlier message fails precheck', async () => {
+        const res = TestGcpResources(true);
+        const fake = new FakePubSubGateway()
+            .AddTopic(res.TopicName)
+            .AddSubscription(res.TopicName, res.SubscriptionName, { EnableMessageOrdering: true });
+        const topic = TestGcpTopicBinding(true);
+
+        const m0Big = TestMessage(50, { PartitionKey: 'k1', Payload: { blob: 'x'.repeat(300_000) } });
+        const m1Valid = TestMessage(51, { PartitionKey: 'k1' });
+        const m2OtherKey = TestMessage(52, { PartitionKey: 'k2' });
+
+        const results = await PublishToPubSub(fake, topic, [m0Big, m1Valid, m2OtherKey]);
+        expect(results[0]).toMatchObject({ MessageID: m0Big.MessageID, Status: 'Rejected', Error: { Code: 'PayloadTooLarge' } });
+        expect(results[1]).toMatchObject({ MessageID: m1Valid.MessageID, Status: 'Rejected', Error: { Code: 'TransportUnavailable', Retryable: true } });
+        expect(results[2]).toEqual({ MessageID: m2OtherKey.MessageID, Status: 'Accepted' });
+        expect(fake.Messages(res.SubscriptionName).map((m) => m.MessageId)).toEqual([m2OtherKey.MessageID]);
+
+        // An earlier valid message on k3 before a precheck failure still succeeds while later k3 is held back
+        const k3First = TestMessage(53, { PartitionKey: 'k3' });
+        const k3BadAttr = TestMessage(54, { PartitionKey: 'k3', Attributes: { googReserved: '1' } });
+        const k3Follower = TestMessage(55, { PartitionKey: 'k3' });
+        const mixedResults = await PublishToPubSub(fake, topic, [k3First, k3BadAttr, k3Follower]);
+        expect(mixedResults[0]).toEqual({ MessageID: k3First.MessageID, Status: 'Accepted' });
+        expect(mixedResults[1]).toMatchObject({ MessageID: k3BadAttr.MessageID, Status: 'Rejected', Error: { Code: 'InvalidAttributes' } });
+        expect(mixedResults[2]).toMatchObject({ MessageID: k3Follower.MessageID, Status: 'Rejected', Error: { Code: 'TransportUnavailable', Retryable: true } });
+    });
 });

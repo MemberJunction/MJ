@@ -124,6 +124,30 @@ describe('RateLimiter', () => {
             const waited = await rl.Acquire('k');
             expect(waited).toBeGreaterThanOrEqual(800);
         });
+
+        it('does not truncate an active freeze window when a shorter retryAfterMs arrives later', async () => {
+            const rl = new RateLimiter({ TokensPerSec: 2, Burst: 2, now: clock.now, sleep: clock.sleep });
+            rl.ReportThrottle('k', 3000);
+            rl.ReportThrottle('k', 1000);
+
+            expect(rl.GetState('k').FrozenUntil).toBe(3000);
+
+            // At 2000ms the longer 3000ms freeze is still active, so no tokens may accrue yet.
+            clock.advance(2000);
+            expect(rl.GetState('k').Tokens).toBeCloseTo(0, 5);
+
+            // Acquire must wait at least until the 3000ms freeze ends.
+            const waited = await rl.Acquire('k');
+            expect(clock.now()).toBeGreaterThanOrEqual(3000);
+            expect(waited).toBeGreaterThanOrEqual(1000);
+        });
+
+        it('ignores non-finite retryAfterMs values without corrupting freeze state', () => {
+            const rl = new RateLimiter({ TokensPerSec: 10, Burst: 5, now: clock.now, sleep: clock.sleep });
+            rl.ReportThrottle('k', Number.POSITIVE_INFINITY);
+            rl.ReportThrottle('k', Number.NaN);
+            expect(rl.GetState('k').FrozenUntil).toBe(0);
+        });
     });
 
     describe('ReportSuccess (additive increase, AIMD recovery)', () => {
@@ -215,6 +239,30 @@ describe('RateLimiter', () => {
             rl.Reset();
             // After reset the key is recreated fresh (full bucket).
             expect(rl.GetState('k').Tokens).toBeCloseTo(1, 5);
+        });
+
+        it('clamps burst to at least 1 when TokensPerSec < 1 or Burst < 1 so Acquire does not livelock', async () => {
+            let sleepCalls = 0;
+            const guardedSleep = async (ms: number): Promise<void> => {
+                sleepCalls++;
+                if (sleepCalls > 20) {
+                    throw new Error('Livelock detected: Acquire exceeded 20 sleep cycles');
+                }
+                await clock.sleep(ms);
+            };
+
+            const subOneRate = new RateLimiter({ TokensPerSec: 0.5, now: clock.now, sleep: guardedSleep });
+            expect(subOneRate.GetState('slow').Burst).toBeGreaterThanOrEqual(1);
+            expect(await subOneRate.Acquire('slow')).toBe(0);
+            const waited = await subOneRate.Acquire('slow');
+            expect(waited).toBeGreaterThanOrEqual(2000);
+
+            sleepCalls = 0;
+            const subOneBurst = new RateLimiter({ TokensPerSec: 5, Burst: 0.25, now: clock.now, sleep: guardedSleep });
+            expect(subOneBurst.GetState('small-burst').Burst).toBeGreaterThanOrEqual(1);
+            expect(await subOneBurst.Acquire('small-burst')).toBe(0);
+            const burstWaited = await subOneBurst.Acquire('small-burst');
+            expect(burstWaited).toBeGreaterThanOrEqual(200);
         });
     });
 });

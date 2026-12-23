@@ -333,4 +333,79 @@ describe('MJAIAgentRunEntityExtended stop gate', () => {
         expect(MJAIAgentRunEntityExtended.StopPermitted('me', 'them', true)).toBe(true);
         expect(MJAIAgentRunEntityExtended.StopPermitted('me', null, false)).toBe(true);
     });
+
+    it('consumes MarkServerCancellation atomically at Save() entry so an overlapping unauthorized Save() cannot bypass the stop gate', async () => {
+        let releaseFirstSave!: (ok: boolean) => void;
+        let markSuperSaveEntered!: () => void;
+        const superSaveEntered = new Promise<void>((resolve) => {
+            markSuperSaveEntered = resolve;
+        });
+        mocks.superSave
+            .mockImplementationOnce(
+                () =>
+                    new Promise<boolean>((resolve) => {
+                        releaseFirstSave = resolve;
+                        markSuperSaveEntered();
+                    }),
+            )
+            .mockResolvedValue(true);
+
+        const r = run({ ContextCurrentUser: { ID: 'someone-else' } });
+        r.MarkServerCancellation();
+
+        // S1: trusted server cancel enters Save() and awaits super.Save()
+        const s1Promise = r.Save();
+        await superSaveEntered;
+
+        // S2: overlapping unmarked Save() from an unauthorized user enters while S1 is still awaiting I/O
+        const s2Result = await r.Save();
+        expect(s2Result).toBe(false);
+        expect(r.history).toEqual([
+            expect.objectContaining({
+                Success: false,
+                Type: 'update',
+                Message: MJAIAgentRunEntityExtended.StopRefusedMessage,
+            }),
+        ]);
+        expect(mocks.superSave).toHaveBeenCalledTimes(1);
+
+        releaseFirstSave(true);
+        expect(await s1Promise).toBe(true);
+    });
+
+    it('an earlier unmarked Save() completing its lifecycle does not clear a MarkServerCancellation added for an incoming trusted cancel', async () => {
+        let releaseProgressSave!: (ok: boolean) => void;
+        let markSuperSaveEntered!: () => void;
+        const superSaveEntered = new Promise<void>((resolve) => {
+            markSuperSaveEntered = resolve;
+        });
+        mocks.superSave
+            .mockImplementationOnce(
+                () =>
+                    new Promise<boolean>((resolve) => {
+                        releaseProgressSave = resolve;
+                        markSuperSaveEntered();
+                    }),
+            )
+            .mockResolvedValue(true);
+
+        const r = run({ Status: 'Running', ContextCurrentUser: { ID: 'service-account' } });
+
+        // S1: unmarked progress save starts and awaits super.Save()
+        const s1Promise = r.Save();
+        await superSaveEntered;
+
+        // While S1 is in flight, server marks the run for trusted cancellation
+        r.Status = 'Cancelled';
+        r.MarkServerCancellation();
+
+        // S1 finishes — it must NOT erase the newly added server-cancellation mark
+        releaseProgressSave(true);
+        expect(await s1Promise).toBe(true);
+
+        // S2: trusted server cancel Save() must still be authorized
+        expect(await r.Save()).toBe(true);
+        expect(mocks.superSave).toHaveBeenCalledTimes(2);
+        expect(mocks.userOwnsConversation).not.toHaveBeenCalled();
+    });
 });

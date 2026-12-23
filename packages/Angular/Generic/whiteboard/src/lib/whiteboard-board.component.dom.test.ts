@@ -92,6 +92,28 @@ describe('RealtimeWhiteboardBoardComponent — widget protocol (DOM)', () => {
     fix.destroy();
   });
 
+  it('keeps a widget ready when its HTML is saved without a change, and waits for the new document when it changed', async () => {
+    const { state, fix } = boardWithWidgets();
+    const win = frameWindow(fix, 'html-1');
+    const posts = spyPosts(win);
+    ready(win);
+    state.UpdateItem('html-1', { Html: '<p>one</p>', Title: 'Renamed' }, 'user');
+    void fix.componentInstance.SendWidgetCommand({ ItemID: 'html-1', Op: 'inspect', Args: {} });
+    await flush();
+    expect(posts.map((m) => m.op)).toEqual(['restoreState', 'inspect']);
+    fromFrame(win, { __mjWhiteboardReply: true, id: posts[1].id, ok: true, result: {} });
+    await flush();
+
+    state.UpdateItem('html-1', { Html: '<p>other</p>' }, 'user');
+    void fix.componentInstance.SendWidgetCommand({ ItemID: 'html-1', Op: 'inspect', Args: {} });
+    await flush();
+    expect(posts).toHaveLength(2);
+    ready(win, 'doc-2');
+    await flush();
+    expect(posts.slice(2).map((m) => m.op)).toEqual(['restoreState', 'inspect']);
+    fix.destroy();
+  });
+
   it('ignores a reply coming from the wrong window', async () => {
     const { fix } = boardWithWidgets();
     const oneWin = frameWindow(fix, 'html-1');

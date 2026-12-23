@@ -50,11 +50,15 @@ export async function ScanDeadLetters(
     return { Items: items, Match: null };
 }
 
-/** Makes scanned dead letters visible again (best effort; a stale receipt is ignored). */
+/** Makes scanned dead letters visible again (best effort; stale receipts and transient errors are ignored). */
 export async function RestoreVisibility(gateway: SqsGateway, queueUrl: string, items: ScannedDeadLetter[], exceptReceiptHandle?: string): Promise<void> {
     for (const item of items) {
         if (item.Raw.ReceiptHandle !== exceptReceiptHandle) {
-            await gateway.ChangeVisibility(queueUrl, item.Raw.ReceiptHandle, 0);
+            try {
+                await gateway.ChangeVisibility(queueUrl, item.Raw.ReceiptHandle, 0);
+            } catch {
+                // Best-effort restore: remaining items are still restored and un-restored items reappear when peek visibility expires.
+            }
         }
     }
 }

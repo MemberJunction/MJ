@@ -37,11 +37,19 @@ export class InMemoryEffectStore implements IEffectStore {
             }
             // Only a proven pre-dispatch refusal permits a fresh reservation attempt.
             if (existing.State === 'refused') {
+                const unresolvedOther = this.findUnresolvedForBinding(record.BindingID, record.EffectID);
+                if (unresolvedOther) {
+                    return { Reserved: false, Existing: unresolvedOther, Conflict: false };
+                }
                 const renewed: EffectRecord = Object.freeze({ ...record });
                 this.records.set(record.EffectID, renewed);
                 return { Reserved: true };
             }
             return { Reserved: false, Existing: { ...existing }, Conflict: false };
+        }
+        const unresolvedOther = this.findUnresolvedForBinding(record.BindingID, record.EffectID);
+        if (unresolvedOther) {
+            return { Reserved: false, Existing: unresolvedOther, Conflict: false };
         }
         this.records.set(record.EffectID, Object.freeze({ ...record }));
         return { Reserved: true };
@@ -72,8 +80,12 @@ export class InMemoryEffectStore implements IEffectStore {
     }
 
     public async HasUnresolvedMutatingEffect(bindingId: string): Promise<EffectRecord | null> {
+        return this.findUnresolvedForBinding(bindingId);
+    }
+
+    private findUnresolvedForBinding(bindingId: string, excludeEffectId?: string): EffectRecord | null {
         for (const rec of this.records.values()) {
-            if (rec.BindingID !== bindingId) {
+            if (rec.BindingID !== bindingId || rec.EffectID === excludeEffectId) {
                 continue;
             }
             if (rec.State === 'issuing' || rec.State === 'uncertain') {

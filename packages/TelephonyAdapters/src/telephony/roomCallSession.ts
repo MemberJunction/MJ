@@ -115,8 +115,12 @@ interface RoomCallContext {
     CallerLabel: string;
     HangUp?: () => Promise<void>;
     InteractionID?: string;
-    /** How many agent sessions of this call are live. The context goes when the last one ends. */
-    LiveAgents: number;
+    /** Number of starting and live agent sessions referencing this call; context and Interaction close at zero. */
+    ActiveAgents: number;
+    /** Whether cold Interaction/Conversation initialization has completed for this room. */
+    InitCompleted: boolean;
+    /** Pending cold initialization promise awaited by concurrent Start calls for the same room. */
+    InitPromise?: Promise<void>;
 }
 
 /** The mutable handles the per-call callbacks share (the bridge session exists only after the coordinator starts it). */
@@ -155,21 +159,73 @@ export class RoomCallSessionStarter {
     public async Start(args: RoomCallStartArgs): Promise<StartedRoomCall> {
         const ref: AgentRef = {};
         let agentSessionID: string | undefined;
-        let createdInteractionID: string | undefined;
         const lifecycle = this.deps.InteractionLifecycle ?? InteractionLifecycleService.Instance;
+        const key = roomKey(args.RoomName);
+        const callerLabel = this.callerLabel(args);
+        let context = this.rooms.get(key);
+        if (context) {
+            context.ActiveAgents++;
+        } else {
+            context = {
+                Channel: args.Channel,
+                Direction: args.Direction,
+                RemoteNumber: args.RemoteNumber,
+                ConversationID: args.ConversationID,
+                CallerLabel: callerLabel,
+                HangUp: args.HangUp,
+                ActiveAgents: 1,
+                InitCompleted: false,
+            };
+            this.rooms.set(key, context);
+        }
+
+        let reservationReleased = false;
+        const claimReservationRelease = (): boolean => {
+            if (reservationReleased) {
+                return false;
+            }
+            reservationReleased = true;
+            return true;
+        };
+
+        let resolveInit: (() => void) | undefined;
+        const finishInit = (completed: boolean): void => {
+            if (resolveInit) {
+                if (completed) {
+                    context.InitCompleted = true;
+                }
+                context.InitPromise = undefined;
+                const resolve = resolveInit;
+                resolveInit = undefined;
+                resolve();
+            }
+        };
+
         try {
+            while (!context.InitCompleted && context.InitPromise) {
+                await context.InitPromise;
+            }
+            const ownsInit = !context.InitCompleted;
+            if (ownsInit) {
+                context.InitPromise = new Promise<void>((resolve) => {
+                    resolveInit = resolve;
+                });
+            }
+
             const coAgentID = await this.deps.CoAgentResolver(args.Agent.AgentID, undefined, args.ContextUser, args.MetadataProvider);
             const agentName = await this.resolveAgentName(args);
-            const context = this.rooms.get(roomKey(args.RoomName));
             const session = await this.deps.SessionManager.CreateSession(
-                { agentID: coAgentID, userID: args.ContextUser.ID, conversationID: args.ConversationID ?? context?.ConversationID },
+                { agentID: coAgentID, userID: args.ContextUser.ID, conversationID: args.ConversationID ?? context.ConversationID },
                 args.ContextUser,
                 args.MetadataProvider,
             );
             agentSessionID = session.ID;
+            if (!context.ConversationID && session.ConversationID) {
+                context.ConversationID = session.ConversationID;
+            }
 
-            let interactionID = context?.InteractionID;
-            if (!interactionID) {
+            let interactionID = context.InteractionID;
+            if (ownsInit && !interactionID) {
                 const phone = args.Channel === 'phone'
                     ? await FindPhoneNumber(args.DialedNumber ?? args.RemoteNumber ?? '', undefined, args.ContextUser)
                     : null;
@@ -188,26 +244,49 @@ export class RoomCallSessionStarter {
                     MetadataProvider: args.MetadataProvider,
                 });
                 interactionID = interaction?.ID;
-                createdInteractionID = interaction?.ID;
-            } else if (args.Takeover) {
-                await lifecycle.RecordEvent({
-                    InteractionID: interactionID,
-                    EventType: 'Transferred',
-                    Details: { PreviousAgentName: args.Takeover.PreviousAgentName, Brief: args.Takeover.Brief },
-                    ContextUser: args.ContextUser,
-                    MetadataProvider: args.MetadataProvider,
-                });
+                if (interactionID) {
+                    context.InteractionID = interactionID;
+                }
+                finishInit(true);
+            } else {
+                if (ownsInit) {
+                    finishInit(true);
+                }
+                if (interactionID && args.Takeover) {
+                    await lifecycle.RecordEvent({
+                        InteractionID: interactionID,
+                        EventType: 'Transferred',
+                        Details: { PreviousAgentName: args.Takeover.PreviousAgentName, Brief: args.Takeover.Brief },
+                        ContextUser: args.ContextUser,
+                        MetadataProvider: args.MetadataProvider,
+                    });
+                }
             }
 
-            return await this.startWithSession(args, coAgentID, agentName, session.ID, session.ConversationID ?? undefined, ref, interactionID);
+            return await this.startWithSession(
+                args,
+                context,
+                coAgentID,
+                agentName,
+                session.ID,
+                session.ConversationID ?? undefined,
+                ref,
+                interactionID,
+                claimReservationRelease,
+            );
         } catch (e) {
-            args.Lease?.Release();
+            finishInit(false);
+            let isLastAgent = false;
+            if (claimReservationRelease()) {
+                args.Lease?.Release();
+                isLastAgent = this.releaseAgentRef(args.RoomName, context);
+            }
             if (agentSessionID) {
                 await CloseAgentSessionRow(agentSessionID, 'Error', args.ContextUser, args.MetadataProvider);
             }
-            if (createdInteractionID) {
+            if (isLastAgent && context.InteractionID) {
                 await lifecycle.CloseInteraction({
-                    InteractionID: createdInteractionID,
+                    InteractionID: context.InteractionID,
                     EndReason: 'Error',
                     ContextUser: args.ContextUser,
                     MetadataProvider: args.MetadataProvider,
@@ -252,15 +331,17 @@ export class RoomCallSessionStarter {
 
     private async startWithSession(
         args: RoomCallStartArgs,
+        context: RoomCallContext,
         coAgentID: string,
         agentName: string,
         agentSessionID: string,
         conversationID: string | undefined,
         ref: AgentRef,
-        interactionID?: string,
+        interactionID: string | undefined,
+        claimReservationRelease: () => boolean,
     ): Promise<StartedRoomCall> {
         const supported = SupportedRoomTargets(this.deps.Targets, ComputeHandoffCapabilities(this.deps.Engine.Deps));
-        const callerLabel = this.callerLabel(args);
+        const callerLabel = context.CallerLabel;
         const executor = this.buildExecutor(args, agentName, callerLabel, supported, ref);
         const framing = await this.buildFraming(args, supported, interactionID);
 
@@ -288,7 +369,8 @@ export class RoomCallSessionStarter {
                 // Same host policy as the carrier path: a talk-over drops queued narration but does not abort delegated work.
                 OnBargeIn: () => this.cancelPendingNarration(ref),
                 RecoverModelSession: true,
-                OnSessionEnded: (reason: BridgeDisconnectReason) => this.onSessionEnded(args, agentSessionID, reason),
+                OnSessionEnded: (reason: BridgeDisconnectReason) =>
+                    this.onSessionEnded(args, context, agentSessionID, reason, interactionID, claimReservationRelease),
                 JoinMethod: args.Channel === 'phone' && args.Direction === 'Inbound' ? 'InboundRoute' : 'OnDemand',
                 Direction: args.Direction,
                 // A phone caller sees no video: on 'phone' the coordinator asks for no avatar (reason `phone`).
@@ -296,7 +378,6 @@ export class RoomCallSessionStarter {
             },
         });
         ref.BridgeID = started.SessionBridgeID;
-        this.rememberRoom(args, callerLabel, conversationID, interactionID);
         LogStatus(`[Telephony] room call session ${started.SessionBridgeID} started in ${args.RoomName} (agent session ${agentSessionID}).`);
         return { SessionBridgeID: started.SessionBridgeID, AgentSessionID: agentSessionID, ConversationID: conversationID };
     }
@@ -399,21 +480,28 @@ export class RoomCallSessionStarter {
     }
 
     /** End-of-session bookkeeping: free the slot, close the row, withdraw a handoff that was waiting on this agent. Never throws. */
-    private async onSessionEnded(args: RoomCallStartArgs, agentSessionID: string, reason: BridgeDisconnectReason): Promise<void> {
+    private async onSessionEnded(
+        args: RoomCallStartArgs,
+        context: RoomCallContext,
+        agentSessionID: string,
+        reason: BridgeDisconnectReason,
+        interactionID: string | undefined,
+        claimReservationRelease: () => boolean,
+    ): Promise<void> {
+        if (!claimReservationRelease()) {
+            return;
+        }
         args.Lease?.Release();
-        const key = roomKey(args.RoomName);
-        const context = this.rooms.get(key);
-        const isLastAgent = !context || context.LiveAgents <= 1;
-        const interactionID = context?.InteractionID;
+        const isLastAgent = this.releaseAgentRef(args.RoomName, context);
+        const resolvedInteractionID = interactionID ?? context.InteractionID;
 
-        this.forgetAgent(args.RoomName);
         this.deps.Engine.CancelRoom(args.RoomName);
         await CloseAgentSessionRow(agentSessionID, reason, args.ContextUser, args.MetadataProvider);
 
-        if (isLastAgent && interactionID) {
+        if (isLastAgent && resolvedInteractionID) {
             const lifecycle = this.deps.InteractionLifecycle ?? InteractionLifecycleService.Instance;
             await lifecycle.CloseInteraction({
-                InteractionID: interactionID,
+                InteractionID: resolvedInteractionID,
                 EndReason: reason,
                 CostPerMinute: this.deps.CostPerMinute,
                 ContextUser: args.ContextUser,
@@ -428,34 +516,17 @@ export class RoomCallSessionStarter {
         }
     }
 
-    private rememberRoom(args: RoomCallStartArgs, callerLabel: string, conversationID: string | undefined, interactionID?: string): void {
-        const key = roomKey(args.RoomName);
-        const existing = this.rooms.get(key);
-        if (existing) {
-            existing.LiveAgents++;
-            if (!existing.InteractionID && interactionID) {
-                existing.InteractionID = interactionID;
+    /** Decrements the room's active-agent reference count and removes the context when it hits zero. */
+    private releaseAgentRef(roomName: string, context: RoomCallContext): boolean {
+        context.ActiveAgents = Math.max(0, context.ActiveAgents - 1);
+        if (context.ActiveAgents === 0) {
+            const key = roomKey(roomName);
+            if (this.rooms.get(key) === context) {
+                this.rooms.delete(key);
             }
-            return;
+            return true;
         }
-        this.rooms.set(key, {
-            Channel: args.Channel,
-            Direction: args.Direction,
-            RemoteNumber: args.RemoteNumber,
-            ConversationID: conversationID,
-            CallerLabel: callerLabel,
-            HangUp: args.HangUp,
-            InteractionID: interactionID,
-            LiveAgents: 1,
-        });
-    }
-
-    private forgetAgent(roomName: string): void {
-        const key = roomKey(roomName);
-        const context = this.rooms.get(key);
-        if (context && --context.LiveAgents <= 0) {
-            this.rooms.delete(key);
-        }
+        return false;
     }
 
     /** Who is on the other end, in words a person can use (a masked number, never the full number). */

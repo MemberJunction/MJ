@@ -311,4 +311,133 @@ describe('a batch whose owner goes away is abandoned, not leaked', () => {
 
         expect(await manager.GetRunViewResult(FINGERPRINT)).toBeNull();
     });
+
+    it('does not leak an open batch at depth 0 when ResetTransactionState interleaves after BeginTransaction releases _txMutex', async () => {
+        let onBeginLockReleased: (() => void) | null = null;
+        let releaseBeginContinuation: (() => void) | null = null;
+        const beginLockReleased = new Promise<void>(resolve => { onBeginLockReleased = resolve; });
+        const beginContinuationGate = new Promise<void>(resolve => { releaseBeginContinuation = resolve; });
+
+        class InterleavingTxProvider extends TxProvider {
+            public PauseNextLockReturn = false;
+            protected override async WithTransactionLock<T>(fn: () => Promise<T>): Promise<T> {
+                const shouldPause = this.PauseNextLockReturn;
+                if (shouldPause) {
+                    this.PauseNextLockReturn = false;
+                }
+                const result = await super.WithTransactionLock(fn);
+                if (shouldPause) {
+                    onBeginLockReleased?.();
+                    await beginContinuationGate;
+                }
+                return result;
+            }
+        }
+
+        const provider = new InterleavingTxProvider();
+        provider.PauseNextLockReturn = true;
+
+        const beginPromise = provider.BeginTransaction();
+        await beginLockReleased;
+
+        // ResetTransactionState runs to completion while BeginTransaction is paused right after releasing _txMutex.
+        await provider.ResetTransactionState();
+
+        releaseBeginContinuation?.();
+        await beginPromise;
+        await settle();
+
+        expect(provider.CurrentTransactionDepth).toBe(0);
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(false);
+    });
+
+    it('does not abandon a freshly begun transaction batch when a queued BeginTransaction runs after ResetTransactionState releases _txMutex', async () => {
+        let onResetLockReleased: (() => void) | null = null;
+        let releaseResetContinuation: (() => void) | null = null;
+        const resetLockReleased = new Promise<void>(resolve => { onResetLockReleased = resolve; });
+        const resetContinuationGate = new Promise<void>(resolve => { releaseResetContinuation = resolve; });
+
+        class InterleavingResetProvider extends TxProvider {
+            public PauseNextLockReturn = false;
+            protected override async WithTransactionLock<T>(fn: () => Promise<T>): Promise<T> {
+                const shouldPause = this.PauseNextLockReturn;
+                if (shouldPause) {
+                    this.PauseNextLockReturn = false;
+                }
+                const result = await super.WithTransactionLock(fn);
+                if (shouldPause) {
+                    onResetLockReleased?.();
+                    await resetContinuationGate;
+                }
+                return result;
+            }
+        }
+
+        const provider = new InterleavingResetProvider();
+        await provider.BeginTransaction();
+
+        provider.PauseNextLockReturn = true;
+        const resetPromise = provider.ResetTransactionState();
+        await resetLockReleased;
+
+        // A fresh BeginTransaction runs while ResetTransactionState is paused right after releasing _txMutex.
+        await provider.BeginTransaction();
+
+        releaseResetContinuation?.();
+        await resetPromise;
+        await settle();
+
+        expect(provider.CurrentTransactionDepth).toBe(1);
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(true);
+    });
+
+    describe('while the cache store is stalled', () => {
+        let store: RecordingStore;
+        let release: () => void;
+
+        beforeEach(async () => {
+            delete GetGlobalObjectStore()['___SINGLETON__LocalCacheManager'];
+            store = new RecordingStore();
+            await LocalCacheManager.Instance.Initialize(store as never);
+            await LocalCacheManager.Instance.SetRunViewResult(FINGERPRINT, PARAMS, [{ ID: '1' }], '');
+            const stalled = new Promise<void>(resolve => { release = resolve; });
+            const setItem = store.SetItem.bind(store);
+            const remove = store.Remove.bind(store);
+            store.SetItem = async (key, value) => { await stalled; return setItem(key, value); };
+            store.Remove = async (key) => { await stalled; return remove(key); };
+        });
+
+        const endings: Array<[string, (p: TxProvider) => Promise<void>]> = [
+            ['commit', p => p.CommitTransaction()],
+            ['rollback', p => p.RollbackTransaction()],
+            ['reset', p => p.ResetTransactionState()],
+            ['failed commit', async p => {
+                p.FailCommitPhysical = true;
+                await p.CommitTransaction().catch(() => undefined);
+            }],
+        ];
+
+        it.each(endings)('a %s lets another transaction begin, and itself waits for the cache', async (_name, end) => {
+            const provider = new TxProvider();
+            await provider.BeginTransaction();
+            raise(provider, 'save', { ID: '2' });
+            await settle();
+
+            let ended = false;
+            const ending = end(provider).then(() => { ended = true; });
+            for (let i = 0; i < 5; i++) await settle();
+
+            let began = false;
+            const second = provider.BeginTransaction().then(() => { began = true; });
+            for (let i = 0; i < 5; i++) await settle();
+            const whileStalled = { began, ended };
+
+            release();
+            await Promise.all([ending, second]);
+            expect(whileStalled).toEqual({ began: true, ended: false });
+            expect(provider.CurrentTransactionDepth).toBe(1);
+            expect(LocalCacheManager.Instance.IsBatchingEntityEvents(provider)).toBe(true);
+            await provider.RollbackTransaction();
+        });
+    });
 });

@@ -98,6 +98,12 @@ export function FindTablesWithoutEntities(
   });
 }
 
+/**
+ * How long a batch waits behind the active pipeline. The active pipeline may use 10 minutes for CodeGen,
+ * 5 for the compile and 2 for the restart check by default; the rest leaves room for its migrations and git.
+ */
+const DEFAULT_PIPELINE_WAIT_TIMEOUT_MS = 1_200_000;
+
 /** Centralized, typed access to all RSU environment variables with defaults. */
 class RSUConfig {
   get MigrationsPath(): string {
@@ -125,6 +131,11 @@ class RSUConfig {
   }
   get CompileTimeoutMs(): number {
     return parseInt(process.env.RSU_COMPILE_TIMEOUT_MS || '300000', 10);
+  }
+  /** `RSU_PIPELINE_WAIT_TIMEOUT_MS`: how long a batch waits for the active pipeline. Default 20 minutes. */
+  get PipelineWaitTimeoutMs(): number {
+    const parsed = parseInt(process.env.RSU_PIPELINE_WAIT_TIMEOUT_MS || '', 10);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_PIPELINE_WAIT_TIMEOUT_MS;
   }
   get CompileCommand(): string | undefined {
     return process.env.RSU_COMPILE_COMMAND;
@@ -203,6 +214,15 @@ class RSUConfig {
 }
 
 const rsuConfig = new RSUConfig();
+
+/** Message of a pipeline refused because ALLOW_RUNTIME_SCHEMA_UPDATE is not set. */
+const RSU_DISABLED_MESSAGE = 'Runtime Schema Update is disabled. Set ALLOW_RUNTIME_SCHEMA_UPDATE=1 to enable.';
+
+/** One RunPipelineBatch call waiting for the active pipeline to finish. */
+interface PipelineWaiter {
+  Start: () => void;
+  Refuse: (error: RSUError) => void;
+}
 
 // ─── Pipeline Input/Output Types ─────────────────────────────────────
 
@@ -308,6 +328,20 @@ export interface RSUPipelineStep {
  * server wire them to the emitter, keeping the dependency direction intact.
  */
 export type RSUObserverEvent =
+  | {
+      /**
+       * A batch is waiting for the active pipeline. It describes the WAITING batch, not the run whose
+       * steps are being published. The batch emits `run.start` when it starts, and nothing more when
+       * its caller is refused with an {@link RSUError}.
+       */
+      Kind: 'run.queued';
+      ItemCount: number;
+      Descriptions: string[];
+      AffectedTables: string[];
+      CompanyIntegrationIDs: string[];
+      /** Batches waiting now, this one included. */
+      QueuedBatches: number;
+    }
   | {
       Kind: 'run.start';
       /** Number of migrations in this batch. */
@@ -586,6 +620,8 @@ export interface RSUPreviewResult {
 export interface RSUStatus {
   Enabled: boolean;
   Running: boolean;
+  /** Batches waiting for the active pipeline to finish. */
+  QueuedBatches?: number;
   OutOfSync: boolean;
   OutOfSyncSince: Date | null;
   LastRunAt: Date | null;
@@ -677,16 +713,12 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   // ─── State ───────────────────────────────────────────────────────
 
   private _isRunning = false;
-  /**
-   * True from the moment RunPipelineBatch begins until its outer `finally` — the whole pipeline,
-   * not just the DB-mutation window. `_isRunning` is the concurrency MUTEX and is deliberately
-   * released right after ExecuteMigration (the database is consistent from then on), which means
-   * it is false for WriteAdditionalSchemaInfo, RunCodeGen, CompileTypeScript, GitCommitAndPR and
-   * RestartMJAPI — roughly 95% of the pipeline's wall clock. Reporting the mutex as "running" made
-   * the API say no RSU was running while CodeGen was ten minutes in (sandbox, 2026-09-11), and every
-   * consumer that trusted it misjudged the build. Status reports THIS flag; the mutex stays a mutex.
-   */
+  /** True while a RunPipelineBatch execution is active across validation, migrations, CodeGen, compile, git, and restart. */
   private _pipelineActive = false;
+  /** Waiters queued behind the active RunPipelineBatch execution. */
+  private _pipelineWaiters: PipelineWaiter[] = [];
+  /** True from the moment the active pipeline restarts the API, which normally ends this process, until it releases the lock. */
+  private _restartInProgress = false;
   private _ddlProvider: DatabaseProviderBase | null = null;
   private _codeGenRunner: IRSUCodeGenRunner | null = null;
   private _codeGenOutputPaths: string[] = [];
@@ -1084,6 +1116,7 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       Enabled: this.IsEnabled,
       // The pipeline, not the mutex — see _pipelineActive. Either is enough to be "running".
       Running: this.IsRunning || this._pipelineActive,
+      QueuedBatches: this._pipelineWaiters.length,
       OutOfSync: this.IsOutOfSync,
       OutOfSyncSince: this._outOfSyncSince,
       LastRunAt: this._lastRunAt,
@@ -1335,11 +1368,119 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   }
 
   /**
+   * Takes the pipeline lock, waiting in line while another batch is active so batches run one at a time.
+   * @throws RSUError `RESTARTING` when the API is being restarted, `CONCURRENT` when the wait takes too long
+   */
+  private async acquirePipelineLock(inputs: RSUPipelineInput[]): Promise<void> {
+    if (!this._pipelineActive) {
+      this._pipelineActive = true;
+      return;
+    }
+    if (this._restartInProgress) {
+      throw this.buildRestartingError();
+    }
+    await this.waitForPipelineTurn(inputs);
+  }
+
+  /** Queues the batch, reports it, and settles when it is started, refused, or has waited too long. */
+  private waitForPipelineTurn(inputs: RSUPipelineInput[]): Promise<void> {
+    const timeoutMs = rsuConfig.PipelineWaitTimeoutMs;
+    const turn = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this._pipelineWaiters = this._pipelineWaiters.filter((w) => w !== waiter);
+        waiter.Refuse(new RSUError('CONCURRENT', `Another RSU pipeline was still running after ${timeoutMs}ms. This batch was not started; submit it again later.`));
+      }, timeoutMs);
+      const waiter: PipelineWaiter = {
+        Start: () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        Refuse: (error) => {
+          clearTimeout(timer);
+          this.rsuLog(`Queued pipeline batch refused — ${error.message}`);
+          reject(error);
+        },
+      };
+      this._pipelineWaiters.push(waiter);
+    });
+    this.reportQueued(inputs, timeoutMs);
+    return turn;
+  }
+
+  /** Logs and publishes that a batch is waiting for the active pipeline. */
+  private reportQueued(inputs: RSUPipelineInput[], timeoutMs: number): void {
+    const queued = this._pipelineWaiters.length;
+    const descriptions = inputs.map((i) => i.Description);
+    this.rsuLog(`Pipeline batch queued behind the active pipeline (${queued} waiting, up to ${timeoutMs}ms) — ${descriptions.join('; ')}`);
+    this.notifyObserver({
+      Kind: 'run.queued',
+      ItemCount: inputs.length,
+      Descriptions: descriptions,
+      AffectedTables: [...new Set(inputs.flatMap((i) => i.AffectedTables))],
+      CompanyIntegrationIDs: RuntimeSchemaManager.CollectCompanyIntegrationIDs(inputs),
+      QueuedBatches: queued,
+    });
+  }
+
+  /** Hands the pipeline lock to the next queued batch, or frees it when none is waiting. */
+  private releasePipelineLock(): void {
+    this._restartInProgress = false;
+    const next = this._pipelineWaiters.shift();
+    if (next) {
+      next.Start();
+    } else {
+      this._pipelineActive = false;
+    }
+  }
+
+  private buildRestartingError(): RSUError {
+    return new RSUError('RESTARTING', 'The API is restarting after a schema update. This batch was not started; submit it again once the API is back.');
+  }
+
+  /**
+   * Restarts the API. Queued batches are refused before the restart is issued, because the restart ends
+   * this process; batches that arrive before this run releases the pipeline lock are refused too.
+   */
+  private async restartAndRefuseQueued(): Promise<boolean> {
+    this._restartInProgress = true;
+    const waiting = this._pipelineWaiters;
+    this._pipelineWaiters = [];
+    for (const waiter of waiting) {
+      waiter.Refuse(this.buildRestartingError());
+    }
+    return this.restartMJAPI();
+  }
+
+  /** Validates a batch that would have to wait, without publishing steps into the active run. */
+  private validateBeforeQueueing(inputs: RSUPipelineInput[]): RSUPipelineBatchResult | null {
+    const step = this.IsEnabled ? 'ValidateSQL' : 'ValidateEnvironment';
+    const message = this.IsEnabled ? this.findInvalidSQL(inputs) : RSU_DISABLED_MESSAGE;
+    if (!message) return null;
+    const steps: RSUPipelineStep[] = [{ Name: step, Status: 'failed', DurationMs: 0, Message: message }];
+    return this.buildBatchResult(inputs.map((input) => this.buildFailedResult(input, step, steps)));
+  }
+
+  /** The validation errors of the first input whose SQL is not allowed, or null when all are valid. */
+  private findInvalidSQL(inputs: RSUPipelineInput[]): string | null {
+    for (const input of inputs) {
+      const validation = ValidateMigrationSQL(input.MigrationSQL, this.getProtectedSchemas());
+      if (!validation.Valid) return validation.Errors.join('; ');
+    }
+    return null;
+  }
+
+  /**
    * Execute the RSU pipeline for a batch of inputs.
    *
    * Correctness guarantee: migrations and CodeGen never overlap.
    * All migrations execute under one lock, then CodeGen runs once
    * against the fully-committed schema.
+   *
+   * One batch runs at a time. A batch that arrives while another is active is validated at once and then
+   * waits its turn.
+   *
+   * @throws RSUError `RESTARTING` when the active pipeline restarts the API while this batch waits, or
+   * `CONCURRENT` when it waited longer than `RSU_PIPELINE_WAIT_TIMEOUT_MS`; nothing of the batch has run
    *
    * Flow:
    *   1. Validate all inputs (fail fast — reject entire batch on validation error)
@@ -1355,30 +1496,32 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   public async RunPipelineBatch(inputs: RSUPipelineInput[]): Promise<RSUPipelineBatchResult> {
     if (inputs.length === 0) return { Results: [], SuccessCount: 0, FailureCount: 0, TotalCount: 0 };
 
-    this.rsuLog(`═══════════════════════════════════════════════════`);
-    this.rsuLog(`Pipeline batch started — ${inputs.length} input(s)`);
-    for (const input of inputs) {
-      this.rsuLog(`  • ${input.Description} [tables: ${input.AffectedTables.join(', ')}]`);
+    if (this._pipelineActive) {
+      const invalid = this.validateBeforeQueueing(inputs);
+      if (invalid) return invalid;
     }
+    await this.acquirePipelineLock(inputs);
 
-    const sharedSteps: RSUPipelineStep[] = [];
-
-    // U11 — arm the determinate step counter (index of expected total) for this run.
-    this.beginStepTracking(inputs.length);
-    this._pipelineActive = true;
-    this.notifyObserver({
-      Kind: 'run.start',
-      ItemCount: inputs.length,
-      Descriptions: inputs.map((i) => i.Description),
-      AffectedTables: [...new Set(inputs.flatMap((i) => i.AffectedTables))],
-      StepTotal: this._stepTotal ?? 0,
-      CompanyIntegrationIDs: RuntimeSchemaManager.CollectCompanyIntegrationIDs(inputs),
-    });
-
-    // Captured so the `finally` can publish the terminal run boundary on EVERY exit path —
-    // early validation failure, normal completion, or a throw (which leaves it undefined).
     let batchResult: RSUPipelineBatchResult | undefined;
     try {
+      this.rsuLog(`═══════════════════════════════════════════════════`);
+      this.rsuLog(`Pipeline batch started — ${inputs.length} input(s)`);
+      for (const input of inputs) {
+        this.rsuLog(`  • ${input.Description} [tables: ${input.AffectedTables.join(', ')}]`);
+      }
+
+      const sharedSteps: RSUPipelineStep[] = [];
+
+      this.beginStepTracking(inputs.length);
+      this.notifyObserver({
+        Kind: 'run.start',
+        ItemCount: inputs.length,
+        Descriptions: inputs.map((i) => i.Description),
+        AffectedTables: [...new Set(inputs.flatMap((i) => i.AffectedTables))],
+        StepTotal: this._stepTotal ?? 0,
+        CompanyIntegrationIDs: RuntimeSchemaManager.CollectCompanyIntegrationIDs(inputs),
+      });
+
       // Phase 1: Validate
       const validationFailure = await this.validateBatch(inputs, sharedSteps);
       if (validationFailure) {
@@ -1398,7 +1541,7 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       return batchResult;
     } finally {
       this.endStepTracking();
-      this._pipelineActive = false;
+      this.releasePipelineLock();
       this.notifyRunEnd(batchResult, inputs.length);
     }
   }
@@ -1410,12 +1553,10 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       return this.buildBatchResult(inputs.map((input) => this.buildFailedResult(input, 'ValidateEnvironment', sharedSteps)));
     }
 
-    for (const input of inputs) {
-      const validation = ValidateMigrationSQL(input.MigrationSQL, this.getProtectedSchemas());
-      if (!validation.Valid) {
-        this.recordStep(sharedSteps, { Name: 'ValidateSQL', Status: 'failed', DurationMs: 0, Message: validation.Errors.join('; ') });
-        return this.buildBatchResult(inputs.map((i) => this.buildFailedResult(i, 'ValidateSQL', sharedSteps)));
-      }
+    const invalidSQL = this.findInvalidSQL(inputs);
+    if (invalidSQL) {
+      this.recordStep(sharedSteps, { Name: 'ValidateSQL', Status: 'failed', DurationMs: 0, Message: invalidSQL });
+      return this.buildBatchResult(inputs.map((i) => this.buildFailedResult(i, 'ValidateSQL', sharedSteps)));
     }
     this.recordStep(sharedSteps, { Name: 'ValidateSQL', Status: 'success', DurationMs: 0, Message: `Validated ${inputs.length} migration(s)` });
     return null;
@@ -1518,28 +1659,20 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
       result.CodeGenError =
         sharedSteps.find((s) => s.Name === 'RunCodeGen' && s.Status === 'failed')?.Message ??
         'CodeGen failed after a successful migration — entities may be missing stored procedures/views';
+      this.rsuLog(`CodeGen failed — NOT compiling, NOT committing, and NOT restarting: ${result.CodeGenError}`);
+      return result;
     }
-    if (codegenOk) {
-      const compileOk = await this.runStep('CompileTypeScript', () => this.compileTypeScript(), sharedSteps);
-      result.CompileSucceeded = !!compileOk;
-      if (compileOk) {
-        this.ClearOutOfSync();
-      } else {
-        // STOP HERE. Everything below assumes the tree on disk matches the migrated database, and a
-        // failed compile is exactly the case where it does not:
-        //  - GitCommitAndPR would publish a migration whose generated code never built (its only
-        //    guard was SkipGitCommit, so it ran regardless);
-        //  - RestartMJAPI would bring the API back up on an UNCOMPILED tree.
-        // On the sandbox that combination presented as a 40-minute outage behind a pipeline that
-        // reported itself complete (MJ-RUN-33). The API stays flagged out-of-sync, the pending work
-        // registered above stays Pending (visible and resumable, not consumed until a restart onto a
-        // tree that built), and the caller's result names the step.
-        result.CompileError =
-          sharedSteps.find((s) => s.Name === 'CompileTypeScript' && s.Status === 'failed')?.Message ??
-          'TypeScript compile failed after CodeGen — the API code on disk does not match the migrated database';
-        this.rsuLog(`Compile failed — NOT committing and NOT restarting: ${result.CompileError}`);
-        return result;
-      }
+
+    const compileOk = await this.runStep('CompileTypeScript', () => this.compileTypeScript(), sharedSteps);
+    result.CompileSucceeded = !!compileOk;
+    if (compileOk) {
+      this.ClearOutOfSync();
+    } else {
+      result.CompileError =
+        sharedSteps.find((s) => s.Name === 'CompileTypeScript' && s.Status === 'failed')?.Message ??
+        'TypeScript compile failed after CodeGen — the API code on disk does not match the migrated database';
+      this.rsuLog(`Compile failed — NOT committing and NOT restarting: ${result.CompileError}`);
+      return result;
     }
 
     // Git commit + PR before restart — PM2 restart kills this process
@@ -1577,7 +1710,7 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
         TotalCount: inputs.length,
         SuccessCount: successfulItems.length,
       });
-      const restartOk = await this.runStep('RestartMJAPI', () => this.restartMJAPI(), sharedSteps);
+      const restartOk = await this.runStep('RestartMJAPI', () => this.restartAndRefuseQueued(), sharedSteps);
       if (restartOk) result.ApiRestarted = true;
     }
 
@@ -1732,10 +1865,9 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
 
       lastResult = result;
 
-      // `SuccessCount > 0` means at least one migration committed — replaying the batch would
-      // re-execute it. Report the failure instead of risking a double-apply.
       const failedStep = result.Results.find(r => !r.Success)?.ErrorStep;
-      if (!this.canSafelyRetry(failedStep, result.SuccessCount > 0)) return result;
+      const anyMigrationApplied = result.SuccessCount > 0 || result.Results.some((r) => this.migrationWasApplied(r.Steps));
+      if (!this.canSafelyRetry(failedStep, anyMigrationApplied)) return result;
 
       if (attempt >= maxRetries) {
         console.log(`[RSU] Max retries (${maxRetries}) exhausted — aborting`);
@@ -1814,7 +1946,7 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
 
   private async validateEnvironment(): Promise<boolean> {
     if (!this.IsEnabled) {
-      throw new RSUError('DISABLED', 'Runtime Schema Update is disabled. Set ALLOW_RUNTIME_SCHEMA_UPDATE=1 to enable.');
+      throw new RSUError('DISABLED', RSU_DISABLED_MESSAGE);
     }
     await this.validateFilesystemWritable();
     return true;
@@ -1865,14 +1997,10 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   private _lockWaiters: Array<() => void> = [];
 
   /**
-   * Acquire the migration lock. If another migration is in progress,
-   * the caller awaits (event-driven, no polling) until the lock is free.
-   * This ensures concurrent RunPipeline calls serialize safely instead
-   * of throwing CONCURRENT errors.
+   * Acquire the migration lock, waiting until the lock is free before claiming it.
    */
   private async acquireLock(): Promise<boolean> {
-    // If lock is held, wait in line (event-driven via promise)
-    if (this._isRunning) {
+    while (this._isRunning) {
       await new Promise<void>((resolve) => {
         this._lockWaiters.push(resolve);
       });
@@ -1880,11 +2008,16 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
 
     this._isRunning = true;
 
-    // DB-backed lock for multi-instance safety (if enabled)
     if (this.IsDBLockEnabled) {
-      const acquired = await this.acquireDBLock();
+      let acquired = false;
+      try {
+        acquired = await this.acquireDBLock();
+      } catch (err) {
+        this._isRunning = false;
+        this.notifyNextWaiter();
+        throw err;
+      }
       if (!acquired) {
-        // Another MJAPI instance holds the lock — release in-memory and reject
         this._isRunning = false;
         this.notifyNextWaiter();
         throw new RSUError('CONCURRENT', 'Another RSU pipeline is running on a different instance. Wait for it to complete.');
@@ -1901,15 +2034,14 @@ export class RuntimeSchemaManager extends BaseSingleton<RuntimeSchemaManager> {
   }
 
   private async releaseLock(): Promise<void> {
-    // Release DB lock if enabled
-    if (this.IsDBLockEnabled) {
-      await this.releaseDBLock();
+    try {
+      if (this.IsDBLockEnabled) {
+        await this.releaseDBLock();
+      }
+    } finally {
+      this._isRunning = false;
+      this.notifyNextWaiter();
     }
-
-    this._isRunning = false;
-
-    // Wake the next waiter in line
-    this.notifyNextWaiter();
   }
 
   /**

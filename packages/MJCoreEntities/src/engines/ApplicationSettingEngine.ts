@@ -392,15 +392,16 @@ export class ApplicationSettingEngine extends BaseEngine<ApplicationSettingEngin
       this._settingsDebounceTimer = null;
     }
 
-    if (this._pendingSettings.size === 0) {
-      return;
+    while (this._flushPromise) {
+      await this._flushPromise;
     }
 
-    if (this._flushPromise) {
-      await this._flushPromise;
-      if (this._pendingSettings.size > 0) {
-        return this.FlushPendingSettings();
-      }
+    if (this._settingsDebounceTimer) {
+      clearTimeout(this._settingsDebounceTimer);
+      this._settingsDebounceTimer = null;
+    }
+
+    if (this._pendingSettings.size === 0) {
       return;
     }
 

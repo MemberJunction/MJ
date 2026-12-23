@@ -21,6 +21,7 @@
  */
 
 import {
+    CONTROL_LEASE_REQUEST_TTL_MS,
     ControlLeaseManager,
     ControlPolicyCascade,
     CreateSanitizedControlAuditEntry,
@@ -145,8 +146,8 @@ export class DesktopControlHostManager {
 
     private borderWindow: ElectronBrowserWindow | null = null;
     private hudWindow: ElectronBrowserWindow | null = null;
-    private borderWindowPending: Promise<ElectronBrowserWindow> | null = null;
-    private hudWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    private borderWindowPending: Promise<ElectronBrowserWindow | null> | null = null;
+    private hudWindowPending: Promise<ElectronBrowserWindow | null> | null = null;
     private overlaySyncChain: Promise<void> = Promise.resolve();
     private activeOverlayDisplayId: string | null = null;
     private killSwitchRegistered = false;
@@ -158,10 +159,14 @@ export class DesktopControlHostManager {
     private inFlightPointerActions = 0;
     private pointerActionSeq = 0;
     private monitorTimer: ReturnType<typeof setInterval> | null = null;
+    private requestExpiryTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly instanceNonce = Math.random().toString(36).slice(2, 8);
     private auditSeq = 0;
+    private pickerRequestSeq = 0;
     private readonly auditLog: ControlAuditLogEntry[] = [];
     private readonly pendingAuditBuffer: ControlAuditLogEntry[] = [];
+    private auditDrainChain: Promise<void> = Promise.resolve();
+    private auditPersistChain: Promise<void> = Promise.resolve();
     private auditHydrated = false;
     private auditHydrationPromise: Promise<void> | null = null;
     private disposed = false;
@@ -189,6 +194,7 @@ export class DesktopControlHostManager {
         this.leaseManager = new ControlLeaseManager({
             ManagedPolicy: options.ManagedPolicy ?? null,
             Clock: this.clock,
+            OnRequestExpired: (lease) => this.handleExpiredRequest(lease),
         });
         this.sensitiveGuard = buildSensitiveGuardFromPolicy(options.ManagedPolicy ?? null);
     }
@@ -249,6 +255,7 @@ export class DesktopControlHostManager {
 
     /** Updates the MDM managed policy at runtime and refreshes Sensitive-App Guard + active lease. */
     public async UpdateManagedPolicy(policy: EnterpriseManagedPolicy | null): Promise<DesktopControlStateSnapshot> {
+        this.controlGeneration += 1;
         this.leaseManager.SetManagedPolicy(policy);
         this.sensitiveGuard = buildSensitiveGuardFromPolicy(policy);
         if (!this.leaseManager.GetActiveLease()) {
@@ -302,9 +309,18 @@ export class DesktopControlHostManager {
         return this.emitStateSnapshot();
     }
 
-    /** Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it. */
+    /**
+     * Records the global logical bounds of the monitor currently being shared so input & overlays stay pinned to it.
+     * Bounds that differ from the current ones advance the control generation.
+     */
     public SetSharedDisplayBounds(bounds: DisplayBounds | null): void {
+        if (this.disposed) {
+            return;
+        }
         if (!bounds) {
+            if (this.sharedDisplayBounds) {
+                this.controlGeneration += 1;
+            }
             this.sharedDisplayBounds = null;
             this.activeOverlayDisplayId = null;
             this.emitStateSnapshot();
@@ -313,7 +329,7 @@ export class DesktopControlHostManager {
         const matched = this.findLiveDisplayForBounds(bounds);
         const displayId = bounds.DisplayId ?? matched.Id;
         const scaleFactor = bounds.ScaleFactor ?? matched.ScaleFactor;
-        this.sharedDisplayBounds = {
+        const next: DisplayBounds = {
             X: bounds.X,
             Y: bounds.Y,
             Width: bounds.Width,
@@ -321,6 +337,10 @@ export class DesktopControlHostManager {
             ...(displayId !== undefined ? { DisplayId: displayId } : {}),
             ...(scaleFactor !== undefined ? { ScaleFactor: scaleFactor } : {}),
         };
+        if (!this.sharedDisplayBounds || !areDisplayBoundsEqual(this.sharedDisplayBounds, next)) {
+            this.controlGeneration += 1;
+        }
+        this.sharedDisplayBounds = next;
         this.activeOverlayDisplayId = matched.Id;
         this.BorderWindow?.SetBounds(matched.Bounds);
         this.HudWindow?.SetBounds(this.computeHudBounds(matched));
@@ -331,7 +351,9 @@ export class DesktopControlHostManager {
      * Re-queries live display geometry from {@link ElectronScreenHost} for the currently shared display
      * (matching by `DisplayId` first, falling back to `GetDisplayMatching`). Updates cached bounds,
      * repositions safety overlays, and emits a state snapshot whenever logical width, height, origin,
-     * or scale factor changed (e.g. after macOS Display resolution scaling changes mid-session).
+     * or scale factor changed (e.g. after macOS Display resolution scaling changes mid-session). A change
+     * advances the control generation, so an action whose target was resolved against the old geometry is
+     * blocked before dispatch.
      */
     public RefreshSharedDisplayBounds(): DisplayBounds | null {
         if (!this.sharedDisplayBounds) {
@@ -352,6 +374,7 @@ export class DesktopControlHostManager {
         if (areDisplayBoundsEqual(this.sharedDisplayBounds, next)) {
             return this.sharedDisplayBounds;
         }
+        this.controlGeneration += 1;
         this.sharedDisplayBounds = next;
         this.activeOverlayDisplayId = live.Id;
         this.BorderWindow?.SetBounds(live.Bounds);
@@ -360,7 +383,10 @@ export class DesktopControlHostManager {
         return this.sharedDisplayBounds;
     }
 
-    /** One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker. */
+    /**
+     * One-step opt-in grant invoked ONLY when the user explicitly checks "Allow desktop control" in the screen picker.
+     * An unanswered consent request is denied, with its audit entry, before the grant.
+     */
     public async GrantQuickControlFromPicker(options?: {
         readonly SessionId?: string;
         readonly RequesterName?: string;
@@ -383,13 +409,29 @@ export class DesktopControlHostManager {
         ) {
             return null;
         }
-        const now = this.clock();
-        const requestId = `picker-${now}-${this.instanceNonce}`;
-        const durationMs = options?.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS;
+        // Started together: the denial takes effect synchronously, so no other request can come in between.
+        const [, granted] = await Promise.all([
+            this.denyPendingRequest(),
+            this.requestAndApprovePickerLease(
+                options.SessionId,
+                options.RequesterName ?? 'Assistant',
+                options.DurationMs ?? DEFAULT_PICKER_CONTROL_DURATION_MS
+            ),
+        ]);
+        return granted;
+    }
+
+    /** Requests a lease for the picker and approves it, unless policy denies the request. */
+    private async requestAndApprovePickerLease(
+        sessionId: string,
+        requesterName: string,
+        durationMs: number
+    ): Promise<ControlLease | null> {
+        this.pickerRequestSeq += 1;
         const lease = this.leaseManager.RequestLease({
-            RequestId: requestId,
-            SessionId: options?.SessionId ?? `screen-share-${now}`,
-            RequesterName: options?.RequesterName ?? 'Assistant',
+            RequestId: `picker-${this.clock()}-${this.instanceNonce}-${this.pickerRequestSeq}`,
+            SessionId: sessionId,
+            RequesterName: requesterName,
             RequesterKind: 'agent',
             RequestedLevel: 'ActSupervised',
             RequestedDurationMs: durationMs,
@@ -398,19 +440,68 @@ export class DesktopControlHostManager {
         if (lease.Status !== 'pending') {
             return lease;
         }
-        return this.RespondToConsentRequest(requestId, true, {
+        return this.RespondToConsentRequest(lease.RequestId, true, {
             ExpectedLeaseId: lease.LeaseId,
             ApprovedLevel: 'ActSupervised',
             DurationMs: durationMs,
         });
     }
 
+    /** Denies the consent request that waits for an answer, if there is one. */
+    private async denyPendingRequest(): Promise<void> {
+        const pending = this.leaseManager.PendingLease;
+        if (pending) {
+            await this.RespondToConsentRequest(pending.RequestId, false, { ExpectedLeaseId: pending.LeaseId });
+        }
+    }
+
+    /** Ends the consent request that waits for an answer as soon as its time is over. */
+    private scheduleRequestExpiry(): void {
+        this.clearRequestExpiryTimer();
+        const expiresAt = this.leaseManager.PendingLease?.ExpiresAtEpochMs;
+        if (expiresAt === undefined) {
+            return;
+        }
+        const waitMs = Math.min(CONTROL_LEASE_REQUEST_TTL_MS, Math.max(1, expiresAt - this.clock()));
+        this.requestExpiryTimer = setTimeout(() => {
+            this.leaseManager.ExpirePendingLease();
+            // The clock can still be before the end of the request, for example after a clock change.
+            this.scheduleRequestExpiry();
+        }, waitMs);
+    }
+
+    private clearRequestExpiryTimer(): void {
+        if (this.requestExpiryTimer !== null) {
+            clearTimeout(this.requestExpiryTimer);
+            this.requestExpiryTimer = null;
+        }
+    }
+
+    /** Closes the dialog of a consent request that nobody answered in time and writes its audit entry. */
+    private handleExpiredRequest(lease: ControlLease): void {
+        this.emitStateSnapshot();
+        void this.recordAudit({
+            SessionId: lease.SessionId,
+            LeaseId: lease.LeaseId,
+            Actor: 'System',
+            ActorKind: 'system',
+            PermissionTier: 'Disabled',
+            ActionVerb: 'denyControlLease',
+            ActionSummary: `Desktop control request from ${lease.RequesterName} ended without an answer`,
+            Outcome: 'denied',
+            ErrorCode: 'request_expired',
+            Reason: 'request-expired',
+        });
+    }
+
     /**
      * Initiates an explicit opt-in consent request. Never activates control without user approval.
      * Emits {@link OnConsentRequested} so the renderer displays the Time-Boxed Opt-In Modal.
+     * A request that nobody answers within {@link CONTROL_LEASE_REQUEST_TTL_MS} ends as denied.
      */
     public async RequestControlLease(request: ControlLeaseRequest): Promise<ControlLease> {
         const lease = this.leaseManager.RequestLease(request);
+        this.scheduleRequestExpiry();
         await this.recordAudit({
             SessionId: request.SessionId,
             LeaseId: lease.LeaseId,
@@ -460,7 +551,7 @@ export class DesktopControlHostManager {
             return denied;
         }
 
-        const active = this.leaseManager.ApproveLease(requestId, options);
+        const active = this.approvePendingRequest(requestId, options);
         if (active.Status === 'active') {
             this.controlGeneration += 1;
             this.lastAgentCursorTarget = null;
@@ -503,6 +594,27 @@ export class DesktopControlHostManager {
         });
         this.emitStateSnapshot();
         return active;
+    }
+
+    /** Approves the pending request. A lease that is still active ends here and gets its own audit entry. */
+    private approvePendingRequest(requestId: string, options: ControlLeaseApprovalOptions): ControlLease {
+        const replaced = this.leaseManager.GetActiveLease();
+        const approved = this.leaseManager.ApproveLease(requestId, options);
+        if (replaced && approved.Status === 'active') {
+            // Not awaited: the kill switch of the new lease must not wait for the audit server.
+            void this.recordAudit({
+                SessionId: replaced.SessionId,
+                LeaseId: replaced.LeaseId,
+                Actor: 'System',
+                ActorKind: 'system',
+                PermissionTier: replaced.EffectiveLevel,
+                ActionVerb: 'revokeControlLease',
+                ActionSummary: 'Desktop control lease ended because a newer request was approved',
+                Outcome: 'revoked',
+                Reason: 'lease-replaced',
+            });
+        }
+        return approved;
     }
 
     /** Pauses the currently active control lease (amber border, OS input blocked). */
@@ -628,7 +740,9 @@ export class DesktopControlHostManager {
      * Sensitive-App Guard → backend execution → redacted immutable audit log.
      */
     public async ExecuteAction(request: DesktopControlActionRequest): Promise<DesktopControlActionResult> {
+        this.RefreshSharedDisplayBounds();
         const entryGeneration = this.controlGeneration;
+        const entryLeaseGeneration = this.leaseManager.Generation;
         const verb = mapActionKindToVerb(request.Kind);
         // G8: caller-supplied ApprovedByUser carries zero authority. Guided Click mutations stay gated until host-owned approval (Phase 2D).
         const decision = this.leaseManager.EvaluateAction(verb, {
@@ -836,29 +950,61 @@ export class DesktopControlHostManager {
             };
         }
 
-        // G4: verify control generation and active lease did not drift while awaiting guards
-        if (this.controlGeneration !== entryGeneration || this.leaseManager.GetActiveLease()?.Status !== 'active') {
+        // G4: verify display geometry, control generation, lease generation, and policy decision before dispatch
+        this.RefreshSharedDisplayBounds();
+        const postGuardDecision = this.leaseManager.EvaluateAction(verb, {
+            ApprovedByUser: false,
+        });
+        if (
+            this.disposed ||
+            this.controlGeneration !== entryGeneration ||
+            this.leaseManager.Generation !== entryLeaseGeneration ||
+            !postGuardDecision.Allowed
+        ) {
+            if (postGuardDecision.ErrorCode === 'lease_expired') {
+                this.stopActiveSafetyGuards();
+                await this.syncOverlayWindows();
+                this.emitStateSnapshot();
+            }
+            const errorCode =
+                !postGuardDecision.Allowed && postGuardDecision.ErrorCode
+                    ? postGuardDecision.ErrorCode
+                    : 'control_generation_drifted';
+            const reason =
+                !postGuardDecision.Allowed && postGuardDecision.Reason
+                    ? postGuardDecision.Reason
+                    : 'Control lease changed or was revoked before dispatch.';
             const audit = await this.recordAudit({
                 SessionId: sessionId,
-                LeaseId: decision.LeaseId,
+                LeaseId: postGuardDecision.LeaseId ?? decision.LeaseId,
                 Actor: actor,
                 ActorKind: actorKind,
-                PermissionTier: decision.EffectiveLevel,
+                PermissionTier: postGuardDecision.EffectiveLevel,
                 ActionVerb: verb,
                 Outcome: 'blocked',
-                ErrorCode: 'control_generation_drifted',
-                Reason: 'Control lease changed or was revoked before dispatch.',
+                ErrorCode: errorCode,
+                Reason: reason,
             });
             return {
                 Allowed: false,
                 Executed: false,
-                ErrorCode: 'control_generation_drifted',
-                Reason: 'Control lease changed or was revoked before dispatch.',
+                ErrorCode: errorCode,
+                Reason: reason,
                 AuditId: audit.AuditId,
             };
         }
 
-        return this.dispatchVerifiedAction(request, verb, decision.LeaseId, decision.EffectiveLevel, sessionId, actor, actorKind, activeWindow);
+        return this.dispatchVerifiedAction(
+            request,
+            verb,
+            postGuardDecision.LeaseId,
+            postGuardDecision.EffectiveLevel,
+            sessionId,
+            actor,
+            actorKind,
+            activeWindow,
+            translatedPoints.Points
+        );
     }
 
     /** Retries sending any locally buffered offline audit log entries to the configured sink. */
@@ -877,16 +1023,14 @@ export class DesktopControlHostManager {
             return;
         }
         this.disposed = true;
+        this.controlGeneration += 1;
+        this.screenShareActive = false;
+        this.sharedDisplayBounds = null;
+        this.activeOverlayDisplayId = null;
         this.leaseManager.RevokeLease('session-ended');
+        this.clearRequestExpiryTimer();
         this.stopActiveSafetyGuards();
-        if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
-            this.borderWindow.Destroy();
-        }
-        this.borderWindow = null;
-        if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
-            this.hudWindow.Destroy();
-        }
-        this.hudWindow = null;
+        this.destroyOverlayWindows();
     }
 
     private async dispatchVerifiedAction(
@@ -897,10 +1041,11 @@ export class DesktopControlHostManager {
         sessionId: string,
         actor: string,
         actorKind: 'agent' | 'operator',
-        activeWindow: DesktopActiveWindowInfo
+        activeWindow: DesktopActiveWindowInfo,
+        translatedPoints: readonly DesktopCursorPoint[]
     ): Promise<DesktopControlActionResult> {
         try {
-            const payload = await this.executeOnBackend(request, activeWindow);
+            const payload = await this.executeOnBackend(request, activeWindow, translatedPoints);
             const audit = await this.recordAudit({
                 SessionId: sessionId,
                 LeaseId: leaseId,
@@ -1103,15 +1248,15 @@ export class DesktopControlHostManager {
 
     private async executeOnBackend(
         request: DesktopControlActionRequest,
-        activeWindow: DesktopActiveWindowInfo
+        activeWindow: DesktopActiveWindowInfo,
+        translatedPoints: readonly DesktopCursorPoint[]
     ): Promise<
         Pick<
             DesktopControlActionResult,
             'ScreenshotBase64' | 'ActiveWindow' | 'AccessibilityTree' | 'SharedDisplayBounds' | 'WindowMoved' | 'ValueUpdated' | 'AppliedValue'
         >
     > {
-        this.RefreshSharedDisplayBounds();
-        this.syncOverlayDisplayForAction(request, activeWindow);
+        this.syncOverlayDisplayForAction(translatedPoints, activeWindow);
         switch (request.Kind) {
             case 'snapshot':
                 return {
@@ -1131,33 +1276,30 @@ export class DesktopControlHostManager {
                 };
             }
             case 'moveMouse': {
-                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                const pt = requireResolvedPoint(translatedPoints, 0);
                 await this.runPointerAction(pt, pt, () => this.inputBackend.MoveMouse(pt.X, pt.Y));
                 return {};
             }
             case 'click': {
-                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                const pt = requireResolvedPoint(translatedPoints, 0);
                 await this.runPointerAction(pt, pt, () => this.inputBackend.Click(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'doubleClick': {
-                const pt = this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace);
+                const pt = requireResolvedPoint(translatedPoints, 0);
                 await this.runPointerAction(pt, pt, () => this.inputBackend.DoubleClick(pt.X, pt.Y, request.Button));
                 return {};
             }
             case 'drag': {
-                const from = this.resolveTargetPoint(request.FromX, request.FromY, request.CoordinateSpace);
-                const to = this.resolveTargetPoint(request.ToX, request.ToY, request.CoordinateSpace);
+                const from = requireResolvedPoint(translatedPoints, 0);
+                const to = requireResolvedPoint(translatedPoints, 1);
                 await this.runPointerAction(from, to, () =>
                     this.inputBackend.Drag(from.X, from.Y, to.X, to.Y, request.Button)
                 );
                 return {};
             }
             case 'scroll': {
-                const pt =
-                    request.X !== undefined && request.Y !== undefined
-                        ? this.resolveTargetPoint(request.X, request.Y, request.CoordinateSpace)
-                        : null;
+                const pt = translatedPoints[0] ?? null;
                 await this.runPointerAction(pt, pt, () =>
                     this.inputBackend.Scroll(request.DeltaX, request.DeltaY, pt?.X, pt?.Y)
                 );
@@ -1219,7 +1361,6 @@ export class DesktopControlHostManager {
     }
 
     private resolveElementBounds(bounds: DisplayBounds, space?: 'global' | 'shared-display'): DisplayBounds {
-        this.RefreshSharedDisplayBounds();
         const shared = this.sharedDisplayBounds;
         if (space !== 'global' && shared && shared.Width > 0 && shared.Height > 0) {
             return {
@@ -1254,6 +1395,9 @@ export class DesktopControlHostManager {
     }
 
     private computeOverlayState(activeLease: ControlLease | null): DesktopControlOverlayState {
+        if (this.disposed) {
+            return 'off';
+        }
         if (activeLease?.Status === 'active') {
             return 'controlling';
         }
@@ -1313,15 +1457,38 @@ export class DesktopControlHostManager {
         return this.screenHost.GetPrimaryDisplay();
     }
 
+    private destroyOverlayWindows(): void {
+        if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
+            this.borderWindow.Hide();
+            this.borderWindow.Destroy();
+        }
+        this.borderWindow = null;
+        this.borderWindowPending = null;
+        if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
+            this.hudWindow.Hide();
+            this.hudWindow.Destroy();
+        }
+        this.hudWindow = null;
+        this.hudWindowPending = null;
+        this.activeOverlayDisplayId = null;
+    }
+
     private syncOverlayWindows(): Promise<void> {
+        if (this.disposed) {
+            this.destroyOverlayWindows();
+            return Promise.resolve();
+        }
         const next = this.overlaySyncChain.then(() => this.runOverlaySync(), () => this.runOverlaySync());
         this.overlaySyncChain = next;
         return next;
     }
 
     private async runOverlaySync(): Promise<void> {
+        if (this.disposed) {
+            this.destroyOverlayWindows();
+            return;
+        }
         const snapshot = this.GetStateSnapshot();
-        const serialized = SerializeDesktopControlState(snapshot);
 
         if (snapshot.OverlayState === 'off') {
             if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
@@ -1334,6 +1501,16 @@ export class DesktopControlHostManager {
         } else {
             const targetDisplay = this.getTargetOverlayDisplay();
             const borderWin = await this.ensureBorderOverlayWindow(targetDisplay);
+            if (!borderWin || this.disposed) {
+                if (borderWin && !borderWin.IsDestroyed()) {
+                    borderWin.Hide();
+                    borderWin.Destroy();
+                }
+                if (this.disposed) {
+                    this.destroyOverlayWindows();
+                }
+                return;
+            }
             // Re-check latest state after awaiting URL load so a concurrent stop/end never re-shows.
             const latest = this.GetStateSnapshot();
             if (latest.OverlayState === 'off') {
@@ -1354,10 +1531,25 @@ export class DesktopControlHostManager {
             }
         }
 
+        if (this.disposed) {
+            this.destroyOverlayWindows();
+            return;
+        }
+
         const hudSnapshot = this.GetStateSnapshot();
         if (hudSnapshot.ActiveLease && hudSnapshot.OverlayState !== 'off') {
             const targetDisplay = this.getTargetOverlayDisplay();
             const hudWin = await this.ensureControlHudWindow(targetDisplay);
+            if (!hudWin || this.disposed) {
+                if (hudWin && !hudWin.IsDestroyed()) {
+                    hudWin.Hide();
+                    hudWin.Destroy();
+                }
+                if (this.disposed) {
+                    this.destroyOverlayWindows();
+                }
+                return;
+            }
             const latest = this.GetStateSnapshot();
             if (!latest.ActiveLease || latest.OverlayState === 'off') {
                 if (!hudWin.IsDestroyed()) {
@@ -1383,7 +1575,10 @@ export class DesktopControlHostManager {
         }
     }
 
-    private ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
+    private ensureBorderOverlayWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow | null> {
+        if (this.disposed) {
+            return Promise.resolve(null);
+        }
         if (this.borderWindow && !this.borderWindow.IsDestroyed()) {
             return Promise.resolve(this.borderWindow);
         }
@@ -1416,16 +1611,34 @@ export class DesktopControlHostManager {
                 this.borderWindow = null;
             }
         });
-        const pending = win.LoadURL(this.borderOverlayUrl).then(() => win).finally(() => {
-            if (this.borderWindowPending === pending) {
-                this.borderWindowPending = null;
-            }
-        });
+        const pending = win
+            .LoadURL(this.borderOverlayUrl)
+            .then(() => {
+                if (this.disposed) {
+                    if (!win.IsDestroyed()) {
+                        win.Hide();
+                        win.Destroy();
+                    }
+                    if (this.borderWindow === win) {
+                        this.borderWindow = null;
+                    }
+                    return null;
+                }
+                return win;
+            })
+            .finally(() => {
+                if (this.borderWindowPending === pending) {
+                    this.borderWindowPending = null;
+                }
+            });
         this.borderWindowPending = pending;
         return pending;
     }
 
-    private ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow> {
+    private ensureControlHudWindow(targetDisplay: ElectronDisplay = this.getTargetOverlayDisplay()): Promise<ElectronBrowserWindow | null> {
+        if (this.disposed) {
+            return Promise.resolve(null);
+        }
         if (this.hudWindow && !this.hudWindow.IsDestroyed()) {
             return Promise.resolve(this.hudWindow);
         }
@@ -1457,11 +1670,26 @@ export class DesktopControlHostManager {
                 this.hudWindow = null;
             }
         });
-        const pending = win.LoadURL(this.controlHudUrl).then(() => win).finally(() => {
-            if (this.hudWindowPending === pending) {
-                this.hudWindowPending = null;
-            }
-        });
+        const pending = win
+            .LoadURL(this.controlHudUrl)
+            .then(() => {
+                if (this.disposed) {
+                    if (!win.IsDestroyed()) {
+                        win.Hide();
+                        win.Destroy();
+                    }
+                    if (this.hudWindow === win) {
+                        this.hudWindow = null;
+                    }
+                    return null;
+                }
+                return win;
+            })
+            .finally(() => {
+                if (this.hudWindowPending === pending) {
+                    this.hudWindowPending = null;
+                }
+            });
         this.hudWindowPending = pending;
         return pending;
     }
@@ -1481,10 +1709,9 @@ export class DesktopControlHostManager {
     }
 
     private syncOverlayDisplayForAction(
-        request: DesktopControlActionRequest,
+        points: readonly DesktopCursorPoint[],
         activeWindow: DesktopActiveWindowInfo
     ): void {
-        const points = extractRequestTargetPoints(request);
         let lookupBounds: DisplayBounds | null = null;
         if (this.sharedDisplayBounds) {
             lookupBounds = this.sharedDisplayBounds;
@@ -1515,6 +1742,7 @@ export class DesktopControlHostManager {
         return snapshot;
     }
 
+    /** Stores the entry in the persistent buffer, then sends the buffered entries to the sink, oldest first. */
     private async recordAudit(params: {
         readonly SessionId: string;
         readonly LeaseId: string | null;
@@ -1555,28 +1783,28 @@ export class DesktopControlHostManager {
         await this.ensureAuditBufferHydrated();
         this.auditLog.push(entry);
 
-        let delivered = false;
-        if (this.auditSink) {
-            if (this.pendingAuditBuffer.length > 0) {
-                await this.drainPendingAuditBuffer();
-            }
-            if (this.pendingAuditBuffer.length === 0) {
-                try {
-                    delivered = await this.auditSink.Emit(entry);
-                } catch {
-                    delivered = false;
-                }
-            }
-        }
-        if (!delivered) {
-            this.pendingAuditBuffer.push(entry);
-            await this.persistAuditBuffer();
-        }
+        this.pendingAuditBuffer.push(entry);
+        await this.persistAuditBuffer();
+        await this.drainPendingAuditBuffer();
+
         this.onAuditEntry?.(entry);
         return entry;
     }
 
-    private async drainPendingAuditBuffer(): Promise<number> {
+    private enqueueAuditWork<T>(work: () => Promise<T>): Promise<T> {
+        const run = this.auditDrainChain.then(work, work);
+        this.auditDrainChain = run.then(
+            () => undefined,
+            () => undefined
+        );
+        return run;
+    }
+
+    private drainPendingAuditBuffer(): Promise<number> {
+        return this.enqueueAuditWork(() => this.runAuditBufferDrain());
+    }
+
+    private async runAuditBufferDrain(): Promise<number> {
         if (!this.auditSink || this.pendingAuditBuffer.length === 0) {
             return 0;
         }
@@ -1588,7 +1816,14 @@ export class DesktopControlHostManager {
                 if (!ok) {
                     break;
                 }
-                this.pendingAuditBuffer.shift();
+                if (this.pendingAuditBuffer[0]?.AuditId === next.AuditId) {
+                    this.pendingAuditBuffer.shift();
+                } else {
+                    const idx = this.pendingAuditBuffer.findIndex((item) => item.AuditId === next.AuditId);
+                    if (idx >= 0) {
+                        this.pendingAuditBuffer.splice(idx, 1);
+                    }
+                }
                 flushed += 1;
             } catch {
                 break;
@@ -1635,7 +1870,13 @@ export class DesktopControlHostManager {
         }
     }
 
-    private async persistAuditBuffer(): Promise<void> {
+    /** Writes the current buffer to the store. Writes run one after another, so the last one holds the newest buffer. */
+    private persistAuditBuffer(): Promise<void> {
+        this.auditPersistChain = this.auditPersistChain.then(() => this.writeAuditBuffer());
+        return this.auditPersistChain;
+    }
+
+    private async writeAuditBuffer(): Promise<void> {
         if (!this.stateStore) {
             return;
         }
@@ -1652,6 +1893,14 @@ export class DesktopControlHostManager {
             // Keep in-memory buffer intact if filesystem storage is unavailable
         }
     }
+}
+
+function requireResolvedPoint(points: readonly DesktopCursorPoint[], index: number): DesktopCursorPoint {
+    const pt = points[index];
+    if (!pt) {
+        throw new Error(`Missing resolved target coordinate at index ${index}.`);
+    }
+    return pt;
 }
 
 function areDisplayBoundsEqual(a: DisplayBounds, b: DisplayBounds): boolean {

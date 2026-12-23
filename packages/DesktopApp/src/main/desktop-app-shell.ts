@@ -263,8 +263,16 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private mainWindow: ElectronBrowserWindow | null = null;
     private mainWindowPartitionId: string | undefined;
     private mainWindowOrigin: string | null = null;
+    /** The primary window's page load in flight, shared by callers that ask for the window meanwhile. */
+    private mainWindowPending: Promise<ElectronBrowserWindow> | null = null;
+    /** Identifies the primary window's latest page load, so an older one can tell it was replaced. */
+    private mainWindowLoadId = 0;
     private quickSummonWindow: ElectronBrowserWindow | null = null;
+    private quickSummonPending: Promise<ElectronBrowserWindow> | null = null;
+    private pendingQuickSummonWindow: ElectronBrowserWindow | null = null;
     private readonly tornOffDashboards = new Map<string, ElectronBrowserWindow>();
+    private readonly pendingTearOffDashboards = new Map<string, Promise<ElectronBrowserWindow>>();
+    private readonly pendingTearOffWindows = new Map<string, ElectronBrowserWindow>();
     private readonly tornOffUrlWindows = new Map<string, ElectronBrowserWindow>();
     private readonly secondaryWindows = new Set<ElectronBrowserWindow>();
     private readonly appUnsubscribers: Array<() => void> = [];
@@ -276,6 +284,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private titleBarOverlayTheme: DesktopTitleBarOverlayTheme | null = null;
     private navigationState: DesktopNavigationState = { Route: 'chat' };
     private initialized = false;
+    private disposed = false;
 
     constructor(options: DesktopAppShellOptions) {
         this.appHost = options.AppHost;
@@ -430,10 +439,13 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      * links, and restores Tier 1 Pinned Desktop Widgets.
      */
     public async Start(): Promise<void> {
-        if (this.initialized) {
+        if (this.initialized || this.disposed) {
             return;
         }
         await this.appHost.WhenReady();
+        if (this.disposed) {
+            return;
+        }
         this.assetProtocol.AttachToProtocol(this.protocolHost);
         this.mediaPermissionsManager?.InstallSessionHandlers();
 
@@ -457,6 +469,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         if (!restored) {
             await this.EnsureMainWindow();
         }
+        if (this.disposed) {
+            return;
+        }
 
         this.shortcutManager?.Register();
         this.deepLinkRouter?.Register();
@@ -479,12 +494,15 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      * Creates or focuses the primary window, binding isolated session partitions, exact
      * per-workspace `--mj-allowed-origins`, clamped saved bounds, platform titlebar chrome,
      * and the 1500ms handshake fallback timer when loading a connected Explorer workspace.
+     * Resolves once the window's page has loaded, for every caller that asks while it is loading.
      */
     public async CreateOrShowMainWindow(bounds?: DisplayBounds, initialHash?: string): Promise<ElectronBrowserWindow> {
-        if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
-            this.mainWindow.Show();
-            this.mainWindow.Focus();
-            return this.mainWindow;
+        this.throwIfDisposed();
+        const existing = this.MainWindow;
+        if (existing) {
+            existing.Show();
+            existing.Focus();
+            return this.mainWindowPending ?? existing;
         }
         const target = this.resolveMainWindowTarget();
         return this.createMainWindowForTarget(target, bounds, initialHash);
@@ -496,6 +514,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      */
     public async ConnectToWorkspace(workspaceOrUrl: SavedWorkspaceEntry | string): Promise<SavedWorkspaceEntry> {
         const entry = await this.resolveOrUpsertWorkspace(workspaceOrUrl);
+        this.throwIfDisposed();
         const originChanged = this.mainWindowOrigin !== entry.ExplorerOrigin;
         this.activeWorkspace = entry;
         this.authAdapter?.SetActiveScope(entry.PartitionId);
@@ -516,9 +535,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const existing = this.MainWindow;
         if (existing && this.mainWindowPartitionId === entry.PartitionId && !originChanged) {
             this.startHandshakeFallbackTimer(existing);
-            await existing.LoadURL(entry.ExplorerUrl);
-            existing.Show();
-            existing.Focus();
+            presentWindow(await this.loadMainWindow(existing, entry.ExplorerUrl, true));
             return entry;
         }
 
@@ -553,6 +570,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      * with `?mjWindowMode=tearoff`, sharing the active workspace's session partition (`SharedWorker`).
      */
     public async TearOffUrl(relativePath: string, title?: string): Promise<boolean> {
+        this.throwIfDisposed();
         const validatedPath = ValidateTearOffRelativePath(relativePath);
         const target = this.resolveMainWindowTarget();
         if (!target.IsConnectedExplorer || !target.Origin) {
@@ -567,10 +585,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         }
 
         const win = this.createTearOffUrlWindow(validatedPath, fullUrl, target, title);
-        await win.LoadURL(fullUrl);
-        win.Show();
-        win.Focus();
-        return true;
+        await this.loadAuxiliaryWindow(win, fullUrl, true);
+        return !win.IsDestroyed();
     }
 
     /** Updates Windows/Linux native `titleBarOverlay` colors across the main, secondary, and torn-off Explorer windows while preserving per-window heights. */
@@ -676,6 +692,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         bounds?: DisplayBounds,
         initialHash?: string
     ): Promise<ElectronBrowserWindow> {
+        this.throwIfDisposed();
         const resolvedBounds = this.resolveMainWindowBounds(bounds, target.Workspace);
         const additionalArgs = target.Origin
             ? BuildPreloadAdditionalArguments(BuildAllowedShellOrigins(target.Origin))
@@ -706,13 +723,76 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             this.handshakeReceived = false;
             this.handshakeFallbackActive = false;
         }
-        await win.LoadURL(loadUrl);
-        if (resolvedBounds.IsMaximized) {
+        const loaded = await this.loadMainWindow(win, loadUrl, target.IsConnectedExplorer);
+        if (loaded === win && resolvedBounds.IsMaximized && !win.IsDestroyed()) {
             win.Maximize?.();
         }
-        win.Show();
-        win.Focus();
-        return win;
+        return presentWindow(loaded);
+    }
+
+    /**
+     * Loads `url` into the primary window and shares the load through {@link mainWindowPending}. A load that a newer
+     * one replaced resolves with the window that is current then, and one whose window closed resolves with that closed
+     * window. A connected Explorer page that fails to load keeps its window, where the window factory shows the offline
+     * page; a bundled page that fails keeps its window too and rejects. A load that another navigation of the same
+     * page replaced (ERR_ABORTED) is not a failure.
+     */
+    private async loadMainWindow(
+        win: ElectronBrowserWindow,
+        url: string,
+        isConnectedExplorer: boolean
+    ): Promise<ElectronBrowserWindow> {
+        const load = this.runMainWindowLoad(win, url, isConnectedExplorer, ++this.mainWindowLoadId);
+        this.mainWindowPending = load;
+        try {
+            return await load;
+        } finally {
+            if (this.mainWindowPending === load) {
+                this.mainWindowPending = null;
+            }
+        }
+    }
+
+    private async runMainWindowLoad(
+        win: ElectronBrowserWindow,
+        url: string,
+        isConnectedExplorer: boolean,
+        loadId: number
+    ): Promise<ElectronBrowserWindow> {
+        try {
+            await win.LoadURL(url);
+        } catch (err) {
+            if (!isConnectedExplorer && loadId === this.mainWindowLoadId && !win.IsDestroyed() && !isAbortedLoad(err instanceof Error ? err : null)) {
+                throw err;
+            }
+        }
+        if (loadId === this.mainWindowLoadId) {
+            return win;
+        }
+        return this.mainWindowPending ?? this.MainWindow ?? win;
+    }
+
+    /**
+     * Loads `url` into a secondary or torn-off window and shows it, unless the window closed meanwhile. A connected
+     * Explorer page that fails to load keeps its window, where the window factory shows the offline page; a bundled page
+     * that fails keeps its window too and rejects. A load that another navigation of the same page replaced
+     * (ERR_ABORTED) is not a failure.
+     */
+    private async loadAuxiliaryWindow(win: ElectronBrowserWindow, url: string, isConnectedExplorer: boolean): Promise<void> {
+        try {
+            await win.LoadURL(url);
+        } catch (err) {
+            if (!isConnectedExplorer && !win.IsDestroyed() && !isAbortedLoad(err instanceof Error ? err : null)) {
+                throw err;
+            }
+        }
+        presentWindow(win);
+    }
+
+    private throwIfDisposed(): void {
+        if (this.disposed) {
+            throw new Error('DesktopAppShell has been disposed.');
+        }
     }
 
     private bindMainWindowLifecycle(win: ElectronBrowserWindow, target: ResolvedMainWindowTarget): void {
@@ -967,9 +1047,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         };
         const existing = this.MainWindow;
         if (existing && !this.mainWindowPartitionId && !this.mainWindowOrigin) {
-            await existing.LoadURL(buildMainWindowLoadUrl(this.connectScreenUrl, hashRoute));
-            existing.Show();
-            existing.Focus();
+            presentWindow(await this.loadMainWindow(existing, buildMainWindowLoadUrl(this.connectScreenUrl, hashRoute), false));
             return;
         }
         this.destroyMainWindowForRebind();
@@ -998,17 +1076,15 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     private closeAllWorkspaceAuxiliaryWindows(): void {
         this.closeAllTornOffUrlWindows();
-        for (const win of this.tornOffDashboards.values()) {
+        const windows = [...this.pendingTearOffWindows.values(), ...this.tornOffDashboards.values(), ...this.secondaryWindows];
+        for (const win of windows) {
             if (!win.IsDestroyed()) {
                 win.Destroy();
             }
         }
+        this.pendingTearOffWindows.clear();
+        this.pendingTearOffDashboards.clear();
         this.tornOffDashboards.clear();
-        for (const win of this.secondaryWindows) {
-            if (!win.IsDestroyed()) {
-                win.Destroy();
-            }
-        }
         this.secondaryWindows.clear();
     }
 
@@ -1046,35 +1122,29 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
      * instant Chat and Realtime Voice interaction.
      */
     public async ToggleQuickSummon(voiceSessionActive: boolean = true): Promise<ElectronBrowserWindow> {
+        this.throwIfDisposed();
         if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed() && this.quickSummonWindow.IsVisible()) {
             this.quickSummonWindow.Hide();
             return this.quickSummonWindow;
         }
-        if (!this.quickSummonWindow || this.quickSummonWindow.IsDestroyed()) {
-            const work = this.screenHost.GetPrimaryDisplay().WorkArea;
-            const win = this.windowFactory.CreateWindow({
-                Title: 'MemberJunction Quick Chat & Voice',
-                Width: DEFAULT_QUICK_SUMMON_WIDTH,
-                Height: DEFAULT_QUICK_SUMMON_HEIGHT,
-                X: Math.round(work.X + (work.Width - DEFAULT_QUICK_SUMMON_WIDTH) / 2),
-                Y: Math.round(work.Y + Math.max(48, (work.Height - DEFAULT_QUICK_SUMMON_HEIGHT) / 3)),
-                Frame: false,
-                Transparent: true,
-                AlwaysOnTop: true,
-                AlwaysOnTopLevel: 'floating',
-                SkipTaskbar: true,
-                Resizable: false,
-                Show: true,
-                WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
-            });
-            win.On('blur', () => {
-                this.HideQuickSummon();
-            });
-            win.On('closed', () => {
-                this.quickSummonWindow = null;
-            });
-            await win.LoadURL(this.quickSummonUrl);
-            this.quickSummonWindow = win;
+        let win: ElectronBrowserWindow;
+        if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed()) {
+            win = this.quickSummonWindow;
+        } else if (this.quickSummonPending) {
+            win = await this.quickSummonPending;
+        } else {
+            const pending = this.createQuickSummonWindow();
+            this.quickSummonPending = pending;
+            try {
+                win = await pending;
+            } finally {
+                if (this.quickSummonPending === pending) {
+                    this.quickSummonPending = null;
+                }
+            }
+        }
+        if (this.disposed || win.IsDestroyed()) {
+            return win;
         }
         this.navigationState = {
             ...this.navigationState,
@@ -1083,11 +1153,64 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         const summonPayload: JsonObject = {
             VoiceSessionActive: voiceSessionActive,
         };
-        this.quickSummonWindow.Send('mj:shell:quick-summon', summonPayload);
-        this.quickSummonWindow.Send('mj:companion:quick-summon-event', summonPayload);
-        this.quickSummonWindow.Show();
-        this.quickSummonWindow.Focus();
-        return this.quickSummonWindow;
+        win.Send('mj:shell:quick-summon', summonPayload);
+        win.Send('mj:companion:quick-summon-event', summonPayload);
+        win.Show();
+        win.Focus();
+        return win;
+    }
+
+    private async createQuickSummonWindow(): Promise<ElectronBrowserWindow> {
+        const work = this.screenHost.GetPrimaryDisplay().WorkArea;
+        const win = this.windowFactory.CreateWindow({
+            Title: 'MemberJunction Quick Chat & Voice',
+            Width: DEFAULT_QUICK_SUMMON_WIDTH,
+            Height: DEFAULT_QUICK_SUMMON_HEIGHT,
+            X: Math.round(work.X + (work.Width - DEFAULT_QUICK_SUMMON_WIDTH) / 2),
+            Y: Math.round(work.Y + Math.max(48, (work.Height - DEFAULT_QUICK_SUMMON_HEIGHT) / 3)),
+            Frame: false,
+            Transparent: true,
+            AlwaysOnTop: true,
+            AlwaysOnTopLevel: 'floating',
+            SkipTaskbar: true,
+            Resizable: false,
+            Show: true,
+            WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
+        });
+        this.pendingQuickSummonWindow = win;
+        win.On('blur', () => {
+            this.HideQuickSummon();
+        });
+        win.On('closed', () => {
+            if (this.quickSummonWindow === win) {
+                this.quickSummonWindow = null;
+            }
+            if (this.pendingQuickSummonWindow === win) {
+                this.pendingQuickSummonWindow = null;
+            }
+        });
+        try {
+            await win.LoadURL(this.quickSummonUrl);
+        } catch (err) {
+            if (this.pendingQuickSummonWindow === win) {
+                this.pendingQuickSummonWindow = null;
+            }
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+            throw err;
+        }
+        if (this.pendingQuickSummonWindow === win) {
+            this.pendingQuickSummonWindow = null;
+        }
+        if (this.disposed || win.IsDestroyed()) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+            return win;
+        }
+        this.quickSummonWindow = win;
+        return win;
     }
 
     /** Hides the floating Quick Summon overlay cleanly (invoked on `Escape`, blur, or submission). */
@@ -1177,6 +1300,9 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             return;
         }
         const win = await this.EnsureMainWindow();
+        if (this.disposed || win.IsDestroyed()) {
+            return;
+        }
         this.navigationState = { ...nextState };
         const serialized = serializeNavigationState(this.navigationState);
         win.Send('mj:shell:navigate', serialized);
@@ -1186,6 +1312,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /** Spawns an additional independent MemberJunction Desktop workspace window (`Cmd/Ctrl+N`). */
     public async OpenAdditionalWindow(): Promise<ElectronBrowserWindow> {
+        this.throwIfDisposed();
         const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
         const offset = (this.secondaryWindows.size + 1) * 28;
         const target = this.resolveMainWindowTarget();
@@ -1209,13 +1336,11 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 ...(target.PartitionId ? { Partition: target.PartitionId } : {}),
             },
         });
+        this.secondaryWindows.add(win);
         win.On('closed', () => {
             this.secondaryWindows.delete(win);
         });
-        await win.LoadURL(target.Url);
-        win.Show();
-        win.Focus();
-        this.secondaryWindows.add(win);
+        await this.loadAuxiliaryWindow(win, target.Url, target.IsConnectedExplorer);
         return win;
     }
 
@@ -1268,6 +1393,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         dashboardId: string,
         options: TearOffDashboardOptions = {}
     ): Promise<ElectronBrowserWindow> {
+        this.throwIfDisposed();
         const trimmedId = dashboardId.trim();
         if (!trimmedId) {
             throw new Error('TearOffDashboard requires a non-empty dashboardId.');
@@ -1287,7 +1413,26 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             existing.Focus();
             return existing;
         }
+        const inFlight = this.pendingTearOffDashboards.get(trimmedId);
+        if (inFlight) {
+            return inFlight;
+        }
 
+        const pending = this.createTearOffDashboardWindow(trimmedId, options);
+        this.pendingTearOffDashboards.set(trimmedId, pending);
+        try {
+            return await pending;
+        } finally {
+            if (this.pendingTearOffDashboards.get(trimmedId) === pending) {
+                this.pendingTearOffDashboards.delete(trimmedId);
+            }
+        }
+    }
+
+    private async createTearOffDashboardWindow(
+        trimmedId: string,
+        options: TearOffDashboardOptions
+    ): Promise<ElectronBrowserWindow> {
         const primary = this.screenHost.GetPrimaryDisplay().WorkArea;
         const width = options.Bounds?.Width ?? DEFAULT_TEAR_OFF_WIDTH;
         const height = options.Bounds?.Height ?? DEFAULT_TEAR_OFF_HEIGHT;
@@ -1307,13 +1452,38 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
             Show: true,
             WebPreferences: BuildPreloadWebPreferences(this.preloadScriptPath),
         });
+        this.pendingTearOffWindows.set(trimmedId, win);
         win.On('closed', () => {
-            this.tornOffDashboards.delete(trimmedId);
+            if (this.tornOffDashboards.get(trimmedId) === win) {
+                this.tornOffDashboards.delete(trimmedId);
+            }
+            if (this.pendingTearOffWindows.get(trimmedId) === win) {
+                this.pendingTearOffWindows.delete(trimmedId);
+            }
         });
-        await win.LoadURL(`${this.mainShellUrl}#/tearoff/dashboard/${encodeURIComponent(trimmedId)}`);
+        try {
+            await win.LoadURL(`${this.mainShellUrl}#/tearoff/dashboard/${encodeURIComponent(trimmedId)}`);
+        } catch (err) {
+            if (this.pendingTearOffWindows.get(trimmedId) === win) {
+                this.pendingTearOffWindows.delete(trimmedId);
+            }
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+            throw err;
+        }
+        if (this.pendingTearOffWindows.get(trimmedId) === win) {
+            this.pendingTearOffWindows.delete(trimmedId);
+        }
+        if (this.disposed || win.IsDestroyed()) {
+            if (!win.IsDestroyed()) {
+                win.Destroy();
+            }
+            return win;
+        }
+        this.tornOffDashboards.set(trimmedId, win);
         win.Show();
         win.Focus();
-        this.tornOffDashboards.set(trimmedId, win);
         return win;
     }
 
@@ -1464,6 +1634,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
 
     /** Cleanly releases shortcuts, deep links, tray, notifications, and open desktop windows. */
     public Dispose(): void {
+        this.disposed = true;
         this.clearHandshakeTimer();
         for (const unsub of this.appUnsubscribers) {
             unsub();
@@ -1477,10 +1648,16 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.mediaPermissionsManager?.Dispose();
         this.updateAdapter?.Dispose();
         this.closeAllWorkspaceAuxiliaryWindows();
+        if (this.pendingQuickSummonWindow && !this.pendingQuickSummonWindow.IsDestroyed()) {
+            this.pendingQuickSummonWindow.Destroy();
+        }
+        this.pendingQuickSummonWindow = null;
+        this.quickSummonPending = null;
         if (this.quickSummonWindow && !this.quickSummonWindow.IsDestroyed()) {
             this.quickSummonWindow.Destroy();
         }
         this.quickSummonWindow = null;
+        this.mainWindowPending = null;
         if (this.mainWindow && !this.mainWindow.IsDestroyed()) {
             this.mainWindow.Destroy();
         }
@@ -1613,6 +1790,20 @@ function formatRecordKey(primaryKey: WidgetOpenRecordRequest['primaryKey']): str
     return Object.entries(primaryKey)
         .map(([field, val]) => `${field}|${String(val)}`)
         .join('||');
+}
+
+/** Whether a page load ended because a reload or another navigation replaced it. */
+function isAbortedLoad(err: Error | null): boolean {
+    return err !== null && 'code' in err && err.code === 'ERR_ABORTED';
+}
+
+/** Shows and focuses a window that is still open, and returns it. */
+function presentWindow(win: ElectronBrowserWindow): ElectronBrowserWindow {
+    if (!win.IsDestroyed()) {
+        win.Show();
+        win.Focus();
+    }
+    return win;
 }
 
 function buildMainWindowLoadUrl(baseUrl: string, initialHash?: string): string {

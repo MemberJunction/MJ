@@ -564,6 +564,9 @@ importers:
       '@memberjunction/graph':
         specifier: 6.3.0-edge.7
         version: link:../../Graph
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../../RecordSetProcessor/base
       '@memberjunction/rubrics':
         specifier: 6.3.0-edge.7
         version: link:../../Rubrics/Engine
@@ -14069,6 +14072,9 @@ importers:
       '@memberjunction/network-utils':
         specifier: 6.3.0-edge.7
         version: link:../NetworkUtils
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/base
       '@memberjunction/storage':
         specifier: 6.3.0-edge.7
         version: link:../MJStorage
@@ -14079,6 +14085,9 @@ importers:
         specifier: ^1.0.3
         version: 1.0.3
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.7
+        version: link:../UnitTesting
       '@types/node':
         specifier: 24.10.11
         version: 24.10.11
@@ -15853,10 +15862,16 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
+      '@memberjunction/record-set-processor-base':
+        specifier: 6.3.0-edge.7
+        version: link:../RecordSetProcessor/base
       '@memberjunction/storage':
         specifier: 6.3.0-edge.7
         version: link:../MJStorage
     devDependencies:
+      '@memberjunction/unit-testing':
+        specifier: 6.3.0-edge.7
+        version: link:../UnitTesting
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

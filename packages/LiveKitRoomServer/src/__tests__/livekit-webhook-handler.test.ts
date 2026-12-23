@@ -254,6 +254,32 @@ describe('LiveKit webhook handler & mj.turn snapshot push', () => {
     expect(parsedState.LastEgress).toMatchObject({ Status: 'failed', Error: 'S3 credentials missing' });
   });
 
+  it.each([
+    { name: 'failed', status: EgressStatus.EGRESS_FAILED },
+    { name: 'completed', status: EgressStatus.EGRESS_COMPLETE },
+  ])('runs the egress handler once and stores no second outcome when the $name outcome cannot be stored', async ({ name, status }) => {
+    const record = vi.spyOn(store, 'RecordEgressOutcome').mockRejectedValueOnce(new Error('room state write lost'));
+    const handler = vi.fn(async () => ({ Success: true }));
+    LiveKitWebhookDispatcher.Instance.SetEgressEndedHandler(handler);
+    const parser = new LiveKitWebhookParser(undefined, {
+      receive: vi.fn(async () => ({
+        id: `evt-store-${name}`,
+        event: 'egress_ended',
+        room: { name: 'meet-room-store' },
+        egressInfo: { egressId: `EG_STORE_${name}`, roomName: 'meet-room-store', status },
+      })),
+    });
+
+    await HandleLiveKitWebhookHttp(
+      { body: '{}', headers: { authorization: 'Bearer valid' } },
+      createResponseDouble().res,
+      { Parser: parser, DispatchAsync: false },
+    );
+
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
   it('pushes compact mj.turn attribute snapshot via ParticipantService and removes participants on cross-instance stop', async () => {
     const updateParticipant = vi.fn(async (room: string, identity: string) => new ParticipantInfo({ identity, name: room }));
     const removeParticipant = vi.fn(async () => undefined);

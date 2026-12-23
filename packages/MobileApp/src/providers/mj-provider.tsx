@@ -35,6 +35,7 @@ import {
 } from '@/auth/msal';
 import { ResetMentionCaches } from '@/data/mention-display';
 import { Clear as clearOfflineQueue } from '@/data/offline-queue';
+import { CancelReplay } from '@/data/offline-sync';
 import {
     ClearUserScopedPreferences,
     GetLastPreferenceOwnerUserId,
@@ -82,6 +83,7 @@ function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
  * (on explicit sign-out or when a different user authenticates after token expiry).
  */
 async function clearUserSessionState(teardownProvider: boolean): Promise<void> {
+    CancelReplay();
     clearOfflineQueue();
     ClearUserScopedPreferences();
     ResetMentionCaches();
