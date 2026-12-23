@@ -43,7 +43,8 @@ export {
   TestVariableValue,
   TestRunOutputItem,
   SuiteFixtureContext,
-  ReplayTelemetry
+  ReplayTelemetry,
+  BenchmarkDiagnosticInfo
 } from '@memberjunction/testing-engine-base';
 
 // Import types we need for local interfaces
@@ -54,7 +55,8 @@ import {
   TestRunOutputItem,
   SuiteFixtureContext,
   PriorAttemptSummary,
-  ReplayTelemetry
+  ReplayTelemetry,
+  BenchmarkDiagnosticInfo
 } from '@memberjunction/testing-engine-base';
 
 /**
@@ -324,6 +326,13 @@ export interface DriverExecutionResult {
    * Absent on pure-LLM runs.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Structured diagnostic metadata emitted by the driver (provider HTTP status,
+   * AI error type, expected/actual model, execution-error flag). Copied to
+   * {@link TestRunResult.diagnostics}.
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 }
 
 /**

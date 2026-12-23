@@ -63,6 +63,7 @@ interface BenchmarkTargetOutcome {
     ScorePct?: number;
     Diagnostics: BenchmarkRunDiagnostics;
     Calibration?: BenchmarkVarianceCalibrationResult;
+    IterationClassificationOverride?: BenchmarkOutcomeClassification;
 }
 
 /**
@@ -204,21 +205,87 @@ export class BenchmarkCommand {
         }
 
         const calibrationScores: number[] = [];
+        let excludedFailedRuns = 0;
+        let excludedInconclusiveRuns = 0;
+        let firstFailedClassification: BenchmarkOutcomeClassification | undefined;
+        let firstInconclusiveClassification: BenchmarkOutcomeClassification | undefined;
         let lastOutcome: BenchmarkTargetOutcome | undefined;
+        let totalPassedTests = 0;
+        let totalFailedTests = 0;
+        let totalSkippedTests = 0;
+        let totalTests = 0;
+        let totalDurationMs = 0;
+        let allSkipGatesPassed = true;
+        let firstSkipGateReport: string | undefined;
+
         for (let i = 0; i < iterations; i += 1) {
             const outcome = await this.executeTarget(engine, cfg, flags, user, machineProfile);
             lastOutcome = outcome;
-            if (outcome.ScorePct !== undefined && Number.isFinite(outcome.ScorePct)) {
+            totalPassedTests += outcome.PassedTests;
+            totalFailedTests += outcome.FailedTests;
+            totalSkippedTests += outcome.SkippedTests;
+            totalTests += outcome.TotalTests;
+            totalDurationMs += outcome.DurationMs;
+            if (!outcome.SkipGatePassed) {
+                allSkipGatesPassed = false;
+                firstSkipGateReport = firstSkipGateReport ?? outcome.SkipGateReport;
+            }
+
+            const iterClassification = ClassifyBenchmarkOutcome({
+                ExecutionPassed: outcome.FailedTests === 0,
+                ComparisonPassed: true,
+                CompareEnabled: false,
+                SkipGatePassed: outcome.SkipGatePassed,
+                ShadowMode: cfg.ShadowMode,
+                ErrorMessages: outcome.Diagnostics.ErrorMessages,
+                HttpStatusCodes: outcome.Diagnostics.HttpStatusCodes,
+                AIErrorTypes: outcome.Diagnostics.AIErrorTypes,
+                ExpectedModel: outcome.Diagnostics.ExpectedModel,
+                ActualModel: outcome.Diagnostics.ActualModel,
+                JudgeError: outcome.Diagnostics.JudgeError,
+                MalformedJudgeOutput: outcome.Diagnostics.MalformedJudgeOutput,
+            });
+
+            if (iterClassification.Verdict === 'inconclusive') {
+                excludedInconclusiveRuns += 1;
+                firstInconclusiveClassification = firstInconclusiveClassification ?? iterClassification;
+            } else if (iterClassification.Verdict === 'regression') {
+                excludedFailedRuns += 1;
+                firstFailedClassification = firstFailedClassification ?? iterClassification;
+            } else if (outcome.ScorePct !== undefined && Number.isFinite(outcome.ScorePct)) {
                 calibrationScores.push(outcome.ScorePct);
             }
         }
-        const calibration = ComputeBenchmarkVarianceCalibration(calibrationScores);
+
         if (!lastOutcome) {
             throw new Error('Benchmark calibration executed zero iterations.');
         }
+
+        const calibration = ComputeBenchmarkVarianceCalibration(calibrationScores, {
+            ExcludedFailedRuns: excludedFailedRuns,
+            ExcludedInconclusiveRuns: excludedInconclusiveRuns,
+        });
+        // Precedence: any confirmed failure (exit 1) > any inconclusive iteration (exit 2) > comparison result
+        const classificationOverride = firstFailedClassification ?? firstInconclusiveClassification;
+        const aggregateStatus =
+            excludedFailedRuns > 0
+                ? 'Failed'
+                : excludedInconclusiveRuns > 0
+                  ? 'Inconclusive'
+                  : lastOutcome.Status;
+
         return {
             ...lastOutcome,
+            Status: aggregateStatus,
+            PassedTests: totalPassedTests,
+            FailedTests: totalFailedTests,
+            SkippedTests: totalSkippedTests,
+            TotalTests: totalTests,
+            DurationMs: totalDurationMs,
+            SkipGatePassed: allSkipGatesPassed,
+            SkipGateReport: firstSkipGateReport ?? lastOutcome.SkipGateReport,
             Calibration: calibration,
+            ...(classificationOverride ? { IterationClassificationOverride: classificationOverride } : {}),
         };
     }
 
@@ -383,19 +450,22 @@ export class BenchmarkCommand {
             StrictTiming: cfg.StrictTiming,
         });
 
-        const classification = ClassifyBenchmarkOutcome({
-            ExecutionPassed: runOutcome.FailedTests === 0,
-            ComparisonPassed: comparison.Passed,
-            CompareEnabled: cfg.Compare,
-            SkipGatePassed: runOutcome.SkipGatePassed,
-            ShadowMode: cfg.ShadowMode,
-            ErrorMessages: runOutcome.Diagnostics.ErrorMessages,
-            HttpStatusCodes: runOutcome.Diagnostics.HttpStatusCodes,
-            ExpectedModel: runOutcome.Diagnostics.ExpectedModel,
-            ActualModel: runOutcome.Diagnostics.ActualModel,
-            JudgeError: runOutcome.Diagnostics.JudgeError,
-            MalformedJudgeOutput: runOutcome.Diagnostics.MalformedJudgeOutput,
-        });
+        const classification =
+            runOutcome.IterationClassificationOverride ??
+            ClassifyBenchmarkOutcome({
+                ExecutionPassed: runOutcome.FailedTests === 0,
+                ComparisonPassed: comparison.Passed,
+                CompareEnabled: cfg.Compare,
+                SkipGatePassed: runOutcome.SkipGatePassed,
+                ShadowMode: cfg.ShadowMode,
+                ErrorMessages: runOutcome.Diagnostics.ErrorMessages,
+                HttpStatusCodes: runOutcome.Diagnostics.HttpStatusCodes,
+                AIErrorTypes: runOutcome.Diagnostics.AIErrorTypes,
+                ExpectedModel: runOutcome.Diagnostics.ExpectedModel,
+                ActualModel: runOutcome.Diagnostics.ActualModel,
+                JudgeError: runOutcome.Diagnostics.JudgeError,
+                MalformedJudgeOutput: runOutcome.Diagnostics.MalformedJudgeOutput,
+            });
 
         const overallPassed =
             classification.Verdict === 'pass' ||

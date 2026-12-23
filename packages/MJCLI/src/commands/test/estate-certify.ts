@@ -497,6 +497,7 @@ export default class TestEstateCertify extends Command {
         flags['waivers-file'],
     );
     if (shouldBuildReleaseManifest) {
+      let completeness: ReturnType<typeof VerifyReleaseManifestCompleteness>;
       try {
         const waivers: ReleaseCoverageWaiver[] = flags['waivers-file']
           ? await LoadReleaseWaiversFile(flags['waivers-file'])
@@ -508,43 +509,12 @@ export default class TestEstateCertify extends Command {
           ? await LoadEstateCertReceiptFile(flags['previous-receipt'])
           : undefined;
         releaseManifest = BuildReleaseManifestFromPlan(plan, { CoverageWaivers: waivers });
-        const completeness = VerifyReleaseManifestCompleteness({
+        completeness = VerifyReleaseManifestCompleteness({
           Manifest: releaseManifest,
           Registry: registry,
           DagLayers: dag.Layers,
           PreviousReceipt: previousReceipt,
         });
-        if (!completeness.Valid) {
-          const errorMessage = `Release manifest completeness check failed: ${completeness.Errors.join(' | ')}`;
-          const failedReceipt = BuildEstateCertReceipt(
-            plan,
-            [],
-            'skipped',
-            'failed',
-            undefined,
-            errorMessage,
-            dryRun,
-            releaseManifest.ManifestHash,
-          );
-          if (flags['release-manifest-out']) {
-            await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
-          }
-          if (flags['receipt-out']) {
-            await writeReceiptFile(flags['receipt-out'], failedReceipt);
-          }
-          this.log(
-            JSON.stringify(
-              { Plan: RedactPlanSecrets(plan), Receipt: failedReceipt, ReleaseManifest: releaseManifest },
-              null,
-              2,
-            ),
-          );
-          this.exit(1);
-          return;
-        }
-        if (flags['release-manifest-out']) {
-          await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
-        }
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         const failedReceipt = BuildEstateCertReceipt(
@@ -563,6 +533,39 @@ export default class TestEstateCertify extends Command {
         this.log(JSON.stringify({ Plan: RedactPlanSecrets(plan), Receipt: failedReceipt }, null, 2));
         this.exit(1);
         return;
+      }
+
+      if (!completeness.Valid) {
+        const errorMessage = `Release manifest completeness check failed: ${completeness.Errors.join(' | ')}`;
+        const failedReceipt = BuildEstateCertReceipt(
+          plan,
+          [],
+          'skipped',
+          'failed',
+          undefined,
+          errorMessage,
+          dryRun,
+          releaseManifest.ManifestHash,
+        );
+        if (flags['release-manifest-out']) {
+          await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
+        }
+        if (flags['receipt-out']) {
+          await writeReceiptFile(flags['receipt-out'], failedReceipt);
+        }
+        this.log(
+          JSON.stringify(
+            { Plan: RedactPlanSecrets(plan), Receipt: failedReceipt, ReleaseManifest: releaseManifest },
+            null,
+            2,
+          ),
+        );
+        this.exit(1);
+        return;
+      }
+
+      if (flags['release-manifest-out']) {
+        await WriteReleaseManifestFile(flags['release-manifest-out'], releaseManifest);
       }
     }
 

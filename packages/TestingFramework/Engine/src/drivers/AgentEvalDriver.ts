@@ -6,6 +6,8 @@
 import { UserInfo, Metadata, EntityInfo, RunView } from '@memberjunction/core';
 import { MJLruCache, RegisterClass, SafeJSONParse } from '@memberjunction/global';
 import { MJAIAgentEntity, MJAIAgentRunEntity, MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
+import { UUIDsEqual } from '@memberjunction/global';
+import type { MJAIAgentRunEntityExtended } from '@memberjunction/ai-core-plus';
 import { AgentRunner } from '@memberjunction/ai-agents';
 import { ChatMessage } from '@memberjunction/ai';
 import { BaseTestDriver } from './BaseTestDriver';
@@ -13,7 +15,9 @@ import { BuildJudgeOutputEvidence, JudgeOutputEvidence } from '../utils/judge-ev
 import type { JudgeCriterionInput } from '../oracles/judge-trace';
 import { ComponentRegistryFetcher, LoadJudgeArtifacts } from './agent-run-evidence';
 import { EnsureImplicitRubricOracle, PublishedVersionPin, ResolveRubric, WeightsForImplicitRubric, type RubricSuiteRow } from '../oracles/rubric-resolution';
+import { BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
 import {
+    BenchmarkDiagnosticInfo,
     DriverExecutionContext,
     SuiteFixtureContext,
     DriverExecutionResult,
@@ -263,6 +267,47 @@ export function MessageWhenNoOracleJudged(results: unknown[]): string | undefine
     return results.length === 0 ? 'No oracle judged this run.' : undefined;
 }
 
+/**
+ * Extracts typed {@link BenchmarkDiagnosticInfo} across completed agent turns,
+ * detecting model substitution when a requested override model differs from the
+ * model recorded on a turn's prompt run step.
+ */
+export function BuildAgentRunDiagnostics(
+    agentRuns: ReadonlyArray<MJAIAgentRunEntity>,
+    turnExpectedModelIds: ReadonlyArray<string | undefined> = [],
+): BenchmarkDiagnosticInfo | undefined {
+    let modelDiag: Partial<BenchmarkDiagnosticInfo> | undefined;
+    let isExecutionError = false;
+
+    for (let i = 0; i < agentRuns.length; i += 1) {
+        const agentRun = agentRuns[i];
+        if (!agentRun.Success || agentRun.Status === 'Failed' || agentRun.Status === 'Cancelled') {
+            isExecutionError = true;
+        }
+        const expectedModelId = (turnExpectedModelIds[i] ?? agentRun.OverrideModelID)?.trim();
+        if (!modelDiag && expectedModelId) {
+            const steps = (agentRun as Partial<MJAIAgentRunEntityExtended>).Steps ?? [];
+            for (const step of steps) {
+                const promptRun = step.PromptRun;
+                if (!promptRun?.ModelID) {
+                    continue;
+                }
+                if (!UUIDsEqual(promptRun.ModelID, expectedModelId)) {
+                    modelDiag = BuildModelSubstitutionDiagnostics(
+                        { Id: expectedModelId, Name: agentRun.OverrideModel ?? undefined },
+                        { Id: promptRun.ModelID, Name: promptRun.Model },
+                    );
+                    if (modelDiag) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    return MergeDiagnostics(modelDiag, isExecutionError ? { IsExecutionError: true } : undefined);
+}
+
 @RegisterClass(BaseTestDriver, 'AgentEvalDriver')
 export class AgentEvalDriver extends BaseTestDriver {
     /**
@@ -348,6 +393,10 @@ export class AgentEvalDriver extends BaseTestDriver {
             if (timedOut) {
                 this.logToTestRun(context, 'error', timeoutMessage || 'Test execution timed out');
 
+                const diagnostics = MergeDiagnostics(
+                    BuildAgentRunDiagnostics(agentRuns, turns.map((t) => t.executionParams?.modelOverride)),
+                    { IsExecutionError: true },
+                );
                 // Build timeout result with partial data if available
                 const result: DriverExecutionResult = {
                     targetType: 'AI Agent',
@@ -363,6 +412,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                     expectedOutput: expected,
                     actualOutput: agentRuns.length > 0 ? this.extractAgentOutput(agentRuns[agentRuns.length - 1]) : undefined,
                     errorMessage: timeoutMessage,
+                    ...(diagnostics ? { diagnostics } : {}),
                     totalCost: turnResults.reduce((sum, tr) => sum + (tr.cost || 0), 0),
                     durationMs: turnResults.reduce((sum, tr) => sum + (tr.durationMs || 0), 0),
                     totalTurns: isMultiTurn ? turns.length : undefined,
@@ -411,6 +461,10 @@ export class AgentEvalDriver extends BaseTestDriver {
             const totalCost = turnCost + externalCost + oracleCost;
             const durationMs = turnResults.reduce((sum, tr) => sum + (tr.durationMs || 0), 0);
 
+            const diagnostics = BuildAgentRunDiagnostics(
+                agentRuns,
+                turns.map((t) => t.executionParams?.modelOverride),
+            );
             // Build result
             const result: DriverExecutionResult = {
                 targetType: 'AI Agent',
@@ -426,6 +480,7 @@ export class AgentEvalDriver extends BaseTestDriver {
                 expectedOutput: expected,
                 actualOutput,
                 errorMessage,
+                ...(diagnostics ? { diagnostics } : {}),
                 totalCost,
                 durationMs,
                 // Multi-turn specific fields

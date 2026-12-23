@@ -915,6 +915,7 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       ...(layer.Repo ? { Repo: layer.Repo } : {}),
       ...(layer.PackageVersion ? { PackageVersion: layer.PackageVersion } : {}),
       ...(validSuiteNames.length > 0 ? { SuiteNames: validSuiteNames } : {}),
+      ...(input.BenchEnabled && layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),
       ...(layer.RegressionSuiteName ? { RegressionSuiteName: layer.RegressionSuiteName } : {}),
       ...(layer.AiConfigurations && layer.AiConfigurations.length > 0
         ? { AiConfigurations: [...new Set(layer.AiConfigurations.map((c) => c.trim()).filter(Boolean))].sort() }

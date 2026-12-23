@@ -17,7 +17,8 @@ import { PinnedVendorPromptRunner } from './PinnedVendorPromptRunner';
 import type { AIPromptParams, AIPromptRunResult, ExecuteAgentParams, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import type { ChatMessage, ChatToolChoice } from '@memberjunction/ai';
 import { BaseTestDriver } from './BaseTestDriver';
-import { DriverExecutionContext, DriverExecutionResult, OracleInput, ValidationResult } from '../types';
+import { BenchmarkDiagnosticInfo, DriverExecutionContext, DriverExecutionResult, OracleInput, ValidationResult } from '../types';
+import { BuildErrorInfoDiagnostics, BuildModelSubstitutionDiagnostics, MergeDiagnostics } from '../oracles/judge-diagnostics';
 import type { OracleResult } from '@memberjunction/testing-engine-base';
 import type { PromptEvalActualOutput } from '../oracles/AgentDecisionOracle';
 import { OraclesWithNamedRubric } from '../oracles/rubric-resolution.js';
@@ -133,6 +134,33 @@ export interface PromptEvalInput {
  * - **`WaitForPendingPromptRunSaves()` before oracles read back** — prompt-run persistence is
  *   fire-and-forget, so an oracle asserting on `AIPromptRun` would race it.
  */
+/**
+ * Builds typed {@link BenchmarkDiagnosticInfo} from an {@link AIPromptRunResult}
+ * (provider HTTP status, AI error type, requested-vs-actual model substitution,
+ * and execution-error flag).
+ */
+export function BuildPromptRunDiagnostics(
+    result: AIPromptRunResult,
+    expectedModelId?: string,
+    expectedModelName?: string,
+): BenchmarkDiagnosticInfo | undefined {
+    const errorDiag = !result.success ? BuildErrorInfoDiagnostics(result.chatResult?.errorInfo) : undefined;
+    const modelDiag = BuildModelSubstitutionDiagnostics(
+        expectedModelId || expectedModelName
+            ? { Id: expectedModelId, Name: expectedModelName }
+            : undefined,
+        {
+            Id: result.modelInfo?.modelId ?? result.promptRun?.ModelID,
+            Name: result.modelInfo?.modelName ?? result.promptRun?.Model,
+        },
+    );
+    return MergeDiagnostics(
+        errorDiag,
+        modelDiag,
+        !result.success ? { IsExecutionError: true } : undefined,
+    );
+}
+
 @RegisterClass(BaseTestDriver, 'PromptEvalDriver')
 export class PromptEvalDriver extends BaseTestDriver {
     private static readonly AI_PROMPT_RUNS_ENTITY_NAME = 'MJ: AI Prompt Runs';
@@ -161,6 +189,11 @@ export class PromptEvalDriver extends BaseTestDriver {
 
         const actualOutput = this.extractTurn(result, toolNameMap, controlToolMap, this.protocolOf(config));
         const oracleResults = await this.runOracles(config, actualOutput, result, expected, context);
+        const requestedModelId = built.override?.modelId ?? config.modelId;
+        const requestedModelName = requestedModelId
+            ? AIEngine.Instance.Models.find((m) => UUIDsEqual(m.ID, requestedModelId))?.Name ?? undefined
+            : undefined;
+        const diagnostics = BuildPromptRunDiagnostics(result, requestedModelId, requestedModelName);
 
         const passedChecks = oracleResults.filter((r) => r.passed).length;
         return {
@@ -176,6 +209,8 @@ export class PromptEvalDriver extends BaseTestDriver {
             inputData: input,
             expectedOutput: expected,
             actualOutput,
+            errorMessage: result.success ? undefined : (result.errorMessage ?? 'prompt execution failed'),
+            ...(diagnostics ? { diagnostics } : {}),
             totalCost: result.promptRun?.TotalCost ?? 0,
             durationMs
         };

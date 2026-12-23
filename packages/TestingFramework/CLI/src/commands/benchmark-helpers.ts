@@ -6,7 +6,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import type { TestRunResult, TestSuiteRunResult } from '@memberjunction/testing-engine';
+import type { BenchmarkDiagnosticInfo, TestRunResult, TestSuiteRunResult } from '@memberjunction/testing-engine';
 import {
     AggregateBenchmarkMetrics,
     PerfBaselineStore,
@@ -51,6 +51,7 @@ export interface BenchmarkOutcomeClassificationInput {
     ShadowMode?: boolean;
     ErrorMessages?: readonly string[];
     HttpStatusCodes?: readonly number[];
+    AIErrorTypes?: readonly string[];
     ExpectedModel?: string;
     ActualModel?: string;
     JudgeError?: string;
@@ -67,10 +68,12 @@ export interface BenchmarkOutcomeClassification {
     Reason?: string;
 }
 
-/** Optional thresholds for {@link ComputeBenchmarkVarianceCalibration}. */
+/** Optional thresholds and exclusion counts for {@link ComputeBenchmarkVarianceCalibration}. */
 export interface BenchmarkVarianceCalibrationOptions {
     HeadlineDropThreshold?: number;
     CriticalDropThreshold?: number;
+    ExcludedFailedRuns?: number;
+    ExcludedInconclusiveRuns?: number;
 }
 
 /** Empirical variance calibration summary across N identical-config runs. */
@@ -87,12 +90,15 @@ export interface BenchmarkVarianceCalibrationResult {
     HeadlineFalsePositiveRate: number;
     CriticalFalsePositiveRate: number;
     ThresholdValidated: boolean;
+    ExcludedFailedRuns?: number;
+    ExcludedInconclusiveRuns?: number;
 }
 
 /** Structured diagnostic signals extracted from {@link TestRunResult} entries. */
 export interface BenchmarkRunDiagnostics {
     ErrorMessages: string[];
     HttpStatusCodes: number[];
+    AIErrorTypes: string[];
     ExpectedModel?: string;
     ActualModel?: string;
     JudgeError?: string;
@@ -148,10 +154,12 @@ export interface BenchmarkExecutionSummary {
 
 const MISSING_CREDENTIALS_PATTERN =
     /(?:missing|unset|no|invalid\s+empty)\s+(?:vendor\s+)?(?:api[\s_-]?key|credentials)|api[\s_-]?key\s+(?:is\s+)?(?:missing|not\s+set|required|unset)|AI_VENDOR_API_KEY|credentials\s+(?:are\s+)?(?:missing|not\s+configured|unavailable)/i;
-const AUTH_401_PATTERN = /\b(?:HTTP\s*)?401\b|\bUnauthorized\b/i;
-const RATE_LIMIT_429_PATTERN = /\b(?:HTTP\s*)?429\b|rate[\s_-]?limit|too\s+many\s+requests|quota\s+exceeded/i;
+const AUTH_401_PATTERN =
+    /\bHTTP(?:\/\d(?:\.\d)?)?\s+401\b|\bstatus(?:\s+code)?[\s:=]+401\b|\b401\s+Unauthorized\b/i;
+const RATE_LIMIT_429_PATTERN =
+    /\bHTTP(?:\/\d(?:\.\d)?)?\s+429\b|\bstatus(?:\s+code)?[\s:=]+429\b|\b429\s+Too\s+Many\s+Requests\b|\brate[\s_-]?limit(?:ed|\s+exceeded)\b|\bquota\s+exceeded\b/i;
 const SERVER_5XX_PATTERN =
-    /\b(?:HTTP\s*)?5\d{2}\b|\b(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
+    /\bHTTP(?:\/\d(?:\.\d)?)?\s+5\d{2}\b|\bstatus(?:\s+code)?[\s:=]+5\d{2}\b|\b5\d{2}\s+(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b|\b(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)\b/i;
 const NETWORK_TIMEOUT_PATTERN =
     /\b(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN)\b|fetch\s+failed|network\s+timeout|request\s+timed?\s+out|socket\s+hang\s+up|aborted\s+due\s+to\s+timeout/i;
 const MALFORMED_JUDGE_PATTERN =
@@ -218,6 +226,7 @@ export function DetectInconclusiveReason(
         BenchmarkOutcomeClassificationInput,
         | 'ErrorMessages'
         | 'HttpStatusCodes'
+        | 'AIErrorTypes'
         | 'ExpectedModel'
         | 'ActualModel'
         | 'JudgeError'
@@ -234,6 +243,10 @@ export function DetectInconclusiveReason(
     if (input.JudgeError && input.JudgeError.trim().length > 0) {
         return { Reason: 'judge-error', Detail: input.JudgeError.trim() };
     }
+    const aiErrorMatch = detectInconclusiveAIErrorType(input.AIErrorTypes ?? []);
+    if (aiErrorMatch) {
+        return aiErrorMatch;
+    }
     const statusMatch = detectInconclusiveHttpStatus(input.HttpStatusCodes ?? []);
     if (statusMatch) {
         return statusMatch;
@@ -247,11 +260,35 @@ function detectModelSubstitution(
 ): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
     const expected = expectedModel?.trim();
     const actual = actualModel?.trim();
-    if (expected && actual && expected !== actual) {
+    if (expected && actual && expected.toLowerCase() !== actual.toLowerCase()) {
         return {
             Reason: 'model-substitution',
             Detail: `Unexpected model substitution: expected '${expected}', got '${actual}'`,
         };
+    }
+    return undefined;
+}
+
+function detectInconclusiveAIErrorType(
+    errorTypes: readonly string[]
+): { Reason: BenchmarkInconclusiveReason; Detail: string } | undefined {
+    for (const rawType of errorTypes) {
+        const errorType = rawType.trim();
+        switch (errorType) {
+            case 'NoCredentials':
+                return { Reason: 'missing-credentials', Detail: 'Provider credentials unavailable (NoCredentials)' };
+            case 'Authentication':
+                return { Reason: 'provider-auth-401', Detail: 'Provider authentication failure (Authentication)' };
+            case 'RateLimit':
+                return { Reason: 'provider-rate-limit-429', Detail: 'Provider rate limit hit (RateLimit)' };
+            case 'ServiceUnavailable':
+            case 'InternalServerError':
+                return { Reason: 'provider-server-5xx', Detail: `Provider server error (${errorType})` };
+            case 'NetworkError':
+                return { Reason: 'network-timeout', Detail: 'Provider network or timeout error (NetworkError)' };
+            default:
+                break;
+        }
     }
     return undefined;
 }
@@ -383,6 +420,16 @@ export function ComputeBenchmarkVarianceCalibration(
         }
     }
 
+    const exclusionFields: Pick<
+        BenchmarkVarianceCalibrationResult,
+        'ExcludedFailedRuns' | 'ExcludedInconclusiveRuns'
+    > = {
+        ...(options.ExcludedFailedRuns !== undefined ? { ExcludedFailedRuns: options.ExcludedFailedRuns } : {}),
+        ...(options.ExcludedInconclusiveRuns !== undefined
+            ? { ExcludedInconclusiveRuns: options.ExcludedInconclusiveRuns }
+            : {}),
+    };
+
     const sampleCount = scores.length;
     if (sampleCount === 0) {
         return {
@@ -398,6 +445,7 @@ export function ComputeBenchmarkVarianceCalibration(
             HeadlineFalsePositiveRate: 0,
             CriticalFalsePositiveRate: 0,
             ThresholdValidated: false,
+            ...exclusionFields,
         };
     }
 
@@ -437,6 +485,7 @@ export function ComputeBenchmarkVarianceCalibration(
         HeadlineFalsePositiveRate: HeadlineFpRate,
         CriticalFalsePositiveRate: CriticalFpRate,
         ThresholdValidated: thresholdValidated,
+        ...exclusionFields,
     };
 }
 
@@ -474,56 +523,66 @@ function computePairwiseFalsePositiveRates(
 }
 
 /**
- * Extracts diagnostic signals (error messages, HTTP statuses, model mismatches, judge errors)
- * from one or more {@link TestRunResult} entries for {@link ClassifyBenchmarkOutcome}.
+ * Extracts typed diagnostic signals from {@link TestRunResult} and {@link OracleResult}
+ * `diagnostics` fields ({@link BenchmarkDiagnosticInfo}).
+ *
+ * Text messages are collected strictly from errored or timed-out execution runs
+ * (`status === 'Error' | 'Timeout'` or `diagnostics.IsExecutionError === true`), never
+ * from failed assertion messages, judge rationales, or passing runs.
  */
 export function ExtractDiagnosticsFromTestResults(
     testResults: ReadonlyArray<TestRunResult>
 ): BenchmarkRunDiagnostics {
     const errorMessages: string[] = [];
     const httpStatusCodes: number[] = [];
+    const aiErrorTypes: string[] = [];
     let expectedModel: string | undefined;
     let actualModel: string | undefined;
     let judgeError: string | undefined;
     let malformedJudgeOutput = false;
 
+    const absorb = (diag: BenchmarkDiagnosticInfo | undefined): void => {
+        if (!diag) {
+            return;
+        }
+        if (typeof diag.HttpStatusCode === 'number' && Number.isFinite(diag.HttpStatusCode)) {
+            httpStatusCodes.push(diag.HttpStatusCode);
+        }
+        if (typeof diag.AIErrorType === 'string' && diag.AIErrorType.trim().length > 0) {
+            aiErrorTypes.push(diag.AIErrorType.trim());
+        }
+        if (!expectedModel && typeof diag.ExpectedModel === 'string' && diag.ExpectedModel.trim()) {
+            expectedModel = diag.ExpectedModel.trim();
+        }
+        if (!actualModel && typeof diag.ActualModel === 'string' && diag.ActualModel.trim()) {
+            actualModel = diag.ActualModel.trim();
+        }
+        if (!judgeError && typeof diag.JudgeError === 'string' && diag.JudgeError.trim()) {
+            judgeError = diag.JudgeError.trim();
+        }
+        if (diag.MalformedJudgeOutput === true) {
+            malformedJudgeOutput = true;
+        }
+    };
+
     for (const testResult of testResults) {
-        if (testResult.errorMessage && testResult.errorMessage.trim().length > 0) {
+        absorb(testResult.diagnostics);
+        const isExecutionFailure =
+            testResult.status === 'Error' ||
+            testResult.status === 'Timeout' ||
+            testResult.diagnostics?.IsExecutionError === true;
+        if (isExecutionFailure && testResult.errorMessage && testResult.errorMessage.trim().length > 0) {
             errorMessages.push(testResult.errorMessage.trim());
         }
         for (const oracle of testResult.oracleResults ?? []) {
-            if (!oracle.passed && oracle.message && oracle.message.trim().length > 0) {
-                errorMessages.push(oracle.message.trim());
-            }
-            const details = oracle.details;
-            if (!details || typeof details !== 'object') {
-                continue;
-            }
-            const rec = details as Record<string, unknown>;
-            if (typeof rec.HttpStatus === 'number' && Number.isFinite(rec.HttpStatus)) {
-                httpStatusCodes.push(rec.HttpStatus);
-            }
-            if (typeof rec.StatusCode === 'number' && Number.isFinite(rec.StatusCode)) {
-                httpStatusCodes.push(rec.StatusCode);
-            }
-            if (!expectedModel && typeof rec.ExpectedModel === 'string' && rec.ExpectedModel.trim()) {
-                expectedModel = rec.ExpectedModel.trim();
-            }
-            if (!actualModel && typeof rec.ActualModel === 'string' && rec.ActualModel.trim()) {
-                actualModel = rec.ActualModel.trim();
-            }
-            if (!judgeError && typeof rec.JudgeError === 'string' && rec.JudgeError.trim()) {
-                judgeError = rec.JudgeError.trim();
-            }
-            if (rec.MalformedJudgeOutput === true) {
-                malformedJudgeOutput = true;
-            }
+            absorb(oracle.diagnostics);
         }
     }
 
     return {
         ErrorMessages: errorMessages,
         HttpStatusCodes: httpStatusCodes,
+        AIErrorTypes: aiErrorTypes,
         ...(expectedModel ? { ExpectedModel: expectedModel } : {}),
         ...(actualModel ? { ActualModel: actualModel } : {}),
         ...(judgeError ? { JudgeError: judgeError } : {}),
@@ -675,8 +734,9 @@ function formatMarkdownReport(
     }
     if (execution.Calibration) {
         const cal = execution.Calibration;
+        const excludedNote = formatExcludedRunsNote(cal);
         lines.push(
-            `- **Variance Calibration**: n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, range=[${cal.Min.toFixed(2)}, ${cal.Max.toFixed(2)}], median=${cal.Median.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, ThresholdValidated=${cal.ThresholdValidated}`
+            `- **Variance Calibration**: n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, range=[${cal.Min.toFixed(2)}, ${cal.Max.toFixed(2)}], median=${cal.Median.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, ThresholdValidated=${cal.ThresholdValidated}${excludedNote}`
         );
     }
     lines.push(``, comparison.SummaryMarkdown);
@@ -709,10 +769,20 @@ function formatConsoleReport(
     }
     if (execution.Calibration) {
         const cal = execution.Calibration;
+        const excludedNote = formatExcludedRunsNote(cal);
         lines.push(
-            `  Calib    : n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, validated=${cal.ThresholdValidated}`
+            `  Calib    : n=${cal.SampleCount}, mean=${cal.Mean.toFixed(2)}, σ=${cal.StdDev.toFixed(2)}, maxDrop=${cal.MaxObservedDrop.toFixed(2)}, headlineFP=${(cal.HeadlineFalsePositiveRate * 100).toFixed(1)}%, criticalFP=${(cal.CriticalFalsePositiveRate * 100).toFixed(1)}%, validated=${cal.ThresholdValidated}${excludedNote}`
         );
     }
     lines.push('', comparison.SummaryTable, '');
     return lines.join('\n');
+}
+
+function formatExcludedRunsNote(cal: BenchmarkVarianceCalibrationResult): string {
+    const failed = cal.ExcludedFailedRuns ?? 0;
+    const inconclusive = cal.ExcludedInconclusiveRuns ?? 0;
+    if (failed === 0 && inconclusive === 0) {
+        return '';
+    }
+    return `, excluded=${failed + inconclusive} (failed=${failed}, inconclusive=${inconclusive})`;
 }

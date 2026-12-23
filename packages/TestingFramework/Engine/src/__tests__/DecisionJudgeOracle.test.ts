@@ -318,6 +318,10 @@ describe('DecisionJudgeOracle', () => {
                 score: 0,
                 message: 'Decision judgment failed: No Decision model has credentials available',
                 details: { decisionRunId: 'prompt-run-1', decisionModel: undefined, llmCost: undefined },
+                diagnostics: {
+                    IsExecutionError: true,
+                    JudgeError: 'Decision judgment failed: No Decision model has credentials available',
+                },
             });
         });
 
@@ -331,6 +335,10 @@ describe('DecisionJudgeOracle', () => {
                 passed: false,
                 score: 0,
                 message: 'Decision judge error: socket hang up',
+                diagnostics: {
+                    IsExecutionError: true,
+                    JudgeError: 'Decision judge error: socket hang up',
+                },
             });
         });
 

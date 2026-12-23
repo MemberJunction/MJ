@@ -172,6 +172,42 @@ describe('benchmark calibration & inconclusive verdict', () => {
             expect(result.Verdict).toBe('pass');
             expect(result.ExitCode).toBe(0);
         });
+
+        it.each([
+            ['RateLimit', 'provider-rate-limit-429'],
+            ['Authentication', 'provider-auth-401'],
+            ['NoCredentials', 'missing-credentials'],
+            ['ServiceUnavailable', 'provider-server-5xx'],
+            ['InternalServerError', 'provider-server-5xx'],
+            ['NetworkError', 'network-timeout'],
+        ] as const)('classifies structured AIErrorType %s as %s (exit 2)', (aiErrorType, expectedReason) => {
+            const result = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                AIErrorTypes: [aiErrorType],
+            });
+            expect(result.Verdict).toBe('inconclusive');
+            expect(result.ExitCode).toBe(2);
+            expect(result.InconclusiveReason).toBe(expectedReason);
+        });
+
+        it.each([
+            ['Expected 500 rows but got 499'],
+            ['Expected restricted user to receive 401, got 200'],
+            ['should have thrown Unauthorized but succeeded'],
+            ['cleanup of 512 records failed'],
+        ])('F-4: does NOT misclassify %s as inconclusive', (message) => {
+            const result = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                ErrorMessages: [message],
+            });
+            expect(result.Verdict).toBe('regression');
+            expect(result.ExitCode).toBe(1);
+            expect(result.InconclusiveReason).toBeUndefined();
+        });
     });
 
     describe('ComputeBenchmarkVarianceCalibration', () => {
@@ -230,34 +266,89 @@ describe('benchmark calibration & inconclusive verdict', () => {
     });
 
     describe('ExtractDiagnosticsFromTestResults', () => {
-        it('extracts error messages, HTTP statuses, model names, and judge error flags', () => {
+        it('F-6: extracts typed BenchmarkDiagnosticInfo fields without probing untyped oracle.details', () => {
             const diagnostics = ExtractDiagnosticsFromTestResults([
                 makeTestRun({
-                    errorMessage: 'Upstream returned 503',
+                    status: 'Error',
+                    errorMessage: 'Upstream returned HTTP 503',
+                    diagnostics: {
+                        HttpStatusCode: 503,
+                        AIErrorType: 'ServiceUnavailable',
+                        IsExecutionError: true,
+                    },
                     oracleResults: [
                         {
                             oracleType: 'llm-judge',
                             passed: false,
                             score: 0,
                             message: 'Judge execution error',
-                            details: {
-                                HttpStatus: 503,
+                            diagnostics: {
                                 ExpectedModel: 'model-a',
                                 ActualModel: 'model-b',
                                 JudgeError: 'JSON parse failure',
                                 MalformedJudgeOutput: true,
+                                IsExecutionError: true,
                             },
                         },
                     ],
                 }),
             ]);
-            expect(diagnostics.ErrorMessages).toContain('Upstream returned 503');
-            expect(diagnostics.ErrorMessages).toContain('Judge execution error');
+            expect(diagnostics.ErrorMessages).toEqual(['Upstream returned HTTP 503']);
             expect(diagnostics.HttpStatusCodes).toEqual([503]);
+            expect(diagnostics.AIErrorTypes).toEqual(['ServiceUnavailable']);
             expect(diagnostics.ExpectedModel).toBe('model-a');
             expect(diagnostics.ActualModel).toBe('model-b');
             expect(diagnostics.JudgeError).toBe('JSON parse failure');
             expect(diagnostics.MalformedJudgeOutput).toBe(true);
+        });
+
+        it('F-4: ignores assertion messages, judge rationales, and passing run messages in text fallback', () => {
+            const failedAssertion = ExtractDiagnosticsFromTestResults([
+                makeTestRun({
+                    status: 'Failed',
+                    errorMessage: 'Expected 500 rows but got 499',
+                    oracleResults: [
+                        {
+                            oracleType: 'exact-match',
+                            passed: false,
+                            score: 0,
+                            message: 'Expected restricted user to receive 401, got 200',
+                        },
+                        {
+                            oracleType: 'llm-judge',
+                            passed: false,
+                            score: 0.4,
+                            message: 'Criterion failed: response ignored the rate limit policy',
+                        },
+                    ],
+                }),
+            ]);
+            expect(failedAssertion.ErrorMessages).toEqual([]);
+            const failedClass = ClassifyBenchmarkOutcome({
+                ExecutionPassed: false,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                ...failedAssertion,
+            });
+            expect(failedClass.Verdict).toBe('regression');
+            expect(failedClass.ExitCode).toBe(1);
+
+            const passedWithCleanupMsg = ExtractDiagnosticsFromTestResults([
+                makeTestRun({
+                    status: 'Passed',
+                    score: 1,
+                    errorMessage: 'cleanup of 512 records failed',
+                }),
+            ]);
+            expect(passedWithCleanupMsg.ErrorMessages).toEqual([]);
+            const passedClass = ClassifyBenchmarkOutcome({
+                ExecutionPassed: true,
+                ComparisonPassed: true,
+                CompareEnabled: true,
+                ...passedWithCleanupMsg,
+            });
+            expect(passedClass.Verdict).toBe('pass');
+            expect(passedClass.ExitCode).toBe(0);
         });
     });
 

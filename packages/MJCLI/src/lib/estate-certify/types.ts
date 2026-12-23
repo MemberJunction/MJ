@@ -158,6 +158,8 @@ export interface EstatePlannedLayer {
   PackageVersion?: string;
   /** Optional integration suite names certified for this layer. */
   SuiteNames?: string[];
+  /** Optional benchmark suite name certified for this layer (when `--bench` is enabled). */
+  BenchmarkSuiteName?: string;
   /** Optional UI regression suite name certified for this layer. */
   RegressionSuiteName?: string;
   /** Optional AI configuration identifiers certified for this layer. */
@@ -212,6 +214,10 @@ export interface EstateLayerReceipt {
   SuiteWaiverReason?: string;
   /** Integration suite names certified for this layer (used by coverage ratchet). */
   SuiteNames?: string[];
+  /** Benchmark suite name certified for this layer (used by coverage ratchet when `--bench` was enabled). */
+  BenchmarkSuiteName?: string;
+  /** UI regression suite name certified for this layer (used by coverage ratchet). */
+  RegressionSuiteName?: string;
   /** AI configuration identifiers certified for this layer (used by coverage ratchet). */
   AiConfigurations?: string[];
   HasNewCommitsSincePriorEdge: boolean;

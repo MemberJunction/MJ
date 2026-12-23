@@ -1270,6 +1270,8 @@ async function executeSingleLayer(
       ...(layer.CleanTree !== undefined ? { CleanTree: layer.CleanTree } : {}),
       ...(layer.SuiteWaiverReason !== undefined ? { SuiteWaiverReason: layer.SuiteWaiverReason } : {}),
       ...(layer.SuiteNames && layer.SuiteNames.length > 0 ? { SuiteNames: [...layer.SuiteNames] } : {}),
+      ...(layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),
+      ...(layer.RegressionSuiteName ? { RegressionSuiteName: layer.RegressionSuiteName } : {}),
       ...(layer.AiConfigurations && layer.AiConfigurations.length > 0
         ? { AiConfigurations: [...layer.AiConfigurations] }
         : {}),

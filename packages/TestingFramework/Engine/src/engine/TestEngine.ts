@@ -1387,6 +1387,9 @@ export class TestEngine extends BaseSingleton<TestEngine> {
         if (driverResult.replay !== undefined) {
             result.replay = driverResult.replay;
         }
+        if (driverResult.diagnostics !== undefined) {
+            result.diagnostics = driverResult.diagnostics;
+        }
 
         // Add sequence if this is a repeated test iteration
         if (sequence && sequence > 1) {

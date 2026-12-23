@@ -227,6 +227,29 @@ export interface SuiteRunOptions extends TestRunOptions {
 }
 
 /**
+ * Shared typed diagnostic metadata emitted by test drivers and judge oracles so
+ * downstream classifiers (such as `mj test benchmark`) can distinguish provider,
+ * credential, network, model-substitution, and judge failures from real regressions
+ * without free-text probing or untyped record casts.
+ */
+export interface BenchmarkDiagnosticInfo {
+  /** Provider HTTP status code (e.g. 401, 429, 500, 503) from structured `AIErrorInfo`. */
+  HttpStatusCode?: number;
+  /** Structured AI error type from `AIErrorInfo['errorType']` (e.g. `'RateLimit'`, `'Authentication'`, `'NoCredentials'`, `'NetworkError'`, `'ServiceUnavailable'`, `'InternalServerError'`). */
+  AIErrorType?: string;
+  /** Model ID or name explicitly requested by the test/driver/judge configuration. */
+  ExpectedModel?: string;
+  /** Model ID or name that actually executed the request (after failover or substitution). */
+  ActualModel?: string;
+  /** Structured error message when a judge oracle failed due to execution error. */
+  JudgeError?: string;
+  /** True when a judge oracle returned unparseable or structurally malformed output. */
+  MalformedJudgeOutput?: boolean;
+  /** True when the failure came from runtime execution (provider/driver/timeout error) rather than an assertion mismatch or judge rationale. */
+  IsExecutionError?: boolean;
+}
+
+/**
  * Oracle evaluation result
  */
 export interface OracleResult {
@@ -254,6 +277,12 @@ export interface OracleResult {
    * Additional details (oracle-specific)
    */
   details?: unknown;
+
+  /**
+   * Structured diagnostic metadata emitted by judge oracles for benchmark
+   * inconclusive classification (provider errors, model substitution, malformed output).
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 
   /**
    * When true, this oracle is *advisory*: its result is reported and scored for
@@ -387,6 +416,12 @@ export interface TestRunResult {
    * on pure-LLM runs. See {@link ReplayTelemetry}.
    */
   replay?: ReplayTelemetry;
+
+  /**
+   * Structured diagnostic metadata emitted by the driver (provider errors,
+   * model substitution, execution-error flag) for downstream classifiers.
+   */
+  diagnostics?: BenchmarkDiagnosticInfo;
 }
 
 /**

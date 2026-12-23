@@ -357,7 +357,16 @@ describe('LLMJudgeOracle.evaluate — the prompt request it sends', () => {
         promptService.Run.mockRejectedValue(new Error('The Rubric Evaluator prompt failed.'));
         const result = await new LLMJudgeOracle().evaluate(oracleInput(null, { judgeValidationCriteria: ['C'] }, 'out'), {});
 
-        expect(result).toEqual({ oracleType: 'llm-judge', passed: false, score: 0, message: 'LLM judge error: The Rubric Evaluator prompt failed.' });
+        expect(result).toEqual({
+            oracleType: 'llm-judge',
+            passed: false,
+            score: 0,
+            message: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            diagnostics: {
+                IsExecutionError: true,
+                JudgeError: 'LLM judge error: The Rubric Evaluator prompt failed.',
+            },
+        });
     });
 
     it('returns the judgment with the model, cost, prompt run, and judge details', async () => {

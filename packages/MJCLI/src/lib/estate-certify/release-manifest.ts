@@ -50,6 +50,7 @@ export interface ReleaseManifestRepoEntry {
   PackageVersion: string;
   ChangedSincePriorEdge: boolean;
   SuiteNames: string[];
+  BenchmarkSuiteName?: string;
   RegressionSuiteName?: string;
   AiConfigurations: string[];
 }
@@ -185,6 +186,7 @@ function normalizeRepoEntry(entry: ReleaseManifestRepoEntry): ReleaseManifestRep
     entry.PackageVersion,
     `PackageVersion for '${appSlug}'`,
   );
+  const benchmarkSuite = entry.BenchmarkSuiteName?.trim();
   const regressionSuite = entry.RegressionSuiteName?.trim();
   return {
     AppSlug: appSlug,
@@ -193,6 +195,7 @@ function normalizeRepoEntry(entry: ReleaseManifestRepoEntry): ReleaseManifestRep
     PackageVersion: packageVersion,
     ChangedSincePriorEdge: Boolean(entry.ChangedSincePriorEdge),
     SuiteNames: normalizeSortedUnique(entry.SuiteNames),
+    ...(benchmarkSuite ? { BenchmarkSuiteName: benchmarkSuite } : {}),
     ...(regressionSuite ? { RegressionSuiteName: regressionSuite } : {}),
     AiConfigurations: normalizeSortedUnique(entry.AiConfigurations),
   };
@@ -285,6 +288,7 @@ export function BuildReleaseManifestFromPlan(
       defaultVersion,
     ChangedSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
     SuiteNames: layer.SuiteNames ?? [],
+    ...(plan.BenchEnabled && layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),
     ...(layer.RegressionSuiteName ? { RegressionSuiteName: layer.RegressionSuiteName } : {}),
     AiConfigurations: layer.AiConfigurations ?? [],
   }));
@@ -346,10 +350,72 @@ function checkDependencyGraphCompleteness(
   }
 }
 
+function isRepoScopedItemWaived(
+  waivedKeys: ReadonlySet<string>,
+  scope: ReleaseCoverageWaiverScope,
+  appSlug: string,
+  item: string,
+): boolean {
+  return waivedKeys.has(`${scope}:${appSlug}/${item}`) || waivedKeys.has(`${scope}:${item}`);
+}
+
+function checkPreviousReceiptLayerCoverage(
+  prevLayer: EstateCertReceipt['Layers'][number],
+  manifestRepo: ReleaseManifestRepoEntry | undefined,
+  waivedKeys: ReadonlySet<string>,
+  errors: string[],
+): void {
+  const appSlug = prevLayer.AppSlug;
+  if (!manifestRepo && !waivedKeys.has(`repo:${appSlug}`)) {
+    errors.push(
+      `Coverage ratchet violation: repo '${appSlug}' from previous receipt was removed without a 'repo' waiver.`,
+    );
+  }
+
+  const repoSuites = new Set<string>(manifestRepo?.SuiteNames ?? []);
+  for (const suite of prevLayer.SuiteNames ?? []) {
+    if (!repoSuites.has(suite) && !isRepoScopedItemWaived(waivedKeys, 'suite', appSlug, suite)) {
+      errors.push(
+        `Coverage ratchet violation: suite '${suite}' for repo '${appSlug}' from previous receipt was removed without a 'suite' waiver (use '${appSlug}/${suite}' or '${suite}').`,
+      );
+    }
+  }
+
+  const prevRegressionSuite = prevLayer.RegressionSuiteName?.trim();
+  if (
+    prevRegressionSuite &&
+    manifestRepo?.RegressionSuiteName?.trim() !== prevRegressionSuite &&
+    !isRepoScopedItemWaived(waivedKeys, 'suite', appSlug, prevRegressionSuite)
+  ) {
+    errors.push(
+      `Coverage ratchet violation: regression suite '${prevRegressionSuite}' for repo '${appSlug}' from previous receipt was removed without a 'suite' waiver (use '${appSlug}/${prevRegressionSuite}' or '${prevRegressionSuite}').`,
+    );
+  }
+
+  const prevBenchmarkSuite = prevLayer.BenchmarkSuiteName?.trim();
+  if (
+    prevBenchmarkSuite &&
+    manifestRepo?.BenchmarkSuiteName?.trim() !== prevBenchmarkSuite &&
+    !isRepoScopedItemWaived(waivedKeys, 'suite', appSlug, prevBenchmarkSuite)
+  ) {
+    errors.push(
+      `Coverage ratchet violation: benchmark suite '${prevBenchmarkSuite}' for repo '${appSlug}' from previous receipt was removed without a 'suite' waiver (use '${appSlug}/${prevBenchmarkSuite}' or '${prevBenchmarkSuite}').`,
+    );
+  }
+
+  const repoAiConfigs = new Set<string>(manifestRepo?.AiConfigurations ?? []);
+  for (const aiConfig of prevLayer.AiConfigurations ?? []) {
+    if (!repoAiConfigs.has(aiConfig) && !isRepoScopedItemWaived(waivedKeys, 'ai-config', appSlug, aiConfig)) {
+      errors.push(
+        `Coverage ratchet violation: AI configuration '${aiConfig}' for repo '${appSlug}' from previous receipt was removed without an 'ai-config' waiver (use '${appSlug}/${aiConfig}' or '${aiConfig}').`,
+      );
+    }
+  }
+}
+
 function checkPreviousReceiptRatchet(
   manifest: ReleaseManifest,
   previousReceipt: EstateCertReceipt,
-  manifestSlugs: ReadonlySet<string>,
   waivedKeys: ReadonlySet<string>,
   errors: string[],
 ): void {
@@ -373,46 +439,32 @@ function checkPreviousReceiptRatchet(
     }
   }
 
-  const manifestSuites = new Set<string>(
-    manifest.Repos.flatMap((r) => [
-      ...r.SuiteNames,
-      ...(r.RegressionSuiteName ? [r.RegressionSuiteName] : []),
-    ]),
-  );
-  const manifestAiConfigs = new Set<string>([
+  const manifestRepoBySlug = new Map(manifest.Repos.map((repo) => [repo.AppSlug, repo]));
+  const layerAiConfigs = new Set<string>();
+  for (const prevLayer of previousReceipt.Layers) {
+    for (const aiConfig of prevLayer.AiConfigurations ?? []) {
+      layerAiConfigs.add(aiConfig);
+    }
+    checkPreviousReceiptLayerCoverage(
+      prevLayer,
+      manifestRepoBySlug.get(prevLayer.AppSlug),
+      waivedKeys,
+      errors,
+    );
+  }
+
+  const manifestAllAiConfigs = new Set<string>([
     ...manifest.AiConfigurations,
     ...manifest.Repos.flatMap((r) => r.AiConfigurations),
   ]);
-
-  const prevAiConfigs = new Set<string>([
-    ...(previousReceipt.AiConfigurations ?? []),
-    ...previousReceipt.Layers.flatMap((l) => l.AiConfigurations ?? []),
-  ]);
-  for (const aiConfig of prevAiConfigs) {
-    if (!manifestAiConfigs.has(aiConfig) && !waivedKeys.has(`ai-config:${aiConfig}`)) {
+  for (const aiConfig of previousReceipt.AiConfigurations ?? []) {
+    if (layerAiConfigs.has(aiConfig)) {
+      continue;
+    }
+    if (!manifestAllAiConfigs.has(aiConfig) && !waivedKeys.has(`ai-config:${aiConfig}`)) {
       errors.push(
         `Coverage ratchet violation: AI configuration '${aiConfig}' from previous receipt was removed without an 'ai-config' waiver.`,
       );
-    }
-  }
-
-  const seenPrevSuites = new Set<string>();
-  for (const layer of previousReceipt.Layers) {
-    if (!manifestSlugs.has(layer.AppSlug) && !waivedKeys.has(`repo:${layer.AppSlug}`)) {
-      errors.push(
-        `Coverage ratchet violation: repo '${layer.AppSlug}' from previous receipt was removed without a 'repo' waiver.`,
-      );
-    }
-    for (const suite of layer.SuiteNames ?? []) {
-      if (seenPrevSuites.has(suite)) {
-        continue;
-      }
-      seenPrevSuites.add(suite);
-      if (!manifestSuites.has(suite) && !waivedKeys.has(`suite:${suite}`)) {
-        errors.push(
-          `Coverage ratchet violation: suite '${suite}' from previous receipt was removed without a 'suite' waiver.`,
-        );
-      }
     }
   }
 }
@@ -450,7 +502,7 @@ export function VerifyReleaseManifestCompleteness(
     checkDependencyGraphCompleteness(input.DagLayers, manifestSlugs, errors);
   }
   if (input.PreviousReceipt) {
-    checkPreviousReceiptRatchet(manifest, input.PreviousReceipt, manifestSlugs, waivedKeys, errors);
+    checkPreviousReceiptRatchet(manifest, input.PreviousReceipt, waivedKeys, errors);
   }
 
   return { Valid: errors.length === 0, Errors: errors };

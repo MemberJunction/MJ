@@ -1,8 +1,9 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config } from '@oclif/core';
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import TestEstateCertify from '../commands/test/estate-certify.js';
 import TestEstateCertifyVerifyPublish from '../commands/test/estate-certify/verify-publish.js';
 import {
   BuildEstateCertPlan,
@@ -10,6 +11,7 @@ import {
   BuildReleaseManifest,
   ComputeReceiptHash,
   ComputeReleaseManifestHash,
+  ExecuteEstateCertPlan,
   VerifyPublishAgainstCertification,
   VerifyReleaseManifestCompleteness,
   VerifyReleaseManifestHash,
@@ -62,6 +64,7 @@ function makePassedReceipt(
   overrides?: {
     DryRun?: boolean;
     SkipProvision?: boolean;
+    BenchEnabled?: boolean;
     ReleaseManifestHash?: string | undefined;
     OverallStatus?: EstateCertReceipt['OverallStatus'];
     LayerStatusOverrides?: Record<string, EstateLayerReceipt['Status']>;
@@ -82,6 +85,7 @@ function makePassedReceipt(
       CurrentSha: repo.GitSha,
       PackageVersion: repo.PackageVersion,
       SuiteNames: repo.SuiteNames,
+      BenchmarkSuiteName: repo.BenchmarkSuiteName,
       RegressionSuiteName: repo.RegressionSuiteName,
       AiConfigurations: repo.AiConfigurations,
     })),
@@ -91,7 +95,7 @@ function makePassedReceipt(
     GitSha: CORE_SHA,
     Tier: manifest.Tier,
     Dialects: manifest.Dialects,
-    BenchEnabled: false,
+    BenchEnabled: overrides?.BenchEnabled ?? manifest.Repos.some((r) => Boolean(r.BenchmarkSuiteName)),
     Dag: dag,
     GeneratedAt: '2026-12-23T00:00:00.000Z',
     SkipProvision: overrides?.SkipProvision ?? false,
@@ -102,6 +106,8 @@ function makePassedReceipt(
     Layer: layer.Layer,
     GitSha: overrides?.LayerShaOverrides?.[layer.AppSlug] ?? layer.GitSha,
     SuiteNames: layer.SuiteNames,
+    ...(layer.BenchmarkSuiteName ? { BenchmarkSuiteName: layer.BenchmarkSuiteName } : {}),
+    ...(layer.RegressionSuiteName ? { RegressionSuiteName: layer.RegressionSuiteName } : {}),
     AiConfigurations: layer.AiConfigurations,
     HasNewCommitsSincePriorEdge: layer.HasNewCommitsSincePriorEdge,
     ReleaseAction: layer.ReleaseAction,
@@ -316,6 +322,7 @@ describe('release-manifest & verify-publish', () => {
       expect(failRes.Errors.some((e) => e.includes("AI configuration 'gpt-5'"))).toBe(true);
       expect(failRes.Errors.some((e) => e.includes("repo 'bizapps-common'"))).toBe(true);
       expect(failRes.Errors.some((e) => e.includes("suite 'Integration Tests — Deterministic'"))).toBe(true);
+      expect(failRes.Errors.some((e) => e.includes("regression suite 'MJ Explorer Regression Suite'"))).toBe(true);
       expect(failRes.Errors.some((e) => e.includes("suite 'Common IT'"))).toBe(true);
 
       const waivedManifest = BuildReleaseManifest({
@@ -328,8 +335,10 @@ describe('release-manifest & verify-publish', () => {
           { Scope: 'dialect', Item: 'postgres', Reason: 'Hotfix mssql-only', ApprovedBy: 'cadam11' },
           { Scope: 'ai-config', Item: 'gpt-5', Reason: 'Vendor deprecation', ApprovedBy: 'cadam11' },
           { Scope: 'repo', Item: 'bizapps-common', Reason: 'Held back', ApprovedBy: 'cadam11' },
-          { Scope: 'suite', Item: 'Integration Tests — Deterministic', Reason: 'Split into v2', ApprovedBy: 'cadam11' },
-          { Scope: 'suite', Item: 'Common IT', Reason: 'Repo held back', ApprovedBy: 'cadam11' },
+          { Scope: 'suite', Item: 'core-mj/Integration Tests — Deterministic', Reason: 'Split into v2', ApprovedBy: 'cadam11' },
+          { Scope: 'suite', Item: 'core-mj/MJ Explorer Regression Suite', Reason: 'Renamed suite', ApprovedBy: 'cadam11' },
+          { Scope: 'suite', Item: 'bizapps-common/Common IT', Reason: 'Repo held back', ApprovedBy: 'cadam11' },
+          { Scope: 'ai-config', Item: 'bizapps-common/claude-sonnet-4-6', Reason: 'Repo held back', ApprovedBy: 'cadam11' },
         ],
       });
       expect(
@@ -338,6 +347,180 @@ describe('release-manifest & verify-publish', () => {
           PreviousReceipt: prevReceipt,
         }).Valid,
       ).toBe(true);
+    });
+
+    it('F-2: records RegressionSuiteName and BenchmarkSuiteName on EstateLayerReceipt and fails closed when only one is dropped', async () => {
+      const dag: EstateDagConfig = {
+        SchemaVersion: 1,
+        Layers: [
+          {
+            AppSlug: 'core-mj',
+            Layer: 0,
+            DependsOn: [],
+            Repo: 'MemberJunction/MJ',
+            CurrentSha: CORE_SHA,
+            PackageVersion: '6.3.0-edge.7',
+            SuiteNames: ['Core IT'],
+            BenchmarkSuiteName: 'Core Bench',
+            RegressionSuiteName: 'MJ Explorer Regression Suite',
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+        ],
+      };
+      const plan = BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: CORE_SHA,
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: true,
+        Dag: dag,
+        GeneratedAt: '2026-12-23T00:00:00.000Z',
+      });
+      const prevReceipt = await ExecuteEstateCertPlan(plan, {
+        DryRun: false,
+        StepRunner: async (step) => ({
+          StepId: step.StepId,
+          Kind: step.Kind,
+          Status: 'passed',
+          DurationMs: 1,
+        }),
+      });
+      expect(prevReceipt.OverallStatus).toBe('passed');
+      expect(prevReceipt.Layers[0].RegressionSuiteName).toBe('MJ Explorer Regression Suite');
+      expect(prevReceipt.Layers[0].BenchmarkSuiteName).toBe('Core Bench');
+
+      const droppedRegression = BuildReleaseManifest({
+        GeneratedAt: '2026-12-23T01:00:00.000Z',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        Repos: [
+          {
+            AppSlug: 'core-mj',
+            Repo: 'MemberJunction/MJ',
+            GitSha: CORE_SHA,
+            PackageVersion: '6.3.0-edge.7',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['Core IT'],
+            BenchmarkSuiteName: 'Core Bench',
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+        ],
+      });
+      const regFail = VerifyReleaseManifestCompleteness({
+        Manifest: droppedRegression,
+        PreviousReceipt: prevReceipt,
+      });
+      expect(regFail.Valid).toBe(false);
+      expect(regFail.Errors.some((e) => e.includes('MJ Explorer Regression Suite'))).toBe(true);
+
+      const droppedBench = BuildReleaseManifest({
+        GeneratedAt: '2026-12-23T01:00:00.000Z',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        Repos: [
+          {
+            AppSlug: 'core-mj',
+            Repo: 'MemberJunction/MJ',
+            GitSha: CORE_SHA,
+            PackageVersion: '6.3.0-edge.7',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['Core IT'],
+            RegressionSuiteName: 'MJ Explorer Regression Suite',
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+        ],
+      });
+      const benchFail = VerifyReleaseManifestCompleteness({
+        Manifest: droppedBench,
+        PreviousReceipt: prevReceipt,
+      });
+      expect(benchFail.Valid).toBe(false);
+      expect(benchFail.Errors.some((e) => e.includes('Core Bench'))).toBe(true);
+    });
+
+    it('F-3: enforces per-AppSlug ratchet even when two repos share the same suite name or AI config', () => {
+      const fullManifest = BuildReleaseManifest({
+        GeneratedAt: '2026-12-23T00:00:00.000Z',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        Repos: [
+          {
+            AppSlug: 'repo-a',
+            Repo: 'MemberJunction/repo-a',
+            GitSha: CORE_SHA,
+            PackageVersion: '1.0.0',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['IT'],
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+          {
+            AppSlug: 'repo-b',
+            Repo: 'MemberJunction/repo-b',
+            GitSha: COMMON_SHA,
+            PackageVersion: '1.0.0',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['IT'],
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+        ],
+      });
+      const prevReceipt = makePassedReceipt(fullManifest);
+
+      const droppedFromA = BuildReleaseManifest({
+        GeneratedAt: '2026-12-23T01:00:00.000Z',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        Repos: [
+          {
+            AppSlug: 'repo-a',
+            Repo: 'MemberJunction/repo-a',
+            GitSha: CORE_SHA,
+            PackageVersion: '1.0.0',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['Other IT'],
+            AiConfigurations: [],
+          },
+          {
+            AppSlug: 'repo-b',
+            Repo: 'MemberJunction/repo-b',
+            GitSha: COMMON_SHA,
+            PackageVersion: '1.0.0',
+            ChangedSincePriorEdge: true,
+            SuiteNames: ['IT'],
+            AiConfigurations: ['claude-sonnet-4-6'],
+          },
+        ],
+      });
+      const failRes = VerifyReleaseManifestCompleteness({
+        Manifest: droppedFromA,
+        PreviousReceipt: prevReceipt,
+      });
+      expect(failRes.Valid).toBe(false);
+      expect(failRes.Errors.some((e) => e.includes("suite 'IT' for repo 'repo-a'"))).toBe(true);
+      expect(failRes.Errors.some((e) => e.includes("AI configuration 'claude-sonnet-4-6' for repo 'repo-a'"))).toBe(true);
+
+      // Waiving repo-a/IT does NOT waive repo-b/IT
+      const waivedAOnly = BuildReleaseManifest({
+        GeneratedAt: '2026-12-23T01:00:00.000Z',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        Repos: [
+          { ...droppedFromA.Repos[0] },
+          { ...droppedFromA.Repos[1], SuiteNames: ['Other B'], AiConfigurations: [] },
+        ],
+        CoverageWaivers: [
+          { Scope: 'suite', Item: 'repo-a/IT', Reason: 'Replaced in repo-a', ApprovedBy: 'cadam11' },
+          { Scope: 'ai-config', Item: 'repo-a/claude-sonnet-4-6', Reason: 'Not used in repo-a', ApprovedBy: 'cadam11' },
+        ],
+      });
+      const partialFail = VerifyReleaseManifestCompleteness({
+        Manifest: waivedAOnly,
+        PreviousReceipt: prevReceipt,
+      });
+      expect(partialFail.Valid).toBe(false);
+      expect(partialFail.Errors.some((e) => e.includes("repo 'repo-a'"))).toBe(false);
+      expect(partialFail.Errors.some((e) => e.includes("suite 'IT' for repo 'repo-b'"))).toBe(true);
+      expect(partialFail.Errors.some((e) => e.includes("AI configuration 'claude-sonnet-4-6' for repo 'repo-b'"))).toBe(true);
     });
 
     it('rejects tampered or non-passed previous receipt', () => {
@@ -522,6 +705,75 @@ describe('release-manifest & verify-publish', () => {
       await expect(badCmd.run()).rejects.toThrow('EXIT:1');
       expect(badExitSpy).toHaveBeenCalledWith(1);
       expect(JSON.parse(badLogs.join('')).Valid).toBe(false);
+    });
+  });
+
+  describe('F-1: mj test estate-certify completeness failure exit handling', () => {
+    it('preserves real completeness error in persisted receipt and logs exactly one JSON document', async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'mj-estate-completeness-'));
+      tempDirs.push(dir);
+      const registryPath = join(dir, 'registry.json');
+      const receiptPath = join(dir, 'receipt.json');
+      const manifestPath = join(dir, 'release-manifest.json');
+
+      await writeFile(
+        registryPath,
+        JSON.stringify({
+          SchemaVersion: 1,
+          Apps: [
+            { AppSlug: 'core-mj', Required: true },
+            { AppSlug: 'bizapps-missing', Required: true },
+          ],
+        }),
+        'utf8',
+      );
+
+      const config = new Config({ root: process.cwd() });
+      vi.spyOn(config, 'runHook').mockResolvedValue({ successes: [], failures: [] });
+
+      class StubEstateCertify extends TestEstateCertify {
+        protected override createGitRunner() {
+          return (args: readonly string[]) => {
+            if (args[0] === 'rev-parse') return CORE_SHA;
+            if (args[0] === 'status') return '';
+            return '';
+          };
+        }
+      }
+
+      const logs: string[] = [];
+      const cmd = new StubEstateCertify(
+        [
+          '--dry-run',
+          '--registry-file',
+          registryPath,
+          '--receipt-out',
+          receiptPath,
+          '--release-manifest-out',
+          manifestPath,
+        ],
+        config,
+      );
+      vi.spyOn(cmd, 'log').mockImplementation((msg) => {
+        logs.push(String(msg ?? ''));
+      });
+      const exitSpy = vi.spyOn(cmd, 'exit').mockImplementation((code) => {
+        throw Object.assign(new Error(`EEXIT: ${String(code)}`), { oclif: { exit: code } });
+      });
+
+      await expect(cmd.run()).rejects.toThrow('EEXIT: 1');
+      expect(exitSpy).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      expect(logs).toHaveLength(1);
+      const loggedPayload = JSON.parse(logs[0]) as { Receipt: EstateCertReceipt };
+      expect(loggedPayload.Receipt.OverallStatus).toBe('failed');
+      expect(loggedPayload.Receipt.VerificationError).toContain('bizapps-missing');
+      expect(loggedPayload.Receipt.VerificationError).not.toContain('EEXIT');
+
+      const persisted = JSON.parse(await readFile(receiptPath, 'utf8')) as EstateCertReceipt;
+      expect(persisted.OverallStatus).toBe('failed');
+      expect(persisted.VerificationError).toContain('bizapps-missing');
+      expect(persisted.VerificationError).not.toContain('EEXIT');
     });
   });
 });
