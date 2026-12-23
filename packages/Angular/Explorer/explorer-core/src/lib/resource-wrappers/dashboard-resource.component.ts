@@ -5,16 +5,17 @@ import {
 } from '@memberjunction/ng-shared';
 import type { HomeAppPinInput } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { RealtimeSessionService, ArtifactPermissionService } from '@memberjunction/ng-conversations';
+import { RealtimeSessionService, ArtifactPermissionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
+import type { ActionableCommandRequest } from '@memberjunction/ng-conversations';
 import {
     ResourceData, MJDashboardEntity, DashboardEngine, MJDashboardUserStateEntity,
     DashboardUserPermissions, UserViewEngine, QueryEngine, ArtifactMetadataEngine, MJEnvironmentEntityExtended, UserInfoEngine
 } from '@memberjunction/core-entities';
 import type { MJArtifactEntity, MJArtifactVersionEntity, MJConversationEntity } from '@memberjunction/core-entities';
-import { RegisterClass, MJGlobal, SafeJSONParse , UUIDsEqual, EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
+import { RegisterClass, MJGlobal, SafeJSONParse , UUIDsEqual, EscapeSQLString, NormalizeUUID, IsValidUUID } from '@memberjunction/global';
 import { CompositeKey, RunView, LogError } from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
+import { ConversationsRuntime, DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
 import { filter, takeUntil } from 'rxjs';
@@ -429,6 +430,7 @@ export class DashboardResource extends BaseResourceComponent {
     private homePins = inject(HomeAppPinService);
     private realtimeSession = inject(RealtimeSessionService);
     private artifactPermissions = inject(ArtifactPermissionService);
+    private uiCommands = inject(UICommandHandlerService);
 
     /** The editor that shows the Config dashboard. Undefined while the tab shows none. */
     @ViewChild('editor') private editor?: DashboardEditorComponent;
@@ -444,6 +446,9 @@ export class DashboardResource extends BaseResourceComponent {
     private dashboardTools: DashboardTabAgentTool[] = [];
     private sectionTools?: DashboardEditorComponent['SectionTools'];
     private panelEditsEnabled = false;
+
+    /** True once the tab follows the ends of agent runs (see watchAgentRuns). */
+    private watchingAgentRuns = false;
 
     /** True once the tab follows edit-mode requests (see watchEditModeRequests). */
     private watchingEditModeRequests = false;
@@ -720,6 +725,8 @@ export class DashboardResource extends BaseResourceComponent {
         this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
             if (resource === this) this.refreshDashboardTools();
         });
+        this.uiCommands.ActionableCommandRequested
+            .pipe(takeUntil(this.destroy$)).subscribe(request => this.openDashboardFromChat(request));
     }
 
     ngOnDestroy(): void {
@@ -728,6 +735,70 @@ export class DashboardResource extends BaseResourceComponent {
         if (this.componentRef) {
             this.componentRef.destroy();
         }
+    }
+
+    // ========================================
+    // Dashboards an agent saves on the server
+    // ========================================
+
+    /**
+     * Checks for a newer save each time an agent run of the user ends, from any chat. Starts the stream
+     * that reports those ends when no chat page did. Starts once per tab, and stops when the tab is destroyed.
+     */
+    private watchAgentRuns(): void {
+        if (this.watchingAgentRuns) return;
+        this.watchingAgentRuns = true;
+        const streaming = ConversationsRuntime.Instance.Streaming;
+        streaming.Initialize();
+        streaming.CompletionEvents$.pipe(takeUntil(this.destroy$)).subscribe(() => void this.refreshIfSavedOnServer());
+    }
+
+    /**
+     * Reloads the dashboards when the one the tab shows has a newer save on the server. The browser gets no
+     * notice of a save by an agent it started, so the tab checks when an agent run ends. The editor then shows
+     * the new save, or keeps an edit in progress and asks before that edit replaces it.
+     */
+    private async refreshIfSavedOnServer(): Promise<void> {
+        const shown = this.ConfigDashboard;
+        if (!shown) return;
+        const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView<Pick<MJDashboardEntity, 'ID' | '__mj_UpdatedAt'>>({
+            EntityName: 'MJ: Dashboards',
+            Fields: ['ID', '__mj_UpdatedAt'],
+            ExtraFilter: `ID='${EscapeSQLString(shown.ID)}'`,
+            ResultType: 'simple',
+        });
+        if (!result.Success) {
+            LogError(`Dashboard tab: could not check dashboard ${shown.ID} for a newer save: ${result.ErrorMessage}`);
+            return;
+        }
+        const saved = result.Results[0];
+        const known = this.cachedDashboard(shown.ID) ?? shown;
+        if (saved && new Date(saved.__mj_UpdatedAt).getTime() !== new Date(known.__mj_UpdatedAt).getTime()) {
+            await this.reloadDashboards();
+        }
+    }
+
+    /** Reads the dashboards from the server into DashboardEngine. A failure is logged. */
+    private async reloadDashboards(): Promise<void> {
+        try {
+            await DashboardEngine.Instance.RefreshItem('_dashboards', true);
+        } catch (error) {
+            LogError(`Dashboard tab: could not reload the dashboards: ${errorMessage(error)}`);
+        }
+    }
+
+    /** Opens the dashboard that an Open button in the AI pane's conversation names, in this tab's application. */
+    private openDashboardFromChat(request: ActionableCommandRequest): void {
+        const { command, conversationId } = request;
+        if (request.Handled || !conversationId || !UUIDsEqual(conversationId, this.ChatConversationId)) return;
+        if (command.type !== 'open:resource' || command.resourceType?.trim().toLowerCase() !== 'dashboard') return;
+        const dashboardId = command.resourceId;
+        if (!dashboardId || !IsValidUUID(dashboardId)) return;
+        request.Handled = true;
+        void this.reloadDashboards().then(() => {
+            const name = this.cachedDashboardName(dashboardId) || command.label || 'Dashboard';
+            this.navigationService.OpenDashboard(dashboardId, name, { applicationId: this.tabApplicationId() });
+        });
     }
 
     // ========================================
@@ -744,6 +815,7 @@ export class DashboardResource extends BaseResourceComponent {
         this.ConfigDashboardId = dashboard.ID;
         void this.loadHomePins();
         this.watchEditModeRequests();
+        this.watchAgentRuns();
         SafeDetectChanges(this.cdr);
     }
 
@@ -1929,8 +2001,13 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** The dashboard's name from the DashboardEngine cache, or null when the cache does not have it. */
     private cachedDashboardName(dashboardId: string): string | null {
+        return this.cachedDashboard(dashboardId)?.Name || null;
+    }
+
+    /** The dashboard as DashboardEngine holds it, or null. */
+    private cachedDashboard(dashboardId: string): MJDashboardEntity | null {
         try {
-            return DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, dashboardId))?.Name || null;
+            return DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, dashboardId)) ?? null;
         } catch {
             return null; // the user cannot read the dashboards cache
         }

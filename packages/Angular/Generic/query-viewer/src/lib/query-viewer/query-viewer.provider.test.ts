@@ -21,6 +21,17 @@ function engineDouble(queries: MJQueryEntityExtended[]) {
     return { Config: vi.fn().mockResolvedValue(undefined), Queries: queries } as unknown as QueryEngine & { Config: ReturnType<typeof vi.fn> };
 }
 
+/** An engine that loaded before the queries existed: a forced load finds them. */
+function engineCreatedBefore(created: MJQueryEntityExtended[]) {
+    const engine = engineDouble([]);
+    engine.Config.mockImplementation(async (force?: boolean) => {
+        if (force) engine.Queries.splice(0, engine.Queries.length, ...created);
+    });
+    vi.spyOn(QueryEngine, 'GetProviderInstance').mockReturnValue(engine);
+    vi.spyOn(QueryEngine, 'Instance', 'get').mockReturnValue(engine);
+    return engine;
+}
+
 const provider = { CurrentUser: { ID: 'user-1' } } as unknown as IMetadataProvider;
 
 async function flush(): Promise<void> {
@@ -71,6 +82,35 @@ describe('QueryViewerComponent provider scoping', () => {
         await flush();
 
         expect(viewer.QueryInfo?.ID).toBe('q2');
+    });
+
+    it.each([['the passed-in provider', provider], ['the global provider', null]])(
+        'finds a query that was created after the engine of %s loaded',
+        async (_label, usedProvider) => {
+            const engine = engineCreatedBefore([query('q-new')]);
+            const viewer = new QueryViewerComponent(cdr);
+            viewer.Provider = usedProvider;
+
+            viewer.QueryId = 'q-new';
+            await flush();
+
+            expect(engine.Config).toHaveBeenCalledWith(true, usedProvider?.CurrentUser, usedProvider ?? undefined);
+            expect(viewer.QueryInfo?.ID).toBe('q-new');
+            expect(viewer.LastError).toBeNull();
+        });
+
+    it('reloads the engine once for several viewers that miss their query together', async () => {
+        const engine = engineCreatedBefore([query('q-a'), query('q-b')]);
+        const viewers = ['q-a', 'q-b'].map((id) => {
+            const viewer = new QueryViewerComponent(cdr);
+            viewer.Provider = provider;
+            viewer.QueryId = id;
+            return viewer;
+        });
+        await flush();
+
+        expect(viewers.map((viewer) => viewer.QueryInfo?.ID)).toEqual(['q-a', 'q-b']);
+        expect(engine.Config.mock.calls.filter(([force]) => force === true)).toHaveLength(1);
     });
 });
 

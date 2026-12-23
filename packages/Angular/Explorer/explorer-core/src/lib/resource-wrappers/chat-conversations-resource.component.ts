@@ -2118,6 +2118,10 @@ export class ChatConversationsResource extends BaseResourceComponent implements 
       }
       if (rt === 'dashboard') {
         if (resourceId && IsValidUUID(resourceId)) {
+          if (request.Handled) {
+            return; // the dashboard tab whose AI pane shows the button opens it
+          }
+          request.Handled = true;
           void this.openDashboardAfterRefresh(resourceId, resourceCommand.label || 'Dashboard');
           return;
         }

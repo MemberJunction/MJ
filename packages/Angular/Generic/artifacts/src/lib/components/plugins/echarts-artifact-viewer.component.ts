@@ -70,12 +70,93 @@ function findEChartsOption(node: unknown, depth: number): EChartsOption | null {
   return null;
 }
 
+/** The option keys ECharts opens as a link when the user clicks the element. */
+const LINK_KEYS: ReadonlySet<string> = new Set(['link', 'sublink']);
+
+/** The toolbox texts ECharts writes into the page as HTML. */
+const TOOLBOX_HTML_KEYS: ReadonlySet<string> = new Set(['title', 'lang', 'optionToContent']);
+
+/** True for a web address. A relative address is one too, on this site. */
+function isWebLink(link: unknown): boolean {
+  if (typeof link !== 'string') {
+    return false;
+  }
+  try {
+    return ['http:', 'https:'].includes(new URL(link, 'https://relative.invalid').protocol);
+  } catch {
+    return false;
+  }
+}
+
+/** True for the `link` of an axis pointer: a list of axis groups that move together, not an address. */
+function isAxisPointerLink(link: unknown): boolean {
+  return Array.isArray(link) && link.every(isPlainRecord);
+}
+
+/** A tooltip that ECharts draws as text on the chart. Tags in its template are removed, and `<br>` starts a new line. */
+function toTextTooltip(tooltip: unknown): unknown {
+  if (Array.isArray(tooltip)) {
+    return tooltip.map(toTextTooltip);
+  }
+  if (!isPlainRecord(tooltip)) {
+    return tooltip;
+  }
+  const formatter = tooltip['formatter'];
+  return {
+    ...tooltip,
+    renderMode: 'richText',
+    ...(typeof formatter === 'string'
+      ? { formatter: formatter.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?[a-z][^>]*>/gi, '') }
+      : {}),
+  };
+}
+
+/** The toolbox features without the texts ECharts writes as HTML; ECharts shows its own texts instead. */
+function withoutToolboxHtml(features: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(features).map(([name, feature]) => [
+      name,
+      isPlainRecord(feature) ? Object.fromEntries(Object.entries(feature).filter(([key]) => !TOOLBOX_HTML_KEYS.has(key))) : feature,
+    ])
+  );
+}
+
+/**
+ * Copies a chart option without the parts that can run script in the page: HTML tooltips, HTML toolbox
+ * texts, and links that are not web addresses. Covers every level of the option, except `dataset`, which
+ * holds only data.
+ */
+function withoutActiveContent(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(withoutActiveContent);
+  }
+  if (!isPlainRecord(node)) {
+    return node;
+  }
+  const safe: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node)) {
+    if (LINK_KEYS.has(key)) {
+      if (isWebLink(value) || isAxisPointerLink(value)) safe[key] = value;
+    } else if (key === 'dataset') {
+      safe[key] = value;
+    } else if (key === 'tooltip') {
+      safe[key] = toTextTooltip(value);
+    } else if (key === 'feature' && isPlainRecord(value)) {
+      safe[key] = withoutToolboxHtml(value);
+    } else {
+      safe[key] = withoutActiveContent(value);
+    }
+  }
+  return safe;
+}
+
 /**
  * Merges live MemberJunction theme tokens and interactive tooltip defaults onto an ECharts option
- * without mutating the caller's object or overwriting explicit series colors.
+ * without mutating the caller's object or overwriting explicit series colors. The result holds no content
+ * that runs script (see withoutActiveContent), so a chart from stored JSON is safe to draw.
  */
 export function ApplyThemeToEChartsOption(rawOption: EChartsOption, tokens: ThemeTokens): EChartsOption {
-  const cloned = JSON.parse(JSON.stringify(rawOption)) as Record<string, unknown>;
+  const cloned = withoutActiveContent(JSON.parse(JSON.stringify(rawOption))) as Record<string, unknown>;
 
   const seriesList = Array.isArray(cloned['series'])
     ? (cloned['series'] as Record<string, unknown>[])
@@ -95,6 +176,7 @@ export function ApplyThemeToEChartsOption(rawOption: EChartsOption, tokens: Them
     confine: true,
     ...(isAxisChart ? { axisPointer: { type: 'shadow' } } : {}),
     ...existingTooltip,
+    renderMode: 'richText',
     backgroundColor: existingTooltip['backgroundColor'] ?? tokens.surfaceElevated,
     borderColor: existingTooltip['borderColor'] ?? tokens.borderDefault,
     textStyle: {

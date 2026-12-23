@@ -14,7 +14,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { IMetadataProvider, RunQuery, RunQueryParams, RunQueryResult } from '@memberjunction/core';
+import { IMetadataProvider, LogError, RunQuery, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { UUIDsEqual } from '@memberjunction/global';
 import { MJQueryEntityExtended, QueryEngine } from '@memberjunction/core-entities';
@@ -308,6 +308,26 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
         return engine;
     }
 
+    /** The reload that runs now for each engine, so viewers that miss a query at the same time share it. */
+    private static readonly engineReloads = new WeakMap<QueryEngine, Promise<void>>();
+
+    /** Reloads the engine and looks the query up again: a query can be created after the engine loaded. */
+    private async findQueryAfterReload(engine: QueryEngine, queryId: string): Promise<MJQueryEntityExtended | null> {
+        let reload = QueryViewerComponent.engineReloads.get(engine);
+        if (!reload) {
+            const provider = this.Provider ?? undefined;
+            reload = engine.Config(true, provider?.CurrentUser, provider)
+                .finally(() => QueryViewerComponent.engineReloads.delete(engine));
+            QueryViewerComponent.engineReloads.set(engine, reload);
+        }
+        try {
+            await reload;
+        } catch (error) {
+            LogError(`Query viewer: could not reload the queries: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) ?? null;
+    }
+
     private async onQueryIdChanged(): Promise<void> {
         // Reset state
         this.QueryInfo = null;
@@ -329,13 +349,20 @@ export class QueryViewerComponent extends BaseAngularComponent implements OnInit
 
         // Load query info from metadata, through the passed-in provider when there is one
         const queryId = this._queryId;
-        const awaitedProviderEngine = Boolean(this.Provider);
+        let awaitedEngine = Boolean(this.Provider);
         const engine = this.Provider ? await this.loadProviderQueryEngine(this.Provider) : QueryEngine.Instance;
         if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
             return; // a newer QueryId arrived while the provider's engine loaded; that run takes over
         }
-        const foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
-        if (awaitedProviderEngine) {
+        let foundQuery = engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) || null;
+        if (!foundQuery) {
+            awaitedEngine = true;
+            foundQuery = await this.findQueryAfterReload(engine, queryId);
+            if (this.destroyed || !UUIDsEqual(queryId, this._queryId)) {
+                return;
+            }
+        }
+        if (awaitedEngine) {
             this.runInZoneAndMarkForCheck(() => {
                 this.QueryInfo = foundQuery;
                 if (!this.QueryInfo) {

@@ -7,11 +7,39 @@ export const SVG_IMAGE_ARTIFACT_TYPE_ID = '21f6fcaa-1179-40f7-8f09-5044e645e9b4'
 /** Artifact type ID for interactive Apache ECharts Chart artifacts rendered by `EChartsArtifactViewerPlugin`. */
 export const CHART_ARTIFACT_TYPE_ID = 'c4a7e1b2-8d3f-4a9e-b12c-6f8e3d9a0c11';
 
+/** The series types ECharts draws. A payload's `series` is a chart only when each entry has one of these types. */
+const ECHARTS_SERIES_TYPES: ReadonlySet<string> = new Set([
+    'bar', 'boxplot', 'candlestick', 'chord', 'custom', 'effectScatter', 'funnel', 'gauge', 'graph', 'heatmap', 'line', 'lines',
+    'map', 'parallel', 'pictorialBar', 'pie', 'radar', 'sankey', 'scatter', 'sunburst', 'themeRiver', 'tree', 'treemap',
+]);
+
+/** Payload keys that only label a chart. Text under any other key is content of its own. */
+const CHART_LABEL_KEYS: ReadonlySet<string> = new Set(['engine', 'title', 'name', 'subtitle', 'description']);
+
 /** Max recursion depth when locating an ECharts spec inside a nested agent payload object. */
 const MAX_CHART_WALK_DEPTH = 3;
 
 /** Max recursion depth when locating raw SVG markup inside a nested agent payload object or array. */
 const MAX_SVG_WALK_DEPTH = 4;
+
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+    return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/** True for an ECharts option: `series` is one series object or a non-empty list of them, each with a known chart type. */
+function isEChartsOption(v: unknown): v is Record<string, unknown> {
+    if (!isPlainObj(v)) return false;
+    const series = Array.isArray(v.series) ? v.series : [v.series];
+    return series.length > 0 && series.every((s) => isPlainObj(s) && typeof s.type === 'string' && ECHARTS_SERIES_TYPES.has(s.type));
+}
+
+/** True when `node` holds the chart `option` and nothing else apart from its labels. */
+function holdsOnlyChart(node: Record<string, unknown>, option: unknown): boolean {
+    if (node === option) return true;
+    return Object.entries(node).every(([key, value]) =>
+        value == null || CHART_LABEL_KEYS.has(key) || (isPlainObj(value) && holdsOnlyChart(value, option))
+    );
+}
 
 /**
  * Extracts a canonical interactive ECharts chart spec (`{ engine: 'echarts', title?, option }`)
@@ -19,12 +47,6 @@ const MAX_SVG_WALK_DEPTH = 4;
  * or nested objects up to `MAX_CHART_WALK_DEPTH`).
  */
 export function ExtractPayloadEChartsSpec(payload: unknown): Record<string, unknown> | null {
-    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
-        typeof v === 'object' && v !== null && !Array.isArray(v);
-
-    const isOptionObj = (v: unknown): v is Record<string, unknown> =>
-        isPlainObj(v) && 'series' in v && v.series != null;
-
     const wrapSpec = (option: Record<string, unknown>, title?: unknown): Record<string, unknown> => {
         const optionTitle = isPlainObj(option.title)
             ? option.title.text
@@ -45,22 +67,22 @@ export function ExtractPayloadEChartsSpec(payload: unknown): Record<string, unkn
     };
 
     const matchObject = (obj: Record<string, unknown>): Record<string, unknown> | null => {
-        if (obj.engine === 'echarts' && isOptionObj(obj.option)) {
+        if (obj.engine === 'echarts' && isEChartsOption(obj.option)) {
             return wrapSpec(obj.option, obj.title);
         }
-        if (isPlainObj(obj.chart) && isOptionObj(obj.chart.option)) {
+        if (isPlainObj(obj.chart) && isEChartsOption(obj.chart.option)) {
             return wrapSpec(obj.chart.option, obj.chart.title ?? obj.title);
         }
-        if (isOptionObj(obj.echartsOption)) {
+        if (isEChartsOption(obj.echartsOption)) {
             return wrapSpec(obj.echartsOption, obj.title);
         }
-        if (isOptionObj(obj.chartOption)) {
+        if (isEChartsOption(obj.chartOption)) {
             return wrapSpec(obj.chartOption, obj.title);
         }
-        if (isOptionObj(obj.option)) {
+        if (isEChartsOption(obj.option)) {
             return wrapSpec(obj.option, obj.title);
         }
-        if (isOptionObj(obj)) {
+        if (isEChartsOption(obj)) {
             return wrapSpec(obj, isPlainObj(obj.title) ? obj.title.text : obj.title);
         }
         return null;
@@ -190,9 +212,23 @@ export function SerializePayloadForArtifactType(
 }
 
 /**
+ * True when the payload is stored as a Chart, which keeps the chart and drops the rest of the payload.
+ * A chart stands in for an SVG Image default, whose viewer cannot show a payload without SVG. Any other
+ * default keeps its type, and without a default the chart must be all the payload holds.
+ */
+function isStoredAsChart(payloadObj: Record<string, unknown>, agentDefaultTypeId: string | undefined, hasReportHtml: boolean): boolean {
+    if (hasReportHtml || ExtractPayloadSvg(payloadObj) !== null) return false;
+    const spec = ExtractPayloadEChartsSpec(payloadObj);
+    if (!spec) return false;
+    return agentDefaultTypeId
+        ? UUIDsEqual(agentDefaultTypeId, SVG_IMAGE_ARTIFACT_TYPE_ID)
+        : holdsOnlyChart(payloadObj, spec.option);
+}
+
+/**
  * Resolves the target artifact type ID for a newly created payload artifact, prioritizing
- * explicit payload type, interactive ECharts detection, agent default, research report HTML,
- * raw SVG detection, and finally JSON fallback.
+ * explicit payload type, an interactive chart (see isStoredAsChart), agent default, research
+ * report HTML, raw SVG detection, and finally JSON fallback.
  */
 export function ResolvePayloadArtifactTypeID(
     payloadObj: Record<string, unknown>,
@@ -203,9 +239,8 @@ export function ResolvePayloadArtifactTypeID(
     jsonTypeId: string
 ): string {
     const hasInfographicSvg = ExtractPayloadSvg(payloadObj) !== null;
-    const hasInteractiveChart = !hasInfographicSvg && ExtractPayloadEChartsSpec(payloadObj) !== null;
     return explicitTypeId
-        || (hasInteractiveChart ? CHART_ARTIFACT_TYPE_ID : undefined)
+        || (isStoredAsChart(payloadObj, agentDefaultTypeId, hasReportHtml) ? CHART_ARTIFACT_TYPE_ID : undefined)
         || agentDefaultTypeId
         || (hasReportHtml
             ? researchContentTypeId

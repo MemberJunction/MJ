@@ -17,6 +17,81 @@ const SAMPLE_SPEC = JSON.stringify({
     },
 });
 
+const TOKENS = {
+    textPrimary: '#f8fafc',
+    textSecondary: '#94a3b8',
+    borderDefault: '#334155',
+    borderSubtle: '#1e293b',
+    surfaceElevated: '#0f172a',
+};
+
+/** The themed option of a chart spec that came from stored JSON. */
+function themed(option: Record<string, unknown>): Record<string, unknown> {
+    return ApplyThemeToEChartsOption(option as Parameters<typeof ApplyThemeToEChartsOption>[0], TOKENS) as Record<string, unknown>;
+}
+
+describe('stored chart options run no script', () => {
+    it('draws every tooltip as text, never as HTML', () => {
+        const html = '<img src=x onerror="alert(1)">Sales<br/>{c}';
+        const option = themed({
+            tooltip: { renderMode: 'html', formatter: html },
+            series: [{ type: 'bar', tooltip: { formatter: html }, data: [{ value: 1, tooltip: { formatter: html } }] }],
+        });
+        const series = (option['series'] as Record<string, unknown>[])[0];
+        const item = (series['data'] as Record<string, unknown>[])[0];
+
+        for (const owner of [option, series, item]) {
+            expect(owner['tooltip']).toMatchObject({ renderMode: 'richText', formatter: 'Sales\n{c}' });
+        }
+    });
+
+    it('draws the tooltips of timeline and media options as text', () => {
+        const option = themed({
+            baseOption: { tooltip: { formatter: '<b>a</b>' }, series: [{ type: 'bar', data: [1] }] },
+            options: [{ tooltip: [{ formatter: '<b>b</b>' }] }],
+            media: [{ option: { tooltip: { formatter: '<b>c</b>' } } }],
+        });
+
+        expect(option['baseOption']).toMatchObject({ tooltip: { renderMode: 'richText', formatter: 'a' } });
+        expect(option['options']).toMatchObject([{ tooltip: [{ renderMode: 'richText', formatter: 'b' }] }]);
+        expect(option['media']).toMatchObject([{ option: { tooltip: { renderMode: 'richText', formatter: 'c' } } }]);
+    });
+
+    it('keeps web links and drops links with another scheme', () => {
+        const option = themed({
+            title: { text: 'Sales', link: 'java\tscript:alert(1)', sublink: 'https://example.com/sales' },
+            series: [{ type: 'treemap', data: [{ name: 'A', value: 1, link: 'javascript:alert(1)', children: [{ name: 'B', value: 1, link: 'data:text/html,x' }] }] }],
+        });
+        const node = ((option['series'] as Record<string, unknown>[])[0]['data'] as Record<string, unknown>[])[0];
+
+        expect(option['title']).not.toHaveProperty('link');
+        expect(option['title']).toHaveProperty('sublink', 'https://example.com/sales');
+        expect(node).not.toHaveProperty('link');
+        expect((node['children'] as object[])[0]).not.toHaveProperty('link');
+    });
+
+    it('drops a link given as a list, and keeps the axis pointer links', () => {
+        const axisLinks = [{ xAxisIndex: 'all' }];
+        const option = themed({
+            title: { text: 'Sales', link: ['javascript:alert(1)'] },
+            axisPointer: { link: axisLinks },
+            series: [{ type: 'bar', data: [1] }],
+        });
+
+        expect(option['title']).not.toHaveProperty('link');
+        expect(option['axisPointer']).toEqual({ link: axisLinks });
+    });
+
+    it('drops the toolbox texts that ECharts writes as HTML', () => {
+        const option = themed({
+            toolbox: { feature: { dataView: { show: true, title: '<img src=x onerror=alert(1)>', lang: ['<img src=x onerror=alert(1)>'] } } },
+            series: [{ type: 'bar', data: [1] }],
+        });
+
+        expect(option['toolbox']).toEqual({ feature: { dataView: { show: true } } });
+    });
+});
+
 describe('EChartsArtifactViewerComponent (DOM)', () => {
     it('extracts ECharts options from canonical, wrapped, and raw option JSON payloads', () => {
         expect(ExtractEChartsOptionFromContent(SAMPLE_SPEC)).toHaveProperty('series');

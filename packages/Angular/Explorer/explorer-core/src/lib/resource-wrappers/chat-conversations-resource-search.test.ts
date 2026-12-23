@@ -286,4 +286,21 @@ describe('ChatConversationsResource.handleActionableCommand (open:resource)', ()
     expect(refreshDashboardEngine).toHaveBeenCalledTimes(1);
     expect(openDashboard).toHaveBeenCalledWith(dashboardId, 'Open "MJ: Actions & Entities Explorer" Dashboard');
   });
+
+  it('leaves a Dashboard command that another surface already opened', async () => {
+    const h = createHarness();
+    const openDashboard = vi.fn(async () => undefined);
+    (h.resource as unknown as Record<string, unknown>)['openDashboardAfterRefresh'] = openDashboard;
+    const handle = (h.resource as unknown as {
+      handleActionableCommand: (req: { command: Record<string, unknown>; Handled?: boolean }) => void;
+    }).handleActionableCommand.bind(h.resource);
+
+    handle({
+      command: { type: 'open:resource', label: 'Open', resourceType: 'Dashboard', resourceId: '313DEFC7-C420-428B-9FE5-FA21918C57CF' },
+      Handled: true,
+    });
+    await settle();
+
+    expect(openDashboard).not.toHaveBeenCalled();
+  });
 });
