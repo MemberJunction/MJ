@@ -434,13 +434,23 @@ Key contracts:
   metadata directories without mutating the host bind mount).
 - **Topological-level parallelism (`Levels`)**: `mj test estate-certify` discovers BizApp dependencies
   from each repo's `mj-app.json` object map (`Object.keys(manifest.dependencies ?? {})`) via
-  `--repos-dir` (or reads `--dag-config`) and groups layers into strict topological levels (`Levels`
-  in both the `--dry-run` plan and `release-cert-receipt.json`): Level 0 (`core-mj`), Level 1
-  zero-BizApp-dep apps (e.g. `mj-bizapps-common`, `mj-bizapps-sonar`), and Levels 2..N whose upstream
-  dependencies are all satisfied. Independent apps within the same level execute concurrently up to
-  `--concurrency <N>` (default `4`). A strict level barrier composes and persists the upstream
-  `world-manifest.json` after every level completes so downstream levels always receive all upstream
-  hardcoded PK UUIDs before starting.
+  `--repos-dir` (combinable with `--layer-overrides` JSON or an optional `certification` block in
+  `mj-app.json`, or supplied directly via `--dag-config`) and groups layers into strict topological
+  levels (`Levels` in both the `--dry-run` plan and `release-cert-receipt.json`): Level 0 (`core-mj`),
+  Level 1 zero-BizApp-dep apps (e.g. `mj-bizapps-common`, `mj-bizapps-sonar`), and Levels 2..N whose
+  upstream dependencies are all satisfied. Each discovered layer carries its `RepoDir` as step `cwd`
+  and resolves its own git `HEAD` commit SHA and `LastEdgeTag` change detection in that repository.
+  Independent apps within the same level execute concurrently up to `--concurrency <N>` (default `4`),
+  subject to resource isolation: `ui-regression` steps are always serialized across layers (because
+  `docker/regression/docker-compose.test.yml` uses fixed project `mj-regression` and host ports
+  `11433`, `14000`, `4200`), and DB-mutating steps (`world-seed`, `integration-tests`, `benchmark`)
+  serialize per `(DB_PLATFORM, host, port, DB_DATABASE)` target (running truly in parallel when each
+  concurrent layer is configured with its own `DbDatabase` / `DB_DATABASE`). A strict level barrier
+  composes and persists the upstream `world-manifest.json` after every passing level (using a
+  run-scoped temp file when `--manifest-out` is omitted), deletes any stale `--manifest-out` at the
+  start of a live run, and composes each downstream layer's own manifest with upstream into a
+  per-layer file so every step receives both upstream and own keys via `WORLD_MANIFEST_PATH`. Any
+  failed, skipped, or zero-step layer fails the run and skips all downstream levels.
 - **Test retirement status (`CK_Test_Status`)**: The SQL Server and PostgreSQL `CK_Test_Status`
   constraint allows only `('Pending', 'Active', 'Disabled')` — `'Deprecated'` is rejected by
   existing databases. To retire a test without a breaking schema migration or deleting/reusing its

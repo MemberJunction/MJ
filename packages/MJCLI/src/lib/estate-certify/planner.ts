@@ -261,6 +261,7 @@ function buildLayerSteps(
   const timeoutMs = layer.StepTimeoutMs ?? defaultStepTimeoutMs ?? DEFAULT_STEP_TIMEOUT_MS;
   const configuredKillGraceMs = layer.KillGraceMs ?? defaultKillGraceMs;
   const killGraceField = configuredKillGraceMs !== undefined ? { KillGraceMs: configuredKillGraceMs } : {};
+  const cwdField = layer.RepoDir ? { Cwd: layer.RepoDir } : {};
   const manifestEnv: Record<string, string> = layer.WorldManifestPath
     ? {
         WORLD_MANIFEST_PATH: layer.WorldManifestPath,
@@ -272,6 +273,7 @@ function buildLayerSteps(
     MJ_IT_NO_TEARDOWN: '1',
     MJ_ESTATE_LAYER: layer.AppSlug,
     MJ_ESTATE_TIER: tier,
+    ...(layer.DbDatabase ? { DB_DATABASE: layer.DbDatabase } : {}),
     ...manifestEnv,
   };
   const steps: EstatePlannedStep[] = [];
@@ -300,6 +302,7 @@ function buildLayerSteps(
         Args: seedArgs,
         TimeoutMs: timeoutMs,
         ...killGraceField,
+        ...cwdField,
         CommandPreview: formatCommandPreview('node', seedArgs),
         Env: dialectEnv,
       });
@@ -319,6 +322,7 @@ function buildLayerSteps(
         Args: suiteArgs,
         TimeoutMs: timeoutMs,
         ...killGraceField,
+        ...cwdField,
         CommandPreview: formatCommandPreview('mj', suiteArgs),
         Env: { ...dialectEnv, MJ_INTEGRATION_TEST: '1' },
       });
@@ -336,6 +340,7 @@ function buildLayerSteps(
         Repetitions: benchConfig.RunsPerTier,
         TimeoutMs: timeoutMs,
         ...killGraceField,
+        ...cwdField,
         CommandPreview: formatCommandPreview('mj', benchArgs),
         Env: {
           ...dialectEnv,
@@ -371,6 +376,7 @@ function buildLayerSteps(
       TimeoutMs: timeoutMs,
       KillGraceMs:
         layer.KillGraceMs ?? Math.max(defaultKillGraceMs ?? 0, DEFAULT_COMPOSE_KILL_GRACE_MS),
+      ...cwdField,
       CommandPreview: formatCommandPreview('mj', regressionArgs),
       Env: regressionEnv,
     });
@@ -435,6 +441,22 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
     const hasChanges = input.HasNewCommitsResolver
       ? input.HasNewCommitsResolver(layer)
       : (layer.HasNewCommitsSincePriorEdge ?? true);
+    const steps = buildLayerSteps(
+      layer,
+      input.Dialects,
+      benchConfig,
+      input.Tier,
+      input.Dag.DialectEnv,
+      input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
+      input.Dag.DefaultKillGraceMs,
+    );
+    if (steps.length === 0) {
+      throw new Error(
+        `Estate DAG layer '${layer.AppSlug}' planned zero executable steps. ` +
+        `Declare SuiteNames, WorldSeedScript, BenchmarkSuiteName (with --bench), or RegressionSuiteName ` +
+        `(via mj-app.json certification, --dag-config, or --layer-overrides).`,
+      );
+    }
     return {
       AppSlug: layer.AppSlug,
       Layer: levelIndex,
@@ -448,15 +470,8 @@ export function BuildEstateCertPlan(input: BuildEstateCertPlanInput): EstateCert
       BenchConfig: { ...benchConfig },
       UiRegressionEnabled: Boolean(layer.RegressionSuiteName),
       WorldManifestPath: layer.WorldManifestPath,
-      Steps: buildLayerSteps(
-        layer,
-        input.Dialects,
-        benchConfig,
-        input.Tier,
-        input.Dag.DialectEnv,
-        input.StepTimeoutMs ?? input.Dag.DefaultStepTimeoutMs,
-        input.Dag.DefaultKillGraceMs,
-      ),
+      ...(layer.RepoDir ? { RepoDir: layer.RepoDir } : {}),
+      Steps: steps,
     };
   };
 

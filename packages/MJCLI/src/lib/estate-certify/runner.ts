@@ -7,8 +7,10 @@
  */
 
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, dirname, posix as posixPath, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, posix as posixPath, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Writable } from 'node:stream';
 import {
@@ -370,7 +372,7 @@ export function CreateDefaultEstateStepRunner(
         command,
         args,
         env,
-        options.Cwd,
+        step.Cwd ?? options.Cwd,
         step.TimeoutMs,
         stdoutTarget,
         stderrTarget,
@@ -519,14 +521,75 @@ async function runWithConcurrency<T, R>(
   return results;
 }
 
-function attachUpstreamManifestEnv(
+class AsyncMutex {
+  private tail: Promise<void> = Promise.resolve();
+
+  public async Run<T>(fn: () => Promise<T>): Promise<T> {
+    const previous = this.tail;
+    let release!: () => void;
+    this.tail = new Promise<void>((res) => {
+      release = res;
+    });
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+}
+
+interface ResourceLocks {
+  UiRegression: AsyncMutex;
+  DbByKey: Map<string, AsyncMutex>;
+}
+
+function createResourceLocks(): ResourceLocks {
+  return {
+    UiRegression: new AsyncMutex(),
+    DbByKey: new Map<string, AsyncMutex>(),
+  };
+}
+
+function resolveDbLockKey(step: EstatePlannedStep): string {
+  const host = step.Env.DB_HOST ?? step.Env.PG_HOST ?? 'default-host';
+  const port = step.Env.DB_PORT ?? step.Env.PG_PORT ?? 'default-port';
+  const dbName = step.Env.DB_DATABASE ?? step.Env.PG_DATABASE ?? 'default-db';
+  const platform = step.Env.DB_PLATFORM ?? step.Dialect ?? 'default-platform';
+  return `${platform}|${host}|${port}|${dbName}`;
+}
+
+function runWithResourceLock<T>(
   step: EstatePlannedStep,
-  upstreamManifestPath: string | undefined,
+  locks: ResourceLocks,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (step.Kind === 'ui-regression') {
+    // docker/regression/docker-compose.test.yml uses fixed project `mj-regression` and host ports 11433/14000/4200
+    return locks.UiRegression.Run(fn);
+  }
+  const dbKey = resolveDbLockKey(step);
+  let mutex = locks.DbByKey.get(dbKey);
+  if (!mutex) {
+    mutex = new AsyncMutex();
+    locks.DbByKey.set(dbKey, mutex);
+  }
+  // Concurrent layers sharing one database serialize; layers with distinct DB_DATABASE targets run in parallel
+  return mutex.Run(fn);
+}
+
+function sanitizeSlugForPath(appSlug: string): string {
+  return appSlug.replace(/[^a-zA-Z0-9._-]+/g, '_');
+}
+
+function attachManifestFileEnv(
+  step: EstatePlannedStep,
+  manifestFilePath: string | undefined,
 ): EstatePlannedStep {
-  if (!upstreamManifestPath) {
+  if (!manifestFilePath) {
     return step;
   }
-  const resolved = resolve(upstreamManifestPath);
+  const resolved = resolve(manifestFilePath);
   const nextEnv: Record<string, string> = {
     ...step.Env,
     WORLD_MANIFEST_PATH: resolved,
@@ -542,18 +605,44 @@ function attachUpstreamManifestEnv(
   };
 }
 
+async function prepareLayerManifestFile(
+  layer: EstatePlannedLayer,
+  runTempDir: string,
+  upstreamManifest: WorldManifest | undefined,
+  upstreamManifestPath: string | undefined,
+  layerManifestPaths: Readonly<Record<string, string>> | undefined,
+): Promise<string | undefined> {
+  const ownManifestPath = layerManifestPaths?.[layer.AppSlug] ?? layer.WorldManifestPath;
+  const hasOwnFile = ownManifestPath !== undefined && existsSync(ownManifestPath);
+  if (!hasOwnFile) {
+    return upstreamManifestPath;
+  }
+  const ownManifest = await LoadWorldManifestFile(ownManifestPath);
+  const composed = upstreamManifest
+    ? ComposeWorldManifests([upstreamManifest, ownManifest])
+    : ownManifest;
+  const perLayerFile = join(runTempDir, 'layers', sanitizeSlugForPath(layer.AppSlug), 'world-manifest.json');
+  await WriteWorldManifestFile(perLayerFile, composed);
+  return perLayerFile;
+}
+
 async function executeSingleLayer(
   layer: EstatePlannedLayer,
   levelIndex: number,
   concurrency: number,
+  runTempDir: string | undefined,
   upstreamManifest: WorldManifest | undefined,
   upstreamManifestPath: string | undefined,
   priorFailed: boolean,
+  locks: ResourceLocks,
   options: ExecuteEstateCertPlanOptions,
-): Promise<{ Receipt: EstateLayerReceipt; Passed: boolean; Failed: boolean }> {
+): Promise<{ Receipt: EstateLayerReceipt; Passed: boolean; Failed: boolean; ManifestError?: string }> {
   const stepResults: EstateStepResult[] = [];
   let layerFailed = false;
   let layerPassed = layer.Steps.length > 0;
+  let manifestError: string | undefined;
+  let layerManifestFilePath = upstreamManifestPath;
+  let layerManifestPrepared = false;
   const context: EstateStepExecutionContext = {
     LevelIndex: levelIndex,
     Concurrency: concurrency,
@@ -594,14 +683,43 @@ async function executeSingleLayer(
         Dialect: step.Dialect,
         Status: 'skipped',
         DurationMs: 0,
-        ErrorMessage: 'Skipped due to earlier failure',
+        ErrorMessage: manifestError ?? 'Skipped due to earlier failure',
       });
       continue;
     }
 
+    if (runTempDir && !layerManifestPrepared) {
+      try {
+        layerManifestFilePath = await prepareLayerManifestFile(
+          layer,
+          runTempDir,
+          upstreamManifest,
+          upstreamManifestPath,
+          options.LayerManifestPaths,
+        );
+        layerManifestPrepared = true;
+      } catch (error) {
+        manifestError = error instanceof Error ? error.message : String(error);
+        layerFailed = true;
+        layerPassed = false;
+        stepResults.push({
+          StepId: step.StepId,
+          Kind: step.Kind,
+          Dialect: step.Dialect,
+          Status: 'failed',
+          DurationMs: 0,
+          ErrorMessage: manifestError,
+        });
+        continue;
+      }
+    }
+
     try {
-      const preparedStep = attachUpstreamManifestEnv(step, upstreamManifestPath);
-      const res = await options.StepRunner(preparedStep, context);
+      const preparedStep = attachManifestFileEnv(step, layerManifestFilePath);
+      const stepRunner = options.StepRunner;
+      const res = await runWithResourceLock(preparedStep, locks, () =>
+        stepRunner(preparedStep, context),
+      );
       stepResults.push({
         StepId: step.StepId,
         Kind: step.Kind,
@@ -615,6 +733,9 @@ async function executeSingleLayer(
         if (res.Status === 'failed') {
           layerFailed = true;
         }
+      } else if (step.Kind === 'world-seed') {
+        // Re-compose per-layer manifest before subsequent steps so newly seeded keys are visible
+        layerManifestPrepared = false;
       }
     } catch (error) {
       layerFailed = true;
@@ -643,6 +764,7 @@ async function executeSingleLayer(
     },
     Passed: options.DryRun ? true : layerPassed && !layerFailed,
     Failed: layerFailed,
+    ...(manifestError ? { ManifestError: manifestError } : {}),
   };
 }
 
@@ -651,7 +773,7 @@ async function composeLevelManifestBarrier(
   levelLayers: readonly EstatePlannedLayer[],
   upstreamManifest: WorldManifest | undefined,
   layerManifestPaths: Readonly<Record<string, string>> | undefined,
-  manifestOutPath: string | undefined,
+  manifestOutPath: string,
 ): Promise<WorldManifest> {
   const manifests: WorldManifest[] = upstreamManifest ? [upstreamManifest] : [];
   for (const layer of levelLayers) {
@@ -659,9 +781,7 @@ async function composeLevelManifestBarrier(
     manifests.push(manifestPath ? await LoadWorldManifestFile(manifestPath) : buildEmptyLayerManifest(plan, layer));
   }
   const composed = ComposeWorldManifests(manifests);
-  if (manifestOutPath) {
-    await WriteWorldManifestFile(manifestOutPath, composed);
-  }
+  await WriteWorldManifestFile(manifestOutPath, composed);
   return composed;
 }
 
@@ -669,13 +789,23 @@ async function composeLevelManifestBarrier(
  * Executes an {@link EstateCertPlan} by true topological level with bounded parallelism
  * (`Promise.all` up to `Concurrency` within each level) and strict level barriers.
  *
- * After every live level completes, its emitted `world-manifest.json` files are validated and
- * composed into the running upstream manifest before the next downstream level starts, so every
- * downstream app receives all upstream hardcoded PK UUIDs via `WORLD_MANIFEST_PATH` and runner context.
+ * Resource isolation invariant:
+ * - `ui-regression` steps are always serialized across layers because
+ *   `docker/regression/docker-compose.test.yml` uses the fixed project name `mj-regression`
+ *   and fixed host ports `11433`, `14000`, and `4200`.
+ * - DB-mutating steps (`world-seed`, `integration-tests`, `benchmark`) serialize per
+ *   `(DB_PLATFORM, host, port, DB_DATABASE)` target; concurrent same-level layers execute in
+ *   parallel when configured with distinct `DbDatabase` / `DB_DATABASE` targets.
+ *
+ * Manifest invariant:
+ * - Always writes the composed upstream manifest to a real file (using a run-scoped temp path
+ *   when `ManifestOutPath` is omitted), deletes any pre-existing `ManifestOutPath` at the start
+ *   of a live run, and composes each layer's own manifest with upstream into a per-layer file
+ *   so downstream steps always receive both upstream and own keys via `WORLD_MANIFEST_PATH`.
  *
  * Certification invariant: `OverallStatus` is `'passed'` ONLY when every planned layer and step
- * actually executed and returned `'passed'`. A missing `StepRunner` or any `'skipped'` step in
- * non-dry-run mode produces `OverallStatus: 'failed'`.
+ * actually executed and returned `'passed'`. Any `'skipped'` step or zero-step layer in
+ * non-dry-run mode marks the run `'failed'` and skips all downstream levels.
  */
 export async function ExecuteEstateCertPlan(
   plan: EstateCertPlan,
@@ -692,58 +822,79 @@ export async function ExecuteEstateCertPlan(
   let manifestError: string | undefined;
   let composedUpstreamManifest: WorldManifest | undefined;
   let upstreamManifestPath: string | undefined;
+  let runTempDir: string | undefined;
+  const locks = createResourceLocks();
 
-  for (let levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
-    const levelLayers = levels[levelIndex];
-    const outcomes = await runWithConcurrency(levelLayers, concurrency, (layer) =>
-      executeSingleLayer(
-        layer,
-        levelIndex,
-        concurrency,
-        composedUpstreamManifest,
-        upstreamManifestPath,
-        failed,
-        options,
-      ),
-    );
+  if (!options.DryRun && options.ManifestOutPath) {
+    // Clear any stale manifest from an earlier run so a failed run never leaves stale UUIDs behind
+    await rm(options.ManifestOutPath, { force: true });
+  }
 
-    let levelFailed = false;
-    let levelPassed = true;
-    for (const outcome of outcomes) {
-      layerReceipts.push(outcome.Receipt);
-      if (outcome.Failed) {
-        levelFailed = true;
-      }
-      if (!outcome.Passed) {
-        levelPassed = false;
-      }
+  try {
+    if (!options.DryRun) {
+      runTempDir = await mkdtemp(join(tmpdir(), 'mj-estate-manifest-'));
     }
+    const effectiveManifestOutPath = options.ManifestOutPath ?? (runTempDir ? join(runTempDir, 'world-manifest.json') : undefined);
 
-    if (levelFailed) {
-      failed = true;
-    }
-    if (!levelPassed) {
-      allStepsPassed = false;
-    }
-
-    // Strict level barrier: compose and persist upstream WorldManifest BEFORE starting downstream level
-    if (!options.DryRun && !failed && levelPassed) {
-      try {
-        composedUpstreamManifest = await composeLevelManifestBarrier(
-          plan,
-          levelLayers,
+    for (let levelIndex = 0; levelIndex < levels.length; levelIndex += 1) {
+      const levelLayers = levels[levelIndex];
+      const outcomes = await runWithConcurrency(levelLayers, concurrency, (layer) =>
+        executeSingleLayer(
+          layer,
+          levelIndex,
+          concurrency,
+          runTempDir,
           composedUpstreamManifest,
-          options.LayerManifestPaths,
-          options.ManifestOutPath,
-        );
-        if (options.ManifestOutPath) {
-          upstreamManifestPath = options.ManifestOutPath;
+          upstreamManifestPath,
+          failed,
+          locks,
+          options,
+        ),
+      );
+
+      let levelFailed = false;
+      let levelPassed = true;
+      for (const outcome of outcomes) {
+        layerReceipts.push(outcome.Receipt);
+        if (outcome.ManifestError && !manifestError) {
+          manifestError = outcome.ManifestError;
         }
-      } catch (error) {
-        manifestError = error instanceof Error ? error.message : String(error);
+        if (outcome.Failed) {
+          levelFailed = true;
+        }
+        if (!outcome.Passed) {
+          levelPassed = false;
+        }
+      }
+
+      if (levelFailed || (!options.DryRun && !levelPassed)) {
         failed = true;
+      }
+      if (!levelPassed) {
         allStepsPassed = false;
       }
+
+      // Strict level barrier: compose and persist upstream WorldManifest BEFORE starting downstream level
+      if (!options.DryRun && !failed && levelPassed && effectiveManifestOutPath) {
+        try {
+          composedUpstreamManifest = await composeLevelManifestBarrier(
+            plan,
+            levelLayers,
+            composedUpstreamManifest,
+            options.LayerManifestPaths,
+            effectiveManifestOutPath,
+          );
+          upstreamManifestPath = effectiveManifestOutPath;
+        } catch (error) {
+          manifestError = error instanceof Error ? error.message : String(error);
+          failed = true;
+          allStepsPassed = false;
+        }
+      }
+    }
+  } finally {
+    if (runTempDir) {
+      await rm(runTempDir, { recursive: true, force: true });
     }
   }
 
@@ -757,6 +908,13 @@ export async function ExecuteEstateCertPlan(
       await WriteWorldManifestFile(options.ManifestOutPath, manifest);
     } catch (error) {
       manifestError = error instanceof Error ? error.message : String(error);
+      overallStatus = 'failed';
+    }
+  } else if (!options.DryRun && options.ManifestOutPath && composedUpstreamManifest) {
+    try {
+      await WriteWorldManifestFile(options.ManifestOutPath, composedUpstreamManifest);
+    } catch (error) {
+      manifestError = manifestError ?? (error instanceof Error ? error.message : String(error));
       overallStatus = 'failed';
     }
   }

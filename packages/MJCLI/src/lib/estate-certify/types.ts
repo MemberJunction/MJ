@@ -25,6 +25,10 @@ export interface EstateLayerConfig {
   DependsOn: string[];
   /** Optional git repository identifier. */
   Repo?: string;
+  /** Optional absolute path to the cloned repository directory (used as step cwd and per-repo git SHA/diff). */
+  RepoDir?: string;
+  /** Optional isolated database name (`DB_DATABASE`) enabling parallel DB-mutating steps across same-level layers. */
+  DbDatabase?: string;
   /** Optional git tag of the prior edge release for change detection. */
   LastEdgeTag?: string;
   /** Optional resolved commit SHA for this layer. */
@@ -86,6 +90,8 @@ export interface EstatePlannedStep {
   TimeoutMs?: number;
   /** Optional grace period in milliseconds between SIGTERM and SIGKILL on timeout or parent signal. */
   KillGraceMs?: number;
+  /** Optional per-step working directory (derived from the layer's `RepoDir` when present). */
+  Cwd?: string;
   CommandPreview: string;
   Env: Record<string, string>;
 }
@@ -105,6 +111,8 @@ export interface EstatePlannedLayer {
   UiRegressionEnabled: boolean;
   /** Optional per-layer `world-manifest.json` path to compose into the emitted manifest. */
   WorldManifestPath?: string;
+  /** Optional cloned repository directory for this layer. */
+  RepoDir?: string;
   Steps: EstatePlannedStep[];
 }
 

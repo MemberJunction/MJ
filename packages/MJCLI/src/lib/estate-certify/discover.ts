@@ -17,6 +17,28 @@ export interface OpenAppDependencyEntry {
   repository?: string; // case-violation-ok-legacy-back-compat: mirrors mj-app.json key on disk
 }
 
+/** Optional `certification` block parsed from an OpenApp's `mj-app.json`. */
+export interface OpenAppCertificationConfig {
+  /** Integration test suites executed for this OpenApp layer. */
+  SuiteNames?: string[];
+  /** Optional world-seeding script path (resolved relative to repo root). */
+  WorldSeedScript?: string;
+  /** Optional `world-manifest.json` path (resolved relative to repo root). */
+  WorldManifestPath?: string;
+  /** Optional benchmark suite name executed via `mj test benchmark --suite`. */
+  BenchmarkSuiteName?: string;
+  /** Optional UI regression suite name executed via `mj test regression up --suite`. */
+  RegressionSuiteName?: string;
+  /** Optional prior edge release tag for per-repo change detection. */
+  LastEdgeTag?: string;
+  /** Optional isolated database name (`DB_DATABASE`) enabling concurrent same-level DB execution. */
+  DbDatabase?: string;
+  /** Optional per-step timeout override in milliseconds. */
+  StepTimeoutMs?: number;
+  /** Optional per-step kill grace override in milliseconds. */
+  KillGraceMs?: number;
+}
+
 /** Raw subset of `mj-app.json` parsed by {@link DiscoverOpenAppDagFromRepos}. */
 export interface DiscoveredOpenAppManifest {
   /** Unique OpenApp slug declared in `mj-app.json` (`name`). */
@@ -27,6 +49,8 @@ export interface DiscoveredOpenAppManifest {
   Dependencies: string[];
   /** Absolute directory path of the cloned repository. */
   RepoDir?: string;
+  /** Optional certification configuration declared inside `mj-app.json`. */
+  Certification?: OpenAppCertificationConfig;
 }
 
 /** Options controlling {@link DiscoverOpenAppDagFromRepos}. */
@@ -50,6 +74,94 @@ const CORE_MJ_SLUG = 'core-mj';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseOptionalNonEmptyString(
+  obj: Record<string, unknown>,
+  key: string,
+  sourcePath: string,
+): string | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification.${key}' must be a non-empty string`);
+  }
+  return value.trim();
+}
+
+function parseOptionalPositiveNumber(
+  obj: Record<string, unknown>,
+  key: string,
+  sourcePath: string,
+): number | undefined {
+  const value = obj[key];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification.${key}' must be a positive number`);
+  }
+  return value;
+}
+
+function parseOptionalSuiteNames(
+  obj: Record<string, unknown>,
+  sourcePath: string,
+): string[] | undefined {
+  const value = obj.suiteNames;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string' && entry.trim().length > 0)) {
+    throw new Error(
+      `Invalid OpenApp manifest '${sourcePath}': 'certification.suiteNames' must be an array of non-empty strings`,
+    );
+  }
+  return value.map((entry) => (entry as string).trim());
+}
+
+function parseCertificationBlock(
+  raw: unknown,
+  sourcePath: string,
+): OpenAppCertificationConfig | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (!isPlainObject(raw)) {
+    throw new Error(`Invalid OpenApp manifest '${sourcePath}': 'certification' must be a JSON object`);
+  }
+  const suiteNames = parseOptionalSuiteNames(raw, sourcePath);
+  const worldSeedScript = parseOptionalNonEmptyString(raw, 'worldSeedScript', sourcePath);
+  const worldManifestPath = parseOptionalNonEmptyString(raw, 'worldManifestPath', sourcePath);
+  const benchmarkSuiteName = parseOptionalNonEmptyString(raw, 'benchmarkSuiteName', sourcePath);
+  const regressionSuiteName = parseOptionalNonEmptyString(raw, 'regressionSuiteName', sourcePath);
+  const lastEdgeTag = parseOptionalNonEmptyString(raw, 'lastEdgeTag', sourcePath);
+  const dbDatabase = parseOptionalNonEmptyString(raw, 'dbDatabase', sourcePath);
+  const stepTimeoutMs = parseOptionalPositiveNumber(raw, 'stepTimeoutMs', sourcePath);
+  const killGraceMs = parseOptionalPositiveNumber(raw, 'killGraceMs', sourcePath);
+  return {
+    ...(suiteNames ? { SuiteNames: suiteNames } : {}),
+    ...(worldSeedScript ? { WorldSeedScript: worldSeedScript } : {}),
+    ...(worldManifestPath ? { WorldManifestPath: worldManifestPath } : {}),
+    ...(benchmarkSuiteName ? { BenchmarkSuiteName: benchmarkSuiteName } : {}),
+    ...(regressionSuiteName ? { RegressionSuiteName: regressionSuiteName } : {}),
+    ...(lastEdgeTag ? { LastEdgeTag: lastEdgeTag } : {}),
+    ...(dbDatabase ? { DbDatabase: dbDatabase } : {}),
+    ...(stepTimeoutMs !== undefined ? { StepTimeoutMs: stepTimeoutMs } : {}),
+    ...(killGraceMs !== undefined ? { KillGraceMs: killGraceMs } : {}),
+  };
+}
+
+function resolvePathFromRepo(rawPath: string | undefined, repoDir: string | undefined): string | undefined {
+  if (!rawPath) {
+    return undefined;
+  }
+  if (repoDir && !path.isAbsolute(rawPath)) {
+    return path.resolve(repoDir, rawPath);
+  }
+  return rawPath;
 }
 
 /**
@@ -91,13 +203,40 @@ export function ParseOpenAppManifestJson(
   const repo = typeof parsed.repository === 'string' && parsed.repository.trim().length > 0
     ? parsed.repository.trim()
     : undefined;
+  const certification = parseCertificationBlock(parsed.certification, sourcePath);
 
   return {
     AppSlug: parsed.name.trim(),
     Repo: repo,
     Dependencies: dependencies,
-    RepoDir: repoDir,
+    RepoDir: repoDir ? path.resolve(repoDir) : undefined,
+    ...(certification ? { Certification: certification } : {}),
   };
+}
+
+/** Loads and validates a per-app {@link EstateLayerConfig} overrides JSON file (`AppSlug -> Partial<EstateLayerConfig>`). */
+export async function LoadEstateLayerOverrides(
+  filePath: string,
+): Promise<Record<string, Partial<EstateLayerConfig>>> {
+  const raw = await readFile(filePath, 'utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to parse layer overrides file '${filePath}': ${detail}`);
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`Invalid layer overrides file '${filePath}': expected a JSON object mapping AppSlug to layer overrides`);
+  }
+  const overrides: Record<string, Partial<EstateLayerConfig>> = {};
+  for (const [slug, entry] of Object.entries(parsed)) {
+    if (!isPlainObject(entry)) {
+      throw new Error(`Invalid layer overrides file '${filePath}': entry for '${slug}' must be a JSON object`);
+    }
+    overrides[slug] = entry as Partial<EstateLayerConfig>;
+  }
+  return overrides;
 }
 
 /**
@@ -136,14 +275,30 @@ export function BuildOpenAppDagFromManifests(
       : undefined;
     const defaultWorldManifestPath =
       worldManifestCandidate && existsSync(worldManifestCandidate) ? worldManifestCandidate : undefined;
+    const cert = manifest.Certification;
+    const resolvedWorldManifest =
+      resolvePathFromRepo(cert?.WorldManifestPath, manifest.RepoDir) ?? defaultWorldManifestPath;
+    const resolvedSeedScript = resolvePathFromRepo(cert?.WorldSeedScript, manifest.RepoDir);
+    const resolvedOverrideRepoDir = override?.RepoDir
+      ? path.resolve(override.RepoDir)
+      : (manifest.RepoDir ? path.resolve(manifest.RepoDir) : undefined);
 
     preliminary.push({
       AppSlug: manifest.AppSlug,
       Layer: 1,
       DependsOn: deps,
       ...(manifest.Repo ? { Repo: manifest.Repo } : {}),
-      ...(defaultWorldManifestPath ? { WorldManifestPath: defaultWorldManifestPath } : {}),
+      ...(cert?.SuiteNames ? { SuiteNames: [...cert.SuiteNames] } : {}),
+      ...(resolvedSeedScript ? { WorldSeedScript: resolvedSeedScript } : {}),
+      ...(cert?.BenchmarkSuiteName ? { BenchmarkSuiteName: cert.BenchmarkSuiteName } : {}),
+      ...(cert?.RegressionSuiteName ? { RegressionSuiteName: cert.RegressionSuiteName } : {}),
+      ...(cert?.LastEdgeTag ? { LastEdgeTag: cert.LastEdgeTag } : {}),
+      ...(cert?.DbDatabase ? { DbDatabase: cert.DbDatabase } : {}),
+      ...(cert?.StepTimeoutMs !== undefined ? { StepTimeoutMs: cert.StepTimeoutMs } : {}),
+      ...(cert?.KillGraceMs !== undefined ? { KillGraceMs: cert.KillGraceMs } : {}),
+      ...(resolvedWorldManifest ? { WorldManifestPath: resolvedWorldManifest } : {}),
       ...override,
+      ...(resolvedOverrideRepoDir ? { RepoDir: resolvedOverrideRepoDir } : {}),
       // Keep AppSlug consistent with manifest key even if override supplies partial metadata
       ...(override ? { AppSlug: manifest.AppSlug } : {}),
     });

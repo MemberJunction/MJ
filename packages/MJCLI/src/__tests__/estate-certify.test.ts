@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -22,6 +23,7 @@ import {
   DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
   GroupEstateLayersIntoLevels,
+  LoadEstateLayerOverrides,
   ParseConcurrency,
   ParseDialects,
   ParseOpenAppManifestJson,
@@ -1321,11 +1323,11 @@ describe('mj test estate-certify planner and runner', () => {
     const parallelDag: EstateDagConfig = {
       SchemaVersion: 1,
       Layers: [
-        { AppSlug: 'core-mj', Layer: 0, DependsOn: [], HasNewCommitsSincePriorEdge: true, SuiteNames: ['core-it'] },
-        { AppSlug: 'bizapps-common', Layer: 1, DependsOn: ['core-mj'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['common-it'] },
-        { AppSlug: 'bizapps-orders', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['orders-it'] },
-        { AppSlug: 'bizapps-billing', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['billing-it'] },
-        { AppSlug: 'bizapps-sales', Layer: 3, DependsOn: ['bizapps-orders', 'bizapps-billing'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['sales-it'] },
+        { AppSlug: 'core-mj', Layer: 0, DependsOn: [], HasNewCommitsSincePriorEdge: true, SuiteNames: ['core-it'], DbDatabase: 'mj_cert_core' },
+        { AppSlug: 'bizapps-common', Layer: 1, DependsOn: ['core-mj'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['common-it'], DbDatabase: 'mj_cert_common' },
+        { AppSlug: 'bizapps-orders', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['orders-it'], DbDatabase: 'mj_cert_orders' },
+        { AppSlug: 'bizapps-billing', Layer: 2, DependsOn: ['bizapps-common'], HasNewCommitsSincePriorEdge: false, SuiteNames: ['billing-it'], DbDatabase: 'mj_cert_billing' },
+        { AppSlug: 'bizapps-sales', Layer: 3, DependsOn: ['bizapps-orders', 'bizapps-billing'], HasNewCommitsSincePriorEdge: true, SuiteNames: ['sales-it'], DbDatabase: 'mj_cert_sales' },
       ],
     };
 
@@ -1571,5 +1573,525 @@ describe('mj test estate-certify planner and runner', () => {
     expect(output).not.toContain('top-secret');
     expect(output).not.toContain('tok-xyz');
     expect(output).toContain('[REDACTED]');
+  });
+
+  it('F-1: discovers runnable BizApp DAG with mj-app.json certification & --layer-overrides, per-repo Cwd/SHAs/change detection, and rejects zero-step layers', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-f1-'));
+    tempDirs.push(dir);
+    const reposRoot = join(dir, 'repos');
+    const alphaDir = join(reposRoot, 'mj-bizapps-alpha');
+    const betaDir = join(reposRoot, 'mj-bizapps-beta');
+    await mkdir(alphaDir, { recursive: true });
+    await mkdir(betaDir, { recursive: true });
+
+    const initRepo = (cwd: string, msg: string): string => {
+      execFileSync('git', ['init'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.email', 'test@mj.test'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd, stdio: 'ignore' });
+      execFileSync('git', ['commit', '--allow-empty', '-m', msg], { cwd, stdio: 'ignore' });
+      return execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    };
+
+    // alpha: unchanged since v1.0.0 tag
+    const alphaSha = initRepo(alphaDir, 'alpha base');
+    execFileSync('git', ['tag', 'v1.0.0'], { cwd: alphaDir, stdio: 'ignore' });
+
+    // beta: has new commit since v1.0.0 tag
+    initRepo(betaDir, 'beta base');
+    execFileSync('git', ['tag', 'v1.0.0'], { cwd: betaDir, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'beta feature'], { cwd: betaDir, stdio: 'ignore' });
+    const betaSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: betaDir, encoding: 'utf8' }).trim();
+    expect(alphaSha).not.toBe(betaSha);
+
+    // alpha declares certification inline in mj-app.json
+    await writeFile(
+      join(alphaDir, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-bizapps-alpha',
+        repository: 'https://github.com/MemberJunction/bizapps-alpha',
+        certification: {
+          suiteNames: ['alpha-it'],
+          worldSeedScript: './seed-alpha.mjs',
+          lastEdgeTag: 'v1.0.0',
+          dbDatabase: 'mj_cert_alpha',
+        },
+      }),
+      'utf8',
+    );
+    // beta omits certification in mj-app.json and relies on --layer-overrides
+    await writeFile(
+      join(betaDir, 'mj-app.json'),
+      JSON.stringify({
+        name: 'mj-bizapps-beta',
+        repository: 'https://github.com/MemberJunction/bizapps-beta',
+        dependencies: {
+          'mj-bizapps-alpha': { version: '>=1.0.0' },
+        },
+      }),
+      'utf8',
+    );
+    const overridesPath = join(dir, 'layer-overrides.json');
+    await writeFile(
+      overridesPath,
+      JSON.stringify({
+        'mj-bizapps-beta': {
+          SuiteNames: ['beta-it'],
+          LastEdgeTag: 'v1.0.0',
+          DbDatabase: 'mj_cert_beta',
+        },
+      }),
+      'utf8',
+    );
+    const loadedOverrides = await LoadEstateLayerOverrides(overridesPath);
+    expect(loadedOverrides['mj-bizapps-beta'].SuiteNames).toEqual(['beta-it']);
+
+    // Planner fails closed when a selected layer plans zero executable steps
+    expect(() =>
+      BuildEstateCertPlan({
+        Ref: 'HEAD',
+        GitSha: 'mj-root-sha',
+        Tier: 'edge',
+        Dialects: ['mssql'],
+        BenchEnabled: false,
+        Dag: {
+          SchemaVersion: 1,
+          Layers: [
+            { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+            { AppSlug: 'empty-app', Layer: 1, DependsOn: ['core-mj'] },
+          ],
+        },
+        GeneratedAt: '2026-12-22T12:00:00.000Z',
+      }),
+    ).toThrow(/empty-app.*zero executable steps/);
+
+    // Drive the full CLI command with --repos-dir + --layer-overrides
+    const seenSteps: Array<{ AppSlug: string; StepId: string; Cwd?: string }> = [];
+    const receiptPath = join(dir, 'f1-receipt.json');
+    const coreSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    class LiveDiscoveredCmd extends TestEstateCertify {
+      protected override createGitRunner(): GitRunner {
+        return (args, cwd) => {
+          if (cwd) {
+            return execFileSync('git', [...args], { cwd, encoding: 'utf8' }).trim();
+          }
+          if (args[0] === 'rev-parse') {
+            return coreSha;
+          }
+          return '';
+        };
+      }
+      protected override createStepRunner(): EstateStepRunner {
+        return async (step) => {
+          seenSteps.push({ AppSlug: step.AppSlug, StepId: step.StepId, Cwd: step.Cwd });
+          return { Status: 'passed', DurationMs: 2 };
+        };
+      }
+    }
+
+    const config = await Config.load();
+    const cmd = new LiveDiscoveredCmd(
+      [
+        '--ref=HEAD',
+        '--tier=edge',
+        '--dialects=mssql',
+        `--repos-dir=${reposRoot}`,
+        `--layer-overrides=${overridesPath}`,
+        `--receipt-out=${receiptPath}`,
+      ],
+      config,
+    );
+    vi.spyOn(cmd, 'log').mockImplementation(() => undefined);
+    await cmd.run();
+
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(receipt.OverallStatus).toBe('passed');
+    const alphaReceipt = receipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'mj-bizapps-alpha');
+    const betaReceipt = receipt.Layers.find((l: { AppSlug: string }) => l.AppSlug === 'mj-bizapps-beta');
+    expect(alphaReceipt.GitSha).toBe(alphaSha);
+    expect(alphaReceipt.ReleaseAction).toBe('skip-release');
+    expect(alphaReceipt.TestAction).toBe('run-full-tests');
+    expect(alphaReceipt.Status).toBe('passed');
+    expect(betaReceipt.GitSha).toBe(betaSha);
+    expect(betaReceipt.ReleaseAction).toBe('release');
+    expect(betaReceipt.TestAction).toBe('run-full-tests');
+    expect(betaReceipt.Status).toBe('passed');
+
+    const alphaSeed = seenSteps.find((s) => s.StepId === 'mj-bizapps-alpha:mssql:world-seed');
+    expect(alphaSeed?.Cwd).toBe(path.resolve(alphaDir));
+    const betaIt = seenSteps.find((s) => s.StepId === 'mj-bizapps-beta:mssql:integration-tests');
+    expect(betaIt?.Cwd).toBe(path.resolve(betaDir));
+
+    // Verify CreateDefaultEstateStepRunner passes step.Cwd to the spawned child process
+    const cwdCheckScript = join(dir, 'print-cwd.mjs');
+    const cwdOutFile = join(dir, 'observed-cwd.txt');
+    await writeFile(
+      cwdCheckScript,
+      `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(cwdOutFile)}, process.cwd());`,
+      'utf8',
+    );
+    const defaultRunner = CreateDefaultEstateStepRunner({ Cwd: dir });
+    const cwdRes = await defaultRunner({
+      StepId: 'cwd-check',
+      Kind: 'world-seed',
+      AppSlug: 'mj-bizapps-alpha',
+      NoTeardown: true,
+      Command: process.execPath,
+      Args: [cwdCheckScript],
+      Cwd: alphaDir,
+      CommandPreview: `node ${cwdCheckScript}`,
+      Env: {},
+    });
+    expect(cwdRes.Status).toBe('passed');
+    const realAlphaDir = execFileSync('node', ['-e', `console.log(require('fs').realpathSync(${JSON.stringify(alphaDir)}))`], {
+      encoding: 'utf8',
+    }).trim();
+    const observedCwd = execFileSync('node', ['-e', `console.log(require('fs').realpathSync(${JSON.stringify((await readFile(cwdOutFile, 'utf8')).trim())}))`], {
+      encoding: 'utf8',
+    }).trim();
+    expect(observedCwd).toBe(realAlphaDir);
+  });
+
+  it('F-2: always writes composed upstream manifest to a run-scoped temp file even when ManifestOutPath is omitted', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-f2-'));
+    tempDirs.push(dir);
+    const coreId = '11111111-1111-4111-8111-111111111111';
+    const corePath = join(dir, 'core.json');
+    await writeFile(corePath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.core.root', coreId)), 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['b-it'] },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let seenPath: string | undefined;
+    let seenMjPath: string | undefined;
+    let seenRecords: Record<string, { Id: string }> = {};
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      // Intentionally omit ManifestOutPath!
+      LayerManifestPaths: { 'core-mj': corePath },
+      StepRunner: async (step) => {
+        if (step.AppSlug === 'downstream-b') {
+          seenPath = step.Env.WORLD_MANIFEST_PATH;
+          seenMjPath = step.Env.MJ_WORLD_MANIFEST_PATH;
+          expect(seenPath).toBeDefined();
+          expect(seenMjPath).toBe(seenPath);
+          const parsed = JSON.parse(await readFile(seenPath!, 'utf8')) as WorldManifest;
+          seenRecords = parsed.Records;
+        }
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(seenRecords['world.core.root']?.Id).toBe(coreId);
+    // Run-scoped temp manifest is cleaned up after execution ends
+    expect(seenPath).toBeDefined();
+    expect(existsSync(seenPath!)).toBe(false);
+  });
+
+  it('F-3: composes upstream plus layer own manifest into per-layer file for both non-UI and ui-regression steps, and picks up world-seed output', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-f3-'));
+    tempDirs.push(dir);
+    const coreId = '11111111-1111-4111-8111-111111111111';
+    const bId = '22222222-2222-4222-8222-222222222222';
+    const cId = '33333333-3333-4333-8333-333333333333';
+
+    const corePath = join(dir, 'core.json');
+    const bPath = join(dir, 'b.json');
+    const cPath = join(dir, 'c-seeded.json'); // created dynamically during c's world-seed step
+
+    await writeFile(corePath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', coreId)), 'utf8');
+    await writeFile(bPath, JSON.stringify(makeLayerManifest('layer-b', ['core-mj'], 'world.b.own', bId)), 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: corePath },
+          {
+            AppSlug: 'layer-b',
+            Layer: 1,
+            DependsOn: ['core-mj'],
+            SuiteNames: ['b-it'],
+            RegressionSuiteName: 'b-reg',
+            WorldManifestPath: bPath,
+          },
+          {
+            AppSlug: 'layer-c',
+            Layer: 2,
+            DependsOn: ['layer-b'],
+            WorldSeedScript: './seed-c.mjs',
+            SuiteNames: ['c-it'],
+            WorldManifestPath: cPath,
+          },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let bItKeys: string[] = [];
+    let bUiKeys: string[] = [];
+    let cSeedKeys: string[] = [];
+    let cItKeys: string[] = [];
+
+    const receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      StepRunner: async (step) => {
+        if (step.StepId === 'layer-b:mssql:integration-tests') {
+          const parsed = JSON.parse(await readFile(step.Env.WORLD_MANIFEST_PATH, 'utf8')) as WorldManifest;
+          bItKeys = Object.keys(parsed.Records).sort();
+        }
+        if (step.StepId === 'layer-b:ui-regression') {
+          const mountedFile = join(step.Env.WORLD_MANIFEST_DIR, path.posix.basename(step.Env.WORLD_MANIFEST_PATH));
+          const parsed = JSON.parse(await readFile(mountedFile, 'utf8')) as WorldManifest;
+          bUiKeys = Object.keys(parsed.Records).sort();
+        }
+        if (step.StepId === 'layer-c:mssql:world-seed') {
+          const parsed = JSON.parse(await readFile(step.Env.WORLD_MANIFEST_PATH, 'utf8')) as WorldManifest;
+          cSeedKeys = Object.keys(parsed.Records).sort();
+          await writeFile(cPath, JSON.stringify(makeLayerManifest('layer-c', ['layer-b'], 'world.c.seeded', cId)), 'utf8');
+        }
+        if (step.StepId === 'layer-c:mssql:integration-tests') {
+          const parsed = JSON.parse(await readFile(step.Env.WORLD_MANIFEST_PATH, 'utf8')) as WorldManifest;
+          cItKeys = Object.keys(parsed.Records).sort();
+        }
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+
+    expect(receipt.OverallStatus).toBe('passed');
+    expect(bItKeys).toEqual(['world.b.own', 'world.core']);
+    expect(bUiKeys).toEqual(['world.b.own', 'world.core']);
+    expect(cSeedKeys).toEqual(['world.b.own', 'world.core']);
+    expect(cItKeys).toEqual(['world.b.own', 'world.c.seeded', 'world.core']);
+  });
+
+  it('F-4: enforces strict level barriers when a live layer returns skipped or has zero steps', async () => {
+    // Case 1: Level 0 StepRunner returns 'skipped'
+    const skipPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'] },
+          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['b-it'] },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+    const ranWhenSkipped: string[] = [];
+    const skipReceipt = await ExecuteEstateCertPlan(skipPlan, {
+      DryRun: false,
+      StepRunner: async (step) => {
+        ranWhenSkipped.push(step.AppSlug);
+        if (step.AppSlug === 'core-mj') {
+          return { Status: 'skipped', DurationMs: 1, ErrorMessage: 'prereq skipped' };
+        }
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+    expect(skipReceipt.OverallStatus).toBe('failed');
+    expect(ranWhenSkipped).toEqual(['core-mj']);
+    expect(skipReceipt.Layers.find((l) => l.AppSlug === 'downstream-b')?.Status).toBe('skipped');
+
+    // Case 2: Hand-crafted plan with a zero-step layer at Level 0
+    const zeroStepPlan = {
+      ...skipPlan,
+      Layers: [
+        { ...skipPlan.Layers[0], Steps: [] },
+        skipPlan.Layers[1],
+      ],
+      Levels: [
+        [{ ...skipPlan.Layers[0], Steps: [] }],
+        [skipPlan.Layers[1]],
+      ],
+    };
+    const ranWhenZeroStep: string[] = [];
+    const zeroReceipt = await ExecuteEstateCertPlan(zeroStepPlan, {
+      DryRun: false,
+      StepRunner: async (step) => {
+        ranWhenZeroStep.push(step.AppSlug);
+        return { Status: 'passed', DurationMs: 1 };
+      },
+    });
+    expect(zeroReceipt.OverallStatus).toBe('failed');
+    expect(ranWhenZeroStep).toEqual([]);
+    expect(zeroReceipt.Layers.find((l) => l.AppSlug === 'core-mj')?.Status).toBe('skipped');
+    expect(zeroReceipt.Layers.find((l) => l.AppSlug === 'downstream-b')?.Status).toBe('skipped');
+  });
+
+  it('F-5: clears stale ManifestOutPath at live run start and persists partial composed manifest on later failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'mj-estate-f5-'));
+    tempDirs.push(dir);
+    const coreId = '11111111-1111-4111-8111-111111111111';
+    const corePath = join(dir, 'core.json');
+    const manifestOutPath = join(dir, 'world-manifest.json');
+    await writeFile(corePath, JSON.stringify(makeLayerManifest('core-mj', [], 'world.core', coreId)), 'utf8');
+
+    const plan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'core-mj', Layer: 0, DependsOn: [], SuiteNames: ['core-it'], WorldManifestPath: corePath },
+          { AppSlug: 'downstream-b', Layer: 1, DependsOn: ['core-mj'], SuiteNames: ['b-it'] },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    // Failure at Level 0: pre-existing STALE file must NOT survive
+    await writeFile(manifestOutPath, 'STALE', 'utf8');
+    const failL0Receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      StepRunner: async () => ({ Status: 'failed', DurationMs: 5, ErrorMessage: 'L0 boom' }),
+    });
+    expect(failL0Receipt.OverallStatus).toBe('failed');
+    expect(existsSync(manifestOutPath)).toBe(false);
+
+    // Pass Level 0, fail Level 1: STALE is overwritten with Level 0's valid composed manifest
+    await writeFile(manifestOutPath, 'STALE', 'utf8');
+    const failL1Receipt = await ExecuteEstateCertPlan(plan, {
+      DryRun: false,
+      ManifestOutPath: manifestOutPath,
+      StepRunner: async (step) => {
+        if (step.AppSlug === 'downstream-b') {
+          return { Status: 'failed', DurationMs: 5, ErrorMessage: 'L1 boom' };
+        }
+        return { Status: 'passed', DurationMs: 5 };
+      },
+    });
+    expect(failL1Receipt.OverallStatus).toBe('failed');
+    expect(existsSync(manifestOutPath)).toBe(true);
+    const persisted = JSON.parse(await readFile(manifestOutPath, 'utf8')) as WorldManifest;
+    expect(persisted.Records['world.core']?.Id).toBe(coreId);
+  });
+
+  it('F-7: serializes ui-regression globally and DB-mutating steps sharing a DB while allowing distinct DBs in parallel', async () => {
+    // 1) Shared DB serializes DB-mutating steps AND ui-regression never overlaps
+    const sharedDbPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg' },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg' },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let dbInFlight = 0;
+    let maxDbInFlight = 0;
+    let uiInFlight = 0;
+    let maxUiInFlight = 0;
+    const sharedReceipt = await ExecuteEstateCertPlan(sharedDbPlan, {
+      DryRun: false,
+      StepRunner: async (step) => {
+        if (step.Kind === 'ui-regression') {
+          uiInFlight += 1;
+          maxUiInFlight = Math.max(maxUiInFlight, uiInFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          uiInFlight -= 1;
+        } else {
+          dbInFlight += 1;
+          maxDbInFlight = Math.max(maxDbInFlight, dbInFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          dbInFlight -= 1;
+        }
+        return { Status: 'passed', DurationMs: 25 };
+      },
+    });
+    expect(sharedReceipt.OverallStatus).toBe('passed');
+    expect(maxDbInFlight).toBe(1);
+    expect(maxUiInFlight).toBe(1);
+
+    // 2) Distinct DbDatabase allows DB-mutating steps in parallel while ui-regression still serializes
+    const isolatedDbPlan = BuildEstateCertPlan({
+      Ref: 'HEAD',
+      GitSha: 'abc123',
+      Tier: 'edge',
+      Dialects: ['mssql'],
+      BenchEnabled: false,
+      Concurrency: 2,
+      Dag: {
+        SchemaVersion: 1,
+        Layers: [
+          { AppSlug: 'app-a', Layer: 1, DependsOn: [], SuiteNames: ['a-it'], RegressionSuiteName: 'a-reg', DbDatabase: 'mj_a' },
+          { AppSlug: 'app-b', Layer: 1, DependsOn: [], SuiteNames: ['b-it'], RegressionSuiteName: 'b-reg', DbDatabase: 'mj_b' },
+        ],
+      },
+      GeneratedAt: '2026-12-22T12:00:00.000Z',
+    });
+
+    let isoDbInFlight = 0;
+    let isoMaxDbInFlight = 0;
+    let isoUiInFlight = 0;
+    let isoMaxUiInFlight = 0;
+    const dbArrived = new Set<string>();
+    let releaseDbBarrier!: () => void;
+    const dbBarrier = new Promise<void>((r) => {
+      releaseDbBarrier = r;
+    });
+    const isoReceipt = await ExecuteEstateCertPlan(isolatedDbPlan, {
+      DryRun: false,
+      StepRunner: async (step) => {
+        if (step.Kind === 'ui-regression') {
+          isoUiInFlight += 1;
+          isoMaxUiInFlight = Math.max(isoMaxUiInFlight, isoUiInFlight);
+          await new Promise((r) => setTimeout(r, 25));
+          isoUiInFlight -= 1;
+        } else {
+          isoDbInFlight += 1;
+          isoMaxDbInFlight = Math.max(isoMaxDbInFlight, isoDbInFlight);
+          dbArrived.add(step.AppSlug);
+          if (dbArrived.size === 2) {
+            releaseDbBarrier();
+          }
+          await Promise.race([
+            dbBarrier,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('Isolated DB steps did not run concurrently!')), 2_000),
+            ),
+          ]);
+          isoDbInFlight -= 1;
+        }
+        return { Status: 'passed', DurationMs: 25 };
+      },
+    });
+    expect(isoReceipt.OverallStatus).toBe('passed');
+    expect(isoMaxDbInFlight).toBe(2);
+    expect(isoMaxUiInFlight).toBe(1);
   });
 });

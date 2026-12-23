@@ -11,20 +11,22 @@ import {
   DiscoverOpenAppDagFromRepos,
   ExecuteEstateCertPlan,
   LoadEstateDagConfig,
+  LoadEstateLayerOverrides,
   ParseConcurrency,
   ParseDialects,
   RedactPlanSecrets,
   type EstateCertPlan,
+  type EstateDagConfig,
   type EstateLayerConfig,
   type EstateStepRunner,
   type EstateTier,
 } from '../../lib/estate-certify/index.js';
 
-/** Runs a git command and returns trimmed stdout (throws on failure). */
-export type GitRunner = (args: readonly string[]) => string;
+/** Runs a git command (optionally inside `cwd`) and returns trimmed stdout (throws on failure). */
+export type GitRunner = (args: readonly string[], cwd?: string) => string;
 
-const defaultGitRunner: GitRunner = (args) =>
-  execFileSync('git', [...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const defaultGitRunner: GitRunner = (args, cwd) =>
+  execFileSync('git', [...args], { encoding: 'utf8', cwd, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 /** Resolves a git ref to a full commit SHA via `git rev-parse --verify <ref>^{commit}`. */
 export function ResolveGitCommit(ref: string, git: GitRunner = defaultGitRunner): string {
@@ -72,18 +74,54 @@ async function writeReceiptFile(filePath: string, data: unknown): Promise<void> 
   await writeFile(filePath, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
 }
 
-function hasCommitsSinceTag(layer: EstateLayerConfig, ref: string): boolean {
+function resolveLayerCurrentShas(
+  dag: EstateDagConfig,
+  git: GitRunner,
+): EstateDagConfig {
+  return {
+    ...dag,
+    Layers: dag.Layers.map((layer) => {
+      if (layer.CurrentSha || !layer.RepoDir) {
+        return layer;
+      }
+      const repoSha = ResolveGitCommit('HEAD', (args) => git(args, layer.RepoDir));
+      return { ...layer, CurrentSha: repoSha };
+    }),
+  };
+}
+
+function applyLayerOverrides(
+  dag: EstateDagConfig,
+  overrides: Readonly<Record<string, Partial<EstateLayerConfig>>>,
+): EstateDagConfig {
+  return {
+    ...dag,
+    Layers: dag.Layers.map((layer) => {
+      const override = overrides[layer.AppSlug];
+      if (!override) {
+        return layer;
+      }
+      return { ...layer, ...override, AppSlug: layer.AppSlug };
+    }),
+  };
+}
+
+function hasCommitsSinceTag(
+  layer: EstateLayerConfig,
+  ref: string,
+  git: GitRunner = defaultGitRunner,
+): boolean {
   if (layer.HasNewCommitsSincePriorEdge !== undefined) {
     return layer.HasNewCommitsSincePriorEdge;
   }
   if (!layer.LastEdgeTag) {
     return true;
   }
+  const targetRef = layer.RepoDir ? (layer.CurrentSha ?? 'HEAD') : ref;
   try {
-    const countRaw = execFileSync(
-      'git',
-      ['rev-list', '--count', `${layer.LastEdgeTag}..${ref}`],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+    const countRaw = git(
+      ['rev-list', '--count', `${layer.LastEdgeTag}..${targetRef}`],
+      layer.RepoDir,
     ).trim();
     return Number.parseInt(countRaw, 10) > 0;
   } catch {
@@ -139,6 +177,9 @@ export default class TestEstateCertify extends Command {
       description: 'Directory containing cloned OpenApp/BizApp repos whose mj-app.json dependencies build the topological DAG automatically',
       exclusive: ['dag-config'],
     }),
+    'layer-overrides': Flags.string({
+      description: 'Path to a JSON file mapping AppSlug -> Partial<EstateLayerConfig> merged onto discovered or configured layers (combinable with --repos-dir)',
+    }),
     concurrency: Flags.integer({
       description: 'Maximum number of independent apps executed concurrently within each topological DAG level',
       default: DEFAULT_ESTATE_CONCURRENCY,
@@ -161,11 +202,16 @@ export default class TestEstateCertify extends Command {
     const tier = flags.tier as EstateTier;
     const dialects = ParseDialects(flags.dialects);
     const concurrency = ParseConcurrency(flags.concurrency);
-    const dag = flags['dag-config']
-      ? await LoadEstateDagConfig(flags['dag-config'])
+    const layerOverrides = flags['layer-overrides']
+      ? await LoadEstateLayerOverrides(flags['layer-overrides'])
+      : undefined;
+    const rawDag = flags['dag-config']
+      ? (layerOverrides
+          ? applyLayerOverrides(await LoadEstateDagConfig(flags['dag-config']), layerOverrides)
+          : await LoadEstateDagConfig(flags['dag-config']))
       : flags['repos-dir']
-        ? await DiscoverOpenAppDagFromRepos({ ReposDir: flags['repos-dir'] })
-        : DEFAULT_ESTATE_DAG;
+        ? await DiscoverOpenAppDagFromRepos({ ReposDir: flags['repos-dir'], LayerOverrides: layerOverrides })
+        : (layerOverrides ? applyLayerOverrides(DEFAULT_ESTATE_DAG, layerOverrides) : DEFAULT_ESTATE_DAG);
     const selectedApps = flags.apps ? flags.apps.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
     const dryRun = flags['dry-run'];
     const git = this.createGitRunner();
@@ -196,6 +242,21 @@ export default class TestEstateCertify extends Command {
       return;
     }
 
+    let dag: EstateDagConfig;
+    try {
+      dag = resolveLayerCurrentShas(rawDag, git);
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      const failedPlan = this.buildFailedVerificationPlan(flags.ref, verification.GitSha, tier, dialects, flags.bench, concurrency);
+      const failedReceipt = BuildEstateCertReceipt(failedPlan, [], 'skipped', 'failed', undefined, errorMessage);
+      if (flags['receipt-out']) {
+        await writeReceiptFile(flags['receipt-out'], failedReceipt);
+      }
+      this.log(JSON.stringify({ Plan: RedactPlanSecrets(failedPlan), Receipt: failedReceipt }, null, 2));
+      this.exit(1);
+      return;
+    }
+
     const plan = BuildEstateCertPlan({
       Ref: flags.ref,
       GitSha: verification.GitSha,
@@ -205,7 +266,7 @@ export default class TestEstateCertify extends Command {
       Dag: dag,
       SelectedApps: selectedApps,
       Concurrency: concurrency,
-      HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref),
+      HasNewCommitsResolver: (layer) => hasCommitsSinceTag(layer, flags.ref, git),
     });
 
     const stepRunner = dryRun ? undefined : this.createStepRunner();
