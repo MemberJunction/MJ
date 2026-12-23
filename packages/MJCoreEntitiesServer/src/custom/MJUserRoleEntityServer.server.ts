@@ -21,9 +21,11 @@ import {
 } from './graphRlsCacheInvalidation';
 import {
     CachedSystemUser,
+    GuardedGroupRule,
     GuardedTransactionGroupRefusal,
     IsSystemUserID,
     PendingGuardedGroupWrite,
+    QueuedSystemUserGuardCheck,
     ReleaseGuardedTransactionGroupWrite,
     ReserveGuardedTransactionGroupWrite,
     RunSerializedSystemUserGuardWrite,
@@ -36,6 +38,17 @@ const UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE =
     'Could not determine which user and role this assignment granted before the edit, so the change cannot be ' +
     "checked against the MJ system user's field access. Refusing to save rather than risk removing a role the " +
     'server depends on. Reload the record and try again.';
+
+/** The (user, role) pair of a stored row. A member is undefined when it cannot be established. */
+type StoredAssignment = { UserID: string | null | undefined; RoleID: string | null | undefined };
+
+/** One save or delete of an assignment: the stored pair it takes apart and the pair it stores. */
+type AssignmentWrite = {
+    /** Null for a create. */
+    Prior: StoredAssignment | null;
+    /** Null for a delete. */
+    Next: { UserID: string; RoleID: string } | null;
+};
 
 /**
  * Server-side `MJ: User Roles` entity. It carries TWO independent guards that happen to protect the
@@ -164,8 +177,9 @@ const UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE =
  * the system user's role set and field rules as stored in the database (`systemUserGuardState`),
  * because the caches lag a write made a moment before. They run for a `ReplayOnly` save too. A
  * transaction group holding this and another guarded write that concerns the system user is
- * refused, since neither check could see the other's change. A cold `UserCache` (no system user
- * to identify) skips the check rather than blocking an administrator.
+ * refused, since neither check could see the other's change. A write queued into a group is checked
+ * again when the group is submitted ({@link PrepareQueuedWriteCheck}). A cold `UserCache` (no
+ * system user to identify) skips the check rather than blocking an administrator.
  *
  * This restricts CONFIGURATION only. There is no user who is exempt from a Deny at runtime —
  * not even the system user, whose access comes from the same rows as everyone else's.
@@ -227,15 +241,15 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
             );
         }
         const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const concernsSystemUser = IsSystemUserID(this.UserID) || priorUserID === undefined || IsSystemUserID(priorUserID);
+        const type = this.IsSaved ? 'update' : 'create';
+        const concernsSystemUser = MJUserRoleEntityServer.concernsSystemUser(this.captureWrite(type));
 
         const executeWrite = async (): Promise<boolean> => {
             let saved = false;
             try {
-                const rejection = await this.systemUserSaveRejection();
+                const rejection = await this.systemUserRejection(type);
                 if (rejection) {
-                    return this.refuse(this.IsSaved ? 'update' : 'create', rejection);
+                    return this.refuse(type, rejection);
                 }
                 saved = await super.Save(options);
                 return saved;
@@ -257,7 +271,7 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 );
             } catch (e) {
                 if (e instanceof SystemUserGuardLockError) {
-                    return this.refuse(this.IsSaved ? 'update' : 'create', MJUserRoleEntityServer.unverifiableMessage(e));
+                    return this.refuse(type, MJUserRoleEntityServer.unverifiableMessage(e));
                 }
                 throw e;
             }
@@ -292,49 +306,81 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
         }
     }
 
-    /**
-     * Guard B for a save, judged on the database rather than the caches: a transaction group
-     * holding this and another guarded write that concerns the system user is refused; an update
-     * that re-points the row is checked as a removal of the pair it leaves; and an assignment of
-     * a role to the system user is refused when that role carries a stored `Deny`. A read that
-     * fails refuses the save.
-     */
-    private async systemUserSaveRejection(): Promise<string | null> {
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const concernsSystemUser = IsSystemUserID(this.UserID) || priorUserID === undefined || IsSystemUserID(priorUserID);
-        const groupRefusal = this.groupRefusal(concernsSystemUser);
-        if (groupRefusal || !concernsSystemUser) {
-            return groupRefusal;
-        }
+    /** Guard B for this object's save or delete, as it is called. A read that fails refuses the write. */
+    private async systemUserRejection(type: BaseEntityResult['Type']): Promise<string | null> {
         try {
-            const removal = this.IsSaved ? await this.vacatedPairRemovalReason() : null;
-            return removal ?? (await this.storedAssignmentRejectionReason());
+            return await this.storedStateRejection(this.captureWrite(type), (concerns) => this.groupRefusal(concerns));
         } catch (e) {
             return MJUserRoleEntityServer.unverifiableMessage(e);
         }
     }
 
     /**
-     * Why assigning this row's role to the system user is refused on the rules as stored now, or
-     * null. Only a create or a re-point assigns; an update that keeps the pair assigns nothing new.
+     * Guard B again when the transaction group holding this write is submitted. Two groups queued at
+     * the same moment each pass it before either has written. The pair is captured here, where the
+     * write's SQL is fixed, so a later edit of this object does not change what is checked. An
+     * ordinary user's assignment is not checked and does not wait for the lock.
      */
-    private async storedAssignmentRejectionReason(): Promise<string | null> {
-        if (!IsSystemUserID(this.UserID) || !this.RoleID || (this.IsSaved && !this.isRepoint())) {
-            return null;
-        }
-        const fieldIDs = await StoredRestrictingFieldIDsForRole(this.RunViewProviderToUse, this.RoleID);
-        const entities = MJUserRoleEntityServer.entityNamesForFieldIDs(fieldIDs, this.ProviderToUse as unknown as IMetadataProvider);
-        return entities.length > 0 ? MJUserRoleEntityServer.assignmentRejectionMessage(entities) : null;
+    public override PrepareQueuedWriteCheck(result: BaseEntityResult): (() => Promise<boolean>) | null {
+        const write = this.captureWrite(result.Type);
+        const check = QueuedSystemUserGuardCheck({
+            Entity: this,
+            Result: result,
+            Place: this.pendingGroupWrite,
+            RejectionReason: (groupRule) => this.storedStateRejection(write, groupRule),
+            UnverifiableReason: MJUserRoleEntityServer.unverifiableMessage,
+        });
+        return async () => !MJUserRoleEntityServer.concernsSystemUser(write) || check();
     }
 
-    /** Whether this update moves the row to a different (user, role) pair. Unknown prior values count as a move. */
-    private isRepoint(): boolean {
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const priorRoleID = this.priorValue('RoleID', this.RoleID);
-        if (priorUserID === undefined || priorRoleID === undefined) {
+    /** The pairs this object's save or delete takes apart and stores, as they are now. */
+    private captureWrite(type: BaseEntityResult['Type']): AssignmentWrite {
+        return {
+            Prior: type === 'create' ? null : { UserID: this.priorValue('UserID', this.UserID), RoleID: this.priorValue('RoleID', this.RoleID) },
+            Next: type === 'delete' ? null : { UserID: this.UserID, RoleID: this.RoleID },
+        };
+    }
+
+    /** Whether `write` stores or takes apart a pair of the system user. An unknown prior user may be the system user. */
+    private static concernsSystemUser({ Prior, Next }: AssignmentWrite): boolean {
+        return IsSystemUserID(Next?.UserID) || (Prior !== null && (Prior.UserID === undefined || IsSystemUserID(Prior.UserID)));
+    }
+
+    /**
+     * Guard B for `write`, judged on the database rather than the caches: a transaction group
+     * holding this and another guarded write that concerns the system user is refused; a delete, and
+     * an update that re-points the row, are checked as a removal of the pair they take apart; and an
+     * assignment of a role to the system user is refused when that role carries a stored `Deny`.
+     * Throws when a read fails.
+     */
+    private async storedStateRejection(write: AssignmentWrite, groupRule: GuardedGroupRule): Promise<string | null> {
+        const concernsSystemUser = MJUserRoleEntityServer.concernsSystemUser(write);
+        const groupRefusal = groupRule(concernsSystemUser);
+        if (groupRefusal || !concernsSystemUser || !MJUserRoleEntityServer.changesPair(write)) {
+            return groupRefusal;
+        }
+        return (await this.vacatedPairRemovalReason(write.Prior)) ?? (await this.storedAssignmentRejectionReason(write.Next));
+    }
+
+    /**
+     * Whether `write` changes which pair is stored. An update that keeps the pair, at most with a
+     * change of casing, assigns and removes nothing. Unknown prior values count as a change.
+     */
+    private static changesPair({ Prior, Next }: AssignmentWrite): boolean {
+        if (!Prior || !Next || Prior.UserID === undefined || Prior.RoleID === undefined) {
             return true;
         }
-        return !UUIDsEqual(priorUserID, this.UserID) || !UUIDsEqual(priorRoleID, this.RoleID);
+        return !UUIDsEqual(Prior.UserID, Next.UserID) || !UUIDsEqual(Prior.RoleID, Next.RoleID);
+    }
+
+    /** Why storing the pair `next` is refused on the rules as stored now, or null. Only the system user's pairs are. */
+    private async storedAssignmentRejectionReason(next: AssignmentWrite['Next']): Promise<string | null> {
+        if (!next?.RoleID || !IsSystemUserID(next.UserID)) {
+            return null;
+        }
+        const fieldIDs = await StoredRestrictingFieldIDsForRole(this.RunViewProviderToUse, next.RoleID);
+        const entities = MJUserRoleEntityServer.entityNamesForFieldIDs(fieldIDs, this.ProviderToUse as unknown as IMetadataProvider);
+        return entities.length > 0 ? MJUserRoleEntityServer.assignmentRejectionMessage(entities) : null;
     }
 
     /** Names of the entities owning the given fields, from loaded metadata, each once. */
@@ -357,36 +403,26 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
     }
 
     /**
-     * Why re-pointing this assignment away from its stored (user, role) pair would cost the MJ
-     * system user field access, or null when it would not.
+     * Why taking the STORED (user, role) pair `prior` apart would cost the MJ system user field
+     * access, or null when it would not. Shared by the delete path and the re-point path.
      *
-     * Evaluated as a removal of the OLD pair with nothing added in its place. When `RoleID` moves
-     * between two roles on the system user that is conservative — the incoming role might hold the
-     * very `Allow` the outgoing one is taking away — but assigning the new role first and then
-     * deleting the old one reaches the same state through checks that can each see the whole
-     * picture.
+     * A re-point is evaluated as a removal of the OLD pair with nothing added in its place. When
+     * `RoleID` moves between two roles on the system user that is conservative — the incoming role
+     * might hold the very `Allow` the outgoing one is taking away — but assigning the new role first
+     * and then deleting the old one reaches the same state through checks that can each see the
+     * whole picture.
      *
      * A re-pointed column whose prior value cannot be established fails CLOSED while there is a
      * system user to protect: the vacated pair might be one of its roles.
      */
-    private async vacatedPairRemovalReason(): Promise<string | null> {
-        if (!this.isRepoint()) {
-            return null; // not a re-point — at most a change of casing
+    private async vacatedPairRemovalReason(prior: StoredAssignment | null): Promise<string | null> {
+        if (!prior) {
+            return null; // a create takes no pair apart
         }
-        return this.storedPairRemovalReason();
-    }
-
-    /**
-     * Why removing this row's STORED (user, role) pair would cost the system user field access,
-     * or null. Shared by the delete path and the re-point path, which take the same pair apart.
-     */
-    private async storedPairRemovalReason(): Promise<string | null> {
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const priorRoleID = this.priorValue('RoleID', this.RoleID);
-        if (priorUserID === undefined || priorRoleID === undefined) {
-            return UserCache.Instance?.GetSystemUser?.() ? UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE : null;
+        if (prior.UserID === undefined || prior.RoleID === undefined) {
+            return CachedSystemUser() ? UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE : null;
         }
-        return this.systemUserRoleRemovalReason(priorUserID, priorRoleID);
+        return this.systemUserRoleRemovalReason(prior.UserID, prior.RoleID);
     }
 
     /** A column's stored value; undefined when it is dirty and its old value is not a usable ID. */
@@ -433,13 +469,12 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
         // Judged against the STORED pair: a delete removes the row by ID, whatever unsaved edits
         // this object carries.
         const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const concernsSystemUser = priorUserID === undefined || IsSystemUserID(priorUserID);
+        const concernsSystemUser = MJUserRoleEntityServer.concernsSystemUser(this.captureWrite('delete'));
 
         const executeDelete = async (): Promise<boolean> => {
             let deleted = false;
             try {
-                const rejection = await this.systemUserDeleteRejection();
+                const rejection = await this.systemUserRejection('delete');
                 if (rejection) {
                     return this.refuse('delete', rejection);
                 }
@@ -493,21 +528,6 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
             this.pendingGroupWrite = ReserveGuardedTransactionGroupWrite(this.TransactionGroup, concernsSystemUser);
         }
         return refusal;
-    }
-
-    /** Guard B for a delete: the transaction-group rule, then the removal check on stored state. */
-    private async systemUserDeleteRejection(): Promise<string | null> {
-        const priorUserID = this.priorValue('UserID', this.UserID);
-        const concernsSystemUser = priorUserID === undefined || IsSystemUserID(priorUserID);
-        const groupRefusal = this.groupRefusal(concernsSystemUser);
-        if (groupRefusal) {
-            return groupRefusal;
-        }
-        try {
-            return await this.storedPairRemovalReason();
-        } catch (e) {
-            return MJUserRoleEntityServer.unverifiableMessage(e);
-        }
     }
 
     /**

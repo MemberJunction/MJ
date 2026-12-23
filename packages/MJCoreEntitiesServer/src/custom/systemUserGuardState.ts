@@ -1,6 +1,6 @@
 /**
- * @fileoverview What the system-user field-access guards read from the DATABASE, and the rule that
- * keeps two guarded writes out of one transaction group.
+ * @fileoverview What the system-user field-access guards read from the DATABASE, the lock that makes
+ * them judge one write at a time, and the rule that keeps two guarded writes out of one transaction group.
  *
  * The guards on `MJ: User Roles` and `MJ: Entity Field Permissions` judge one write against the
  * state before it. Two cached inputs can make that state stale:
@@ -13,13 +13,23 @@
  * roles and the relevant rules here, straight from the database, with the cache bypassed. Inside a
  * database transaction those reads see the transaction's own earlier writes.
  *
+ * A read alone cannot see a write another request has not committed yet. So a guarded write takes a
+ * database advisory lock before its check and holds it until its transaction ends
+ * ({@link RunSerializedSystemUserGuardWrite}).
+ *
  * A transaction group is different: its items are checked when they enrol and written together at
- * submit, so no read can see the group's other items. Two guarded writes in one group that concern
- * the system user are therefore refused ({@link GuardedTransactionGroupRefusal}); each one saved on
- * its own is checked against the state the other left.
+ * submit. Two rules follow from that:
+ *
+ * - No read can see the group's other items, so two guarded writes in one group that concern the
+ *   system user are refused ({@link GuardedTransactionGroupRefusal}); each one saved on its own is
+ *   checked against the state the other left.
+ * - Another request can write between enrolment and submit, so the check runs again at submit, under
+ *   the lock and inside the group's transaction ({@link QueuedSystemUserGuardCheck}). The check at
+ *   enrolment only reports a refusal earlier.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+    BaseEntityResult,
     DatabasePlatform,
     EntityTransactionScope,
     ExecuteSQLOptions,
@@ -59,9 +69,18 @@ interface TransactionalSqlProvider {
     ): Promise<Array<T>>;
     SupportsEntityTransactions: true;
     BeginEntityTransaction: () => Promise<EntityTransactionScope>;
+    /** Set while the calling async flow is inside a transaction that this provider has open. */
+    TransactionScopeCacheKey?: string | null;
     PlatformKey?: DatabasePlatform;
     BuildParameterPlaceholder?: (index: number) => string;
 }
+
+/** The providers and the user a guarded write runs with. Every entity object has them. */
+type GuardedWriteContext = {
+    ProviderToUse?: unknown;
+    RunViewProviderToUse?: unknown;
+    ContextCurrentUser?: UserInfo | null;
+};
 
 interface LockResultRow {
     LockResult?: number | string | null;
@@ -213,11 +232,7 @@ async function runUnderAdvisoryLock(
  * @returns what `work` returns; when it returns false, its transaction is rolled back
  */
 export async function RunSerializedSystemUserGuardWrite(
-    providers: {
-        ProviderToUse?: unknown;
-        RunViewProviderToUse?: unknown;
-        ContextCurrentUser?: UserInfo | null;
-    },
+    providers: GuardedWriteContext,
     work: () => Promise<boolean>,
 ): Promise<boolean> {
     const sqlProvider = resolveTransactionalSqlProvider(providers.ProviderToUse, providers.RunViewProviderToUse);
@@ -225,6 +240,72 @@ export async function RunSerializedSystemUserGuardWrite(
         return withInProcessGuardMutex(PROCESS_CHAIN_OWNER, work);
     }
     return withInProcessGuardMutex(sqlProvider, () => runUnderAdvisoryLock(sqlProvider, providers.ContextCurrentUser, work));
+}
+
+/**
+ * Takes the advisory lock in the transaction the calling flow is inside, which holds it until it ends.
+ * Throws outside a transaction, where the lock would end with its own statement and protect nothing.
+ */
+async function lockInOpenTransaction(context: GuardedWriteContext): Promise<void> {
+    const sqlProvider = resolveTransactionalSqlProvider(context.ProviderToUse, context.RunViewProviderToUse);
+    if (!sqlProvider?.TransactionScopeCacheKey) {
+        throw new SystemUserGuardLockError(
+            `Failed to acquire system-user field-security advisory lock '${SYSTEM_USER_FIELD_SECURITY_LOCK_RESOURCE}' ` +
+            "(no open transaction on this record's provider). Create the transaction group and the record from the same provider.",
+        );
+    }
+    await acquireSystemUserGuardAdvisoryLock(sqlProvider, context.ContextCurrentUser);
+}
+
+/** The transaction-group rule for one write: why it may not be in its group, given whether it concerns the system user. */
+export type GuardedGroupRule = (concernsSystemUser: boolean) => string | null;
+
+/** A guarded write queued into a transaction group, as its check at submit needs it. */
+export type QueuedGuardedWrite = {
+    Entity: GuardedWriteContext;
+    /** The queued write's result, which receives the reason for a refusal. */
+    Result: BaseEntityResult;
+    /** The write's reserved place in its group. */
+    Place: PendingGuardedGroupWrite | null;
+    /** Why the write, with the values it was queued with, is refused on what is stored now; null when it is allowed. */
+    RejectionReason: (groupRule: GuardedGroupRule) => Promise<string | null>;
+    /** The refusal for a write that could not be checked. */
+    UnverifiableReason: (error: unknown) => string;
+};
+
+/**
+ * The check a guarded write runs when its transaction group is submitted, for the entity to return
+ * from `BaseEntity.PrepareQueuedWriteCheck()`.
+ *
+ * It takes the advisory lock in the group's own transaction, which holds it until the group commits or
+ * rolls back, and then applies the guard to what is stored. So of two groups submitted at once, the
+ * second waits for the first and is judged on what the first one wrote.
+ *
+ * A refusal rejects the group. When the lock is not granted or a read fails, the error is thrown, which
+ * fails the group without running its other checks. The write's result carries the reason in both cases.
+ */
+export function QueuedSystemUserGuardCheck(write: QueuedGuardedWrite): () => Promise<boolean> {
+    const refuse = (reason: string): false => {
+        write.Result.Success = false;
+        write.Result.Message = reason;
+        write.Result.EndedAt = new Date();
+        return false;
+    };
+    return async () => {
+        if (!CachedSystemUser()) {
+            return true;
+        }
+        try {
+            await lockInOpenTransaction(write.Entity);
+            const reason = await write.RejectionReason((concernsSystemUser) =>
+                GuardedTransactionGroupRefusal(write.Place?.Group, concernsSystemUser, write.Place)
+            );
+            return reason ? refuse(reason) : true;
+        } catch (e) {
+            refuse(write.UnverifiableReason(e));
+            throw e;
+        }
+    };
 }
 
 /** A stored field rule with the field it is bound to. */
@@ -358,12 +439,20 @@ export type PendingGuardedGroupWrite = { Group: object; ConcernsSystemUser: bool
  * or throws gives its place back ({@link ReleaseGuardedTransactionGroupWrite}), so a retry is not
  * mistaken for a second write.
  *
+ * At submit every write holds its place, and one that began to concern the system user after it
+ * enrolled is refused here when the group holds another.
+ *
  * @param group the write's transaction group, if any
  * @param concernsSystemUser whether this write touches the system user's roles or a rule bound to one of them
+ * @param ownPlace the place this write already holds, which does not count against it
  */
-export function GuardedTransactionGroupRefusal(group: object | null | undefined, concernsSystemUser: boolean): string | null {
-    const earlier = group ? (guardedWritesByGroup.get(group) ?? []) : [];
-    if (earlier.length === 0 || !(concernsSystemUser || earlier.some((write) => write.ConcernsSystemUser))) {
+export function GuardedTransactionGroupRefusal(
+    group: object | null | undefined,
+    concernsSystemUser: boolean,
+    ownPlace: PendingGuardedGroupWrite | null = null
+): string | null {
+    const others = (group ? (guardedWritesByGroup.get(group) ?? []) : []).filter((write) => write !== ownPlace);
+    if (others.length === 0 || !(concernsSystemUser || others.some((write) => write.ConcernsSystemUser))) {
         return null;
     }
     return (

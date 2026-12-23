@@ -24,9 +24,11 @@
  *   LC8  guards ordinary users' role removal is untouched by the system-user guard
  *   LC9  4.8    the startup sweep: clean DB → zero violations; a direct-SQL lockout (which no
  *               entity-layer guard ever saw) is detected; the check singleton reports the same
+ *   LC10 guards two transaction groups submitted at the same moment, each harmless alone: only one
+ *               commits, so the system user never ends up with a role that denies it a field
  */
 import { DatabaseProviderBase } from '@memberjunction/core';
-import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
+import type { UserInfo, IMetadataProvider, TransactionGroupBase } from '@memberjunction/core';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext, FlsFixture } from '@memberjunction/testing-integration';
 import {
@@ -37,7 +39,7 @@ import {
     UserCache, SystemUserFieldAccessCheck, FindSystemUserFieldAccessViolations
 } from '@memberjunction/generic-database-provider';
 import { MJEntityEntity, MJEntityFieldPermissionEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
-import { ordinalCompare } from '@memberjunction/global';
+import { ordinalCompare, UUIDsEqual } from '@memberjunction/global';
 import {
     Q, IsPostgres, QuoteIdent, QuoteTable, LowerUuidExpr, SchemaOf, FlsEntity, FieldOf, RestrictableFields, RolesWithRead, SkipIfUnusable, LoadEfpRow
 } from './fls-enforcement.checks';
@@ -121,12 +123,17 @@ async function efpRowsForRoles(
         `WHERE ${c('EntityFieldID')} = '${fieldId}' AND ${LowerUuidExpr(ctx, c('RoleID'))} IN (${list}) ORDER BY ${c('RoleID')}`);
 }
 
-/** Refresh the user cache from the live DB (role membership changed under it). */
-async function refreshUsers(ctx: IntegrationCheckContext): Promise<void> {
+/** The context's provider as the database provider this bundle needs. */
+function databaseProvider(ctx: IntegrationCheckContext): DatabaseProviderBase {
     if (!(ctx.Provider instanceof DatabaseProviderBase)) {
         throw new Error('fls-lifecycle requires a database provider');
     }
-    await UserCache.Instance.Refresh(ctx.Provider);
+    return ctx.Provider;
+}
+
+/** Refresh the user cache from the live DB (role membership changed under it). */
+async function refreshUsers(ctx: IntegrationCheckContext): Promise<void> {
+    await UserCache.Instance.Refresh(databaseProvider(ctx));
 }
 
 /** Load the UserRole row joining (user, role) through the entity path. */
@@ -633,6 +640,61 @@ export async function CheckLc9_StartupSweepCatchesDirectSql(ctx: IntegrationChec
     return CheckLc9StartupSweepCatchesDirectSql(ctx);
 }
 
+/** Queue "give the system user `roleId`" into a group on a provider of its own, as one API request does. */
+async function queueSystemUserAssignment(ctx: IntegrationCheckContext, roleId: string): Promise<[TransactionGroupBase, MJUserRoleEntity]> {
+    const provider = await databaseProvider(ctx).CreateIndependentInstance();
+    const assignment = await provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    assignment.NewRecord();
+    assignment.UserID = systemUser().ID;
+    assignment.RoleID = roleId;
+    assignment.TransactionGroup = await provider.CreateTransactionGroup();
+    Assert(await assignment.Save(), `LC10: the assignment must be allowed on its own: ${assignment.LatestResult?.CompleteMessage ?? ''}`);
+    return [assignment.TransactionGroup, assignment];
+}
+
+/** Queue "turn the rule `ruleId` into a Deny" into a group on a provider of its own, as one API request does. */
+async function queueDenyRule(ctx: IntegrationCheckContext, ruleId: string): Promise<[TransactionGroupBase, MJEntityFieldPermissionEntity]> {
+    const provider = await databaseProvider(ctx).CreateIndependentInstance();
+    const rule = await provider.GetEntityObject<MJEntityFieldPermissionEntity>('MJ: Entity Field Permissions', ctx.User);
+    Assert(await rule.Load(ruleId), `LC10: failed to load permission row ${ruleId}`);
+    rule.ReadAccess = 'Deny';
+    rule.UpdateAccess = 'No Access';
+    rule.CreateAccess = 'No Access';
+    rule.TransactionGroup = await provider.CreateTransactionGroup();
+    Assert(await rule.Save(), `LC10: the Deny must be allowed on its own: ${rule.LatestResult?.CompleteMessage ?? ''}`);
+    return [rule.TransactionGroup, rule];
+}
+
+/**
+ * LC10 — two transaction groups submitted at the same moment. One gives the system user a role, the
+ * other turns a rule of that role into a Deny. Both are queued before either is written, so each is
+ * harmless on what is stored then. Only one may commit; the other is refused by the guard.
+ */
+export async function CheckLc10ConcurrentGroupsCannotDenySystemUser(ctx: IntegrationCheckContext): Promise<void> {
+    if (!SkipIfUnusable(ctx.FlsFixture, 'fls-lifecycle.LC10')) return;
+    await enableFresh(ctx);
+    const sysUser = systemUser();
+    const roleId = ctx.FlsFixture.RoleIDs!.Reader;
+    Assert(!sysUser.UserRoles.some(r => UUIDsEqual(r.RoleID, roleId)), 'LC10: the system user must not hold the reader role yet');
+    const ruleId = (await LoadEfpRow(ctx, FieldOf(FlsEntity(ctx), 'Email').ID, roleId)).ID;
+
+    try {
+        const [assignGroup, assignment] = await queueSystemUserAssignment(ctx, roleId);
+        const [denyGroup, rule] = await queueDenyRule(ctx, ruleId);
+        const [assigned, denied] = await Promise.all([assignGroup.Submit(), denyGroup.Submit()]);
+        Assert(assigned !== denied,
+            `LC10: exactly one of the two groups may commit (role assigned: ${assigned}, Deny stored: ${denied}) — ` +
+            'both committed means the system user now holds a role that denies it a field');
+        const message = (assigned ? rule : assignment).LatestResult?.CompleteMessage ?? '';
+        Assert(message.includes('system user') && !message.includes('Could not check'),
+            `LC10: the guard must refuse the other group for its rule, not for a failed lock or read, got '${message.slice(0, 200)}'`);
+    } finally {
+        await Q(ctx, `DELETE FROM ${QuoteTable(ctx, 'UserRole')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${sysUser.ID}' AND ${QuoteIdent(ctx, 'RoleID')} = '${roleId}'`);
+        await resetFls(ctx);
+        await refreshUsers(ctx);
+    }
+}
+
 /** The 'fls-lifecycle' bundle (server transport, mutation tier). Order is load-bearing. */
 export const FlsLifecycleChecks: NamedCheck[] = [
     { Id: 'fls-lifecycle.LC1', Name: 'LC1: the flag flip is atomic — a forced mid-snapshot failure leaves flag 0 and no snapshot rows', Fn: CheckLc1FlagFlipIsAtomic, RequiresMutation: true },
@@ -643,7 +705,8 @@ export const FlsLifecycleChecks: NamedCheck[] = [
     { Id: 'fls-lifecycle.LC6', Name: 'LC6: a Deny aimed at a system-user role is refused outright', Fn: CheckLc6DenyOnSystemRoleRefused, RequiresMutation: true },
     { Id: 'fls-lifecycle.LC7', Name: 'LC7: removing a system-user role — permitted while redundant, refused when it carries the last Allow', Fn: CheckLc7SystemRoleRemovalGuard, RequiresMutation: true },
     { Id: 'fls-lifecycle.LC8', Name: 'LC8: ordinary users\' role removal is untouched by the system-user guard', Fn: CheckLc8OrdinaryUserRoleRemovalUnaffected, RequiresMutation: true },
-    { Id: 'fls-lifecycle.LC9', Name: 'LC9: the startup sweep reports zero on clean state and catches a direct-SQL lockout', Fn: CheckLc9StartupSweepCatchesDirectSql, RequiresMutation: true }
+    { Id: 'fls-lifecycle.LC9', Name: 'LC9: the startup sweep reports zero on clean state and catches a direct-SQL lockout', Fn: CheckLc9StartupSweepCatchesDirectSql, RequiresMutation: true },
+    { Id: 'fls-lifecycle.LC10', Name: 'LC10: two transaction groups submitted at once — a role for the system user and a Deny on that role — only one commits', Fn: CheckLc10ConcurrentGroupsCannotDenySystemUser, RequiresMutation: true }
 ];
 
 for (const check of FlsLifecycleChecks) {
