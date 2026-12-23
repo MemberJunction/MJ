@@ -93,7 +93,18 @@ function isAxisPointerLink(link: unknown): boolean {
   return Array.isArray(link) && link.every(isPlainRecord);
 }
 
-/** A tooltip that ECharts draws as text on the chart. Tags in its template are removed, and `<br>` starts a new line. */
+/** The text of an HTML template: `<br>` starts a new line, and all other tags are removed until none is left. */
+function htmlToText(html: string): string {
+  let text = html.replace(/<br\s*\/?>/gi, '\n');
+  let previous: string;
+  do {
+    previous = text;
+    text = text.replace(/<\/?[a-z][^>]*>/gi, '');
+  } while (text !== previous);
+  return text;
+}
+
+/** A tooltip that ECharts draws as text on the chart. Its template is changed to text. */
 function toTextTooltip(tooltip: unknown): unknown {
   if (Array.isArray(tooltip)) {
     return tooltip.map(toTextTooltip);
@@ -105,9 +116,7 @@ function toTextTooltip(tooltip: unknown): unknown {
   return {
     ...tooltip,
     renderMode: 'richText',
-    ...(typeof formatter === 'string'
-      ? { formatter: formatter.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?[a-z][^>]*>/gi, '') }
-      : {}),
+    ...(typeof formatter === 'string' ? { formatter: htmlToText(formatter) } : {}),
   };
 }
 

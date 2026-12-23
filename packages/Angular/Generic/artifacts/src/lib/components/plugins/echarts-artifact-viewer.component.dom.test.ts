@@ -45,6 +45,12 @@ describe('stored chart options run no script', () => {
         }
     });
 
+    it('removes a tag that appears only after another tag is removed', () => {
+        const option = themed({ tooltip: { formatter: 'Sales <<b>script>{c}' }, series: [{ type: 'bar', data: [1] }] });
+
+        expect(option['tooltip']).toMatchObject({ formatter: 'Sales {c}' });
+    });
+
     it('draws the tooltips of timeline and media options as text', () => {
         const option = themed({
             baseOption: { tooltip: { formatter: '<b>a</b>' }, series: [{ type: 'bar', data: [1] }] },
