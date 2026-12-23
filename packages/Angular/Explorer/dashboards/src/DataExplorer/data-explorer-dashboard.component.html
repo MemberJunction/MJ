@@ -124,6 +124,7 @@
                     type="text"
                     class="smart-filter-input"
                     placeholder="Quick filter rows... (press / to focus)"
+                    aria-label="Quick filter rows"
                     [value]="LiveFilterText"
                     (input)="OnFilterInputChanged(filterInput.value)"
                   />
@@ -211,6 +212,7 @@
                 class="header-action-btn"
                 data-mj-tour-anchor="core.data-explorer.quick-access"
                 [class.active]="State.quickAccessPanelOpen"
+                [attr.aria-expanded]="State.quickAccessPanelOpen"
                 (click)="ToggleQuickAccessPanel()"
                 title="Recents & Favorites"
                 aria-label="Recents & Favorites">
@@ -254,10 +256,11 @@
                           Size="sm"
                           Level="elevated"
                           Elevation="sm"
+                          [Interactive]="true"
                           [BadgeText]="SavedViewCounts.Mine + ' mine'"
                           BadgeTone="neutral"
                           BadgeVariant="subtle"
-                          (click)="OpenViewsLibrary('all')" />
+                          (AfterActivate)="OpenViewsLibrary('all')" />
                         <mj-stat-tile
                           Label="Shared Views"
                           [Value]="SavedViewCounts.Shared"
@@ -266,10 +269,11 @@
                           Size="sm"
                           Level="elevated"
                           Elevation="sm"
+                          [Interactive]="true"
                           [BadgeText]="SavedViewCounts.Favorites + ' pinned'"
                           BadgeTone="neutral"
                           BadgeVariant="subtle"
-                          (click)="OpenViewsLibrary('shared')" />
+                          (AfterActivate)="OpenViewsLibrary('shared')" />
                         <mj-stat-tile
                           Label="Favorites & Recents"
                           [Value]="FavoriteEntities.length + RecentRecords.length"
@@ -321,16 +325,16 @@
                               }
                             </div>
                             <div class="studio-filter-pills" role="group" aria-label="Filter saved views">
-                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'all'" (click)="SetHomeViewsScope('all')">
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'all'" [attr.aria-pressed]="HomeViewsScope === 'all'" (click)="SetHomeViewsScope('all')">
                                 All ({{ SavedViewCounts.All }})
                               </button>
-                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'mine'" (click)="SetHomeViewsScope('mine')">
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'mine'" [attr.aria-pressed]="HomeViewsScope === 'mine'" (click)="SetHomeViewsScope('mine')">
                                 My Views ({{ SavedViewCounts.Mine }})
                               </button>
-                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'shared'" (click)="SetHomeViewsScope('shared')">
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'shared'" [attr.aria-pressed]="HomeViewsScope === 'shared'" (click)="SetHomeViewsScope('shared')">
                                 Shared ({{ SavedViewCounts.Shared }})
                               </button>
-                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'favorites'" (click)="SetHomeViewsScope('favorites')">
+                              <button type="button" class="studio-pill" [class.active]="HomeViewsScope === 'favorites'" [attr.aria-pressed]="HomeViewsScope === 'favorites'" (click)="SetHomeViewsScope('favorites')">
                                 Pinned ({{ SavedViewCounts.Favorites }})
                               </button>
                             </div>
@@ -346,8 +350,7 @@
                                 Level="elevated"
                                 Elevation="sm"
                                 Padding="none"
-                                Gap="none"
-                                (click)="OnSavedViewCardSelected(view)">
+                                Gap="none">
                                 <div class="svc-preview" [attr.data-view-kind]="view.ViewTypeKind">
                                   <div class="svc-preview-badges">
                                     <mj-badge class="svc-type-badge" Tone="neutral" Variant="subtle" Size="xs" Pill>
@@ -364,13 +367,21 @@
                                 </div>
                                 <div class="svc-body">
                                   <div class="svc-title-row">
-                                    <span class="svc-title" [title]="view.Name">{{ view.Name }}</span>
+                                    <button
+                                      type="button"
+                                      class="svc-title svc-open-btn"
+                                      data-testid="studio-view-open-btn"
+                                      [title]="view.Name"
+                                      (click)="OnSavedViewCardSelected(view)">
+                                      {{ view.Name }}
+                                    </button>
                                     <button
                                       type="button"
                                       class="svc-pin-btn"
                                       [class.pinned]="view.IsPinned"
+                                      [attr.aria-pressed]="view.IsPinned"
                                       [title]="view.IsPinned ? 'Unpin view' : 'Pin view'"
-                                      [attr.aria-label]="view.IsPinned ? 'Unpin view' : 'Pin view'"
+                                      [attr.aria-label]="(view.IsPinned ? 'Unpin ' : 'Pin ') + view.Name"
                                       (click)="OnToggleSavedViewPin(view, $event)">
                                       <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                                     </button>
@@ -455,14 +466,18 @@
                       <section class="studio-section" data-testid="studio-workbench-section">
                         <mj-card class="studio-workbench-card" Level="base" Padding="none" Gap="none">
                           <div class="wb-tabs-header">
-                            <div class="wb-tab-list" role="tablist">
+                            <div class="wb-tab-list" role="tablist" aria-label="Workbench activity">
                               <button
                                 type="button"
                                 role="tab"
                                 class="wb-tab"
+                                [id]="WorkbenchIdPrefix + '-tab-recentRecords'"
+                                [attr.aria-controls]="WorkbenchIdPrefix + '-panel'"
+                                [attr.tabindex]="HomeWorkbenchTab === 'recentRecords' ? 0 : -1"
                                 [class.active]="HomeWorkbenchTab === 'recentRecords'"
                                 [attr.aria-selected]="HomeWorkbenchTab === 'recentRecords'"
-                                (click)="SetHomeWorkbenchTab('recentRecords')">
+                                (click)="SetHomeWorkbenchTab('recentRecords')"
+                                (keydown)="OnWorkbenchTabKeydown($event, 'recentRecords')">
                                 <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
                                 <span>Recent Records ({{ RecentRecords.length }})</span>
                               </button>
@@ -470,9 +485,13 @@
                                 type="button"
                                 role="tab"
                                 class="wb-tab"
+                                [id]="WorkbenchIdPrefix + '-tab-recentEntities'"
+                                [attr.aria-controls]="WorkbenchIdPrefix + '-panel'"
+                                [attr.tabindex]="HomeWorkbenchTab === 'recentEntities' ? 0 : -1"
                                 [class.active]="HomeWorkbenchTab === 'recentEntities'"
                                 [attr.aria-selected]="HomeWorkbenchTab === 'recentEntities'"
-                                (click)="SetHomeWorkbenchTab('recentEntities')">
+                                (click)="SetHomeWorkbenchTab('recentEntities')"
+                                (keydown)="OnWorkbenchTabKeydown($event, 'recentEntities')">
                                 <i class="fa-solid fa-table" aria-hidden="true"></i>
                                 <span>Recent Entities ({{ RecentEntities.length }})</span>
                               </button>
@@ -480,15 +499,24 @@
                                 type="button"
                                 role="tab"
                                 class="wb-tab"
+                                [id]="WorkbenchIdPrefix + '-tab-favoriteRecords'"
+                                [attr.aria-controls]="WorkbenchIdPrefix + '-panel'"
+                                [attr.tabindex]="HomeWorkbenchTab === 'favoriteRecords' ? 0 : -1"
                                 [class.active]="HomeWorkbenchTab === 'favoriteRecords'"
                                 [attr.aria-selected]="HomeWorkbenchTab === 'favoriteRecords'"
-                                (click)="SetHomeWorkbenchTab('favoriteRecords')">
+                                (click)="SetHomeWorkbenchTab('favoriteRecords')"
+                                (keydown)="OnWorkbenchTabKeydown($event, 'favoriteRecords')">
                                 <i class="fa-solid fa-star" aria-hidden="true"></i>
                                 <span>Favorite Records ({{ FavoriteRecords.length }})</span>
                               </button>
                             </div>
                           </div>
-                          <div class="wb-tab-body">
+                          <div
+                            class="wb-tab-body"
+                            role="tabpanel"
+                            tabindex="0"
+                            [id]="WorkbenchIdPrefix + '-panel'"
+                            [attr.aria-labelledby]="WorkbenchIdPrefix + '-tab-' + HomeWorkbenchTab">
                             @switch (HomeWorkbenchTab) {
                               @case ('recentRecords') {
                                 @for (record of RecentRecords.slice(0, 6); track record.entityId + '|' + record.recordId) {

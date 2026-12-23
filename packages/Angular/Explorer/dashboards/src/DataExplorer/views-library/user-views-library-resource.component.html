@@ -27,16 +27,16 @@
           </mj-page-search>
 
           <div class="views-scope-group" role="group" aria-label="Filter views by scope">
-            <button type="button" class="scope-pill" data-testid="scope-all" [class.active]="ActiveScope === 'all'" (click)="SetScope('all')">
+            <button type="button" class="scope-pill" data-testid="scope-all" [class.active]="ActiveScope === 'all'" [attr.aria-pressed]="ActiveScope === 'all'" (click)="SetScope('all')">
               All ({{ ScopeCounts.All }})
             </button>
-            <button type="button" class="scope-pill" data-testid="scope-mine" [class.active]="ActiveScope === 'mine'" (click)="SetScope('mine')">
+            <button type="button" class="scope-pill" data-testid="scope-mine" [class.active]="ActiveScope === 'mine'" [attr.aria-pressed]="ActiveScope === 'mine'" (click)="SetScope('mine')">
               My Views ({{ ScopeCounts.Mine }})
             </button>
-            <button type="button" class="scope-pill" data-testid="scope-shared" [class.active]="ActiveScope === 'shared'" (click)="SetScope('shared')">
+            <button type="button" class="scope-pill" data-testid="scope-shared" [class.active]="ActiveScope === 'shared'" [attr.aria-pressed]="ActiveScope === 'shared'" (click)="SetScope('shared')">
               Shared With Me ({{ ScopeCounts.Shared }})
             </button>
-            <button type="button" class="scope-pill" data-testid="scope-favorites" [class.active]="ActiveScope === 'favorites'" (click)="SetScope('favorites')">
+            <button type="button" class="scope-pill" data-testid="scope-favorites" [class.active]="ActiveScope === 'favorites'" [attr.aria-pressed]="ActiveScope === 'favorites'" (click)="SetScope('favorites')">
               <i class="fa-solid fa-star" aria-hidden="true"></i> Favorites ({{ ScopeCounts.Favorites }})
             </button>
           </div>
@@ -143,8 +143,7 @@
                 Level="elevated"
                 Elevation="sm"
                 Padding="none"
-                Gap="none"
-                (click)="SelectViewForPreview(view)">
+                Gap="none">
                 <div class="vlc-header">
                   <mj-badge Tone="info" Variant="subtle" Size="xs" Pill>
                     <i [class]="view.ViewTypeIcon" aria-hidden="true"></i>
@@ -161,8 +160,9 @@
                       class="vlc-star-btn"
                       data-testid="view-pin-btn"
                       [class.pinned]="view.IsPinned"
+                      [attr.aria-pressed]="view.IsPinned"
                       [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
-                      [attr.aria-label]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                      [attr.aria-label]="(view.IsPinned ? 'Remove ' : 'Add ') + view.Name + (view.IsPinned ? ' from favorites' : ' to favorites')"
                       (click)="TogglePinView(view, $event)">
                       <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                     </button>
@@ -170,7 +170,15 @@
                 </div>
 
                 <div class="vlc-body">
-                  <div class="vlc-title" [title]="view.Name">{{ view.Name }}</div>
+                  <button
+                    type="button"
+                    class="vlc-title vlc-preview-btn"
+                    data-testid="view-library-preview-btn"
+                    [title]="view.Name"
+                    [attr.aria-pressed]="IsViewPreviewed(view)"
+                    (click)="SelectViewForPreview(view)">
+                    {{ view.Name }}
+                  </button>
                   @if (view.Description) {
                     <div class="vlc-desc">{{ view.Description }}</div>
                   }
@@ -200,7 +208,7 @@
                       variant="flat"
                       size="sm"
                       title="Open in standalone tab"
-                      aria-label="Open in standalone tab"
+                      [attr.aria-label]="'Open ' + view.Name + ' in standalone tab'"
                       (click)="OpenInStandaloneTab(view, $event)">
                       <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
                     </button>
@@ -210,7 +218,7 @@
                       variant="flat"
                       size="sm"
                       title="Duplicate view"
-                      aria-label="Duplicate view"
+                      [attr.aria-label]="'Duplicate ' + view.Name"
                       [disabled]="IsMutating"
                       (click)="DuplicateView(view, $event)">
                       <i class="fa-regular fa-copy" aria-hidden="true"></i>
@@ -223,7 +231,7 @@
                         size="sm"
                         data-testid="view-delete-btn"
                         title="Delete view"
-                        aria-label="Delete view"
+                        [attr.aria-label]="'Delete ' + view.Name"
                         [disabled]="IsMutating"
                         (click)="DeleteView(view, $event)">
                         <i class="fa-regular fa-trash-can" aria-hidden="true"></i>
@@ -237,10 +245,10 @@
         } @else {
           <!-- Compact Table Display -->
           <mj-card class="views-table-card" Level="base" Padding="none" Gap="none" data-testid="views-table">
-            <table class="views-table" role="grid" aria-label="Saved views">
+            <table class="views-table" aria-label="Saved views">
               <thead>
                 <tr>
-                  <th scope="col" class="col-pin"></th>
+                  <th scope="col" class="col-pin"><span class="sr-only">Favorite</span></th>
                   <th scope="col">View Name</th>
                   <th scope="col">Entity</th>
                   <th scope="col">Type</th>
@@ -261,15 +269,23 @@
                         type="button"
                         class="vlc-star-btn"
                         [class.pinned]="view.IsPinned"
+                        [attr.aria-pressed]="view.IsPinned"
                         [title]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
-                        [attr.aria-label]="view.IsPinned ? 'Remove from favorites' : 'Add to favorites'"
+                        [attr.aria-label]="(view.IsPinned ? 'Remove ' : 'Add ') + view.Name + (view.IsPinned ? ' from favorites' : ' to favorites')"
                         (click)="TogglePinView(view, $event)">
                         <i [class]="view.IsPinned ? 'fa-solid fa-star' : 'fa-regular fa-star'" aria-hidden="true"></i>
                       </button>
                     </td>
                     <td>
                       <div class="vt-name-cell">
-                        <span class="vt-name">{{ view.Name }}</span>
+                        <button
+                          type="button"
+                          class="vt-name vt-name-btn"
+                          data-testid="views-table-preview-btn"
+                          [attr.aria-pressed]="IsViewPreviewed(view)"
+                          (click)="SelectViewForPreview(view); $event.stopPropagation()">
+                          {{ view.Name }}
+                        </button>
                         @if (view.HasSmartFilter) {
                           <mj-badge Tone="info" Variant="outline" Size="xs" Pill>
                             <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i> Smart Filter
@@ -300,7 +316,7 @@
                           variant="flat"
                           size="sm"
                           title="Open in standalone tab"
-                          aria-label="Open in standalone tab"
+                          [attr.aria-label]="'Open ' + view.Name + ' in standalone tab'"
                           (click)="OpenInStandaloneTab(view, $event)">
                           <i class="fa-solid fa-up-right-from-square" aria-hidden="true"></i>
                         </button>
@@ -311,7 +327,7 @@
                             variant="flat"
                             size="sm"
                             title="Delete view"
-                            aria-label="Delete view"
+                            [attr.aria-label]="'Delete ' + view.Name"
                             [disabled]="IsMutating"
                             (click)="DeleteView(view, $event)">
                             <i class="fa-regular fa-trash-can" aria-hidden="true"></i>

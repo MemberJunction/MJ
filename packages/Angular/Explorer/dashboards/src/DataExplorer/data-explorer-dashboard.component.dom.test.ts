@@ -1200,4 +1200,109 @@ describe('DataExplorerDashboardComponent (DOM)', () => {
     expect(Query(fixture, '[data-testid="rail-overview-btn"]')?.classList.contains('active')).toBe(true);
     expect(Query(fixture, '[data-testid="rail-favorites-views-btn"]')?.classList.contains('active')).toBe(false);
   });
+
+  it('exposes accessible keyboard and ARIA contracts for Home KPI tiles, saved view cards, scope pills, and Workbench Activity tabs', async () => {
+    const view = {
+      ID: '55555555-5555-4555-8555-555555555551',
+      EntityID: ACCOUNTS.ID,
+      UserID: 'test-user-id',
+      Name: 'Key Accounts',
+      IsShared: false,
+      IsDefault: false,
+      SmartFilterEnabled: false,
+      UserCanView: true,
+      UserCanEdit: true,
+      UserCanDelete: true,
+      __mj_UpdatedAt: new Date('2026-12-10T10:00:00Z'),
+    } as unknown as MJUserViewEntityExtended;
+
+    const { fixture } = await renderExplorer({
+      entities: [ACCOUNTS],
+      savedViews: [view],
+      state: {
+        recentEntityAccesses: [
+          { entityId: ACCOUNTS.ID, entityName: ACCOUNTS.Name, lastAccessed: new Date(), accessCount: 1 },
+        ],
+      },
+    });
+
+    // 1. Clickable KPI tiles ("Saved Views", "Shared Views") are keyboard-accessible interactive tiles
+    const kpiTiles = QueryAll(fixture, '[data-testid="studio-kpi-strip"] mj-stat-tile');
+    expect(kpiTiles[0].getAttribute('role')).toBe('region');
+    expect(kpiTiles[0].getAttribute('tabindex')).toBeNull();
+    expect(kpiTiles[1].getAttribute('role')).toBe('button');
+    expect(kpiTiles[1].getAttribute('tabindex')).toBe('0');
+    expect(kpiTiles[2].getAttribute('role')).toBe('button');
+    expect(kpiTiles[2].getAttribute('tabindex')).toBe('0');
+
+    const openViewsSpy = vi.spyOn(fixture.componentInstance, 'OpenViewsLibrary').mockResolvedValue();
+    kpiTiles[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(openViewsSpy).toHaveBeenCalledWith('shared');
+
+    // 2. Scope pills expose aria-pressed
+    const scopePills = QueryAll(fixture, '.studio-pill');
+    expect(scopePills.map((p) => p.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false', 'false']);
+    (scopePills[1] as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(scopePills.map((p) => p.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false', 'false']);
+
+    // 3. Saved view card uses a plain container + sibling native buttons (no nested role="button")
+    const card = Query(fixture, '[data-testid="studio-view-card"]')!;
+    expect(card.getAttribute('role')).toBeNull();
+    expect(card.getAttribute('tabindex')).toBeNull();
+    const openBtn = card.querySelector('[data-testid="studio-view-open-btn"]') as HTMLButtonElement;
+    const pinBtn = card.querySelector('.svc-pin-btn') as HTMLButtonElement;
+    expect(openBtn.tagName).toBe('BUTTON');
+    expect(pinBtn.tagName).toBe('BUTTON');
+    expect(openBtn.contains(pinBtn)).toBe(false);
+    expect(pinBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(pinBtn.getAttribute('aria-label')).toBe('Pin Key Accounts');
+
+    // Clicking pin toggles pin without opening the view
+    const openCardSpy = vi.spyOn(fixture.componentInstance, 'OnSavedViewCardSelected');
+    pinBtn.click();
+    await settle();
+    fixture.detectChanges();
+    expect(openCardSpy).not.toHaveBeenCalled();
+    expect(card.querySelector('.svc-pin-btn')?.getAttribute('aria-pressed')).toBe('true');
+    expect(card.querySelector('.svc-pin-btn')?.getAttribute('aria-label')).toBe('Unpin Key Accounts');
+
+    // 4. Quick Access toggle exposes aria-expanded
+    const qaBtn = Query(fixture, 'button[title="Recents & Favorites"]')!;
+    expect(qaBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // 5. Workbench Activity implements full WAI-ARIA Tabs (roving tabindex, tabpanel wiring, arrow/Home/End keys)
+    const tablist = Query(fixture, '.wb-tab-list')!;
+    expect(tablist.getAttribute('role')).toBe('tablist');
+    expect(tablist.getAttribute('aria-label')).toBe('Workbench activity');
+
+    const tabs = QueryAll(fixture, '.wb-tab-list [role="tab"]') as HTMLButtonElement[];
+    const panel = Query(fixture, '.wb-tab-body[role="tabpanel"]')!;
+    expect(tabs).toHaveLength(3);
+    expect(panel).not.toBeNull();
+    expect(tabs.map((t) => t.getAttribute('tabindex'))).toEqual(['0', '-1', '-1']);
+    expect(tabs[0].getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(tabs[0].id);
+
+    tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.HomeWorkbenchTab).toBe('recentEntities');
+    expect(tabs.map((t) => t.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['false', 'true', 'false']);
+    expect(panel.getAttribute('aria-labelledby')).toBe(tabs[1].id);
+
+    tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.HomeWorkbenchTab).toBe('favoriteRecords');
+    expect(tabs[2].getAttribute('tabindex')).toBe('0');
+
+    tabs[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(fixture.componentInstance.HomeWorkbenchTab).toBe('recentRecords');
+    expect(tabs[0].getAttribute('tabindex')).toBe('0');
+
+    // Activating the card's native open button opens the saved view
+    openBtn.click();
+    expect(openCardSpy).toHaveBeenCalledTimes(1);
+  });
 });
