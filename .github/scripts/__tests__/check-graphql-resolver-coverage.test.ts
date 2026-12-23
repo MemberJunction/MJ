@@ -1,9 +1,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { checkResolverCoverage } from '../check-graphql-resolver-coverage.mjs';
+import { dirname, join, resolve } from 'node:path';
+import {
+    checkResolverCoverage,
+    DEFAULT_MANIFEST_REL,
+    DEFAULT_RESOLVERS_REL,
+} from '../check-graphql-resolver-coverage.mjs';
 import { ClassifyResolverFile } from '../lib/graphql-resolver-coverage-core.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..', '..');
@@ -15,6 +19,65 @@ function createTempDir(): string {
     const dir = mkdtempSync(join(tmpdir(), 'mj-resolver-ratchet-'));
     tempDirs.push(dir);
     return dir;
+}
+
+function runGit(cwd: string, args: string[]): string {
+    return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+}
+
+function writeRepoFile(rootDir: string, relPath: string, content: string): void {
+    const fullPath = join(rootDir, relPath);
+    mkdirSync(dirname(fullPath), { recursive: true });
+    writeFileSync(fullPath, content, 'utf8');
+}
+
+function commitAll(rootDir: string, message: string): string {
+    runGit(rootDir, ['add', '.']);
+    runGit(rootDir, [
+        '-c',
+        'user.name=MJ Test',
+        '-c',
+        'user.email=test@memberjunction.local',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-m',
+        message,
+    ]);
+    return runGit(rootDir, ['rev-parse', 'HEAD']);
+}
+
+function initTempGitRepo(): string {
+    const dir = createTempDir();
+    runGit(dir, ['init']);
+    return dir;
+}
+
+function makeDebtManifest(debtOps: string[], totalOps: number): string {
+    const operations: Record<string, unknown> = {};
+    for (const op of debtOps) {
+        operations[op] = {
+            resolverFile: 'SampleResolver.ts',
+            sourceDir: 'resolvers',
+            kind: op === 'NewDebtOp' ? 'Mutation' : 'Query',
+            happyPathCovered: false,
+            happyPathTestIds: [],
+            authNegativeCovered: false,
+            authNegativeTestIds: [],
+        };
+    }
+    return JSON.stringify({
+        schemaVersion: 2,
+        resolverDirectories: [DEFAULT_RESOLVERS_REL],
+        resolverFileCount: 1,
+        operationCount: totalOps,
+        debtBaseline: {
+            maxMissingHappyPath: debtOps.length,
+            maxMissingAuthNegative: debtOps.length,
+            operations: debtOps,
+        },
+        operations,
+    });
 }
 
 afterEach(() => {
@@ -250,14 +313,53 @@ describe('check-graphql-resolver-coverage CLI (v2)', () => {
         }
     });
 
-    it('skips shrink-only diff cleanly only when base ref resolves and genuinely has no manifest yet (F-5)', () => {
-        const result = checkResolverCoverage({
-            rootDir: REPO_ROOT,
-            baseRef: 'origin/next',
+    it('skips shrink-only diff when base commit lacks manifest and enforces it when base commit has one (F-5, F-2)', () => {
+        const resolverSource = `
+            @Resolver()
+            export class SampleResolver {
+                @Query(() => String)
+                LegacyOp(): string { return 'legacy'; }
+                @Mutation(() => Boolean)
+                NewDebtOp(): boolean { return false; }
+            }
+        `;
+
+        // (a) Base commit WITHOUT resolver-coverage-manifest.json skips shrink-only diff cleanly.
+        const repoWithoutBase = initTempGitRepo();
+        writeRepoFile(repoWithoutBase, `${DEFAULT_RESOLVERS_REL}/SampleResolver.ts`, resolverSource);
+        const baseShaWithout = commitAll(repoWithoutBase, 'base without manifest');
+        runGit(repoWithoutBase, ['branch', 'base']);
+
+        writeRepoFile(repoWithoutBase, DEFAULT_MANIFEST_REL, makeDebtManifest(['LegacyOp', 'NewDebtOp'], 2));
+        commitAll(repoWithoutBase, 'add manifest');
+
+        const skipResult = checkResolverCoverage({
+            rootDir: repoWithoutBase,
+            baseRef: 'base',
         });
-        expect(result.ok).toBe(true);
-        expect(result.baseComparisonRef).toBeTruthy();
-        expect(result.baseComparisonNote).toContain('skipping shrink-only git diff');
+        expect(skipResult.ok).toBe(true);
+        expect(skipResult.baseComparisonRef).toBe(baseShaWithout);
+        expect(skipResult.baseComparisonNote).toContain('skipping shrink-only git diff');
+
+        // (b) Base commit WITH resolver-coverage-manifest.json runs shrink-only diff and flags DEBT_BASELINE_GREW.
+        const repoWithBase = initTempGitRepo();
+        writeRepoFile(repoWithBase, `${DEFAULT_RESOLVERS_REL}/SampleResolver.ts`, resolverSource);
+        writeRepoFile(repoWithBase, DEFAULT_MANIFEST_REL, makeDebtManifest(['LegacyOp'], 1));
+        const baseShaWith = commitAll(repoWithBase, 'base with manifest');
+        runGit(repoWithBase, ['branch', 'base']);
+
+        writeRepoFile(repoWithBase, DEFAULT_MANIFEST_REL, makeDebtManifest(['LegacyOp', 'NewDebtOp'], 2));
+        commitAll(repoWithBase, 'grow debt baseline');
+
+        const compareResult = checkResolverCoverage({
+            rootDir: repoWithBase,
+            baseRef: 'base',
+        });
+        expect(compareResult.ok).toBe(false);
+        expect(compareResult.baseComparisonRef).toBe(baseShaWith);
+        expect(compareResult.baseComparisonNote).toBeUndefined();
+        expect(compareResult.violations.filter((v) => v.code === 'DEBT_BASELINE_GREW')).toHaveLength(2);
+        expect(compareResult.violations.some((v) => v.code === 'NEW_COVERAGE_DEBT' && v.operationName === 'NewDebtOp')).toBe(true);
     });
 
     it('classifies generated CRUD vs generated-base extension vs hand-written resolvers (P1 #14)', () => {
