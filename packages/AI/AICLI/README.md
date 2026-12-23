@@ -180,7 +180,7 @@ module.exports = {
 
 Required environment variables:
 - `DB_HOST`, `DB_PORT`, `DB_DATABASE`, `DB_USERNAME`, `DB_PASSWORD` -- Database connection (`DB_USER` is an alias for `DB_USERNAME`). When neither the username nor the password is set, `CODEGEN_DB_USERNAME` and `CODEGEN_DB_PASSWORD` are used
-- `DB_ENCRYPT`, `DB_TRUST_SERVER_CERTIFICATE` -- SQL Server TLS settings, also read from `dbEncrypt` and `dbTrustServerCertificate` in `mj.config.cjs`. Both default to `true`. Set `DB_TRUST_SERVER_CERTIFICATE=false` to verify the certificate
+- `DB_ENCRYPT`, `DB_TRUST_SERVER_CERTIFICATE` -- SQL Server TLS settings, also read from `dbEncrypt` and `dbTrustServerCertificate` in `mj.config.cjs`. `DB_ENCRYPT` defaults to `true`. The certificate is verified when `dbTrustServerCertificate` is `false`. The `mj.config.cjs` in the MJ repo sets it to `false` unless `DB_TRUST_SERVER_CERTIFICATE` is `1` or `true`, so set `DB_TRUST_SERVER_CERTIFICATE=1` for a server with a self-signed certificate. If neither the config nor the environment sets a value, the certificate is trusted
 - `AI_VENDOR_API_KEY__OPENAILLM` -- OpenAI API key (or other provider keys)
 
 ## Dependencies

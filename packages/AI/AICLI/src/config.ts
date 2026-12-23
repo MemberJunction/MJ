@@ -25,6 +25,7 @@ export interface AICliConfig {
   dbEncrypt?: boolean | string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   dbTrustServerCertificate?: boolean | string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
   coreSchema?: string;  // case-violation-ok-legacy-back-compat: the type is named in an exported signature, so consumers build object literals against it; an interface has no runtime carrier for a stub
+  startup?: { mode?: string };  // case-violation-ok-legacy-back-compat: mirrors the startup.mode key in mj.config.cjs
   settings?: {
     host?: string;
     port?: number;

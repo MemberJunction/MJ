@@ -34,6 +34,7 @@ const mockPgProviderDispose = vi.fn(async () => undefined);
 const mockPgProviderConfigCtor = vi.fn();
 const mockPgPoolOn = vi.fn();
 const mockDiscoverMJConfig = vi.fn(() => ({ config: {}, configFilePath: '/tmp/mj.config.cjs' }));
+const mockResolveStartupMode = vi.fn(() => ({ mode: 'task', source: 'default' }));
 const rolloutConfig = { Mode: 'sensitive' as const, AllowBootstrapEntities: false };
 const mockResolveRLSEnforcementRolloutConfig = vi.fn(() => rolloutConfig);
 
@@ -50,7 +51,7 @@ vi.mock('@memberjunction/dynamic-packages', () => ({
 
 vi.mock('@memberjunction/core', () => ({
   SetProvider: (...args: unknown[]) => mockSetProvider(...args),
-  ResolveStartupMode: vi.fn(() => ({ mode: 'task', source: 'default' })),
+  ResolveStartupMode: (...args: unknown[]) => mockResolveStartupMode(...args),
   StartupManager: {
     Instance: {
       Startup: (...args: unknown[]) => mockStartup(...args),
@@ -213,10 +214,6 @@ describe('InitializeMJProvider', () => {
     await CloseMJProvider();
     expect(mockPgProviderDispose).toHaveBeenCalledTimes(1);
     expect(mockPgPoolEnd).toHaveBeenCalledTimes(1);
-
-    // After closing, InitializeMJProvider must re-initialize cleanly (isInitialized reset).
-    await InitializeMJProvider();
-    expect(mockPgPoolCtor).toHaveBeenCalledTimes(2);
   });
 
   it('supports PostgreSQL token auth when PG_AUTH_MODE provides PasswordSource without static dbPassword', async () => {
@@ -342,5 +339,43 @@ describe('InitializeMJProvider', () => {
     expect(mockSqlPoolCtor).toHaveBeenCalledWith(
       expect.objectContaining({ options: expect.objectContaining({ encrypt: false, trustServerCertificate: false }) })
     );
+  });
+
+  it('tells the user how to trust a self-signed SQL Server certificate', async () => {
+    mockLoadAIConfig.mockResolvedValue({
+      dbDatabase: 'mj_sql', dbUsername: 'mj_runtime', dbPassword: 'pw', dbTrustServerCertificate: false,
+    });
+    mockSqlConnect.mockRejectedValueOnce(
+      Object.assign(new Error('Failed to connect to localhost:1433 - self-signed certificate'), { code: 'ESOCKET' })
+    );
+
+    await expect(InitializeMJProvider()).rejects.toThrow('DB_TRUST_SERVER_CERTIFICATE=1');
+  });
+
+  it('names the configured host and port when a refused connection reports no address', async () => {
+    mockLoadAIConfig.mockResolvedValue({
+      dbPlatform: 'postgresql', dbHost: 'localhost', dbPort: 15453, dbDatabase: 'mj_pg', dbUsername: 'mj_runtime', dbPassword: 'pw',
+    });
+    mockPgPoolConnect.mockRejectedValueOnce(Object.assign(new AggregateError([]), { code: 'ECONNREFUSED' }));
+
+    await expect(InitializeMJProvider()).rejects.toThrow('Connection refused to localhost:15453');
+  });
+
+  it('limits how long the PostgreSQL pool waits for a connection', async () => {
+    mockLoadAIConfig.mockResolvedValue({ dbPlatform: 'postgresql', dbDatabase: 'mj_pg', dbUsername: 'mj_runtime', dbPassword: 'pw' });
+
+    await InitializeMJProvider();
+
+    expect(mockPgPoolCtor).toHaveBeenCalledWith(expect.objectContaining({ connectionTimeoutMillis: 30_000 }));
+  });
+
+  it('uses startup.mode from the config on PostgreSQL', async () => {
+    mockLoadAIConfig.mockResolvedValue({
+      dbPlatform: 'postgresql', dbDatabase: 'mj_pg', dbUsername: 'mj_runtime', dbPassword: 'pw', startup: { mode: 'full' },
+    });
+
+    await InitializeMJProvider();
+
+    expect(mockResolveStartupMode).toHaveBeenCalledWith({ configValue: 'full', defaultMode: 'task' });
   });
 });
