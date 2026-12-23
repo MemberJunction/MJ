@@ -57,10 +57,12 @@ export class CardTemplateEngine {
     const badgeField = this.findByRolesOrNames(fields, titleSet, ['priority'], ['priority', 'severity', 'level']);
     const assigned = new Set<string>([...titleFields, subtitleField, descriptionField, badgeField].filter((f): f is string => Boolean(f)).map((f) => f.toLowerCase()));
 
+    const fieldNameSet = new Set(fields.map((f) => f.Name.toLowerCase()));
     const displayFields: CardDisplayField[] = [];
     for (const f of fields) {
       if (displayFields.length >= MAX_CARD_DISPLAY_FIELDS) break;
-      if (f.IsKey || f.Name.startsWith('__mj_') || f.DataType === 'binary' || f.DataType === 'vector') continue;
+      if (f.IsKey || f.Name.startsWith('__mj_') || f.DataType === 'binary' || f.DataType === 'vector' || f.DataType === 'uuid') continue;
+      if (f.DisplayValueField && fieldNameSet.has(f.DisplayValueField.trim().toLowerCase())) continue;
       if (assigned.has(f.Name.toLowerCase())) continue;
       displayFields.push({ Name: f.Name, Type: this.GetCardFieldType(f), Label: f.DisplayName });
     }

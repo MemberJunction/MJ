@@ -11,6 +11,7 @@ import type {
   IDataFieldSchema,
   IDatasetSchema,
 } from '../types/dataset-schema.js';
+import type { BuiltInViewTypeName } from '../types/display-config.js';
 import { BARE_DATE_PATTERN } from './date-utils.js';
 
 /** Category ranking tier for a scored field candidate. */
@@ -46,6 +47,7 @@ export interface SmartDisplayDefaultsResult {
   LongitudeField: string | null;
   AssigneeField: string | null;
   TitleField: string | null;
+  TagCloudField: string | null;
   RankedCategoricalFields: ScoredFieldCandidate[];
   RankedMeasureFields: ScoredFieldCandidate[];
 }
@@ -243,13 +245,182 @@ function inferSingleField(fieldName: string, records: readonly DisplayRecord[], 
   };
 }
 
+interface FieldSampleStats {
+  NonNullCount: number;
+  DistinctCount: number;
+  UuidCount: number;
+  FillRate: number;
+  AvgTextLength: number;
+}
+
+const MAX_SAMPLE_ROWS = 250; // Caps sample scan cost while remaining statistically representative
+const LOW_CARDINALITY_MAX = 20; // Maximum distinct buckets for clean Chart/Pivot/Kanban grouping
+const HIGH_UNIQUENESS_RATIO = 0.85; // Ratio above which a column is treated as unique/identifier-like
+const MIN_TAG_CLOUD_DISTINCT = 3; // Minimum distinct terms for a meaningful Tag Cloud
+const MIN_TITLE_FILL_RATE = 0.75; // Minimum non-null ratio required for default TitleField
+const MAX_TAG_AVG_LENGTH = 90; // Avoids long SQL/JSON text blobs in Tag Cloud
+const TITLE_FIELD_PRIORITY = [
+  "name", "title", "displayname", "label", "description", "subject", "summary", "script",
+];
+
+function computeFieldSampleStats(
+  fields: readonly IDataFieldSchema[],
+  sampleRecords: readonly DisplayRecord[] | null | undefined,
+): Map<string, FieldSampleStats> {
+  const stats = new Map<string, FieldSampleStats>();
+  if (!sampleRecords || sampleRecords.length === 0) return stats;
+  const limit = Math.min(sampleRecords.length, MAX_SAMPLE_ROWS);
+  for (const field of fields) {
+    let nonNull = 0;
+    let uuidCount = 0;
+    let totalLen = 0;
+    const distinct = new Set<string>();
+    for (let i = 0; i < limit; i++) {
+      const rec = sampleRecords[i];
+      if (!rec) continue;
+      const val = rec[field.Name];
+      if (val === null || val === undefined) continue;
+      const str = String(val).trim();
+      if (!str) continue;
+      nonNull++;
+      totalLen += str.length;
+      if (UUID_RE.test(str)) uuidCount++;
+      distinct.add(str.toLowerCase());
+    }
+    stats.set(field.Name.toLowerCase(), {
+      NonNullCount: nonNull,
+      DistinctCount: distinct.size,
+      UuidCount: uuidCount,
+      FillRate: limit > 0 ? nonNull / limit : 0,
+      AvgTextLength: nonNull > 0 ? totalLen / nonNull : 0,
+    });
+  }
+  return stats;
+}
+
+function isUuidLikeField(field: IDataFieldSchema, stat: FieldSampleStats | undefined): boolean {
+  if (field.DataType === "uuid") return true;
+  if (stat && stat.NonNullCount > 0 && stat.UuidCount / stat.NonNullCount >= 0.5) return true;
+  return false;
+}
+
+function findReadableDisplaySibling(
+  field: IDataFieldSchema,
+  readableByLower: ReadonlyMap<string, IDataFieldSchema>,
+  stats: ReadonlyMap<string, FieldSampleStats>,
+): IDataFieldSchema | null {
+  if (field.DisplayValueField) {
+    const explicit = readableByLower.get(field.DisplayValueField.trim().toLowerCase());
+    if (explicit && !isUuidLikeField(explicit, stats.get(explicit.Name.toLowerCase()))) {
+      return explicit;
+    }
+  }
+  const lower = field.Name.toLowerCase();
+  if (lower.endsWith("id") && lower.length > 2) {
+    const stem = lower.slice(0, -2).replace(/_$/, "");
+    for (const candidate of [stem, stem + "name", stem + "_name", stem + "title"]) {
+      const match = readableByLower.get(candidate);
+      if (match && match.Name !== field.Name && !isUuidLikeField(match, stats.get(match.Name.toLowerCase()))) {
+        return match;
+      }
+    }
+  }
+  return null;
+}
+
+function resolveSmartTitleField(
+  schema: IDatasetSchema,
+  readable: readonly IDataFieldSchema[],
+  readableByLower: ReadonlyMap<string, IDataFieldSchema>,
+  stats: ReadonlyMap<string, FieldSampleStats>,
+  sampleCount: number,
+): string | null {
+  const isViableTitle = (field: IDataFieldSchema | undefined): boolean => {
+    if (!field || field.IsKey) return false;
+    const st = stats.get(field.Name.toLowerCase());
+    if (isUuidLikeField(field, st)) return false;
+    if (field.DataType !== "string") return false;
+    if (sampleCount >= 3 && st && st.FillRate < MIN_TITLE_FILL_RATE) return false;
+    return true;
+  };
+
+  const candidates: Array<IDataFieldSchema | undefined> = [];
+  if (schema.Hints?.DefaultTitleField) candidates.push(readableByLower.get(schema.Hints.DefaultTitleField.toLowerCase()));
+  if (schema.TitleField) candidates.push(readableByLower.get(schema.TitleField.toLowerCase()));
+  for (const f of readable) {
+    if (f.SemanticRole === "title") candidates.push(f);
+  }
+  for (const key of TITLE_FIELD_PRIORITY) {
+    for (const f of readable) {
+      const lower = f.Name.toLowerCase();
+      if (lower === key || lower.endsWith("_" + key) || lower.endsWith(key)) {
+        candidates.push(f);
+      }
+    }
+  }
+  for (const f of readable) {
+    if (f.DataType === "string" && !f.IsKey && !PENALIZED_TEXT_PATTERNS.some((p) => f.Name.toLowerCase().includes(p))) {
+      candidates.push(f);
+    }
+  }
+  for (const cand of candidates) {
+    if (isViableTitle(cand)) return cand!.Name;
+  }
+  // Fallback ignoring fill rate if all string columns are sparse
+  for (const cand of candidates) {
+    if (cand && !cand.IsKey && cand.DataType === "string" && !isUuidLikeField(cand, stats.get(cand.Name.toLowerCase()))) {
+      return cand.Name;
+    }
+  }
+  return schema.TitleField ?? null;
+}
+
+function resolveSmartTagCloudField(
+  readable: readonly IDataFieldSchema[],
+  stats: ReadonlyMap<string, FieldSampleStats>,
+  rankedCategorical: readonly ScoredFieldCandidate[],
+  sampleCount: number,
+): string | null {
+  const isGoodTagField = (field: IDataFieldSchema): boolean => {
+    if (field.IsKey || field.DataType !== "string") return false;
+    const lower = field.Name.toLowerCase();
+    if (["sql", "html", "json", "config", "hash", "token", "secret", "password", "url", "email"].some((p) => lower.includes(p))) {
+      return false;
+    }
+    const st = stats.get(lower);
+    if (isUuidLikeField(field, st)) return false;
+    if (sampleCount >= 3 && st) {
+      if (st.DistinctCount < MIN_TAG_CLOUD_DISTINCT) return false;
+      if (st.AvgTextLength > MAX_TAG_AVG_LENGTH) return false;
+    }
+    return true;
+  };
+
+  const tagged = readable.find((f) => f.SemanticRole === "tags" && isGoodTagField(f));
+  if (tagged) return tagged.Name;
+
+  for (const c of rankedCategorical) {
+    if (c.Score >= 0 && isGoodTagField(c.Field)) return c.Field.Name;
+  }
+
+  for (const kw of ["category", "type", "status", "description", "name", "title", "label", "tags", "keywords"]) {
+    const match = readable.find((f) => f.Name.toLowerCase().includes(kw) && isGoodTagField(f));
+    if (match) return match.Name;
+  }
+
+  const anyMulti = readable.find((f) => isGoodTagField(f));
+  if (anyMulti) return anyMulti.Name;
+  return readable.find((f) => f.DataType === "string" && !f.IsKey)?.Name ?? null;
+}
+
 /**
  * Resolves smart default fields across all analytical and structural display modalities
- * from a pure {@link IDatasetSchema}.
+ * from a pure {@link IDatasetSchema} and optional live sample records.
  */
 export function ResolveSmartDisplayDefaults(
   schema: IDatasetSchema | null | undefined,
   deniedFields?: ReadonlySet<string> | null,
+  sampleRecords?: readonly DisplayRecord[] | null,
 ): SmartDisplayDefaultsResult {
   const empty: SmartDisplayDefaultsResult = {
     ChartCategoryField: null,
@@ -272,6 +443,7 @@ export function ResolveSmartDisplayDefaults(
     LongitudeField: null,
     AssigneeField: null,
     TitleField: null,
+    TagCloudField: null,
     RankedCategoricalFields: [],
     RankedMeasureFields: [],
   };
@@ -279,42 +451,57 @@ export function ResolveSmartDisplayDefaults(
 
   const denied = new Set(Array.from(deniedFields ?? []).map((f) => f.trim().toLowerCase()));
   const readable = schema.Fields.filter(
-    (f) => f.DataType !== 'binary' && !f.Name.startsWith('__mj_') && !denied.has(f.Name.toLowerCase()),
+    (f) => f.DataType !== "binary" && !f.Name.startsWith("__mj_") && !denied.has(f.Name.toLowerCase()),
   );
+  const readableByLower = new Map<string, IDataFieldSchema>();
+  for (const f of readable) readableByLower.set(f.Name.toLowerCase(), f);
+
+  const stats = computeFieldSampleStats(readable, sampleRecords);
+  const sampleCount = sampleRecords?.length ?? 0;
   const hints = schema.Hints;
+
+  const byName = (name?: string | null): string | null => {
+    if (!name) return null;
+    const hit = readableByLower.get(name.trim().toLowerCase());
+    if (!hit) return null;
+    const sibling = findReadableDisplaySibling(hit, readableByLower, stats);
+    return sibling ? sibling.Name : hit.Name;
+  };
+  const byRole = (role: DataFieldSemanticRole): string | null => {
+    const hit = readable.find((f) => f.SemanticRole === role);
+    if (!hit) return null;
+    if (role === "category" || role === "status" || role === "assignee") {
+      const sibling = findReadableDisplaySibling(hit, readableByLower, stats);
+      if (sibling) return sibling.Name;
+    }
+    return hit.Name;
+  };
 
   const rankedCategorical = readable
     .filter((f) => !f.IsKey)
-    .map((f) => scoreCategorical(f, schema))
+    .map((f) => scoreCategorical(f, schema, readableByLower, stats, sampleCount))
     .sort((a, b) => b.Score - a.Score || (a.Field.Sequence ?? 0) - (b.Field.Sequence ?? 0));
 
   const rankedMeasures = readable
-    .filter((f) => f.DataType === 'number')
+    .filter((f) => f.DataType === "number" && !f.IsKey)
     .map((f) => scoreMeasure(f, schema))
     .sort((a, b) => b.Score - a.Score || (a.Field.Sequence ?? 0) - (b.Field.Sequence ?? 0));
 
-  const byName = (name?: string): string | null => {
-    if (!name) return null;
-    const match = readable.find((f) => f.Name.toLowerCase() === name.trim().toLowerCase());
-    return match?.Name ?? null;
-  };
-  const byRole = (role: DataFieldSemanticRole): string | null =>
-    readable.find((f) => f.SemanticRole === role)?.Name ?? null;
-
-  const bestCat1 = rankedCategorical[0]?.Field.Name ?? null;
-  const bestCat2 =
-    rankedCategorical.find((c) => c.Field.Name !== bestCat1 && c.Score >= 0)?.Field.Name ??
-    rankedCategorical.find((c) => c.Field.Name !== bestCat1)?.Field.Name ??
+  const dateFields = readable.filter((f) => f.DataType === "date" || f.DataType === "datetime");
+  const startDateField =
+    byName(hints?.DefaultStartDateField) ??
+    byRole("start-date") ??
+    dateFields[0]?.Name ??
     null;
-  const bestMeasure = rankedMeasures.find((m) => m.Score > 0)?.Field.Name ?? null;
-
-  const dateFields = readable.filter((f) => f.DataType === 'date' || f.DataType === 'datetime');
-  const startDateField = byName(hints?.DefaultStartDateField) ?? byRole('start-date') ?? dateFields[0]?.Name ?? null;
   const endDateField =
     byName(hints?.DefaultEndDateField) ??
-    byRole('end-date') ??
+    byRole("end-date") ??
     dateFields.find((f) => f.Name !== startDateField)?.Name ??
     null;
+
+  const bestCat1 = rankedCategorical.find((c) => c.Score >= 0)?.Field.Name ?? null;
+  const bestCat2 = rankedCategorical.find((c) => c.Field.Name !== bestCat1 && c.Score >= 0)?.Field.Name ?? null;
+  const bestMeasure = rankedMeasures.find((m) => m.Score >= 100)?.Field.Name ?? null;
 
   const pivotRowField = byName(hints?.DefaultPivotRowField) ?? bestCat1;
   const pivotColumnField =
@@ -322,6 +509,9 @@ export function ResolveSmartDisplayDefaults(
     (bestCat2 && bestCat2 !== pivotRowField
       ? bestCat2
       : rankedCategorical.find((c) => c.Field.Name !== pivotRowField && c.Score >= 0)?.Field.Name ?? null);
+
+  const titleField = resolveSmartTitleField(schema, readable, readableByLower, stats, sampleCount);
+  const tagCloudField = resolveSmartTagCloudField(readable, stats, rankedCategorical, sampleCount);
 
   return {
     ChartCategoryField: byName(hints?.DefaultChartCategoryField) ?? bestCat1,
@@ -332,28 +522,193 @@ export function ResolveSmartDisplayDefaults(
     PivotMeasureField: byName(hints?.DefaultPivotMeasureField) ?? bestMeasure,
     KanbanGroupByField:
       byName(hints?.DefaultGroupByField) ??
-      rankedCategorical.find((c) => c.Tier === 'hint' || c.Tier === 'enum' || c.Tier === 'boolean')?.Field.Name ??
+      rankedCategorical.find((c) => (c.Tier === "hint" || c.Tier === "enum" || c.Tier === "boolean") && c.Score >= 0)?.Field.Name ??
       bestCat1,
     StartDateField: startDateField,
     EndDateField: endDateField,
-    BaselineStartField: byRole('baseline-start'),
-    BaselineEndField: byRole('baseline-end'),
-    ProgressField: byRole('progress'),
-    ParentKeyField: byName(hints?.DefaultParentKeyField) ?? byRole('parent-key'),
-    DependencyKeyField: byName(hints?.DefaultDependencyKeyField) ?? byRole('dependency-key'),
-    SourceKeyField: byName(hints?.DefaultSourceKeyField) ?? byRole('source-key'),
-    TargetKeyField: byName(hints?.DefaultTargetKeyField) ?? byRole('target-key'),
-    LatitudeField: byName(hints?.DefaultLatitudeField) ?? byRole('latitude'),
-    LongitudeField: byName(hints?.DefaultLongitudeField) ?? byRole('longitude'),
-    AssigneeField: byRole('assignee'),
-    TitleField: byName(hints?.DefaultTitleField) ?? byName(schema.TitleField) ?? byRole('title'),
+    BaselineStartField: byRole("baseline-start"),
+    BaselineEndField: byRole("baseline-end"),
+    ProgressField: byRole("progress"),
+    ParentKeyField: byName(hints?.DefaultParentKeyField) ?? byRole("parent-key"),
+    DependencyKeyField: byName(hints?.DefaultDependencyKeyField) ?? byRole("dependency-key"),
+    SourceKeyField: byName(hints?.DefaultSourceKeyField) ?? byRole("source-key"),
+    TargetKeyField: byName(hints?.DefaultTargetKeyField) ?? byRole("target-key"),
+    LatitudeField: byName(hints?.DefaultLatitudeField) ?? byRole("latitude"),
+    LongitudeField: byName(hints?.DefaultLongitudeField) ?? byRole("longitude"),
+    AssigneeField: byRole("assignee"),
+    TitleField: titleField,
+    TagCloudField: tagCloudField,
     RankedCategoricalFields: rankedCategorical,
     RankedMeasureFields: rankedMeasures,
   };
 }
 
-function scoreCategorical(field: IDataFieldSchema, schema: IDatasetSchema): ScoredFieldCandidate {
+/**
+ * Canonical L0 smart-default config builder shared by Angular (`<mj-data-viewer>`) and React
+ * (`@memberjunction/react-display-showcase`). Populates ONLY unset/empty modality config fields
+ * so persisted user view configs are always preserved verbatim.
+ */
+export function BuildSmartDisplayConfigForModality(
+  modality: BuiltInViewTypeName,
+  schema: IDatasetSchema | null | undefined,
+  records?: readonly DisplayRecord[] | null,
+  existingConfig?: Record<string, unknown> | null,
+  deniedFields?: ReadonlySet<string> | null,
+): Record<string, unknown> {
+  const next: Record<string, unknown> = { ...(existingConfig ?? {}) };
+  if (!schema || schema.Fields.length === 0) return next;
+  const defaults = ResolveSmartDisplayDefaults(schema, deniedFields, records);
+  const firstReadable = schema.Fields.find(
+    (f) => !f.IsKey && !f.Name.startsWith("__mj_") && f.DataType !== "binary" && !deniedFields?.has(f.Name.toLowerCase()),
+  )?.Name ?? schema.Fields[0]?.Name ?? "ID";
+
+  switch (modality) {
+    case "Pivot": {
+      const existingRows = Array.isArray(next["rowFields"]) ? (next["rowFields"] as string[]).filter(Boolean) : [];
+      const existingCols = Array.isArray(next["columnFields"]) ? (next["columnFields"] as string[]).filter(Boolean) : [];
+      const existingVals = Array.isArray(next["values"]) ? next["values"] : [];
+      if (existingRows.length === 0 && defaults.PivotRowField) {
+        next["rowFields"] = [defaults.PivotRowField];
+      }
+      if (existingCols.length === 0 && defaults.PivotColumnField) {
+        const rowSet = new Set(((next["rowFields"] as string[] | undefined) ?? []).map((f) => f.toLowerCase()));
+        if (!rowSet.has(defaults.PivotColumnField.toLowerCase())) {
+          next["columnFields"] = [defaults.PivotColumnField];
+        }
+      }
+      if (existingVals.length === 0) {
+        next["values"] = defaults.PivotMeasureField
+          ? [{ field: defaults.PivotMeasureField, op: "sum" }]
+          : [{ field: defaults.TitleField ?? firstReadable, op: "count" }];
+      }
+      if (!next["cellVisualization"] && !next["heatmapMode"]) {
+        next["cellVisualization"] = "heatmap";
+      }
+      return next;
+    }
+    case "Kanban": {
+      if (!next["groupByField"] && defaults.KanbanGroupByField) {
+        next["groupByField"] = defaults.KanbanGroupByField;
+      }
+      if (!next["titleField"] && defaults.TitleField) {
+        next["titleField"] = defaults.TitleField;
+      }
+      return next;
+    }
+    case "Chart": {
+      if (!next["categoryField"] && defaults.ChartCategoryField) {
+        next["categoryField"] = defaults.ChartCategoryField;
+      }
+      if (!next["valueField"] && defaults.ChartMeasureField) {
+        next["valueField"] = defaults.ChartMeasureField;
+      }
+      if (!next["op"]) {
+        next["op"] = next["valueField"] ? "sum" : "count";
+      }
+      if (!next["chartType"]) {
+        next["chartType"] = "bar";
+      }
+      return next;
+    }
+    case "TagCloud": {
+      if (!next["fieldName"] && defaults.TagCloudField) {
+        next["fieldName"] = defaults.TagCloudField;
+      }
+      if (next["maxTags"] === undefined) next["maxTags"] = 32;
+      if (next["minFrequency"] === undefined) next["minFrequency"] = 1;
+      return next;
+    }
+    case "Cards": {
+      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
+      if (!next["badgeField"] && defaults.KanbanGroupByField) next["badgeField"] = defaults.KanbanGroupByField;
+      if (!next["metricField"] && defaults.ChartMeasureField) next["metricField"] = defaults.ChartMeasureField;
+      return next;
+    }
+    case "Timeline": {
+      if (!next["dateFieldName"] && !next["dateField"] && defaults.StartDateField) {
+        next["dateFieldName"] = defaults.StartDateField;
+      }
+      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
+      return next;
+    }
+    case "Gantt": {
+      if (!next["startDateField"] && !next["startField"] && defaults.StartDateField) {
+        next["startDateField"] = defaults.StartDateField;
+      }
+      if (!next["endDateField"] && !next["endField"] && defaults.EndDateField) {
+        next["endDateField"] = defaults.EndDateField;
+      }
+      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
+      if (!next["parentField"] && defaults.ParentKeyField) next["parentField"] = defaults.ParentKeyField;
+      if (!next["dependencyField"] && defaults.DependencyKeyField) next["dependencyField"] = defaults.DependencyKeyField;
+      if (!next["progressField"] && defaults.ProgressField) next["progressField"] = defaults.ProgressField;
+      return next;
+    }
+    case "Calendar": {
+      if (!next["startFieldName"] && defaults.StartDateField) next["startFieldName"] = defaults.StartDateField;
+      if (!next["endFieldName"] && defaults.EndDateField) next["endFieldName"] = defaults.EndDateField;
+      if (!next["titleField"] && defaults.TitleField) next["titleField"] = defaults.TitleField;
+      if (!next["colorByField"] && defaults.KanbanGroupByField) next["colorByField"] = defaults.KanbanGroupByField;
+      return next;
+    }
+    case "Map": {
+      if (!next["latitudeField"] && defaults.LatitudeField) next["latitudeField"] = defaults.LatitudeField;
+      if (!next["longitudeField"] && defaults.LongitudeField) next["longitudeField"] = defaults.LongitudeField;
+      if (!next["labelField"] && defaults.TitleField) next["labelField"] = defaults.TitleField;
+      if (!next["colorByField"] && defaults.KanbanGroupByField) next["colorByField"] = defaults.KanbanGroupByField;
+      return next;
+    }
+    case "Graph": {
+      if (!next["sourceField"] && defaults.SourceKeyField) next["sourceField"] = defaults.SourceKeyField;
+      if (!next["targetField"] && defaults.TargetKeyField) next["targetField"] = defaults.TargetKeyField;
+      if (!next["nodeLabelField"] && defaults.TitleField) next["nodeLabelField"] = defaults.TitleField;
+      if (!next["nodeCategoryField"] && defaults.KanbanGroupByField) next["nodeCategoryField"] = defaults.KanbanGroupByField;
+      return next;
+    }
+    case "Hierarchy": {
+      if (!next["parentField"] && defaults.ParentKeyField) next["parentField"] = defaults.ParentKeyField;
+      if (!next["nameField"] && defaults.TitleField) next["nameField"] = defaults.TitleField;
+      if (!next["colorField"] && defaults.KanbanGroupByField) next["colorField"] = defaults.KanbanGroupByField;
+      return next;
+    }
+    default:
+      return next;
+  }
+}
+
+function scoreCategorical(
+  field: IDataFieldSchema,
+  schema: IDatasetSchema,
+  readableByLower: ReadonlyMap<string, IDataFieldSchema>,
+  stats: ReadonlyMap<string, FieldSampleStats>,
+  sampleCount: number,
+): ScoredFieldCandidate {
   const lower = field.Name.toLowerCase();
+  const st = stats.get(lower);
+
+  // Never pick raw UUID/FK ID column when a human-readable sibling exists or values are UUIDs
+  if (field.IsKey) return { Field: field, Score: -1000, Tier: "penalized", IsRecommended: false };
+  if (isUuidLikeField(field, st)) return { Field: field, Score: -500, Tier: "penalized", IsRecommended: false };
+  if (findReadableDisplaySibling(field, readableByLower, stats)) {
+    return { Field: field, Score: -480, Tier: "penalized", IsRecommended: false };
+  }
+
+  // Evaluate live sample cardinality when sample records are available
+  let cardinalityDelta = 0;
+  if (sampleCount >= 3 && st) {
+    if (st.NonNullCount === 0 || st.DistinctCount <= 1) {
+      return { Field: field, Score: -450, Tier: "penalized", IsRecommended: false };
+    }
+    if (st.NonNullCount >= 5 && st.DistinctCount / st.NonNullCount >= HIGH_UNIQUENESS_RATIO) {
+      return { Field: field, Score: -380, Tier: "penalized", IsRecommended: false };
+    }
+    if (st.DistinctCount >= 3 && st.DistinctCount <= 12 && st.DistinctCount < st.NonNullCount) {
+      cardinalityDelta = 420;
+    } else if (st.DistinctCount >= 2 && st.DistinctCount <= LOW_CARDINALITY_MAX && st.DistinctCount < st.NonNullCount) {
+      cardinalityDelta = 220;
+    }
+  }
+
   const hintNames = [
     schema.Hints?.DefaultChartCategoryField,
     schema.Hints?.DefaultPivotRowField,
@@ -363,29 +718,27 @@ function scoreCategorical(field: IDataFieldSchema, schema: IDatasetSchema): Scor
   ].filter((n): n is string => Boolean(n));
   const hintIdx = hintNames.findIndex((n) => n.toLowerCase() === lower);
   if (hintIdx >= 0) {
-    return { Field: field, Score: HINT_BASE_SCORE - hintIdx * 10, Tier: 'hint', IsRecommended: true };
+    return { Field: field, Score: HINT_BASE_SCORE - hintIdx * 10 + cardinalityDelta, Tier: "hint", IsRecommended: true };
   }
-  if (field.IsKey) return { Field: field, Score: -1000, Tier: 'penalized', IsRecommended: false };
-  if (field.SemanticRole === 'title') return { Field: field, Score: -500, Tier: 'penalized', IsRecommended: false };
+  if (field.SemanticRole === "title") return { Field: field, Score: -500, Tier: "penalized", IsRecommended: false };
   if (PENALIZED_TEXT_PATTERNS.some((p) => lower.includes(p))) {
-    return { Field: field, Score: -350, Tier: 'penalized', IsRecommended: false };
+    return { Field: field, Score: -350, Tier: "penalized", IsRecommended: false };
   }
   if (field.AllowedValues && field.AllowedValues.length > 0) {
     const bonus = CLASSIFICATION_PATTERNS.some((p) => lower.includes(p)) ? 40 : 0;
-    return { Field: field, Score: ENUM_BASE_SCORE + bonus, Tier: 'enum', IsRecommended: true };
+    return { Field: field, Score: ENUM_BASE_SCORE + bonus + cardinalityDelta, Tier: "enum", IsRecommended: true };
   }
-  if (field.SemanticRole === 'status' || field.SemanticRole === 'category' || field.SemanticRole === 'priority' || field.SemanticRole === 'assignee') {
-    return { Field: field, Score: ROLE_BASE_SCORE, Tier: 'enum', IsRecommended: true };
+  if (field.SemanticRole === "status" || field.SemanticRole === "category" || field.SemanticRole === "priority" || field.SemanticRole === "assignee") {
+    return { Field: field, Score: ROLE_BASE_SCORE + cardinalityDelta, Tier: "enum", IsRecommended: true };
   }
-  if (field.DataType === 'uuid') return { Field: field, Score: -450, Tier: 'penalized', IsRecommended: false };
-  if (field.DataType === 'boolean') return { Field: field, Score: BOOLEAN_BASE_SCORE, Tier: 'boolean', IsRecommended: true };
-  if (field.DataType === 'date' || field.DataType === 'datetime') {
-    return { Field: field, Score: DATE_BASE_SCORE, Tier: 'date', IsRecommended: true };
+  if (field.DataType === "boolean") return { Field: field, Score: BOOLEAN_BASE_SCORE + cardinalityDelta, Tier: "boolean", IsRecommended: true };
+  if (field.DataType === "date" || field.DataType === "datetime") {
+    return { Field: field, Score: DATE_BASE_SCORE, Tier: "date", IsRecommended: true };
   }
-  if (field.DataType === 'number') return { Field: field, Score: -100, Tier: 'penalized', IsRecommended: false };
-  const classBonus = CLASSIFICATION_PATTERNS.some((p) => lower.includes(p)) ? 120 : 0;
-  const total = SHORT_TEXT_BASE_SCORE + classBonus;
-  return { Field: field, Score: total, Tier: classBonus > 0 ? 'enum' : 'text', IsRecommended: total >= RECOMMENDED_THRESHOLD };
+  if (field.DataType === "number") return { Field: field, Score: -100, Tier: "penalized", IsRecommended: false };
+  const classBonus = CLASSIFICATION_PATTERNS.some((p) => lower.includes(p)) ? 140 : 0;
+  const total = SHORT_TEXT_BASE_SCORE + classBonus + cardinalityDelta;
+  return { Field: field, Score: total, Tier: classBonus > 0 || cardinalityDelta > 0 ? "enum" : "text", IsRecommended: total >= RECOMMENDED_THRESHOLD };
 }
 
 function scoreMeasure(field: IDataFieldSchema, schema: IDatasetSchema): ScoredFieldCandidate {
@@ -394,14 +747,14 @@ function scoreMeasure(field: IDataFieldSchema, schema: IDatasetSchema): ScoredFi
     schema.Hints?.DefaultChartMeasureField?.toLowerCase() === lower ||
     schema.Hints?.DefaultPivotMeasureField?.toLowerCase() === lower
   ) {
-    return { Field: field, Score: HINT_BASE_SCORE, Tier: 'hint', IsRecommended: true };
+    return { Field: field, Score: HINT_BASE_SCORE, Tier: "hint", IsRecommended: true };
   }
-  if (field.IsKey || field.SemanticRole === 'latitude' || field.SemanticRole === 'longitude') {
-    return { Field: field, Score: -500, Tier: 'penalized', IsRecommended: false };
+  if (field.IsKey || field.SemanticRole === "latitude" || field.SemanticRole === "longitude") {
+    return { Field: field, Score: -500, Tier: "penalized", IsRecommended: false };
   }
   let score = 100;
-  if (field.SemanticRole === 'currency' || field.Format?.Kind === 'currency') score += 80;
+  if (field.SemanticRole === "currency" || field.Format?.Kind === "currency") score += 80;
   if (MEASURE_BOOST_PATTERNS.some((p) => lower.includes(p))) score += 120;
   if (MEASURE_PENALTY_PATTERNS.some((p) => lower === p || lower.endsWith(p))) score -= 180;
-  return { Field: field, Score: score, Tier: score > 0 ? 'measure' : 'penalized', IsRecommended: score >= 100 };
+  return { Field: field, Score: score, Tier: score > 0 ? "measure" : "penalized", IsRecommended: score >= 100 };
 }

@@ -1,3 +1,4 @@
+import { BuildSmartDisplayConfigForModality } from '@memberjunction/display-core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect } from 'vitest';
@@ -289,5 +290,39 @@ describe('Display configuration and Timeline->Gantt delegation', () => {
     expect(updated.viewTypeConfigs).toHaveLength(2);
     expect(updated.viewTypeConfigs?.[0].viewTypeId).toBe(kanbanRow.ID.toLowerCase());
     expect(updated.viewTypeConfigs?.[0].config).toEqual({ groupByField: 'Status', compactMode: true });
+  });
+});
+
+describe('Phase 4B unified smart defaults in ng-data-viewer', () => {
+  it('resolves Category x Status Heatmap for Pivot, Category for Kanban/Chart, and multi-term field for TagCloud', () => {
+    const schema: IDatasetSchema = {
+      Name: 'MJ: Queries',
+      DisplayName: 'Queries',
+      KeyFields: ['ID'],
+      TitleField: 'Name',
+      Fields: [
+        { Name: 'ID', DisplayName: 'ID', DataType: 'uuid', IsKey: true },
+        { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title' },
+        { Name: 'CategoryID', DisplayName: 'Category ID', DataType: 'uuid', DisplayValueField: 'Category' },
+        { Name: 'Category', DisplayName: 'Category', DataType: 'string', SemanticRole: 'category' },
+        { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', AllowedValues: ['Approved', 'Pending'] },
+        { Name: 'Dialect', DisplayName: 'Dialect', DataType: 'string' },
+      ],
+    };
+    const rows = [
+      { ID: '1', Name: 'Q1', CategoryID: '17AFCCEC-6A37-EF11-86D4-000D3A4E707E', Category: 'Admin', Status: 'Approved', Dialect: 'T-SQL' },
+      { ID: '2', Name: 'Q2', CategoryID: '17AFCCEC-6A37-EF11-86D4-000D3A4E707E', Category: 'Admin', Status: 'Pending', Dialect: 'T-SQL' },
+      { ID: '3', Name: 'Q3', CategoryID: '1FCA9C31-3AD9-4725-A001-000D3A4E707E', Category: 'Predictive Studio', Status: 'Approved', Dialect: 'T-SQL' },
+      { ID: '4', Name: 'Q4', CategoryID: '1FCA9C31-3AD9-4725-A001-000D3A4E707E', Category: 'Predictive Studio', Status: 'Approved', Dialect: 'T-SQL' },
+      { ID: '5', Name: 'Q5', CategoryID: '5FB6FAFF-8904-490D-9001-000D3A4E707E', Category: 'Conversations', Status: 'Approved', Dialect: 'T-SQL' },
+      { ID: '6', Name: 'Q6', CategoryID: '6C8C5BA5-D9D1-47A1-8001-000D3A4E707E', Category: 'AI', Status: 'Approved', Dialect: 'T-SQL' },
+    ];
+    const pivot = BuildSmartDisplayConfigForModality('Pivot', schema, rows, {});
+    expect(pivot['rowFields']).toEqual(['Category']);
+    expect(pivot['columnFields']).toEqual(['Status']);
+    expect(pivot['cellVisualization']).toBe('heatmap');
+    expect(BuildSmartDisplayConfigForModality('Kanban', schema, rows, {})['groupByField']).toBe('Category');
+    expect(BuildSmartDisplayConfigForModality('Chart', schema, rows, {})['categoryField']).toBe('Category');
+    expect(BuildSmartDisplayConfigForModality('TagCloud', schema, rows, {})['fieldName']).toBe('Category');
   });
 });

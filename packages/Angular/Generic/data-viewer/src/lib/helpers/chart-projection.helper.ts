@@ -1,4 +1,5 @@
 import {
+  BuildSmartDisplayConfigForModality,
   ChartSeriesEngine,
   type ChartProjection,
   type ChartViewConfigSpec,
@@ -60,7 +61,8 @@ export function BuildChartRenderModel(
 ): ChartRenderModel {
   const cfg = config ?? {};
   const chartType = cfg.chartType ?? 'bar';
-  const categoryField = cfg.categoryField ?? pickDefaultCategoryField(schema, deniedFields);
+  const smart = BuildSmartDisplayConfigForModality('Chart', schema, rows, cfg as Record<string, unknown>, deniedFields) as ChartViewConfigSpec;
+  const categoryField = smart.categoryField ?? pickDefaultCategoryField(schema, deniedFields);
   const formatter = BuildChartValueFormatter(cfg.valueFormat);
 
   if (!categoryField) {

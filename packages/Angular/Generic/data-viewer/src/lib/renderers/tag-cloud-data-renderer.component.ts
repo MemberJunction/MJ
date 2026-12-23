@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
-import { TagCloudEngine, type TagCloudViewConfigSpec } from '@memberjunction/display-core';
+import { BuildSmartDisplayConfigForModality,
+  TagCloudEngine, type TagCloudViewConfigSpec } from '@memberjunction/display-core';
 import {
   MJWordCloudComponent,
   type WordCloudItem,
@@ -39,8 +40,15 @@ export class TagCloudDataRendererComponent extends BaseDataRendererComponent<Tag
 
   protected override OnRendererInputsChanged(): void {
     const fields = FilterVisibleSchemaFields(this.EffectiveSchema);
+    const smart = BuildSmartDisplayConfigForModality(
+      'TagCloud',
+      this.EffectiveSchema,
+      this.SafeRows,
+      this.Config as Record<string, unknown>,
+      this.DeniedFieldNames,
+    ) as TagCloudViewConfigSpec;
     const fieldName =
-      this.Config.fieldName ??
+      smart.fieldName ??
       fields.find((f) => f.SemanticRole === 'tags')?.Name ??
       fields.find((f) => f.SemanticRole === 'category')?.Name ??
       fields.find((f) => f.DataType === 'string' && !f.IsKey)?.Name ??

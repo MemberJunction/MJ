@@ -74,14 +74,29 @@ export class KanbanGroupingEngine {
     if (!schema) return [];
     const denied = new Set(Array.from(deniedFields ?? []).map((f) => f.trim().toLowerCase()));
     const keywords = ['status', 'stage', 'state', 'phase', 'priority', 'category', 'type'];
+    const visibleLower = new Set(schema.Fields.filter((f) => !denied.has(f.Name.toLowerCase())).map((f) => f.Name.toLowerCase()));
+    const hasDisplaySibling = (f: IDataFieldSchema): boolean => {
+      if (f.DisplayValueField && visibleLower.has(f.DisplayValueField.trim().toLowerCase())) return true;
+      const lower = f.Name.toLowerCase();
+      if (lower.endsWith('id') && lower.length > 2) {
+        const stem = lower.slice(0, -2).replace(/_$/, '');
+        return visibleLower.has(stem) || visibleLower.has(stem + 'name');
+      }
+      return false;
+    };
     return schema.Fields.filter((f) => {
       if (f.IsKey || f.Name.startsWith('__mj_') || denied.has(f.Name.toLowerCase())) return false;
+      if (f.DataType === 'uuid' && hasDisplaySibling(f)) return false;
       if (f.AllowedValues && f.AllowedValues.length > 0) return true;
       if (f.DataType === 'boolean') return true;
       return (
         (f.DataType === 'string' || f.DataType === 'uuid') &&
         keywords.some((kw) => f.Name.toLowerCase().includes(kw))
       );
+    }).sort((a, b) => {
+      const aUuid = a.DataType === 'uuid' ? 1 : 0;
+      const bUuid = b.DataType === 'uuid' ? 1 : 0;
+      return aUuid - bUuid;
     });
   }
 

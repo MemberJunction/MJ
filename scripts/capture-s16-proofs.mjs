@@ -4,9 +4,9 @@
  *
  * Captures BOTH live frameworks backed by the exact same L1 `@memberjunction/display-core/dom`
  * controllers & shared `--mj-*` CSS against live MJAPI:
- *   - Live React Display Showcase (L1R):  http://localhost:4386 (override SHOWCASE_URL)
- *   - Live Angular MJExplorer (L1A→L5A):  http://localhost:4286 (override EXPLORER_URL)
- *   - Live MJAPI (non-owner mj_app+RLS):  http://localhost:4086 (override MJAPI_URL)
+ *   - Live React Display Showcase (L1R):  http://localhost:4385 (override SHOWCASE_URL)
+ *   - Live Angular MJExplorer (L1A→L5A):  http://localhost:4285 (override EXPLORER_URL)
+ *   - Live MJAPI (non-owner mj_app+RLS):  http://localhost:4085 (override MJAPI_URL)
  *
  * Outputs PNG screenshots (1440x900 @ 2x) and structured JSON reports (axe violations,
  * console errors, page errors, HTTP >= 400 responses, MD5 uniqueness check).
@@ -34,9 +34,9 @@ const OUT_DIR = resolve(outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1] : "gu
 const onlyIdx = args.indexOf("--only");
 const ONLY = onlyIdx >= 0 && args[onlyIdx + 1] ? args[onlyIdx + 1] : "all";
 
-const MJAPI_URL = process.env.MJAPI_URL ?? "http://localhost:4086";
-const EXPLORER_URL = process.env.EXPLORER_URL ?? "http://localhost:4286";
-const SHOWCASE_URL = process.env.SHOWCASE_URL ?? "http://localhost:4386";
+const MJAPI_URL = process.env.MJAPI_URL ?? "http://localhost:4085";
+const EXPLORER_URL = process.env.EXPLORER_URL ?? "http://localhost:4285";
+const SHOWCASE_URL = process.env.SHOWCASE_URL ?? "http://localhost:4385";
 
 mkdirSync(OUT_DIR, { recursive: true });
 
@@ -392,50 +392,92 @@ async function captureExplorerLive(browser) {
   await page.waitForFunction(() => document.body.innerText.includes("ENTITIES") || document.body.innerText.includes("Data Explorer"), { timeout: 30000 });
   await page.waitForTimeout(2500);
 
-  // Open "MJ: Queries" via the LEFT RAIL entity filter (never the top global search bar!)
-  const entitySearch = page.locator("input[placeholder*=\"Filter 577\"], input[placeholder*=\"entities or views\"]").first();
-  if (await entitySearch.isVisible({ timeout: 5000 }).catch(() => false)) {
-    await entitySearch.fill("Queries");
-    await page.waitForTimeout(1000);
-    const entityRow = page.locator("button:has-text(\"Queries\"), [class*=\"entity\"]:has-text(\"Queries\"), text=/^Queries$/").first();
-    if (await entityRow.isVisible({ timeout: 4000 }).catch(() => false)) {
-      await entityRow.click();
-      await page.waitForTimeout(4000);
-    }
-  }
   const deLight = resolve(OUT_DIR, "explorer-data-explorer-light.png");
   await page.screenshot({ path: deLight });
   hashes["explorer-data-explorer-light"] = md5File(deLight);
   axeResults.push(await runAxe(page, "explorer-data-explorer-light"));
   console.log("Captured Explorer Data Explorer (light):", page.url(), hashes["explorer-data-explorer-light"]);
 
-  // Capture Angular L1A Grid explicitly from live Data Explorer
+  // Open "MJ: Queries" via the LEFT RAIL entity filter (never the top nav Queries tab!)
+  const entitySearch = page.locator("input[placeholder*=\"Filter\"], input[placeholder*=\"entities or views\"]").first();
+  await entitySearch.waitFor({ state: "visible", timeout: 10000 });
+  await entitySearch.fill("Queries");
+  await page.waitForTimeout(900);
+  // Click the exact left-rail entity item whose trimmed text is "Queries" (x < 280px, below nav y > 100px)
+  const clickedEntity = await page.evaluate(() => {
+    const candidates = Array.from(document.querySelectorAll("button, a, div, span, li"));
+    for (const el of candidates) {
+      const text = (el.textContent || "").trim();
+      if (text === "Queries") {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 20 && rect.height > 12 && rect.left < 260 && rect.top > 120) {
+          el.click();
+          return { x: rect.left, y: rect.top };
+        }
+      }
+    }
+    return null;
+  });
+  console.log("Clicked left-rail MJ: Queries:", clickedEntity);
+  await page.locator("mj-entity-viewer, mj-data-viewer, mj-view-type-switcher").first().waitFor({ state: "visible", timeout: 25000 });
+  await page.waitForTimeout(3500);
+
+  // Ensure Grid view type is active (in case user preferences persisted another view type)
+  const gridTrigger = page.locator("mj-view-type-switcher button.view-type-dropdown-trigger").first();
+  if (await gridTrigger.isVisible({ timeout: 3000 }).catch(() => false)) {
+    const label = (await gridTrigger.innerText()).trim();
+    if (!label.toLowerCase().includes("grid")) {
+      await gridTrigger.click();
+      await page.waitForTimeout(350);
+      const gridItem = page.locator("button.view-type-dropdown-item").filter({ hasText: "Grid" }).first();
+      if (await gridItem.isVisible({ timeout: 1500 }).catch(() => false)) {
+        await gridItem.click();
+        await page.waitForTimeout(1600);
+      } else {
+        await page.keyboard.press("Escape");
+      }
+    }
+  }
+
+  // Capture Angular L1A Grid explicitly from live Data Explorer on MJ: Queries
   const ngGridLight = resolve(OUT_DIR, "angular-grid-light.png");
   await page.screenshot({ path: ngGridLight });
   hashes["angular-grid-light"] = md5File(ngGridLight);
+  console.log("Captured Live Angular L1A angular-grid:", hashes["angular-grid-light"]);
 
-  // Switch through Angular L1A modalities via <mj-view-type-switcher> inside Data Explorer!
+  // Switch through Angular L1A modalities via <mj-view-type-switcher> dropdown inside Data Explorer!
   const ngModalityButtons = [
     { slug: "angular-cards", labels: ["Cards", "Card"] },
     { slug: "angular-kanban", labels: ["Kanban"] },
     { slug: "angular-pivot", labels: ["Pivot"] },
     { slug: "angular-chart", labels: ["Chart"] },
-    { slug: "angular-timeline", labels: ["Timeline"] },
-    { slug: "angular-calendar", labels: ["Calendar"] },
     { slug: "angular-tagcloud", labels: ["Tag Cloud", "Word Cloud"] },
   ];
   for (const mod of ngModalityButtons) {
+    const trigger = page.locator("mj-view-type-switcher button.view-type-dropdown-trigger").first();
+    if (!(await trigger.isVisible({ timeout: 3000 }).catch(() => false))) {
+      console.warn("View-type switcher trigger not visible for", mod.slug);
+      continue;
+    }
+    await trigger.click();
+    await page.waitForTimeout(350);
+    let clicked = false;
     for (const lbl of mod.labels) {
-      const btn = page.locator(`mj-view-type-switcher button[title*="${lbl}"], mj-view-type-switcher button:has-text("${lbl}")`).first();
-      if (await btn.isVisible({ timeout: 1200 }).catch(() => false)) {
-        await btn.click();
-        await page.waitForTimeout(1200);
+      const item = page.locator("button.view-type-dropdown-item").filter({ hasText: lbl }).first();
+      if (await item.isVisible({ timeout: 1200 }).catch(() => false)) {
+        await item.click();
+        await page.waitForTimeout(1600);
         const outFile = resolve(OUT_DIR, `${mod.slug}-light.png`);
         await page.screenshot({ path: outFile });
         hashes[mod.slug] = md5File(outFile);
         console.log(`Captured Live Angular L1A ${mod.slug}:`, hashes[mod.slug]);
+        clicked = true;
         break;
       }
+    }
+    if (!clicked) {
+      console.warn("Modality item not found in dropdown:", mod.slug);
+      await page.keyboard.press("Escape");
     }
   }
 
@@ -449,25 +491,60 @@ async function captureExplorerLive(browser) {
   axeResults.push(await runAxe(page, "explorer-views-library-light"));
   console.log("Captured Explorer Views Library (light):", hashes["explorer-views-library-light"]);
 
-  // 4. Queries Browser -> select "Server Installed Version History" & run it through unified <mj-query-viewer> -> <mj-data-viewer> -> <mj-data-grid>!
+  // 4. Queries Browser -> search & run "Server Installed Version History" through unified <mj-query-viewer> -> <mj-data-viewer>!
   await page.goto(`${EXPLORER_URL}/app/data-explorer/Queries`, { waitUntil: "domcontentloaded", timeout: 45000 });
   await page.waitForFunction(() => document.body.innerText.includes("Queries"), { timeout: 30000 });
   await page.waitForTimeout(2000);
-  const adminFolder = page.locator("text=Admin").first();
-  if (await adminFolder.isVisible({ timeout: 3000 }).catch(() => false)) {
-    await adminFolder.click();
-    await page.waitForTimeout(700);
+  const querySearch = page.locator("input[placeholder*=\"Search queries\"]").first();
+  if (await querySearch.isVisible({ timeout: 5000 }).catch(() => false)) {
+    await querySearch.fill("Server Installed Version History");
+    await page.waitForTimeout(1000);
   }
   const queryItem = page.locator("text=Server Installed Version History").first();
-  if (await queryItem.isVisible({ timeout: 4000 }).catch(() => false)) {
+  if (await queryItem.isVisible({ timeout: 5000 }).catch(() => false)) {
     await queryItem.click();
-    await page.waitForTimeout(3500);
+    await page.waitForTimeout(4000);
+  } else {
+    // Fallback: click Admin folder in sidebar
+    await page.locator("text=Admin").first().click().catch(() => {});
+    await page.waitForTimeout(700);
+    await page.locator("text=Server Installed Version History").first().click().catch(() => {});
+    await page.waitForTimeout(4000);
   }
   const qLight = resolve(OUT_DIR, "explorer-query-browser-light.png");
   await page.screenshot({ path: qLight });
   hashes["explorer-query-browser-light"] = md5File(qLight);
   axeResults.push(await runAxe(page, "explorer-query-browser-light"));
   console.log("Captured Explorer Query Browser (light):", hashes["explorer-query-browser-light"]);
+
+  // Capture Query-driven Timeline, Gantt, and Calendar via unified <mj-query-viewer> select#mj-qv-view-type-select
+  const qSelect = page.locator("select#mj-qv-view-type-select").first();
+  if (await qSelect.isVisible({ timeout: 5000 }).catch(() => false)) {
+    const qMods = [
+      { slug: "angular-timeline", value: "Timeline" },
+      { slug: "angular-gantt", value: "Gantt" },
+      { slug: "angular-calendar", value: "Calendar" },
+    ];
+    for (const mod of qMods) {
+      const optExists = await qSelect.evaluate((sel, lbl) => {
+        const opts = Array.from(sel.options);
+        const match = opts.find((o) => !o.disabled && (o.label.toLowerCase() === lbl.toLowerCase() || o.value.toLowerCase() === lbl.toLowerCase()));
+        return match ? match.value : null;
+      }, mod.value);
+      if (optExists) {
+        await qSelect.selectOption(optExists);
+        await page.waitForTimeout(1600);
+        const outFile = resolve(OUT_DIR, `${mod.slug}-light.png`);
+        await page.screenshot({ path: outFile });
+        hashes[mod.slug] = md5File(outFile);
+        console.log(`Captured Live Angular L1A (Query) ${mod.slug}:`, hashes[mod.slug]);
+      } else {
+        console.warn("Query view type option not available/enabled:", mod.value);
+      }
+    }
+  } else {
+    console.warn("Query viewer select#mj-qv-view-type-select not visible!");
+  }
 
   // Verify screen MD5 uniqueness (ZERO duplicate Home captures!)
   const distinctCore = new Set([

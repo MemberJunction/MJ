@@ -1,19 +1,28 @@
 {
-  "url": "http://localhost:4286",
-  "mjapiUrl": "http://localhost:4086",
+  "url": "http://localhost:4285",
+  "mjapiUrl": "http://localhost:4085",
   "captures": 5,
   "distinctCoreScreens": 4,
   "hashes": {
-    "explorer-home-light": "395919d99e6a2647d9e13a81c61f61a6",
-    "explorer-home-dark": "66708bd7b5f9a36306cbe6c78e8f3485",
-    "explorer-data-explorer-light": "b09c1a1edf7b4cd1fa46092601d9779b",
-    "angular-grid-light": "b09c1a1edf7b4cd1fa46092601d9779b",
+    "explorer-home-light": "dffebef7f9fc332f78bb76cff5d4581b",
+    "explorer-home-dark": "ddd3c4f26d5bffa379af4c93e7531dd5",
+    "explorer-data-explorer-light": "41c6bca45b494de59cebaac3e0617641",
+    "angular-grid-light": "d4947a396dc6f48067ccd898da433a86",
+    "angular-cards": "ee077a7f3b1a1c07cfeace3d0fa4b61e",
+    "angular-kanban": "ae7d95c3079110df6137b41bc72ca8e0",
+    "angular-pivot": "5981ca27e47c3c8b4596acffdf83d30a",
+    "angular-chart": "683bbcd5c7306c75bb5743194d419bb8",
+    "angular-tagcloud": "99c7e8c319a735d7780f82d85c364ec3",
     "explorer-views-library-light": "6cdecb1bad3616bcd1ecd92228ea0269",
-    "explorer-query-browser-light": "5075a1c7ff71d06c70ee93dc4d70f6ff"
+    "explorer-query-browser-light": "1647327602a5bd3ce0eb1ca4561cfe39",
+    "angular-timeline": "5bd58de80acf06dfdfa1bf7e53559895",
+    "angular-gantt": "4f1666c5f8d2fb940afb6c30b70d9bb6",
+    "angular-calendar": "4537d440388fc3f521169d82a514d9bf"
   },
-  "criticalTotal": 0,
-  "seriousTotal": 3,
+  "criticalTotal": 1,
+  "seriousTotal": 2,
   "consoleErrors": [
+    "[WARNING] [Metadata] Metadata.QueryFields and the other query-metadata getters are empty: query metadata is not loaded into the metadata object. Use QueryEngine from @memberjunction/core-entities, or set LoadQueryMetadata (databaseSettings.loadQueryMetadata on MJAPI) until the code is migrated.",
     "[WARNING] [Metadata] Metadata.QueryFields and the other query-metadata getters are empty: query metadata is not loaded into the metadata object. Use QueryEngine from @memberjunction/core-entities, or set LoadQueryMetadata (databaseSettings.loadQueryMetadata on MJAPI) until the code is migrated."
   ],
   "pageErrors": [],
@@ -36,29 +45,18 @@
     {
       "label": "explorer-data-explorer-light",
       "critical": 0,
-      "serious": 2,
-      "total": 2,
+      "serious": 1,
+      "total": 1,
       "violations": [
         {
           "id": "color-contrast",
           "impact": "serious",
           "help": "Elements must meet minimum color contrast ratio thresholds",
-          "nodes": 5,
+          "nodes": 12,
           "targets": [
             "button[data-testid=\"rail-mode-apps\"]",
-            ".rail-section > .rail-section-label[_ngcontent-ng-c3994359483=\"\"] > span[_ngcontent-ng-c3994359483=\"\"]",
-            "div[data-testid=\"rail-overview-btn\"] > .ri-label[_ngcontent-ng-c3994359483=\"\"]"
-          ]
-        },
-        {
-          "id": "nested-interactive",
-          "impact": "serious",
-          "help": "Interactive controls must not be nested",
-          "nodes": 3,
-          "targets": [
-            "div[title=\"Materialized Result Queries\"]",
-            ".rail-entity-item[data-testid=\"rail-entity-row\"][role=\"button\"]:nth-child(2)",
-            ".rail-entity-item[data-testid=\"rail-entity-row\"][role=\"button\"]:nth-child(3)"
+            ".rail-section > .rail-section-label[_ngcontent-ng-c3994359483=\"\"] > span",
+            "div[data-testid=\"rail-overview-btn\"] > .ri-label"
           ]
         }
       ]
@@ -82,10 +80,20 @@
     },
     {
       "label": "explorer-query-browser-light",
-      "critical": 0,
+      "critical": 1,
       "serious": 0,
-      "total": 0,
-      "violations": []
+      "total": 1,
+      "violations": [
+        {
+          "id": "button-name",
+          "impact": "critical",
+          "help": "Buttons must have discernible text",
+          "nodes": 1,
+          "targets": [
+            ".clear-btn:nth-child(3)"
+          ]
+        }
+      ]
     }
   ]
 }

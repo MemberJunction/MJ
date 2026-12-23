@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import {
+  BuildSmartDisplayConfigForModality,
   KanbanGroupingEngine,
   type DisplayRecord,
   type KanbanViewConfigSpec,
@@ -65,8 +66,15 @@ export class KanbanDataRendererComponent extends BaseDataRendererComponent<Kanba
   protected override OnRendererInputsChanged(): void {
     const schema = this.EffectiveSchema;
     const denied = this.DeniedFieldNames;
+    const smart = BuildSmartDisplayConfigForModality(
+      'Kanban',
+      schema,
+      this.SafeRows,
+      this.Config as Record<string, unknown>,
+      denied,
+    ) as KanbanViewConfigSpec;
     const groupByField =
-      this.Config.groupByField ??
+      smart.groupByField ??
       KanbanGroupingEngine.ResolveGroupableFields(schema, denied)[0]?.Name ??
       '';
     this.ActiveGroupByField = groupByField;

@@ -5,7 +5,7 @@
 
 import {
   BUILT_IN_VIEW_TYPE_NAMES,
-  ResolveSmartDisplayDefaults,
+  BuildSmartDisplayConfigForModality,
   type BuiltInViewTypeName,
   type DisplayFieldValue,
   type DisplayRecord,
@@ -119,123 +119,26 @@ export function UpsertFieldOverride(
   return UpdateUniversalSettings(config, { fieldOverrides: nextOverrides });
 }
 
-/** Computes smart default config values for a single modality from a live `IDatasetSchema`. */
+/** Computes smart default config values for a single modality via the canonical L0 smart-defaults engine. */
 export function BuildSmartConfigForViewType(
   viewType: BuiltInViewTypeName,
   schema: IDatasetSchema,
   baseConfig: Record<string, unknown>,
+  sampleRecords?: readonly DisplayRecord[],
 ): Record<string, unknown> {
-  const defaults = ResolveSmartDisplayDefaults(schema);
-  const next: Record<string, unknown> = { ...baseConfig };
-
-  switch (viewType) {
-    case 'Cards':
-      return {
-        ...next,
-        titleField: defaults.TitleField ?? schema.TitleField ?? null,
-        badgeField: defaults.KanbanGroupByField ?? defaults.RankedCategoricalFields[0]?.Field.Name ?? null,
-        metricField: defaults.ChartMeasureField ?? defaults.RankedMeasureFields[0]?.Field.Name ?? null,
-      };
-    case 'Kanban':
-      return {
-        ...next,
-        groupByField: defaults.KanbanGroupByField ?? defaults.RankedCategoricalFields[0]?.Field.Name ?? '',
-        titleField: defaults.TitleField ?? schema.TitleField ?? '',
-        summaryField: defaults.ChartMeasureField ?? null,
-        dueDateField: defaults.EndDateField ?? defaults.StartDateField ?? '',
-      };
-    case 'Chart':
-      return {
-        ...next,
-        categoryField: defaults.ChartCategoryField ?? defaults.RankedCategoricalFields[0]?.Field.Name ?? '',
-        seriesField: defaults.ChartSeriesField ?? '',
-        valueField: defaults.ChartMeasureField ?? defaults.RankedMeasureFields[0]?.Field.Name ?? '',
-        op: defaults.ChartMeasureField ? 'sum' : 'count',
-      };
-    case 'Pivot':
-      return {
-        ...next,
-        rowFields: defaults.PivotRowField ? [defaults.PivotRowField] : defaults.RankedCategoricalFields[0] ? [defaults.RankedCategoricalFields[0].Field.Name] : [],
-        columnFields: defaults.PivotColumnField ? [defaults.PivotColumnField] : [],
-        values: defaults.PivotMeasureField
-          ? [{ field: defaults.PivotMeasureField, op: 'sum' }]
-          : [{ field: schema.Fields[0]?.Name ?? '', op: 'count' }],
-      };
-    case 'Timeline':
-      return {
-        ...next,
-        dateFieldName: defaults.StartDateField ?? '',
-        endDateFieldName: defaults.EndDateField ?? '',
-        swimlaneField: defaults.KanbanGroupByField ?? '',
-        colorByField: defaults.KanbanGroupByField ?? '',
-        progressField: defaults.ProgressField ?? '',
-      };
-    case 'Gantt':
-      return {
-        ...next,
-        titleField: defaults.TitleField ?? schema.TitleField ?? '',
-        startDateField: defaults.StartDateField ?? '',
-        endDateField: defaults.EndDateField ?? defaults.StartDateField ?? '',
-        baselineStartField: defaults.BaselineStartField ?? null,
-        baselineEndField: defaults.BaselineEndField ?? null,
-        parentField: defaults.ParentKeyField ?? null,
-        dependencyField: defaults.DependencyKeyField ?? null,
-        assigneeField: defaults.AssigneeField ?? null,
-        progressField: defaults.ProgressField ?? null,
-      };
-    case 'Calendar':
-      return {
-        ...next,
-        startFieldName: defaults.StartDateField ?? '',
-        endFieldName: defaults.EndDateField ?? '',
-        titleField: defaults.TitleField ?? schema.TitleField ?? '',
-        colorByField: defaults.KanbanGroupByField ?? '',
-      };
-    case 'Map':
-      return {
-        ...next,
-        latitudeField: defaults.LatitudeField ?? '',
-        longitudeField: defaults.LongitudeField ?? '',
-        labelField: defaults.TitleField ?? schema.TitleField ?? '',
-        colorByField: defaults.KanbanGroupByField ?? '',
-        metricField: defaults.ChartMeasureField ?? '',
-      };
-    case 'TagCloud': {
-      const tagField = schema.Fields.find((f) => f.SemanticRole === 'tags')?.Name;
-      return {
-        ...next,
-        fieldName: tagField ?? defaults.ChartCategoryField ?? defaults.RankedCategoricalFields[0]?.Field.Name ?? '',
-      };
-    }
-    case 'Graph':
-      return {
-        ...next,
-        sourceField: defaults.SourceKeyField ?? '',
-        targetField: defaults.TargetKeyField ?? '',
-        nodeCategoryField: defaults.KanbanGroupByField ?? null,
-        nodeWeightField: defaults.ChartMeasureField ?? null,
-      };
-    case 'Hierarchy':
-      return {
-        ...next,
-        parentField: defaults.ParentKeyField ?? '',
-        nameField: defaults.TitleField ?? schema.TitleField ?? '',
-        colorField: defaults.KanbanGroupByField ?? null,
-      };
-    default:
-      return next;
-  }
+  return BuildSmartDisplayConfigForModality(viewType, schema, sampleRecords, baseConfig);
 }
 
 /** Applies smart defaults across ALL 13 modalities for a newly loaded live dataset schema. */
 export function ApplySmartDefaultsToAllViewTypes(
   config: IDisplayConfiguration,
   schema: IDatasetSchema,
+  sampleRecords?: readonly DisplayRecord[],
 ): IDisplayConfiguration {
   let next = config;
   for (const viewType of BUILT_IN_VIEW_TYPE_NAMES) {
     const base = GetViewTypeConfig(next, viewType);
-    next = ReplaceViewTypeConfig(next, viewType, BuildSmartConfigForViewType(viewType, schema, base));
+    next = ReplaceViewTypeConfig(next, viewType, BuildSmartConfigForViewType(viewType, schema, base, sampleRecords));
   }
   return next;
 }

@@ -6,6 +6,7 @@ import type {
   IDatasetSchema,
   IUniversalDisplaySettings,
 } from '@memberjunction/display-core';
+import { ResolveSmartDisplayDefaults } from '@memberjunction/display-core';
 import type { IMJDatasetSchema } from '@memberjunction/viewing-core';
 import type { IDataRenderer } from '../contracts/data-renderer.contracts';
 import type {
@@ -92,7 +93,12 @@ export abstract class BaseDataRendererComponent<TConfig = Record<string, unknown
       this._schema,
       this._universalSettings?.fieldOverrides,
     );
-    this.cachedTitleField = ResolveTitleField(this.cachedEffectiveSchema);
+    const smartDefaults = ResolveSmartDisplayDefaults(
+      this.cachedEffectiveSchema,
+      this.cachedDeniedFieldNames,
+      this.cachedSafeRows,
+    );
+    this.cachedTitleField = smartDefaults.TitleField ?? ResolveTitleField(this.cachedEffectiveSchema);
     this.notifyInputsChanged();
   }
   public get UniversalSettings(): IUniversalDisplaySettings | null {

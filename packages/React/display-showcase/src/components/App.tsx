@@ -125,7 +125,7 @@ export function App(props: AppProps) {
             ? await FetchLiveEntityDataset(activeProvider, entityName ?? '', rowLimit, filter)
             : await FetchLiveQueryDataset(activeProvider, queryId ?? '', rowLimit, params);
         setDataset(nextDataset);
-        setDisplayConfig((prev) => ApplySmartDefaultsToAllViewTypes(prev, nextDataset.Schema));
+        setDisplayConfig((prev) => ApplySmartDefaultsToAllViewTypes(prev, nextDataset.Schema, nextDataset.Rows));
       } catch (error) {
         setDataset(null);
         setDatasetError(ToShowcaseError(error));
@@ -245,7 +245,7 @@ export function App(props: AppProps) {
 
   const handleApplySmartDefaults = () => {
     if (!dataset) return;
-    const nextViewConfig = BuildSmartConfigForViewType(activeViewType, dataset.Schema, activeViewConfig);
+    const nextViewConfig = BuildSmartConfigForViewType(activeViewType, dataset.Schema, activeViewConfig, dataset.Rows);
     setDisplayConfig((prev) => ReplaceViewTypeConfig(prev, activeViewType, nextViewConfig));
   };
 

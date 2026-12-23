@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component } from '@angular/core';
 import type { CalendarViewConfigSpec } from '@memberjunction/display-core';
+import { BuildSmartDisplayConfigForModality } from '@memberjunction/display-core';
 import {
   MJCalendarComponent,
   type AfterCalendarEventMoveEventArgs,
@@ -32,7 +33,7 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
       [Schema]="EffectiveSchema"
       [StartField]="ResolvedStartField"
       [EndField]="ResolvedEndField"
-      [TitleField]="Config.titleField ?? TitleField"
+      [TitleField]="ResolvedTitleField || TitleField"
       [ColorByField]="Config.colorByField ?? ''"
       [RowKeyField]="RowKeyField"
       [Mode]="Config.mode ?? 'month'"
@@ -60,6 +61,7 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
 
   public ResolvedStartField = '';
   public ResolvedEndField = '';
+  public ResolvedTitleField = '';
 
   /** Move writes start date and (when configured) shifts end date. */
   public get CanMoveEvents(): boolean {
@@ -86,6 +88,8 @@ export class CalendarDataRendererComponent extends BaseDataRendererComponent<Cal
 
   protected override OnRendererInputsChanged(): void {
     const fields = FilterVisibleSchemaFields(this.EffectiveSchema);
+    const smart = BuildSmartDisplayConfigForModality('Calendar', this.EffectiveSchema, this.SafeRows, this.Config as Record<string, unknown>, this.DeniedFieldNames) as CalendarViewConfigSpec;
+    this.ResolvedTitleField = smart.titleField ?? this.TitleField;
     this.ResolvedStartField =
       this.Config.startFieldName ??
       fields.find((f) => f.SemanticRole === 'start-date')?.Name ??

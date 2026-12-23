@@ -5,6 +5,7 @@ import {
   InferDatasetSchema,
   ListAvailableViewTypes,
   NormalizeBuiltInViewTypeName,
+  BuildSmartDisplayConfigForModality,
   ResolveSmartDisplayDefaults,
   ValidateTypedDisplayConfig,
   type IDisplayConfiguration,
@@ -166,5 +167,72 @@ describe('Schema Inference, Smart Defaults & Availability Matrix', () => {
     expect(pivotLegacy.Valid).toBe(true);
     expect(pivotLegacy.Warnings.length).toBe(1);
     expect(pivotLegacy.NormalizedConfig['cellVisualization']).toBe('databars');
+  });
+});
+
+describe('Unified L0 Smart Display Defaults (Phase 4B parity)', () => {
+  const queriesSchema: IDatasetSchema = {
+    Name: 'MJ: Queries',
+    DisplayName: 'Queries',
+    KeyFields: ['ID'],
+    TitleField: 'Name',
+    Fields: [
+      { Name: 'ID', DisplayName: 'ID', DataType: 'uuid', IsKey: true },
+      { Name: 'Name', DisplayName: 'Name', DataType: 'string', SemanticRole: 'title' },
+      { Name: 'CategoryID', DisplayName: 'Category ID', DataType: 'uuid', DisplayValueField: 'Category' },
+      { Name: 'Category', DisplayName: 'Category', DataType: 'string', SemanticRole: 'category' },
+      { Name: 'Status', DisplayName: 'Status', DataType: 'string', SemanticRole: 'status', AllowedValues: ['Approved', 'Pending'] },
+      { Name: 'SQLDialect', DisplayName: 'SQL Dialect', DataType: 'string' },
+    ],
+  };
+
+  const queryRows: DisplayRecord[] = [
+    { ID: '1', Name: 'Q1', CategoryID: '17AFCCEC-6A37-EF11-86D4-000D3A4E707E', Category: 'Admin', Status: 'Approved', SQLDialect: 'T-SQL' },
+    { ID: '2', Name: 'Q2', CategoryID: '17AFCCEC-6A37-EF11-86D4-000D3A4E707E', Category: 'Admin', Status: 'Pending', SQLDialect: 'T-SQL' },
+    { ID: '3', Name: 'Q3', CategoryID: '1FCA9C31-3AD9-4725-A001-000D3A4E707E', Category: 'Predictive Studio', Status: 'Approved', SQLDialect: 'T-SQL' },
+    { ID: '4', Name: 'Q4', CategoryID: '1FCA9C31-3AD9-4725-A001-000D3A4E707E', Category: 'Predictive Studio', Status: 'Approved', SQLDialect: 'T-SQL' },
+    { ID: '5', Name: 'Q5', CategoryID: '5FB6FAFF-8904-490D-9001-000D3A4E707E', Category: 'Conversations', Status: 'Approved', SQLDialect: 'T-SQL' },
+    { ID: '6', Name: 'Q6', CategoryID: '6C8C5BA5-D9D1-47A1-8001-000D3A4E707E', Category: 'AI', Status: 'Approved', SQLDialect: 'T-SQL' },
+  ];
+
+  it('auto-populates Pivot (Category x Status heatmap), Kanban (Category, never CategoryID UUID), Chart (Category, never unique Name), and TagCloud', () => {
+    const pivotCfg = BuildSmartDisplayConfigForModality('Pivot', queriesSchema, queryRows, {});
+    expect(pivotCfg['rowFields']).toEqual(['Category']);
+    expect(pivotCfg['columnFields']).toEqual(['Status']);
+    expect(pivotCfg['cellVisualization']).toBe('heatmap');
+    expect(Array.isArray(pivotCfg['values']) && (pivotCfg['values'] as unknown[]).length).toBeGreaterThan(0);
+
+    const kanbanCfg = BuildSmartDisplayConfigForModality('Kanban', queriesSchema, queryRows, {});
+    expect(kanbanCfg['groupByField']).toBe('Category');
+
+    const chartCfg = BuildSmartDisplayConfigForModality('Chart', queriesSchema, queryRows, {});
+    expect(chartCfg['categoryField']).toBe('Category');
+
+    const tagCfg = BuildSmartDisplayConfigForModality('TagCloud', queriesSchema, queryRows, {});
+    expect(tagCfg['fieldName']).toBe('Category');
+  });
+
+  it('skips single-value trivial columns for TagCloud and nullable version for TitleField on query result sets', () => {
+    const versionSchema: IDatasetSchema = {
+      Name: 'Server Installed Version History',
+      DisplayName: 'Server Installed Version History',
+      KeyFields: [],
+      TitleField: 'version',
+      Fields: [
+        { Name: 'type', DisplayName: 'Type', DataType: 'string' },
+        { Name: 'version', DisplayName: 'Version', DataType: 'string' },
+        { Name: 'description', DisplayName: 'Description', DataType: 'string' },
+        { Name: 'installed_on', DisplayName: 'Installed On', DataType: 'datetime' },
+      ],
+    };
+    const rows: DisplayRecord[] = [
+      { type: 'SQL', version: null, description: 'RefreshMetadata', installed_on: '2026-12-22T14:00:00Z' },
+      { type: 'SQL', version: null, description: 'SeedViewTypes', installed_on: '2026-12-22T14:05:00Z' },
+      { type: 'SQL', version: '202612221503', description: 'UserView Category ViewType Names', installed_on: '2026-12-22T14:10:00Z' },
+      { type: 'SQL', version: '202612221429', description: 'Query ViewTypeID And DisplayState', installed_on: '2026-12-22T14:15:00Z' },
+    ];
+    const defaults = ResolveSmartDisplayDefaults(versionSchema, null, rows);
+    expect(defaults.TitleField).toBe('description');
+    expect(defaults.TagCloudField).toBe('description');
   });
 });

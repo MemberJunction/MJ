@@ -1,9 +1,14 @@
 import { ChangeDetectionStrategy, Component, ViewChild } from '@angular/core';
-import type { PivotCellVisualization, PivotValueConfig, PivotViewConfigSpec } from '@memberjunction/display-core';
+import {
+  BuildSmartDisplayConfigForModality,
+  type PivotCellVisualization,
+  type PivotValueConfig,
+  type PivotViewConfigSpec,
+} from '@memberjunction/display-core';
 import { MJPivotComponent, type AfterPivotCellDrillDownEventArgs } from '@memberjunction/ng-pivot';
 import { BaseDataRendererComponent } from './base-data-renderer.directive';
 
-/** L2A Pivot renderer (`PivotViewType`) powered by pure L1A `<mj-pivot>`. */
+/** L2A Pivot renderer (`PivotViewType`) powered by pure L1A `<mj-pivot>` with unified L0 smart defaults. */
 @Component({
   standalone: true,
   selector: 'mj-pivot-data-renderer',
@@ -13,16 +18,16 @@ import { BaseDataRendererComponent } from './base-data-renderer.directive';
     <mj-pivot
       [Records]="SafeRows"
       [Schema]="EffectiveSchema"
-      [RowFields]="Config.rowFields ?? []"
-      [ColumnFields]="Config.columnFields ?? []"
+      [RowFields]="ResolvedRowFields"
+      [ColumnFields]="ResolvedColumnFields"
       [Values]="MappedValues"
-      [BlankLabel]="Config.blankLabel ?? '(Blank)'"
-      [ShowSubtotals]="Config.showSubtotals ?? true"
-      [ShowGrandTotals]="Config.showGrandTotals ?? true"
+      [BlankLabel]="EffectiveConfig.blankLabel ?? '(Blank)'"
+      [ShowSubtotals]="EffectiveConfig.showSubtotals ?? true"
+      [ShowGrandTotals]="EffectiveConfig.showGrandTotals ?? true"
       [CellVisualization]="ResolvedCellVisualization"
-      [CollapsedRowKeys]="Config.collapsedRowKeys ?? []"
-      [DateBuckets]="Config.dateBuckets ?? {}"
-      [SortDirection]="Config.sortDirection ?? 'asc'"
+      [CollapsedRowKeys]="EffectiveConfig.collapsedRowKeys ?? []"
+      [DateBuckets]="EffectiveConfig.dateBuckets ?? {}"
+      [SortDirection]="EffectiveConfig.sortDirection ?? 'asc'"
       [DeniedFields]="DeniedFieldList"
       [Loading]="Loading"
       [AriaLabel]="AriaLabel"
@@ -36,17 +41,20 @@ export class PivotDataRendererComponent extends BaseDataRendererComponent<PivotV
 
   @ViewChild(MJPivotComponent) public PivotWidget?: MJPivotComponent;
 
+  public EffectiveConfig: PivotViewConfigSpec = {};
+  public ResolvedRowFields: string[] = [];
+  public ResolvedColumnFields: string[] = [];
   public MappedValues: PivotValueConfig[] = [];
   public DeniedFieldList: string[] = [];
 
   public get ResolvedCellVisualization(): PivotCellVisualization {
-    if (this.Config.cellVisualization) {
-      return this.Config.cellVisualization;
+    if (this.EffectiveConfig.cellVisualization) {
+      return this.EffectiveConfig.cellVisualization;
     }
-    if (this.Config.heatmapMode === 'data_bars') {
+    if (this.EffectiveConfig.heatmapMode === 'data_bars') {
       return 'databars';
     }
-    if (this.Config.heatmapMode === 'heatmap') {
+    if (this.EffectiveConfig.heatmapMode === 'heatmap') {
       return 'heatmap';
     }
     return 'none';
@@ -54,7 +62,16 @@ export class PivotDataRendererComponent extends BaseDataRendererComponent<PivotV
 
   protected override OnRendererInputsChanged(): void {
     this.DeniedFieldList = Array.from(this.DeniedFieldNames);
-    this.MappedValues = (this.Config.values ?? []).map((v) => ({
+    this.EffectiveConfig = BuildSmartDisplayConfigForModality(
+      'Pivot',
+      this.EffectiveSchema,
+      this.SafeRows,
+      this.Config as Record<string, unknown>,
+      this.DeniedFieldNames,
+    ) as PivotViewConfigSpec;
+    this.ResolvedRowFields = [...(this.EffectiveConfig.rowFields ?? [])];
+    this.ResolvedColumnFields = [...(this.EffectiveConfig.columnFields ?? [])];
+    this.MappedValues = (this.EffectiveConfig.values ?? []).map((v) => ({
       Field: v.field,
       Op: v.op,
       Label: v.label,
@@ -69,7 +86,7 @@ export class PivotDataRendererComponent extends BaseDataRendererComponent<PivotV
     const filters: Array<{ Field: string; Value: string | null }> = [];
     if (args.Row?.RowLabels) {
       args.Row.RowLabels.forEach((val, idx) => {
-        const field = (this.Config.rowFields ?? [])[idx];
+        const field = this.ResolvedRowFields[idx];
         if (field) {
           filters.push({ Field: field, Value: val });
         }
