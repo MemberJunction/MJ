@@ -837,6 +837,7 @@ function parseBridgeUserViewInfo(obj: JsonObject): SimpleUserViewInfo {
     OrderByClause: typeof obj['OrderByClause'] === 'string' ? obj['OrderByClause'] : null,
     GridState: gridState,
     DisplayState: displayState,
+    ViewTypeID: typeof obj['ViewTypeID'] === 'string' ? obj['ViewTypeID'] : null,
     SortState: sortState,
     AlternateBaseView: typeof obj['AlternateBaseView'] === 'string' ? obj['AlternateBaseView'] : null,
   };

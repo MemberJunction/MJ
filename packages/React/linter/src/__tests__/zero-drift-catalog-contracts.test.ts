@@ -23,6 +23,30 @@ function loadGenericSpecFixture(slug: string): ComponentSpec {
   };
 }
 
+function extractInterfaceMemberNames(source: string, interfaceName: string): string[] {
+  const headerPattern = new RegExp(`(?:export\\s+)?interface\\s+${interfaceName}\\b[^{]*\\{`);
+  const headerMatch = headerPattern.exec(source);
+  if (!headerMatch) {
+    throw new Error(`Interface ${interfaceName} not found`);
+  }
+  const start = headerMatch.index + headerMatch[0].length;
+  let depth = 1;
+  let end = start;
+  while (end < source.length && depth > 0) {
+    if (source[end] === '{') depth++;
+    else if (source[end] === '}') depth--;
+    end++;
+  }
+  const body = source.slice(start, end - 1);
+  const names: string[] = [];
+  for (const match of body.matchAll(/^\s*([A-Z][A-Za-z0-9]*)\??:/gm)) {
+    if (match[1]) {
+      names.push(match[1]);
+    }
+  }
+  return names;
+}
+
 describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
   it('sources every MJ*Contract, MJ*DisplayKeys, and MJ_DISPLAY_TOKENS directly from ai-declarations.d.ts', () => {
     const snapshot = LoadCatalogDeclarationsSnapshot();
@@ -143,11 +167,11 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
     expect(result.passed).toBe(true);
   });
 
-  it('rejects invalid RecordCard props and enforces zero event drift against display-react (F-8)', () => {
+  it('rejects invalid RecordCard/TreeView props and enforces zero prop & event drift against display-react (F-8)', () => {
     const invalidSpec: ComponentSpec = {
       name: 'InvalidRecordCardUsage',
       title: 'Invalid RecordCard',
-      description: 'Proves drifted RecordCard props fail Gate G8',
+      description: 'Proves drifted RecordCard and TreeView Config props fail Gate G8',
       type: 'dashboard',
       language: 'tsx',
       erasableSyntaxOnly: true,
@@ -157,12 +181,13 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
       exampleUsage: '<InvalidRecordCardUsage />',
       code: `
         function InvalidRecordCardUsage({ displays }: InvalidRecordCardUsageProps) {
-          const { RecordCard } = displays;
+          const { RecordCard, TreeView } = displays;
           const row: MJDisplayRecord = { ID: '1', Name: 'Alpha' };
           return (
             <div>
               <RecordCard Record={row} />
               <RecordCard Record={row} RecordKey="1" Title="NonExistent" />
+              <TreeView Data={[row]} Config={{ parentField: 'ParentID' }} />
             </div>
           );
         }
@@ -171,43 +196,103 @@ describe('Gate G8 — Zero-drift catalog contracts & thin TSX wrappers', () => {
     };
     const invalidResult = TypeCheckTsxComponentSpec(invalidSpec);
     expect(invalidResult.passed).toBe(false);
-    expect(invalidResult.diagnostics.length).toBeGreaterThanOrEqual(2);
+    expect(invalidResult.diagnostics.length).toBeGreaterThanOrEqual(3);
 
-    // Automated drift check against actual display-react component prop declarations
+    // Valid usage of newly aligned props across display-react widgets
+    const alignedPropsSpec: ComponentSpec = {
+      name: 'AlignedDisplayPropsUsage',
+      title: 'Aligned Display Props',
+      description: 'Verifies every aligned display-react prop type-checks under Gate G8',
+      type: 'dashboard',
+      language: 'tsx',
+      erasableSyntaxOnly: true,
+      location: 'embedded',
+      functionalRequirements: 'Check',
+      technicalDesign: 'Check',
+      exampleUsage: '<AlignedDisplayPropsUsage />',
+      code: `
+        function AlignedDisplayPropsUsage({ displays }: AlignedDisplayPropsUsageProps) {
+          const {
+            DataGrid,
+            CardGallery,
+            GanttChart,
+            CalendarDisplay,
+            ClusterScatter,
+            GraphDisplay,
+            HierarchyTree,
+            TreeView,
+            KanbanBoard,
+            PivotTable,
+            TimelineFeed,
+            WordCloud,
+          } = displays;
+          const rows: readonly MJDisplayRecord[] = [{ ID: '1', Name: 'Alpha' }];
+          return (
+            <div>
+              <DataGrid Data={rows} Sort={[{ field: 'Name', direction: 'asc' }]} RenderEmpty={() => <span>Empty</span>} RenderTooltip={(ctx) => <span>{ctx.Title}</span>} />
+              <CardGallery Data={rows} RenderCardBody={(rec) => <span>{String(rec['Name'])}</span>} RenderCardActions={() => <span />} RenderBatchActions={(keys) => <span>{keys.length}</span>} />
+              <GanttChart Data={rows} Links={[{ ID: 'l1', PredecessorID: '1', SuccessorID: '2', Type: 'FS' }]} RenderTaskBar={(node) => <span>{node.Name}</span>} />
+              <CalendarDisplay Data={rows} InitialDate={new Date()} RenderEvent={(item) => <span>{String(item.Start)}</span>} />
+              <ClusterScatter Data={rows} XField="X" YField="Y" ClusterIdField="Cluster" RenderCard={(_r, id) => <span>{id}</span>} />
+              <GraphDisplay Data={rows} Nodes={[{ ID: '1', Label: 'A' }]} Edges={[{ ID: 'e1', SourceID: '1', TargetID: '1' }]} RenderNode={(n) => <span>{n.Label}</span>} />
+              <HierarchyTree Data={rows} Nodes={[{ ID: '1', Name: 'Root' }]} RenderNodeCard={(n) => <span>{n.Name}</span>} />
+              <TreeView Data={rows} Nodes={[{ ID: '1', Name: 'Root' }]} ParentField="ParentID" NameField="Name" ShowSearch={true} AllowReparent={false} RenderNode={(n) => <span>{n.Name}</span>} />
+              <KanbanBoard Data={rows} RenderCard={(_r, id) => <span>{id}</span>} RenderColumnHeader={(col) => <span>{col.Label}</span>} />
+              <PivotTable Data={rows} RenderCell={(ctx) => <span>{ctx.Formatted}</span>} />
+              <TimelineFeed Data={rows} RenderItem={(item) => <span>{item.Title}</span>} />
+              <WordCloud Data={rows} RenderTag={(item) => <span>{item.Tag}</span>} />
+            </div>
+          );
+        }
+      `,
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+    };
+    const alignedResult = TypeCheckTsxComponentSpec(alignedPropsSpec);
+    expect(alignedResult.diagnostics).toEqual([]);
+    expect(alignedResult.passed).toBe(true);
+
+    // Automated bijective prop-name & event-name parity check against actual display-react interfaces
     const snapshot = LoadCatalogDeclarationsSnapshot();
+    const handleSource = readFileSync(resolve(REPO_ROOT, 'packages/UI/display-react/src/core/handle.ts'), 'utf8');
+    const expectedCommonProps = extractInterfaceMemberNames(handleSource, 'CommonDisplayWidgetProps').sort();
+    const actualCommonProps = extractInterfaceMemberNames(snapshot.AmbientDeclarations, 'MJDisplayWidgetProps').sort();
+    expect(actualCommonProps, 'CommonDisplayWidgetProps <-> MJDisplayWidgetProps').toEqual(expectedCommonProps);
+
+    const hierarchyEventProps = extractInterfaceMemberNames(snapshot.AmbientDeclarations, 'MJDisplayHierarchyEventsProps');
     const displayReactComponentsDir = resolve(REPO_ROOT, 'packages/UI/display-react/src/components');
-    const componentFiles = [
-      'CalendarDisplay.tsx',
-      'CardGallery.tsx',
-      'ChartDisplay.tsx',
-      'ClusterScatter.tsx',
-      'DataGrid.tsx',
-      'GanttChart.tsx',
-      'GraphDisplay.tsx',
-      'HierarchyTree.tsx',
-      'KanbanBoard.tsx',
-      'MapDisplay.tsx',
-      'PivotTable.tsx',
-      'TimelineFeed.tsx',
-      'TreeView.tsx',
-      'WordCloud.tsx',
+    const componentChecks: ReadonlyArray<{ file: string; sourceInterface: string; catalogInterface: string; extraInherited?: readonly string[] }> = [
+      { file: 'CalendarDisplay.tsx', sourceInterface: 'CalendarDisplayProps', catalogInterface: 'MJDisplayCalendarDisplayProps' },
+      { file: 'CardGallery.tsx', sourceInterface: 'CardGalleryProps', catalogInterface: 'MJDisplayCardGalleryProps' },
+      { file: 'ChartDisplay.tsx', sourceInterface: 'ChartDisplayProps', catalogInterface: 'MJDisplayChartDisplayProps' },
+      { file: 'ClusterScatter.tsx', sourceInterface: 'ClusterScatterProps', catalogInterface: 'MJDisplayClusterScatterProps' },
+      { file: 'DataGrid.tsx', sourceInterface: 'DataGridProps', catalogInterface: 'MJDisplayDataGridProps' },
+      { file: 'GanttChart.tsx', sourceInterface: 'GanttChartProps', catalogInterface: 'MJDisplayGanttChartProps' },
+      { file: 'GraphDisplay.tsx', sourceInterface: 'GraphDisplayProps', catalogInterface: 'MJDisplayGraphDisplayProps' },
+      { file: 'HierarchyTree.tsx', sourceInterface: 'HierarchyTreeProps', catalogInterface: 'MJDisplayHierarchyTreeProps', extraInherited: hierarchyEventProps },
+      { file: 'KanbanBoard.tsx', sourceInterface: 'KanbanBoardProps', catalogInterface: 'MJDisplayKanbanBoardProps' },
+      { file: 'MapDisplay.tsx', sourceInterface: 'MapDisplayProps', catalogInterface: 'MJDisplayMapDisplayProps' },
+      { file: 'PivotTable.tsx', sourceInterface: 'PivotTableProps', catalogInterface: 'MJDisplayPivotTableProps' },
+      { file: 'RecordCard.tsx', sourceInterface: 'RecordCardProps', catalogInterface: 'MJDisplayRecordCardProps' },
+      { file: 'TimelineFeed.tsx', sourceInterface: 'TimelineFeedProps', catalogInterface: 'MJDisplayTimelineFeedProps' },
+      { file: 'TreeView.tsx', sourceInterface: 'TreeViewProps', catalogInterface: 'MJDisplayTreeViewProps', extraInherited: hierarchyEventProps },
+      { file: 'WordCloud.tsx', sourceInterface: 'WordCloudProps', catalogInterface: 'MJDisplayWordCloudProps' },
     ];
-    for (const file of componentFiles) {
-      const source = readFileSync(resolve(displayReactComponentsDir, file), 'utf8');
-      const eventMatches = source.matchAll(/^\s*(On[A-Z][A-Za-z]*)\?:/gm);
-      for (const match of eventMatches) {
-        const eventName = match[1];
-        expect(snapshot.AmbientDeclarations, `${file} event ${eventName}`).toContain(`${eventName}?:`);
-      }
+
+    for (const check of componentChecks) {
+      const source = readFileSync(resolve(displayReactComponentsDir, check.file), 'utf8');
+      const expectedProps = Array.from(new Set(extractInterfaceMemberNames(source, check.sourceInterface))).sort();
+      const catalogProps = Array.from(
+        new Set([
+          ...extractInterfaceMemberNames(snapshot.AmbientDeclarations, check.catalogInterface),
+          ...(check.extraInherited ?? []),
+        ]),
+      ).sort();
+      expect(catalogProps, `${check.file}: ${check.sourceInterface} <-> ${check.catalogInterface}`).toEqual(expectedProps);
     }
 
-    const recordCardSource = readFileSync(resolve(displayReactComponentsDir, 'RecordCard.tsx'), 'utf8');
-    const recordCardInterfaceMatch = /export interface RecordCardProps\s*\{([\s\S]*?)\}/.exec(recordCardSource);
-    expect(recordCardInterfaceMatch).toBeTruthy();
-    const propMatches = recordCardInterfaceMatch![1].matchAll(/^\s*([A-Z][A-Za-z]*)\??:/gm);
-    for (const match of propMatches) {
-      expect(snapshot.AmbientDeclarations, `RecordCard prop ${match[1]}`).toContain(match[1]);
-    }
+    // Explicit guard: TreeView must never accept Config
+    const treeViewProps = extractInterfaceMemberNames(snapshot.AmbientDeclarations, 'MJDisplayTreeViewProps');
+    expect(treeViewProps).not.toContain('Config');
   });
 
   it('validates the refactored thin TSX wrappers (user-view-viewer, kanban-board, pivot-matrix) under Gate G8', () => {
