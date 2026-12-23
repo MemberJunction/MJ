@@ -1047,6 +1047,7 @@ export class MJGraphController extends BaseDisplayController<
   }
 
   private showNodeTooltip(node: SimNode, ev?: MouseEvent): void {
+    this.cancelTooltipHide();
     if (!this.tooltipEl) return;
     const doc = this.tooltipEl.ownerDocument;
     this.tooltipEl.textContent = '';

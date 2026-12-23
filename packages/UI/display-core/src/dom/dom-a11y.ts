@@ -52,9 +52,10 @@ export function AnnounceViaSharedRegion(
   message: string,
   politeness: LivePoliteness = 'polite',
   doc?: Document | null,
+  source?: object,
 ): void {
   const structuralDoc: StructuralDocument | undefined = doc ? (doc as unknown as StructuralDocument) : undefined;
-  AnnounceLive(message, politeness, structuralDoc);
+  AnnounceLive(message, politeness, structuralDoc, source);
 }
 
 /**

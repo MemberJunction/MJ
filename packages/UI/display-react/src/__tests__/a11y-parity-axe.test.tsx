@@ -104,4 +104,31 @@ describe('L1R React Display Widgets — axe-core zero-violation parity (Light & 
     expect(container.querySelector('[data-mj-table-toggle="true"]')).toBeNull();
     unmount();
   });
+  it('isolates OnAnnouncement per widget via Source tagging (H10)', () => {
+    const msgsA: string[] = [];
+    const msgsB: string[] = [];
+    const { container } = render(
+      <>
+        <ChartDisplay
+          Data={[{ ID: '1', Status: 'Q1', Amount: 42 }]}
+          Schema={SCHEMA}
+          Config={{ categoryField: 'Status', valueField: 'Amount', op: 'sum' }}
+          AriaLabel="Chart A"
+          OnAnnouncement={(m) => msgsA.push(m)}
+        />
+        <ChartDisplay
+          Data={[{ ID: '2', Status: 'Q2', Amount: 84 }]}
+          Schema={SCHEMA}
+          Config={{ categoryField: 'Status', valueField: 'Amount', op: 'sum' }}
+          AriaLabel="Chart B"
+          OnAnnouncement={(m) => msgsB.push(m)}
+        />
+      </>,
+    );
+    const toggleA = container.querySelectorAll<HTMLButtonElement>('[data-mj-table-toggle="true"]')[0];
+    expect(toggleA).toBeTruthy();
+    toggleA!.click();
+    expect(msgsA.length).toBeGreaterThan(0);
+    expect(msgsB.length).toBe(0);
+  });
 });

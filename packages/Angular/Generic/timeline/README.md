@@ -176,28 +176,11 @@ mj-timeline {
   --mj-timeline-card-max-width: 400px;
 }
 ```
-
-## Keyboard Navigation
-
-<!-- MJ_KEYBOARD_MAP_START -->
-| Key / Control | Action |
-| --- | --- |
-| `ArrowUp / ArrowDown` | Move focus between chronological timeline entries (date announced first) |
-| `PageUp / PageDown` | Jump across multiple timeline entries or period groups |
-| `Home / End` | Jump to earliest or latest visible entry |
-| `Enter / Space` | Activate or toggle expansion of the focused timeline entry |
-| `Load more button` | Load additional entries when lazy-loaded/truncated |
-<!-- MJ_KEYBOARD_MAP_END -->
-
 ## Dependencies
 
 Pure L1A Angular + HTML/CSS implementation with zero MemberJunction runtime dependencies (`@memberjunction/display-core` only for L0 event base classes). For MemberJunction `RunView` entity loading, use `<mj-entity-timeline>` or `CreateTimelineEntityLoader(provider)` from `@memberjunction/ng-entity-viewer`.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
-## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
-
-- **Root Role:** `region` · **Collection Role:** `list` · **Item Role:** `article`
-
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus between chronological timeline entries (date announced first) |
@@ -205,5 +188,4 @@ Pure L1A Angular + HTML/CSS implementation with zero MemberJunction runtime depe
 | `Home / End` | Jump to earliest or latest visible entry |
 | `Enter / Space` | Activate or toggle expansion of the focused timeline entry |
 | `Load more button` | Load additional entries when lazy-loaded/truncated |
-
 <!-- WIDGET_KEYBOARD_MAP:END -->

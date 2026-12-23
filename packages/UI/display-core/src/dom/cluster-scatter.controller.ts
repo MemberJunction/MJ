@@ -675,6 +675,7 @@ export class MJClusterScatterController extends BaseDisplayController<
   }
 
   private showTooltip(point: EnrichedScatterPoint, isOutlier: boolean, ev?: MouseEvent): void {
+    this.cancelTooltipHide();
     const tt = this.tooltipEl;
     if (!tt) return;
     const doc = tt.ownerDocument;

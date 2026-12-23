@@ -47,32 +47,13 @@ Pure `L1A` generic Kanban board component for Angular applications. Zero `@membe
 - `GetState()` / `ApplyState(state)` — serialize or restore selected IDs and collapse states.
 
 <!-- WIDGET_KEYBOARD_MAP:START -->
-## Accessibility & Keyboard Navigation (WCAG 2.1 AA)
-
-- **Root Role:** `region` · **Collection Role:** `list` · **Item Role:** `listitem`
-
 | Key / Control | Action |
 | --- | --- |
 | `ArrowUp / ArrowDown` | Move focus between cards inside the current column (or reorder while grabbed) |
 | `ArrowLeft / ArrowRight` | Move focus between columns (or target column while grabbed) |
 | `Home / End` | Jump to first or last card in the current column |
-| `Space (on Grab control)` | Pick up card for keyboard move; press Space again to drop into target column |
+| `Shift+Space / M` | Shift+Space picks up card (arrows choose column, Space drops, Escape cancels); M focuses Move-to-column menu (Escape returns to card) |
 | `Escape` | Cancel active keyboard drag or close Move-to-column menu and restore focus |
 | `Move to column control` | Single-step menu to move card to any column with identical BeforeCardMove validation |
 | `Enter` | Activate the focused card |
-
 <!-- WIDGET_KEYBOARD_MAP:END -->
-
-## Keyboard Navigation
-
-<!-- MJ_KEYBOARD_MAP_START -->
-| Key / Control | Action |
-| --- | --- |
-| `ArrowUp / ArrowDown` | Move focus between cards inside the current column (or reorder while grabbed) |
-| `ArrowLeft / ArrowRight` | Move focus between columns (or target column while grabbed) |
-| `Home / End` | Jump to first or last card in the current column |
-| `Space (on Grab) / M` | Pick up card and drop into target column with Space (Escape cancels), or press M to focus Move-to-column menu |
-| `Escape` | Cancel active keyboard drag or close Move-to-column menu and restore focus |
-| `Move to column control` | Single-step menu to move card to any column with identical BeforeCardMove validation |
-| `Enter` | Activate the focused card |
-<!-- MJ_KEYBOARD_MAP_END -->

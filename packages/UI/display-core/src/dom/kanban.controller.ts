@@ -726,7 +726,14 @@ export class MJKanbanController extends BaseDisplayController<
         moveSelect.appendChild(opt);
       }
       this.Listen(moveSelect, 'click', (e) => e.stopPropagation());
-      this.Listen(moveSelect, 'keydown', (e) => e.stopPropagation());
+      this.Listen(moveSelect, 'keydown', (e) => {
+        const ke = e as KeyboardEvent;
+        ke.stopPropagation();
+        if (ke.key === 'Escape') {
+          ke.preventDefault();
+          FocusElementWithClearance(card);
+        }
+      });
       this.Listen(moveSelect, 'change', (e) => {
         e.stopPropagation();
         const nextCol = moveSelect.value;
@@ -1048,7 +1055,12 @@ export class MJKanbanController extends BaseDisplayController<
       this.ActivateItem(cardId);
     } else if (ev.key === ' ') {
       ev.preventDefault();
-      this.SelectItems([cardId]);
+      if ((ev.shiftKey || (this.grabbedCardId && IdsEqual(this.grabbedCardId, cardId))) && columnKeys.length > 1) {
+        const cardTitle = card.getAttribute('aria-label')?.split(', in column ')[0] ?? cardId;
+        this.toggleGrabCard(cardId, cardTitle, columnKey, columnKeys, swimlaneKey);
+      } else {
+        this.SelectItems([cardId]);
+      }
     } else if (ev.key === 'Escape' && this.grabbedCardId) {
       ev.preventDefault();
       this.grabbedCardId = null;

@@ -992,6 +992,14 @@ export class MJHierarchyController extends BaseDisplayController<
     } else if (ev.key === 'ArrowLeft' && node.DirectChildCount > 0 && node.IsExpanded) {
       ev.preventDefault();
       this.ToggleNode(node.ID);
+    } else if ((ev.key === 'f' || ev.key === 'F') && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      this.SetFocusNode(node.ID);
+      this.Announce(`Focused subtree for ${node.Name}.`);
+    } else if ((ev.key === 'i' || ev.key === 'I') && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
+      ev.preventDefault();
+      this.OpenDetailPanel(node.ID);
+      this.Announce(`Opened details for ${node.Name}.`);
     } else if ((ev.key === 'm' || ev.key === 'M') && this.config.allowDragDropReparent && !ev.altKey && !ev.ctrlKey && !ev.metaKey) {
       ev.preventDefault();
       this.OpenMoveNodeDialog(node.ID, nodeEls[idx] ?? null);

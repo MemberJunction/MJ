@@ -407,12 +407,14 @@ export abstract class BaseDisplayController<
       if (patch.AriaLabel.trim().length > 0) this.hasExplicitAriaName = true;
       this.syncRootAccessibleName();
     }
-    if (patch.AriaLabelledBy !== undefined) {
+    if ('AriaLabelledBy' in patch) {
       this.ariaLabelledBy = patch.AriaLabelledBy?.trim() || null;
-      if (this.ariaLabelledBy) this.hasExplicitAriaName = true;
+      this.hasExplicitAriaName = Boolean(
+        this.ariaLabelledBy || (this.ariaLabel.trim().length > 0 && this.ariaLabel !== 'Data display'),
+      );
       this.syncRootAccessibleName();
     }
-    if (patch.Summary !== undefined) {
+    if ('Summary' in patch) {
       this.summary = patch.Summary?.trim() || null;
     }
     if (patch.HideTableToggle !== undefined) {
@@ -1097,7 +1099,7 @@ export abstract class BaseDisplayController<
 
   /** Announces a dynamic status change to screen readers via the shared singleton live-region announcer (A1). */
   protected Announce(message: string, politeness: LivePoliteness = 'polite'): void {
-    AnnounceViaSharedRegion(message, politeness, this.container?.ownerDocument);
+    AnnounceViaSharedRegion(message, politeness, this.container?.ownerDocument, this);
   }
 
   /** Default RFC-4180 CSV / formula-safe JSON / TSV / SVG serializer respecting denied fields. */

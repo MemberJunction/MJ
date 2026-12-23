@@ -743,5 +743,21 @@ describe('Display Widget Accessibility Criteria — Part 1, Part 2, D1-D7, and a
     expect(pivot.Config.rowFields).toContain('Amount');
     expect((pivot.Config.values ?? []).some((v) => v.field === 'Amount')).toBe(false);
     pivot.Destroy();
+
+    // M6: clearing AriaLabelledBy removes stale aria-labelledby and restores aria-label
+    const lblHost = makeHost();
+    const lblCtrl = new MJCardGalleryController({
+      Schema: SAMPLE_SCHEMA,
+      Records: [{ ID: '1', Name: 'Alpha', Status: 'Open', Region: 'East', Amount: 100 }],
+      AriaLabel: 'Cards fallback',
+      AriaLabelledBy: 'external-heading',
+    });
+    lblCtrl.Mount(lblHost);
+    const rootEl = lblHost.querySelector('.mj-display-root');
+    expect(rootEl?.getAttribute('aria-labelledby')).toBe('external-heading');
+    lblCtrl.Update({ AriaLabelledBy: undefined });
+    expect(rootEl?.getAttribute('aria-labelledby')).toBeNull();
+    expect(rootEl?.getAttribute('aria-label')).toBe('Cards fallback');
+    lblCtrl.Destroy();
   });
 });

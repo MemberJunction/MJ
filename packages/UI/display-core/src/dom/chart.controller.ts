@@ -1265,6 +1265,7 @@ export class MJChartController extends BaseDisplayController<
   }
 
   private showTooltip(title: string, rows: readonly TooltipRow[], ev: MouseEvent): void {
+    this.cancelTooltipHide();
     const tt = this.tooltipElement;
     if (!tt) return;
     const doc = tt.ownerDocument;
