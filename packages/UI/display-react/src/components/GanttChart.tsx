@@ -624,7 +624,8 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
     const totalDays = Math.max(1, CalendarDayDelta(viewport.WindowStart, viewport.WindowEnd));
     const rawStepDays = Math.ceil(MIN_TICK_SPACING_PX / Math.max(0.01, viewport.PixelsPerDay));
     const stepDays = NICE_TICK_STEP_DAYS.find((s) => s >= rawStepDays) ?? Math.max(365, rawStepDays);
-    const includeYear = stepDays >= 90 || zoomLevel === 'year' || zoomLevel === 'fit_all';
+    // Keep month+day labels for short ranges (including Fit All) so ticks stay distinct.
+    const includeYear = stepDays >= 60;
     const ticks: Array<{ Key: string; X: number; Label: string }> = [];
     for (let d = 0; d <= totalDays; d += stepDays) {
       const date = AddDays(viewport.WindowStart, d);
@@ -635,7 +636,7 @@ export const GanttChart = forwardRef<DisplayWidgetHandle, GanttChartProps>(funct
       ticks.push({ Key: `tick-${d}`, X: x, Label: label });
     }
     return ticks;
-  }, [viewport.WindowStart, viewport.WindowEnd, viewport.PixelsPerDay, zoomLevel, chartWidth]);
+  }, [viewport.WindowStart, viewport.WindowEnd, viewport.PixelsPerDay, chartWidth]);
 
   const holidayBands = useMemo(() => {
     const bands: number[] = [];

@@ -116,6 +116,24 @@ describe('GanttChart, HierarchyTree & TreeView', () => {
     expect(json).toContain('"Name": "Launch Gate"');
   });
 
+  it('GanttChart Fit All on a short range renders unique month+day tick labels', () => {
+    const { container } = render(
+      <GanttChart
+        Data={[
+          { ID: 's1', Name: 'Kickoff', StartDate: '2026-12-01', EndDate: '2026-12-05' },
+          { ID: 's2', Name: 'Ship', StartDate: '2026-12-06', EndDate: '2026-12-14' },
+        ]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Fit All' }));
+    const labels = Array.from(container.querySelectorAll('[data-gantt-time-axis="true"] text')).map(
+      (el) => el.textContent?.trim() ?? '',
+    );
+    expect(labels.length).toBeGreaterThan(1);
+    expect(new Set(labels).size).toBe(labels.length);
+  });
+
   it('GanttChart detects dependency cycles safely and honors OnBeforeTaskReschedule cancel', () => {
     const onAfter = vi.fn();
     render(
